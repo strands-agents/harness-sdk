@@ -366,7 +366,7 @@ class LlamaCppModel(Model):
             # Filter out location sources and unsupported block types
             filtered_contents = []
             for content in contents:
-                if any(block_type in content for block_type in ["toolResult", "toolUse"]):
+                if any(block_type in content for block_type in ["toolResult", "toolUse", "reasoningContent"]):
                     continue
                 if _has_location_source(content):
                     skipped["Location sources are not supported by llama.cpp | skipping content block"] += 1
