@@ -31,6 +31,7 @@ from ..hooks import AfterModelCallEvent, AfterToolsEvent, BeforeModelCallEvent, 
 from ..interrupt import InterruptException, PendingToolExecution
 from ..middleware.stages import InvokeModelContext, InvokeModelStage
 from ..models._model_proxy import ModelProxy, _count_request_tokens
+from ..models.model import _get_model_id
 from ..telemetry.metrics import Trace, _total_prompt_tokens
 from ..telemetry.tracer import Tracer, get_tracer
 from ..tools._tool_helpers import generate_missing_tool_result_content
@@ -975,7 +976,7 @@ def _make_invoke_model_terminal(
         system_prompt_str, system_prompt_content = split_system_prompt(ctx.system_prompt)
         tool_specs, structured_output_model = _structured_output_request(ctx)
 
-        model_id = ctx.model.config.get("model_id") if hasattr(ctx.model, "config") else None
+        model_id = _get_model_id(ctx.model)
         model_invoke_span = tracer.start_model_invoke_span(
             messages=ctx.messages,
             parent_span=cycle_span,
