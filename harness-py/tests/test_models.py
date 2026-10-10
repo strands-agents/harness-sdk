@@ -994,7 +994,6 @@ def test_bedrock_web_fetch_summarizer_keeps_the_inference_profile_prefix():
         "global.anthropic.claude-haiku-4-5-20251001-v1:0"
     )
     assert _bedrock_web_fetch_model("meta.llama3") is None
-    assert _bedrock_web_fetch_model("google.gemma-3-27b-it") is None
 
 
 def test_bedrock_web_fetch_summarizer_maps_known_families_to_small_regionals():
@@ -1003,6 +1002,7 @@ def test_bedrock_web_fetch_summarizer_maps_known_families_to_small_regionals():
     assert _bedrock_web_fetch_model("amazon.nova-2-lite-v1:0") == "amazon.nova-lite-v1:0"
     assert _bedrock_web_fetch_model("us.amazon.nova-pro-v1:0") == "amazon.nova-lite-v1:0"
     assert _bedrock_web_fetch_model("mistral.mistral-large-2407-v1:0") == "mistral.mistral-small-2402-v1:0"
+    assert _bedrock_web_fetch_model("google.gemma-3-27b-it") == "google.gemma-3-4b-it"
 
 
 def test_supports_media_reads_a_bedrock_instance_model_id():
