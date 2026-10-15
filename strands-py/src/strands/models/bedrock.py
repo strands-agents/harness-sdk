@@ -421,6 +421,9 @@ class BedrockModel(Model):
                 (e.g. "default") to cache the tools with no explicit TTL, or a CacheToolsConfig instance to set
                 both type and TTL (e.g. "1h"). Inherits cache_config.ttl if specified, otherwise it takes the
                 Bedrock default. Superseded by an explicitly set cache_config.tools_ttl.
+            drop_reasoning: Flag to remove reasoningContent blocks from messages before sending them to the model.
+                Set to True when the conversation may contain reasoning produced by a different model, which some
+                models reject. When unset, only the blocks the model is known to reject are removed.
             guardrail_id: ID of the guardrail to apply. Must be set together with guardrail_version.
             guardrail_trace: Guardrail trace mode. Defaults to enabled.
             guardrail_version: Version of the guardrail to apply. Must be set together with guardrail_id.
@@ -466,6 +469,7 @@ class BedrockModel(Model):
         cache_prompt: str | None
         cache_config: CacheConfig | None
         cache_tools: str | CacheToolsConfig | None
+        drop_reasoning: bool | None
         guardrail_id: str | None
         guardrail_trace: Literal["enabled", "disabled", "enabled_full"] | None
         guardrail_stream_processing_mode: Literal["sync", "async"] | None
@@ -1339,7 +1343,7 @@ class BedrockModel(Model):
                     skipped_injected = True
                     continue
 
-                if "reasoningContent" in content_block and self._rejects_reasoning_block(
+                if "reasoningContent" in content_block and self._should_drop_reasoning(
                     content_block["reasoningContent"]
                 ):
                     dropped_reasoning_content = True
@@ -1389,9 +1393,7 @@ class BedrockModel(Model):
         if skipped_injected:
             logger.warning("block_type=<injected> | bedrock does not send injected blocks | skipping it")
         if dropped_reasoning_content:
-            logger.debug(
-                "model_id=<%s> | dropped reasoningContent blocks the model does not accept", self.config["model_id"]
-            )
+            logger.debug("model_id=<%s> | filtered reasoningContent blocks from messages", self.config["model_id"])
 
         # Inject cache point into cleaned_messages (not original messages) if cache_config is set
         cache_config = self.config.get("cache_config")
@@ -1515,6 +1517,14 @@ class BedrockModel(Model):
             return False
         else:  # "auto"
             return any(model in self.config["model_id"] for model in _MODELS_INCLUDE_STATUS)
+
+    def _should_drop_reasoning(self, reasoning: ReasoningContentBlock) -> bool:
+        """Determine whether a reasoningContent block should be removed from request messages."""
+        drop_reasoning = self.config.get("drop_reasoning")
+        if drop_reasoning is not None:
+            return drop_reasoning
+
+        return self._rejects_reasoning_block(reasoning)
 
     def _should_convert_json_to_text(self) -> bool:
         """Determine whether JSON content blocks in tool results should be converted to text.
