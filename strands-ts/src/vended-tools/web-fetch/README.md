@@ -8,13 +8,13 @@ bodies for API calls.
 **This tool makes outbound HTTP requests to URLs chosen by the model.**
 
 - Only use with trusted input
-- Requests execute with the network access of the host process
+- Requests execute with the network access of the host process, or of the agent's sandbox with `transport: 'sandbox'`
 - For production deployments, consider running in a sandboxed environment (containers, VMs, etc.)
 - Never expose this tool to untrusted users or untrusted prompt input without additional security measures
 
 ## Install
 
-HTML conversion requires the optional `turndown` peer dependency:
+HTML conversion requires the optional `turndown` peer dependency, which is loaded on the first HTML conversion:
 
 ```bash
 npm install turndown
@@ -74,8 +74,17 @@ The default tool, produced by `makeWebFetch()` with `mode: 'agentic'` and defaul
 | `maxBytes`        | `number`                  | `5242880`     | Maximum response body size in bytes (5 MiB).                                                 |
 | `maxContentChars` | `number`                  | `50000`       | Maximum characters of extracted content delivered to the model.                              |
 | `model`           | `Model`                   |               | Analyst model for agentic mode. Falls back to the host agent's `auxModel` when not provided. |
+| `transport`       | `'direct' \| 'sandbox'`   | `'direct'`    | Where the HTTP request runs (see below).                                                     |
 
-Throws if `maxBytes` or `maxContentChars` is not a positive number.
+Throws if `maxBytes` or `maxContentChars` is not a positive number, or `transport` is not one of the two values.
+
+### Transports
+
+**`direct`**: sends the request with global `fetch` from the agent process.
+
+**`sandbox`**: runs the request as `curl` inside the host agent's sandbox, so the sandbox's network isolation and egress rules also cover web fetch. The sandbox must provide `curl`.
+
+Both transports follow redirects, reject bodies over `maxBytes`, and time out after 30 seconds.
 
 ### Modes
 
@@ -84,6 +93,8 @@ converted with scripts, styles, and noise stripped; other content types are retu
 
 **`agentic`** — Fetches the URL and routes the content through a dedicated analyst agent that answers the `prompt` about
 the page. The full page content never enters the main agent's context window — only the analyst's answer is returned.
+
+In agentic mode an empty `prompt` skips the analyst and returns the converted page content.
 
 In both modes a body that contains NUL bytes or largely fails to decode (images, PDFs, archives) is not shown: the tool
 returns a short marker such as `[binary image/png, 48,213 bytes; not shown]` (`[undecodable text/...]` for text types)
@@ -100,11 +111,11 @@ without calling the analyst.
 | Property | Type     | Required | Description                                     |
 | -------- | -------- | -------- | ----------------------------------------------- |
 | `url`    | `string` | Yes      | URL to fetch. Must be `http://` or `https://`.  |
-| `prompt` | `string` | Yes      | Question or instruction about the page content. |
+| `prompt` | `string` | No       | Question or instruction about the page content. |
 
 ### Output
 
-Both modes return a string. Markdown mode returns the extracted page content; agentic mode returns the analyst's answer.
+Both modes return a string. Markdown mode returns the extracted page content; agentic mode returns the analyst's answer, or the extracted page content when `prompt` is empty.
 
 ## What it does not do
 
