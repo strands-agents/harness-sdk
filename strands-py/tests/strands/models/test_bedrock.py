@@ -2626,7 +2626,7 @@ def _validation_error(message):
 
 def _mechanism(request):
     """The structured output mechanism a sent Converse request uses."""
-    if "tool" in request["toolConfig"]["toolChoice"]:
+    if "tool" in request.get("toolConfig", {}).get("toolChoice", {}):
         return "forced"
     return "native" if "outputConfig" in request else "auto"
 
@@ -2810,11 +2810,13 @@ async def test_stream_structured_output_separates_tool_result_turns(
 )
 @pytest.mark.parametrize("mechanism", ["native", "auto"])
 def test_structured_output_request_rebuilds_request_fields_for_auto_tool_choice(
-    bedrock_client, messages, test_output_model_cls, config, exp_request_fields, mechanism
+    bedrock_client, messages, test_output_model_cls, tool_spec, config, exp_request_fields, mechanism
 ):
     model = BedrockModel(model_id="m1", **config)
-    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
-    forced_request = model.format_request(messages, [tool_spec], tool_choice={"tool": {"name": tool_spec["name"]}})
+    output_tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+    forced_request = model.format_request(
+        messages, [tool_spec, output_tool_spec], tool_choice={"tool": {"name": output_tool_spec["name"]}}
+    )
 
     tru_request = model._structured_output_request(forced_request, mechanism, test_output_model_cls)
 
@@ -2844,6 +2846,86 @@ def test_structured_output_request_native_keeps_output_config(bedrock_client, me
     }
     assert tru_output_config == exp_output_config
     assert tru_schema == exp_schema
+
+
+@pytest.mark.parametrize(
+    ("with_other_tool", "mechanism", "exp_tool_names"),
+    [
+        (False, "native", None),
+        (True, "native", ["name"]),
+        (False, "auto", ["TestOutputModel"]),
+        (True, "auto", ["name", "TestOutputModel"]),
+    ],
+)
+def test_structured_output_request_native_omits_the_output_tool(
+    bedrock_client, messages, test_output_model_cls, tool_spec, with_other_tool, mechanism, exp_tool_names
+):
+    model = BedrockModel(model_id="m1")
+    output_tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+    tool_specs = [tool_spec, output_tool_spec] if with_other_tool else [output_tool_spec]
+    forced_request = model.format_request(messages, tool_specs, tool_choice={"tool": {"name": "TestOutputModel"}})
+
+    tru_request = model._structured_output_request(forced_request, mechanism, test_output_model_cls)
+
+    tru_tool_names = (
+        [tool["toolSpec"]["name"] for tool in tru_request["toolConfig"]["tools"]]
+        if "toolConfig" in tru_request
+        else None
+    )
+    assert tru_tool_names == exp_tool_names
+    assert forced_request["toolConfig"]["tools"][-1]["toolSpec"]["name"] == "TestOutputModel"
+
+
+@pytest.mark.parametrize(
+    ("tool_use_name", "with_other_tool", "exp_tool_names"),
+    [
+        ("TestOutputModel", True, ["name", "TestOutputModel"]),
+        ("name", False, ["TestOutputModel"]),
+        ("name", True, ["name"]),
+    ],
+    ids=["history_calls_output_tool", "only_tool_with_tool_blocks", "other_tool_remains"],
+)
+def test_structured_output_request_native_keeps_the_output_tool_history_needs(
+    bedrock_client, test_output_model_cls, tool_spec, tool_use_name, with_other_tool, exp_tool_names
+):
+    messages = [
+        {"role": "user", "content": [{"text": "Create structured output"}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": tool_use_name, "input": {}}}]},
+        {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "content": [{"text": "ok"}]}}]},
+    ]
+    model = BedrockModel(model_id="m1")
+    output_tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+    tool_specs = [tool_spec, output_tool_spec] if with_other_tool else [output_tool_spec]
+    forced_request = model.format_request(messages, tool_specs, tool_choice={"tool": {"name": "TestOutputModel"}})
+
+    tru_request = model._structured_output_request(forced_request, "native", test_output_model_cls)
+
+    assert [tool["toolSpec"]["name"] for tool in tru_request["toolConfig"]["tools"]] == exp_tool_names
+
+
+@pytest.mark.asyncio
+async def test_structured_output_native_sends_no_output_tool(native_output_client, alist):
+    """Native output alone accepts property names that Claude's tool input schema rules reject."""
+
+    class Attributes(pydantic.BaseModel):
+        colour: str | None = pydantic.Field(alias="Colour Variant")
+
+    native_output_client.converse_stream.return_value = {
+        "stream": [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockDelta": {"delta": {"text": '{"Colour Variant": "Black"}'}}},
+            {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
+        ]
+    }
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-5-5")
+
+    events = await alist(model.structured_output(Attributes, [{"role": "user", "content": [{"text": "A black tee"}]}]))
+
+    request = native_output_client.converse_stream.call_args.kwargs
+    assert "toolConfig" not in request
+    assert "Colour Variant" in request["outputConfig"]["textFormat"]["structure"]["jsonSchema"]["schema"]
+    assert events[-1] == {"output": Attributes(**{"Colour Variant": "Black"})}
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="This test requires Python 3.11 or higher (need add_note)")

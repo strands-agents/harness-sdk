@@ -13,6 +13,7 @@ from pydantic import BaseModel
 from strands import tool
 from strands.event_loop.event_loop import event_loop_cycle, recurse_event_loop
 from strands.middleware._registry import MiddlewareRegistry
+from strands.models import ModelCapabilities, ModelInfo
 from strands.telemetry.metrics import EventLoopMetrics
 from strands.telemetry.tracer import Tracer
 from strands.tools.registry import ToolRegistry
@@ -503,6 +504,89 @@ async def test_event_loop_accepts_json_text_on_forced_retry(mock_agent, agenerat
     exp_result = ProductModel(title="Book", price=19.99, in_stock=True)
     tru_results = [event["structured_output"] for event in events if isinstance(event, StructuredOutputEvent)]
     assert tru_results == [exp_result]
+    stop_event = next(event for event in events if isinstance(event, EventLoopStopEvent))
+    assert stop_event["stop"][0] == "end_turn"
+    assert stop_event["stop"][5] == exp_result
+
+
+class Inventory(BaseModel):
+    """A model with a dict field, which native output cannot represent."""
+
+    counts: dict[str, int]
+
+
+_JSON_TEXT = {ProductModel: '{"title": "Book", "price": 19.99, "in_stock": true}', Inventory: '{"counts": {"a": 1}}'}
+
+
+def _native_output_model(native_structured_output=True, allows_tool_calls=True):
+    return Mock(
+        _supports_structured_output=True,
+        _native_output_allows_tool_calls=allows_tool_calls,
+        model_info=ModelInfo(capabilities=ModelCapabilities(native_structured_output=native_structured_output)),
+    )
+
+
+@pytest.mark.parametrize(
+    ("model", "output_model", "exp_first_structured_output_model"),
+    [
+        (_native_output_model(), ProductModel, ProductModel),
+        (_native_output_model(native_structured_output=None), ProductModel, None),
+        (_native_output_model(allows_tool_calls=False), ProductModel, None),
+        (_native_output_model(), Inventory, None),
+    ],
+    ids=["native", "native_unknown", "native_rules_out_tools", "unrepresentable_schema"],
+)
+@pytest.mark.asyncio
+async def test_first_attempt_uses_native_output_when_the_model_supports_it(
+    mock_agent, agenerator, alist, model, output_model, exp_first_structured_output_model
+):
+    structured_output_context = StructuredOutputContext(structured_output_model=output_model)
+    mock_agent.model = model
+    model.stream.side_effect = [
+        agenerator(
+            [
+                {"contentBlockDelta": {"delta": {"text": "Here is the answer"}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "end_turn"}},
+            ]
+        ),
+        agenerator(
+            [
+                {"contentBlockDelta": {"delta": {"text": _JSON_TEXT[output_model]}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "end_turn"}},
+            ]
+        ),
+    ]
+
+    await alist(
+        event_loop_cycle(agent=mock_agent, invocation_state={}, structured_output_context=structured_output_context)
+    )
+
+    tru_structured_output_models = [call.kwargs.get("structured_output_model") for call in model.stream.call_args_list]
+    assert tru_structured_output_models == [exp_first_structured_output_model, output_model]
+
+
+@pytest.mark.asyncio
+async def test_event_loop_accepts_json_text_on_native_first_attempt(mock_agent, agenerator, alist):
+    """A first attempt sent with native output ends with the result as JSON text, without a forced retry."""
+    structured_output_context = StructuredOutputContext(structured_output_model=ProductModel)
+    mock_agent.model = _native_output_model()
+    mock_agent.model.stream.return_value = agenerator(
+        [
+            {"contentBlockDelta": {"delta": {"text": '{"title": "Book", "price": 19.99, "in_stock": true}'}}},
+            {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
+        ]
+    )
+
+    events = await alist(
+        event_loop_cycle(agent=mock_agent, invocation_state={}, structured_output_context=structured_output_context)
+    )
+
+    mock_agent.model.stream.assert_called_once()
+    assert not structured_output_context.force_attempted
+    exp_result = ProductModel(title="Book", price=19.99, in_stock=True)
     stop_event = next(event for event in events if isinstance(event, EventLoopStopEvent))
     assert stop_event["stop"][0] == "end_turn"
     assert stop_event["stop"][5] == exp_result

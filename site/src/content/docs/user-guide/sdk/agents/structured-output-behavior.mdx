@@ -231,6 +231,14 @@ that native structured output can't represent, such as one with
 <Syntax py="dict" ts="record" plain />, tuple, or untyped fields, goes straight to that
 best-effort retry, and Strands warns about it.
 
+In Python, the Amazon Bedrock provider doesn't wait for the retry. When the shared model
+info marks a model as supporting native structured output, Strands asks for it from the
+first model call, and the model returns the object as JSON text instead of calling the
+structured output tool. The model can still call your other tools first. A native
+structured output request sends your schema once, in the output configuration, and leaves
+the structured output tool out, so tool rules such as limits on input field names don't
+apply to it. If the reply doesn't validate, the retry above runs as usual.
+
 <Tabs>
 <Tab label="Python">
 
