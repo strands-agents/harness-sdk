@@ -1,9 +1,12 @@
 ---
 title: Bedrock Prompt Caching
 description: 'Cache system prompts, tools, and messages with Amazon Bedrock in Strands to cut token cost and latency, using automatic or manual cache point placement.'
+languages: [Python, TypeScript, Rust]
 sourceLinks:
   - path: strands-py/src/strands/models/bedrock.py
   - path: strands-ts/src/models/bedrock.ts
+  - path: strands-rs/strands/src/models/bedrock/format.rs
+  - path: strands-rs/strands/src/models/model.rs
 ---
 
 Cache the static parts of your requests to Amazon Bedrock, such as a fixed system prompt or a set of tool definitions, so the model reuses them across calls instead of reprocessing them each time. This cuts token usage and latency on repeated requests. This page covers caching system prompts, tools, and messages on the [Amazon Bedrock](./amazon-bedrock) provider.
@@ -20,11 +23,18 @@ For OpenAI models on Amazon Bedrock, which Strands caches with cache points thro
 
 Cache system prompts that remain static across multiple requests. This is useful when your system prompt contains no variables, timestamps, or dynamic content, exceeds the minimum cacheable token threshold for your model, and you make multiple requests with the same system prompt.
 
-With <Syntax py="cache_config" ts="cacheConfig" /> set to the `auto` (or `anthropic`) strategy, Strands caches the system prompt **by default**: it appends a cache point at the end of the system prompt on every request, so repeated calls with the same static system prefix (including fresh agents that share a system prompt) read it from cache. A system prompt that changes on every request never produces a cache read, so the added cache write is a small extra cost with no offsetting saving; opt out by setting <Syntax py="system_prompt_ttl=False" ts="systemPromptTTL: false" /> when the system prompt is dynamic. This disables only the auto-injected system point, and tool and message caching are unaffected. A cache point you place by hand anywhere in the system prompt is honored as-is, and no second point is added.
+With <Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> set to the
+`auto` (or `anthropic`) strategy, Strands caches the system prompt by default.
+Opt out for a dynamic system prompt with
+<Syntax py="system_prompt_ttl=False" ts="systemPromptTTL: false"
+rs="system_prompt_ttl(false)" />. This disables only the auto-injected system
+point; tool and message caching are unaffected.
 
 The auto-injected system cache point inherits the TTL you configured, so setting one `ttl` gives every cache point in the request the same duration. Bedrock requires TTLs to be non-increasing across the tool definitions, the system prompt, and the messages, and rejects a request where a longer TTL follows a shorter one.
 
-The example below places the cache point by hand for fine-grained control. With <Syntax py="cache_config" ts="cacheConfig" /> you do not need to: the point is added for you.
+The example below places the cache point by hand for fine-grained control. With
+<Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> you do not need
+to: the point is added for you.
 
 <Tabs>
 <Tab label="Python">
@@ -58,6 +68,12 @@ print(f"Cache read tokens: {response2.metrics.accumulated_usage.get('cacheReadIn
 
 ```typescript
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock-prompt-caching.ts:system_prompt_caching_full"
+```
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/model-providers/bedrock-prompt-caching.rs:system_prompt_caching"
 ```
 </Tab>
 </Tabs>
@@ -117,6 +133,15 @@ Pass a TTL to set that duration, or `false` to turn that part off. A `ttl` on `c
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock-prompt-caching.ts:tool_caching_full"
 ```
 </Tab>
+<Tab label="Rust">
+
+`CacheConfig` controls tool, system prompt, and message caching independently.
+Pass `false` to disable a section or a TTL such as `"1h"` to override it.
+
+```rust
+--8<-- "user-guide/sdk/model-providers/bedrock-prompt-caching.rs:tool_caching"
+```
+</Tab>
 </Tabs>
 
 ## Messages Caching
@@ -129,7 +154,11 @@ Place your cache point *ahead* of content that changes on every call, such as re
 
 **Option A: Automatic Cache Strategy (Claude and Amazon Nova models)**
 
-Enable automatic cache point management for agent workflows with multi-turn conversations. On Claude, the SDK automatically places a cache point at the end of the last user message to maximize cache hits without requiring manual management (Amazon Nova differs, see below). The same <Syntax py="cache_config" ts="cacheConfig" /> also caches the system prompt by default (see [System Prompt Caching](#system-prompt-caching)), so a multi-turn conversation reuses both the static system prefix and the accumulated conversation context.
+Enable automatic cache point management for agent workflows with multi-turn
+conversations. The same
+<Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> also caches the
+system prompt by default, so a multi-turn conversation reuses both the static
+system prefix and the accumulated conversation context.
 
 <Tabs>
 <Tab label="Python">
@@ -171,13 +200,27 @@ print(f"Cache read tokens: {response2.metrics.accumulated_usage.get('cacheReadIn
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock-prompt-caching.ts:automatic_cache_strategy"
 ```
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/model-providers/bedrock-prompt-caching.rs:automatic_cache_strategy"
+```
+</Tab>
 </Tabs>
 
-<Syntax py="messages_ttl" ts="messagesTTL" /> controls this cache point: set it to `False` (`false`) to turn it off, or to a TTL string such as `"5m"` to set its duration. Left unset, it takes the duration from `ttl`.
+<Syntax py="messages_ttl" ts="messagesTTL" rs="messages_ttl" /> controls this
+cache point: set it to `False` (`false`) to turn it off, or to a TTL string such
+as `"5m"` to set its duration. Left unset, it takes the duration from `ttl`.
 
 > **Note**: Cache misses occur if you intentionally modify past conversation context (e.g., summarization or editing previous messages).
 
-**Amazon Nova**: Nova takes a cache point only directly after text, takes none on tool definitions, and takes no TTL, so <Syntax py="tools_ttl" ts="toolsTTL" /> has no effect and a TTL duration is ignored. Setting <Syntax py="system_prompt_ttl" ts="systemPromptTTL" /> or <Syntax py="messages_ttl" ts="messagesTTL" /> to `False` (`false`) still turns that part off. It also reads a cache entry only at a position an earlier request marked too. The SDK therefore places Nova's conversation cache points differently:
+**Amazon Nova**: Nova takes a cache point only directly after text, takes none
+on tool definitions, and takes no TTL, so
+<Syntax py="tools_ttl" ts="toolsTTL" rs="tools_ttl" /> has no effect and a TTL
+duration is ignored. Setting
+<Syntax py="system_prompt_ttl" ts="systemPromptTTL" rs="system_prompt_ttl" /> or
+<Syntax py="messages_ttl" ts="messagesTTL" rs="messages_ttl" /> to `False`
+(`false`) still turns that part off.
 
 - A cache point goes after the last text block of each of the last three user messages that have text, so a new turn repeats the positions the previous turn wrote. During a tool loop the points stay where they are.
 - A cache point you place in the last user message counts as one of the three. Nova takes it only directly after text, so it moves back to the nearest text block ahead of it, or is replaced by automatic placement when no text is ahead of it.
@@ -228,6 +271,12 @@ print(f"Cache read tokens: {response2.metrics.accumulated_usage.get('cacheReadIn
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock-prompt-caching.ts:messages_caching_full"
 ```
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/model-providers/bedrock-prompt-caching.rs:messages_caching"
+```
+</Tab>
 </Tabs>
 
 ## Cache Metrics
@@ -268,6 +317,14 @@ Cache statistics are included in `modelMetadataEvent.usage` during streaming:
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock-prompt-caching_imports.ts:basic_default_imports"
 
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock-prompt-caching.ts:cache_metrics"
+```
+</Tab>
+<Tab label="Rust">
+
+Cache statistics are available on the result's accumulated usage:
+
+```rust
+--8<-- "user-guide/sdk/model-providers/bedrock-prompt-caching.rs:cache_metrics"
 ```
 </Tab>
 </Tabs>

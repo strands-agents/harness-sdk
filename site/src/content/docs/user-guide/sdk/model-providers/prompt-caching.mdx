@@ -2,9 +2,12 @@
 title: Prompt caching
 description: "How Strands caches tools, system prompts, and messages on model providers with explicit or implicit prompt caching, and where caching falls short today."
 tags: [caching]
+languages: [Python, TypeScript, Rust]
 sourceLinks:
   - path: strands-py/src/strands/injection/_message_injection.py
   - path: strands-ts/src/injection/message-injection.ts
+  - path: strands-rs/strands/src/models/model.rs
+  - path: strands-rs/strands/src/models/bedrock/format.rs
 ---
 
 Prompt caching lets a model provider reuse the parts of a request it has already
@@ -48,6 +51,12 @@ agent = Agent(model=model)
 --8<-- "user-guide/sdk/model-providers/prompt-caching_imports.ts:explicit_cache_config_imports"
 
 --8<-- "user-guide/sdk/model-providers/prompt-caching.ts:explicit_cache_config"
+```
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/model-providers/prompt-caching.rs:explicit_cache_config"
 ```
 </Tab>
 </Tabs>
@@ -107,18 +116,19 @@ Amazon Bedrock documents only implicit caching for these models on Converse. In 
 loop, the later user messages hold only tool results and injected text, so each call
 reads the tools, the system prompt, and the first user message from the cache and writes
 the tool-loop turns again. To cache those turns too, use the Responses API through
-<Syntax py="OpenAIResponsesModel" ts="OpenAIModel" /> with Bedrock Mantle and a cache
-configuration. If Converse refuses the points, Strands resends the request without them,
-logs a warning, and sends none for that model in that region for the rest of the process.
+<Syntax py="OpenAIResponsesModel" ts="OpenAIModel" rs="OpenAIModel" /> with Bedrock
+Mantle and a cache configuration. If Converse refuses the points, Strands resends the
+request without them, logs a warning, and sends none for that model in that region for
+the rest of the process.
 
 Converse rejects cache points for GPT-5.5 and earlier, `gpt-oss`, and xAI models with an
 `AccessDeniedException`, so don't place them by hand or use the
-<Syntax py='"anthropic"' ts="'anthropic'" /> strategy with them; `auto` places none.
-These models, and GPT-5.6 and later without a cache configuration, rely on implicit
-caching, so the injection gap above applies: with a context injector that fires on every
-model call, every call writes to the cache and none reads from it. On GPT-5.6 and later,
-writes cost 1.25 times the input rate. To stay on Converse without paying for writes that
-are never read, turn implicit caching off:
+<Syntax py='"anthropic"' ts="'anthropic'" rs="CacheStrategy::Anthropic" />
+strategy with them; `auto` places none. These models, and GPT-5.6 and later without a
+cache configuration, rely on implicit caching, so the injection gap above applies: with
+a context injector that fires on every model call, every call writes to the cache and
+none reads from it. On GPT-5.6 and later, writes cost 1.25 times the input rate. To stay
+on Converse without paying for writes that are never read, turn implicit caching off:
 
 <Tabs>
 <Tab label="Python">
@@ -142,6 +152,12 @@ agent = Agent(model=model)
 --8<-- "user-guide/sdk/model-providers/prompt-caching_imports.ts:converse_implicit_caching_off_imports"
 
 --8<-- "user-guide/sdk/model-providers/prompt-caching.ts:converse_implicit_caching_off"
+```
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/model-providers/prompt-caching.rs:converse_implicit_caching_off"
 ```
 </Tab>
 </Tabs>

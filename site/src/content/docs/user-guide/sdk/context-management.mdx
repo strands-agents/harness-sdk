@@ -1,10 +1,12 @@
 ---
 title: Context management
 description: "How the ContextManager keeps your agent's context window in bounds as conversations grow and tool results accumulate."
+languages: [Python, TypeScript, Rust]
 tags: [conversation-management, token-management]
 sourceLinks:
   - path: strands-py/src/strands/_context_manager/context_manager.py
   - path: strands-ts/src/context-manager/context-manager.ts
+  - path: strands-rs/strands/src/context_manager/context_manager.rs
 addedDate: 2026-06-12
 ---
 
@@ -12,11 +14,21 @@ As conversations grow, your agent's context window fills with messages, tool res
 
 The SDK ships context management that works out of the box. Pick a mode and the SDK wires up an ordered strategy pipeline with tuned defaults.
 
-You can continue using [conversation managers](./agents/conversation-management) and [ContextOffloader](./plugins/context-offloader) while evaluating the `ContextManager` strategy API. See [Migrating to the strategy API](#migrating-to-the-strategy-api) for optional migration examples.
+You can continue using [conversation managers](./agents/conversation-management)
+while evaluating the `ContextManager` strategy API. Python and TypeScript can
+also continue using [ContextOffloader](./plugins/context-offloader). See
+[Migrating to the strategy API](#migrating-to-the-strategy-api) for optional
+migration examples.
 
 ## Quickstart
 
-Pass <Syntax py='context_manager="auto"' ts='contextManager: "auto"' /> and the SDK manages context in the background:
+Pass
+<Syntax
+  py='context_manager="auto"'
+  ts='contextManager: "auto"'
+  rs=".context_manager(ContextManagerStrategy::Auto)"
+/>
+and the SDK manages context in the background:
 
 <Tabs>
 <Tab label="Python">
@@ -35,32 +47,52 @@ agent = Agent(context_manager="auto")
 --8<-- "user-guide/sdk/context-management.ts:basic"
 ```
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/context-management.rs:basic"
+```
+</Tab>
 </Tabs>
 
 ## How it works
 
-The <Syntax py="context_manager" ts="contextManager" /> parameter is a first-class agent parameter, not a plugin. It creates a `ContextManager` that owns all context reduction for the agent.
+The <Syntax py="context_manager" ts="contextManager" rs="context_manager" /> parameter
+is a first-class agent parameter, not a plugin. It creates a `ContextManager` that
+owns all context reduction for the agent.
 
 The ContextManager runs strategies as an ordered pipeline. Each strategy sees the output of the previous one. The SDK always appends an emergency truncation strategy as the final step, which only fires when the window is still overflowing after all other strategies have run.
 
-An archive stores all message content on arrival as JSON, before any strategy acts. Truncated or summarized content is preserved and retrievable on demand through the `retrieve_context` tool, registered by default.
+An archive stores all message content on arrival as JSON, before any strategy
+acts. Truncated or summarized content is preserved and retrievable on demand
+through the `retrieve_context` tool, registered by default.
 
-When <Syntax py="context_manager" ts="contextManager" /> is set, any co-provided <Syntax py="conversation_manager" ts="conversationManager" /> is ignored. The ContextManager owns overflow recovery and proactive compression internally.
+When <Syntax py="context_manager" ts="contextManager" rs="context_manager" /> is set,
+any co-provided
+<Syntax py="conversation_manager" ts="conversationManager" rs="conversation_manager" />
+is ignored. The ContextManager owns overflow recovery and proactive compression
+internally.
 
 ## Choosing a mode
 
-| Value | Behavior |
-|-------|----------|
-| `"auto"` | Background compression with tuned defaults. No model involvement. |
-| `"agentic"` | Model-driven: the model manages its own context. Experimental. |
+| Mode | Behavior |
+|------|----------|
+| Automatic | Background compression with tuned defaults. No model involvement. |
+| Agentic | Model-driven: the model manages its own context. Experimental. |
 | Custom config | Full control over the strategy pipeline, targets, and conditions. |
-| `false` | No context management. Overflow errors propagate directly. |
+| Disabled | No context management. Overflow errors propagate directly. |
 
-See [Built-in Modes](./context-management/built-in-modes) for details on `"auto"` and `"agentic"`. See [Custom Strategies](./context-management/custom-strategies) to build your own pipeline. See [Strategy Presets](./context-management/presets) for named shorthand configurations.
+See [Built-in Modes](./context-management/built-in-modes) for automatic,
+agentic, and disabled configuration in each language. See
+[Custom Strategies](./context-management/custom-strategies) to build your own
+pipeline. See [Strategy Presets](./context-management/presets) for named
+shorthand configurations.
 
 ## Storage backends
 
-The `ContextManager` uses in-memory archive storage by default. Content does not persist across process restarts. Provide a durable storage backend when the archive needs to survive restarts:
+The `ContextManager` uses in-memory archive storage by default. Content does
+not persist across process restarts. Provide a durable storage backend when the
+archive needs to survive restarts:
 
 <Tabs>
 <Tab label="Python">
@@ -83,17 +115,32 @@ archive_s3 = {"storage": S3Storage("my-bucket", prefix="agent-archive/")}
 --8<-- "user-guide/sdk/context-management.ts:storage_backends"
 ```
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/context-management.rs:storage_backends"
+```
+
+The Rust SDK currently provides in-memory and local-file storage.
+</Tab>
 </Tabs>
 
-Pass one of these archive values in your context manager configuration. See [Storage](./storage) for the full storage backend reference.
+Pass one of these <Syntax py="archive" ts="archive" rs="storage" /> values in your
+context manager configuration. See [Storage](./storage) for the full storage backend
+reference.
 
 ## Limitations
 
-**Stateful models.** Stateful models manage conversation state server-side. Setting <Syntax py="context_manager" ts="contextManager" /> with a stateful model raises an error.
+**Stateful models.** Stateful models manage conversation state server-side. Setting
+<Syntax py="context_manager" ts="contextManager" rs="context_manager" /> with a
+stateful model raises an error.
 
 ## Migrating to the strategy API
 
-If you currently use `SummarizingConversationManager`, `ContextOffloader`, or `conversation_manager`, use these examples as starting points. Review the strategy conditions and preservation settings for your workload because the strategy API does not map one-to-one to every existing option.
+If you currently use a conversation manager, use these examples as starting
+points. The Python and TypeScript tabs also cover `ContextOffloader`. Review the
+strategy conditions and preservation settings for your workload because the
+strategy API does not map one-to-one to every existing option.
 
 <Tabs>
 <Tab label="Python">
@@ -114,6 +161,15 @@ If you currently use `SummarizingConversationManager`, `ContextOffloader`, or `c
 | `new ContextOffloader({ maxResultTokens: 2500, previewTokens: 500 })` | `Offload.truncate("toolResults", { previewTokens: 500 }).when({ blockThreshold: 2500 })` |
 | `new SlidingWindowConversationManager(...)` | No exact equivalent. Use `Offload.drop` or `Offload.truncate` with utilization and preservation conditions. |
 | `contextManager: "auto"` | Unchanged |
+
+</Tab>
+<Tab label="Rust">
+
+- `SummarizingConversationManager::new(...)` becomes
+  `Offload::summarize(OffloadTarget::All, ...)`.
+- `SlidingWindowConversationManager::new(...)` has no exact equivalent. Use
+  `Offload::drop` or `Offload::truncate`.
+- `ContextManagerStrategy::Auto` is unchanged.
 
 </Tab>
 </Tabs>
@@ -159,6 +215,12 @@ The TypeScript API moved out of `@strands-agents/sdk/experimental`, and the stas
 The old names still work this release, deprecated, and are removed in the next minor. Root-package imports are the exception — they are gone now, so move those first. `contextManager: "auto"` and `contextManager: "agentic"` are unchanged.
 
 Sessions saved before the rename still resume, and keep resuming after the deprecated names are gone.
+
+</Tab>
+<Tab label="Rust">
+
+No import migration is required. The strategy API is exported from
+`strands::context_manager`.
 
 </Tab>
 </Tabs>

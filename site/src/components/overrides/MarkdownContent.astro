@@ -10,7 +10,8 @@ import PageTags from '../PageTags.astro';
 import { DEFAULT_DOC_LANGUAGES } from '../../config/languages';
 
 const { starlightRoute } = Astro.locals;
-const { languages, community, experimental, externalDocs } = starlightRoute.entry.data;
+const { languages, unsupportedLanguages, community, experimental, externalDocs } =
+  starlightRoute.entry.data;
 // Integration doc pages render without the docs sidebar (see route-middleware.ts);
 // the back strip is their route to the /integrations catalog. get-featured is
 // excepted — it renders inside the catalog rail, so the sidebar is its way back.
@@ -35,7 +36,14 @@ const coversDefaultLanguages = DEFAULT_DOC_LANGUAGES.every((language) => langArr
     )
   }
   {community && <CommunityContributionAside />}
-  {languages && !coversDefaultLanguages && <LanguageSupportAside languages={languages} />}
+  {
+    (unsupportedLanguages || (languages && !coversDefaultLanguages)) && (
+      <LanguageSupportAside
+        languages={languages && !coversDefaultLanguages ? languages : undefined}
+        unsupportedLanguages={unsupportedLanguages}
+      />
+    )
+  }
   <slot />
   <PageTags />
 </div>

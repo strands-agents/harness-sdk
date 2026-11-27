@@ -1,14 +1,18 @@
 ---
 title: Strategy Presets
 description: "Named strategy presets that expand to preconfigured Offload strategies for common context management patterns."
+languages: [Python, TypeScript, Rust]
 tags: [conversation-management, token-management]
 sourceLinks:
   - path: strands-py/src/strands/_context_manager/presets.py
   - path: strands-ts/src/context-manager/presets.ts
+  - path: strands-rs/strands/src/context_manager/presets.rs
 addedDate: 2026-09-14
 ---
 
-Named strategy presets are shorthand for preconfigured `Offload` strategies. Pass a preset name string in the strategies array instead of building the strategy by hand.
+Named strategy presets are shorthand for preconfigured `Offload` strategies. Python
+and TypeScript accept a preset name string in the strategies array. Rust accepts a
+`StrategyPresetName` variant.
 
 Preset expansions are internal defaults and may change between releases as tuning improves. The preset *name* is the stable contract. Use raw `Offload.*` strategies when you need a pinned configuration.
 
@@ -33,6 +37,23 @@ Preset expansions are internal defaults and may change between releases as tunin
 | Large tool offloading | `"largeToolOffloading"` | Truncates individual tool results over 2,500 tokens to a 1,000-token preview, eagerly on message arrival. |
 | Overflow protection | `"overflowProtection"` | Drops the oldest messages when the context window is full, keeping the 4 most recent. |
 | Stale tool cleanup | `"staleToolCleanup"` | Drops tool results more than 5 messages old. |
+| Deferred tool loading | `"deferredToolLoading"` | Defers tool schemas. |
+
+</Tab>
+<Tab label="Rust">
+
+- **Proactive summarization**:
+  `StrategyPresetName::ProactiveSummarization` summarizes the oldest 30% of
+  messages at 70% utilization.
+- **Large tool offloading**:
+  `StrategyPresetName::LargeToolOffloading` truncates tool results over 2,500
+  tokens.
+- **Overflow protection**: `StrategyPresetName::OverflowProtection` drops the
+  oldest messages at full utilization.
+- **Stale tool cleanup**: `StrategyPresetName::StaleToolCleanup` drops tool
+  results outside the newest five.
+- **Deferred tool loading**: `StrategyPresetName::DeferredToolLoading` defers
+  tool schemas until the model loads them.
 
 </Tab>
 </Tabs>
@@ -41,7 +62,9 @@ On Claude models that preserve thinking, large tool offloading keeps thinking bl
 
 ## Using presets
 
-Pass preset name strings in the <Syntax py="strategies" ts="strategies" /> array:
+Pass preset names in the
+<Syntax py="strategies" ts="strategies" rs="ContextManagerConfig::strategies" />
+array:
 
 <Tabs>
 <Tab label="Python">
@@ -65,6 +88,12 @@ agent = Agent(
 --8<-- "user-guide/sdk/context-management/presets_imports.ts:using_presets_imports"
 
 --8<-- "user-guide/sdk/context-management/presets.ts:using_presets"
+```
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/context-management/presets.rs:using_presets"
 ```
 </Tab>
 </Tabs>
@@ -99,6 +128,12 @@ agent = Agent(
 --8<-- "user-guide/sdk/context-management/presets_imports.ts:mixing_imports"
 
 --8<-- "user-guide/sdk/context-management/presets.ts:mixing"
+```
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/context-management/presets.rs:mixing"
 ```
 </Tab>
 </Tabs>

@@ -2,9 +2,12 @@
 title: Context Estimation
 description: "How the SDK estimates token counts, context window utilization, and context window limits."
 tags: [conversation-management, token-management]
+languages: [Python, TypeScript, Rust]
 sourceLinks:
   - path: strands-py/src/strands/models/model.py
   - path: strands-ts/src/models/model.ts
+  - path: strands-rs/strands/src/models/model.rs
+  - path: strands-rs/strands/src/models/model_info.rs
 addedDate: 2026-09-14
 ---
 
@@ -12,7 +15,9 @@ The SDK estimates how much of the model's context window is in use so it can tri
 
 ## Context window limit
 
-The threshold check requires the model's context window size. The SDK auto-populates <Syntax py="context_window_limit" ts="contextWindowLimit" /> from the shared model info for known models.
+The threshold check requires the model's context window size. The SDK auto-populates
+<Syntax py="context_window_limit" ts="contextWindowLimit"
+rs="context_window_limit" /> from the shared model info for known models.
 
 <Tabs>
 <Tab label="Python">
@@ -36,10 +41,23 @@ Override it manually for models not in the [shared model info](https://github.co
 --8<-- "user-guide/sdk/context-management/context-estimation.ts:context_window_limit"
 ```
 </Tab>
+<Tab label="Rust">
+
+Override it manually for models not in the
+shared model info:
+
+```rust
+--8<-- "user-guide/sdk/context-management/context-estimation.rs:context_window_limit"
+```
+</Tab>
 </Tabs>
 
 :::caution[Inaccurate compression with default fallback]
-If <Syntax py="context_window_limit" ts="contextWindowLimit" /> is not set and the model ID is not in the shared model info, the SDK falls back to a default of 200,000 tokens. When the actual context window is significantly different, compression thresholds will not behave correctly.
+If <Syntax py="context_window_limit" ts="contextWindowLimit"
+rs="context_window_limit" /> is not set and the model ID is not in the shared
+model info, the SDK falls back to a default of 200,000 tokens. When the actual
+context window is significantly different, compression thresholds will not
+behave correctly.
 :::
 
 See [Model info](../model-providers/index.mdx#model-info) for how the SDK resolves this and other facts about the model.
@@ -48,15 +66,30 @@ See [Model info](../model-providers/index.mdx#model-info) for how the SDK resolv
 
 The agent estimates input tokens using the following strategy:
 
-1. **Known baseline**: reads <Syntax py="input_tokens + output_tokens" ts="inputTokens + outputTokens" /> from the last assistant message's usage metadata
-2. **Delta estimation**: estimates tokens for new messages added since that baseline using the model's <Syntax py="count_tokens()" ts="countTokens()" /> method
-3. **Cold start fallback**: when no prior usage metadata exists (first call or after session restore), estimates all messages via <Syntax py="count_tokens()" ts="countTokens()" />
+1. **Known baseline**: reads
+   <Syntax py="input_tokens + output_tokens" ts="inputTokens + outputTokens"
+   rs="input_tokens + output_tokens" /> from the last assistant message's usage
+   metadata
+2. **Delta estimation**: estimates tokens for new messages added since that
+   baseline using the model's
+   <Syntax py="count_tokens()" ts="countTokens()" rs="count_tokens()" /> method
+3. **Cold start fallback**: when no prior usage metadata exists (first call or
+   after session restore), estimates all messages via
+   <Syntax py="count_tokens()" ts="countTokens()" rs="count_tokens()" />
 
-The <Syntax py="count_tokens()" ts="countTokens()" /> method uses a character-based heuristic by default (characters / 4 for text, characters / 2 for JSON). Some model providers support native token counting APIs for exact counts. For an example in both SDKs, see [Amazon Bedrock token counting](../model-providers/amazon-bedrock/#token-counting).
+The <Syntax py="count_tokens()" ts="countTokens()" rs="count_tokens()" /> method
+uses a character-based heuristic by default (characters / 4 for text,
+characters / 2 for JSON). Some model providers support native token counting
+APIs for exact counts. See
+[Amazon Bedrock token counting](../model-providers/amazon-bedrock/#token-counting).
 
 ## Utilization estimation
 
-The Model base class provides an <Syntax py="estimate_utilization(input_tokens)" ts="estimateUtilization(inputTokens)" /> method that computes the fraction of the context window consumed by a given input token count:
+The Model base class provides an
+<Syntax py="estimate_utilization(input_tokens)"
+ts="estimateUtilization(inputTokens)"
+rs="estimate_utilization(input_tokens)" /> method that computes the fraction of
+the context window consumed by a given input token count:
 
 <Tabs>
 <Tab label="Python">
@@ -76,8 +109,18 @@ ratio = model.estimate_utilization(
 --8<-- "user-guide/sdk/context-management/context-estimation.ts:utilization"
 ```
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/context-management/context-estimation.rs:utilization"
+```
+</Tab>
 </Tabs>
 
-The method divides <Syntax py="input_tokens" ts="inputTokens" /> by the model's <Syntax py="context_window_limit" ts="contextWindowLimit" />, falling back to the 200,000 default with a warning when not configured. A return value above 1.0 means overflow.
+The method divides <Syntax py="input_tokens" ts="inputTokens"
+rs="input_tokens" /> by the model's
+<Syntax py="context_window_limit" ts="contextWindowLimit"
+rs="context_window_limit" />, falling back to the 200,000 default with a warning
+when not configured. A return value above 1.0 means overflow.
 
 Both the built-in [context management modes](./built-in-modes) and the [conversation managers](../agents/conversation-management) use this internally for compression decisions. You can also call it directly when building custom logic.

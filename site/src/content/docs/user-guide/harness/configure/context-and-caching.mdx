@@ -1,10 +1,14 @@
 ---
 title: Manage context and caching
-description: "Strands harness manages the context window and offloads bulky tool results as tasks grow, and caches the reused parts of each request where the provider allows."
+description: >-
+  Strands harness manages the context window and offloads bulky tool results as
+  tasks grow, and caches the reused parts of each request where the provider allows.
+languages: [Python, TypeScript, Rust]
 sourceLinks:
   - path: harness-py/src/strands_harness/agent.py
   - path: harness-py/src/strands_harness/models.py
   - path: harness-ts/src/agent.ts
+  - path: harness-rs/strands-harness/src/agent.rs
 sidebar:
   label: "Manage context and caching"
 ---
@@ -16,13 +20,15 @@ are on by default and need no configuration for the common case.
 
 ## Context management
 
-With `context_manager` on, Strands harness keeps the relevant history in the model's window,
-summarizing older turns as the conversation grows so a long task does not overflow the
-context. It also offloads bulky tool results: each is replaced with a short preview and a
-reference, and the full content stays in the context manager's archive, where the agent reads
-it back with the `retrieve_context` tool when it actually needs it.
+With context management on, Strands harness keeps the relevant history in the
+model's window, summarizing older turns as the conversation grows so a long task does
+not overflow the context. It also offloads bulky tool results: each is replaced with a
+short preview and a reference, and the full content stays in the context manager's
+archive. The agent reads it back with the `retrieve_context` tool when it needs it.
 
-The option takes `"auto"` (the default), `"agentic"`, or off:
+In Python and TypeScript, the option takes `"auto"` (the default), `"agentic"`,
+or an off value. Rust uses `ContextManagerStrategy::Auto`,
+`ContextManagerStrategy::Agentic`, or `ContextManagerStrategy::Disabled`:
 
 <Tabs>
   <Tab label="Strands harness">
@@ -39,6 +45,11 @@ The option takes `"auto"` (the default), `"agentic"`, or off:
         import { createHarness } from '@strands-agents/harness'
 
         const agent = await createHarness({ contextManager: 'agentic' })
+        ```
+      </Tab>
+      <Tab label="Rust">
+        ```rust
+        --8<-- "user-guide/harness/configure/context-and-caching.rs:harness_context"
         ```
       </Tab>
     </Tabs>
@@ -66,14 +77,20 @@ The option takes `"auto"` (the default), `"agentic"`, or off:
         const agent = new Agent({ conversationManager })
         ```
       </Tab>
+      <Tab label="Rust">
+        ```rust
+        --8<-- "user-guide/harness/configure/context-and-caching.rs:sdk_context"
+        ```
+      </Tab>
     </Tabs>
   </Tab>
 </Tabs>
 
-`"auto"` and `"agentic"` select the Strands Harness SDK's context-management strategy; both
-offload bulky tool results. Turning context management off (`False`/`null`, or `off` on the CLI)
-disables offloading too, so the full history stays in the window and you own the size of
-it.
+The auto and agentic choices select the Strands Harness SDK's context-management
+strategy; both offload bulky tool results. Turning context management off
+(`False`/`null` in Python and TypeScript,
+`ContextManagerStrategy::Disabled` in Rust, or `off` on the CLI) disables
+offloading too, so the full history stays in the window and you own its size.
 
 When a [session](../sessions/) is active, offloaded artifacts
 persist under the session directory; without a session they stay in memory and do not
@@ -88,21 +105,22 @@ conversation is cheaper and faster to process each turn. It is on by default.
 
 How caching reaches the provider depends on the provider:
 
-- On Amazon Bedrock and Anthropic direct, Strands harness configures cache points and cached tool
-  definitions.
-- On OpenAI and bedrock-mantle, Strands harness sends a per-session cache key (when a session is
-  active) and, on GPT-5.6+ models listed in the SDK model info, places cache points ahead of the
-  per-turn memory, todo, and environment context, so the conversation prefix stays cached across
-  turns.
-- On Google, caching happens automatically server-side, so there is nothing for Strands harness to
-  configure.
+- On Amazon Bedrock and Anthropic direct, Strands harness configures cache points
+  and cached tool definitions.
+- On OpenAI and bedrock-mantle, Strands harness sends a per-session cache key when
+  a session is active. On GPT-5.6+ models listed in the SDK model info, it also
+  places cache points ahead of the per-turn memory, todo, and environment context.
+- On Google, caching happens automatically server-side, so there is nothing for
+  Strands harness to configure.
 
-On models with only implicit caching, such as OpenAI GPT-5.5 and earlier on the Amazon Bedrock
-Converse API, the context Strands harness injects each turn changes the request and breaks the
-cache. Strands harness places cache points for GPT-5.6 and later on Converse. See
+On models with only implicit caching, such as OpenAI GPT-5.5 and earlier on the
+Amazon Bedrock Converse API, the context Strands harness injects each turn changes
+the request and breaks the cache. Strands harness places cache points for GPT-5.6
+and later on Converse. See
 [Prompt caching: known gaps](../../../sdk/model-providers/prompt-caching/#known-gaps).
 
-Pass `caching` off to disable what Strands harness configures:
+Set `caching` to `False`/`false` to disable what Strands harness configures
+(`None`/`null` also disables it in Python and TypeScript):
 
 <Tabs>
   <Tab label="Strands harness">
@@ -119,6 +137,11 @@ Pass `caching` off to disable what Strands harness configures:
         import { createHarness } from '@strands-agents/harness'
 
         const agent = await createHarness({ caching: false })
+        ```
+      </Tab>
+      <Tab label="Rust">
+        ```rust
+        --8<-- "user-guide/harness/configure/context-and-caching.rs:harness_caching"
         ```
       </Tab>
     </Tabs>
@@ -148,15 +171,21 @@ Pass `caching` off to disable what Strands harness configures:
         const agent = new Agent({ model: bedrockModel })
         ```
       </Tab>
+      <Tab label="Rust">
+        ```rust
+        --8<-- "user-guide/harness/configure/context-and-caching.rs:sdk_caching"
+        ```
+      </Tab>
     </Tabs>
   </Tab>
 </Tabs>
 
-Turning caching off has no effect where caching is automatic. Enabling caching explicitly
-on a pre-built `Model` instance is ignored with a warning, because Strands harness cannot know the
-instance's provider: configure caching on the instance itself in that case. For the
-provider-side details, see
-[Amazon Bedrock prompt caching](../../../sdk/model-providers/amazon-bedrock-prompt-caching/).
+Turning caching off has no effect where caching is automatic. Enabling caching
+explicitly on a pre-built `Model` instance is ignored with a warning, because
+Strands harness cannot know the instance's provider. Configure caching on the
+instance itself in that case. For the provider-side details, see
+[Amazon Bedrock prompt
+caching](../../../sdk/model-providers/amazon-bedrock-prompt-caching/).
 For which models take cache points and where caching falls short, see
 [Prompt caching](../../../sdk/model-providers/prompt-caching/).
 
