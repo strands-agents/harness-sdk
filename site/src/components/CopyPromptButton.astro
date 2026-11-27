@@ -11,23 +11,30 @@ import {
   EVALS_SKILLS_PROMPT,
   HARNESS_QUICKSTART_PROMPT,
   PYTHON_QUICKSTART_PROMPT,
+  RUST_QUICKSTART_PROMPT,
   TYPESCRIPT_QUICKSTART_PROMPT,
 } from '../data/quickstart-prompts'
 
 interface Props {
-  language: 'python' | 'typescript' | 'harness' | 'evals-skills'
+  language: 'python' | 'typescript' | 'rust' | 'harness' | 'evals-skills'
 }
 
 const PROMPTS = {
   python: PYTHON_QUICKSTART_PROMPT,
   typescript: TYPESCRIPT_QUICKSTART_PROMPT,
+  rust: RUST_QUICKSTART_PROMPT,
   'harness': HARNESS_QUICKSTART_PROMPT,
   'evals-skills': EVALS_SKILLS_PROMPT,
 } as const
 
 const { language } = Astro.props
 const prompt = PROMPTS[language]
-const asksLanguage = language === 'harness'
+const promptSetup =
+  language === 'harness'
+    ? 'ask which path, language, and model provider you want'
+    : language === 'rust'
+      ? 'use Amazon Bedrock for the first agent'
+      : 'ask which model provider you want'
 ---
 
 <div class="copy-prompt not-content" data-copy-prompt data-language={language}>
@@ -38,9 +45,7 @@ const asksLanguage = language === 'harness'
       'install strands-agents-evals and set up its skills in that assistant.'
     ) : (
       <>
-        walk you through this page, ask which{' '}
-        {asksLanguage ? 'path, language, and model provider' : 'model provider'} you want, and
-        offer to set up the Strands MCP server.
+        walk you through this page, {promptSetup}, and offer to set up the Strands MCP server.
       </>
     )}
   </div>

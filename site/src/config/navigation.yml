@@ -117,6 +117,7 @@ products:
     languages:
       - Python
       - TypeScript
+      - Rust
     pages:
       - label: Overview
         href: /docs/user-guide/harness/
@@ -134,6 +135,7 @@ products:
     languages:
       - Python
       - TypeScript
+      - Rust
     pages:
       - label: Overview
         href: /docs/user-guide/sdk/
@@ -266,12 +268,14 @@ sidebar:
         items:
           - label: "Overview"
             slug: docs/user-guide/sdk
-          # Both language quickstarts carry the same label; the sidebar shows
-          # only the one matching the header language toggle (see Sidebar.astro).
+          # Language quickstarts carry the same label; the sidebar shows only
+          # the one matching the header language toggle (see Sidebar.astro).
           - label: "Quickstart"
             slug: docs/user-guide/sdk/quickstart/python
           - label: "Quickstart"
             slug: docs/user-guide/sdk/quickstart/typescript
+          - label: "Quickstart"
+            slug: docs/user-guide/sdk/quickstart/rust
           - docs/user-guide/build-with-ai
       - label: Migrate
         items:
@@ -547,12 +551,14 @@ sidebar:
       - label: Reference
         items:
           - docs/user-guide/sdk/versioning-and-support
-          # Both API references carry the same label; the sidebar shows only the
+          # API references carry the same label; the sidebar shows only the
           # one matching the header language toggle (see Sidebar.astro).
           - label: "API reference"
             slug: docs/api/python
           - label: "API reference"
             slug: docs/api/typescript
+          - label: "API reference"
+            slug: docs/api/rust
 
   - label: Shell
     items:
@@ -783,6 +789,9 @@ github:
         - label: TypeScript SDK
           href: https://github.com/strands-agents/harness-sdk/tree/main/strands-ts
           icon: TS
+        - label: Rust SDK
+          href: https://github.com/strands-agents/harness-sdk/tree/main/strands-rs
+          icon: RS
     - title: Strands
       links:
         - label: Evals
