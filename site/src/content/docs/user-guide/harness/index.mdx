@@ -1,9 +1,6 @@
 ---
 title: Strands harness
-description: >-
-  Strands harness is a fully assembled agent harness built on the Strands
-  Harness SDK, with benchmarked defaults for tools, memory, and context.
-languages: [Python, TypeScript, Rust]
+description: "Strands harness is a state-of-the-art, fully assembled agent harness built on the Strands Harness SDK. One import gives you an optimized, ready-to-work agent with benchmarked defaults."
 sourceLinks:
   - path: harness-py/src/strands_harness/agent.py
   - path: harness-ts/src/agent.ts
@@ -16,7 +13,7 @@ sidebar:
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components'
 
-**Strands harness** is a fully assembled harness you can use with one import. It
+**Strands harness** is a state-of-the-art, fully assembled harness you can use in one import. It
 comes with benchmarked defaults for tools, context management, sessions, memory, and hooks,
 plus a tuned system prompt, so you start with an optimized agent instead of assembling an
 agent harness yourself piece by piece.
@@ -45,8 +42,13 @@ You do not have to pass anything. Agents get shell, file tools, and web access o
     ```
   </Tab>
   <Tab label="Rust">
+    Build the default with
+    [`create_harness`](https://docs.rs/strands-harness/latest/strands_harness/fn.create_harness.html)
+    and customize it through
+    [`HarnessAgentOptions`](https://docs.rs/strands-harness/latest/strands_harness/struct.HarnessAgentOptions.html).
+
     ```bash
-    cargo add strands-harness
+    cargo add strands-harness strands
     cargo add tokio --features macros,rt-multi-thread
     ```
 
@@ -57,30 +59,25 @@ You do not have to pass anything. Agents get shell, file tools, and web access o
 </Tabs>
 
 Amazon Bedrock is the default. See [choose a model](./configure/model/) to select
-another provider. The Rust developer preview supports Amazon Bedrock, Anthropic,
-OpenAI, and Amazon Bedrock Mantle; use the
-[Rust API reference](../../api/rust/) for its provider details.
+another provider.
 
 Strands harness is open source. Browse the source on GitHub:
 
 <Tabs>
   <Tab label="Python">
     [`harness-py`](https://github.com/strands-agents/harness-sdk/tree/main/harness-py)
-    is the Python package.
   </Tab>
   <Tab label="TypeScript">
     [`harness-ts`](https://github.com/strands-agents/harness-sdk/tree/main/harness-ts)
-    is the TypeScript package.
   </Tab>
   <Tab label="Rust">
     [`harness-rs`](https://github.com/strands-agents/harness-sdk/tree/main/harness-rs)
-    is the crate.
   </Tab>
 </Tabs>
 
 ## Make it yours
 
-Strands harness is a customizable general-purpose harness. It is opinionated
+Strands harness is a powerful general-purpose harness that you can customize. It is opinionated
 in its implementation but not restrictive: every default is overridable, and what you get
 back is a standard Strands `Agent` with no wrapper or hidden abstraction. As your use case
 gets more specific, override the defaults that matter for it and keep the rest.
@@ -95,9 +92,6 @@ Without any customization, Strands harness hands you back a fully functional age
 below can be narrowed, swapped, or turned off; the linked page shows how:
 
 - Runs on the [model of your choice](./configure/model/), with reasoning turned on.
-  Python and TypeScript support Amazon Bedrock, Anthropic, OpenAI, and Google, plus
-  Ollama in Python. The Rust preview supports Amazon Bedrock, Anthropic, OpenAI,
-  and Amazon Bedrock Mantle.
 - Follows a [tuned system prompt](./configure/tools-and-instructions/):
   explore first, then act, confirm before anything irreversible, and verify before finishing.
 - Has a [shell and file tools](./tools/shell-and-files/) (`read`,

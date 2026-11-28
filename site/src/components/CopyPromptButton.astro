@@ -29,12 +29,6 @@ const PROMPTS = {
 
 const { language } = Astro.props
 const prompt = PROMPTS[language]
-const promptSetup =
-  language === 'harness'
-    ? 'ask which path, language, and model provider you want'
-    : language === 'rust'
-      ? 'use Amazon Bedrock for the first agent'
-      : 'ask which model provider you want'
 ---
 
 <div class="copy-prompt not-content" data-copy-prompt data-language={language}>
@@ -44,9 +38,7 @@ const promptSetup =
     {language === 'evals-skills' ? (
       'install strands-agents-evals and set up its skills in that assistant.'
     ) : (
-      <>
-        walk you through this page, {promptSetup}, and offer to set up the Strands MCP server.
-      </>
+      'walk you through this page, ask a few setup questions, and offer to set up the Strands MCP server.'
     )}
   </div>
   <button type="button" class="copy-prompt__btn" data-copy-prompt-btn aria-label="Copy the quickstart prompt for a coding agent">
