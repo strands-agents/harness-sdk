@@ -609,6 +609,34 @@ describe('Tracer', () => {
       expect(parsed[0].parts).toStrictEqual([{ type: 'reasoningBlock' }, { type: 'text', content: 'done' }])
     })
 
+    it('strips reasoning signature and redacted content from gen_ai.assistant.message under stable conventions', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', '')
+      const tracer = new Tracer()
+      tracer.startModelInvokeSpan({
+        messages: [
+          textMessage('user', 'What is 17 * 23?'),
+          new Message({
+            role: 'assistant',
+            content: [
+              new ReasoningBlock({ text: 'Multiply 17 by 23.', signature: 'sig-secret' }),
+              new ReasoningBlock({ redactedContent: new Uint8Array([1, 2]) }),
+              new ToolUseBlock({ name: 'calc', toolUseId: 't1', input: { expr: '17*23' } }),
+            ],
+          }),
+        ],
+      })
+
+      const assistantEvents = mockSpan.getEvents('gen_ai.assistant.message')
+      expect(assistantEvents).toHaveLength(1)
+      const rawContent = eventAttr(assistantEvents[0]!, 'content')
+      expect(rawContent).not.toContain('sig-secret')
+      expect(rawContent).not.toContain('redactedContent')
+      expect(JSON.parse(rawContent)).toStrictEqual([
+        { type: 'reasoning', text: 'Multiply 17 by 23.' },
+        { toolUse: { name: 'calc', toolUseId: 't1', input: { expr: '17*23' } } },
+      ])
+    })
+
     it('adds output event with latest conventions for mixed content', () => {
       vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental')
       const tracer = new Tracer()
