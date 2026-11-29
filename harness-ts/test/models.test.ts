@@ -356,6 +356,16 @@ describe('resolveModel', () => {
     ['bedrock-mantle/google.gemma-4-31b', 'auto', 'high'],
     ['bedrock-mantle/google.gemma-4-31b', 'off', 'none'],
     ['bedrock-mantle/google.gemma-4-31b', 'low', 'Supported levels: high'],
+    ['openai/gpt-6-astra', 'max', 'max'],
+    ['openai/gpt-6-astra-healthcare', 'max', 'max'],
+    ['openai/gpt-6.1-sol', 'max', 'max'],
+    ['openai/gpt-6.1-sol-healthcare', 'max', 'max'],
+    ['openai/gpt-6.2-sol', 'max', 'max'],
+    ['openai/gpt-6.2-sol-healthcare', 'max', 'max'],
+    ['openai/gpt-6.2-astra-healthcare', 'max', 'max'],
+    ['openai/gpt-6-astra', 'minimal', 'Supported levels: low, medium, high, xhigh, max'],
+    ['openai/gpt-6.1-sol-healthcare', 'minimal', 'Supported levels: low, medium, high, xhigh, max'],
+    ['openai/gpt-6.2-sol-healthcare', 'minimal', 'Supported levels: low, medium, high, xhigh, max'],
   ])('resolves the per-model levels for %s with effort %s', async (model, effort, expected) => {
     if (expected.startsWith('Supported levels')) {
       await expect(resolve(model, effort)).rejects.toThrow(`not supported by model ${model.split('/')[1]}. ${expected}`)
@@ -366,6 +376,18 @@ describe('resolveModel', () => {
       thinkingConfig?: { thinkingLevel: string }
     }
     expect(params.reasoning?.effort ?? params.thinkingConfig?.thinkingLevel).toBe(expected)
+  })
+
+  it.each([
+    'openai/gpt-6-astra',
+    'openai/gpt-6-astra-healthcare',
+    'openai/gpt-6.1-sol',
+    'openai/gpt-6.1-sol-healthcare',
+    'openai/gpt-6.2-sol',
+    'openai/gpt-6.2-sol-healthcare',
+    'openai/gpt-6.2-astra-healthcare',
+  ])('omits reasoning when effort is off for %s', async (model) => {
+    expect((await resolve(model, 'off')).getConfig().params).toBeUndefined()
   })
 
   it('uses the google model id directly', async () => {

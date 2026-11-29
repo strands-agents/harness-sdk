@@ -73,6 +73,8 @@ const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.g
 // than as a request error.
 const ANTHROPIC_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const OPENAI_LEVELS = ['minimal', 'low', 'medium', 'high', 'xhigh', 'none'] as const
+// OpenAI rejects none and minimal on GPT-6 Astra, GPT-6.1 Sol, GPT-6.2, and their healthcare variants, and accepts max.
+const OPENAI_NO_NONE_MINIMAL_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const BEDROCK_GPT_LEVELS = ['none', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 // Converse rejects max on GPT-5.4/5.5 and none on GPT-6 Astra/6.1 Sol.
 const BEDROCK_GPT_NO_MAX_LEVELS = ['none', 'low', 'medium', 'high', 'xhigh'] as const
@@ -91,6 +93,11 @@ const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
     ['gemini-3.5-flash', GOOGLE_MINIMAL_LEVELS],
     ['gemini-3-flash-preview', GOOGLE_MINIMAL_LEVELS],
     ['gemini-robotics-er-2-preview', GOOGLE_MINIMAL_LEVELS],
+  ],
+  openai: [
+    ['gpt-6-astra', OPENAI_NO_NONE_MINIMAL_LEVELS],
+    ['gpt-6.1-sol', OPENAI_NO_NONE_MINIMAL_LEVELS],
+    ['gpt-6.2-', OPENAI_NO_NONE_MINIMAL_LEVELS],
   ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }
