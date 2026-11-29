@@ -309,6 +309,13 @@ def _bedrock_mantle(model_id: str, effort: str | None, web_search: bool, caching
     )
 
 
+_GEMINI_2_5_THINKING_BUDGETS = {"low": 2_048, "medium": 8_192, "high": 16_384}
+
+
+def _is_gemini_2_5(model_id: str) -> bool:
+    return model_id.startswith("gemini-2.5")
+
+
 def _gemini(model_id: str, effort: str | None, web_search: bool, caching: bool) -> Model:
     # ``caching`` is unused: Gemini caches implicitly server-side (models 2.5 and newer).
     from google.genai import types as genai_types
@@ -316,9 +323,13 @@ def _gemini(model_id: str, effort: str | None, web_search: bool, caching: bool) 
 
     extra: dict[str, Any] = {}
     if effort is not None:
-        extra["params"] = {"thinking_config": {"thinking_level": effort}}
-    # ``gemini_tools`` is appended alongside function declarations, so search coexists with tools.
-    if web_search:
+        if _is_gemini_2_5(model_id):
+            extra["params"] = {"thinking_config": {"thinking_budget": _GEMINI_2_5_THINKING_BUDGETS[effort]}}
+        else:
+            extra["params"] = {"thinking_config": {"thinking_level": effort}}
+    # ``gemini_tools`` is appended alongside function declarations, so search coexists with tools
+    # on Gemini 3+ (Gemini 2.5 rejects combining GoogleSearch() with function declarations).
+    if web_search and not _is_gemini_2_5(model_id):
         extra["gemini_tools"] = [genai_types.Tool(google_search=genai_types.GoogleSearch())]
     return GeminiModel(model_id=model_id, **extra)
 
@@ -446,6 +457,9 @@ def _require_or_warn(explicit: bool, error: str, warning: str) -> None:
 def _has_web_search(provider_name: str, name: str) -> bool:
     provider = _PROVIDERS.get(provider_name)
     if provider is None or not provider.web_search:
+        return False
+    # Gemini 2.5 rejects combining GoogleSearch() with custom function declarations (HTTP 400).
+    if provider_name == "google" and _is_gemini_2_5(name):
         return False
     # Only Mantle's GPT-5, GPT-6, and Daybreak models serve Bedrock Web Search; others reject the tool (HTTP 400).
     return provider_name != "bedrock-mantle" or name.startswith(_BEDROCK_GPT_PREFIXES)
