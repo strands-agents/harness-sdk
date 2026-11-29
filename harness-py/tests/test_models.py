@@ -514,6 +514,30 @@ def test_google_auto_maps_to_high_thinking_level():
 
 
 @pytest.mark.parametrize(
+    ("effort", "budget"),
+    [
+        ("low", 2_048),
+        ("medium", 8_192),
+        ("high", 16_384),
+    ],
+)
+def test_google_gemini_25_maps_effort_to_thinking_budget(effort, budget):
+    model = resolve("google/gemini-2.5-flash", effort=effort)
+    assert model.config["params"]["thinking_config"]["thinking_budget"] == budget
+
+
+def test_google_gemini_25_off_uses_zero_thinking_budget():
+    model = resolve("google/gemini-2.5-pro", effort="off")
+    assert model.config["params"]["thinking_config"]["thinking_budget"] == 0
+
+
+def test_google_gemini_25_does_not_advertise_native_web_search():
+    assert supports_web_search("google/gemini-2.5-flash") is False
+    model = resolve("google/gemini-2.5-flash", web_search=True)
+    assert "gemini_tools" not in model.config
+
+
+@pytest.mark.parametrize(
     ("model", "effort", "expected"),
     [
         ("google/gemini-4-argon", "minimal", "Supported levels: low, medium, high"),
