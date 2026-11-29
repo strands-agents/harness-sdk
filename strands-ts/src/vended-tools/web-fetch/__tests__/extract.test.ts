@@ -261,6 +261,21 @@ describe('htmlToMarkdown', () => {
     ['<p><img src="data:image/png;base64,AA" alt="* a_b"></p>', '\\* a\\_b'],
     // a line of backticks in a code block does not close its fence
     ['<pre><code>```\ncode\n```</code></pre><p><a href="u">link</a></p>', '````\n```\ncode\n```\n````\n\n[link](u)'],
+    // markers split across inline elements, trimmed Unicode spaces, bare <pre>, indented backticks, and dropped elements (#6329)
+    ['<p><span>#</span> heading</p>', '\\# heading'],
+    ['<p><span>1.</span> Open</p>', '1\\. Open'],
+    ['<p><span>+</span> one</p>', '\\+ one'],
+    ['<p>~<span>~~</span></p>', '\\~~~'],
+    ['<p>&nbsp;# x</p>', '\\# x'],
+    ['<p>&#12288;- x</p>', '\\- x'],
+    ['<pre>a\n# b\n- c</pre>', '```\na\n# b\n- c\n```'],
+    [
+      '<pre><code>a\n  ```\nb</code></pre><p><a href="u">link</a></p>',
+      '````\na\n  ```\nb\n````\n\n[link](u)',
+    ],
+    ['<ul><li><input type="checkbox"> - a</li></ul>', '-    \\- a'],
+    ['<p><button>Go</button> > q</p>', '\\> q'],
+    ['<div><select><option>o</option></select> # h</div>', '\\# h'],
   ])('escapes block markers and backticks in %s', async (html, expected) => {
     expect(await htmlToMarkdown(html)).toBe(expected + '\n')
   })
