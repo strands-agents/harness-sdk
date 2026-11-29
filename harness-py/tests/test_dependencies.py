@@ -19,8 +19,13 @@ def _project(path: Path) -> dict:
 
 def test_the_sdk_otel_extra_is_repeated_by_name():
     """Packagers without extras see only the names listed here, so the extra is mirrored verbatim."""
-    otel = _project(_SDK)["optional-dependencies"]["otel"]
+    otel = set(_project(_SDK)["optional-dependencies"]["otel"])
+    declared = set(_project(_HARNESS)["dependencies"])
 
-    missing = sorted(set(otel) - set(_project(_HARNESS)["dependencies"]))
+    missing = sorted(otel - declared)
+    stale = sorted(entry for entry in declared - otel if entry.startswith("opentelemetry-"))
 
     assert not missing, f"copy these from the otel extra in {_SDK} into the harness dependencies: {missing}"
+    assert not stale, (
+        f"remove these from the harness dependencies, the otel extra in {_SDK} no longer has them: {stale}"
+    )
