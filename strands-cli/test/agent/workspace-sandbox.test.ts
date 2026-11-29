@@ -5,7 +5,33 @@ import { Agent, SandboxAbortError, SandboxPathNotFoundError } from '@strands-age
 import { makeShell } from '@strands-agents/sdk/vended-tools/shell'
 import { describe, expect, it, vi } from 'vitest'
 
-import { WorkspaceSandbox } from '../../src/agent/sandbox.js'
+import { SshSandbox } from '@strands-agents/sdk/sandbox/ssh'
+
+import { sandboxFromUrl, WorkspaceSandbox } from '../../src/agent/sandbox.js'
+
+describe('sandboxFromUrl', () => {
+  it.each([
+    ['ssh://dev-box', 'dev-box', '.', 22],
+    ['ssh://me@dev-box:2222/srv/app', 'me@dev-box', '/srv/app', 2222],
+    ['ssh://me@dev-box/~/my%20repo', 'me@dev-box', 'my repo', 22],
+    ['ssh://me@dev-box/~', 'me@dev-box', '.', 22],
+    ['ssh://[::1]:2200/', '::1', '.', 2200],
+  ])('builds an SSH sandbox from %s', (url, host, workingDir, port) => {
+    const sandbox = sandboxFromUrl(url)
+    expect(sandbox).toBeInstanceOf(SshSandbox)
+    expect(sandbox).toMatchObject({ host, workingDir })
+    expect(Reflect.get(sandbox, '_port')).toBe(port)
+  })
+
+  it.each([
+    ['dev-box', 'expects a URL'],
+    ['docker://abc', 'supports ssh:// URLs'],
+    ['ssh://me:secret@dev-box', 'does not accept SSH passwords'],
+    ['ssh://dev-box?identity=key', 'does not accept a query'],
+  ])('rejects %s', (url, message) => {
+    expect(() => sandboxFromUrl(url)).toThrow(message)
+  })
+})
 
 describe('WorkspaceSandbox', () => {
   it('uses native filesystem operations for reads, listings, writes, and removes', async () => {

@@ -9,14 +9,43 @@ import {
   type StreamChunk,
 } from '@strands-agents/sdk'
 import { LANGUAGE_PATTERN } from '@strands-agents/sdk/sandbox'
+import { SshSandbox } from '@strands-agents/sdk/sandbox/ssh'
 import { spawn } from 'node:child_process'
 import { randomUUID } from 'node:crypto'
 import { mkdir, readFile, readdir, stat, unlink, writeFile } from 'node:fs/promises'
 import { tmpdir } from 'node:os'
 import { dirname, join, resolve } from 'node:path'
+import { URL } from 'node:url'
 
 import { isMissingPathError } from '../paths.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
+
+/**
+ * Build the sandbox named by `--sandbox`: `ssh://[user@]host[:port][/path]`. A path under `/~/` is relative to
+ * the remote home; no path means the login directory.
+ */
+export function sandboxFromUrl(value: string): Sandbox {
+  let url: URL
+  try {
+    url = new URL(value)
+  } catch {
+    throw new Error(`--sandbox expects a URL like ssh://user@host/path; received ${JSON.stringify(value)}.`)
+  }
+  if (url.protocol !== 'ssh:') {
+    throw new Error(`--sandbox supports ssh:// URLs; received ${JSON.stringify(value)}.`)
+  }
+  if (!url.hostname) throw new Error('--sandbox ssh:// URL needs a host.')
+  if (url.password) throw new Error('--sandbox does not accept SSH passwords; use key-based authentication.')
+  if (url.search || url.hash) throw new Error('--sandbox ssh:// URL does not accept a query or fragment.')
+  const hostname = url.hostname.replace(/^\[(.*)\]$/u, '$1')
+  const path = decodeURIComponent(url.pathname)
+  const home = path === '' || path === '/' || path === '/~' || path === '/~/'
+  return new SshSandbox({
+    host: url.username ? `${decodeURIComponent(url.username)}@${hostname}` : hostname,
+    workingDir: home ? '.' : path.startsWith('/~/') ? path.slice(3) : path,
+    ...(url.port ? { port: Number(url.port) } : {}),
+  })
+}
 
 const SIGNAL_CODES: Partial<Record<NodeJS.Signals, number>> = {
   SIGHUP: 1,
