@@ -1,10 +1,20 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import { render } from 'astro:content'
-import { buildSampleGuideSidebar, type SampleGuideEntry } from '../../util/sample-guides'
+import { CANONICAL_SAMPLES_REPOSITORY } from '../../config/samples'
+import { pathWithBase } from '../../util/links'
+import {
+  buildSampleGuideSidebar,
+  sampleGuideKind,
+  sampleGuidePath,
+  sampleGuideWorkshopForGuide,
+  sampleGuideWorkshopLesson,
+  sampleGuideWorkshopSection,
+  sampleWorkshopGuideSequence,
+  type SampleGuideEntry,
+} from '../../util/sample-guides'
 import { languageLabel } from '../../util/source-links'
 import { articleSchema } from '../../util/structured-data'
-import { CANONICAL_SAMPLES_REPOSITORY } from '../../config/samples'
 
 interface Props {
   guide: SampleGuideEntry
@@ -14,6 +24,30 @@ interface Props {
 const { guide, guides } = Astro.props
 const sidebar = buildSampleGuideSidebar(guides, guide)
 const { Content, headings } = await render(guide)
+const kind = sampleGuideKind(guide)
+const lesson = sampleGuideWorkshopLesson(guide)
+const workshop = sampleGuideWorkshopForGuide(guides, guide)
+const workshopSequence = sampleWorkshopGuideSequence(guides, guide)
+const workshopIndex = workshopSequence.findIndex((entry) => entry.data.slug === guide.data.slug)
+const overview = workshopSequence[0]
+const previousGuide = workshopIndex > 0 ? workshopSequence[workshopIndex - 1] : undefined
+const nextGuide =
+  workshopIndex >= 0 && workshopIndex < workshopSequence.length - 1 ? workshopSequence[workshopIndex + 1] : undefined
+const lessonSection = workshop && lesson ? sampleGuideWorkshopSection(workshop, lesson) : undefined
+const workshopLessonCount = workshop?.lessonGuides.filter((entry) => entry.data.language === guide.data.language).length
+
+const navigationLabel = (entry: SampleGuideEntry) => {
+  const entryLesson = sampleGuideWorkshopLesson(entry)
+  return entryLesson ? `${String(entryLesson.order + 1).padStart(2, '0')} ${entryLesson.title}` : 'Workshop overview'
+}
+
+const workshopPrev =
+  workshop && workshopIndex > 0 && previousGuide
+    ? { label: navigationLabel(previousGuide), link: pathWithBase(sampleGuidePath(previousGuide)) }
+    : undefined
+const workshopNext = nextGuide
+  ? { label: navigationLabel(nextGuide), link: pathWithBase(sampleGuidePath(nextGuide)) }
+  : undefined
 
 const siteUrl = Astro.site?.origin || 'https://strandsagents.com'
 const pageUrl = siteUrl + Astro.url.pathname
@@ -42,15 +76,62 @@ Astro.locals.structuredData = [
     title: guide.data.title,
     description: guide.data.description,
     editUrl: false,
+    ...(workshop ? { prev: workshopPrev ?? false, next: workshopNext ?? false } : {}),
   }}
   headings={headings}
   sidebar={sidebar}
 >
-  <p class="sample-guide__source">
-    <a href={guide.data.sourceUrl} target="_blank" rel="noopener">View the complete sample on GitHub</a>
-  </p>
   {
-    guide.data.docs.length > 0 && (
+    workshop && (
+      <div class="sample-guide__workshop-context" aria-label="Workshop progress">
+        <div class="sample-guide__workshop-trail">
+          {overview && overview.data.slug !== guide.data.slug ? (
+            <a href={pathWithBase(sampleGuidePath(overview))}>{workshop.metadata.title}</a>
+          ) : (
+            <strong>{workshop.metadata.title}</strong>
+          )}
+          {lesson ? (
+            <>
+              {(lessonSection?.title ?? lesson.section) && (
+                <>
+                  <span aria-hidden="true">·</span>
+                  <span>{lessonSection?.title ?? lesson.section}</span>
+                </>
+              )}
+              <span aria-hidden="true">·</span>
+              <span>
+                {lesson.order + 1} / {workshopLessonCount}
+              </span>
+            </>
+          ) : (
+            <>
+              <span aria-hidden="true">·</span>
+              <span>{languageLabel(guide.data.language)}</span>
+            </>
+          )}
+        </div>
+        {lesson && (
+          <a class="sample-guide__workshop-source" href={guide.data.sourceUrl} target="_blank" rel="noopener">
+            Source
+          </a>
+        )}
+      </div>
+    )
+  }
+
+  {
+    !lesson && (
+      <p class="sample-guide__source">
+        <a href={guide.data.sourceUrl} target="_blank" rel="noopener">
+          {kind === 'workshop-overview'
+            ? 'View the complete workshop sample on GitHub'
+            : 'View the complete sample on GitHub'}
+        </a>
+      </p>
+    )
+  }
+  {
+    !lesson && guide.data.docs.length > 0 && (
       <p class="sample-guide__docs">
         Related documentation:{' '}
         {guide.data.docs.map((doc, index) => (
@@ -66,6 +147,39 @@ Astro.locals.structuredData = [
 </StarlightPage>
 
 <style>
+  .sample-guide__workshop-context {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.5rem 1rem;
+    align-items: center;
+    padding-block-end: 0.75rem;
+    border-block-end: 1px solid var(--sl-color-gray-6);
+    color: var(--sl-color-gray-3);
+    font-size: var(--sl-text-sm);
+  }
+
+  .sample-guide__workshop-trail {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 0.4rem;
+    align-items: center;
+  }
+
+  .sample-guide__workshop-context a,
+  .sample-guide__workshop-context strong {
+    color: var(--sl-color-text-accent);
+    font-weight: 700;
+    text-decoration: none;
+  }
+
+  .sample-guide__workshop-context a:hover {
+    text-decoration: underline;
+  }
+
+  .sample-guide__workshop-source {
+    margin-inline-start: auto;
+  }
+
   .sample-guide__source,
   .sample-guide__docs {
     color: var(--sl-color-gray-3);

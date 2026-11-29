@@ -13,6 +13,13 @@
 export const LANGUAGE_STORAGE_KEY = 'starlight-synced-tabs__jarkqt'
 
 /**
+ * Sample guides support Rust in addition to the site-wide Python/TypeScript
+ * preference. Keep that selection separate so choosing Rust in Examples does
+ * not change the language used by two-language documentation pages.
+ */
+export const SAMPLE_LANGUAGE_STORAGE_KEY = 'strands-samples-language'
+
+/**
  * Language assumed when no preference is stored yet. Label form ("TypeScript"/
  * "Python") because that is what Starlight's synced tabs write to storage.
  */

@@ -1,13 +1,14 @@
 import { fileURLToPath } from 'node:url'
 
 import { defineCollection, type SchemaContext } from 'astro:content'
-import { z } from 'astro/zod'
+import { z, type RefinementCtx } from 'astro/zod'
 import { docsSchema } from '@astrojs/starlight/schema'
 import { glob, file } from 'astro/loaders'
 import fastGlob from 'fast-glob'
 import { pathToDocsSlug } from './util/links'
 import { TagSchema } from './config/tags'
 import { SDK_META, hasLanguageStreams, type Sdk } from './config/changelog'
+import { SAMPLE_LANGUAGES } from './config/samples'
 
 export const ALL_SDK_LANGUAGES = ['python', 'typescript'] as const
 
@@ -303,13 +304,124 @@ export const announcementSchema = z
   })
 export type Announcement = z.infer<typeof announcementSchema>
 
+const sampleWorkshopLessonSourceSchema = z
+  .object({
+    path: z.string().min(1),
+    run: z.string().min(1),
+  })
+  .strict()
+
+const sampleWorkshopLessonSourcesSchema = z
+  .object({
+    python: sampleWorkshopLessonSourceSchema.optional(),
+    typescript: sampleWorkshopLessonSourceSchema.optional(),
+    rust: sampleWorkshopLessonSourceSchema.optional(),
+  })
+  .strict()
+
+const sampleWorkshopSectionSchema = z
+  .object({
+    id: z.string(),
+    title: z.string(),
+    description: z.string(),
+    outcome: z.string(),
+    level: z.enum(['beginner', 'intermediate', 'advanced']),
+    durationMinutes: z.number().int().positive(),
+    status: z.enum(['available', 'planned']),
+    topics: z.array(z.string()).optional(),
+  })
+  .strict()
+
+interface WorkshopNarrative {
+  story?: string | undefined
+  concepts?: string[] | undefined
+  walkthrough?: string | undefined
+  tryIt?: string | undefined
+  challenge?: string | undefined
+}
+
+const workshopNarrativeFields = ['story', 'concepts', 'walkthrough', 'tryIt', 'challenge'] as const
+
+function validateWorkshopNarrative(lesson: WorkshopNarrative, context: RefinementCtx): void {
+  if (!workshopNarrativeFields.some((field) => lesson[field] !== undefined)) return
+  for (const field of workshopNarrativeFields) {
+    if (lesson[field] === undefined) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: [field],
+        message: 'is required when a lesson defines narrative metadata',
+      })
+    }
+  }
+}
+
+const sampleFamilyWorkshopLessonSchema = z
+  .object({
+    id: z.string(),
+    section: z.string().optional(),
+    sectionId: z.string().optional(),
+    title: z.string(),
+    description: z.string(),
+    story: z.string().optional(),
+    concepts: z.array(z.string()).optional(),
+    walkthrough: z.string().optional(),
+    tryIt: z.string().optional(),
+    checkpoint: z.string().min(1),
+    challenge: z.string().optional(),
+    sources: sampleWorkshopLessonSourcesSchema,
+  })
+  .strict()
+  .superRefine(validateWorkshopNarrative)
+
+const sampleFamilyMetadataSchema = z
+  .object({
+    id: z.string(),
+    order: z.number().int().nonnegative(),
+    kind: z.literal('workshop'),
+    title: z.string(),
+    description: z.string(),
+    level: z.enum(['beginner', 'intermediate', 'advanced']),
+    durationMinutes: z.number().int().positive(),
+    sections: z.array(sampleWorkshopSectionSchema).optional(),
+    lessons: z.array(sampleFamilyWorkshopLessonSchema),
+    samples: z
+      .object({
+        python: z.string().optional(),
+        typescript: z.string().optional(),
+        rust: z.string().optional(),
+      })
+      .strict(),
+  })
+  .strict()
+
+const sampleWorkshopLessonSchema = z
+  .object({
+    id: z.string(),
+    section: z.string().optional(),
+    sectionId: z.string().optional(),
+    title: z.string(),
+    description: z.string(),
+    story: z.string().optional(),
+    concepts: z.array(z.string()).optional(),
+    walkthrough: z.string().optional(),
+    tryIt: z.string().optional(),
+    checkpoint: z.string().min(1),
+    challenge: z.string().optional(),
+    order: z.number().int().nonnegative(),
+    run: z.string().min(1),
+    sourcePath: z.string().min(1),
+  })
+  .strict()
+  .superRefine(validateWorkshopNarrative)
+
 const sampleGuideSchema = z
   .object({
     catalogMode: z.enum(['legacy', 'curated']),
+    guideKind: z.enum(['sample', 'workshop-overview', 'workshop-lesson']),
     title: z.string(),
     description: z.string(),
     slug: z.string(),
-    language: z.enum(ALL_SDK_LANGUAGES),
+    language: z.enum(SAMPLE_LANGUAGES),
     category: z.string(),
     categoryLabel: z.string(),
     collection: z
@@ -327,6 +439,9 @@ const sampleGuideSchema = z
       })
     ),
     family: z.string().optional(),
+    familyMetadata: sampleFamilyMetadataSchema.optional(),
+    workshopLesson: sampleWorkshopLessonSchema.optional(),
+    sampleSourceUrl: z.string().url().optional(),
     sourceUrl: z.string().url(),
     order: z.number().int().nonnegative(),
   })
@@ -338,6 +453,112 @@ const sampleGuideSchema = z
         path: ['slug'],
         message: `slug must begin with the guide language "${guide.language}/"`,
       })
+    }
+    if (guide.familyMetadata && guide.family !== guide.familyMetadata.id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['familyMetadata'],
+        message: `family metadata id "${guide.familyMetadata.id}" must match family "${guide.family ?? 'unset'}"`,
+      })
+    }
+    if (guide.guideKind === 'sample' && guide.familyMetadata) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['guideKind'],
+        message: 'sample guides must not include workshop family metadata',
+      })
+    }
+    if (guide.guideKind !== 'sample' && !guide.familyMetadata) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['familyMetadata'],
+        message: `${guide.guideKind} guides require workshop family metadata`,
+      })
+    }
+    if (guide.guideKind !== 'workshop-lesson' && guide.workshopLesson) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['workshopLesson'],
+        message: 'only workshop-lesson guides may include workshop lesson metadata',
+      })
+    }
+    if (guide.guideKind !== 'workshop-lesson' && guide.sampleSourceUrl) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['sampleSourceUrl'],
+        message: 'only workshop-lesson guides may include a separate sample source URL',
+      })
+    }
+    if (guide.guideKind === 'workshop-lesson') {
+      if (!guide.workshopLesson) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['workshopLesson'],
+          message: 'workshop-lesson guides require workshop lesson metadata',
+        })
+      }
+      if (!guide.sampleSourceUrl) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['sampleSourceUrl'],
+          message: 'workshop-lesson guides require the root sample source URL',
+        })
+      }
+
+      const familyLesson = guide.familyMetadata?.lessons.find((lesson) => lesson.id === guide.workshopLesson?.id)
+      const familySection = guide.familyMetadata?.sections?.find(
+        (section) =>
+          section.id === guide.workshopLesson?.sectionId ||
+          (!guide.workshopLesson?.sectionId && section.title === guide.workshopLesson?.section)
+      )
+      if (guide.workshopLesson && !familyLesson) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['workshopLesson', 'id'],
+          message: `workshop lesson "${guide.workshopLesson.id}" is not defined by the family`,
+        })
+      }
+      if (
+        guide.workshopLesson &&
+        (guide.familyMetadata?.sections || guide.workshopLesson.sectionId) &&
+        !familySection
+      ) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['workshopLesson', 'sectionId'],
+          message: `workshop lesson "${guide.workshopLesson.id}" does not belong to a defined section`,
+        })
+      }
+      if (familySection?.status === 'planned') {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['workshopLesson', 'sectionId'],
+          message: 'planned workshop sections must not publish lesson guides',
+        })
+      }
+      const languageSource = familyLesson?.sources[guide.language]
+      if (
+        guide.workshopLesson &&
+        familyLesson &&
+        (familyLesson.title !== guide.workshopLesson.title ||
+          familyLesson.section !== guide.workshopLesson.section ||
+          familyLesson.sectionId !== guide.workshopLesson.sectionId ||
+          familyLesson.description !== guide.workshopLesson.description ||
+          familyLesson.story !== guide.workshopLesson.story ||
+          JSON.stringify(familyLesson.concepts) !== JSON.stringify(guide.workshopLesson.concepts) ||
+          familyLesson.walkthrough !== guide.workshopLesson.walkthrough ||
+          familyLesson.tryIt !== guide.workshopLesson.tryIt ||
+          familyLesson.checkpoint !== guide.workshopLesson.checkpoint ||
+          familyLesson.challenge !== guide.workshopLesson.challenge ||
+          familyLesson.sources[guide.language]?.path !== guide.workshopLesson.sourcePath ||
+          languageSource?.run !== guide.workshopLesson.run)
+      ) {
+        context.addIssue({
+          code: z.ZodIssueCode.custom,
+          path: ['workshopLesson'],
+          message: 'workshop lesson metadata must match the family definition for this language',
+        })
+      }
     }
   })
 
