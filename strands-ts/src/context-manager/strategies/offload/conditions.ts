@@ -17,8 +17,9 @@ export type Percent = `${number}%`
 /**
  * Conditions that determine when and how an offload strategy fires.
  *
- * - `contextUtilization` sets when the strategy fires. `'80%'` fires at 80% of the context window; a whole number of
- *   1,000 or more fires at that many conversation tokens, and throws if it exceeds the model's context window.
+ * - `contextUtilization` sets when the strategy fires. `0.8` or `'80%'` fires at 80% of the context window; a whole
+ *   number of 1,000 or more fires at that many conversation tokens, and throws if it exceeds the model's context
+ *   window.
  * - `blockThreshold` sets how large each block, or each message for target `'*'`, must be to act on. A whole number
  *   selects content larger than that many tokens; `'5%'` selects content larger than 5% of the context window (10,000
  *   tokens of a 200,000-token window).
@@ -38,8 +39,8 @@ export type Percent = `${number}%`
  */
 export interface OffloadConditions {
   /**
-   * Context usage at or above which the strategy fires: `'80%'` of the context window, or a whole number of 1,000 or
-   * more for conversation tokens, at most the model's context window.
+   * Context usage at or above which the strategy fires: `0.8` or `'80%'` of the context window, or a whole number of
+   * 1,000 or more for conversation tokens, at most the model's context window.
    */
   contextUtilization?: number | Percent
 
@@ -92,29 +93,40 @@ const PERCENT_PATTERN = /^\d+(\.\d+)?%$/
 /** Smaller whole numbers are almost always a percent written without "%", like `contextUtilization: 80`. */
 const MIN_UTILIZATION_TOKENS = 1000
 
-/** Per condition: the accepted range for a `'N%'` value's N, the smallest whole count, and the accepted forms. */
-const CONDITION_RULES = {
+interface ConditionRule {
+  percentInRange: (percent: number) => boolean
+  minCount: number
+  expected: string
+  floatShare: boolean
+}
+
+/** Per condition: the accepted range for a share, the smallest whole count, the accepted forms, and share form. */
+const CONDITION_RULES: Record<ConditionName, ConditionRule> = {
   contextUtilization: {
     percentInRange: (percent: number): boolean => percent > 0 && percent <= 100,
     minCount: MIN_UTILIZATION_TOKENS,
-    expected: `a "N%" string up to "100%" or a whole token count of at least ${MIN_UTILIZATION_TOKENS}`,
+    expected: `a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least ${MIN_UTILIZATION_TOKENS}`,
+    floatShare: true,
   },
   blockThreshold: {
     percentInRange: (percent: number): boolean => percent > 0 && percent < 100,
     minCount: 1,
     expected: 'a "N%" string below "100%" or a whole token count above 0',
+    floatShare: false,
   },
   preserveRecent: {
     percentInRange: (percent: number): boolean => percent >= 0 && percent < 100,
     minCount: 0,
     expected: 'a "N%" string below "100%" or a whole message count',
+    floatShare: false,
   },
-} satisfies Record<ConditionName, object>
+}
 
 const CONDITION_NAMES = new Intl.ListFormat('en', { type: 'disjunction' }).format(Object.keys(CONDITION_RULES))
 
 /**
- * Parses one offload condition value: a `'N%'` string is a share, and a whole number is a count.
+ * Parses one offload condition value: a `'N%'` string (or allowed float share) is a share, and a whole number is a
+ * count.
  *
  * @param name - The condition name, whose rule the value must follow
  * @param raw - The value as supplied, or undefined when unset
@@ -130,14 +142,24 @@ export function parseCondition(name: ConditionName, raw: unknown, label: string 
     const percent = Number(raw.slice(0, -1))
     if (rule.percentInRange(percent)) return new ParsedCondition(percent, true)
   }
+  if (rule.floatShare && typeof raw === 'number' && Number.isFinite(raw) && raw > 0 && raw <= 1) {
+    const percent = Number((raw * 100).toPrecision(12))
+    if (rule.percentInRange(percent)) return new ParsedCondition(percent, true)
+  }
   if (typeof raw === 'number' && Number.isInteger(raw) && raw >= rule.minCount) return new ParsedCondition(raw, false)
-  throw new Error(`${label}=${formatConditionValue(raw)} is invalid: expected ${rule.expected}${percentHint(raw)}`)
+  throw new Error(`${label}=${formatConditionValue(raw)} is invalid: expected ${rule.expected}${percentHint(rule, raw)}`)
 }
 
-/** Suggests the `'N%'` spelling for a rejected number that reads as a share or a percent. */
-function percentHint(raw: unknown): string {
+/** Suggests the right spelling for a rejected number that reads as a share or a percent. */
+function percentHint(rule: ConditionRule, raw: unknown): string {
   if (typeof raw !== 'number' || !(raw > 0 && raw <= 100)) return ''
+  // A fractional number above 1, like 1.5, is more likely a mistyped share than a percent.
+  if (raw > 1 && !Number.isInteger(raw)) return ''
   const percent = raw <= 1 ? Number((raw * 100).toPrecision(6)) : raw
+  if (rule.floatShare) {
+    const share = raw <= 1 ? raw : Number((raw / 100).toPrecision(6))
+    return `; for ${percent}%, write ${share} or "${percent}%"`
+  }
   return `; for ${percent}%, write "${percent}%"`
 }
 
@@ -226,7 +248,7 @@ export class ResolvedConditions {
     }
     if (utilization.value <= limit) return
     throw new Error(
-      `contextUtilization (${utilization.value}) is larger than the model's context window (${limit} tokens); use a smaller token count or a "N%" share`
+      `contextUtilization (${utilization.value}) is larger than the model's context window (${limit} tokens); use a smaller token count or a share like 0.8 or "80%"`
     )
   }
 }
