@@ -1,7 +1,7 @@
 ---
-title: "The Strands harness and Harness SDK now support Rust"
+title: "The Strands Harness and Harness SDK now support Rust"
 date: 2026-11-30
-description: "The Strands harness and Harness SDK are now available in Rust as a v0.1.0 developer preview. We built them with Strands Factory."
+description: "The Strands Harness and Harness SDK are now available in Rust as a v0.1.0 developer preview. We built them with Strands Factory, which we're also open sourcing this week."
 authors:
   - arron-bailiss
 tags:
@@ -15,17 +15,19 @@ draft: false
 
 import Diagram from '@components/Diagram.astro'
 
-The [Strands harness](/docs/user-guide/harness/) is a fully assembled agent you can start with a few lines of code, and the [Strands Harness SDK](/docs/user-guide/sdk/) is the agent loop, tools and model providers underneath it. When we [ran 94,000 benchmark trials](/blog/we-ran-94000-trials-to-measure-the-cost-of-harness-choice/), Strands harness had the highest accuracy and the lowest estimated cost in both the Anthropic and OpenAI comparisons, with estimated costs 34% lower at the median.
+Today we're releasing the Strands Harness and the Strands Harness SDK in Rust as a v0.1.0 developer preview: the [`strands-harness`](https://crates.io/crates/strands-harness) and [`strands`](https://crates.io/crates/strands) crates.
 
-Today we're releasing both in Rust as a v0.1.0 developer preview: the [`strands-harness`](https://crates.io/crates/strands-harness) and [`strands`](https://crates.io/crates/strands) crates. It's the same agent you get in Python and TypeScript, with the same system prompt, built-in tools and context management.
+The [Strands Harness](/docs/user-guide/harness/) is a fully assembled agent you can start with a few lines of code, and the [Strands Harness SDK](/docs/user-guide/sdk/) is the agent loop, tools and model providers underneath it. When we [ran 94,000 benchmark trials](/blog/we-ran-94000-trials-to-measure-the-cost-of-harness-choice/), Strands Harness had the highest accuracy and the lowest estimated cost in both the Anthropic and OpenAI comparisons, with estimated costs 34% lower at the median.
 
-We built the Rust harness and SDK with [Strands Factory](/blog/introducing-strands-factory/), the software factory we're open sourcing this week. More on that below.
+The Rust version is the same agent you get in Python and TypeScript, with the same system prompt, built-in tools and context management. The API is idiomatic Rust: builders for configuration, `Result` instead of exceptions, streams you drive with `while let`, and a borrow checker that won't let two tasks invoke the same agent at once.
+
+We built both with [Strands Factory](/blog/introducing-strands-factory/), the software factory we're open sourcing this week. More on that below.
 
 ## Why Rust
 
 Agents are showing up in places where startup time, memory and concurrency really matter. Think serverless functions that scale to zero, services holding thousands of concurrent sessions, and edge devices and robots with tight memory budgets. Rust compiles to a native binary with no runtime to boot, manages memory without a garbage collector, and runs async work across every core with [Tokio](https://tokio.rs).
 
-To see what that means for an agent, we ran the same Strands harness agent in all three languages on AWS Lambda (arm64, 1,024 MB, Amazon Nova on Amazon Bedrock):
+To see what that means for an agent, we ran the same Strands Harness agent in all three languages on AWS Lambda (arm64, 1,024 MB, Amazon Nova on Amazon Bedrock):
 
 | | Rust | TypeScript | Python |
 |---|---|---|---|
@@ -34,7 +36,9 @@ To see what that means for an agent, we ran the same Strands harness agent in al
 
 Rust stands out in how quickly an agent starts and how little memory it needs while it runs. A 50 ms cold start makes scale-to-zero practical even for interactive requests, and at 48 MB you can fit many more agents into the same memory.
 
-Rust's async model can take this much further. [Infinity](https://infinity.hydro.run/), a [research runtime](https://aws.amazon.com/blogs/opensource/introducing-infinity-a-runtime-for-extreme-agent-concurrency/) from the Hydro project, a collaboration between AWS and UC Berkeley, treats an agent the way Rust treats an async function. While the agent waits on a tool, the runtime saves its conversation and suspends it, so an idle agent costs about as much memory as its history. That fits 75,000 concurrent agents in the 8 GB of a Raspberry Pi 5, and a serverless function can exit while a tool call runs for hours. We're experimenting with integrating Infinity into the Strands Rust harness and SDK, and we'll share more on that soon.
+Rust's async model can take this much further. [Infinity](https://aws.amazon.com/blogs/opensource/introducing-infinity-a-runtime-for-extreme-agent-concurrency/), a research runtime from the Hydro project, a collaboration between AWS and UC Berkeley, treats an agent the way Rust treats an async function. While the agent waits on a tool, the runtime saves its conversation and suspends it, so an idle agent costs about as much memory as its history. That fits 75,000 concurrent agents in the 8 GB of a Raspberry Pi 5, and a serverless function can exit while a tool call runs for hours. We're experimenting with integrating Infinity into the Strands Harness and Harness SDK in Rust, and we'll share more on that soon.
+
+### A language agents write well
 
 The second reason is that Rust is a great language for agents to write. The compiler checks types, ownership and thread safety before anything runs, and its error messages explain what went wrong and usually how to fix it. Here's a classic concurrency mistake, moving a map into a background thread and then reading it:
 
@@ -75,6 +79,12 @@ A coding agent reads that, makes the change, and builds again. Whole classes of 
   alt="The agent feedback loop. A coding agent writes code and sends it to the Rust compiler. The compiler checks it before it runs and sends back an error with a hint, and the agent fixes the code and tries again. Once the code builds, the tests check its behavior, and test failures go back to the agent for another pass."
 />
 
+### Compiled, and still dynamic
+
+A fair question is whether a compiled language is too rigid for agents, which change what they do from one step to the next. It isn't, because the two things happen at different levels. Your application and its tools are compiled. What the agent does with them is decided by the model at runtime, exactly as it is in Python and TypeScript.
+
+The agent can also write and run code of its own. The Strands Harness in Rust includes programmatic tool calling: a sandboxed Python interpreter where the agent writes a script that chains, loops over and parallelizes its other tools. You get a native binary, and the agent can still write and run code. The next section shows a script one wrote.
+
 ## Your first Rust agent
 
 Add the crates and Tokio:
@@ -102,41 +112,67 @@ async fn main() -> strands::Result<()> {
 }
 ```
 
-Run it with `cargo run` and the reply streams to your terminal. The model string picks the provider: `bedrock/`, `anthropic/`, `openai/`, or `bedrock-mantle/` for OpenAI-compatible models on Amazon Bedrock. Bedrock uses your usual AWS credentials, and the others read `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
+Run it with `cargo run` and the reply streams to your terminal. The model string picks the provider: `bedrock/`, `anthropic/`, `openai/`, or `bedrock-mantle/` for OpenAI-compatible models on Amazon Bedrock. Amazon Bedrock and Bedrock Mantle use your usual AWS credentials, and the other two read `ANTHROPIC_API_KEY` or `OPENAI_API_KEY`.
 
-`create_harness` returns a `strands::Agent` with everything set up:
+### What one run looked like
 
-- A tuned system prompt on a frontier model, with reasoning on and prompt caching wherever the provider supports it.
-- Shell, file (read, write, edit), web fetch and web search tools.
-- Programmatic tool calling: a sandboxed Python interpreter where the agent writes code that chains, loops over and parallelizes its other tools.
-- Subagents that take on open-ended subtasks in the background.
-- Context management that offloads large tool results and summarizes older turns as the context window fills.
-- Sessions saved to disk and resumable by id, and long-term memory across conversations.
-- Skills, a to-do list for multi-step work, and context about its environment.
-- MCP servers, tool approval (from a human, a model or Cedar policies) and OpenTelemetry tracing, ready to turn on.
+`create_harness` returns a `strands::Agent` with everything set up. The clearest way to show what that means is to follow one run of the example above. An agent doesn't take the same path twice, so read this as what happened once.
+
+The agent opened with a web search and, in the same step, a shell command to look around the working directory. Then it needed five pricing and limits pages. It didn't fetch them one at a time. It wrote this script (we've shortened the question string):
+
+```python
+import asyncio
+
+urls = {
+    "pinecone": "https://www.pinecone.io/pricing/",
+    "pinecone_limits": "https://docs.pinecone.io/reference/api/database-limits",
+    "weaviate": "https://weaviate.io/pricing",
+    "qdrant": "https://qdrant.tech/pricing/",
+    "zilliz": "https://zilliz.com/pricing",
+}
+p = "Extract all pricing tiers, free tier details, and any stated limits."
+
+async def f(k, u):
+    try:
+        return k, await web_fetch(url=u, prompt=p)
+    except Exception as e:
+        return k, "ERROR: " + str(e)
+
+res = await asyncio.gather(*[f(k, u) for k, u in urls.items()])
+for k, r in res:
+    print("=====", k, "\n", r)
+```
+
+That's programmatic tool calling. The script runs in the sandboxed interpreter, `web_fetch` is the harness's own tool, and five pages come back from a single tool call, with a failed fetch reported as text and not as a crash. The agent wrote two more scripts like it as its questions got narrower.
+
+Two of the results were large, so context management kept a preview in the context window and stored the full text, and the agent pulled back what it needed. Then it wrote `comparison.md`.
+
+The run took just under two minutes: 11 model calls and 11 tool calls. Prompt caching was on without us asking, and 80% of the tokens the model processed were read from the cache. When the run ended, the session was on disk under `.agent/sessions`, ready to resume by id. The agent had also saved six notes to long-term memory, including which prices it couldn't find.
+
+This run didn't need everything the harness has. The agent runs on a tuned system prompt with reasoning on. Subagents take on open-ended subtasks in the background, skills load from `.agent/skills`, and when a conversation outgrows the context window, context management summarizes the older turns. Other pieces are an option away: a to-do list for multi-step work, connections to MCP servers, tool approval (from a human, a model or Cedar policies), and OpenTelemetry tracing behind the `otel` feature.
 
 Every default can be overridden, and you can build directly on the `strands` SDK when you want full control.
 
 <Diagram
   name="rust-harness-layers"
-  alt="A layer stack. At the top is your Rust application, such as a service, a CLI, an edge device or a robot. Below it is the Strands harness, the strands-harness crate, which adds a tuned prompt, built-in tools, context management, sessions, memory, skills and subagents. Below that is the Strands SDK, the strands crate, with the agent loop, tools, hooks, MCP, streaming and structured output. At the bottom are the model providers: Amazon Bedrock, Anthropic, OpenAI, and your own model."
+  alt="A layer stack. At the top is your Rust application, such as a service, a CLI, an edge device or a robot. Below it is the Strands Harness, the strands-harness crate, which adds a tuned prompt, built-in tools, context management, sessions, memory, skills and subagents. Below that is the Strands Harness SDK, the strands crate, with the agent loop, tools, hooks, MCP, streaming and structured output. At the bottom are the model providers: Amazon Bedrock, Anthropic, OpenAI, and your own model."
 />
 
 ## Tools are async functions
 
-To give the agent a tool, write an async function and add `#[tool]`. The macro builds the schema the model sees from the parameters and doc comments, so the description lives right next to the code:
+The comparison above uses public prices. To make it about your workload, the agent needs something only you know. Write an async function and add `#[tool]`. The macro builds the schema the model sees from the parameters and doc comments, so the description lives right next to the code:
 
 ```rust
 use strands::{ToolError, tool};
 use strands_harness::{HarnessAgentOptions, create_harness};
 
-/// Fetch a support ticket by id.
+/// Look up how many vectors one of our collections holds, and their dimensions.
 #[tool]
-async fn get_ticket(
-    /// The ticket id, such as "T-1042".
-    ticket_id: String,
+async fn collection_size(
+    /// The collection name, such as "docs".
+    collection: String,
 ) -> Result<String, ToolError> {
-    Ok(format!("Ticket {ticket_id}: the printer is on fire"))
+    Ok(format!("{collection}: 42,000,000 vectors, 1,024 dimensions"))
 }
 
 #[tokio::main]
@@ -144,19 +180,19 @@ async fn main() -> strands::Result<()> {
     let mut agent = create_harness(
         HarnessAgentOptions::builder()
             .model("anthropic/claude-opus-5-5")
-            .instructions("You are a support assistant. Always link the ticket you're working on.")
-            .tools([GetTicket])
+            .instructions("You advise on infrastructure costs. Give every price in USD per month.")
+            .tools([CollectionSize])
             .build(),
     )
     .await?;
-    agent.invoke("What's going on with ticket T-1042?").await?;
+    agent.invoke("Which of the top three vector databases is cheapest for our docs collection?").await?;
     agent.shutdown().await
 }
 ```
 
 ## Watch the agent work
 
-`invoke` waits for the final answer. `stream` hands you each event as it happens: text as the model writes it, every tool call, and the final result. That's what you need for a UI or an audit log:
+`invoke` waits for the final answer. `stream` hands you each event as it happens: text as the model writes it, every tool call, and the final result. That's what you need for a UI or an audit log, and it's how we recorded the run above. This example also needs `cargo add futures`:
 
 ```rust
 use futures::StreamExt;
@@ -167,7 +203,7 @@ use strands_harness::{HarnessAgentOptions, create_harness};
 async fn main() -> strands::Result<()> {
     let mut agent = create_harness(HarnessAgentOptions::builder().printer(false).build()).await?;
     {
-        let mut stream = agent.stream("Find the slowest test in this repo and explain why it's slow");
+        let mut stream = agent.stream("Research the top three vector databases and compare pricing and limits");
         while let Some(event) = stream.next().await {
             match event? {
                 AgentStreamEvent::ModelStreamUpdate(update) => {
@@ -185,10 +221,9 @@ async fn main() -> strands::Result<()> {
 }
 ```
 
-
 ## Structured output
 
-When your code needs data rather than prose, ask for a type. Derive `Deserialize` and `JsonSchema` on a struct and the agent fills it in. The SDK validates the answer against the schema and asks the model to fix anything that doesn't match:
+A Markdown file is fine for a person. When your code needs the comparison as data, ask for a type. Derive `Deserialize` and `JsonSchema` on a struct and the agent fills it in. The SDK validates the answer against the schema and asks the model to fix anything that doesn't match. This example also needs `cargo add schemars` and `cargo add serde --features derive`:
 
 ```rust
 use schemars::JsonSchema;
@@ -235,38 +270,34 @@ async fn main() -> strands::Result<()> {
 
 ## What's in the developer preview
 
-Version 0.1.0 includes:
+Version 0.1.0 covers what a single agent and the harness need, and it behaves like the TypeScript SDK. We ported the tests along with the code: 4,400 of the 5,035 TypeScript test cases in scope have a Rust counterpart, and the harness's tool definitions and system prompt are checked byte for byte against the TypeScript ones.
 
-- The complete Strands harness, with everything listed in [Your first Rust agent](#your-first-rust-agent), plus portable configuration.
-- The agent loop, with streaming, structured output, cancellation and interrupts.
-- Amazon Bedrock, Anthropic, OpenAI and Bedrock Mantle models, your own models, and model routing with fallback and classifier strategies.
-- Custom tools, agents as tools, MCP over stdio, streamable HTTP and SSE, and more built-in tools: bash, HTTP requests, notebooks, a Python REPL, sleep, stop, handoff to a user and an MCP router.
-- Hooks, plugins and middleware.
-- Conversation managers and pluggable storage.
-- A pluggable sandbox for where tools run commands.
+The harness ships with its defaults on: shell, file, web fetch and web search tools, programmatic tool calling, subagents, context management, sessions and memory, plus portable configuration. In the SDK underneath, we held Graph, Swarm and A2A back so the first release could get the single agent right. Here's where each area stands:
+
+| Area | In 0.1.0 | Not yet |
+|---|---|---|
+| Models | Amazon Bedrock, Bedrock Mantle, Anthropic, OpenAI, your own models, and routing with fallback and classifier strategies | Google, Ollama, LiteLLM |
+| Agent loop | Streaming, structured output, cancellation, interrupts, hooks, plugins and middleware | Bidirectional streaming |
+| Tools | `#[tool]` functions, MCP over stdio, streamable HTTP and SSE, and SDK tools beyond the harness defaults: bash, HTTP requests, notebooks, a Python REPL, sleep, stop, handoff to a user and an MCP router | MCP tasks |
+| Multiple agents | Subagents, and agents as tools, where one agent calls another in the same process | Graph, Swarm, A2A |
+| State | Sessions, conversation managers, long-term memory on disk, pluggable storage and a pluggable sandbox | Amazon S3, vector and knowledge base stores |
 
 As a developer preview, the API will keep improving based on your feedback. We follow semver: while the version starts with 0, breaking changes come in minor releases (0.2.0, 0.3.0) and patch releases never break your code. The crates need Rust 1.96 or later.
 
 ## How we built it
 
-A senior software engineer and I spent several days designing the Rust harness and SDK with the Strands Factory agent, running on Claude Opus 5.5 and Claude Fable 5.2. It was a collaborative session over those days, with the two of us and both models reviewing and iterating on the spec several times. We gave the agent two human-written Strands Rust SDKs from inside Amazon and several AI-written ones, internal and external, as references. The result was a spec of nearly 20,000 words with 77 binding design decisions, the architecture, a 14-phase plan, and the process the factory had to follow.
-
-From there we used spec-driven development: the factory built the first version from the spec autonomously, and the spec also told it how to work:
-
-- **Check its own work.** Every change went through formatting, strict lints, the full test suite with and without optional features, and doc builds. Each phase also checked the minimum supported Rust version and audited dependencies for advisories and licenses.
-- **Review every phase.** Three independent reviewer agents checked each phase: one for correctness (concurrency, cancellation, error paths, resource cleanup), one for API design, and one for behavior against the spec. The factory fixed every verified finding before moving on.
-- **Test against real models.** Live tests ran against Amazon Bedrock, Bedrock Mantle, Anthropic and OpenAI.
-- **Decide, log and keep going.** When the spec didn't cover something, it made a call, logged the context, options and reasoning, and moved on. Anything that needed our judgment it logged as a question for later.
-- **Delegate.** It split independent modules across subagents working in parallel, and reran the checks itself before accepting their work.
+Murat Kaan Meral and I spent several days designing the Rust version with the Strands Factory agent, running on Claude Opus 5.5 and Claude Fable 5.2. The result was a spec of nearly 20,000 words, with 77 binding design decisions, the architecture and a 14-phase plan. From there we used spec-driven development: the factory built the first version from the spec on its own, and the spec also told it how to work.
 
 <Diagram
   name="rust-sdk-factory-pipeline"
   alt="A five-stage pipeline. People and the factory agent spend several days on the design. The factory builds the first version autonomously. People review all 291 logged decisions, and revisions go back to the factory for another run. The result is validated in real products, and what we learn there goes back to the factory too. Then it's released as open source."
 />
 
+Every change went through formatting, strict lints, the full test suite with and without optional features, and doc builds. Each phase also checked the minimum supported Rust version, audited dependencies for advisories and licenses, and went to three independent reviewer agents. Where the spec was silent, the factory made a call and logged it.
+
 I then spent a couple of days reviewing all 291 logged decisions, focusing on everything that touches the public API. We revised 24 of them, about 8%, mostly API naming and design choices that shape how the SDK feels to use, and ran the factory again with the changes. We validated the result in our own products and fed what we found back into the factory before releasing it. We use Strands Factory to build Strands itself, which powers agents for many of our customers as well as many of AWS's own AI agents.
 
-The [Strands Factory post](/blog/introducing-strands-factory/) goes deeper on what made this work, and how to run the factory on your own repositories.
+The [Strands Factory post](/blog/introducing-strands-factory/) covers why this problem suited a factory, how the build ran, and how to run the factory on your own repositories.
 
 ## Try it
 
@@ -277,4 +308,4 @@ cargo add tokio --features macros,rt-multi-thread
 
 Start with the [harness quickstart](/docs/user-guide/harness/quickstart/) or the [Rust SDK quickstart](/docs/user-guide/sdk/quickstart/rust/), and use the [Rust API reference](/docs/api/rust/) as you go. The crates are on crates.io ([`strands-harness`](https://crates.io/crates/strands-harness), [`strands`](https://crates.io/crates/strands)), and the source lives in the [harness-sdk repository](https://github.com/strands-agents/harness-sdk) next to Python and TypeScript.
 
-We'd love your feedback on the developer preview. [Open an issue](https://github.com/strands-agents/harness-sdk/issues) or come say hi on [Discord](https://discord.gg/strands). We can't wait to see what you build!
+We'd love your feedback on the developer preview. [Open an issue](https://github.com/strands-agents/harness-sdk/issues) or come say hi on [Discord](https://discord.gg/strands). Now go build!

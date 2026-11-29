@@ -67,5 +67,5 @@
 
   <rect class="dg-node" x="580" y="184" width="112" height="64" rx="6"/>
   <text class="dg-name" x="636" y="213" text-anchor="middle">Workspace</text>
-  <text class="dg-sub" x="636" y="231" text-anchor="middle">per session</text>
+  <text class="dg-sub" x="636" y="231" text-anchor="middle">40 GiB disk</text>
 </svg>

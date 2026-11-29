@@ -7,12 +7,12 @@
   <text class="dg-sub" x="360" y="55" text-anchor="middle">a service, a CLI, an edge device, a robot</text>
 
   <rect class="dg-node is-focal" x="16" y="88" width="688" height="80" rx="6"/>
-  <text class="dg-name is-focal-text" x="360" y="117" text-anchor="middle">Strands harness</text>
+  <text class="dg-name is-focal-text" x="360" y="117" text-anchor="middle">Strands Harness</text>
   <text class="dg-sub" x="360" y="135" text-anchor="middle">Tuned prompt, built-in tools, context management, sessions, memory, skills, subagents</text>
   <text class="dg-code" x="360" y="151" text-anchor="middle">strands-harness</text>
 
   <rect class="dg-node" x="16" y="192" width="688" height="64" rx="6"/>
-  <text class="dg-name" x="360" y="213" text-anchor="middle">Strands SDK</text>
+  <text class="dg-name" x="360" y="213" text-anchor="middle">Strands Harness SDK</text>
   <text class="dg-sub" x="360" y="231" text-anchor="middle">Agent loop, tools, hooks, MCP, streaming, structured output</text>
   <text class="dg-code" x="360" y="247" text-anchor="middle">strands</text>
 

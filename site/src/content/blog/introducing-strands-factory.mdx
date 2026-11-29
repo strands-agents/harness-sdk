@@ -1,7 +1,7 @@
 ---
 title: "Strands Factory: how we build software with autonomous agents"
 date: 2026-11-30
-description: "Strands Factory is an open source software factory built on Strands. It reviews pull requests, triages and reproduces issues, implements fixes and runs scheduled work, and it built the Strands Rust harness and SDK."
+description: "Strands Factory is an open source software factory built on Strands. It reviews pull requests, triages and reproduces issues, implements fixes and runs scheduled work, and it built the Strands Harness and Harness SDK in Rust."
 authors:
   - arron-bailiss
   - murat-kaan-meral
@@ -18,48 +18,21 @@ import Diagram from '@components/Diagram.astro'
 
 A software factory is an autonomous agent system that does software development work. Events, schedules and people all trigger it, its sessions are durable, and it can keep working on a task for hours at a time. It takes on as much of the development lifecycle as it can: triaging issues, reproducing bugs, writing fixes, reviewing changes and keeping a codebase healthy.
 
-Today we're open sourcing [Strands Factory](https://github.com/strands-agents/devtools/tree/main/strands-factory), the reference architecture the Strands team uses for its own software factory. It's built on the [Strands harness](/docs/user-guide/harness/) and the [Strands Harness SDK](/docs/user-guide/sdk/), and it runs in your AWS account on [Amazon Bedrock AgentCore Runtime](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agents-tools-runtime.html). Strandly, our team's agent, is our deployment of it, and it built the [Strands Rust harness and SDK](/blog/strands-agents-rust-harness-sdk/) we're releasing in developer preview this week.
+Today we're open sourcing [Strands Factory](https://github.com/strands-agents/devtools/tree/main/strands-factory), the reference architecture the Strands team uses for its own software factory. It's built on the [Strands Harness](/docs/user-guide/harness/) and the [Strands Harness SDK](/docs/user-guide/sdk/), and it runs in your AWS account on [Amazon Bedrock AgentCore Runtime](https://docs.aws.amazon.com/bedrock-agentcore/latest/devguide/agents-tools-runtime.html). Strandly, our team's agent, is our deployment of it, and it built the [Strands Harness and Harness SDK in Rust](/blog/strands-agents-rust-harness-sdk/) that we're releasing in developer preview this week.
 
-Murat and I have been building Strands Factory with the rest of the Strands team, and it now does a lot of our day-to-day engineering work. This post covers how it works, how we use it, and what we learned using it to build the Rust SDK.
-
-## Factories built on Strands
-
-[AWS Emulator](https://github.com/aws/aws-emulator) is a local emulator of AWS services, written entirely by autonomous agents. Three teams of agents work in a loop: one writes fidelity tests from AWS API models and checks them against real AWS, one replays those tests against the emulator and files what fails, and one fixes those issues. Every fix passes a merge gate that checks it builds, meets the coding standards, passes security checks and keeps fidelity intact. The agents run on AgentCore Runtime as Strands agents. ['Twas the night before launch](https://builder.aws.com/content/3MawPzTog5FnZnWPMchvKJpDnaj/twas-the-night-before-launch-and-our-agents-werent-building) covers what it took to run hundreds of them against one repository, and [how autonomous AI agents built AWS Emulator](https://www.aboutamazon.com/news/aws/how-autonomous-ai-agents-built-aws-emulator) tells the story.
-
-[AWS Quick](https://aws.amazon.com/quick/) has also built an internal software factory, on the Strands Rust harness we're launching this week, and the AWS Quick team uses it to build production features for Quick. We took what we learned from these factories, and from our own, and put it into Strands Factory.
+Murat and I have been building Strands Factory with the rest of the Strands team, and it now does a lot of our day-to-day engineering work. This post covers what it does, the trade-offs behind its design, how we work with it, and what we learned using it to build the Rust SDK.
 
 ## What it does
 
-You ask in plain language, and the agent picks the [skill](https://github.com/strands-agents/devtools/tree/main/strands-factory/harness/src/strandly/skills) that fits. Each skill is a folder of instructions, references and acceptance criteria that the agent loads when it needs it:
+You ask in plain language, wherever you already work: a mention on a pull request, a message in Slack, a chat in your terminal. The agent works out what kind of job it is, does the work in its own sandbox, and reports back in the same place.
 
-| Skill | What it does |
-|---|---|
-| `code-review` | Reviews a pull request with parallel specialist passes and posts one deduplicated review |
-| `first-response` | Reproduces a new issue, finds duplicates, works out where it belongs and drafts a reply |
-| `triage` | Decides whether a task, issue or pull request should be done at all, and whether the approach is right |
-| `bug-verify` | Reproduces a bug report and posts one comment backed by evidence |
-| `implement` | Turns an issue into a pull request, with tests and an independent review |
-| `port` | Ports a change across SDK languages to keep them in parity |
-| `dependabot-review` | Checks whether a dependency bump breaks the repository |
-| `release-notes` | Drafts release notes with a validated example for each feature |
-| `brief` | Summarizes recent activity across your repositories |
-| `test-simplify` | Simplifies a test suite, with coverage before and after |
-| `integration-review` | Reviews submissions to the Strands integrations catalog |
-| `e2e-test` | Runs end-to-end tests against live models |
-| `diagrams` | Draws diagrams and renders them to check how they look |
-| `github` | Follows each repository's issue templates and labels when it writes to GitHub |
+On Strands, it reviews pull requests, reproduces bug reports, triages new issues, turns issues into pull requests with tests, ports changes between the Python and TypeScript SDKs, checks dependency bumps and drafts release notes. Some of that runs on a schedule with nobody asking. Here it is answering a question in Slack:
 
-Code reviews also test behavior. When a reviewer suspects a regression, it runs the same experiment against the base and head commits and records the results. Each finding names the trigger, the expected and observed behavior and the consequence, and suggests a fix for the cause.
+![A Slack DM with Strandly. Arron asks what merged in strands-agents/harness-sdk over the last 24 hours and which three open pull requests most need a maintainer's attention. In the thread, Strandly replies that 17 pull requests merged and groups them by area, starting with model and provider changes, each linked by number](./resources/strands-factory/slack-thread.png)
 
-Skills also run on a schedule. Our deployment runs these jobs:
+Its reviews test behavior as well as reading code. When a reviewer suspects a regression, it runs the same experiment against the base and head commits and records the results. Each finding names the trigger, the expected and observed behavior and the consequence, and suggests a fix for the cause.
 
-| Job | When | What it does |
-|---|---|---|
-| `daily-activity-review` | Daily | Reviews the factory's own activity over the last day and flags anything that needs attention |
-| `daily-new-model-watch` | Daily | Checks whether the model providers Strands supports have released new models |
-| `daily-parity-sync` | Daily | Finds changes that need porting between the SDK languages |
-| `dependabot-review` | Daily | Reviews open dependency bumps |
-| `weekly-test-simplify` | Weekly | Simplifies part of a test suite |
+Its changes to code arrive as pull requests, and a maintainer approves every one before it merges.
 
 ## How it works
 
@@ -67,33 +40,75 @@ Every surface reaches the same agent. An ingress authorizes the caller, the agen
 
 <Diagram
   name="strands-factory-architecture"
-  alt="Five surfaces reach the factory: GitHub through @mentions and Actions, Slack DMs and threads, the web interface on desktop and phone, the CLI with MCP and ACP for terminals and editors, and schedules using cron, rate or one-off times. They all go through an ingress that checks allow-lists. Authorized requests reach the agent inside the agent runtime, which holds model access, tokens and sessions but has no shell. The agent decides what to do and can delegate to subagents, which are clones of itself. The agent runs commands in a workspace inside a separate sandbox, which has a shell and git but no secrets."
+  alt="Five surfaces reach the factory: GitHub through @mentions and Actions, Slack DMs and threads, the web interface on desktop and phone, the CLI with MCP and ACP for terminals and editors, and schedules using cron, rate or one-off times. They all go through an ingress that checks allow-lists. Authorized requests reach the agent inside the agent runtime, which holds model access, tokens and sessions but has no shell. The agent decides what to do and can delegate to subagents, which are clones of itself. The agent runs commands in a workspace with a 40 GiB disk inside a separate sandbox, which has a shell and git but no secrets."
 />
 
-We split the agent and the sandbox into two separate AgentCore runtimes. The agent's runtime has the credentials for models and GitHub, and keeps the session state. Shell commands run over in the sandbox runtime, with a workspace per session and no secrets in it.
+Sessions are durable. Each GitHub issue or pull request, Slack thread and web chat has its own session, so work picks up where it left off on any surface. The Strands Harness's context management summarizes old turns and offloads large tool results, so a session can run for a very long time. The factory also has long-term memory: team facts and preferences that every run can recall, and personal memory for each person that follows them between Slack and the web interface.
 
-The agent only writes to the GitHub repositories you list, as a bot account, and a fresh deployment can't write anywhere until you add repositories and people to its profile. The [security model](https://github.com/strands-agents/devtools/blob/main/strands-factory/docs/security.md) has the details.
+We split the agent and the sandbox into two runtimes. The agent's runtime holds what's worth protecting: the GitHub token, the configuration secret, sessions and memory. It has no shell. Every command the model writes runs in the [sandbox runtime](https://github.com/strands-agents/devtools/blob/main/strands-factory/docs/operations.md#the-sandbox), which has a shell, git and a workspace, and none of those tokens or stored state. If no sandbox is configured, the agent doesn't fall back to running commands next to its credentials. It refuses to start.
 
-Under the hood it's a set of [AWS CDK](https://github.com/aws/aws-cdk) stacks that the included CLI deploys for you. Two AgentCore Runtimes run the agent and the sandbox, Lambda functions handle the ingresses, Amazon EventBridge Scheduler runs schedules, Amazon S3 stores sessions, Amazon DynamoDB holds the run ledger, schedules and people directory, AgentCore Memory keeps long-term memory, and Amazon Cognito signs people in to the web interface and CLI.
+The split is the reason we can be generous with the sandbox, and the rest of the design depends on it.
 
-## One orchestrator and its clones
+## A sandbox with room to build
 
-There's one orchestrating agent. When it wants help, it starts subagents built by the same code, with the same prompt, the same sandbox and the same tools. Each subagent can run on the model tier its task needs.
+A coding agent is only as useful as the computer you give it. A maintainer's work means cloning large repositories, installing toolchains, building and running full test suites, and then coming back to the same checkout the next day.
+
+Our sandbox started as a microVM, and builds kept running out of disk. We moved it to EC2 instances that Amazon Bedrock AgentCore Runtime manages. Each session gets its own instance and its own 40 GiB encrypted volume, and the volume is still there on the next turn. The Rust build needed that room: one debug build of the harness in Rust writes about 5 GB of build artifacts before you've run a test.
+
+A persistent disk costs money while it sits idle, so a sandbox stops after an hour without use and the deployment deletes it five days after its last use. A session that resumes later than that starts with an empty workspace. That's why the agent is told to push its work to a branch as it goes, and to treat GitHub as the record and the disk as scratch space.
+
+The sandbox is also open in ways a locked-down design wouldn't allow. It reaches the internet, because builds need `git clone`, `pip install` and `npm ci`. By default it can call models on Amazon Bedrock, because we build agents and their tests need a model. We accept both because the secrets live in the other runtime. The most the sandbox holds is a narrow git credential for pushing branches, and only if you choose to set one.
+
+## An outside contributor on GitHub
+
+The other half of the design is who the agent is on GitHub. Anyone who can put text in front of it, in an issue, a pull request or a web page it fetches, can try to steer it. Strands Factory doesn't prevent prompt injection. It limits what a steered agent can reach.
+
+Strandly's GitHub account has roughly the standing of an outside contributor. It isn't a member of our organization, and it can't push to our repositories or administer them. On the main SDK repository it has triage rights, enough to label and assign issues. To change code, it pushes a branch to its own fork and opens a pull request like anyone else, and that pull request waits for a maintainer's approval.
+
+A bad run can still post a misleading comment, mislabel an issue or open a pull request nobody wanted. It can't change the code on any branch of our repositories. That limit lives in GitHub's permissions, where it doesn't depend on the agent behaving well, and it's what let us give the agent a real shell, long sessions and hours of unsupervised work.
+
+The factory adds its own checks on top. It checks every GitHub write against the repositories you list and an allow-list of operations, a daily cap limits writes to the repositories you grant by name, and a separate job audits what the bot account did. A fresh deployment lists no repositories and no people, so it can't write anywhere and nobody can call it until you add them. The [security model](https://github.com/strands-agents/devtools/blob/main/strands-factory/docs/security.md) sets out what the factory provides, what you own, and the risks we chose to accept. It recommends the same setup for your bot: no organization membership, a fine-grained token, and branch protection that requires a human approval.
+
+## The model decides how to delegate
+
+Strands Factory has no workflow graph. There's one orchestrating agent, and it decides when to delegate, to how many subagents, and on which model tier. Each subagent is built by the same code as the orchestrator, with the same prompt and the same sandbox, plus a role and usually a narrower set of tools.
 
 <Diagram
   name="strands-factory-subagents"
   alt="An orchestrator that plans and synthesizes fans out to three subagents running in parallel: one explores the codebase on the fast tier, a small and quick model; one implements the fix on the default tier, the orchestrator's own model; one reproduces the bug on the advanced tier, the strongest model at maximum effort. A note says every subagent is built by the same code as the orchestrator, one level deep."
 />
 
-The orchestrator can go deep itself, but mostly it's a thin layer that hands out work and puts the results together. Subagents run in the background, so it can fan out several at once, and each gets a narrow task and a clean context. By default the orchestrator runs Claude Opus 5.5, the fast tier runs Claude Haiku 5.5, and the advanced tier runs Claude Fable 5.2 at maximum effort.
+A few choices here mattered more than we expected.
 
-The agent doesn't get to decide on its own that it's finished. A [goal check](/docs/user-guide/sdk/plugins/goal-loop/) sends the work to a critic with the same tools and sandbox, which reruns the tests and reads the files, then passes the work or sends the agent back for another attempt.
+**Subagents run in the background.** The orchestrator gets a task id straight away, and each report arrives when it's ready, with up to four running at once. The agent stays responsive while work is in flight. It can keep reading code, answer a follow-up, or send out more work based on the first report.
 
-Sessions are durable. Each GitHub issue or pull request, Slack thread and web chat has its own session, so work picks up where it left off on any surface. The Strands harness's context management summarizes old turns and offloads large tool results, so a session can run for a very long time. The factory also has long-term memory: team facts and preferences that every run can recall, and personal memory for each person that follows them between Slack and the web interface.
+**Every subagent starts with a fresh context.** The Strands Harness lets a subagent inherit the whole conversation, only its text, or nothing. We fix it to nothing, so a subagent knows only what the orchestrator chooses to tell it. The orchestrator writes a brief, and anything larger travels as files in the shared workspace, passed as paths. This costs time, because each subagent has to build its own picture of the code. It's worth it for reviews in particular: a reviewer that has read the author's reasoning tends to agree with it.
+
+**Roles narrow what a subagent can do.** Skills define roles, and a role can remove tools. The code reviewer gets no write or edit tools. The adversarial tester gets no GitHub tool: it reports what it broke, and the orchestrator decides what to post. This narrows what a subagent is handed, and it isn't a jail, because a role that keeps the shell can still run commands.
+
+**The agent can orchestrate in code.** With programmatic tool calling, the agent writes a short Python script that chains its other tools, loops over them and catches the calls that fail. Only what the script prints comes back into its context. It can build prompts in that code too, for example one brief per changed module, and dispatch a subagent for each in a single step. The reports return to the orchestrator and not to the script, so the model still reads every result and decides what happens next.
+
+**The orchestrator owns the result.** Its prompt tells it to synthesize what subagents report and not to relay it. The review skill has it check the riskiest claims against the code, and the bug verification skill has it rerun the deciding script itself before it posts.
+
+Delegation is one level deep, so subagents can't start subagents of their own. By default the orchestrator runs Claude Opus 5.5, the fast tier runs Claude Haiku 5.5, and the advanced tier runs Claude Fable 5.2 at maximum effort. The [orchestrator's prompt](https://github.com/strands-agents/devtools/tree/main/strands-factory/harness/src/strandly/core/prompt) is in the repository if you want to read exactly what it's told.
+
+## The agent doesn't decide when it's done
+
+When the agent stops, a [goal check](/docs/user-guide/sdk/plugins/goal-loop/) hands the work to a critic: a second agent with the same tools and the same sandbox. The critic doesn't trust the transcript. It reads the files, reruns the tests and asks GitHub whether the pull request exists. Then it passes the work, or sends the agent back with the specific requirement it missed, for up to three attempts.
+
+What the critic checks against comes from [skills](https://github.com/strands-agents/devtools/tree/main/strands-factory/harness/src/strandly/skills). A skill is a folder the agent loads when a job calls for it, with up to three parts: a procedure for the agent to follow, roles for its subagents, and a `GOALS.md` file of acceptance criteria that goes into the critic's prompt and never into the working agent's. Here's one line from the goals for `implement`, the skill that turns an issue into a pull request:
+
+```text
+Every changed behaviour has a test that fails without the change (spot-check one).
+```
+
+Splitting them this way lets us change how a job is done and what counts as done separately. The critic loads only the goals of the skills a request used. Strands Factory ships 14 skills, among them `code-review`, `implement`, `bug-verify`, `first-response` and `port`, and a deployment can add its own.
+
+The check costs time. Every task pays for at least one more pass by the model, and a retry can repeat much of the work. The critic steps aside for questions and research, where the answer is the deliverable, and if the critic itself fails, the work goes through. For everything else we take the trade. Nobody is watching each reply arrive in a factory, so we'd rather wait longer for a result we can rely on.
 
 ## Working with it
 
-When you deploy Strands Factory, it builds a command-line client for your deployment that you can share with your team. Install it, sign in once in the browser, and chat with the agent from your terminal:
+Strands Factory runs only as a deployment, so you start by [deploying one](#run-your-own) or getting access to one your team already runs. Whoever operates the deployment builds a command-line client for the team from its profile. Get the wheel from them, install it, sign in once in the browser, and chat with the agent from your terminal:
 
 ```bash
 pipx install ./strandly_example_client-*.whl
@@ -133,42 +148,46 @@ jobs:
             Use the triage skill on this issue. Label it and post one comment.
 ```
 
-In Slack, you DM the agent and it replies in the thread. You can ask it a quick question or kick off a piece of work, from your desk or your phone:
+In Slack, you DM the agent and it replies in the thread. You can ask it a quick question or kick off a piece of work, from your desk or your phone.
 
-![A Slack DM with Strandly. Arron asks what merged in strands-agents/harness-sdk over the last 24 hours and which three open pull requests most need a maintainer's attention. In the thread, Strandly replies that 17 pull requests merged and groups them by area, starting with model and provider changes, each linked by number](./resources/strands-factory/slack-thread.png)
-
-There's also a web interface you can install as an app. It shows your open pull requests and issues, every session the agent has run, and its schedules:
-
-![The Strands Factory web interface's session list for Strandly, showing a web search release check, a dependency review, the daily new-model watch, the daily self-review, a parity sync, and pull request reviews across Strands repositories](./resources/strands-factory/portal-sessions.png)
-
-To schedule work, ask for it, for example "every weekday at 9:00, triage new issues in strands-agents/harness-sdk", and the agent creates the schedule. It can also schedule follow-up work for itself. Here are our deployment's schedules:
+To schedule work, ask for it, for example "every weekday at 9:00, triage new issues in strands-agents/harness-sdk", and the agent creates the schedule. It can also schedule follow-up work for itself. Schedules appear in a web interface you can install as an app, next to your open pull requests and issues and every session the agent has run. Here are our deployment's schedules:
 
 ![The Strands Factory web interface's Schedules page, listing daily-activity-review, daily-new-model-watch, daily-parity-sync, dependabot-review and weekly-test-simplify as active jobs](./resources/strands-factory/portal-schedules.png)
 
+| Job | When | What it does |
+|---|---|---|
+| `daily-activity-review` | Daily | Reviews the factory's own activity over the last day and flags anything that needs attention |
+| `daily-new-model-watch` | Daily | Checks whether the model providers Strands supports have released new models |
+| `daily-parity-sync` | Daily | Finds changes that need porting between the SDK languages |
+| `dependabot-review` | Daily | Reviews open dependency bumps |
+| `weekly-test-simplify` | Weekly | Simplifies part of a test suite |
+
+These are jobs we created in our own deployment, and some of them use skills we add on top of the ones in the repository.
+
 ## What made the Rust build work
 
-Our factory built the [Strands Rust harness and SDK](/blog/strands-agents-rust-harness-sdk/) we're releasing this week.
+Our factory built the [Strands Harness and Harness SDK in Rust](/blog/strands-agents-rust-harness-sdk/). Not every problem suits a factory this well. Here's what made this one a good fit, and how we ran it.
 
 <Diagram
   name="rust-sdk-factory-pipeline"
   alt="A five-stage pipeline. People and the factory agent spend several days on the design. The factory builds the first version autonomously. People review all 291 logged decisions, and revisions go back to the factory for another run. The result is validated in real products, and what we learn there goes back to the factory too. Then it's released as open source."
 />
 
-### A well-defined problem
+### Low ambiguity matters more than low complexity
 
-The problem was well defined because we spent the time defining it. Murat and I spent days thinking it through with Claude Opus 5.5 and Claude Fable 5.2, iterating on the design and debating it until we were happy with it. The factory also had the existing Python and TypeScript implementations to guide it, along with the experimental Rust ports we included in the spec.
+The Rust SDK is a large piece of software: an agent loop, four model providers, context management, tools, and a harness on top. Its size wasn't the hard part. There was very little doubt about what correct meant, and there was a cheap way to check it. With those two things in place, a factory gets to a working answer on a complex problem. Without them, it can stall on a small one.
 
-### Output we could test
+Most of our own effort went into removing ambiguity before the build started. The open question for software factories, ours included, is how to get the same reliability on work that starts out less well defined.
 
-We already had extensive TypeScript and Python test suites describing how Strands behaves. The factory ported them as it went and added live tests against Amazon Bedrock, Bedrock Mantle, Anthropic and OpenAI. The tests, not the agent, decided whether the work was right. That also let us treat the model as a variable: we ran the build several times with different models and compared the results.
+### The setup
 
-### Experienced engineers and the strongest models on design, efficient models on code
+**Existing code was the spec.** The best specification you can hand an agent is a working implementation. The factory had the Python and TypeScript SDKs to read, and their test suites describing how Strands behaves. It ported those tests as it went: 4,400 of the 5,035 TypeScript test cases in scope now have a Rust counterpart. It also added live tests against Amazon Bedrock, Bedrock Mantle, Anthropic and OpenAI. The tests decided whether the work was right. The agent didn't.
 
-Murat and I spent several days on the design, talking it through with each other and with the factory agent running Claude Opus 5.5 and Claude Fable 5.2. We gave it two human-written Strands Rust SDKs from inside Amazon and several AI-written ones as references. The result was a spec of nearly 20,000 words covering the mission, hard constraints, 77 binding decisions, the architecture, the working process and 14 build phases. This is spec-driven development. People and the strongest models put their effort into the spec, and the implementation then ran on models that cost less and run faster.
+**People and the strongest models wrote the design.** Murat and I spent several days on it, talking it through with each other and with the factory agent running on the strongest models we had. We gave it two human-written Strands Rust SDKs from inside Amazon and several AI-written ones as references. The result was a spec of nearly 20,000 words covering the mission, hard constraints, 77 binding decisions, the architecture, the working process and 14 build phases. This is spec-driven development: people and the strongest models put their effort into the spec, and the build then ran on models that cost less and run faster. Because the tests judged the output, we could also run the build several times on different models and compare the results.
 
-### Every decision logged and reviewed
+### The process
 
-No spec covers everything. When the factory hit a question the spec didn't answer, it made a call, logged it and kept going. Each entry records the context, the options and the choice. Here's a shortened example:
+**Every decision logged.** No spec covers everything. When the factory hit a question the spec didn't answer, it made a call, logged it and kept going. Each entry records the context, the options and the choice. Here's a shortened example:
 
 ```text
 P-71. Converse JSON as the request body.
@@ -180,23 +199,25 @@ Options: build AWS SDK types; call Bedrock over raw HTTP; keep the AWS SDK
 Choice: keep the AWS SDK and send Converse JSON.
 ```
 
-The build logged 291 decisions. I reviewed all of them over a couple of days, focusing on anything that touches the public API.
+The build logged 291 decisions. I reviewed all of them over a couple of days, focusing on anything that touches the public API. We revised 24, about 8%, and ran the factory again with the changes.
 
-### Running until it's done
+**Phases with gates.** The factory worked through the 14 phases on its own. Within a phase, the orchestrator split independent modules across subagents and reran the checks itself before accepting their work. At the end of each phase, three independent reviewer agents checked correctness, API design and behavior against the spec, and the factory fixed every verified finding before moving on.
 
-The factory worked through the phases autonomously, resuming its sessions and managing its own context, and counted the work finished only when the tests and the spec both said so. After each phase, three independent reviewer agents checked correctness, API design and behavior against the spec, and the factory fixed every verified finding before moving on. After our review, we ran the factory again with the revisions.
+**Runs that pick themselves up.** A build this long outlives any single session. The agent created a schedule that started a fresh run every nine hours. Each run was told not to rely on its memory of progress and to read the branch, where the spec was committed next to the code.
 
-### A simple multi-agent design
+**Validation by people.** Tests only check what someone thought to test, so we also put the SDK in front of people. Engineers, solutions architects and scientists across AWS reviewed it, and we validated it in our own products, feeding what we found back into the factory before releasing it.
 
-The orchestrator split the work into modules and handed them to subagents working in parallel, each with a small, focused context. Before accepting a subagent's work, the orchestrator reran the checks itself.
+## Other factories on Strands
 
-### Validation in real products
+Strands Factory isn't the first software factory built on Strands, and we borrowed from the others.
 
-Tests only check what someone thought to test, so we also put the SDK in front of people. Engineers, solutions architects and scientists across AWS reviewed it, and we validated it in our own products, feeding what we found back into the factory, before releasing it.
+[AWS Emulator](https://github.com/aws/aws-emulator) is a local emulator of AWS services, written entirely by autonomous agents. Three teams of agents work in a loop: one writes fidelity tests from AWS API models and checks them against real AWS, one replays those tests against the emulator and files what fails, and one fixes those issues. Every fix passes a merge gate that checks it builds, meets the coding standards, passes security checks and keeps fidelity intact. The agents run on Amazon Bedrock AgentCore Runtime as Strands agents. ['Twas the night before launch](https://builder.aws.com/content/3MawPzTog5FnZnWPMchvKJpDnaj/twas-the-night-before-launch-and-our-agents-werent-building) covers what it took to run hundreds of them against one repository, and [how autonomous AI agents built AWS Emulator](https://www.aboutamazon.com/news/aws/how-autonomous-ai-agents-built-aws-emulator) tells the story.
+
+[AWS Quick](https://aws.amazon.com/quick/) has also built an internal software factory, on the Strands Harness in Rust that we're launching this week, and the AWS Quick team uses it to build production features for Quick. We took what we learned from these factories, and from our own, and put it into Strands Factory.
 
 ## Where we're taking it next
 
-Today a maintainer approves every change before it merges. Our goal is for the factory to run most of the day-to-day work on Strands, so the team can spend its time on design and on the decisions that need people.
+Today a maintainer approves every change before it merges. Our goal is for the factory to run most of the day-to-day work on Strands, so the team can spend its time on design and on the decisions that need people. Getting there has two parts: widening what it can do without us, and having it improve from its own record.
 
 It's already doing a lot of that work. Here's what Strandly, our deployment, has done across the strands-agents organization since we started it at the end of June:
 
@@ -208,20 +229,32 @@ It's already doing a lot of that work. Here's what Strandly, our deployment, has
   style="width: 100%; aspect-ratio: 1000 / 610; height: auto; border: 0; border-radius: 14px;"
 ></iframe>
 
-One of our next steps is risk classification. Our classifier starts with many deterministic rules: who wrote the change, how big it is, whether it touches dependencies, CI or agent instructions, and whether it removes or skips tests. A change that passes all of them goes to Claude Haiku 5.5 with in-context examples. Claude Fable 5.2 and Claude Opus 5.5 wrote that prompt after studying the full history of Strands commits, issues, discussions and pull requests, mapped as a graph of what caused what. We've also been experimenting with [Strands Decider](/decider/) models for this classification, and we'll keep going with those experiments. Low-risk changes from maintainers will merge automatically, and everything else still gets a human review. As we iterate on the system and our confidence in its classifications grows, we'll have the option to widen what it can merge for maintainers without extra reviews. We'll take that one step at a time.
+### A wider remit
+
+One of our next steps is risk classification. Our classifier starts with deterministic rules: who wrote the change, how big it is, whether it touches dependencies, CI or agent instructions, and whether it removes or skips tests. A change that passes all of them goes to a small, fast model with in-context examples. Our strongest models wrote that prompt after studying the full history of Strands commits, issues, discussions and pull requests, mapped as a graph of what caused what. We've also been experimenting with [Strands Decider](/decider/) models for this classification.
+
+Low-risk changes from maintainers will merge automatically, and everything else still gets a human review. As our confidence in the classifications grows, we can widen what merges without an extra review. We'll take that one step at a time.
+
+### Learning from its own work
+
+The factory already learns from us in small ways. Its long-term memory is built from its conversations, including what maintainers said about its earlier proposals. It checks that memory before it starts, and it's told not to raise again what a maintainer has already turned down. A daily job has it review its own last 24 hours: pull requests that drew pushback, failed CI or stalled, and issues still waiting on it.
 
 In our own deployment, we're also keeping track of the times someone on the team has to step in. Someone asking in Slack "can someone review this PR?", a maintainer fixing a label the triage got wrong, or a reviewer pointing out an edge case the agent missed all give us useful data for improving what the factory can do.
 
-We'll use [Strands Evals](https://github.com/strands-agents/evals) to keep improving the factory itself. Its agent optimization searches for a better configuration (prompts, skills, tool descriptions, settings) against an experiment and returns a diff you can review, which we'll use to refine the factory's skills and instructions.
+Next, we want Strandly to keep its own skills and prompts current. It already works on the stack it runs on, because it opens pull requests against the Strands Harness. In an early experiment, it studied how one of its reviews played out and opened a pull request adding two rules to its own review instructions. We want that to be routine: the factory proposes changes to its own skills, goals and prompts from what its self-review and our corrections show, tests each one, and sends it to a maintainer like any other change.
+
+We'll use [Strands Evals](https://github.com/strands-agents/evals) for the testing. Its agent optimization searches for a better configuration (prompts, skills, tool descriptions, settings) against an experiment and returns a diff you can review. As our needs change, the factory should change with them.
 
 ## Run your own
 
-Strands Factory is still experimental. It deploys into a dedicated AWS account with the AWS CDK, and the [deployment guide](https://github.com/strands-agents/devtools/blob/main/strands-factory/docs/deploy.md) walks through it:
+Strands Factory is experimental, and we built it to be capable before we built it to be contained. The agent has a real shell, open internet access and a GitHub token, and very little inside it that would stop a determined injection. The limits sit around it: a dedicated AWS account, a bot account with an outside contributor's standing, and branch protection on every repository it touches. Those are yours to set up, so read the [security model](https://github.com/strands-agents/devtools/blob/main/strands-factory/docs/security.md) before you give a deployment write access to anything.
 
-1. Bootstrap an AWS account in a Region where AgentCore is available.
-2. Write a profile listing the repositories it may manage and the people who may use it.
-3. Deploy the stacks with the included CLI.
-4. Give it a fine-grained GitHub token for a bot account, and add your team.
+Under the hood it's a set of [AWS CDK](https://github.com/aws/aws-cdk) stacks, and the [deployment guide](https://github.com/strands-agents/devtools/blob/main/strands-factory/docs/deploy.md) walks through them:
+
+1. Bootstrap a dedicated AWS account in a Region where Amazon Bedrock AgentCore is available.
+2. Clone the [devtools repository](https://github.com/strands-agents/devtools) and write a profile listing the repositories the agent may manage.
+3. Deploy the stacks with the included CLI and the CDK.
+4. Create a GitHub account for the bot, give it a fine-grained token, and add your team.
 
 Setup takes about an afternoon. Start it on one repository with a narrow job, like triaging new issues or reviewing dependency bumps, and widen its scope as the results, data and your own iteration give you confidence.
 
