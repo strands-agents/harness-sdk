@@ -21,28 +21,33 @@ import { isMissingPathError } from '../paths.js'
 import { terminateProcessTree } from '../terminal/process-tree.js'
 
 /**
- * Build the sandbox named by `--sandbox`: `ssh://[user@]host[:port][/path]`. A path under `/~/` is relative to
- * the remote home; no path means the login directory.
+ * Build the sandbox named by `--sandbox`: `ssh://[user@]host[:port][/path]`. No path means the login directory,
+ * and `/~/path` is relative to it.
  */
 export function sandboxFromUrl(value: string): Sandbox {
+  const invalid = new Error(`--sandbox expects a URL like ssh://user@host/path; received ${JSON.stringify(value)}.`)
   let url: URL
+  let user: string
+  let path: string
   try {
     url = new URL(value)
+    user = decodeURIComponent(url.username)
+    path = decodeURIComponent(url.pathname)
   } catch {
-    throw new Error(`--sandbox expects a URL like ssh://user@host/path; received ${JSON.stringify(value)}.`)
+    throw invalid
   }
   if (url.protocol !== 'ssh:') {
     throw new Error(`--sandbox supports ssh:// URLs; received ${JSON.stringify(value)}.`)
   }
-  if (!url.hostname) throw new Error('--sandbox ssh:// URL needs a host.')
+  // eslint-disable-next-line no-control-regex
+  if (!url.hostname || /[\u0000-\u001f]/u.test(user + path) || url.search || url.hash) throw invalid
   if (url.password) throw new Error('--sandbox does not accept SSH passwords; use key-based authentication.')
-  if (url.search || url.hash) throw new Error('--sandbox ssh:// URL does not accept a query or fragment.')
+  if (url.port === '0') throw new Error('--sandbox port must be between 1 and 65535.')
+  if (/^\/~[^/]/u.test(path)) throw new Error('--sandbox supports /~/ for the login user only.')
   const hostname = url.hostname.replace(/^\[(.*)\]$/u, '$1')
-  const path = decodeURIComponent(url.pathname)
-  const home = path === '' || path === '/' || path === '/~' || path === '/~/'
   return new SshSandbox({
-    host: url.username ? `${decodeURIComponent(url.username)}@${hostname}` : hostname,
-    workingDir: home ? '.' : path.startsWith('/~/') ? path.slice(3) : path,
+    host: user ? `${user}@${hostname}` : hostname,
+    workingDir: path === '' || path === '/~' || path === '/~/' ? '.' : path.startsWith('/~/') ? path.slice(3) : path,
     ...(url.port ? { port: Number(url.port) } : {}),
   })
 }

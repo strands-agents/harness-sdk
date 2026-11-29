@@ -746,14 +746,16 @@ directories (`./.agent/skills` by default); `--skills off` disables skills entir
 through the SDK's `SshSandbox`, in every mode (Ink, plain, print, ACP) for built-in profiles and
 TypeScript agents. The CLI shells out to your `ssh`, so host aliases and keys from `~/.ssh/config`
 apply, except `Port`: pass the port in the URL. Authentication must be key-based (`BatchMode=yes`),
-and a new host key is trusted on first connect. A `/~/` path is relative to the remote home; no path
-means the login directory.
+and a new host key is trusted on first connect. No path means the login directory, and `/~/path` is
+relative to it. In the TUI every `read` asks for approval, since local workspace checks don't apply to
+remote files.
 
 ```bash
 strands --sandbox ssh://me@dev-box/~/project "run the tests"
 ```
 
-Sessions, settings, and MCP servers stay on the local machine.
+Sessions, settings, and MCP servers stay on the local machine. Skill directories are read through the
+sandbox, so local skills aren't loaded unless the same path exists on the remote host.
 
 ## Tool approval and host execution
 

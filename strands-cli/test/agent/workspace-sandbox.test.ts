@@ -11,23 +11,36 @@ import { sandboxFromUrl, WorkspaceSandbox } from '../../src/agent/sandbox.js'
 
 describe('sandboxFromUrl', () => {
   it.each([
-    ['ssh://dev-box', 'dev-box', '.', 22],
-    ['ssh://me@dev-box:2222/srv/app', 'me@dev-box', '/srv/app', 2222],
-    ['ssh://me@dev-box/~/my%20repo', 'me@dev-box', 'my repo', 22],
-    ['ssh://me@dev-box/~', 'me@dev-box', '.', 22],
-    ['ssh://[::1]:2200/', '::1', '.', 2200],
-  ])('builds an SSH sandbox from %s', (url, host, workingDir, port) => {
-    const sandbox = sandboxFromUrl(url)
-    expect(sandbox).toBeInstanceOf(SshSandbox)
-    expect(sandbox).toMatchObject({ host, workingDir })
-    expect(Reflect.get(sandbox, '_port')).toBe(port)
+    ['ssh://dev-box', ['22', 'dev-box', "cd '.' && true"]],
+    ['ssh://me@dev-box:2222/srv/app', ['2222', 'me@dev-box', "cd '/srv/app' && true"]],
+    ['ssh://dev-box/', ['22', 'dev-box', "cd '/' && true"]],
+    ['ssh://a%40b@dev-box/~/my%20repo', ['22', 'a@b@dev-box', "cd 'my repo' && true"]],
+    ['ssh://me@dev-box/~', ['22', 'me@dev-box', "cd '.' && true"]],
+    ['ssh://[::1]:2200', ['2200', '::1', "cd '.' && true"]],
+  ])('runs %s commands through ssh', async (url, expected) => {
+    const bin = await mkdtemp(join(tmpdir(), 'strands-fake-ssh-'))
+    await writeFile(join(bin, 'ssh'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 })
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`)
+    try {
+      const sandbox = sandboxFromUrl(url)
+      expect(sandbox).toBeInstanceOf(SshSandbox)
+      const args = (await sandbox.execute('true')).stdout.trimEnd().split('\n')
+      expect([args[args.indexOf('-p') + 1], ...args.slice(args.indexOf('--') + 1)]).toEqual(expected)
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(bin, { recursive: true, force: true })
+    }
   })
 
   it.each([
     ['dev-box', 'expects a URL'],
+    ['ssh://dev-box/100%', 'expects a URL'],
+    ['ssh://dev-box/a%00b', 'expects a URL'],
+    ['ssh://dev-box?identity=key', 'expects a URL'],
     ['docker://abc', 'supports ssh:// URLs'],
     ['ssh://me:secret@dev-box', 'does not accept SSH passwords'],
-    ['ssh://dev-box?identity=key', 'does not accept a query'],
+    ['ssh://dev-box:0', 'port must be between 1 and 65535'],
+    ['ssh://dev-box/~other/repo', 'login user only'],
   ])('rejects %s', (url, message) => {
     expect(() => sandboxFromUrl(url)).toThrow(message)
   })
