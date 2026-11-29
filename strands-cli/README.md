@@ -527,6 +527,7 @@ Run `strands --help` for the parser's current list.
 | `--memory <mode>`             | Harness backend | Long-term memory: `on` (default) or `off`                                                                                               |
 | `--interventions <policy>`    | Harness backend | Gate tool calls with `ask`, `smart`, a `.cedar` policy file, or a natural-language rule                                                 |
 | `--mcp-config <path>`         | All modes       | Add an MCP configuration file; repeat for multiple files                                                                                |
+| `--sandbox <url>`             | Harness backend | Run shell and file tools on a remote host: `ssh://[user@]host[:port][/path]`; see [Remote sandbox](#remote-sandbox)                     |
 
 Explicit CLI values apply only to the current invocation. Dedicated flags override `--set`, which
 overrides the saved profile or authored agent configuration. Unspecified values keep the Harness defaults:
@@ -738,6 +739,21 @@ Both kinds of discovery are off by default. Enable them with the `/settings` pan
 source discovery, not whether MCP or skills are enabled. With MCP discovery off, the CLI loads only
 explicit `--mcp-config` paths. With skill discovery off, the CLI loads only the configured skills
 directories (`./.agent/skills` by default); `--skills off` disables skills entirely.
+
+## Remote sandbox
+
+`--sandbox ssh://[user@]host[:port][/path]` runs the agent's shell and file tools on another machine
+through the SDK's `SshSandbox`, in every mode (Ink, plain, print, ACP) for built-in profiles and
+TypeScript agents. The CLI shells out to your `ssh`, so host aliases and keys from `~/.ssh/config`
+apply, except `Port`: pass the port in the URL. Authentication must be key-based (`BatchMode=yes`),
+and a new host key is trusted on first connect. A `/~/` path is relative to the remote home; no path
+means the login directory.
+
+```bash
+strands --sandbox ssh://me@dev-box/~/project "run the tests"
+```
+
+Sessions, settings, and MCP servers stay on the local machine.
 
 ## Tool approval and host execution
 
