@@ -19,7 +19,13 @@ import type { ContextStrategy, ContextState } from '../../types.js'
 import type { Archive } from '../../archive.js'
 import { RETRIEVAL_TOOL_NAME } from '../../retrieval-tool.js'
 import { carriedTokens, formatElided, isOffloaded, offloadPlaceholder } from '../../placeholder.js'
-import { collectRemovableWithPair, placeholderFor, removeMessages, repairAlternation } from '../../message-trimming.js'
+import {
+  collectRemovableWithPair,
+  placeholderFor,
+  removeMessages,
+  repairAlternation,
+  withPairs,
+} from '../../message-trimming.js'
 import { holdsToolReference } from '../../../models/tool-references.js'
 import { isPinned } from '../../../conversation-manager/compression/pin-message.js'
 import { ResolvedConditions, type OffloadConditions } from './conditions.js'
@@ -288,16 +294,26 @@ export class EmergencyTruncateStrategy implements ContextStrategy {
     }
 
     const removable = messages.slice(1)
-    let removeCount = Math.max(1, Math.floor(removable.length * EMERGENCY_REMOVAL_RATIO))
+    const summaryMessages = removable.filter(hasSummary)
+    const protectedSet = summaryMessages.length > 0 ? new Set(withPairs(messages, summaryMessages)) : new Set<Message>()
+    const nonSummary = removable.filter((message) => !protectedSet.has(message))
+    const candidates = nonSummary.length > 0 ? nonSummary : removable
+    let removeCount = Math.max(1, Math.floor(candidates.length * EMERGENCY_REMOVAL_RATIO))
     // Cut just before an assistant message, which holds no tool result to orphan and never merges into message 0.
-    if (removable[removeCount]?.role !== 'assistant') removeCount += 1
+    if (removeCount < candidates.length && candidates[removeCount]?.role !== 'assistant') removeCount += 1
     const textFor = placeholderFor(agent.model, formatElided)
-    if (!(await removeMessages(messages, removable.slice(0, removeCount), textFor, 'truncate', context.archive))) {
+    if (!(await removeMessages(messages, candidates.slice(0, removeCount), textFor, 'truncate', context.archive))) {
       return false
     }
     repairAlternation(messages)
     return true
   }
+}
+
+function hasSummary(message: Message): boolean {
+  return message.content.some(
+    (block) => (isOffloaded(block) && block.method === 'summarize') || block.type === 'summaryBlock'
+  )
 }
 
 /** Whether a block is media, or a tool result holding media. */

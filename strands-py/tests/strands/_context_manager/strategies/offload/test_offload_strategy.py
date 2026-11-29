@@ -796,6 +796,30 @@ class TestEmergencyTruncate:
 
         assert len(messages) == 3
 
+    @pytest.mark.asyncio
+    async def test_skips_summary_messages_and_tool_pair_partners_when_other_messages_can_be_dropped(self):
+        from strands._context_manager.placeholder import REMOVED_MESSAGES, format_summarized, offload_placeholder
+
+        summary_block = offload_placeholder("summarize", format_summarized(REMOVED_MESSAGES, 500, "key facts"), None, 500)
+        messages = [
+            _text("user", "pin"),
+            {"role": "assistant", "content": [summary_block, {"toolUse": {"toolUseId": "t1", "name": "read", "input": {}}}]},
+            {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "file body"}]}}]},
+            _text("assistant", "a2"),
+            _text("user", "u3"),
+            _text("assistant", "a3"),
+            _text("user", "u4"),
+        ]
+
+        assert await EmergencyTruncateStrategy().apply(_context(messages, 1.1, True)) is True
+
+        assert any("key facts" in text for text in _all_text(messages))
+        assert any(
+            "toolResult" in block and block["toolResult"]["toolUseId"] == "t1"
+            for message in messages
+            for block in message["content"]
+        )
+
 
 class TestRepeatedMessageLevelReduction:
     """Message 0 stays verbatim however many times a strategy reduces the history (#4685)."""
