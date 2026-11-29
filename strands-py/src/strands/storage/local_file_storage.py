@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import builtins
+import errno
 import os
 import uuid
 import warnings
@@ -19,6 +20,30 @@ if TYPE_CHECKING:
     from .storage import StorageSearchResult
 
 _INTERNAL_PREFIX = ".__strands_"
+_DIR_MODE = 0o700
+_FILE_MODE = 0o600
+
+
+def _open_nofollow(path: str, flags: int) -> int:
+    """Open ``path`` without following a symlink at its final component, where supported."""
+    return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
+
+
+def _makedirs_private(path: str) -> None:
+    """Create ``path`` and any missing parent directories with owner-only permissions (0o700)."""
+    missing: list[str] = []
+    current = os.path.normpath(path)
+    while current and not os.path.lexists(current):
+        missing.append(current)
+        parent = os.path.dirname(current)
+        if parent == current:
+            break
+        current = parent
+    for directory in reversed(missing):
+        try:
+            os.mkdir(directory, _DIR_MODE)
+        except FileExistsError:
+            pass
 
 
 class LocalFileStorage:
@@ -132,12 +157,24 @@ class LocalFileStorage:
                 return
 
             parent = os.path.dirname(path)
-            os.makedirs(parent, exist_ok=True)
+            _makedirs_private(parent)
+
+            if os.path.islink(path):
+                raise StorageError(f"Refusing to write to symlink at '{key}'")
 
             tmp_path = os.path.join(parent, f"{_INTERNAL_PREFIX}tmp_{uuid.uuid4().hex}")
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
             try:
-                with open(tmp_path, "wb") as f:
-                    f.write(data)
+                fd = os.open(tmp_path, flags, _FILE_MODE)
+                try:
+                    with os.fdopen(fd, "wb") as f:
+                        f.write(data)
+                except BaseException:
+                    try:
+                        os.close(fd)
+                    except OSError:
+                        pass
+                    raise
                 os.replace(tmp_path, path)
             except BaseException:
                 try:
@@ -175,12 +212,19 @@ class LocalFileStorage:
             if self._sandbox is not None:
                 return await self._sandbox.read_file(path)
 
-            with open(path, "rb") as f:
+            if os.path.islink(path):
+                raise StorageError(f"Refusing to read symlink at '{key}'")
+
+            with open(path, "rb", opener=_open_nofollow) as f:
                 return f.read()
         except (FileNotFoundError, NotADirectoryError):
             return None
         except StorageError:
             raise
+        except OSError as error:
+            if error.errno in (errno.ELOOP, errno.EMLINK):
+                raise StorageError(f"Refusing to read symlink at '{key}'") from error
+            raise StorageError(f"Failed to read '{key}'") from error
         except Exception as error:
             raise StorageError(f"Failed to read '{key}'") from error
 
