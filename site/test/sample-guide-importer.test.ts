@@ -19,6 +19,41 @@ interface ManifestFixture {
     description?: string
     samples: string[]
   }>
+  families?: Record<
+    string,
+    {
+      kind: 'workshop'
+      title: string
+      description: string
+      level: 'beginner' | 'intermediate' | 'advanced'
+      durationMinutes: number
+      sections?: Array<{
+        id: string
+        title: string
+        description: string
+        outcome: string
+        level: 'beginner' | 'intermediate' | 'advanced'
+        durationMinutes: number
+        status: 'available' | 'planned'
+        topics?: string[]
+      }>
+      lessons: Array<{
+        id: string
+        section?: string
+        sectionId?: string
+        title: string
+        description: string
+        story?: string
+        concepts?: string[]
+        walkthrough?: string
+        tryIt?: string
+        checkpoint: string
+        challenge?: string
+        sources: Partial<Record<'python' | 'typescript' | 'rust', { path: string; run: string }>>
+      }>
+      samples: Partial<Record<'python' | 'typescript' | 'rust', string>>
+    }
+  >
   samples: Array<{
     id?: string
     slug?: string
@@ -35,6 +70,8 @@ interface ManifestFixture {
     family?: string
   }>
 }
+
+type WorkshopLessonFixture = NonNullable<ManifestFixture['families']>[string]['lessons'][number]
 
 let fixtureDir: string
 let sourceDir: string
@@ -63,6 +100,33 @@ function updateManifest(update: (manifest: ManifestFixture) => void): void {
   const manifest = readManifest()
   update(manifest)
   write('samples.json', JSON.stringify(manifest))
+}
+
+function configureTypeScriptWorkshop(source?: { path: string; run: string }): void {
+  updateManifest((manifest) => {
+    const sample = manifest.samples.find((candidate) => candidate.id === 'typescript/01-learn/01-workshop')!
+    sample.family = 'agent-fundamentals'
+    sample.docs = [{ label: 'TypeScript SDK', url: 'https://strandsagents.com/docs/' }]
+    manifest.families = {
+      'agent-fundamentals': {
+        kind: 'workshop',
+        title: 'Agent Fundamentals',
+        description: 'Build a small tool-using agent.',
+        level: 'beginner',
+        durationMinutes: 15,
+        lessons: [
+          {
+            id: 'first-agent',
+            title: 'Create your first agent',
+            description: 'Configure a minimal agent.',
+            checkpoint: 'The agent responds.',
+            sources: source ? { typescript: source } : {},
+          },
+        ],
+        samples: { typescript: sample.id },
+      },
+    }
+  })
 }
 
 beforeEach(() => {
@@ -244,6 +308,395 @@ describe('buildSampleGuides', () => {
     expect(readme).toContain('catalogMode: "curated"')
     expect(readme).toContain('"id":"end-to-end"')
     expect(readme).not.toMatch(/^placement:/m)
+  })
+
+  it('publishes a cross-language workshop family independently from standalone collections', async () => {
+    const sections = [
+      {
+        id: 'fundamentals',
+        title: 'Agent fundamentals',
+        description: 'Build the agent loop and add its first tool.',
+        outcome: 'A tool-using support agent answers the known order request.',
+        level: 'beginner' as const,
+        durationMinutes: 20,
+        status: 'available' as const,
+      },
+      {
+        id: 'application',
+        title: 'Build the application',
+        description: 'Turn the response into an application contract.',
+        outcome: 'The support result has a schema the application can render.',
+        level: 'beginner' as const,
+        durationMinutes: 20,
+        status: 'available' as const,
+      },
+      {
+        id: 'operate',
+        title: 'Test and operate',
+        description: 'Stream the response and verify deterministic behavior.',
+        outcome: 'The workflow exposes progress and passes its offline checks.',
+        level: 'intermediate' as const,
+        durationMinutes: 20,
+        status: 'available' as const,
+      },
+      {
+        id: 'deployment',
+        title: 'Deploy and observe',
+        description: 'Move the application from local development into a production environment.',
+        outcome: 'The application runs behind a production endpoint with operational signals.',
+        level: 'intermediate' as const,
+        durationMinutes: 30,
+        status: 'planned' as const,
+        topics: ['deployment', 'observability'],
+      },
+    ]
+    const lessons: WorkshopLessonFixture[] = [
+      {
+        id: 'first-agent',
+        sectionId: 'fundamentals',
+        title: 'Create your first agent',
+        description: 'Configure a minimal agent.',
+        story: 'Riley has asked the support team where order ORD-123 is. Start with one agent response.',
+        concepts: ['Create an agent with a focused system prompt.', 'Send one support request through the agent loop.'],
+        walkthrough: 'The model provider handles the model request while the system prompt defines the support role.',
+        tryIt: 'Run the lesson with the Riley support request and inspect the model response.',
+        checkpoint: 'The agent responds to one support request.',
+        challenge: 'Change the customer name while keeping the order request the same.',
+        sources: {
+          python: { path: '01_first_agent.py', run: 'python 01_first_agent.py' },
+          typescript: { path: 'src/01_first_agent.ts', run: 'npm run lesson:1' },
+          rust: {
+            path: 'examples/first_agent.rs',
+            run: 'cargo run --features bedrock --example first_agent',
+          },
+        },
+      },
+      {
+        id: 'add-a-tool',
+        sectionId: 'fundamentals',
+        title: 'Add a tool',
+        description: 'Give the agent one capability.',
+        checkpoint: 'The agent uses the order-status tool.',
+        sources: {
+          python: { path: '02_add_a_tool.py', run: 'python 02_add_a_tool.py' },
+          typescript: { path: 'src/02_add_a_tool.ts', run: 'npm run lesson:2' },
+          rust: {
+            path: 'examples/add_a_tool.rs',
+            run: 'cargo run --features bedrock --example add_a_tool',
+          },
+        },
+      },
+      {
+        id: 'structured-output',
+        sectionId: 'application',
+        title: 'Use structured output',
+        description: 'Return typed results.',
+        checkpoint: 'The result validates against the support schema.',
+        sources: {
+          python: { path: '03_structured_output.py', run: 'python 03_structured_output.py' },
+          typescript: { path: 'src/03_structured_output.ts', run: 'npm run lesson:3' },
+          rust: {
+            path: 'examples/structured_output.rs',
+            run: 'cargo run --features bedrock --example structured_output',
+          },
+        },
+      },
+      {
+        id: 'stream-responses',
+        sectionId: 'operate',
+        title: 'Stream responses',
+        description: 'Render output as it arrives.',
+        checkpoint: 'Text arrives before the full response completes.',
+        sources: {
+          python: { path: '04_stream_responses.py', run: 'python 04_stream_responses.py' },
+          typescript: { path: 'src/04_stream_responses.ts', run: 'npm run lesson:4' },
+          rust: {
+            path: 'examples/stream_responses.rs',
+            run: 'cargo run --features bedrock --example stream_responses',
+          },
+        },
+      },
+      {
+        id: 'test-your-agent',
+        sectionId: 'operate',
+        title: 'Test your agent',
+        description: 'Verify the workflow.',
+        checkpoint: 'The deterministic offline checks pass.',
+        sources: {
+          python: { path: '05_test_your_agent.py', run: 'python 05_test_your_agent.py' },
+          typescript: { path: 'src/05_test_your_agent.ts', run: 'npm run lesson:5' },
+          rust: { path: 'examples/test_your_agent.rs', run: 'cargo run --example test_your_agent' },
+        },
+      },
+      {
+        id: 'deploy-agent',
+        sectionId: 'deployment',
+        title: 'Deploy the agent',
+        description: 'Package and deploy the application.',
+        checkpoint: 'The deployed endpoint responds to a health check.',
+        sources: {
+          python: { path: '06_deploy_agent.py', run: 'python 06_deploy_agent.py' },
+          typescript: { path: 'src/06_deploy_agent.ts', run: 'npm run lesson:6' },
+          rust: { path: 'examples/deploy_agent.rs', run: 'cargo run --example deploy_agent' },
+        },
+      },
+    ]
+    updateManifest((manifest) => {
+      manifest.categories.push({ language: 'Rust', id: 'learn', label: 'Learn' })
+      const typescript = manifest.samples.find((sample) => sample.id === 'typescript/01-learn/01-workshop')!
+      const python = manifest.samples.find((sample) => sample.id === 'python/01-learn/01-workshop')!
+      typescript.family = 'agent-fundamentals'
+      typescript.docs = [{ label: 'TypeScript SDK', url: 'https://strandsagents.com/docs/' }]
+      python.family = 'agent-fundamentals'
+      python.docs = [{ label: 'Python SDK', url: 'https://strandsagents.com/docs/' }]
+      manifest.samples.push({
+        id: 'rust/01-learn/01-agent-fundamentals',
+        slug: 'rust/agent-fundamentals',
+        language: 'Rust',
+        category: 'learn',
+        title: 'Agent Fundamentals in Rust',
+        description:
+          'Build a tool-using support agent in Rust while learning structured output, streaming responses, and repeatable tests in one focused workshop.',
+        path: 'rust/01-learn/01-agent-fundamentals',
+        docs: [{ label: 'Rust SDK', url: 'https://strandsagents.com/docs/' }],
+        family: 'agent-fundamentals',
+      })
+      manifest.families = {
+        'agent-fundamentals': {
+          kind: 'workshop',
+          title: 'Agent Fundamentals',
+          description: 'Build the same small tool-using agent in Python, TypeScript, or Rust.',
+          level: 'beginner',
+          durationMinutes: 60,
+          sections,
+          lessons: lessons.filter((lesson) => lesson.sectionId !== 'deployment'),
+          samples: {
+            python: 'python/01-learn/01-workshop',
+            typescript: 'typescript/01-learn/01-workshop',
+            rust: 'rust/01-learn/01-agent-fundamentals',
+          },
+        },
+      }
+    })
+    write(
+      'rust/01-learn/01-agent-fundamentals/README.md',
+      '# Agent Fundamentals in Rust\n\nFollow the shared workshop in Rust.\n'
+    )
+    for (const lesson of lessons) {
+      write(`python/01-learn/01-workshop/${lesson.sources.python!.path}`, `# ${lesson.id}\nprint("python lesson")\n`)
+      write(
+        `typescript/01-learn/01-workshop/${lesson.sources.typescript!.path}`,
+        `// ${lesson.id}\nconsole.log("typescript lesson")\n`
+      )
+      write(
+        `rust/01-learn/01-agent-fundamentals/${lesson.sources.rust!.path}`,
+        `// ${lesson.id}\nfn main() { println!("rust lesson"); }\n`
+      )
+    }
+
+    await expect(buildSampleGuides({ sourceDir, outputDir, requireSamples: true })).resolves.toMatchObject({
+      sampleCount: 3,
+    })
+
+    const outputFiles = (readdirSync(outputDir, { recursive: true }) as string[])
+      .filter((file) => file.endsWith('.md'))
+      .sort()
+    const availableLessons = lessons.filter((lesson) => lesson.sectionId !== 'deployment')
+    expect(outputFiles).toEqual(
+      [
+        'python/workshop.md',
+        ...availableLessons.map((lesson) => `python/workshop/${lesson.id}.md`),
+        'rust/agent-fundamentals.md',
+        ...availableLessons.map((lesson) => `rust/agent-fundamentals/${lesson.id}.md`),
+        'typescript/workshop.md',
+        ...availableLessons.map((lesson) => `typescript/workshop/${lesson.id}.md`),
+      ].sort()
+    )
+    expect(outputFiles).not.toContain('rust/agent-fundamentals/deploy-agent.md')
+
+    const rust = readFileSync(path.join(outputDir, 'rust/agent-fundamentals.md'), 'utf8')
+    expect(rust).toContain('guideKind: "workshop-overview"')
+    expect(rust).toContain('language: "rust"')
+    expect(rust).toContain('family: "agent-fundamentals"')
+    expect(rust).toContain('"kind":"workshop"')
+    expect(rust).toContain('"durationMinutes":60')
+    expect(rust.indexOf('"id":"first-agent"')).toBeLessThan(rust.indexOf('"id":"test-your-agent"'))
+    expect(rust).not.toMatch(/^collection:/m)
+
+    const commit = git('rev-parse', 'HEAD')
+    const rustLesson = readFileSync(path.join(outputDir, 'rust/agent-fundamentals/first-agent.md'), 'utf8').replaceAll(
+      commit,
+      '<source-commit>'
+    )
+    const lessonBody = rustLesson.slice(rustLesson.indexOf('\n---\n') + 5).trimStart()
+    await expect(lessonBody).toMatchFileSnapshot('./snapshots/sample-guide-importer/workshop-lesson.md')
+  })
+
+  it('rejects a workshop family that maps a language to the wrong sample', async () => {
+    updateManifest((manifest) => {
+      manifest.samples[0]!.family = 'agent-fundamentals'
+      manifest.families = {
+        'agent-fundamentals': {
+          kind: 'workshop',
+          title: 'Agent Fundamentals',
+          description: 'Build the same agent in every supported language.',
+          level: 'beginner',
+          durationMinutes: 60,
+          lessons: [
+            {
+              id: 'first-agent',
+              title: 'Create your first agent',
+              description: 'Configure an agent.',
+              checkpoint: 'The agent responds.',
+              sources: {
+                python: { path: '01_first_agent.py', run: 'python 01_first_agent.py' },
+              },
+            },
+          ],
+          samples: { python: 'typescript/02-applications/01-readme' },
+        },
+      }
+    })
+
+    await expect(buildSampleGuides({ sourceDir, outputDir })).rejects.toThrow(
+      'maps python to typescript/02-applications/01-readme, which is a typescript sample'
+    )
+  })
+
+  it('requires a lesson source for every language mapped by a workshop family', async () => {
+    configureTypeScriptWorkshop()
+
+    await expect(buildSampleGuides({ sourceDir, outputDir })).rejects.toThrow(
+      'Sample family agent-fundamentals lesson first-agent has no typescript source'
+    )
+  })
+
+  it('uses Docker syntax highlighting for a Dockerfile lesson source', async () => {
+    configureTypeScriptWorkshop({ path: 'Dockerfile', run: 'docker build -t support-app .' })
+    write(
+      'typescript/01-learn/01-workshop/Dockerfile',
+      ['FROM node:22-alpine', 'WORKDIR /app', 'COPY . .', 'CMD ["npm", "start"]', ''].join('\n')
+    )
+
+    await buildSampleGuides({ sourceDir, outputDir })
+
+    const lesson = readFileSync(path.join(outputDir, 'typescript/workshop/first-agent.md'), 'utf8')
+    expect(lesson).toContain('```dockerfile')
+  })
+
+  it('rejects a lesson section id without a matching section declaration', async () => {
+    configureTypeScriptWorkshop({ path: 'src/01_first_agent.ts', run: 'npm run lesson:1' })
+    updateManifest((manifest) => {
+      manifest.families!['agent-fundamentals']!.lessons[0]!.sectionId = 'fundamentals'
+    })
+
+    await expect(buildSampleGuides({ sourceDir, outputDir })).rejects.toThrow(
+      'Sample family agent-fundamentals lesson first-agent references unknown section fundamentals'
+    )
+  })
+
+  it('requires every available workshop section to contain a lesson', async () => {
+    configureTypeScriptWorkshop({ path: 'src/01_first_agent.ts', run: 'npm run lesson:1' })
+    updateManifest((manifest) => {
+      const family = manifest.families!['agent-fundamentals']!
+      family.sections = [
+        {
+          id: 'fundamentals',
+          title: 'Fundamentals',
+          description: 'Create the first agent.',
+          outcome: 'The agent can answer one request.',
+          level: 'beginner',
+          durationMinutes: 15,
+          status: 'available',
+        },
+        {
+          id: 'application',
+          title: 'Application',
+          description: 'Build the application boundary.',
+          outcome: 'The agent runs behind an application API.',
+          level: 'beginner',
+          durationMinutes: 20,
+          status: 'available',
+        },
+      ]
+      family.lessons[0]!.sectionId = 'fundamentals'
+    })
+
+    await expect(buildSampleGuides({ sourceDir, outputDir })).rejects.toThrow(
+      'Sample family agent-fundamentals available section application must define at least one lesson'
+    )
+  })
+
+  it('does not allow a planned workshop section to publish lessons', async () => {
+    configureTypeScriptWorkshop({ path: 'src/01_first_agent.ts', run: 'npm run lesson:1' })
+    updateManifest((manifest) => {
+      const family = manifest.families!['agent-fundamentals']!
+      family.sections = [
+        {
+          id: 'deployment',
+          title: 'Deployment',
+          description: 'Package and deploy the application.',
+          outcome: 'The application runs outside local development.',
+          level: 'intermediate',
+          durationMinutes: 30,
+          status: 'planned',
+        },
+      ]
+      family.lessons[0]!.sectionId = 'deployment'
+    })
+
+    await expect(buildSampleGuides({ sourceDir, outputDir })).rejects.toThrow(
+      'Sample family agent-fundamentals planned section deployment must not define lessons'
+    )
+  })
+
+  it('requires lessons to follow the declared workshop section order', async () => {
+    configureTypeScriptWorkshop({ path: 'src/01_first_agent.ts', run: 'npm run lesson:1' })
+    updateManifest((manifest) => {
+      const family = manifest.families!['agent-fundamentals']!
+      family.sections = [
+        {
+          id: 'fundamentals',
+          title: 'Fundamentals',
+          description: 'Create the first agent.',
+          outcome: 'The agent can answer one request.',
+          level: 'beginner',
+          durationMinutes: 15,
+          status: 'available',
+        },
+        {
+          id: 'application',
+          title: 'Application',
+          description: 'Build the application boundary.',
+          outcome: 'The agent runs behind an application API.',
+          level: 'beginner',
+          durationMinutes: 20,
+          status: 'available',
+        },
+      ]
+      const firstLesson = family.lessons[0]!
+      family.lessons = [
+        { ...firstLesson, id: 'build-application', sectionId: 'application' },
+        { ...firstLesson, sectionId: 'fundamentals' },
+      ]
+    })
+
+    await expect(buildSampleGuides({ sourceDir, outputDir })).rejects.toThrow(
+      'Sample family agent-fundamentals lessons must follow the declared section order'
+    )
+  })
+
+  it('rejects a workshop lesson source symlink that resolves outside its sample directory', async () => {
+    configureTypeScriptWorkshop({ path: 'src/escaped.ts', run: 'npm run lesson:1' })
+    const sourcePath = path.join(sourceDir, 'typescript/01-learn/01-workshop/src/escaped.ts')
+    const outsidePath = path.join(fixtureDir, 'outside-lesson.ts')
+    mkdirSync(path.dirname(sourcePath), { recursive: true })
+    writeFileSync(outsidePath, 'console.log("outside")\n')
+    symlinkSync(outsidePath, sourcePath, 'file')
+
+    await expect(buildSampleGuides({ sourceDir, outputDir })).rejects.toThrow(
+      'typescript/01-learn/01-workshop workshop lesson first-agent source resolves outside its sample directory'
+    )
   })
 
   it('preserves workshop exclusion when reading a legacy manifest without editorial metadata', async () => {
