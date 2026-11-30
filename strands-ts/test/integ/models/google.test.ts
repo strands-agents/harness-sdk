@@ -31,7 +31,7 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
     describe('Configuration', () => {
       it.concurrent('respects temperature configuration', async () => {
         const provider = gemini.createModel({
-          params: { temperature: 0, maxOutputTokens: 50 },
+          params: { temperature: 0, maxOutputTokens: 1024 },
         })
 
         const messages: Message[] = [
@@ -86,7 +86,7 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
     describe('Content Block Lifecycle', () => {
       it.concurrent('emits complete content block lifecycle events', async () => {
         const provider = gemini.createModel({
-          params: { maxOutputTokens: 50 },
+          params: { maxOutputTokens: 1024 },
         })
 
         const messages: Message[] = [
@@ -122,7 +122,7 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
     describe('Stop Reasons', () => {
       it.concurrent('returns endTurn stop reason for natural completion', async () => {
         const provider = gemini.createModel({
-          params: { maxOutputTokens: 100 },
+          params: { maxOutputTokens: 1024 },
         })
 
         const messages: Message[] = [
@@ -155,7 +155,15 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
           new Message({ role: 'user', content: [new TextBlock('What is the weather in New York?')] }),
           new Message({
             role: 'assistant',
-            content: [new ToolUseBlock({ name: 'get_weather', toolUseId: 'weather-1', input: { city: 'New York' } })],
+            content: [
+              new ToolUseBlock({
+                name: 'get_weather',
+                toolUseId: 'weather-1',
+                input: { city: 'New York' },
+                // Gemini 3 rejects a function call it did not sign; this is Google's placeholder for injected calls.
+                reasoningSignature: 'skip_thought_signature_validator',
+              }),
+            ],
           }),
           new Message({
             role: 'user',

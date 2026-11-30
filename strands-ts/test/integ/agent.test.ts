@@ -599,7 +599,7 @@ describe.each(allProviders)('Agent with $name', ({ name, skip, createModel, mode
       expect(result.stopReason).toBe('endTurn')
       const textContent = result.lastMessage.content.find((block) => block.type === 'textBlock')
       expect(textContent).toBeDefined()
-      expect(textContent?.text).toMatch(/5117/)
+      expect(textContent?.text).toMatch(/5,?117/)
 
       // Validate multi-turn works after built-in tool use
       await collectGenerator(agent.stream('What was the result?'))
