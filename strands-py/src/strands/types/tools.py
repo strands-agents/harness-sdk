@@ -96,7 +96,7 @@ class ToolResultContent(TypedDict, total=False):
         image: Image content returned by the tool.
         json: JSON-serializable data returned by the tool.
         offloaded: Where a placeholder's text came from, when a context manager's strategy offloaded the content.
-        searchResult: A search result returned by the tool, which the model can cite.
+        searchResult: A search result returned by the tool, which the model can cite. Only ``BedrockModel`` sends it.
         text: Text content returned by the tool.
     """
 

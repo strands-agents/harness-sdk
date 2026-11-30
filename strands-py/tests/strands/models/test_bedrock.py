@@ -3746,36 +3746,31 @@ def test_format_request_filters_document_content_blocks(model, model_id):
     assert "metadata" not in document_block
 
 
+@pytest.mark.parametrize("citations", [{"citations": {"enabled": True}}, {}], ids=["citations", "no_citations"])
 @pytest.mark.parametrize("in_tool_result", [False, True], ids=["message", "tool_result"])
-def test_format_request_filters_search_result_content_blocks(model, in_tool_result):
-    search_results = [
-        {
-            "searchResult": {
-                "source": "https://example.com/returns",
-                "title": "Returns",
-                "content": [{"text": "Opened items: 14 days.", "extraField": "should be removed"}],
-                "citations": {"enabled": True},
-                "metadata": {"score": 0.9},
-            }
-        },
-        {"searchResult": {"source": "kb://shipping", "title": "Shipping", "content": [{"text": "Free over $50."}]}},
-    ]
-    content = [{"toolResult": {"toolUseId": "t1", "content": search_results}}] if in_tool_result else search_results
+def test_format_request_filters_search_result_content_blocks(model, in_tool_result, citations):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days.", "extraField": "should be removed"}],
+            "metadata": {"score": 0.9},
+            **citations,
+        }
+    }
+    content = [{"toolResult": {"toolUseId": "t1", "content": [search_result]}}] if in_tool_result else [search_result]
 
     tru_content = model.format_request([{"role": "user", "content": content}])["messages"][0]["content"]
-    exp_search_results = [
-        {
-            "searchResult": {
-                "source": "https://example.com/returns",
-                "title": "Returns",
-                "content": [{"text": "Opened items: 14 days."}],
-                "citations": {"enabled": True},
-            }
-        },
-        {"searchResult": {"source": "kb://shipping", "title": "Shipping", "content": [{"text": "Free over $50."}]}},
-    ]
+    exp_search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            **citations,
+        }
+    }
     exp_content = (
-        [{"toolResult": {"toolUseId": "t1", "content": exp_search_results}}] if in_tool_result else exp_search_results
+        [{"toolResult": {"toolUseId": "t1", "content": [exp_search_result]}}] if in_tool_result else [exp_search_result]
     )
     assert tru_content == exp_content
 

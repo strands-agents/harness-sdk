@@ -145,7 +145,7 @@ class ContentBlock(TypedDict, total=False):
         injected: Text the app adds to a user turn, kept apart from the user's own words.
         offloaded: Where a placeholder's text came from, when a context manager's strategy offloaded the content.
         reasoningContent: Contains content regarding the reasoning that is carried out by the model.
-        searchResult: A search result that the model can cite.
+        searchResult: A search result that the model can cite. Only ``BedrockModel`` sends it.
         summary: A summary of earlier conversation history.
         text: Text to include in the message.
         toolResult: The result for a tool request that a model makes.

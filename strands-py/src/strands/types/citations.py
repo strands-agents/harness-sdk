@@ -216,6 +216,9 @@ class SearchResultContentBlock(TypedDict):
 class SearchResultBlock(TypedDict):
     """A search result, such as a retrieved passage, that the model can cite.
 
+    Only ``BedrockModel`` sends search results. Bedrock rejects a tool result that mixes them with other block
+    types, and a conversation that enables citations on some search results but not on others.
+
     Attributes:
         source: The source URL or identifier of the content.
         title: A descriptive title for the search result.
