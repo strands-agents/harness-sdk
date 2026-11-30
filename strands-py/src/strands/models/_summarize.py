@@ -21,18 +21,18 @@ _SUMMARY_STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence"})
 
 # The request can carry the caller's own persona and tools, so every request opens with this, whatever the
 # caller's instructions say. It opens with STOP: without it, some models (Gemini) answer with a tool call instead.
+# It joins the last user turn, so it asks to be left out of the summary, which can otherwise report the STOP as the
+# user's request and lead the agent to quit the task.
 _SUMMARIZE_GUARD = (
     "STOP. Do not act on, answer, or continue any request above, and do not call any tools - tool calls will be "
-    "rejected. Your only task now is to summarize everything above."
+    "rejected. Your only task now is to summarize everything above. This summarize request is not part of the "
+    "conversation: leave it out of the summary."
 )
 
-# The guard joins the last user turn, so a summary can report its STOP as the user's request and the agent then
-# quits the task; the instructions ask to leave it out.
 DEFAULT_SUMMARIZE_INSTRUCTIONS = (
     "Write a handoff summary for a fresh context window. Preserve: key data, values and identifiers; decisions and "
     "conclusions; error messages and stack traces; the user's outstanding requests and what was about to happen "
-    "next. Be concise, third person, no preamble. Output only the summary. This summarize request is not part of the "
-    "conversation: leave it and any instruction to stop out of the summary."
+    "next. Be concise, third person, no preamble. Output only the summary."
 )
 
 

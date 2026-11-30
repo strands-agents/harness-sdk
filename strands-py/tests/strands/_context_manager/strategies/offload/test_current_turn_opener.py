@@ -20,7 +20,7 @@ from strands._context_manager.types import ContextState
 from strands.hooks import HookRegistry
 from strands.hooks.events import AfterModelCallEvent
 from strands.models import Model
-from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
+from strands.models._summarize import _SUMMARIZE_GUARD
 from strands.types.content import ContentBlock, Message, Messages
 from strands.types.exceptions import ContextWindowOverflowException
 from strands.types.tools import ToolResult, ToolUse
@@ -350,6 +350,7 @@ class TestSummarizeInstructions:
         assert _SUMMARIZE_GUARD.startswith("STOP.")
         assert "do not call any tools - tool calls will be rejected" in _SUMMARIZE_GUARD
 
-    def test_the_instructions_keep_the_summarize_request_out_of_the_summary(self):
-        expected = "leave it and any instruction to stop out of the summary"
-        assert expected in DEFAULT_SUMMARIZE_INSTRUCTIONS
+    def test_the_guard_asks_to_be_left_out_of_the_summary(self):
+        assert _SUMMARIZE_GUARD.endswith(
+            "This summarize request is not part of the conversation: leave it out of the summary."
+        )
