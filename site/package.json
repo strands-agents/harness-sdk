@@ -43,6 +43,7 @@
     "@opentelemetry/sdk-trace-node": "^2.8.0",
     "@resvg/resvg-js": "^2.6.2",
     "@strands-agents/sdk": "file:../strands-ts",
+    "@strands-agents/shell": "0.7.1",
     "@types/express": "^5.0.5",
     "@types/markdown-it": "^14.2.0",
     "@types/sanitize-html": "^2.16.0",

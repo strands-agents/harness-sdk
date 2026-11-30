@@ -56,28 +56,18 @@ The option accepts automatic, agentic, and disabled strategies:
       <Tab label="Python">
         ```python
         from strands import Agent
-        from strands.agent.conversation_manager import SlidingWindowConversationManager
 
-        conversation_manager = SlidingWindowConversationManager(
-            window_size=20, should_truncate_results=True
-        )
-        agent = Agent(conversation_manager=conversation_manager)
+        agent = Agent(context_manager="auto")
         ```
       </Tab>
       <Tab label="TypeScript">
         ```typescript
-        import { Agent, SlidingWindowConversationManager } from '@strands-agents/sdk'
+        --8<-- "user-guide/harness/configure/context-and-caching_imports.ts:auto_imports"
 
-        const conversationManager = new SlidingWindowConversationManager({
-          windowSize: 20,
-        })
-        const agent = new Agent({ conversationManager })
+        --8<-- "user-guide/harness/configure/context-and-caching.ts:sdk_context"
         ```
       </Tab>
       <Tab label="Rust">
-        Rust selects the SDK's built-in strategy instead of constructing a
-        window manager directly:
-
         ```rust
         --8<-- "user-guide/harness/configure/context-and-caching.rs:sdk_context"
         ```
@@ -86,16 +76,16 @@ The option accepts automatic, agentic, and disabled strategies:
   </Tab>
 </Tabs>
 
-The auto and agentic choices select the Strands Harness SDK's context-management
-strategy; both offload bulky tool results. Turning context management off also disables
-offloading, so the full history stays in the window and you own its size.
+The `auto` and `agentic` choices select built-in context-management strategies.
+Turning context management off also disables offloading, so the full history stays
+in the window and you own its size.
 
 <Tabs>
   <Tab label="Python">
     Disable it with `context_manager=False`.
   </Tab>
   <Tab label="TypeScript">
-    Disable it with `contextManager: null`.
+    Disable it with `contextManager: false`.
   </Tab>
   <Tab label="Rust">
     Disable it with `ContextManagerStrategy::Disabled`.

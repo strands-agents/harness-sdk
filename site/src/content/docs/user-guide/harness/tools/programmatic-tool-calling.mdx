@@ -49,19 +49,23 @@ an OS boundary around the tools themselves, run the agent inside a Strands Harne
 Output is capped (a runaway print cannot blow up the context window), and awaited code is
 bounded by a default timeout.
 
-## Worker isolation
+## Runtime isolation
 
 <Tabs>
   <Tab label="Python">
-    The package includes its worker runtime, so no separate worker installation is
-    required.
+    Monty runs each program in a worker process. The VM limits memory, interpreter
+    time, and recursion, and an interpreter crash ends the worker instead of the
+    agent process.
   </Tab>
   <Tab label="TypeScript">
-    The package includes its worker runtime, so no separate worker installation is
-    required.
+    The native Monty runtime provides worker-process isolation. If the native add-on
+    cannot load, the harness logs a warning and uses the bundled WebAssembly runtime
+    in process. The fallback keeps the language-level sandbox and VM limits, but it
+    cannot isolate an interpreter crash.
   </Tab>
   <Tab label="Rust">
-    Install the worker version that matches the crate:
+    To isolate interpreter crashes and apply a hard memory cap, install the worker
+    version that matches the crate:
 
     ```bash
     cargo install monty-runtime --version 1.5.0 --locked

@@ -61,7 +61,7 @@ POSIX conventions:
 | Status | Meaning |
 |---|---|
 | `0` | The command succeeded. |
-| `1` | General failure: a command returned an error, a parse error, input larger than `max_input`, or an execution limit reached (the per-command timeout or the maximum recursion depth). |
+| `1` | General failure, including parse errors and limit violations. |
 | `126` | A script invoked as a program could not be opened or read. |
 | `127` | Command not found. |
 | _n_ | The status a script sets explicitly with `exit n` or `return n`. |
@@ -71,16 +71,15 @@ shell fails to build.
 
 ## Programmatic API
 
-Embed the shell directly in Python or Node.js. Both surfaces take the same options;
-Python uses `snake_case` and Node.js uses `camelCase` (`allowed_urls` becomes
-`allowedUrls`, `config_file` becomes `configFile`).
+Embed the shell directly in your application. The selected binding covers the common
+policy options below; TOML also configures nested MCP servers.
 
 | Construct | Purpose |
 |---|---|
-| <Syntax py="Shell(...)" ts="Shell.create({ ... })" /> | Create a shell from `binds`, `credentials`, `allowed_urls`, `env`, `timeout`, `umask`, `limits`, and `config_file`. |
-| `Bind(source, destination, mode, readonly)` | Map a host directory into the VFS in `copy` or `direct` mode. |
-| `Cred(url, ...)` | Attach a secret to a URL prefix via an inline `token` or an `env_var`. |
-| `Limits(...)` | Cap `max_output`, `max_file_size`, `max_fds`, `max_bg_jobs`, `max_pipeline`, `max_input`, `max_inodes`, and `max_depth`. |
+| <Syntax py="Shell(...)" ts="Shell.create({ ... })" /> | Create a configured shell. |
+| <Syntax py="Bind(...)" ts="BindConfig" /> | Map a host directory into the VFS. |
+| <Syntax py="Cred(...)" ts="CredConfig" /> | Attach a secret to a URL prefix. |
+| <Syntax py="Limits(...)" ts="ShellLimits" /> | Set resource caps. |
 | `Output` | The result of `run`: `stdout`, `stderr`, and `status` (the exit code). |
 
 A constructed shell exposes these methods:
@@ -89,7 +88,7 @@ A constructed shell exposes these methods:
 |---|---|
 | <Syntax py="run(command)" ts="run(command)" /> | Run a command; returns an `Output`. |
 | <Syntax py="set_env(key, value)" ts="setEnv(key, value)" /> | Set an environment variable in the shell's persistent state. |
-| <Syntax py="get_env(key)" ts="getEnv(key)" /> | Read an environment variable; returns the value or `None`/`null`. |
+| <Syntax py="get_env(key)" ts="getEnv(key)" /> | Read an environment variable. |
 | <Syntax py="read_file(path)" ts="readFile(path)" /> | Read a file from the VFS as bytes. |
 | <Syntax py="write_file(path, content)" ts="writeFile(path, content)" /> | Create or overwrite a file in the VFS. |
 | <Syntax py="remove_file(path)" ts="removeFile(path)" /> | Remove a file from the VFS. |
@@ -116,12 +115,10 @@ command. The shell language and builtins are documented in
 [credential injection](configuration.md#credentials), the
 [network allowlist](configuration.md#network-access), the behavioral settings
 (`env`, `timeout`, `umask`), and the [resource limits](configuration.md#resource-limits).
-Every option is available both as a constructor argument and as a
-[TOML key](configuration.md#toml-configuration). The TOML schema uses `[[bind]]`,
-`[[cred]]`, `[env]`, `[limits]`, and `[[mcp]]` tables alongside top-level
-`allowed_urls` and `umask` keys, with `timeout` and the resource caps under
-`[limits]`. The same file is read by the constructors and the MCP server's
-`--config` flag.
+The code bindings and TOML both configure binds, bearer credentials, the allowlist,
+environment, behavior, and resource limits. TOML also supports method- and query-scoped
+credentials and `[[mcp]]` tables for nested MCP servers. The same file is read by the
+constructors and the MCP server's `--config` flag.
 
 ## MCP server tools
 
