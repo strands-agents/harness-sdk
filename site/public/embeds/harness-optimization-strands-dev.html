@@ -208,6 +208,10 @@ html,body{margin:0;padding:0;background:var(--page)}
 .blog-post-content .figure{margin:0}
 .figure.wide{width:auto;position:static;transform:none;left:auto}
 .devnav{overflow-x:auto}
+.js .devstack{display:grid;grid-template-columns:minmax(0,1fr)}
+.js .devstack .tw{display:block;grid-area:1/1;visibility:hidden}
+.js .devstack .tw.on{visibility:visible}
+@media(max-width:700px){.dsb{flex:0 0 auto;padding:6px 11px 10px}.dsb.on{flex:1 0 auto}.dsb:not(.on) .dsl{position:absolute;width:1px;height:1px;overflow:hidden;clip-path:inset(50%)}.term{background:linear-gradient(var(--term-bg),var(--term-bg)) 100% 0/28px 100% no-repeat local,linear-gradient(270deg,rgba(255,255,255,.28),transparent) 100% 0/28px 100% no-repeat,var(--term-bg)}}
 </style>
 </head>
 <body>
@@ -216,7 +220,7 @@ html,body{margin:0;padding:0;background:var(--page)}
 <div class="kicker">Figure 1</div>
 <h3>Evaluating and optimizing an agent in strands dev</h3>
 <div class="devnav" role="tablist" aria-label="Steps of the session">
-<button type="button" class="dsb on" role="tab" aria-selected="true" data-step="0">1 · Test the agent</button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="1">2 · What to tune</button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="2">3 · Set the goal</button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="3">4 · Review the plan</button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="4">5 · Pick the winner</button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="5">6 · Apply changes</button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="6">7 · Test again</button>
+<button type="button" class="dsb on" role="tab" aria-selected="true" data-step="0">1<span class="dsl"> · Test the agent</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="1">2<span class="dsl"> · What to tune</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="2">3<span class="dsl"> · Set the goal</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="3">4<span class="dsl"> · Review the plan</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="4">5<span class="dsl"> · Pick the winner</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="5">6<span class="dsl"> · Apply changes</span></button><button type="button" class="dsb" role="tab" aria-selected="false" data-step="6">7<span class="dsl"> · Test again</span></button>
 </div>
 <div class="devstack">
 <div class="tw t1 on"><div class="tbar"><i></i><i></i><i></i><span>strands dev · refund-desk</span></div><pre class="term"> <span style="color:#00d787;font-weight:700">Strands Agents</span>
@@ -384,9 +388,10 @@ effort           &#x27;auto&#x27;    &#x27;xhigh&#x27;
 </div>
 <script>
 (function(){document.documentElement.classList.add("js");var f=document.getElementById("fig-dev");if(!f)return;var tabs=f.querySelectorAll(".dsb"),panes=f.querySelectorAll(".devstack .tw"),i=0;
-function show(k){i=(k+panes.length)%panes.length;panes.forEach(function(p,j){p.classList.toggle("on",j===i)});tabs.forEach(function(t,j){t.classList.toggle("on",j===i);t.setAttribute("aria-selected",j===i?"true":"false")})}
-tabs.forEach(function(t,j){t.addEventListener("click",function(){show(j)})});
-f.addEventListener("keydown",function(e){if(e.key==="ArrowRight"){show(i+1)}else if(e.key==="ArrowLeft"){show(i-1)}})})();
+function show(k,focus){i=(k+panes.length)%panes.length;panes.forEach(function(p,j){p.classList.toggle("on",j===i)});tabs.forEach(function(t,j){t.classList.toggle("on",j===i);t.setAttribute("aria-selected",j===i?"true":"false");t.tabIndex=j===i?0:-1});if(focus)tabs[i].focus()}
+tabs.forEach(function(t,j){t.id="dev-tab-"+j;t.setAttribute("aria-controls","dev-pane-"+j);t.addEventListener("click",function(){show(j)})});
+panes.forEach(function(p,j){p.id="dev-pane-"+j;p.setAttribute("role","tabpanel");p.setAttribute("aria-labelledby","dev-tab-"+j)});
+f.querySelector(".devnav").addEventListener("keydown",function(e){var k={ArrowRight:i+1,ArrowLeft:i-1,Home:0,End:panes.length-1}[e.key];if(k!==undefined){e.preventDefault();show(k,true)}});show(0)})();
 </script>
 <script>
 (function(){function post(){var h=Math.ceil(document.documentElement.getBoundingClientRect().height);
