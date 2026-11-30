@@ -17,8 +17,7 @@ configuration, adds every discovered tool to the agent, and manages its lifecycl
 
 ## Pass a config file or an inline mapping
 
-The
-<Syntax py="mcp_servers" ts="mcpServers" rs=".mcp_servers" />
+The <Syntax py="mcp_servers" ts="mcpServers" rs=".mcp_servers" />
 option accepts either a path to a JSON file or the mapping itself. The mapping can
 be a flat `{name: {...}}` map, or that map nested under an `mcpServers` key:
 
@@ -113,8 +112,7 @@ The Strands Harness SDK connects each server, discovers its tools, and manages i
 
 Each server defaults to continuing on error, so a server that fails to start yields no
 tools rather than taking construction down with it. Make a specific server's failure fatal
-by setting
-<Syntax
+by setting <Syntax
   py='"continue_on_error": false'
   ts='"continueOnError": false'
   rs='"continueOnError": false'

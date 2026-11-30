@@ -109,12 +109,8 @@ Each store carries its own identity and behavior:
 |-------|---------|
 | `name` | Unique identifier, used to target the store from tools and the programmatic API. |
 | `description` | Human-readable summary, surfaced in the memory tool descriptions so the model knows what each store holds. |
-| Maximum search results | Default per-search result cap; fallback is `3`. |
+| <Syntax py="max_search_results" ts="maxSearchResults" rs="max_search_results" /> | Default result cap per search when a caller does not pass one. The manager falls back to `3` if neither is set. |
 | `writable` | Whether the store accepts writes. |
-
-Set the per-store result cap with
-<Syntax py="max_search_results" ts="maxSearchResults"
-rs="max_search_results" />.
 
 The manager attaches each store's `name` to its results, so the model and your code can tell which store produced each entry and target follow-up queries.
 
@@ -217,7 +213,8 @@ agent = Agent(
   (the default, inject only on a fresh user ask),
   <Syntax py="'everyTurn'" ts="'everyTurn'" rs="InjectionTrigger::EveryTurn" />
   (inject before every model call, for autonomous agents), or a predicate over
-  the injection context. Create a predicate with
+  the injection context. The predicate receives that context and returns
+  whether to inject on the current call. Create one with
   <Syntax
     py="trigger=predicate"
     ts="trigger: predicate"

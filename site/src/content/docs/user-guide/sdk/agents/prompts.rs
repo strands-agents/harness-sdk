@@ -14,26 +14,20 @@ fn system_prompt() -> strands::Result<strands::Agent> {
 
 // --8<-- [start:text_prompt]
 async fn text_prompt(agent: &mut strands::Agent) -> strands::Result<()> {
-    let response = agent.invoke("What is the time in Seattle?").await?;
+    let response = agent.invoke("What is the time in Seattle").await?;
     println!("{response}");
     Ok(())
 }
 // --8<-- [end:text_prompt]
 
 // --8<-- [start:multimodal_prompt]
-async fn multimodal_prompt(
-    agent: &mut strands::Agent,
-) -> strands::Result<()> {
+async fn multimodal_prompt(agent: &mut strands::Agent) -> strands::Result<()> {
     use strands::{ContentBlock, ImageBlock, ImageFormat, ImageSource};
 
     let image_bytes = std::fs::read("path/to/image.png")?;
     let prompt = vec![
         ContentBlock::text("What can you see in this image?"),
-        ImageBlock::new(
-            ImageFormat::Png,
-            ImageSource::Bytes(image_bytes),
-        )
-        .into(),
+        ImageBlock::new(ImageFormat::Png, ImageSource::Bytes(image_bytes)).into(),
     ];
     agent.invoke(prompt).await?;
     Ok(())
@@ -47,9 +41,7 @@ async fn current_time(timezone: String) -> String {
 }
 
 async fn direct_tool_call() -> strands::Result<()> {
-    let mut agent = strands::Agent::builder()
-        .tools([CurrentTime])
-        .build()?;
+    let mut agent = strands::Agent::builder().tools([CurrentTime]).build()?;
     let result = agent
         .tool("current_time")
         .invoke(serde_json::json!({"timezone": "US/Pacific"}))

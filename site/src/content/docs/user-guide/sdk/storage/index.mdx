@@ -138,11 +138,9 @@ for that plugin only.
 Storage resolves in this order for each subsystem:
 
 1. **Explicit**: storage passed directly to the plugin
-2. **Agent-level**: the agent's
-   <Syntax py="storage" ts="storage" rs="storage" /> parameter
+2. **Agent-level**: the agent's <Syntax py="storage" ts="storage" rs="storage" /> parameter
    (namespaced automatically)
-3. **Fallback**: `InMemoryStorage` for Context Offloader. Session storage uses
-   <Syntax
+3. **Fallback**: `InMemoryStorage` for Context Offloader. Session storage uses <Syntax
      py="LocalFileStorage"
      ts="an explicit-storage requirement"
      rs="an explicit-storage requirement"
@@ -207,7 +205,7 @@ Each key becomes a file under a base directory. Writes are atomic
 
 | Parameter | Default | Description |
 |-----------|---------|-------------|
-| <Syntax py="base_dir" ts="baseDir" rs="base_dir" /> | `"./.strands/"` | Root directory |
+| <Syntax py="base_dir" ts="baseDir" rs="base_dir" /> | <Syntax py='"./.strands/"' ts='"./.strands/"' rs="required" /> | Root directory |
 | <Syntax py="sandbox" ts="sandbox" rs="sandbox" /> | `None` / `undefined` / `None` | Optional [Sandbox](../sandbox/index.mdx) |
 
 <Tabs>
@@ -236,8 +234,7 @@ Each key becomes a file under a base directory. Writes are atomic
 </Tab>
 </Tabs>
 
-You can also bind a sandbox after construction with
-<Syntax
+You can also bind a sandbox after construction with <Syntax
   py="for_sandbox(sandbox)"
   ts="forSandbox(sandbox)"
   rs="for_sandbox(sandbox)"
@@ -347,11 +344,10 @@ backend provides.
 When using agent-level storage, each subsystem scopes its keys
 under its own prefix automatically (`session/`, `offloader/`),
 so you never need to worry about collisions. If you write a
-custom plugin that consumes agent-level storage, call
-<Syntax
+custom plugin that consumes agent-level storage, call <Syntax
   py="storage.namespace('my-prefix/')"
   ts="storage.namespace('my-prefix/')"
-  rs='storage.namespace("my-prefix/")'
+  rs='strands::storage::namespace(storage, "my-prefix/")?'
 />
 to claim your own prefix and avoid overlapping with other
 subsystems.

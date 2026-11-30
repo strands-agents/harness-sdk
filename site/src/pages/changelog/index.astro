@@ -104,18 +104,21 @@ const areaCounts = getAreaCounts(allEntries)
     sdk: isKnownSdk(urlSdk) ? urlSdk : 'sdk',
     areas: new Set((params.get('area') || '').split(',').filter(Boolean)),
     search: params.get('q') || '',
+    language: sdkLanguageFromLabel(globalLang()) ?? 'typescript',
   }
 
   // Site-wide default (DEFAULT_LANGUAGE_LABEL) and key are shared via util/language-preference.
   function globalLang(): string {
     try { return localStorage.getItem(LANG_KEY) || DEFAULT_LANGUAGE_LABEL } catch { return DEFAULT_LANGUAGE_LABEL }
   }
-  function langSlug(): SdkLanguage { return sdkLanguageFromLabel(globalLang()) ?? 'typescript' }
+  function langSlug(): SdkLanguage { return state.language }
 
-  // Set the global language preference (slug form) and notify the whole site,
-  // keeping the header LanguageToggle and our local toggle in sync.
-  function setLang(slug: string) {
+  // Update the changelog language. Explicit local-toggle choices also update
+  // the global preference; route anchors only update this page's filters.
+  function setLang(slug: string, persist = true) {
     if (!isSdkLanguage(slug)) return
+    state.language = slug
+    if (!persist) return
     const label = sdkLanguageLabel(slug)
     try { localStorage.setItem(LANG_KEY, label) } catch {}
     window.dispatchEvent(new CustomEvent('lang-preference-changed', { detail: { lang: label } }))
@@ -314,11 +317,6 @@ const areaCounts = getAreaCounts(allEntries)
     btn.addEventListener('click', () => {
       state.sdk = btn.dataset.clSdkBtn!
       sdkBtns.forEach((b) => b.setAttribute('aria-pressed', b === btn ? 'true' : 'false'))
-      // Selecting an SDK that doesn't ship the current language: flip to one it
-      // does (e.g. Evals → Python), so users never land on the dead-end panel.
-      if (!SDK_LANGS[state.sdk].includes(langSlug())) {
-        setLang(SDK_LANGS[state.sdk][0])
-      }
       apply()
     })
   })
@@ -348,14 +346,21 @@ const areaCounts = getAreaCounts(allEntries)
   if (searchInput && state.search) searchInput.value = state.search
 
   // React to global language switch: same tab (custom event) + other tabs (storage).
-  window.addEventListener('lang-preference-changed', () => apply())
-  window.addEventListener('storage', (e) => { if (e.key === LANG_KEY) apply() })
+  window.addEventListener('lang-preference-changed', (event) => {
+    const label = (event as CustomEvent<{ lang?: unknown }>).detail?.lang
+    if (typeof label === 'string') state.language = sdkLanguageFromLabel(label) ?? state.language
+    apply()
+  })
+  window.addEventListener('storage', (e) => {
+    if (e.key !== LANG_KEY) return
+    state.language = sdkLanguageFromLabel(e.newValue ?? '') ?? 'typescript'
+    apply()
+  })
 
   // "…show me the Python releases" escape hatch on the unsupported-language panel:
   // flip the global preference to Python and notify the rest of the site.
   root.querySelector('[data-cl-switch-python]')?.addEventListener('click', () => {
-    try { localStorage.setItem(LANG_KEY, 'Python') } catch {}
-    window.dispatchEvent(new CustomEvent('lang-preference-changed', { detail: { lang: 'Python' } }))
+    setLang('python')
     apply()
   })
 
@@ -433,7 +438,7 @@ const areaCounts = getAreaCounts(allEntries)
     }
     const anchorLanguage = tSdk && isKnownSdk(tSdk) ? languageForReleaseAnchor(tSdk as Sdk, tLang) : undefined
     if (anchorLanguage && anchorLanguage !== effectiveLang()) {
-      setLang(anchorLanguage)
+      setLang(anchorLanguage, false)
     }
     return true
   }

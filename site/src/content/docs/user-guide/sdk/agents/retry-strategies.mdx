@@ -12,9 +12,7 @@ sourceLinks:
 
 Model providers occasionally encounter errors such as rate limits, service
 unavailability, or network timeouts. By default, the agent retries provider errors
-automatically with exponential backoff. The
-
-<Syntax py="Agent.retry_strategy" ts="Agent.retryStrategy" rs="Agent::builder().retry_strategy()" />
+automatically with exponential backoff. The <Syntax py="Agent.retry_strategy" ts="Agent.retryStrategy" rs="Agent::builder().retry_strategy()" />
 parameter lets you customize this behavior.
 
 ## Default Behavior
@@ -105,10 +103,11 @@ cargo add tokio --features time
 
 `DefaultModelRetryStrategyOptions` accepts:
 
-| Parameter      | Type                       | Default            | Description                                 |
-| -------------- | -------------------------- | ------------------ | ------------------------------------------- |
-| `max_attempts` | `u32`                      | `6`                | Total attempts, including the initial call. |
-| `backoff`      | `Arc<dyn BackoffStrategy>` | 4–240s exponential | Computes delay.                             |
+| Parameter      | Type                       | Default                         | Description                                                     |
+| -------------- | -------------------------- | ------------------------------- | --------------------------------------------------------------- |
+| `max_attempts` | `u32`                      | `6`                             | Total attempts, including the initial call.                     |
+| `backoff`      | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter | Computes delay.                                                 |
+| `is_retryable` | `IsRetryable`              | Throttling and network errors   | Replaces the default error classifier; call the default to extend it. |
 
 </Tab>
 </Tabs>
@@ -222,8 +221,7 @@ To extend or narrow the retryable set, see [Custom Retry Logic](#custom-retry-lo
 For more control over retry decisions, such as validating model responses or handling additional error types, you have two options:
 
 1. Customize or implement a retry strategy to own the full decision shape.
-2. Use a hook on `AfterModelCallEvent` and request a retry with
-   <Syntax py="event.retry = True" ts="event.retry = true" rs="event.set_retry(true)" />.
+2. Use a hook on `AfterModelCallEvent` and request a retry with <Syntax py="event.retry = True" ts="event.retry = true" rs="event.set_retry(true)" />.
 
 ### Subclassing the Retry Strategy
 
@@ -286,9 +284,7 @@ agents. Create a new instance per agent.
 ### Using a Hook
 
 Hooks are simpler when you only need to inspect a model error and request a
-retry. From an `AfterModelCallEvent` callback, use
-
-<Syntax py="event.retry = True" ts="event.retry = true" rs="event.set_retry(true)" />. Hooks do not introduce delays
+retry. From an `AfterModelCallEvent` callback, use <Syntax py="event.retry = True" ts="event.retry = true" rs="event.set_retry(true)" />. Hooks do not introduce delays
 automatically; the example below adds a 2-second wait.
 
 <Tabs>

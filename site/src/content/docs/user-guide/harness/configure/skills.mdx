@@ -97,8 +97,8 @@ full instructions the agent loads when it decides the skill applies.
 
 ## Turn skill loading off
 
-Disable the skills option to turn off skill loading entirely, even if a skills
-directory is present:
+Pass `None` or `null` (or `off` on the CLI) to turn off skill loading entirely,
+even if a skills directory is present:
 
 <Tabs>
   <Tab label="Strands harness">
@@ -145,7 +145,9 @@ directory is present:
         ```
       </Tab>
       <Tab label="Rust">
-        The raw SDK loads no skills unless you register `AgentSkills`.
+        ```rust
+        --8<-- "user-guide/harness/configure/skills.rs:sdk_off"
+        ```
       </Tab>
     </Tabs>
   </Tab>

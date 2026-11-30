@@ -26,21 +26,36 @@ async fn basic_usage() -> strands::Result<()> {
 }
 
 // --8<-- [start:server_stream]
-fn response_stream<'a>(
-    agent: &'a mut strands::Agent,
-    prompt: &'a str,
-) -> impl futures::Stream<Item = String> + 'a {
+fn response_stream(
+    prompt: String,
+) -> impl futures::Stream<Item = String> + Send + 'static {
     use futures::StreamExt;
+    use strands::{Agent, AgentStreamEvent};
 
-    agent.stream(prompt).filter_map(|event| async move {
-        match event {
-            Ok(strands::AgentStreamEvent::ModelStreamUpdate(
-                update,
-            )) => update.text_delta().map(str::to_owned),
-            Ok(_) => None,
-            Err(error) => Some(format!("Error: {error}")),
+    async_stream::stream! {
+        let mut agent = match Agent::builder().printer(false).build() {
+            Ok(agent) => agent,
+            Err(error) => {
+                yield format!("Error: {error}");
+                return;
+            }
+        };
+        let mut events = Box::pin(agent.stream(prompt));
+        while let Some(event) = events.next().await {
+            match event {
+                Ok(AgentStreamEvent::ModelStreamUpdate(update)) => {
+                    if let Some(text) = update.text_delta() {
+                        yield text.to_owned();
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    yield format!("Error: {error}");
+                    return;
+                }
+            }
         }
-    })
+    }
 }
 // --8<-- [end:server_stream]
 

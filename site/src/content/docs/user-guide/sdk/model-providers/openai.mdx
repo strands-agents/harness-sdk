@@ -258,10 +258,10 @@ with reasoning off, and for some of them (such as `gpt-6-astra` and
 `reasoning_effort: 'none'`, with a warning, when an agent with tools runs on the
 first group and `params` sets no `reasoning_effort`. A `reasoning_effort` you set
 is sent as it is, so OpenAI rejects any value but `'none'`. For the second group,
-OpenAI rejects every request with tools, and `OpenAIModel` reports that error.
-To use tools on the second group, or tools with reasoning on the first, use the
-default `api: 'responses'`. Requests to other OpenAI-compatible endpoints are
-sent as configured.
+OpenAI rejects every request with tools, and the error `OpenAIModel` throws says
+so. To use tools on the second group, or tools with reasoning on the first, use
+the default `api: 'responses'`. Requests to other OpenAI-compatible endpoints
+are sent as configured.
 </Tab>
 <Tab label="Rust">
 

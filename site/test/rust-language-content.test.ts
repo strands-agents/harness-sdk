@@ -6,6 +6,7 @@ import { parse } from 'node-html-parser'
 import { describe, expect, it } from 'vitest'
 import { DEFAULT_DOC_LANGUAGES, normalizeSdkLanguages, type SdkLanguage } from '../src/config/languages'
 import { bindFooterLanguage } from '../src/util/footer'
+import { unavailableLanguageText } from '../src/util/language-availability'
 import { LANGUAGE_STORAGE_KEY } from '../src/util/language-preference'
 
 const REQUIRED_RUST_PAGES = [
@@ -61,6 +62,12 @@ function directTabLabels(source: string): string[][] {
 }
 
 describe('Rust documentation language coverage', () => {
+  it('uses product-specific copy for unavailable Evals languages', () => {
+    expect(unavailableLanguageText('/docs/user-guide/evals-sdk/quickstart/', 'Rust', 'unsupported')).toBe(
+      'Strands Evals is not available for Rust'
+    )
+  })
+
   it('keeps nested provider tabs visible inside language tabs', () => {
     const overview = parse(
       readFileSync(new URL('../dist/docs/user-guide/sdk/quickstart/overview/index.html', import.meta.url), 'utf8')
@@ -110,17 +117,15 @@ describe('Rust documentation language coverage', () => {
 
     expect(unsupportedRust?.getAttribute('data-language-availability')).toBe('unsupported')
     expect(unsupportedRust?.hasAttribute('disabled')).toBe(false)
-    expect(unsupportedRust?.getAttribute('title')).toBe('Rust: This SDK does not implement this feature')
+    expect(unsupportedRust?.getAttribute('title')).toBe('Rust: This integration is not available for Rust')
     expect(undocumentedRust?.getAttribute('data-language-availability')).toBe('undocumented')
     expect(undocumentedRust?.hasAttribute('disabled')).toBe(false)
-    expect(undocumentedRust?.getAttribute('title')).toBe(
-      'Rust: This page does not have documentation in this language yet'
-    )
+    expect(undocumentedRust?.getAttribute('title')).toBe('Rust: This page does not have documentation in Rust yet')
 
     const unsupportedRustAside = unsupported.querySelector(
       '[data-language-support-for="rust"] aside[aria-label="Rust availability"]'
     )
-    expect(unsupportedRustAside?.textContent).toContain('The Rust SDK does not implement this feature.')
+    expect(unsupportedRustAside?.textContent).toContain('This integration is not available for Rust.')
     expect(unsupportedRustAside?.textContent).toContain('Choose Python in the language selector')
 
     const undocumentedSupportAsides = undocumented.querySelectorAll('[data-language-support-for] aside')
@@ -186,6 +191,7 @@ describe('Rust documentation language coverage', () => {
     )
     expect(markdownContentSource).toContain("html[data-sdk-language-availability='unsupported']")
     expect(markdownContentSource).toContain("html[data-sdk-language-availability='undocumented']")
+    expect(markdownContentSource).toContain("html[data-sdk-language-availability='mismatch']")
     expect(markdownContentSource).toContain('[data-language-page-content]')
   })
 
@@ -211,6 +217,9 @@ describe('Rust documentation language coverage', () => {
 
     expect(window.document.documentElement.dataset.sdkLanguage).toBe('typescript')
     expect(window.document.documentElement.dataset.langPref).toBe('typescript')
+    expect(window.document.documentElement.dataset.sdkLanguageAvailability).toBe('mismatch')
+    expect(window.document.querySelector('[data-route-language-support-for="typescript"]')).not.toBeNull()
+    expect(window.document.querySelector('[data-language-support-for="typescript"]')).toBeNull()
     expect(
       [...window.document.querySelectorAll<HTMLButtonElement>('language-toggle [data-lang="Rust"]')].every(
         (button) => button.getAttribute('aria-checked') === 'false'
@@ -249,7 +258,9 @@ describe('Rust documentation language coverage', () => {
     const rustOptions = [...window.document.querySelectorAll<HTMLButtonElement>('language-toggle [data-lang="Rust"]')]
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('Rust')
     expect(window.document.documentElement.dataset.sdkLanguage).toBe('rust')
+    expect(window.document.documentElement.dataset.sdkLanguageAvailability).toBe('mismatch')
     expect(rustOptions.every((button) => button.getAttribute('aria-checked') === 'true')).toBe(true)
+    expect(rustOptions.every((button) => button.disabled === false)).toBe(true)
     expect(rustOptions.every((button) => button.dataset.switchHref === undefined)).toBe(true)
   })
 

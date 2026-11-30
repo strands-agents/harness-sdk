@@ -17,9 +17,7 @@ async fn harness_paths() -> strands::Result<()> {
 fn sdk_plugin() -> strands::Result<()> {
     // --8<-- [start:sdk_plugin]
     use strands::Agent;
-    use strands::vended_plugins::skills::{
-        AgentSkills, AgentSkillsConfig,
-    };
+    use strands::vended_plugins::skills::{AgentSkills, AgentSkillsConfig};
 
     let skills = AgentSkills::new(
         AgentSkillsConfig::builder()
@@ -31,14 +29,20 @@ fn sdk_plugin() -> strands::Result<()> {
     Ok(())
 }
 
+fn sdk_off() -> strands::Result<()> {
+    // --8<-- [start:sdk_off]
+    use strands::Agent;
+
+    let _agent = Agent::builder().build()?;
+    // --8<-- [end:sdk_off]
+    Ok(())
+}
+
 async fn harness_off() -> strands::Result<()> {
     // --8<-- [start:harness_off]
     use strands_harness::{HarnessAgentOptions, create_harness};
 
-    let _agent = create_harness(
-        HarnessAgentOptions::builder().skills(false).build(),
-    )
-    .await?;
+    let _agent = create_harness(HarnessAgentOptions::builder().skills(false).build()).await?;
     // --8<-- [end:harness_off]
     Ok(())
 }

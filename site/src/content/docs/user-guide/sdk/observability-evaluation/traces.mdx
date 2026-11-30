@@ -49,7 +49,7 @@ and attributes:
 |  | Cycle <cycle-id>                                                              |  |
 |  | - gen_ai.user.message: <formatted prompt>                                     |  |
 |  | - gen_ai.assistant.message: <formatted prompt>                                |  |
-|  | - event_loop.cycle_id: <cycle identifier>                                     |  |
+|  | - cycle identifier attribute (SDK-specific): <cycle identifier>               |  |
 |  | - gen_ai.event.end_time: <timestamp>                                          |  |
 |  | - gen_ai.choice                                                               |  |
 |  |   - tool.result: <tool result data>                                           |  |
@@ -82,7 +82,7 @@ and attributes:
 |  |  | - gen_ai.tool.call.id: <tool use identifier>                          |    |  |
 |  |  | - gen_ai.event.end_time: <timestamp>                                  |    |  |
 |  |  | - gen_ai.choice: <tool execution result>                              |    |  |
-|  |  | - tool.status: <execution status>                                     |    |  |
+|  |  | - gen_ai.tool.status: <execution status>                              |    |  |
 |  |  +-----------------------------------------------------------------------+    |  |
 |  +-------------------------------------------------------------------------------+  |
 +-------------------------------------------------------------------------------------+
@@ -302,12 +302,14 @@ Strands traces include rich attributes that provide context for each operation.
 <Tabs>
 <Tab label="Python">
 
-The tables below list the exported attributes.
+The tables below list the exported attributes. Python uses
+`event_loop.cycle_id` for loop spans and `gen_ai.tool.status` for tool spans.
 
 </Tab>
 <Tab label="TypeScript">
 
-The tables below list the exported attributes.
+The tables below list the exported attributes. TypeScript uses
+`agent_loop.cycle_id` for loop spans and `gen_ai.tool.status` for tool spans.
 
 </Tab>
 <Tab label="Rust">
@@ -362,9 +364,9 @@ invocation spans. With this set, `gen_ai_use_latest_invocation_tokens` has no ef
 
 ### Cycle-Level Attributes
 
-| Attribute                   | Description                                |
-| --------------------------- | ------------------------------------------ |
-| `event_loop.cycle_id`       | Unique identifier for the event loop cycle |
+| Attribute | Description |
+| --------- | ----------- |
+| <Syntax py="event_loop.cycle_id" ts="agent_loop.cycle_id" rs="agent_loop.cycle_id" /> | Unique identifier for the event loop cycle |
 | `gen_ai.user.message`       | The user's initial prompt                  |
 | `gen_ai.assistant.message`  | Formatted prompt for this event loop cycle |
 | `gen_ai.event.end_time`     | When the cycle completed                   |
@@ -398,7 +400,7 @@ invocation spans. With this set, `gen_ai_use_latest_invocation_tokens` has no ef
 
 | Attribute                 | Description                         |
 | ------------------------- | ----------------------------------- |
-| `tool.status`             | Execution status (success/error)    |
+| `gen_ai.tool.status`      | Execution status (success/error)    |
 | `gen_ai.tool.name`        | Name of the tool called             |
 | `gen_ai.tool.call.id`     | Unique identifier for the tool call |
 | `gen_ai.operation.name`   | Gen-AI operation name               |
@@ -662,8 +664,7 @@ the SDK:
 
 :::tip
 
-<Syntax py="trace.get_tracer()" ts="getTracer()" rs="get_tracer()" /> uses the global tracer provider. When you use
-<Syntax py="StrandsTelemetry()" ts="setupTracer()" rs="setup_tracer()" />
+The <Syntax py="trace.get_tracer()" ts="getTracer()" rs="get_tracer()" /> helper uses the global tracer provider. When you use <Syntax py="StrandsTelemetry()" ts="setupTracer()" rs="setup_tracer()" />
 without a custom provider, it is registered globally, so custom spans use the same provider as the agent's
 auto-instrumented spans.
 :::

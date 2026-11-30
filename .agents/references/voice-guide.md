@@ -321,8 +321,8 @@ records a documentation gap.
 **When to show multiple languages:** Concept pages (tutorials, how-to,
 explanation) should show each implementation in synchronized tabs. Reference
 pages are per-language. Python and TypeScript references are generated in the
-site; Rust guide pages link public symbols directly to docs.rs until an embedded
-Rust reference is designed separately.
+site; Rust guide pages link public symbols through the embedded rustdoc
+reference with the `@api/rust/` shorthand.
 
 **When to show fewer languages:** If a feature exists in only a subset of SDKs,
 use `unsupportedLanguages` for the unavailable SDKs. Use an explicit

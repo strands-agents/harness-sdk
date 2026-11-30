@@ -271,6 +271,8 @@ Most event properties are read-only to prevent unintended modifications. However
 
 - `BeforeInvocationEvent`
   - `set_cancel` cancels the invocation with a message.
+  - `messages_mut` edits the invocation's input messages in place.
+  - `set_messages` replaces the invocation's input messages.
   - `agent_mut` provides mutable access to messages, tools, state, and the
     system prompt.
 - `BeforeModelCallEvent`

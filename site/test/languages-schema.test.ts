@@ -77,6 +77,17 @@ describe('docsUnsupportedLanguagesSchema', () => {
       }).success
     ).toBe(true)
   })
+
+  it('rejects pages that mark every SDK language unsupported', () => {
+    const result = docsLanguageSupportSchema.safeParse({
+      unsupportedLanguages: ['Python', 'TypeScript', 'Rust'],
+    })
+
+    expect(result.success).toBe(false)
+    if (!result.success) {
+      expect(result.error.issues[0]?.message).toContain('at least one SDK language')
+    }
+  })
 })
 
 describe('sdkLanguageAvailability', () => {

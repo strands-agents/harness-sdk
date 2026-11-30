@@ -46,7 +46,7 @@ const staticSlug = isLearning
 <script is:inline define:vars={{ SAMPLE_GUIDE_LANGUAGE: sampleGuideLanguage, LANGUAGE_SLUGS: languageSlugs }}>
   // Language-scoped sidebar entries (sample guides, Quickstart, API reference)
   // follow the header language toggle. Mirror the stored language onto
-  // <html data-lang-pref> so CSS can hide the other language's row before the
+  // <html data-sidebar-language> so CSS can hide the other language's row before the
   // list paints, then keep it in sync as the toggle changes.
   // A sample guide's route is authoritative because its content and navigation
   // both belong to that language.
@@ -56,7 +56,8 @@ const staticSlug = isLearning
     function set(label) {
       if (SAMPLE_GUIDE_LANGUAGE === 'python') label = 'Python'
       if (SAMPLE_GUIDE_LANGUAGE === 'typescript') label = 'TypeScript'
-      document.documentElement.dataset.langPref = LANGUAGE_SLUGS[label] || 'typescript'
+      if (SAMPLE_GUIDE_LANGUAGE === 'rust') label = 'Rust'
+      document.documentElement.dataset.sidebarLanguage = LANGUAGE_SLUGS[label] || 'typescript'
     }
     try {
       set(localStorage.getItem(KEY) || 'TypeScript')
@@ -181,22 +182,30 @@ const staticSlug = isLearning
 
 <style is:global>
   /* Language-scoped sidebar rows (Quickstart / API reference) follow the header
-     language toggle via <html data-lang-pref>. Default (attr unset) = TypeScript. */
-  html:not([data-lang-pref='python']) .sidebar-content li:has(> a[href*='/quickstart/python']),
-  html:not([data-lang-pref='python']) .sidebar-content li:has(> a[href*='/api/python']),
-  html:not([data-lang-pref='rust']) .sidebar-content li:has(> a[href*='/quickstart/rust']),
-  html:not([data-lang-pref='rust']) .sidebar-content li:has(> a[href*='/api/rust']) {
+     language toggle via <html data-sidebar-language>. Default (attr unset) = TypeScript. */
+  html:not([data-sidebar-language='python']) .sidebar-content li:has(> a[href*='/quickstart/python']),
+  html:not([data-sidebar-language='python']) .sidebar-content li:has(> a[href*='/api/python']),
+  html:not([data-sidebar-language='rust']) .sidebar-content li:has(> a[href*='/quickstart/rust']),
+  html:not([data-sidebar-language='rust']) .sidebar-content li:has(> a[href*='/api/rust']) {
     display: none;
   }
 
-  html:not([data-lang-pref='python']) .sidebar-content li:not(:only-child):has(> [data-sidebar-lang='python']),
-  html:not([data-lang-pref='rust']) .sidebar-content li:not(:only-child):has(> [data-sidebar-lang='rust']),
-  html[data-lang-pref='python'] .sidebar-content li:not(:only-child):has(> [data-sidebar-lang='typescript']),
-  html[data-lang-pref='rust'] .sidebar-content li:not(:only-child):has(> [data-sidebar-lang='typescript']),
-  html[data-lang-pref='python'] .sidebar-content li:has(> a[href*='/quickstart/typescript']),
-  html[data-lang-pref='python'] .sidebar-content li:has(> a[href*='/api/typescript']),
-  html[data-lang-pref='rust'] .sidebar-content li:has(> a[href*='/quickstart/typescript']),
-  html[data-lang-pref='rust'] .sidebar-content li:has(> a[href*='/api/typescript']) {
+  html:not([data-sidebar-language='python'])
+    .sidebar-content
+    li:not(:only-child):has(> [data-sidebar-lang='python']),
+  html:not([data-sidebar-language='rust'])
+    .sidebar-content
+    li:not(:only-child):has(> [data-sidebar-lang='rust']),
+  html[data-sidebar-language='python']
+    .sidebar-content
+    li:not(:only-child):has(> [data-sidebar-lang='typescript']),
+  html[data-sidebar-language='rust']
+    .sidebar-content
+    li:not(:only-child):has(> [data-sidebar-lang='typescript']),
+  html[data-sidebar-language='python'] .sidebar-content li:has(> a[href*='/quickstart/typescript']),
+  html[data-sidebar-language='python'] .sidebar-content li:has(> a[href*='/api/typescript']),
+  html[data-sidebar-language='rust'] .sidebar-content li:has(> a[href*='/quickstart/typescript']),
+  html[data-sidebar-language='rust'] .sidebar-content li:has(> a[href*='/api/typescript']) {
     display: none;
   }
 </style>

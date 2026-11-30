@@ -33,6 +33,9 @@ function main(): void {
     cwd: REPOSITORY_ROOT,
     env: {
       ...process.env,
+      // `docsrs` enables the crates' unstable `doc_cfg` feature. The site uses
+      // the repository's pinned stable toolchain, so keep that flag for the
+      // docs.rs nightly build rather than relying on RUSTC_BOOTSTRAP here.
       RUSTDOCFLAGS: [process.env.RUSTDOCFLAGS, '-D warnings'].filter(Boolean).join(' '),
     },
     stdio: 'inherit',

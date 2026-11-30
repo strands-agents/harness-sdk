@@ -146,8 +146,7 @@ model leaned toward. [Confidence](../questions.mdx#confidence) explains how it's
 
 The default minimum of 0.5 suits most routing and triage questions. For a question
 where a wrong answer costs more than asking a person, raise the minimum on that
-question alone: set its `uncertainty` to
-<Syntax py='{"min_confidence": 0.8}' ts="{ minConfidence: 0.8 }" />.
+question alone: set its `uncertainty` to <Syntax py='{"min_confidence": 0.8}' ts="{ minConfidence: 0.8 }" />.
 
 ## Timeouts and connections
 
@@ -229,8 +228,7 @@ Decisions API can report a failure inside an HTTP 200 response, as a non-zero er
 `code` with a message. The decision model raises it with both, rather than returning a
 result with no answers.
 
-The throttling and context window errors keep the HTTP failure as their cause.
-<Syntax
+The throttling and context window errors keep the HTTP failure as their cause. <Syntax
   plain
   py="Read its status code from the cause's response."
   ts="Both extend ModelError, so check for them before you check for ModelError."

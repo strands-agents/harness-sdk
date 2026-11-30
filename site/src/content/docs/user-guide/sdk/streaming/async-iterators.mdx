@@ -69,10 +69,11 @@ default. It works well with frameworks such as Express.js and NestJS.
 [`Agent::stream`](@api/rust/strands/agent/struct.Agent.html#method.stream)
 returns an
 [`AgentStream`](@api/rust/strands/agent/struct.AgentStream.html). Add `futures`
-for the `StreamExt` methods used to consume it:
+for the `StreamExt` methods used to consume it and `async-stream` for the owned
+server response stream shown below:
 
 ```bash
-cargo add futures
+cargo add async-stream futures
 ```
 
 ```rust
@@ -139,15 +140,16 @@ curl localhost:3000/stream -d '{"prompt": "Hello"}' -H "Content-Type: applicatio
 </Tab>
 <Tab label="Rust">
 
-Create the agent stream inside the request handler and map text deltas into the
+Create an owned agent inside the response stream and map text deltas into the
 framework's streaming response body:
 
 ```rust
 --8<-- "user-guide/sdk/streaming/async-iterators.rs:server_stream"
 ```
 
-Axum and other asynchronous frameworks can adapt this `Stream<Item = String>`
-to their response-body type. Dropping the stream cancels the invocation.
+Axum and other asynchronous frameworks can adapt this owned,
+`'static` `Stream<Item = String>` to their response-body type. Dropping the
+stream cancels the invocation.
 
 </Tab>
 </Tabs>

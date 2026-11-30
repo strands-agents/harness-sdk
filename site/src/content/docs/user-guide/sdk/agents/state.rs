@@ -27,18 +27,18 @@ mod history {
 
 mod direct_tools {
     // --8<-- [start:direct_tool_calling]
+    use strands::vended_tools::notebook::notebook;
     use strands::{Agent, DirectToolCallOptions};
 
-    #[strands::tool(description = "Save and list notes.")]
-    async fn notebook(mode: String) -> String {
-        format!("Notebook mode: {mode}")
-    }
-
     async fn run() -> strands::Result<()> {
-        let mut agent = Agent::builder().tools([Notebook]).build()?;
+        let mut agent = Agent::builder().tools([notebook()]).build()?;
         agent
             .tool("notebook")
-            .invoke(serde_json::json!({"mode": "create"}))
+            .invoke(serde_json::json!({
+                "mode": "create",
+                "name": "ideas",
+                "new_str": "# Project ideas"
+            }))
             .await?;
         agent
             .tool("notebook")
@@ -58,18 +58,13 @@ mod direct_tools {
 mod conversation {
     // --8<-- [start:conversation_manager]
     use strands::Agent;
-    use strands::conversation_manager::{
-        SlidingWindowConversationManager,
-        SlidingWindowConversationManagerConfig,
-    };
+    use strands::conversation_manager::{SlidingWindowConversationManager, SlidingWindowConversationManagerConfig};
 
     fn agent() -> strands::Result<Agent> {
-        let manager = SlidingWindowConversationManager::new(
-            SlidingWindowConversationManagerConfig {
-                window_size: Some(10),
-                ..Default::default()
-            },
-        )?;
+        let manager = SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
+            window_size: Some(10),
+            ..Default::default()
+        })?;
         Agent::builder().conversation_manager(manager).build()
     }
     // --8<-- [end:conversation_manager]
@@ -80,16 +75,13 @@ mod app_state {
     use strands::{Agent, JsonObject};
 
     fn agent_state() -> strands::Result<()> {
-        let initial: JsonObject = serde_json::from_value(
-            serde_json::json!({
-                "user_preferences": {"theme": "dark"},
-                "session_count": 0
-            }),
-        )?;
+        let initial: JsonObject = serde_json::from_value(serde_json::json!({
+            "user_preferences": {"theme": "dark"},
+            "session_count": 0
+        }))?;
         let agent = Agent::builder().app_state(initial).build()?;
 
-        let preferences =
-            agent.app_state().get_value("user_preferences");
+        let preferences = agent.app_state().get_value("user_preferences");
         println!("{preferences:?}");
         agent.app_state().set("last_action", "login")?;
         agent.app_state().set("session_count", 1)?;
@@ -108,9 +100,7 @@ mod app_state {
         agent
             .app_state()
             .set("dict_value", serde_json::json!({"nested": "data"}))?;
-        agent
-            .app_state()
-            .set("null_value", serde_json::Value::Null)?;
+        agent.app_state().set("null_value", serde_json::Value::Null)?;
         Ok(())
     }
     // --8<-- [end:state_validation]
@@ -126,28 +116,18 @@ mod tool_state {
         action: String,
     ) -> Result<String, strands::ToolError> {
         let state = context.agent().app_state();
-        state.update("action_count", |count: Option<u32>| {
-            count.unwrap_or_default() + 1
-        })?;
+        state.update("action_count", |count: Option<u32>| count.unwrap_or_default() + 1)?;
         state.set("last_action", &action)?;
         let count = state.get::<u32>("action_count")?.unwrap_or_default();
-        Ok(format!(
-            "Action '{action}' recorded. Total actions: {count}",
-        ))
+        Ok(format!("Action '{action}' recorded. Total actions: {count}",))
     }
 
     #[tool(description = "Get user statistics from agent state")]
-    async fn get_user_stats(
-        #[tool(context)] context: &ToolContext,
-    ) -> Result<String, strands::ToolError> {
+    async fn get_user_stats(#[tool(context)] context: &ToolContext) -> Result<String, strands::ToolError> {
         let state = context.agent().app_state();
         let count = state.get::<u32>("action_count")?.unwrap_or_default();
-        let last = state
-            .get::<String>("last_action")?
-            .unwrap_or_else(|| "none".into());
-        Ok(format!(
-            "Actions performed: {count}, Last action: {last}",
-        ))
+        let last = state.get::<String>("last_action")?.unwrap_or_else(|| "none".into());
+        Ok(format!("Actions performed: {count}, Last action: {last}",))
     }
 
     fn agent() -> strands::Result<Agent> {
@@ -160,13 +140,7 @@ mod tool_state {
 
 mod invocation {
     // --8<-- [start:invocation_state]
-    use strands::{
-        Agent,
-        InvocationState,
-        InvokeOptions,
-        ToolContext,
-        tool,
-    };
+    use strands::{Agent, InvocationState, InvokeOptions, ToolContext, tool};
 
     #[derive(Clone)]
     struct RequestContext {
@@ -175,22 +149,11 @@ mod invocation {
     }
 
     #[tool(description = "Return the user ID carried in the invocation state.")]
-    async fn whoami(
-        #[tool(context)] context: &ToolContext,
-    ) -> String {
-        context
-            .invocation_state()
-            .get::<RequestContext>()
-            .map_or_else(
-                || "Current user: unknown".into(),
-                |request| {
-                    format!(
-                        "Current user: {}, request: {}",
-                        request.user_id,
-                        request.request_id,
-                    )
-                },
-            )
+    async fn whoami(#[tool(context)] context: &ToolContext) -> String {
+        context.invocation_state().get::<RequestContext>().map_or_else(
+            || "Current user: unknown".into(),
+            |request| format!("Current user: {}, request: {}", request.user_id, request.request_id,),
+        )
     }
 
     async fn run() -> strands::Result<()> {

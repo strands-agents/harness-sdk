@@ -6,6 +6,7 @@ import {
   SDK_LANGUAGE_LABELS,
   normalizeSdkLanguages,
 } from '../config/languages'
+import { unavailableLanguageText } from '../util/language-availability'
 
 interface Props {
   languages?: string | string[]
@@ -31,7 +32,7 @@ const availability = SDK_LANGUAGES.flatMap((language) => {
   const label = SDK_LANGUAGE_LABELS[language]
   const unsupportedFeature = unsupported.includes(language)
   const message = unsupportedFeature
-    ? `The ${label} SDK does not implement this feature.`
+    ? `${unavailableLanguageText(Astro.url.pathname, label, 'unsupported')}.`
     : `This page does not have ${label} documentation yet.`
   const nextStep = alternatives
     ? ` Choose ${alternatives} in the language selector to view the available documentation.`

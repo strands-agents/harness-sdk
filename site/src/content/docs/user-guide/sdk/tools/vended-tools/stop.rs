@@ -4,13 +4,16 @@
 use strands::Agent;
 use strands::vended_tools::stop::stop;
 
-fn agent() -> strands::Result<Agent> {
-    Agent::builder()
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder()
         .system_prompt(
-            "Complete the task, then call stop with a short summary.",
+            "Complete the task. Call stop with a short summary when you are \
+             done.",
         )
         .tools([stop()])
         .printer(false)
-        .build()
+        .build()?;
+    agent.invoke("Summarize the changes in ./CHANGELOG.md").await?;
+    agent.shutdown().await
 }
 // --8<-- [end:example]

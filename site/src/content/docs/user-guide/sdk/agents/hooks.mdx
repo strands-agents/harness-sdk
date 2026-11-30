@@ -37,8 +37,7 @@ You register a hook callback against an event type, and it receives a strongly-t
 
 ### Registering Individual Hook Callbacks
 
-The simplest way to register a hook callback is using the
-<Syntax py="agent.add_hook()" ts="agent.addHook()" rs="agent.add_hook()" />
+The simplest way to register a hook callback is using the <Syntax py="agent.add_hook()" ts="agent.addHook()" rs="agent.add_hook()" />
 method:
 
 <Tabs>
@@ -419,8 +418,7 @@ The live event exposes `messages`, but `toJSON()` omits them.
 </Tab>
 </Tabs>
 
-Use
-<Syntax
+Use <Syntax
   py="event.messages = messages"
   ts="event.messages = messages"
   rs="event.set_messages(messages)"
@@ -906,7 +904,7 @@ This hook waits with exponential backoff before requesting another model call:
 <Tab label="Rust">
 
 This hook requests an immediate retry. Configure the agent's
-`retry_strategies` when the retry should use backoff:
+`retry_strategy` when the retry should use backoff:
 
 ```rust
 --8<-- "user-guide/sdk/agents/hooks.rs:model_call_retry"
@@ -997,8 +995,7 @@ Access the original error through `AfterToolCallEvent::error()`:
 ### Tool Call Retry
 
 Use tool-call retries to handle transient errors, timeouts, or unreliable
-external services. Request a retry with
-<Syntax
+external services. Request a retry with <Syntax
   py="event.retry = True"
   ts="event.retry = true"
   rs="event.set_retry(true)"

@@ -863,6 +863,12 @@ skips pages inside the generated reference because `cargo doc --no-deps`
 intentionally leaves dependency links external; the Rust-specific validator
 still checks every site-authored entry point.
 
+The Vite setup plugin generates missing Python and TypeScript references
+independently. When the Rust reference is missing, it generates rustdoc only if
+`cargo` is available; otherwise a normal local build continues with a warning.
+`npm run build:all` and CI generate all three references and fail if any
+generator is unavailable.
+
 
 ## Custom Landing Page
 

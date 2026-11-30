@@ -54,8 +54,8 @@ underlying model API.
 |---|:--:|:--:|:--:|:--:|
 | Amazon Bedrock | ✓ | ✓ | ✓ | ✓ |
 | Anthropic | ✓ | ✓ | ✓ | ✓ |
-| OpenAI | ✓ | ✓ | ✓ | ✓ |
-| OpenAI Responses | ✓ | ✓ | ✓ | ✓ |
+| OpenAI | ✓ | ✓ | ✓ | |
+| OpenAI Responses | ✓ | ✓ | ✓ | |
 | Google | ✓ | ✓ | ✓ | |
 | Ollama | ✓ | ✓ | ✓ | |
 | LiteLLM | ✓ | ✓ | ✓ | ✓ |
@@ -68,15 +68,14 @@ underlying model API.
 | Custom provider | ✓ | | | |
 
 Streaming uses an async interface in every SDK, so an async event stream is
-available wherever streaming is. Structured output is exposed either by the
-provider or at the agent layer, depending on the SDK. A custom provider
-implements the SDK's model interface; its additional capabilities depend on the
-implementation.
+available wherever streaming is. The Python SDK implements structured output on
+each provider. The TypeScript and Rust SDKs provide structured output at the
+agent layer. A custom provider implements the SDK's model interface; its
+additional capabilities depend on the implementation.
 
 Prompt caching is marked only where the provider writes cache points or cache control
-into the request: Amazon Bedrock, Anthropic, OpenAI, OpenAI Responses, LiteLLM,
-llama.cpp (server-side prompt reuse), and Vercel (through the underlying provider).
-These rows were checked against each provider's page and the SDK model sources.
+into the request: Amazon Bedrock, Anthropic, LiteLLM, llama.cpp (server-side
+prompt reuse), and Vercel (through the underlying provider).
 
 ## How this compares to other frameworks
 
@@ -298,8 +297,8 @@ Fields you leave unset keep their looked-up values.
 
 ### Explore Model Providers
 
-- **[Amazon Bedrock](amazon-bedrock.md)** - Wide model selection, enterprise
-  features, and support across all three SDKs
+- **[Amazon Bedrock](amazon-bedrock.md)** - Wide model selection and enterprise
+  features
 - **[OpenAI](openai.md)** - GPT models with streaming support
 - **[Google](google.md)** - Google's Gemini models with tool calling support
 - **[Custom Providers](custom_model_provider.md)** - Build your own model integration

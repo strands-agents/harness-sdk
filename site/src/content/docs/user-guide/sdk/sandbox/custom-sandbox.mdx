@@ -14,10 +14,9 @@ Looking for something beyond the built-in implementations? Build a custom sandbo
 
 ## Extending PosixShellSandbox
 
-`PosixShellSandbox` reduces the implementation burden to one method. Implement
-
-<Syntax py="execute_streaming" ts="executeStreaming" rs="execute_streaming" />
-to run a shell command through your backend and stream its output:
+`PosixShellSandbox` reduces the implementation burden to one method. Implement <Syntax py="execute_streaming" ts="executeStreaming" rs="execute_streaming" />
+to run a shell command through your backend and stream its output, and you get
+everything else for free:
 
 - Code execution via base64-encoded heredoc piped to the interpreter
 - File read/write via base64 encoding over the shell
@@ -97,14 +96,7 @@ agent to receive from your sandbox's `get_tools()` method. This helper builds
 
 ## Extend the base interface directly
 
-For environments with native API access, implement `Sandbox` directly:
-
-<Syntax py="execute_streaming" ts="executeStreaming" rs="execute_streaming" />,
-<Syntax py="execute_code_streaming" ts="executeCodeStreaming" rs="execute_code_streaming" />,
-<Syntax py="read_file" ts="readFile" rs="read_file" />,
-<Syntax py="write_file" ts="writeFile" rs="write_file" />,
-<Syntax py="remove_file" ts="removeFile" rs="remove_file" />, and
-<Syntax py="list_files" ts="listFiles" rs="list_files" />.
+For environments with native API access, implement `Sandbox` directly: <Syntax py="execute_streaming" ts="executeStreaming" rs="execute_streaming" />, <Syntax py="execute_code_streaming" ts="executeCodeStreaming" rs="execute_code_streaming" />, <Syntax py="read_file" ts="readFile" rs="read_file" />, <Syntax py="write_file" ts="writeFile" rs="write_file" />, <Syntax py="remove_file" ts="removeFile" rs="remove_file" />, and <Syntax py="list_files" ts="listFiles" rs="list_files" />.
 
 Prefer the shell base whenever your backend can run `sh -c`. Reach for the raw interface only when shaping every operation as a shell command would be a worse fit than calling your backend's native API.
 

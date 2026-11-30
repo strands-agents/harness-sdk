@@ -249,14 +249,16 @@ model instance is discarded. Requests before the first rejection are sent unchan
   <Tabs>
   <Tab label="Python">
 
-  Set betas explicitly with `extra_headers`. A preconfigured client does not
-  expose its default headers to the provider.
+  The provider reads `extra_headers`, or the client's `anthropic-beta` default
+  header when `extra_headers` is not set. A preconfigured client does not expose
+  its default headers to the provider, so set its betas with `extra_headers`.
 
   </Tab>
   <Tab label="TypeScript">
 
-  Set betas explicitly with `betas`. A preconfigured client does not expose its
-  default headers to the provider.
+  The provider reads `betas`, or the client's `anthropic-beta` default header
+  when `betas` is not set. A preconfigured client does not expose its default
+  headers to the provider, so set its betas with `betas`.
 
   </Tab>
   <Tab label="Rust">
@@ -466,8 +468,7 @@ Claude reuse an already-processed prefix of your prompt instead of reprocessing 
 every call. The mechanism, the cost model, and the cache metrics match
 [Amazon Bedrock](./amazon-bedrock-prompt-caching); this section covers what differs here.
 
-Caching is off by default. Set
-<Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> to cache
+Caching is off by default. Set <Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> to cache
 the system prompt and add a cache point to the last user message, which caches
 everything before it:
 
@@ -575,8 +576,7 @@ for per-model thresholds.
 
 ### Server-side summarization
 
-The provider supports
-<Syntax
+The provider supports <Syntax
   py="server_side_summary"
   ts="serverSideSummary"
   rs="ModelCapabilities::server_side_summary"

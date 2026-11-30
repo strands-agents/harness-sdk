@@ -197,9 +197,9 @@ happens when a handler returns an error:
 
 | Value | Behavior |
 |-------|----------|
-| `'throw'` | Rethrow the error (default). The invocation fails. |
-| `'proceed'` | Skip the handler and continue as if `Proceed()` was returned (fail-open). |
-| `'deny'` | Log the error and treat it as a `Deny` (fail-closed). |
+| <Syntax py="'throw'" ts="'throw'" rs="OnError::Throw" /> | Rethrow the error (default). The invocation fails. |
+| <Syntax py="'proceed'" ts="'proceed'" rs="OnError::Proceed" /> | Skip the handler and continue as if `Proceed()` was returned (fail-open). |
+| <Syntax py="'deny'" ts="'deny'" rs="OnError::Deny" /> | Log the error and treat it as a `Deny` (fail-closed). |
 
 <Tabs>
 <Tab label="Python">
@@ -225,7 +225,12 @@ happens when a handler returns an error:
 </Tab>
 </Tabs>
 
-Use `'deny'` for security-critical handlers where a failure should block execution. Use `'proceed'` only for non-critical handlers like logging where availability is more important than enforcement. Never use `'proceed'` on an authorization or other security handler: if it throws, the action it guards runs unchecked.
+Use <Syntax py="'deny'" ts="'deny'" rs="OnError::Deny" /> for security-critical
+handlers where a failure should block execution. Use
+<Syntax py="'proceed'" ts="'proceed'" rs="OnError::Proceed" /> only for
+non-critical handlers like logging where availability is more important than
+enforcement. Never use it on an authorization or other security handler: if the
+handler errors, the action it guards runs unchecked.
 
 ## Confirm Action
 

@@ -4,13 +4,16 @@ import ImageZoom from 'starlight-image-zoom/components/ImageZoom.astro';
 import CommunityContributionAside from '../CommunityContributionAside.astro';
 import IntegrationsBackLink from '../IntegrationsBackLink.astro';
 import LanguageSupportAside from '../LanguageSupportAside.astro';
+import RouteLanguageAside from '../RouteLanguageAside.astro';
 import ExperimentalAside from '../ExperimentalAside.astro';
 import ExternalDocsPreviewAside from '../ExternalDocsPreviewAside.astro';
 import PageTags from '../PageTags.astro';
+import { sdkLanguageFromPath } from '../../config/languages';
 
 const { starlightRoute } = Astro.locals;
 const { languages, unsupportedLanguages, community, experimental, externalDocs } =
   starlightRoute.entry.data;
+const pageLanguage = sdkLanguageFromPath(Astro.url.pathname);
 // Integration doc pages render without the docs sidebar (see route-middleware.ts);
 // the back strip is their route to the /integrations catalog. get-featured is
 // excepted — it renders inside the catalog rail, so the sidebar is its way back.
@@ -32,10 +35,11 @@ const isIntegrationsPage =
   }
   {community && <CommunityContributionAside />}
   {
-    (languages || unsupportedLanguages) && (
+    !pageLanguage && (languages || unsupportedLanguages) && (
       <LanguageSupportAside languages={languages} unsupportedLanguages={unsupportedLanguages} />
     )
   }
+  {pageLanguage && <RouteLanguageAside {pageLanguage} />}
   <div data-language-page-content>
     <slot />
     <PageTags />
@@ -45,10 +49,13 @@ const isIntegrationsPage =
 <style is:global>
   html[data-sdk-language-availability='unsupported'] [data-language-page-content],
   html[data-sdk-language-availability='undocumented'] [data-language-page-content],
+  html[data-sdk-language-availability='mismatch'] [data-language-page-content],
   html[data-sdk-language-availability='unsupported'] starlight-toc,
   html[data-sdk-language-availability='undocumented'] starlight-toc,
+  html[data-sdk-language-availability='mismatch'] starlight-toc,
   html[data-sdk-language-availability='unsupported'] mobile-starlight-toc,
-  html[data-sdk-language-availability='undocumented'] mobile-starlight-toc {
+  html[data-sdk-language-availability='undocumented'] mobile-starlight-toc,
+  html[data-sdk-language-availability='mismatch'] mobile-starlight-toc {
     display: none;
   }
 </style>

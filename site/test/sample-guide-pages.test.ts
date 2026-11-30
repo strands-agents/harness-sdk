@@ -32,7 +32,7 @@ interface GuideFixtureOptions {
 
 function guideFixture(
   slug: string,
-  language: 'python' | 'typescript',
+  language: 'python' | 'typescript' | 'rust',
   order: number,
   options: GuideFixtureOptions = {}
 ): SampleGuideEntry {
@@ -109,7 +109,7 @@ function loadCatalogFixture(preference: string): JSDOM['window'] {
       <language-toggle>
         <button class="lang-option" data-lang="TypeScript"></button>
         <button class="lang-option" data-lang="Python"></button>
-        <button class="lang-option" data-lang="Rust" disabled></button>
+        <button class="lang-option" data-lang="Rust"></button>
       </language-toggle>
       <p data-sample-catalog-status></p>
       <starlight-toc>
@@ -138,6 +138,7 @@ function loadCatalogFixture(preference: string): JSDOM['window'] {
     `
       var STORAGE_KEY = ${JSON.stringify(LANGUAGE_STORAGE_KEY)}
       var DEFAULT_LANGUAGE = ${JSON.stringify(DEFAULT_LANGUAGE_LABEL)}
+      var LANGUAGE_LABELS = ['Python', 'TypeScript', 'Rust']
       ${sourceInlineScript('__strandsSampleCatalogInit')}
     `
   )
@@ -227,13 +228,13 @@ function expectPersistentSidebar(
     expect(option.getAttribute('data-switch-href')).toBeUndefined()
   }
   for (const option of page.querySelectorAll(`language-toggle [data-lang="${otherLanguageLabel}"]`)) {
-    expect(option.hasAttribute('disabled')).toBe(switchTarget === undefined)
+    expect(option.hasAttribute('disabled')).toBe(false)
     expect(option.getAttribute('data-switch-href')).toBe(
       switchTarget ? configuredPathWithBase(switchTarget) : undefined
     )
   }
   for (const option of page.querySelectorAll('language-toggle [data-lang="Rust"]')) {
-    expect(option.hasAttribute('disabled')).toBe(true)
+    expect(option.hasAttribute('disabled')).toBe(false)
     expect(option.getAttribute('data-switch-href')).toBeUndefined()
   }
 
@@ -298,12 +299,10 @@ describe('generated sample guide pages', () => {
     const sidebarLanguages = page
       .querySelectorAll('.section-group[data-sidebar-lang]')
       .map((group) => group.getAttribute('data-sidebar-lang'))
-    expect(sidebarLanguages).toEqual(
-      landingSidebar.map((group) => (group.label === 'Python' ? 'python' : 'typescript'))
-    )
+    expect(sidebarLanguages).toEqual(landingSidebar.map((group) => group.label.toLowerCase()))
     expect(page.querySelectorAll('.section-group[data-sidebar-lang] details')).toHaveLength(0)
     for (const group of landingSidebar) {
-      const language = group.label === 'Python' ? 'python' : 'typescript'
+      const language = group.label.toLowerCase() as SampleGuideEntry['data']['language']
       const sidebarGroup = page.querySelector(`.section-group[data-sidebar-lang="${language}"]`)
       const expectedHrefs = [
         configuredPathWithBase('/examples/'),
@@ -321,6 +320,7 @@ describe('generated sample guide pages', () => {
 
     for (const section of catalogSections) {
       const renderedSection = page.querySelector(`section[data-sample-category="${section.key}"]`)
+      expect(renderedSection?.hasAttribute('hidden'), section.key).toBe(false)
       expect(renderedSection?.querySelector('h2')?.getAttribute('id'), section.key).toBe(
         `sample-category-${section.key}`
       )
@@ -350,9 +350,7 @@ describe('generated sample guide pages', () => {
           expect(card?.querySelector('.sample-link-card__language')?.textContent.trim(), guide.id).toBe(
             languageLabel(guide.data.language)
           )
-          expect(card?.hasAttribute('hidden'), guide.id).toBe(
-            guide.data.language !== DEFAULT_LANGUAGE_LABEL.toLowerCase()
-          )
+          expect(card?.hasAttribute('hidden'), guide.id).toBe(false)
         }
       }
     }
@@ -492,6 +490,7 @@ describe('sample guide language preference', () => {
 
     expect(window.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('Python')
     expect(window.document.documentElement.dataset.sdkLanguage).toBe('python')
+    expect(window.document.documentElement.dataset.sdkLanguageAvailability).toBe('mismatch')
     expect(typeScriptOptions.every((option) => option.getAttribute('aria-checked') === 'false')).toBe(true)
 
     typeScriptOptions[0]?.dispatchEvent(new window.MouseEvent('click', { bubbles: true }))
@@ -514,6 +513,7 @@ describe('sampleGuideLanguageFromPath', () => {
   it('returns the route language only for generated sample guide paths', () => {
     expect(sampleGuideLanguageFromPath(pathWithBase('/examples/python/first-agent/'))).toBe('python')
     expect(sampleGuideLanguageFromPath(pathWithBase('/examples/typescript/first-agent/'))).toBe('typescript')
+    expect(sampleGuideLanguageFromPath(pathWithBase('/examples/rust/first-agent/'))).toBe('rust')
     expect(sampleGuideLanguageFromPath(pathWithBase('/examples/'))).toBeUndefined()
     expect(sampleGuideLanguageFromPath(pathWithBase('/docs/examples/python/first-agent/'))).toBeUndefined()
   })
@@ -702,9 +702,14 @@ describe('buildSampleGuideSidebar', () => {
       { label: 'python/migrate', link: '/examples/python/migrate/' },
     ],
   }
+  const expectedRust = {
+    label: 'Rust',
+    collapsed: false,
+    items: [{ label: 'Overview', link: '/examples/' }],
+  }
 
   it('builds the landing sidebar in preferred language order with every published guide', () => {
-    expect(buildSampleGuideSidebar(entries)).toEqual([expectedTypeScript, expectedPython])
+    expect(buildSampleGuideSidebar(entries)).toEqual([expectedTypeScript, expectedPython, expectedRust])
   })
 
   it('scopes a guide sidebar to its language', () => {

@@ -13,9 +13,11 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components'
 Plugins change the typical behavior of an agent. They let you introduce concepts
 like [Skills](https://agentskills.io/specification),
 [steering](../agents/interventions/steering/), or other behavioral modifications
-by composing on `model`,
+into the agent loop by composing on the low-level primitives the Agent class
+exposes: `model`,
 <Syntax py="system_prompt" ts="systemPrompt" rs="system_prompt" />, `messages`,
-`tools`, and `hooks`.
+`tools`, and `hooks`. Attach the built-in plugins the SDK ships, or write your
+own.
 
 ## Extend your agent
 
@@ -89,6 +91,10 @@ agent("What time is it right now?")
 
 </Tab>
 <Tab label="Rust">
+
+```bash
+cargo add jiff
+```
 
 ```rust
 --8<-- "user-guide/sdk/plugins/index.rs:attach_plugin"

@@ -97,8 +97,8 @@ agent = Agent(load_tools_from_directory=True)
 
 :::note[Tool loading implications]
 When automatic tool loading is enabled, every `.py` file in `./tools/` is
-executed by the agent. Ensure that only safe, trusted code can be written to
-that directory.
+executed by the agent. Under the shared responsibility model, ensure that only
+safe, trusted code can be written to that directory.
 :::
 </Tab>
 <Tab label="TypeScript">

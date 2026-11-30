@@ -5,14 +5,11 @@ mod basic {
     use strands::{Agent, TakeSnapshotOptions};
 
     async fn run() -> strands::Result<()> {
-        let mut agent = Agent::builder()
-            .system_prompt("You are a helpful assistant.")
-            .build()?;
+        let mut agent = Agent::builder().system_prompt("You are a helpful assistant").build()?;
         agent.invoke("Hello!").await?;
         agent.app_state().set("user_id", "user-123")?;
 
-        let snapshot =
-            agent.take_snapshot(TakeSnapshotOptions::session())?;
+        let snapshot = agent.take_snapshot(TakeSnapshotOptions::session())?;
         println!("{}", snapshot.schema_version);
         println!("{}", snapshot.created_at);
         println!("{:?}", snapshot.data.keys());
@@ -26,15 +23,12 @@ mod restore {
     use strands::{Agent, TakeSnapshotOptions};
 
     async fn restore() -> strands::Result<()> {
-        let mut agent = Agent::builder()
-            .system_prompt("You are a helpful assistant.")
-            .build()?;
+        let mut agent = Agent::builder().system_prompt("You are a helpful assistant").build()?;
         agent.invoke("Hello!").await?;
-        let snapshot =
-            agent.take_snapshot(TakeSnapshotOptions::session())?;
+        let snapshot = agent.take_snapshot(TakeSnapshotOptions::session())?;
 
-        agent.invoke("Tell me a joke.").await?;
-        agent.invoke("Tell me another one.").await?;
+        agent.invoke("Tell me a joke").await?;
+        agent.invoke("Tell me another one").await?;
         agent.load_snapshot(&snapshot)?;
 
         println!("{}", agent.messages().len());
@@ -45,12 +39,7 @@ mod restore {
 
 mod fields {
     // --8<-- [start:field_selection]
-    use strands::{
-        Agent,
-        SnapshotField,
-        SnapshotPreset,
-        TakeSnapshotOptions,
-    };
+    use strands::{Agent, SnapshotField, SnapshotPreset, TakeSnapshotOptions};
 
     fn snapshots(agent: &Agent) -> strands::Result<()> {
         let selected = agent.take_snapshot(TakeSnapshotOptions {
@@ -62,12 +51,11 @@ mod fields {
             include: vec![SnapshotField::SystemPrompt],
             ..TakeSnapshotOptions::default()
         })?;
-        let without_interrupts =
-            agent.take_snapshot(TakeSnapshotOptions {
-                preset: Some(SnapshotPreset::Session),
-                exclude: vec![SnapshotField::Interrupts],
-                ..TakeSnapshotOptions::default()
-            })?;
+        let without_interrupts = agent.take_snapshot(TakeSnapshotOptions {
+            preset: Some(SnapshotPreset::Session),
+            exclude: vec![SnapshotField::Interrupts],
+            ..TakeSnapshotOptions::default()
+        })?;
         let _ = (selected, with_prompt, without_interrupts);
         Ok(())
     }
@@ -79,13 +67,11 @@ mod app_data {
     use strands::{Agent, JsonObject, TakeSnapshotOptions};
 
     fn snapshot(agent: &Agent) -> strands::Result<()> {
-        let app_data: JsonObject = serde_json::from_value(
-            serde_json::json!({
-                "snapshot_label": "After onboarding",
-                "workflow_step": 3,
-                "user_display_name": "Alice"
-            }),
-        )?;
+        let app_data: JsonObject = serde_json::from_value(serde_json::json!({
+            "snapshot_label": "After onboarding",
+            "workflow_step": 3,
+            "user_display_name": "Alice"
+        }))?;
         let snapshot = agent.take_snapshot(TakeSnapshotOptions {
             app_data: Some(app_data),
             ..TakeSnapshotOptions::session()
@@ -103,8 +89,7 @@ mod serialization {
     use strands::{Agent, Snapshot, TakeSnapshotOptions};
 
     fn save(agent: &Agent) -> strands::Result<()> {
-        let snapshot =
-            agent.take_snapshot(TakeSnapshotOptions::session())?;
+        let snapshot = agent.take_snapshot(TakeSnapshotOptions::session())?;
         let json = serde_json::to_string_pretty(&snapshot)?;
         std::fs::write("snapshot.json", json)?;
 
@@ -122,19 +107,14 @@ mod checkpoint {
     use strands::{Agent, TakeSnapshotOptions};
 
     async fn run() -> strands::Result<()> {
-        let mut agent = Agent::builder()
-            .system_prompt("You are a research assistant.")
-            .build()?;
-        agent
-            .invoke("Research the latest trends in AI agents.")
-            .await?;
-        let checkpoint =
-            agent.take_snapshot(TakeSnapshotOptions::session())?;
+        let mut agent = Agent::builder().system_prompt("You are a research assistant").build()?;
+        agent.invoke("Research the latest trends in AI agents").await?;
+        let checkpoint = agent.take_snapshot(TakeSnapshotOptions::session())?;
 
-        agent.invoke("Analyze the key themes and summarize.").await?;
+        agent.invoke("Analyze the key themes and summarize").await?;
         agent.load_snapshot(&checkpoint)?;
         agent
-            .invoke("Focus on multi-agent systems and summarize.")
+            .invoke("Focus specifically on multi-agent systems and summarize")
             .await?;
         Ok(())
     }
@@ -146,27 +126,16 @@ mod branching {
     use strands::{Agent, TakeSnapshotOptions};
 
     async fn run() -> strands::Result<()> {
-        let mut agent = Agent::builder()
-            .system_prompt("You are a creative writer.")
-            .build()?;
-        agent
-            .invoke("Write the opening paragraph of a mystery novel.")
-            .await?;
-        let branch_point =
-            agent.take_snapshot(TakeSnapshotOptions::session())?;
+        let mut agent = Agent::builder().system_prompt("You are a creative writer").build()?;
+        agent.invoke("Write the opening paragraph of a mystery novel").await?;
+        let branch_point = agent.take_snapshot(TakeSnapshotOptions::session())?;
 
-        agent
-            .invoke("Continue in a formal, academic tone.")
-            .await?;
-        let formal =
-            agent.take_snapshot(TakeSnapshotOptions::session())?;
+        agent.invoke("Continue in a formal, academic tone").await?;
+        let formal = agent.take_snapshot(TakeSnapshotOptions::session())?;
 
         agent.load_snapshot(&branch_point)?;
-        agent
-            .invoke("Continue in a casual, conversational tone.")
-            .await?;
-        let casual =
-            agent.take_snapshot(TakeSnapshotOptions::session())?;
+        agent.invoke("Continue in a casual, conversational tone").await?;
+        let casual = agent.take_snapshot(TakeSnapshotOptions::session())?;
         let _ = (formal, casual);
         Ok(())
     }

@@ -52,6 +52,29 @@ mod multiple_servers {
     // --8<-- [end:multiple_servers]
 }
 
+mod load_servers {
+    // --8<-- [start:load_servers]
+    use strands::mcp::{
+        McpClient,
+        McpClientOptions,
+        McpLoadServersOptions,
+    };
+    use strands::Agent;
+
+    async fn agent() -> strands::Result<Agent> {
+        let clients = McpClient::load_servers(
+            "mcp.json",
+            McpClientOptions::default(),
+            McpLoadServersOptions::builder()
+                .prefix_with_server_name(true)
+                .build(),
+        )
+        .await?;
+        Agent::builder().tools(clients).build()
+    }
+    // --8<-- [end:load_servers]
+}
+
 mod client_configuration {
     // --8<-- [start:client_configuration]
     use strands::mcp::{

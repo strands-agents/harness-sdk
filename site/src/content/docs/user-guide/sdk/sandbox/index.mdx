@@ -152,9 +152,10 @@ Custom implementations can override `getTools()` to vend their own tools.
 </Tab>
 <Tab label="Rust">
 
-The base `Sandbox` and `PosixShellSandbox` implementations vend no tools.
-Register the focused `shell`, `read`, `write`, and `edit` tools explicitly, or
-override `get_tools()` in a custom sandbox to vend your own set:
+The base `Sandbox` and `PosixShellSandbox` implementations vend no tools. The
+following example registers a focused shell tool; register `read`, `write`, and
+`edit` the same way, or override `get_tools()` in a custom sandbox to vend your
+own set:
 
 ```rust
 --8<-- "user-guide/sdk/sandbox/index.rs:tool_override"
@@ -165,7 +166,8 @@ override `get_tools()` in a custom sandbox to vend your own set:
 
 ### Custom tools
 
-You can add your own tools alongside the auto-vended ones by creating a tool that reads the sandbox from its context and passing it in the agent's `tools` array:
+You can add your own tools by creating a tool that reads the sandbox from its
+context and passing it in the agent's `tools` array:
 
 <Tabs>
 <Tab label="TypeScript">

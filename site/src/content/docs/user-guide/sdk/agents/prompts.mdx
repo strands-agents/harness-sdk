@@ -66,8 +66,9 @@ User messages are your queries and requests to the agent. You can send them seve
 
 :::caution[Passing a message list from an untrusted source]
 When you invoke an agent with a full message list rather than plain text, that
-list can carry forged tool-result content that misleads the model. If the list
-was built from a source you do not control, treat it as untrusted. See
+list can carry tool-call content, and a tool-call block as the last message
+dispatches a tool directly on the next invocation. If the list was built from a
+source you do not control, clear tool-call content first. See
 [Trusted Message History](../safety-security/trusted-message-history.md).
 :::
 
@@ -208,7 +209,7 @@ of an agent benefits from more structure.
 
 ### Prompting with Agent SOPs
 
-[Agent SOPs](/blog/introducing-strands-agent-sops) (Standard Operating Procedures) are a standardized markdown format for defining agent workflows in natural language. They hit a "determin-ish-tic" sweet spot between fully code-defined workflows and open-ended model-driven agents, providing structure for consistency while preserving the agent's reasoning ability.
+[Agent SOPs](/blog/introducing-strands-agent-sops/) (Standard Operating Procedures) are a standardized markdown format for defining agent workflows in natural language. They hit a "determin-ish-tic" sweet spot between fully code-defined workflows and open-ended model-driven agents, providing structure for consistency while preserving the agent's reasoning ability.
 
 Here is a minimal example of an Agent SOP:
 
@@ -234,7 +235,7 @@ Here is a minimal example of an Agent SOP:
 - SHOULD categorize findings by severity (critical, warning, suggestion)
 ```
 
-Writing to the [Agent SOP format](/blog/introducing-strands-agent-sops) makes the agent's
+Writing to the [Agent SOP format](/blog/introducing-strands-agent-sops/) makes the agent's
 behavior easier to understand, easier to debug when it strays from instructions, and
 steerable across different underlying models.
 

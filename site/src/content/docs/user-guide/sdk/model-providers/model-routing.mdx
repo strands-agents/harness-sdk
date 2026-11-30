@@ -230,12 +230,8 @@ boundary.
 
 The routing rules tell the classifier not to infer preference from declaration
 order. If the classifier call fails, returns an invalid choice, or runs past its
-timeout (30 seconds by default, set with
-
-<Syntax py="timeout" ts="timeoutMs" rs="timeout_ms" />
-), the router uses the first candidate. Candidate evidence that exceeds
-<Syntax py="max_candidate_chars" ts="maxCandidateChars" rs="max_candidate_chars" /> raises
-<Syntax py="ValueError" ts="Error" rs="Error" /> instead.
+timeout (30 seconds by default, set with <Syntax py="timeout" ts="timeoutMs" rs="timeout_ms" />
+), the router uses the first candidate. Candidate evidence that exceeds <Syntax py="max_candidate_chars" ts="maxCandidateChars" rs="max_candidate_chars" /> raises <Syntax py="ValueError" ts="Error" rs="Error" /> instead.
 
 `ClassifierStrategy` only chooses the opening model. If the selected model fails and
 no same-model retry claims the failure, the strategy declines further selection.
@@ -319,12 +315,10 @@ that usage is counted.
 
 ## Build a custom routing strategy
 
-Implement `RoutingStrategy`, the
-<Syntax py="protocol" ts="interface" rs="trait" plain />, when the built-in
+Implement `RoutingStrategy`, the <Syntax py="protocol" ts="interface" rs="trait" plain />, when the built-in
 policies do not match your routing goal. The contract defines one asynchronous
 `select` method. It receives a `RoutingContext` and returns one of that context's
-candidate instances or
-<Syntax py="None" ts="undefined" rs="None" /> to decline.
+candidate instances or <Syntax py="None" ts="undefined" rs="None" /> to decline.
 
 `ModelRouter` decides when to call `select`, applies the selected candidate, and
 tracks switches and failure rounds. The strategy chooses a candidate or declines;

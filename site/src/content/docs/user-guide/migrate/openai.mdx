@@ -347,8 +347,9 @@ Two mapping notes worth calling out:
 
 - **Handoffs vs. agents as tools.** The Agents SDK transfers control of the
   conversation to the target agent. Passing a specialist agent in `tools` keeps
-  the router in control and treats the specialist as a callable. For a true transfer of control,
-  configure the agent tool as a delegate. See
+  the router in control and treats the specialist as a callable. For a true
+  transfer of control, use a [swarm](../sdk/multi-agent/swarm.md) in Python or
+  TypeScript. In Rust, configure the agent tool as a delegate. See
   [agents as tools](../sdk/multi-agent/agents-as-tools.md#delegation).
 - **Guardrails vs. interventions.** An Agents SDK guardrail is a tripwire that
   aborts the run. A Strands [intervention](../sdk/agents/interventions/index.md)

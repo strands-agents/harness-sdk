@@ -18,7 +18,7 @@ mod tool_override {
     // --8<-- [start:tool_override]
     use strands::{tool, Agent, ToolError};
 
-    #[tool(description = "Run an approved workspace command.")]
+    #[tool(description = "Run read-only shell commands. Do not modify files.")]
     async fn sandbox_shell(command: String) -> Result<String, ToolError> {
         Ok(format!("Approved command: {command}"))
     }

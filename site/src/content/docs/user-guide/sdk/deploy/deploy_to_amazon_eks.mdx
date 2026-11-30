@@ -237,7 +237,7 @@ COPY --from=build /app/package*.json ./
 RUN npm ci --omit=dev
 COPY --from=build /app/dist ./dist
 USER node
-EXPOSE 8000
+EXPOSE 8080
 CMD ["node", "dist/server.js"]
 ```
 
@@ -254,7 +254,10 @@ COPY src ./src
 RUN cargo build --locked --release
 
 FROM public.ecr.aws/docker/library/debian:bookworm-slim
-RUN useradd --create-home appuser
+RUN apt-get update \
+    && apt-get install --yes --no-install-recommends ca-certificates \
+    && rm -rf /var/lib/apt/lists/* \
+    && useradd --create-home appuser
 COPY --from=build /app/target/release/agent-service /usr/local/bin/agent-service
 USER appuser
 EXPOSE 8000

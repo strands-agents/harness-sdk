@@ -2,18 +2,13 @@
 
 mod limits {
     // --8<-- [start:limits]
-    use strands::{
-        Agent,
-        InvokeLimits,
-        InvokeOptions,
-        StopReason,
-    };
+    use strands::{Agent, InvokeLimits, InvokeOptions, StopReason};
 
     async fn run() -> strands::Result<()> {
         let mut agent = Agent::builder().build()?;
         let result = agent
             .invoke_with(
-                "Summarize this document.",
+                "Summarize this document",
                 InvokeOptions {
                     limits: Some(InvokeLimits {
                         turns: Some(5),
@@ -42,12 +37,7 @@ mod cancellation {
     // --8<-- [start:cancel_timeout]
     use std::time::Duration;
 
-    use strands::{
-        Agent,
-        CancelHandle,
-        CancelOptions,
-        InvokeOptions,
-    };
+    use strands::{Agent, CancelHandle, CancelOptions, InvokeOptions};
 
     async fn run() -> strands::Result<()> {
         let mut agent = Agent::builder().build()?;
@@ -60,7 +50,7 @@ mod cancellation {
 
         let result = agent
             .invoke_with(
-                "Analyze this large dataset.",
+                "Analyze this large dataset",
                 InvokeOptions {
                     cancel_signal: Some(signal),
                     ..InvokeOptions::default()
@@ -86,10 +76,7 @@ mod cancellation_tool {
         let mut normalized = Vec::new();
         for record in records {
             if context.cancel_signal().is_cancelled() {
-                return Ok(format!(
-                    "cancelled after {} records",
-                    normalized.len(),
-                ));
+                return Ok(format!("cancelled after {} records", normalized.len(),));
             }
             normalized.push(record.trim().to_uppercase());
         }
@@ -102,14 +89,7 @@ mod service {
     // --8<-- [start:worked_example]
     use std::time::Duration;
 
-    use strands::{
-        Agent,
-        CancelHandle,
-        CancelOptions,
-        InvokeLimits,
-        InvokeOptions,
-        StopReason,
-    };
+    use strands::{Agent, CancelHandle, CancelOptions, InvokeLimits, InvokeOptions, StopReason};
 
     enum Outcome {
         Completed,
@@ -126,26 +106,18 @@ mod service {
 
     fn classify(reason: StopReason) -> Outcome {
         match reason {
-            StopReason::EndTurn | StopReason::StopSequence => {
-                Outcome::Completed
-            }
+            StopReason::EndTurn | StopReason::StopSequence => Outcome::Completed,
             StopReason::Cancelled => Outcome::Cancelled,
             StopReason::LimitTurns
             | StopReason::LimitTotalTokens
             | StopReason::LimitOutputTokens
-            | StopReason::LimitStructuredOutputAttempts => {
-                Outcome::BudgetExceeded
-            }
-            StopReason::ContentFiltered
-            | StopReason::GuardrailIntervened => Outcome::Blocked,
+            | StopReason::LimitStructuredOutputAttempts => Outcome::BudgetExceeded,
+            StopReason::ContentFiltered | StopReason::GuardrailIntervened => Outcome::Blocked,
             _ => Outcome::Stopped,
         }
     }
 
-    async fn handle_request(
-        prompt: &str,
-        deadline: Duration,
-    ) -> strands::Result<Reply> {
+    async fn handle_request(prompt: &str, deadline: Duration) -> strands::Result<Reply> {
         let mut agent = Agent::builder().printer(false).build()?;
         let cancel = CancelHandle::new();
         let signal = cancel.signal();
@@ -170,8 +142,7 @@ mod service {
         timer.abort();
 
         let outcome = classify(result.stop_reason());
-        let text = matches!(outcome, Outcome::Completed)
-            .then(|| result.to_string());
+        let text = matches!(outcome, Outcome::Completed).then(|| result.to_string());
         Ok(Reply { outcome, text })
     }
     // --8<-- [end:worked_example]

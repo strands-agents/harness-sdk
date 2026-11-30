@@ -2,19 +2,10 @@
 
 async fn adding_tools() -> strands::Result<()> {
     // --8<-- [start:adding_tools]
-    #[strands::tool(description = "Create and read named notes.")]
-    async fn notebook(mode: String, name: String) -> Result<String, strands::ToolError> {
-        Ok(format!("{mode}: {name}"))
-    }
+    use strands::vended_tools::http_request::http_request;
+    use strands::vended_tools::notebook::notebook;
 
-    #[strands::tool(description = "Fetch a URL.")]
-    async fn http_request(url: String) -> Result<String, strands::ToolError> {
-        Ok(format!("Fetched {url}"))
-    }
-
-    let mut agent = strands::Agent::builder()
-        .tools(strands::tool_list![Notebook, HttpRequest])
-        .build()?;
+    let mut agent = strands::Agent::builder().tools([http_request(), notebook()]).build()?;
     agent
         .invoke("Create an ideas notebook with three project ideas.")
         .await?;
@@ -27,17 +18,10 @@ async fn adding_tools() -> strands::Result<()> {
 
 fn accessing_tools() -> strands::Result<()> {
     // --8<-- [start:accessing_tools]
-    #[strands::tool(description = "Create and read named notes.")]
-    async fn notebook(mode: String, name: String) -> Result<String, strands::ToolError> {
-        Ok(format!("{mode}: {name}"))
-    }
+    use strands::vended_tools::notebook::notebook;
 
-    let agent = strands::Agent::builder().tools([Notebook]).build()?;
-    let names: Vec<String> = agent
-        .tools()
-        .iter()
-        .map(|tool| tool.name().to_owned())
-        .collect();
+    let agent = strands::Agent::builder().tools([notebook()]).build()?;
+    let names: Vec<String> = agent.tools().iter().map(|tool| tool.name().to_owned()).collect();
     println!("{names:?}");
     // --8<-- [end:accessing_tools]
     Ok(())
@@ -45,12 +29,9 @@ fn accessing_tools() -> strands::Result<()> {
 
 async fn natural_language() -> strands::Result<()> {
     // --8<-- [start:natural_language]
-    #[strands::tool(description = "Create and read named notes.")]
-    async fn notebook(mode: String, name: String) -> Result<String, strands::ToolError> {
-        Ok(format!("{mode}: {name}"))
-    }
+    use strands::vended_tools::notebook::notebook;
 
-    let mut agent = strands::Agent::builder().tools([Notebook]).build()?;
+    let mut agent = strands::Agent::builder().tools([notebook()]).build()?;
     agent.invoke("Read the ideas notebook.").await?;
     // --8<-- [end:natural_language]
     Ok(())
@@ -58,12 +39,9 @@ async fn natural_language() -> strands::Result<()> {
 
 async fn direct_call() -> strands::Result<()> {
     // --8<-- [start:direct_call]
-    #[strands::tool(description = "Create and read named notes.")]
-    async fn notebook(mode: String, name: String) -> Result<String, strands::ToolError> {
-        Ok(format!("{mode}: {name}"))
-    }
+    use strands::vended_tools::notebook::notebook;
 
-    let mut agent = strands::Agent::builder().tools([Notebook]).build()?;
+    let mut agent = strands::Agent::builder().tools([notebook()]).build()?;
     let result = agent
         .tool("notebook")
         .invoke(serde_json::json!({

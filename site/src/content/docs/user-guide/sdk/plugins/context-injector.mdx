@@ -58,6 +58,10 @@ agent = Agent(
 </Tab>
 <Tab label="Rust">
 
+```bash
+cargo add jiff
+```
+
 ```rust
 --8<-- "user-guide/sdk/plugins/context-injector.rs:getting_started"
 ```
@@ -146,17 +150,11 @@ injector = ContextInjector(
 
 ## Configuration
 
-- <Syntax py="render_content" ts="renderContent" rs="render_content" />:
-  required callback. Return
-  <Syntax
-    py="None or an empty string"
-    ts="undefined or an empty string"
-    rs="None or a blank string"
-  /> to skip.
-- `trigger`: user turn (default), every turn, or a predicate over the injection
-  context.
-- `name`: plugin name for logging and duplicate detection. It defaults to
-  `'strands:context-injector'`. Use a distinct name for each injector.
+| Field | Purpose |
+|-------|---------|
+| <Syntax py="render_content" ts="renderContent" rs="render_content" /> | Returns the text to inject for this call, or <Syntax py="None / empty string" ts="undefined / empty string" rs="None / blank string" /> to skip. Required, and the only positional argument. |
+| `trigger` | User turn (default), every turn, or a predicate over the injection context. |
+| `name` | Plugin name for logging and duplicate detection. Defaults to `'strands:context-injector'`. Set a distinct name when registering more than one. |
 
 :::caution[Injected text reaches the model verbatim]
 The rendered text is a prompt-injection surface. If it interpolates

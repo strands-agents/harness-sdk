@@ -58,7 +58,8 @@ Configure the memory directory to store the files somewhere other than
 
 To customize where facts are stored, pass your own memory store (or several). Strands
 harness still owns the manager, so its policy holds: injection on, `search_memory` on,
-and no write tool. Each example supplies a store through the SDK's `MemoryStore`
+and no write tool. This is the seam for a non-file backend without giving up the
+harness defaults. Each example supplies a store through the SDK's `MemoryStore`
 interface:
 
 <Tabs>
@@ -86,8 +87,9 @@ interface:
 </Tabs>
 
 The `generalist` delegate shares these stores read-only, so it recalls the same memory but
-never writes throwaway subtask noise into it. To replace the manager, pass a full
-SDK memory manager to the `Agent`; it owns its stores, and Strands harness steps aside.
+never writes throwaway subtask noise into it. To replace the manager wholesale,
+pass a full SDK memory manager to the `Agent`; it owns its stores, and Strands
+harness steps aside.
 
 ## Turn memory off
 

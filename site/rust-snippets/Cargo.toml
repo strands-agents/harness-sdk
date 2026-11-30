@@ -13,6 +13,7 @@ async-stream = "0.3"
 async-trait = "0.1"
 axum = "0.8"
 futures = "0.3"
+jiff = "0.2"
 rmcp = { version = "3.9", default-features = false, features = [
   "client",
   "transport-child-process",

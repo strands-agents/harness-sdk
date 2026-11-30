@@ -13,7 +13,7 @@ mod cancel_timeout {
             tokio::time::sleep(Duration::from_secs(30)).await;
             cancel.cancel(CancelOptions::default());
         });
-        let result = agent.invoke("Analyze this large dataset.").await?;
+        let result = agent.invoke("Analyze this large dataset").await?;
         watchdog.abort();
 
         if result.stop_reason() == StopReason::Cancelled {
@@ -28,13 +28,7 @@ mod cancel_external_signal {
     // --8<-- [start:cancel_external_signal]
     use std::time::Duration;
 
-    use strands::{
-        Agent,
-        CancelHandle,
-        CancelOptions,
-        InvokeOptions,
-        StopReason,
-    };
+    use strands::{Agent, CancelHandle, CancelOptions, InvokeOptions, StopReason};
 
     async fn external(agent: &mut Agent) -> strands::Result<()> {
         let cancel = CancelHandle::new();
@@ -46,7 +40,7 @@ mod cancel_external_signal {
 
         let result = agent
             .invoke_with(
-                "Analyze this large dataset.",
+                "Analyze this large dataset",
                 InvokeOptions {
                     cancel_signal: Some(signal),
                     ..InvokeOptions::default()
@@ -66,10 +60,7 @@ mod tool_cancellation {
     use strands::{ToolContext, tool};
 
     #[tool(description = "Process a batch of work.")]
-    async fn long_job(
-        #[tool(context)] context: &ToolContext,
-        chunks: Vec<String>,
-    ) -> String {
+    async fn long_job(#[tool(context)] context: &ToolContext, chunks: Vec<String>) -> String {
         for (processed, _chunk) in chunks.into_iter().enumerate() {
             if context.cancel_signal().is_cancelled() {
                 return format!("cancelled after {processed} chunks");
@@ -82,18 +73,13 @@ mod tool_cancellation {
 
 mod limits {
     // --8<-- [start:limits_basic]
-    use strands::{
-        Agent,
-        InvokeLimits,
-        InvokeOptions,
-        StopReason,
-    };
+    use strands::{Agent, InvokeLimits, InvokeOptions, StopReason};
 
     async fn run() -> strands::Result<()> {
         let mut agent = Agent::builder().build()?;
         let result = agent
             .invoke_with(
-                "Summarize this document.",
+                "Summarize this document",
                 InvokeOptions {
                     limits: Some(InvokeLimits {
                         turns: Some(5),

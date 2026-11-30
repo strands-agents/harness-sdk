@@ -60,9 +60,7 @@ migration examples.
 
 ## Quickstart
 
-Pass
-
-<Syntax py='context_manager="auto"' ts='contextManager: "auto"' rs=".context_manager(ContextManagerStrategy::Auto)" />
+Pass <Syntax py='context_manager="auto"' ts='contextManager: "auto"' rs=".context_manager(ContextManagerStrategy::Auto)" />
 and the SDK manages context in the background:
 
 <Tabs>
@@ -106,9 +104,7 @@ acts. Truncated or summarized content is preserved and retrievable on demand
 through the `retrieve_context` tool, registered by default.
 
 When <Syntax py="context_manager" ts="contextManager" rs="context_manager" /> is set,
-any co-provided
-
-<Syntax py="conversation_manager" ts="conversationManager" rs="conversation_manager" />
+any co-provided <Syntax py="conversation_manager" ts="conversationManager" rs="conversation_manager" />
 is ignored. The ContextManager owns overflow recovery and proactive compression internally.
 
 ## Choosing a mode
@@ -172,9 +168,7 @@ reference.
 
 ## Limitations
 
-**Stateful models.** Stateful models manage conversation state server-side. Setting
-
-<Syntax py="context_manager" ts="contextManager" rs="context_manager" /> with a stateful model raises an error.
+**Stateful models.** Stateful models manage conversation state server-side. Setting <Syntax py="context_manager" ts="contextManager" rs="context_manager" /> with a stateful model raises an error.
 
 ## Migrating to the strategy API
 

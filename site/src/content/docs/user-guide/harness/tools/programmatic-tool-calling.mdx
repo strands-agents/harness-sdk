@@ -84,14 +84,13 @@ bounded by a default timeout.
     ```
 
     To choose a worker path in code, replace the built-in caller with one configured
-    for that binary. The lower-level API exposes
-    [`ProgrammaticToolCaller`](
-      @api/rust/strands_harness/tools/programmatic_tool_caller/index.html
-    ),
-    [`ProgrammaticToolCallerConfig`](
-      @api/rust/strands_harness/tools/programmatic_tool_caller/index.html
-    ),
-    and
+    for that binary. Use
+    [`make_programmatic_tool_caller`](
+      @api/rust/strands_harness/tools/programmatic_tool_caller/fn.make_programmatic_tool_caller.html
+    ) with
+    [`MakeProgrammaticToolCallerOptions`](
+      @api/rust/strands_harness/tools/programmatic_tool_caller/struct.MakeProgrammaticToolCallerOptions.html
+    ) and
     [`Isolation`](
       @api/rust/strands_harness/tools/programmatic_tool_caller/enum.Isolation.html
     ):

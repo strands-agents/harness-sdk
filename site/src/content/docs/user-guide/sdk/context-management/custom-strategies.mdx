@@ -90,7 +90,6 @@ agent = Agent(
 
 :::note
 Each SDK accepts a config object with a
-
 <Syntax py="strategies" ts="strategies" rs="strategies" /> key. The SDK
 constructs the `ContextManager` internally.
 :::
@@ -99,7 +98,6 @@ constructs the `ContextManager` internally.
 
 The `Offload` namespace exposes three methods. Each returns a strategy builder
 that can be chained with
-
 <Syntax py=".when()" ts=".when()" rs=".when()" /> to add conditions.
 
 ### Truncate
@@ -167,8 +165,9 @@ Offload.truncate(
 </Tab>
 </Tabs>
 
-Preview modes: `"head"`, `"tail"`,
-
+Preview modes:
+<Syntax py='"head"' ts='"head"' rs="PreviewMode::Head" />,
+<Syntax py='"tail"' ts='"tail"' rs="PreviewMode::Tail" />, and
 <Syntax py='"head_tail"' ts='"headTail"' rs="PreviewMode::HeadTail" />.
 
 ### Summarize
@@ -293,7 +292,6 @@ strategy fires.
 | Preserve recent | Newest matches to skip         |
 
 The condition keys are
-
 <Syntax py="threshold" ts="blockThreshold" rs="block_threshold" />,
 <Syntax py="utilization" ts="contextUtilization" rs="context_utilization" />, and
 <Syntax py="preserve_recent" ts="preserveRecent" rs="preserve_recent" />.

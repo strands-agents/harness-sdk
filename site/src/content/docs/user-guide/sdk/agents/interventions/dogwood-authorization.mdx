@@ -36,11 +36,9 @@ event if the tool threw, which is what later temporal rules match against.
 | **Event history** | Calls and results so far | `formerly within 1h …::response{}` |
 
 A generated schema declares its actions and entities at the top level, so policies name
-`Action::"search"` and the default principal is `User::"anonymous"`. Pass
-<Syntax ts="namespace: 'Acme'" rs='namespace: Some("Acme".into())' />
+`Action::"search"` and the default principal is `User::"anonymous"`. Pass <Syntax ts="namespace: 'Acme'" rs='namespace: Some("Acme".into())' />
 to declare them under your own domain instead, which every rule then qualifies
-as `Acme::Action::"search"`. A hand-written
-<Syntax ts="actionSchema" rs="action_schema" />
+as `Acme::Action::"search"`. A hand-written <Syntax ts="actionSchema" rs="action_schema" />
 declares its own namespace, so the option is only valid with `tools`.
 
 Policies are default deny: a tool with no matching `permit` is blocked, and the agent
@@ -69,8 +67,7 @@ receives the denial reason as feedback.
 Passing `tools` generates the Cedar action schema from your tool specs, and the
 constructor type-checks the policy set against it. A misspelled tool name, in a
 `permit` or inside a temporal predicate, throws immediately rather than leaving
-the rule silently unenforced. Pass
-<Syntax ts="actionSchema" rs="action_schema" />
+the rule silently unenforced. Pass <Syntax ts="actionSchema" rs="action_schema" />
 instead when you maintain the schema yourself.
 
 Generated action ids are the tool names verbatim, so every tool name must be a legal Cedar
@@ -125,8 +122,7 @@ satisfies itself on the first call.
 
 A rule that unlocks one tool with another's `response` needs the calls ordered. The
 default concurrent tool executor decides every call in a turn before recording any
-result, so the rule above does not fire when the model emits both calls at once. Set
-<Syntax
+result, so the rule above does not fire when the model emits both calls at once. Set <Syntax
   ts="toolExecutor: 'sequential'"
   rs=".tool_executor(SequentialToolExecutor::new())"
 />
@@ -173,7 +169,7 @@ tool arguments do not carry:
 </Tab>
 </Tabs>
 
-<Syntax ts="contextEnricher" rs="context_enricher" />
+The <Syntax ts="contextEnricher" rs="context_enricher" /> hook
 adds fields to the `session` group of the request context, which a policy reads
 as `context.session.<field>`. Those fields reach the `when { … }` condition
 only, because the event schema declares a tool's arguments and nothing else, so
@@ -183,8 +179,7 @@ Correlating history by principal needs no enricher. Every temporal predicate is 
 the principal being decided, so one handler instance serves many users without their
 histories mixing: a search alice ran never unlocks a delete for bob.
 
-When
-<Syntax ts="principalResolver returns undefined" rs="principal_resolver returns None" />,
+When <Syntax ts="principalResolver returns undefined" rs="principal_resolver returns None" />,
 the handler denies the call. No identity, no access.
 
 A generated schema declares `User` as its only principal type, qualified by `namespace`,
@@ -271,18 +266,17 @@ decision that throws is treated as no decision and denies. If the Dogwood engine
 or panics, the handler denies that call and every call after it because the engine can no
 longer be trusted to decide.
 
-<Syntax ts="onError" rs="on_error" />
-controls what happens when the handler itself throws, for example when
-<Syntax ts="principalResolver" rs="principal_resolver" /> raises:
+The <Syntax ts="onError" rs="on_error" /> setting
+controls what happens when the handler itself throws, for example when <Syntax ts="principalResolver" rs="principal_resolver" /> raises:
 
-- `'throw'` (default): rethrows to the caller
-- `'deny'`: treats the failure as a denial
-- `'proceed'`: runs the tool with no authorization check
+- <Syntax ts="'throw'" rs="OnError::Throw" /> (default): rethrows to the caller
+- <Syntax ts="'deny'" rs="OnError::Deny" />: treats the failure as a denial
+- <Syntax ts="'proceed'" rs="OnError::Proceed" />: runs the tool with no authorization check
 
 :::caution[Fail-open on handler errors]
-With `'proceed'`, an exception from your resolver or enricher lets the tool call run
-unchecked. Use `'deny'` when the agent relies on Dogwood to enforce access. A failed
-Dogwood decision denies regardless of this setting.
+With <Syntax ts="'proceed'" rs="OnError::Proceed" />, an exception from your
+resolver or enricher lets the tool call run unchecked. Use <Syntax ts="'deny'" rs="OnError::Deny" /> when the agent relies on Dogwood to
+enforce access. A failed Dogwood decision denies regardless of this setting.
 :::
 
 ## Installation

@@ -83,9 +83,9 @@ from `session`.
     checkpoint during construction. The SDK also ships S3 storage.
   </Tab>
   <Tab label="Rust">
-    The harness uses a `SessionManager` over file storage and restores the latest
-    checkpoint during construction. Supply another `Storage` implementation for a
-    different backend.
+    The harness uses a `SessionManager` over file storage. The latest checkpoint
+    is restored when the agent initializes on its first invocation. Supply
+    another `Storage` implementation for a different backend.
   </Tab>
 </Tabs>
 

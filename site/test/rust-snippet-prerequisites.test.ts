@@ -52,8 +52,17 @@ const PAGES_WITH_NON_DEFAULT_RUST_PREREQUISITES = [
   },
   {
     page: 'user-guide/sdk/deploy/index',
-    sourceMarkers: ['use serde::{Deserialize, Serialize};'],
-    setupCommands: ['cargo add serde --features derive'],
+    sourceMarkers: [
+      'use axum::extract::State;',
+      'use serde::{Deserialize, Serialize};',
+      'use tokio::sync::Mutex;',
+      'tokio::net::TcpListener::bind',
+    ],
+    setupCommands: [
+      'cargo add axum',
+      'cargo add serde --features derive',
+      'cargo add tokio --features macros,net,rt-multi-thread,sync',
+    ],
   },
   {
     page: 'user-guide/sdk/interrupts',
@@ -91,14 +100,34 @@ const PAGES_WITH_NON_DEFAULT_RUST_PREREQUISITES = [
     setupCommands: ['cargo add serde_json'],
   },
   {
+    page: 'user-guide/sdk/multi-agent/agents-as-tools',
+    sourceMarkers: ['use schemars::JsonSchema;', 'use serde::Deserialize;'],
+    setupCommands: ['cargo add schemars', 'cargo add serde --features derive'],
+  },
+  {
+    page: 'user-guide/sdk/plugins/context-injector',
+    sourceMarkers: ['jiff::Timestamp::now()'],
+    setupCommands: ['cargo add jiff'],
+  },
+  {
     page: 'user-guide/sdk/plugins/custom-plugins',
     sourceMarkers: ['tokio::fs::read_to_string'],
     setupCommands: ['cargo add tokio --features fs'],
   },
   {
+    page: 'user-guide/sdk/plugins/index',
+    sourceMarkers: ['jiff::Timestamp::now()'],
+    setupCommands: ['cargo add jiff'],
+  },
+  {
     page: 'user-guide/sdk/sandbox/custom-sandbox',
     sourceMarkers: ['use futures::stream;'],
     setupCommands: ['cargo add futures'],
+  },
+  {
+    page: 'user-guide/sdk/streaming/async-iterators',
+    sourceMarkers: ['use futures::StreamExt;', 'async_stream::stream!'],
+    setupCommands: ['cargo add async-stream futures'],
   },
   {
     page: 'user-guide/sdk/tools/vended-tools/mcp-router',

@@ -160,7 +160,7 @@ Install only the documented package and what the page's install line names. If a
 ### Step 5: Check links
 
 - **Internal links and anchors:** the target page or heading exists and covers what the sentence promises. The build only catches dead links.
-- **API reference links:** they point at a real public symbol. Run `npm run sdk:generate` in `site/` first, because `api/*/_generated` symlinks into the gitignored `site/.build`. Rust links point directly to the corresponding public docs.rs item until rustdoc is embedded in the site.
+- **API reference links:** they point at a real public symbol. Run `npm run sdk:generate` in `site/` first. Python and TypeScript references symlink into the gitignored `site/.build`; Rustdoc is generated under `site/public/docs/api/rust/reference/`. Use `@api/rust/<rustdoc-path>` for Rust and confirm the generated page and anchor exist.
 - **GitHub links:** they point at a path that exists on `main`.
 
 ### Step 6: Assess each claim

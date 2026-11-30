@@ -71,8 +71,7 @@ Without an `ask` option, the handler raises an interrupt and the agent pauses. T
 
 ### Stdio Mode
 
-For CLI applications, pass
-<Syntax
+For CLI applications, pass <Syntax
   py='ask="stdio"'
   ts="ask: 'stdio'"
   rs="ask: Some(HumanInTheLoopAsk::Stdio)"
@@ -134,8 +133,7 @@ For web UIs, Slack bots, or other custom interfaces, pass a function to `ask`. T
 
 ### Auto Mode
 
-Pass
-<Syntax py='"auto"' ts="'auto'" rs="HumanInTheLoop::auto" />
+Pass <Syntax py='"auto"' ts="'auto'" rs="HumanInTheLoop::auto" />
 to let the SDK decide which tool calls need a human, using the approval strategy
 it currently considers the best available. Today that is the built-in
 [risk classifier](#risk-classifier): low-risk calls run on their own and risky
@@ -166,10 +164,8 @@ ones are escalated.
 </Tabs>
 
 Two options compose with it, since neither decides the strategy: `ask` for how the human
-is reached, and
-<Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" />
-for calls that skip the decision entirely. Like plain
-<Syntax
+is reached, and <Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" />
+for calls that skip the decision entirely. Like plain <Syntax
   py="HumanInTheLoop()"
   ts="new HumanInTheLoop()"
   rs="HumanInTheLoop::new(HumanInTheLoopConfig::default())"
@@ -201,29 +197,25 @@ auto mode uses interrupt/resume unless you pass `ask`.
 </Tabs>
 
 The options that *do* decide the strategy — `classifier`, trust, and `evaluate` — are
-rejected alongside
-<Syntax py='"auto"' ts="'auto'" rs="HumanInTheLoop::auto" />:
+rejected alongside <Syntax py='"auto"' ts="'auto'" rs="HumanInTheLoop::auto" />:
 pick either the SDK's judgment or your own, never both. To configure the
 strategy yourself, omit the mode and use the options below.
 
 :::caution
-What
-<Syntax py='"auto"' ts="'auto'" rs="HumanInTheLoop::auto" />
+What <Syntax py='"auto"' ts="'auto'" rs="HumanInTheLoop::auto" />
 resolves to can change in a minor release as
 better approaches become available, and a change can move calls in either direction:
 some that used to run on their own may start asking, and some that used to ask may stop.
 Every change is named in that version's release notes.
 
-To fix the mechanism, configure the strategy explicitly:
-<Syntax
+To fix the mechanism, configure the strategy explicitly: <Syntax
   py="classifier=True"
   ts="classifier: true"
   rs="classifier: Some(ClassifierConfig::llm())"
 />
 always means the built-in LLM
 classifier. Note that this pins the mechanism, not its verdicts — the default risk prompt
-is SDK-owned and can change, and the classifier runs on
-<Syntax py="agent.aux_model" ts="agent.auxModel" rs="agent.aux_model()" />.
+is SDK-owned and can change, and the classifier runs on <Syntax py="agent.aux_model" ts="agent.auxModel" rs="agent.aux_model()" />.
 To fix the criteria as well, pass your own prompt and model
 (<Syntax
   py="LLMClassifierConfig"
@@ -330,53 +322,15 @@ Implement `HumanInTheLoopClassifier` directly or pass an async closure:
 
 ## Configuration
 
-- **`mode`**
-  - **Type:** <Syntax py='"auto"' ts="'auto'" rs="HumanInTheLoop::auto" />
-  - **Default:** <Syntax py="None" ts="undefined" rs="not set" />
-  - Lets the SDK pick the approval strategy. Only `ask` and
-    <Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" /> may be
-    passed alongside it.
-- **<Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" />**
-  - **Type:** <Syntax py="list[str]" ts="string[]" rs="Vec<String>" />
-  - **Default:** <Syntax py="None" ts="undefined" rs="empty vector" />
-  - Tools that bypass approval. Supports `"*"` and `"!tool_name"`.
-- **`classifier`**
-  - **Type:**
-    <Syntax
-      py="bool, LLMClassifierConfig, DecisionModel, or callable"
-      ts="boolean, LlmClassifierConfig, { decisionModel }, or function"
-      rs="ClassifierConfig or async classifier"
-    />
-  - **Default:** <Syntax py="None" ts="undefined" rs="None" />
-  - Risk classifier.
-    <Syntax py="True" ts="true" rs="ClassifierConfig::llm()" /> uses built-in
-    defaults.
-- **<Syntax py="enable_trust" ts="enableTrust" rs="enable_trust" />**
-  - **Type:** <Syntax py="bool" ts="boolean" rs="bool" />
-  - **Default:** <Syntax py="False" ts="false" rs="false" />
-  - Remembers trust responses for the session.
-- **<Syntax py="evaluate_trust" ts="evaluateTrust" rs="evaluate_trust" />**
-  - **Type:** Function
-  - **Default:** Accepts `"t"` or `"trust"`.
-  - Custom validator for trust responses.
-- **`evaluate`**
-  - **Type:** Function
-  - **Default:**
-    <Syntax
-      py='True, "y", or "yes"'
-      ts="true, 'y', or 'yes'"
-      rs='true, "y", or "yes"'
-    />
-  - Custom approval validator.
-- **`ask`**
-  - **Type:**
-    <Syntax
-      py='Function or "stdio"'
-      ts="Function or 'stdio'"
-      rs="HumanInTheLoopAsk"
-    />
-  - **Default:** <Syntax py="None" ts="undefined" rs="None" />
-  - Custom callback, stdio, or interrupt/resume.
+| Parameter | Type | Default | Description |
+|---|---|---|---|
+| `mode` | <Syntax py='"auto"' ts="'auto'" rs="HumanInTheLoop::auto" /> | <Syntax py="None" ts="undefined" rs="not set" /> | Positional. Lets the SDK pick the approval strategy. Only `ask` and <Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" /> may be passed alongside it. |
+| <Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" /> | <Syntax py="list[str]" ts="string[]" rs="Vec<String>" /> | <Syntax py="None" ts="undefined" rs="empty vector" /> | Tools that bypass approval. Supports `"*"` and `"!tool_name"`. |
+| `classifier` | <Syntax py="bool, LLMClassifierConfig, DecisionModel, or callable" ts="boolean, LlmClassifierConfig, { decisionModel }, or function" rs="ClassifierConfig or async classifier" /> | <Syntax py="None" ts="undefined" rs="None" /> | Risk classifier. Use the built-in defaults, a config object with a custom prompt or model, a decision model where supported, or a custom function. |
+| <Syntax py="enable_trust" ts="enableTrust" rs="enable_trust" /> | <Syntax py="bool" ts="boolean" rs="bool" /> | <Syntax py="False" ts="false" rs="false" /> | Remembers trust responses for the session. |
+| <Syntax py="evaluate_trust" ts="evaluateTrust" rs="evaluate_trust" /> | Function | Accepts `"t"` or `"trust"` | Custom validator for trust responses. Only evaluated when trust is enabled. |
+| `evaluate` | Function | Accepts <Syntax py='True, "y", or "yes"' ts="true, 'y', or 'yes'" rs='true, "y", or "yes"' /> | Custom validator for approval responses. |
+| `ask` | <Syntax py='Function or "stdio"' ts="Function or 'stdio'" rs="HumanInTheLoopAsk" /> | <Syntax py="None" ts="undefined" rs="None" /> | Pass a function for custom UIs, stdio for CLI prompting, or omit for interrupt/resume. |
 
 ### Allowed Tools
 
@@ -410,8 +364,7 @@ Use the allowed tools list to skip approval for safe, read-only tools:
 
 When trust is enabled, a human can respond with `'t'` or `'trust'` to approve the current tool call AND remember that decision for the rest of the session. Subsequent calls to the same tool skip the prompt entirely. Trust works in all modes: interrupt/resume, stdio, and custom callbacks.
 
-Trust state is stored in
-<Syntax py="agent.state" ts="agent.appState" rs="agent.app_state()" />
+Trust state is stored in <Syntax py="agent.state" ts="agent.appState" rs="agent.app_state()" />
 and persists across turns within a session. Recreating an agent resets it unless
 the application restores that state from a session or snapshot. It is only read
 while trust is enabled. Negated tools
@@ -443,8 +396,7 @@ while trust is enabled. Negated tools
 
 ### Custom Evaluate
 
-By default, the handler accepts
-<Syntax
+By default, the handler accepts <Syntax
   py='True, "y", or "yes"'
   ts="true, 'y', or 'yes'"
   rs='true, "y", or "yes"'
@@ -484,6 +436,5 @@ Use `HumanInTheLoop` when you want tool-level approval gating with minimal code:
 
 - [Interventions](./index.mdx): The intervention handler framework that HITL is built on
 - [Interrupts](../../interrupts): Low-level interrupt/resume mechanism
-- [Agent State](../state): How trust decisions persist via
-  <Syntax py="agent.state" ts="agent.appState" rs="agent.app_state()" />
+- [Agent State](../state): How trust decisions persist via <Syntax py="agent.state" ts="agent.appState" rs="agent.app_state()" />
 - [Session Management](../session-management): Persisting interrupt state across sessions

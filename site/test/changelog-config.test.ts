@@ -1,3 +1,4 @@
+import { readFileSync } from 'node:fs'
 import { describe, expect, it } from 'vitest'
 
 import { languageForReleaseAnchor, packageRegistryLabel } from '../src/config/changelog'
@@ -13,5 +14,12 @@ describe('changelog configuration', () => {
     expect(languageForReleaseAnchor('harness', 'rust')).toBe('rust')
     expect(languageForReleaseAnchor('sdk', 'rust')).toBe('rust')
     expect(languageForReleaseAnchor('evals', 'rust')).toBeUndefined()
+  })
+
+  it('keeps automatic filter changes local to the changelog', () => {
+    const source = readFileSync(new URL('../src/pages/changelog/index.astro', import.meta.url), 'utf8')
+
+    expect(source).toContain('setLang(anchorLanguage, false)')
+    expect(source).not.toContain('if (!SDK_LANGS[state.sdk].includes(langSlug()))')
   })
 })

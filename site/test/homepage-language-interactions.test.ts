@@ -269,6 +269,24 @@ describe('homepage language interactions', () => {
     ).toBe(true)
   })
 
+  it('ignores an invalid stored language across homepage code panels', async () => {
+    const window = loadHomepage('Java')
+
+    window.eval(inlineScript('__strandsLanguageToggleInit'))
+    window.document.dispatchEvent(new window.Event('DOMContentLoaded'))
+    await importModule('ToolkitTerminal.astro')
+    await importModule('UseCases.astro')
+
+    const harnessTerminal = window.document
+      .querySelector<HTMLButtonElement>('[data-toolkit-terminal-copy][aria-label="Copy Strands harness example"]')
+      ?.closest<HTMLElement>('[data-toolkit-terminal]')
+    const useCasesPanel = window.document.querySelector<HTMLElement>('.use-cases .terminal__code:not([hidden])')
+
+    expect(window.document.documentElement.dataset.sdkLanguage).toBe('typescript')
+    expect(visibleToolkitPanel(harnessTerminal!)?.dataset.langCode).toBe('typescript')
+    expect(useCasesPanel?.dataset.langCode).toBe('typescript')
+  })
+
   it('does not substitute Python robot code for unsupported languages', async () => {
     const window = loadHomepage()
 

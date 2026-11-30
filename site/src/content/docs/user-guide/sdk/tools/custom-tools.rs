@@ -3,7 +3,9 @@
 // --8<-- [start:basic_tool]
 #[strands::tool(description = "Get weather forecast for a city.")]
 async fn weather_forecast(
+    /// The name of the city.
     city: String,
+    /// Number of days for the forecast.
     days: Option<u32>,
 ) -> Result<String, strands::ToolError> {
     Ok(format!(
@@ -18,7 +20,10 @@ async fn weather_forecast(
     name = "get_weather",
     description = "Retrieves weather forecast for a specified location"
 )]
-async fn forecast(city: String) -> String {
+async fn forecast(
+    /// The location to forecast.
+    city: String,
+) -> String {
     format!("Sunny in {city}")
 }
 // --8<-- [end:override_tool]
@@ -67,7 +72,10 @@ fn custom_schema() {
 fn load_tool() -> strands::Result<strands::Agent> {
     // --8<-- [start:load_tool]
     #[strands::tool(description = "Get a weather forecast for a city.")]
-    async fn weather_forecast(city: String) -> Result<String, strands::ToolError> {
+    async fn weather_forecast(
+        /// The name of the city.
+        city: String,
+    ) -> Result<String, strands::ToolError> {
         Ok(format!("Sunny in {city}"))
     }
 
@@ -77,7 +85,10 @@ fn load_tool() -> strands::Result<strands::Agent> {
 
 // --8<-- [start:custom_return]
 #[strands::tool(description = "Fetch structured data from a source.")]
-async fn fetch_data(source_id: String) -> Vec<strands::ToolResultContent> {
+async fn fetch_data(
+    /// Identifier of the source to load.
+    source_id: String,
+) -> Vec<strands::ToolResultContent> {
     vec![
         strands::ToolResultContent::text(format!("Loaded {source_id}")),
         strands::ToolResultContent::json(serde_json::json!({"records": 3})),
@@ -88,7 +99,10 @@ async fn fetch_data(source_id: String) -> Vec<strands::ToolResultContent> {
 async fn async_invocation() -> strands::Result<()> {
     // --8<-- [start:async_invocation]
     #[strands::tool(description = "Get a weather forecast for a city.")]
-    async fn weather_forecast(city: String) -> Result<String, strands::ToolError> {
+    async fn weather_forecast(
+        /// The name of the city.
+        city: String,
+    ) -> Result<String, strands::ToolError> {
         Ok(format!("Sunny in {city}"))
     }
 
@@ -167,12 +181,22 @@ struct DatabaseTools;
 #[strands::tools]
 impl DatabaseTools {
     #[strands::tool(description = "Run a query against the database.")]
-    async fn query_database(&self, sql: String) -> serde_json::Value {
+    async fn query_database(
+        &self,
+        /// SQL query to execute.
+        sql: String,
+    ) -> serde_json::Value {
         serde_json::json!({"query": sql, "rows": []})
     }
 
     #[strands::tool(description = "Insert a record into a table.")]
-    async fn insert_record(&self, table: String, data: serde_json::Value) -> String {
+    async fn insert_record(
+        &self,
+        /// Table that receives the record.
+        table: String,
+        /// Record to insert.
+        data: serde_json::Value,
+    ) -> String {
         format!("Inserted {data} into {table}")
     }
 }
@@ -184,33 +208,38 @@ fn database_agent() -> strands::Result<strands::Agent> {
 // --8<-- [end:class_tools]
 
 // --8<-- [start:effective_description]
-#[strands::tool(description = "Search the product database for items matching the query string.\n\
-\n\
-Use this tool when you need to find detailed product information based on keywords,\n\
-product names, or categories. The search is case-insensitive and supports fuzzy\n\
-matching to handle typos and variations in search terms.\n\
-\n\
-This tool connects to the enterprise product catalog database and performs a semantic\n\
-search across all product fields, providing comprehensive results with all available\n\
-product metadata.\n\
-\n\
-Example response:\n\
-[\n\
-  {\n\
-    \"id\": \"P12345\",\n\
-    \"name\": \"Ultra Comfort Running Shoes\",\n\
-    \"description\": \"Lightweight running shoes with...\",\n\
-    \"price\": 89.99,\n\
-    \"category\": [\"Footwear\", \"Athletic\", \"Running\"]\n\
-  }\n\
-]\n\
-\n\
-Notes:\n\
-- This tool only searches the product catalog and does not provide inventory or availability information\n\
-- Results are cached for 15 minutes to improve performance\n\
-- The search index updates every 6 hours, so very recent products may not appear\n\
-- For real-time inventory status, use a separate inventory check tool")]
-async fn search_database(query: String, max_results: Option<u32>) -> serde_json::Value {
+#[strands::tool(description = r#"Search the product database for items matching the query string.
+
+Use this tool when you need to find detailed product information based on keywords,
+product names, or categories. The search is case-insensitive and supports fuzzy
+matching to handle typos and variations in search terms.
+
+This tool connects to the enterprise product catalog database and performs a semantic
+search across all product fields, providing comprehensive results with all available
+product metadata.
+
+Example response:
+[
+  {
+    "id": "P12345",
+    "name": "Ultra Comfort Running Shoes",
+    "description": "Lightweight running shoes with...",
+    "price": 89.99,
+    "category": ["Footwear", "Athletic", "Running"]
+  }
+]
+
+Notes:
+- This tool only searches the product catalog and does not provide inventory or availability information
+- Results are cached for 15 minutes to improve performance
+- The search index updates every 6 hours, so very recent products may not appear
+- For real-time inventory status, use a separate inventory check tool"#)]
+async fn search_database(
+    /// Query string used to match products.
+    query: String,
+    /// Maximum number of products to return.
+    max_results: Option<u32>,
+) -> serde_json::Value {
     serde_json::json!({
         "query": query,
         "maxResults": max_results.unwrap_or(10),

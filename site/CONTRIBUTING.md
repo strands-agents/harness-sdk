@@ -14,7 +14,8 @@ The documentation site is built with [Astro](https://astro.build/) and the [Star
 
 - Python 3.10+
 - Node.js 22+, npm
-- Rust 1.96+ when validating Rust documentation snippets
+- Rust 1.96+ when validating Rust documentation snippets or generating the
+  embedded API reference
 
 ### Install and Run
 
@@ -56,6 +57,16 @@ npm run typecheck:snippets # validate TypeScript and Rust documentation snippets
 ```
 
 Run `npm test`, `npm run typecheck`, or `npm run format:check` individually as needed; CI also runs these checks.
+
+When a Rust workspace dependency or a dependency in `rust-snippets/Cargo.toml`
+changes, refresh and commit `rust-snippets/Cargo.lock`:
+
+```bash
+cargo update --manifest-path rust-snippets/Cargo.toml
+```
+
+`npm run build` can continue without the embedded Rust reference when `cargo`
+is unavailable. Use `npm run build:all` when you need all three SDK references.
 
 ### Sync Docs with Source Code Updates
 

@@ -31,15 +31,21 @@ mod basic_example {
 mod role_based {
     // --8<-- [start:role_based]
     use strands::agent::InvocationState;
+    use strands::types::JsonObject;
     use strands::vended_interventions::cedar::{
         CedarAuthorization,
         CedarAuthorizationConfig,
+        ContextEnricher,
+        ContextEnricherInput,
         PrincipalResolver,
         TypeAndId,
     };
 
     #[derive(Clone)]
     struct UserId(String);
+
+    #[derive(Clone)]
+    struct UserRole(String);
 
     fn main() -> strands::Result<()> {
         let resolver = PrincipalResolver::new(
@@ -51,9 +57,31 @@ mod role_based {
                 )
             },
         );
+        let enricher = ContextEnricher::new(
+            |input: &ContextEnricherInput<'_>| {
+                let role = input
+                    .invocation_state
+                    .get::<UserRole>()
+                    .map_or_else(|| "none".to_owned(), |role| role.0);
+                let mut session = JsonObject::new();
+                session.insert("role".into(), role.into());
+                Ok(session)
+            },
+        );
         let cedar = CedarAuthorization::new(CedarAuthorizationConfig {
-            policies: "permit(principal, action, resource);".into(),
+            policies: r#"
+                permit(principal, action, resource)
+                when { context.session.role == "admin" };
+
+                permit(
+                    principal,
+                    action == Action::"search",
+                    resource
+                ) when { context.session.role == "analyst" };
+            "#
+            .into(),
             principal_resolver: Some(resolver),
+            context_enricher: Some(enricher),
             ..CedarAuthorizationConfig::default()
         })?;
         let _ = cedar;
@@ -163,11 +191,18 @@ mod env_gating {
         ContextEnricherInput,
     };
 
+    #[derive(Clone)]
+    struct Environment(String);
+
     fn main() -> strands::Result<()> {
         let enricher = ContextEnricher::new(
-            |_input: &ContextEnricherInput<'_>| {
+            |input: &ContextEnricherInput<'_>| {
+                let environment = input
+                    .invocation_state
+                    .get::<Environment>()
+                    .map_or_else(|| "missing".to_owned(), |value| value.0);
                 let mut session = JsonObject::new();
-                session.insert("environment".into(), "staging".into());
+                session.insert("environment".into(), environment.into());
                 Ok(session)
             },
         );

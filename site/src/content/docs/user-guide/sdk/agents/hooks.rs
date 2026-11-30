@@ -3,8 +3,8 @@
 
 mod individual_callback {
     // --8<-- [start:individual_callback]
-    use strands::hooks::{BeforeInvocationEvent, BeforeToolCallEvent};
     use strands::Agent;
+    use strands::hooks::{BeforeInvocationEvent, BeforeToolCallEvent};
 
     fn agent() -> strands::Result<Agent> {
         let agent = Agent::builder().printer(false).build()?;
@@ -21,10 +21,10 @@ mod individual_callback {
 
 mod logging_plugin {
     // --8<-- [start:logging_plugin]
+    use strands::Agent;
     use strands::agent::LocalAgent;
     use strands::hooks::{AfterToolCallEvent, BeforeToolCallEvent};
     use strands::plugins::Plugin;
-    use strands::Agent;
 
     struct LoggingPlugin;
 
@@ -46,22 +46,15 @@ mod logging_plugin {
     }
 
     fn agent() -> strands::Result<Agent> {
-        Agent::builder()
-            .plugins([LoggingPlugin])
-            .printer(false)
-            .build()
+        Agent::builder().plugins([LoggingPlugin]).printer(false).build()
     }
     // --8<-- [end:logging_plugin]
 }
 
 mod hook_ordering {
     // --8<-- [start:hook_ordering]
-    use strands::hooks::{
-        BeforeModelCallEvent,
-        HookCallbackOptions,
-        HookOrder,
-    };
     use strands::Agent;
+    use strands::hooks::{BeforeModelCallEvent, HookCallbackOptions, HookOrder};
 
     fn agent() -> strands::Result<Agent> {
         let agent = Agent::builder().printer(false).build()?;
@@ -96,9 +89,7 @@ mod invocation_state {
     async fn run() -> strands::Result<()> {
         let mut agent = Agent::builder().printer(false).build()?;
         agent.add_hook(|event: &mut BeforeToolCallEvent| {
-            if let Some(context) =
-                event.invocation_state().get::<RequestContext>()
-            {
+            if let Some(context) = event.invocation_state().get::<RequestContext>() {
                 println!(
                     "user={} session={} tool={}",
                     context.user_id,
@@ -190,12 +181,8 @@ mod result_modification {
 
 mod composability {
     // --8<-- [start:composability]
-    use strands::hooks::{
-        AfterInvocationEvent,
-        BeforeInvocationEvent,
-        BeforeToolCallEvent,
-    };
     use strands::Agent;
+    use strands::hooks::{AfterInvocationEvent, BeforeInvocationEvent, BeforeToolCallEvent};
 
     struct RequestLoggingHooks;
 
@@ -231,8 +218,7 @@ mod fixed_tool_arguments {
                 if event.tool_use().name != self.tool_name {
                     return;
                 }
-                let Some(input) = event.tool_use_mut().input.as_object_mut()
-                else {
+                let Some(input) = event.tool_use_mut().input.as_object_mut() else {
                     return;
                 };
                 input.extend(self.values.clone());
@@ -263,8 +249,8 @@ mod limit_tool_counts {
     use std::collections::HashMap;
     use std::sync::{Arc, Mutex, PoisonError};
 
-    use strands::hooks::{BeforeInvocationEvent, BeforeToolCallEvent};
     use strands::Agent;
+    use strands::hooks::{BeforeInvocationEvent, BeforeToolCallEvent};
 
     struct LimitToolCounts {
         maximums: HashMap<String, usize>,
@@ -275,10 +261,7 @@ mod limit_tool_counts {
         fn register(&self, agent: &Agent) {
             let counts = Arc::clone(&self.counts);
             agent.add_hook(move |_: &mut BeforeInvocationEvent<'_>| {
-                counts
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner)
-                    .clear();
+                counts.lock().unwrap_or_else(PoisonError::into_inner).clear();
             });
 
             let counts = Arc::clone(&self.counts);
@@ -288,8 +271,7 @@ mod limit_tool_counts {
                 let Some(maximum) = maximums.get(&name) else {
                     return;
                 };
-                let mut counts =
-                    counts.lock().unwrap_or_else(PoisonError::into_inner);
+                let mut counts = counts.lock().unwrap_or_else(PoisonError::into_inner);
                 let count = counts.entry(name.clone()).or_default();
                 *count += 1;
                 let exceeded = *count > *maximum;
@@ -325,8 +307,8 @@ mod limit_tool_counts {
 
 mod model_call_retry {
     // --8<-- [start:model_call_retry]
-    use strands::hooks::AfterModelCallEvent;
     use strands::Agent;
+    use strands::hooks::AfterModelCallEvent;
 
     struct RetryOnModelError {
         max_retries: u32,
@@ -335,9 +317,7 @@ mod model_call_retry {
     impl RetryOnModelError {
         fn register(self, agent: &Agent) {
             agent.add_hook(move |event: &mut AfterModelCallEvent<'_>| {
-                let can_retry =
-                    event.error().is_some()
-                        && event.attempt_count() <= self.max_retries;
+                let can_retry = event.error().is_some() && event.attempt_count() <= self.max_retries;
                 event.set_retry(can_retry);
             });
         }
@@ -362,20 +342,15 @@ mod exception_handling {
 
     fn agent() -> strands::Result<Agent> {
         let agent = Agent::builder().printer(false).build()?;
-        agent.add_hook(
-            |event: &mut AfterToolCallEvent| -> Result<(), BoxError> {
-                let Some(error) = event.error() else {
-                    return Ok(());
-                };
-                if error.to_string().contains("validation") {
-                    return Ok(());
-                }
-                Err(Error::other(format!(
-                    "unexpected tool error: {error}",
-                ))
-                .into())
-            },
-        );
+        agent.add_hook(|event: &mut AfterToolCallEvent| -> Result<(), BoxError> {
+            let Some(error) = event.error() else {
+                return Ok(());
+            };
+            if error.to_string().contains("validation") {
+                return Ok(());
+            }
+            Err(Error::other(format!("unexpected tool error: {error}",)).into())
+        });
         Ok(agent)
     }
     // --8<-- [end:exception_handling]
@@ -400,10 +375,8 @@ mod tool_call_retry {
             let maximum = self.max_retries;
             agent.add_hook(move |event: &mut AfterToolCallEvent| {
                 let id = event.tool_use().tool_use_id.clone();
-                let failed =
-                    event.result().status == ToolResultStatus::Error;
-                let mut attempts =
-                    attempts.lock().unwrap_or_else(PoisonError::into_inner);
+                let failed = event.result().status == ToolResultStatus::Error;
+                let mut attempts = attempts.lock().unwrap_or_else(PoisonError::into_inner);
                 if !failed {
                     attempts.remove(&id);
                     return;
@@ -438,17 +411,15 @@ mod resume_once {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use strands::hooks::AfterInvocationEvent;
     use strands::Agent;
+    use strands::hooks::AfterInvocationEvent;
 
     fn agent() -> strands::Result<Agent> {
         let agent = Agent::builder().printer(false).build()?;
         let invocations = Arc::new(AtomicUsize::new(0));
         agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
             if invocations.fetch_add(1, Ordering::Relaxed) == 0 {
-                event.set_resume(
-                    "Now summarize what you just did in one sentence.",
-                );
+                event.set_resume("Now summarize what you just did in one sentence.");
             }
         });
         Ok(agent)
@@ -461,8 +432,8 @@ mod iterative_resume {
     use std::sync::Arc;
     use std::sync::atomic::{AtomicUsize, Ordering};
 
-    use strands::hooks::AfterInvocationEvent;
     use strands::Agent;
+    use strands::hooks::AfterInvocationEvent;
 
     fn agent() -> strands::Result<Agent> {
         const MAX_ITERATIONS: usize = 3;
@@ -473,7 +444,8 @@ mod iterative_resume {
             let current = iteration.fetch_add(1, Ordering::Relaxed);
             if current < MAX_ITERATIONS {
                 event.set_resume(format!(
-                    "Improve the response. Iteration {} of {MAX_ITERATIONS}.",
+                    "Review your previous response and improve it. \
+                     Iteration {} of {MAX_ITERATIONS}.",
                     current + 1,
                 ));
             }
@@ -503,11 +475,7 @@ mod resume_interrupts {
         });
 
         agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
-            let ids = std::mem::take(
-                &mut *pending
-                    .lock()
-                    .unwrap_or_else(PoisonError::into_inner),
-            );
+            let ids = std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
             if !ids.is_empty() {
                 let responses = ids
                     .into_iter()
@@ -523,11 +491,7 @@ mod resume_interrupts {
 
 mod reusable_hook {
     // --8<-- [start:reusable_hook]
-    use strands::hooks::{
-        AfterInvocationEvent,
-        BeforeInvocationEvent,
-        Hook,
-    };
+    use strands::hooks::{AfterInvocationEvent, BeforeInvocationEvent, Hook};
     use strands::{Agent, BoxError};
 
     #[derive(Clone)]
@@ -535,10 +499,7 @@ mod reusable_hook {
 
     #[strands::async_trait]
     impl<'a> Hook<BeforeInvocationEvent<'a>> for RequestLogger {
-        async fn handle(
-            &self,
-            _event: &mut BeforeInvocationEvent<'a>,
-        ) -> Result<(), BoxError> {
+        async fn handle(&self, _event: &mut BeforeInvocationEvent<'a>) -> Result<(), BoxError> {
             println!("request started");
             Ok(())
         }
@@ -546,10 +507,7 @@ mod reusable_hook {
 
     #[strands::async_trait]
     impl<'a> Hook<AfterInvocationEvent<'a>> for RequestLogger {
-        async fn handle(
-            &self,
-            _event: &mut AfterInvocationEvent<'a>,
-        ) -> Result<(), BoxError> {
+        async fn handle(&self, _event: &mut AfterInvocationEvent<'a>) -> Result<(), BoxError> {
             println!("request completed");
             Ok(())
         }
@@ -557,12 +515,8 @@ mod reusable_hook {
 
     fn agent() -> strands::Result<Agent> {
         let agent = Agent::builder().printer(false).build()?;
-        agent.add_hook_impl::<BeforeInvocationEvent<'_>>(
-            RequestLogger,
-        );
-        agent.add_hook_impl::<AfterInvocationEvent<'_>>(
-            RequestLogger,
-        );
+        agent.add_hook_impl::<BeforeInvocationEvent<'_>>(RequestLogger);
+        agent.add_hook_impl::<AfterInvocationEvent<'_>>(RequestLogger);
         Ok(agent)
     }
     // --8<-- [end:reusable_hook]

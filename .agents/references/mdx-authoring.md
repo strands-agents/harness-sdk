@@ -259,10 +259,12 @@ Link to generated API docs without fragile relative paths:
 ```markdown
 [@api/python/strands.agent.agent](AgentResult)
 [@api/typescript/Agent#constructor](Agent constructor)
+[@api/rust/strands/agent/struct.Agent.html#method.builder](Agent builder)
 ```
 
-Rust guide pages link public items directly to their docs.rs item URL. Do not
-omit an API link merely because the Rust reference is not embedded in the site.
+Rust links use the generated rustdoc path below
+`public/docs/api/rust/reference/`. Run `npm run sdk:generate:rs` before adding
+or validating one.
 
 ## Line Length
 
@@ -282,7 +284,7 @@ Run from `site/`:
 
 - **Snippet dedent**: Leading whitespace is automatically stripped from included snippets. If the snippet reference in markdown is indented, content indents to that level.
 - **Tab indentation**: Content inside `<Tab>` must not have leading blank lines or it may not render correctly.
-- **API docs differ by language**: `site/src/content/docs/api/python/_generated` and `typescript/_generated` are symlinks to `site/.build/api-docs/`. Never edit these directly — they are auto-generated. Rust uses a static `api/rust/index.mdx` landing page and direct docs.rs item links. Embedding rustdoc is a separate site-design decision.
+- **API docs differ by language**: `site/src/content/docs/api/python/_generated` and `typescript/_generated` are symlinks to `site/.build/api-docs/`. Never edit these directly — they are auto-generated. Rustdoc is generated into `site/public/docs/api/rust/reference/`; never edit that output directly either.
 - **No `TabItem`**: The auto-imported component is `Tab`, not `TabItem` (even though Starlight's native component is called TabItem).
 - **Code theme**: Uses GitHub Light/Dark themes. Follows Starlight's `[data-theme]` attribute.
 - **Formatting**: No semicolons, single quotes, 2-space indent, trailing commas ES5 style (enforced by Prettier).

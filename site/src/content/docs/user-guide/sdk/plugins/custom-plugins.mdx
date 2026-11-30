@@ -11,10 +11,12 @@ sourceLinks:
 import Diagram from '@components/Diagram.astro'
 
 A plugin bundles hooks and tools into one reusable object you attach to an
-agent. It works against `model`,
-
-<Syntax py="system_prompt" ts="systemPrompt" rs="system_prompt" />, `messages`, `tools`, and `hooks`. When the built-in
-plugins do not fit, build your own. See [Get Featured](/docs/integrations/get-featured) to share it with the community.
+agent. It works against the low-level primitives the Agent class exposes:
+`model`,
+<Syntax py="system_prompt" ts="systemPrompt" rs="system_prompt" />, `messages`,
+`tools`, and `hooks`. When the built-in plugins do not fit, build and distribute
+your own. See [Get Featured](/docs/integrations/get-featured/) to share your
+plugins with the community.
 
 ## Using Plugins
 
@@ -215,7 +217,6 @@ Plugins register hooks manually in `initAgent` with `agent.addHook()`:
 ### Manual Hook and Tool Registration
 
 For more control, register hooks and tools in the
-
 <Syntax py="init_agent" ts="initAgent" rs="init_agent" /> method:
 
 <Tabs>
@@ -368,4 +369,4 @@ class AsyncConfigPlugin(Plugin):
 
 - [Hooks](../agents/hooks.mdx) - Learn about the underlying hook system
 - [Agent State](../agents/state.mdx) - Persist and share plugin state
-- [Get Featured](/docs/integrations/get-featured) - Share your plugins with the community
+- [Get Featured](/docs/integrations/get-featured/) - Share your plugins with the community

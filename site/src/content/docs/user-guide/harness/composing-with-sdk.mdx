@@ -24,8 +24,8 @@ The factory does three things in order: it resolves your options into concrete S
 (a `Model` from a `provider/name` string, a memory manager, intervention handlers), it
 assembles the built-in tools, plugins, subagents, and behaviors, and it constructs a plain
 `Agent` from the result. Nothing wraps that agent afterward. The built-in tools are
-ordinary registered tools, the built-in integrations are ordinary plugins, and sessions
-and memory use the Strands Harness SDK's own managers.
+ordinary registered tools, its plugins are ordinary SDK plugins, and sessions and
+memory use the Strands Harness SDK's own managers.
 
 ## The return value is a plain Agent
 
@@ -45,11 +45,12 @@ alongside Strands harness's and they compose:
     ```python
     from strands_harness import create_harness
     from strands.vended_interventions.hitl import HumanInTheLoop
-    from strands.vended_plugins.todos import Todos
+
+    from my_plugins import MyMetricsPlugin
 
     agent = create_harness(
         context_manager="agentic",
-        plugins=[Todos()],
+        plugins=[MyMetricsPlugin()],
         interventions=[HumanInTheLoop()],
     )
     ```
@@ -58,11 +59,12 @@ alongside Strands harness's and they compose:
     ```typescript
     import { createHarness } from '@strands-agents/harness'
     import { HumanInTheLoop } from '@strands-agents/sdk/vended-interventions/hitl'
-    import { Todos } from '@strands-agents/sdk/vended-plugins/todos'
+
+    import { MyMetricsPlugin } from './my-plugins'
 
     const agent = await createHarness({
       contextManager: 'agentic',
-      plugins: [new Todos()],
+      plugins: [new MyMetricsPlugin()],
       interventions: [new HumanInTheLoop()],
     })
     ```

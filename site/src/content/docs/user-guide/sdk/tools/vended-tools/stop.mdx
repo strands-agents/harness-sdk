@@ -20,8 +20,7 @@ Both SDKs stop the loop through `agent.cancel()` with the deferred flag
 `agent.cancel(message=..., after_current_tools=True)`), so the final `AgentResult`
 is the same in each: `stopReason: "cancelled"` / `stop_reason: "cancelled"`, with
 the stop text as the last assistant message. A sub-agent that ends this way is
-reported as a successful result by
-<Syntax
+reported as a successful result by <Syntax
   py="agent.as_tool()"
   ts="agent.asTool()"
   rs="agent.as_tool(AgentAsToolOptions::default())"

@@ -10,13 +10,17 @@ sidebar:
   label: "Choose a model and reasoning"
 ---
 
-Strands harness uses Amazon Bedrock by default. Pass `model` to pick another model, and
-pass `effort` to change how hard the agent reasons.
+Strands harness runs on current models across Amazon Bedrock, Anthropic, and
+OpenAI, plus Google in Python and TypeScript, and uses Amazon Bedrock by
+default. Pass `model` to pick another model, and pass `effort` to change how
+hard the agent reasons. Both are single arguments that work the same across
+providers.
 
 ## Point Strands harness at a model
 
-You pick a model by passing `model`, which accepts a `provider/name` string, a bare
-Amazon Bedrock model id, or a ready-made Strands `Model` instance.
+You pick a model by passing `model`, which accepts three forms: a
+`provider/name` string, a bare Amazon Bedrock model id, or a ready-made Strands
+`Model` instance.
 
 <Tabs>
   <Tab label="Python">
@@ -48,7 +52,8 @@ Amazon Bedrock model id, or a ready-made Strands `Model` instance.
 
 A string with no provider prefix is treated as a bare Amazon Bedrock id. On `bedrock`,
 Claude models run through the Anthropic Messages API with Anthropic's Bedrock client;
-every other Amazon Bedrock model uses Converse.
+they get Anthropic API features that Converse does not expose. Every other
+Amazon Bedrock model uses Converse.
 
 <Tabs>
   <Tab label="Strands harness">
@@ -219,14 +224,14 @@ Two model-level features follow from the provider you pick.
 
 <Tabs>
   <Tab label="Python">
-    Native `web_search` works on OpenAI, Anthropic, Google, and supported models on
-    `bedrock-mantle`. The harness configures prompt caching on Amazon Bedrock,
+    Native `web_search` works on OpenAI, Anthropic, Google, and GPT-5, GPT-6,
+    and Daybreak models on `bedrock-mantle`. The harness configures prompt caching on Amazon Bedrock,
     Anthropic, OpenAI, and `bedrock-mantle`. Google and LiteLLM cache
     automatically; Ollama does not support prompt caching.
   </Tab>
   <Tab label="TypeScript">
-    Native `web_search` works on OpenAI, Anthropic, Google, and supported models on
-    `bedrock-mantle`. The harness configures prompt caching on Amazon Bedrock,
+    Native `web_search` works on OpenAI, Anthropic, Google, and GPT-5, GPT-6,
+    and Daybreak models on `bedrock-mantle`. The harness configures prompt caching on Amazon Bedrock,
     Anthropic, OpenAI, and `bedrock-mantle`. Google and LiteLLM cache
     automatically; Ollama does not support prompt caching.
   </Tab>

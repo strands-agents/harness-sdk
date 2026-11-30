@@ -239,6 +239,19 @@ A server-level `prefix` overrides the generated prefix, and `prefix: ''` disable
 --8<-- "user-guide/sdk/tools/mcp-tools.rs:multiple_servers"
 ```
 
+**Load from configuration**
+
+Use `McpClient::load_servers` to create clients from an `mcp.json` file or a
+typed server map. Transport types are detected from `command` or `url`:
+
+```rust
+--8<-- "user-guide/sdk/tools/mcp-tools.rs:load_servers"
+```
+
+Set `prefix_with_server_name` when servers expose tools with overlapping names.
+An entry-level `prefix` overrides the generated prefix, and `prefix: ""`
+disables it.
+
 </Tab>
 </Tabs>
 

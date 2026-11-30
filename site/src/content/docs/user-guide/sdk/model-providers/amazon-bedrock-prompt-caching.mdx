@@ -26,17 +26,17 @@ With <Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> set to the
 `auto` (or `anthropic`) strategy, Strands caches the system prompt by default:
 it appends a cache point at the end of the system prompt on every request.
 Repeated calls with the same static system prefix, including fresh agents that
-share a system prompt, can then read it from cache. Opt out for a dynamic system
-prompt with
-
-<Syntax py="system_prompt_ttl=False" ts="systemPromptTTL: false" rs="system_prompt_ttl(false)" />. This disables only
-the auto-injected system point; tool and message caching are unaffected. A cache point you place by hand anywhere in the
-system prompt is honored as-is, and Strands does not add a second point.
+share a system prompt, can then read it from cache. A system prompt that changes
+on every request never produces a cache read, so the added cache write is a
+small extra cost with no offsetting saving. Opt out for a dynamic system prompt
+with <Syntax py="system_prompt_ttl=False" ts="systemPromptTTL: false" rs="system_prompt_ttl(false)" />.
+This disables only the auto-injected system point; tool and message caching are
+unaffected. A cache point you place by hand anywhere in the system prompt is
+honored as-is, and Strands does not add a second point.
 
 The auto-injected system cache point inherits the TTL you configured, so setting one `ttl` gives every cache point in the request the same duration. Bedrock requires TTLs to be non-increasing across the tool definitions, the system prompt, and the messages, and rejects a request where a longer TTL follows a shorter one.
 
 The example below places the cache point by hand for fine-grained control. With
-
 <Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> you do not need to: the point is added for you.
 
 <Tabs>
@@ -170,9 +170,10 @@ Enable automatic cache point management for agent workflows with multi-turn
 conversations. On Claude, Strands places a cache point at the end of the last
 user message to maximize cache hits without manual management. Amazon Nova uses
 the placement rules below. The same
-
-<Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> also caches the system prompt by default, so a
-multi-turn conversation reuses both the static system prefix and the accumulated conversation context.
+<Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> also caches the
+system prompt by default. See [System Prompt Caching](#system-prompt-caching).
+A multi-turn conversation therefore reuses both the static system prefix and
+the accumulated conversation context.
 
 <Tabs>
 <Tab label="Python">
@@ -225,7 +226,7 @@ print(f"Cache read tokens: {response2.metrics.accumulated_usage.get('cacheReadIn
 </Tab>
 </Tabs>
 
-<Syntax py="messages_ttl" ts="messagesTTL" rs="messages_ttl" /> controls this cache point: set it to `False` (`false`)
+The <Syntax py="messages_ttl" ts="messagesTTL" rs="messages_ttl" /> option controls this cache point: set it to `False` (`false`)
 to turn it off, or to a TTL string such as `"5m"` to set its duration. Left unset, it takes the duration from `ttl`.
 
 > **Note**: Cache misses occur if you intentionally modify past conversation context (e.g., summarization or editing previous messages).
@@ -233,10 +234,11 @@ to turn it off, or to a TTL string such as `"5m"` to set its duration. Left unse
 **Amazon Nova**: Nova reads a cache entry only at a position that an earlier
 request marked. It also takes a cache point only directly after text, takes none
 on tool definitions, and takes no TTL, so
-
 <Syntax py="tools_ttl" ts="toolsTTL" rs="tools_ttl" /> has no effect and a TTL duration is ignored. Setting
 <Syntax py="system_prompt_ttl" ts="systemPromptTTL" rs="system_prompt_ttl" /> or
-<Syntax py="messages_ttl" ts="messagesTTL" rs="messages_ttl" /> to `False` (`false`) still turns that part off.
+<Syntax py="messages_ttl" ts="messagesTTL" rs="messages_ttl" /> to `False`
+(`false`) still turns that part off. Strands therefore places Nova's
+conversation cache points differently:
 
 - A cache point goes after the last text block of each of the last three user messages that have text, so a new turn repeats the positions the previous turn wrote. During a tool loop the points stay where they are.
 - A cache point you place in the last user message counts as one of the three. Nova takes it only directly after text, so it moves back to the nearest text block ahead of it, or is replaced by automatic placement when no text is ahead of it.

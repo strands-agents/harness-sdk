@@ -253,17 +253,17 @@ Future versions will include more detailed logging for tool operations and event
 </Tab>
 <Tab label="Rust">
 
-Structured events cover model calls, tool registration and execution, retries,
-session work, and agent lifecycle operations. Fields use snake case and
-messages use the shared structured format:
+Structured events cover model calls, tool execution, retries, session work, and
+agent lifecycle operations. Fields use snake case and messages use the shared
+structured format:
 
 ```text
 tool_name=<sandbox_shell> | sandbox-vended tool skipped, user already registered a tool with this name
 retry_delay_ms=<4000> attempt_count=<1> max_attempts=<6> | retryable model error, delaying before retry
 ```
 
-Set the subscriber to `DEBUG` for operational details or `TRACE` for the most
-verbose diagnostics.
+Set the subscriber to `DEBUG` for operational details. Use `INFO` for routine
+production operation.
 
 </Tab>
 </Tabs>

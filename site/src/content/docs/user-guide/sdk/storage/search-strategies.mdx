@@ -15,15 +15,10 @@ sourceLinks:
   - path: strands-rs/strands/src/storage/search/keyword.rs
 ---
 
-Storage backends expose a
-
-<Syntax py="search()" ts="search()" rs="search()" /> method that delegates to a pluggable search strategy. A strategy
-implements the
-<Syntax py="SearchStrategy" ts="SearchStrategy" rs="SearchStrategy" />
+Storage backends expose a <Syntax py="search()" ts="search()" rs="search()" /> method that delegates to a pluggable search strategy. A strategy
+implements the <Syntax py="SearchStrategy" ts="SearchStrategy" rs="SearchStrategy" />
 protocol/interface: given a storage backend and a query string, it returns a ranked list of matching keys with relevance
-scores. Strategies that maintain an index use
-<Syntax py="index()" ts="index()" rs="index()" /> to update incrementally on each write;
-<Syntax
+scores. Strategies that maintain an index use <Syntax py="index()" ts="index()" rs="index()" /> to update incrementally on each write; <Syntax
   plain
   py="strategies that search on the fly implement it as a no-op"
   ts="strategies that search on the fly omit it"
@@ -33,9 +28,7 @@ scores. Strategies that maintain an index use
 
 All shipped backends default to
 `KeywordSearchStrategy`. Pass a different strategy via
-the
-
-<Syntax py="search_strategy" ts="searchStrategy" rs="search_strategy" /> parameter on any built-in backend to override
+the <Syntax py="search_strategy" ts="searchStrategy" rs="search_strategy" /> parameter on any built-in backend to override
 it.
 
 ## KeywordSearchStrategy
@@ -44,7 +37,7 @@ The default strategy tokenizes
 the query into lowercased words, reads every key in
 storage, and scores each entry by the number of distinct
 query tokens that appear in the key and content. No
-index, embedding model, or external dependency required.
+index, embedding model, or external dependencies are required.
 
 <Tabs>
 <Tab label="Python">
@@ -73,7 +66,7 @@ index, embedding model, or external dependency required.
 </Tabs>
 
 Because it reads every entry on each search, keyword search is best suited for
-small-to-medium stores.
+small-to-medium stores with up to a few thousand keys.
 
 <Tabs>
 <Tab label="Python">
@@ -99,9 +92,9 @@ your application.
 <Tabs>
 <Tab label="Python">
 
-`Bm25SearchStrategy` uses the built-in `sqlite3` FTS5
-module. It scores results by term frequency, inverse document frequency, and
-document length normalization. The strategy works only with
+`Bm25SearchStrategy` uses the built-in `sqlite3` FTS5 module with no external
+dependencies. It scores results by term frequency, inverse document frequency,
+and document length normalization. The strategy works only with
 `LocalFileStorage`, keeps its index beside the storage directory, and cannot
 be used with a sandboxed store. It indexes entries at write time and does not
 backfill existing content.
@@ -132,7 +125,8 @@ npm install @tobilu/qmd
 --8<-- "user-guide/sdk/storage/search-strategies.ts:bm25_search"
 ```
 
-Call `close()` when the strategy is no longer needed to release its resources.
+The strategy persists a SQLite database alongside the storage directory. Call
+`close()` when the strategy is no longer needed to release its resources.
 
 </Tab>
 <Tab label="Rust">
@@ -146,12 +140,8 @@ small-to-medium stores, or implement `SearchStrategy` for another index.
 ## Passing a strategy to a storage backend
 
 Every built-in backend (`InMemoryStorage`,
-`LocalFileStorage`, `S3Storage`) accepts a
-
-<Syntax py="search_strategy" ts="searchStrategy" rs="search_strategy" /> parameter. When set, writes automatically call
-the strategy's
-<Syntax py="index()" ts="index()" rs="index()" /> method, and
-<Syntax py="search()" ts="search()" rs="search()" /> delegates to the strategy instead of the default keyword scan.
+`LocalFileStorage`, `S3Storage`) accepts a <Syntax py="search_strategy" ts="searchStrategy" rs="search_strategy" /> parameter. When set, writes automatically call
+the strategy's <Syntax py="index()" ts="index()" rs="index()" /> method, and <Syntax py="search()" ts="search()" rs="search()" /> delegates to the strategy instead of the default keyword scan.
 
 <Tabs>
 <Tab label="Python">
@@ -181,22 +171,15 @@ the strategy's
 
 ## Writing a custom strategy
 
-To rank results your own way, implement
-
-<Syntax py="SearchStrategy" ts="SearchStrategy" rs="SearchStrategy" />
+To rank results your own way, implement <Syntax py="SearchStrategy" ts="SearchStrategy" rs="SearchStrategy" />
 yourself. Its <Syntax py="search()" ts="search()" rs="search()" />
-method receives the storage backend and the query, and returns
-<Syntax py="StorageSearchResult" ts="StorageSearchResult" rs="StorageSearchResult" />
+method receives the storage backend and the query, and returns <Syntax py="StorageSearchResult" ts="StorageSearchResult" rs="StorageSearchResult" />
 entries (key, score, and optionally the stored bytes), best match first. Read entries through the storage passed in,
-using
-<Syntax py="list()" ts="list()" rs="list()" /> and
-<Syntax py="read()" ts="read()" rs="read()" />, so the strategy works with every backend. When the search already read
+using <Syntax py="list()" ts="list()" rs="list()" /> and <Syntax py="read()" ts="read()" rs="read()" />, so the strategy works with every backend. When the search already read
 an entry's bytes, include them in the result as `data` so callers don't have to read the entry again.
 
 If your strategy keeps its own index, such as a vector
-store or a full-text index, update it in
-
-<Syntax py="index()" ts="index()" rs="index()" />. The backend calls it on every write with the key and the stored
+store or a full-text index, update it in <Syntax py="index()" ts="index()" rs="index()" />. The backend calls it on every write with the key and the stored
 bytes.
 
 The example below ranks entries by how often the exact

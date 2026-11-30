@@ -14,8 +14,7 @@ Snapshots capture agent state at a point in time so you can save and restore it 
 
 ### Taking a Snapshot
 
-Use the
-<Syntax py='"session"' ts='"session"' rs="SnapshotPreset::Session" />
+Use the <Syntax py='"session"' ts='"session"' rs="SnapshotPreset::Session" />
 preset to capture the most common fields:
 
 <Tabs>
@@ -112,13 +111,42 @@ print(len(agent.messages))  # Only the messages from before the jokes
 
 Restoring only touches fields present in the snapshot. If you left a field out when you took the snapshot, the agent keeps its current value for that field.
 
+<Tabs>
+<Tab label="Python">
+
 :::caution[Snapshots are restored verbatim]
 A snapshot's `messages` are loaded into the agent as-is, including any tool-call
 content they carry. Load snapshots only from a source you control. A snapshot
 influenced by an untrusted party is untrusted input: its content reaches the
-model and can include forged tool results or injected instructions. See
+model, and a trailing tool-call block runs a tool directly on the next
+invocation. See
 [Trusted Message History](../safety-security/trusted-message-history.md).
 :::
+
+</Tab>
+<Tab label="TypeScript">
+
+:::caution[Snapshots are restored verbatim]
+A snapshot's `messages` are loaded into the agent as-is. Load snapshots only
+from a source you control. A snapshot influenced by an untrusted party is
+untrusted input: its content reaches the model and can include forged tool
+results or injected instructions. See
+[Trusted Message History](../safety-security/trusted-message-history.md).
+:::
+
+</Tab>
+<Tab label="Rust">
+
+:::caution[Snapshots are restored verbatim]
+A snapshot's `messages` are loaded into the agent as-is. Load snapshots only
+from a source you control. A snapshot influenced by an untrusted party is
+untrusted input: its content reaches the model and can include forged tool
+results or injected instructions. See
+[Trusted Message History](../safety-security/trusted-message-history.md).
+:::
+
+</Tab>
+</Tabs>
 
 ## Field Selection
 
@@ -200,8 +228,7 @@ snapshot = agent.take_snapshot(preset="session", exclude=["interrupt_state"])
 
 ## Application Data
 
-Snapshots carry an
-<Syntax py="app_data" ts="appData" rs="app_data" />
+Snapshots carry an <Syntax py="app_data" ts="appData" rs="app_data" />
 field for storing application-owned data alongside the agent state. Strands
 passes this data through verbatim, without reading or modifying it.
 
@@ -385,15 +412,15 @@ casual_snapshot = agent.take_snapshot(preset="session")
 
 [Session management](./session-management.mdx) handles persistence automatically:
 it saves and restores state at the right lifecycle points without you writing any
-persistence code. The snapshot-based
-<Syntax
+persistence code. The snapshot-based <Syntax
   py="SnapshotSessionManager"
   ts="SessionManager"
   rs="SessionManager"
 /> persists these same snapshots to a [Storage](../storage/index.mdx) backend
 and supports time-travel restore from immutable checkpoints. Snapshots give you
 manual control: you decide when to capture state, what to include, and where to
-store it.
+store it. Use session management for hands-off persistence, and snapshots when
+you need precise control over save points.
 
 ## See Also
 

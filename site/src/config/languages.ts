@@ -42,6 +42,13 @@ export function sdkLanguageFromLabel(label: string): SdkLanguage | undefined {
   return SDK_LANGUAGES.find((language) => SDK_LANGUAGE_LABELS[language].toLowerCase() === normalized)
 }
 
+export function sdkLanguageFromPath(pathname: string): SdkLanguage | undefined {
+  return pathname
+    .split('/')
+    .map((segment) => segment.trim().toLowerCase())
+    .find(isSdkLanguage)
+}
+
 export function sdkLanguageAvailability(
   language: SdkLanguage,
   documentedLanguages: readonly SdkLanguage[],

@@ -38,8 +38,7 @@ For each call with a schema:
 1. Strands adds a structured output tool, built from your schema, to the agent's tools.
 2. The model works as usual and can call your other tools along the way.
 3. The model calls the structured output tool with the field values.
-4. Strands validates that input. If it passes, the invocation ends and the object is on
-   <Syntax
+4. Strands validates that input. If it passes, the invocation ends and the object is on <Syntax
      py="result.structured_output"
      ts="result.structuredOutput"
      rs="result.structured_output()"
@@ -266,8 +265,7 @@ process. When Strands doesn't force the model, the retry instead asks the provid
 make the model's reply match your schema (native structured output). If native
 structured output isn't available or rejects your schema, the retry offers the
 structured output tool without requiring it, so the result is best effort. A schema
-that native structured output can't represent, such as one with
-<Syntax py="dict" ts="record" rs="untyped JSON" plain />, tuple, or untyped
+that native structured output can't represent, such as one with <Syntax py="dict" ts="record" rs="untyped JSON" plain />, tuple, or untyped
 fields, goes straight to that
 best-effort retry, and Strands warns about it.
 
@@ -319,8 +317,7 @@ provider-native structured output or offers the tool without requiring it.
 </Tab>
 </Tabs>
 
-If the retry still doesn't return valid structured output, the call raises
-<Syntax
+If the retry still doesn't return valid structured output, the call raises <Syntax
   py="StructuredOutputException"
   ts="StructuredOutputError"
   rs="StructuredOutputError"
@@ -331,8 +328,7 @@ example. To retry again instead of raising, set an attempt limit.
 
 ## Limit attempts
 
-To cap how many times the model can fail to produce structured output, set
-<Syntax
+To cap how many times the model can fail to produce structured output, set <Syntax
   py="limits['structured_output_attempts']"
   ts="limits.structuredOutputAttempts"
   rs="InvokeLimits::structured_output_attempts"
@@ -343,8 +339,7 @@ structured output. With a limit set, Strands retries a failed forced retry inste
 raising. Calls to your other tools before the forced retry don't count.
 
 When the limit is reached, the call stops before the next model call. The result has
-the stop reason
-<Syntax
+the stop reason <Syntax
   py="limit_structured_output_attempts"
   ts="limitStructuredOutputAttempts"
   rs="StopReason::LimitStructuredOutputAttempts"
@@ -406,8 +401,7 @@ failed attempt and retries within the limit.
 
 The limit covers the whole request, like the other
 [invocation limits](./lifecycle-controls.md#cap-the-work-one-call-can-do). Agents that
-run as tools in the same request count toward it, and passing
-<Syntax
+run as tools in the same request count toward it, and passing <Syntax
   py="result.invocation_context"
   ts="result.invocationContext"
   rs="result.invocation_context()"

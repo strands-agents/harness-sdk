@@ -43,16 +43,11 @@ The [`NullConversationManager`](@api/python/strands.agent.conversation_manager.n
 - Cases where you want to manage context manually
 
 :::note
-Omitting
-<Syntax py="conversation_manager" ts="conversationManager" rs="conversation_manager" />
-(or passing
-<Syntax
+Using <Syntax
   py="conversation_manager=None"
   ts="conversationManager: undefined"
-  rs="None"
-/>)
-selects
-the default sliding window. It does **not** disable trimming. To keep the full history,
+  rs="conversation_manager left unset"
+/> selects the default sliding window. It does **not** disable trimming. To keep the full history,
 pass a `NullConversationManager` instance explicitly.
 :::
 
@@ -95,8 +90,7 @@ trait without changing history.
 
 The
 [`SlidingWindowConversationManager`](@api/python/strands.agent.conversation_manager.sliding_window_conversation_manager#SlidingWindowConversationManager)
-maintains a fixed number of recent messages. It is the default when no
-<Syntax py="conversation_manager" ts="conversationManager" rs="conversation_manager" />
+maintains a fixed number of recent messages. It is the default when no <Syntax py="conversation_manager" ts="conversationManager" rs="conversation_manager" />
 is specified. To keep the full history, pass `NullConversationManager`.
 
 <Tabs>
@@ -147,8 +141,7 @@ Key features of the `SlidingWindowConversationManager`:
 - **Overflow Trimming**: In the case of a context window overflow, it will trim the oldest messages from history until the request fits in the models context window.
 - **Configurable Tool Result Truncation**: Enable or disable truncation of tool
   results when a message exceeds context window limits. When enabled (the
-  default;
-  <Syntax
+  default; <Syntax
     py="should_truncate_results=True"
     ts="shouldTruncateResults: true"
     rs="should_truncate_results: Some(true)"
@@ -162,8 +155,7 @@ Key features of the `SlidingWindowConversationManager`:
     be removed. The [Context Offloader](../plugins/context-offloader) plugin can
     preserve full content externally when the selected SDK supports it.
 - **Message Pinning**: Protect specific messages from trimming during context reduction. See [Message Pinning](#message-pinning).
-- **Proactive Compression**: Pass
-  <Syntax
+- **Proactive Compression**: Pass <Syntax
     py='proactive_compression={"compression_threshold": 0.7}'
     ts="proactiveCompression: { compressionThreshold: 0.7 }"
     rs="ProactiveCompression::Threshold(0.7)"
@@ -465,8 +457,7 @@ Messages are pinned by setting `metadata.custom.pinned = true` on the message ob
 
 ### Protecting Initial Messages with `pin_first`
 
-Both managers accept
-<Syntax py="pin_first" ts="pinFirst" rs="pin_first" /> to permanently protect
+Both managers accept <Syntax py="pin_first" ts="pinFirst" rs="pin_first" /> to permanently protect
 the first N messages from eviction. This is the simplest way to preserve system
 prompts or initial instructions across all context reductions.
 

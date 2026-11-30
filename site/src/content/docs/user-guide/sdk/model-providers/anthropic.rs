@@ -25,12 +25,28 @@ mod structured_output {
     use strands::models::anthropic::AnthropicModel;
     use strands::{Agent, InvokeOptions};
 
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    enum Sentiment {
+        Positive,
+        Negative,
+        Neutral,
+    }
+
     #[derive(Deserialize, JsonSchema)]
+    /// Analysis of a movie review.
     struct MovieReview {
+        /// Movie title.
         title: String,
+        /// Rating from 1 through 10.
+        #[schemars(range(min = 1, max = 10))]
         rating: u8,
+        /// Primary genre.
         genre: String,
-        sentiment: String,
+        /// Overall sentiment.
+        sentiment: Sentiment,
+        /// Brief summary of the review.
+        summary: String,
     }
 
     #[tokio::main]
@@ -49,11 +65,12 @@ mod structured_output {
             .await?;
         let review = result.structured_output::<MovieReview>()?;
         println!(
-            "{}: {}/10, {}, {}",
+            "{}: {}/10, {}, {:?} — {}",
             review.title,
             review.rating,
             review.genre,
             review.sentiment,
+            review.summary,
         );
         Ok(())
     }

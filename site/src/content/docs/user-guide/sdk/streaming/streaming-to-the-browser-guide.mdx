@@ -525,7 +525,7 @@ The server must define its own public event schema. Do not serialize raw agent
 events to the browser: model updates can include reasoning or tool input that
 belongs on the server.
 
-## Add the server dependencies
+<h2 id="rust-add-the-server-dependencies">Add the server dependencies</h2>
 
 This example uses the default Amazon Bedrock model:
 
@@ -537,7 +537,7 @@ cargo add tokio --features macros,rt-multi-thread,net
 
 Configure credentials for the model provider before starting the server.
 
-## Stream allowlisted events
+<h2 id="rust-stream-allowlisted-events">Stream allowlisted events</h2>
 
 Map only text updates, the final result, and a generic failure state. Every
 public event carries a schema version and an increasing ID:
@@ -550,7 +550,7 @@ The route accepts `GET /events?prompt=<prompt>`. It keeps provider errors on the
 server and sends a generic failure event to the browser. Add tool status events
 only when the UI needs them, and never include tool input or results by default.
 
-## Read the stream in the browser
+<h2 id="rust-read-the-stream-in-the-browser">Read the stream in the browser</h2>
 
 Serve this page from the same origin as the Axum route:
 
@@ -585,7 +585,9 @@ Serve this page from the same origin as the Axum route:
 The focused handler above starts a new invocation for every request, so it does
 not resume an interrupted run.
 
-## Make reconnects resume the same run
+<h2 id="rust-make-reconnects-resume-the-same-run">
+  Make reconnects resume the same run
+</h2>
 
 For resumable streams, separate starting a run from subscribing to it:
 
@@ -595,13 +597,14 @@ For resumable streams, separate starting a run from subscribing to it:
 3. Subscribe through `GET /runs/<id>/events`.
 4. Read the `Last-Event-ID` header and replay newer stored events before
    forwarding live events.
-5. End every run with one authoritative final event.
+5. End every run with exactly one terminal event: `final` on success or
+   `failed` on error.
 
 Use a shared store when more than one server instance can handle a reconnect.
 Authenticate both routes, verify that the caller owns the run, bound the replay
 buffer, and keep `text/event-stream` responses out of compression middleware.
 
-## Next steps
+<h2 id="rust-next-steps">Next steps</h2>
 
 - [Stream event types](./events.md): choose which agent events belong in the
   public schema.

@@ -66,10 +66,26 @@ mod with_tools {
     }
 
     #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    enum Plan {
+        Free,
+        Pro,
+        Enterprise,
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
+    #[serde(rename_all = "lowercase")]
+    enum Priority {
+        Low,
+        Medium,
+        High,
+    }
+
+    #[derive(Debug, Deserialize, JsonSchema)]
     struct CustomerTicket {
         customer_name: String,
-        plan: String,
-        priority: String,
+        plan: Plan,
+        priority: Priority,
     }
 
     async fn classify() -> strands::Result<CustomerTicket> {

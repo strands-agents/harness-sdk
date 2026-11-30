@@ -8,11 +8,7 @@ use strands::vended_tools::shell::{
 };
 
 fn agent() -> strands::Result<Agent> {
-    let shell = make_shell(
-        MakeShellOptions::builder()
-            .default_timeout(30.0)
-            .build(),
-    )?;
+    let shell = make_shell(MakeShellOptions::default())?;
     Agent::builder().tools([shell]).printer(false).build()
 }
 // --8<-- [end:example]

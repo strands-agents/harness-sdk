@@ -63,8 +63,7 @@ agent = Agent(
 
 The agent can recall from the store right away, but
 nothing writes to it until you turn on a way to add
-memories. Pass
-<Syntax py="add_tool_config=True" ts="addToolConfig: true"
+memories. Pass <Syntax py="add_tool_config=True" ts="addToolConfig: true"
 rs="add_tool_config(true.into())" />
 to the `MemoryManager` to give the agent the
 [`add_memory` tool](./managing-memory#memory-tools), or set
@@ -100,8 +99,7 @@ operations. It defaults to `LocalFileStorage` at
 
 The store also accepts the
 [shared `MemoryStore` fields](./managing-memory#stores) (`name`,
-`description`,
-<Syntax py="max_search_results" ts="maxSearchResults"
+`description`, <Syntax py="max_search_results" ts="maxSearchResults"
 rs="max_search_results" />,
 `writable`, `extraction`). `extraction` is off until you
 set it (see [Extraction](#extraction)).
@@ -294,7 +292,9 @@ each search, so existing files are searchable:
 <Tab label="Rust">
 
 `KeywordSearchStrategy` is the default. Implement the `SearchStrategy` trait and
-attach it to a custom `Storage` backend to supply another ranking strategy.
+pass it through `LocalFileStorageConfig::search_strategy` to supply another
+ranking strategy. Custom `Storage` backends can also implement their own search
+behavior.
 </Tab>
 </Tabs>
 
@@ -424,8 +424,7 @@ Set the key-aware extractor's model and system prompt without replacing it:
 </Tab>
 </Tabs>
 
-The store implements `add` but not
-<Syntax py="add_messages" ts="addMessages" rs="add_messages" />, so
+The store implements `add` but not <Syntax py="add_messages" ts="addMessages" rs="add_messages" />, so
 extraction runs client-side: a `ModelExtractor` distills
 facts from the conversation and writes each through `add`.
 

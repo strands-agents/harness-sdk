@@ -85,6 +85,13 @@ function validateDocsLanguageSupport(
   const documented = normalizeSdkLanguages(
     data.languages ?? DEFAULT_DOC_LANGUAGES.filter((language) => !unsupported.includes(language))
   )
+  if (unsupported.length === SDK_LANGUAGES.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['unsupportedLanguages'],
+      message: 'a documentation page must support at least one SDK language',
+    })
+  }
   for (const language of unsupported) {
     if (documented.includes(language)) {
       ctx.addIssue({

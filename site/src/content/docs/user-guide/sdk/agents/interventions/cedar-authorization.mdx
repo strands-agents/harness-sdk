@@ -72,16 +72,13 @@ Cedar uses default-deny semantics. Tools without a matching `permit` statement a
 
 ## Role-based access control
 
-For multi-tenant agents where each request carries user identity, use
-<Syntax
+For multi-tenant agents where each request carries user identity, use <Syntax
   py="principal_resolver"
   ts="principalResolver"
   rs="principal_resolver"
 />
-to extract the principal from
-<Syntax py="invocation_state" ts="invocationState" rs="InvocationState" />
-and
-<Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />
+to extract the principal from <Syntax py="invocation_state" ts="invocationState" rs="InvocationState" />
+and <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />
 to forward role information into Cedar context:
 
 <Tabs>
@@ -108,8 +105,7 @@ to forward role information into Cedar context:
 </Tab>
 </Tabs>
 
-When
-<Syntax
+When <Syntax
   py="principal_resolver"
   ts="principalResolver"
   rs="principal_resolver"
@@ -230,8 +226,7 @@ Schema generation also uses the configured namespace, so `tools` and
 ## Environment gating
 
 Block tools based on deployment context by forwarding environment metadata
-through
-<Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />:
+through <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />:
 
 <Tabs>
 <Tab label="Python">
@@ -258,8 +253,7 @@ through
 </Tabs>
 
 Permit an allowlist of environments rather than denying `"production"`. An
-allowlist stays fail-closed: when `environment` is missing from
-<Syntax py="invocation_state" ts="invocationState" rs="InvocationState" />,
+allowlist stays fail-closed: when `environment` is missing from <Syntax py="invocation_state" ts="invocationState" rs="InvocationState" />,
 the enricher's fallback value falls outside the permitted set and the call is
 denied. A rule that denies `"production"` instead would permit that call, along
 with any spelling the rule doesn't match exactly.
@@ -342,8 +336,7 @@ Every authorization request includes a structured context object:
 - `context.input` contains the tool's input arguments, accessible in policies via `context.input.fieldName`
 - `context.session.hour_utc` is auto-populated with the current UTC hour (0-23)
 - `context.session.call_count` tracks per-tool invocation count
-- Additional `context.session` fields come from your
-  <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />
+- Additional `context.session` fields come from your <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />
 
 ## Error handling
 
@@ -352,22 +345,19 @@ Cedar engine failures (malformed policies, evaluation errors) are always fail-cl
 The <Syntax py="on_error" ts="onError" rs="on_error" /> option controls what
 happens when your user-supplied callbacks
 (<Syntax py="principal_resolver" ts="principalResolver" rs="principal_resolver" />
-or
-<Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />)
+or <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />)
 raise an exception:
 
-- `'throw'` (default): re-raises the exception to the caller
-- `'deny'`: treats the callback failure as a denial (fail-closed)
-- `'proceed'`: allows the tool call despite the callback error (fail-open)
+- <Syntax py="'throw'" ts="'throw'" rs="OnError::Throw" /> (default): re-raises the exception to the caller
+- <Syntax py="'deny'" ts="'deny'" rs="OnError::Deny" />: treats the callback failure as a denial (fail-closed)
+- <Syntax py="'proceed'" ts="'proceed'" rs="OnError::Proceed" />: allows the tool call despite the callback error (fail-open)
 
 :::caution[Fail-open on callback errors]
-With `'proceed'`, any exception from
-<Syntax py="principal_resolver" ts="principalResolver" rs="principal_resolver" />
-or
-<Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />
+With <Syntax py="'proceed'" ts="'proceed'" rs="OnError::Proceed" />, any exception from <Syntax py="principal_resolver" ts="principalResolver" rs="principal_resolver" />
+or <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />
 lets the tool call run without a Cedar authorization check. Don't use it when
 your agent relies on Cedar to enforce access. To block the tool call instead of
-failing the invocation, use `'deny'`.
+failing the invocation, use <Syntax py="'deny'" ts="'deny'" rs="OnError::Deny" />.
 :::
 
 ## Installation

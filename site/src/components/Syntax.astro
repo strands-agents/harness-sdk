@@ -29,10 +29,15 @@ const { py, ts, rs, plain = false } = Astro.props
 </syntax-switch>
 
 <style>
-  /* Default: show TypeScript and hide the other variants. */
-  syntax-switch [data-lang='Python'],
-  syntax-switch [data-lang='Rust'] {
+  syntax-switch [data-lang] {
     display: none;
+  }
+
+  :global(html:not([data-lang-pref])) syntax-switch [data-lang='TypeScript'],
+  :global(html[data-lang-pref='python']) syntax-switch [data-lang='Python'],
+  :global(html[data-lang-pref='typescript']) syntax-switch [data-lang='TypeScript'],
+  :global(html[data-lang-pref='rust']) syntax-switch [data-lang='Rust'] {
+    display: inline;
   }
 </style>
 
@@ -68,7 +73,7 @@ const { py, ts, rs, plain = false } = Astro.props
         var variants = Array.prototype.slice.call(syntaxSwitch.querySelectorAll('[data-lang]'));
         var selected = variants.some(function (variant) {
           return variant.getAttribute('data-lang') === lang;
-        }) ? lang : DEFAULT_LANG;
+        }) ? lang : null;
         variants.forEach(function (variant) {
           variant.style.display = variant.getAttribute('data-lang') === selected ? 'inline' : 'none';
         });

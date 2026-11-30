@@ -49,11 +49,13 @@ mod validation {
     use strands::{Agent, InvokeOptions};
 
     #[derive(Debug, Deserialize, JsonSchema)]
+    /// A follow-up task for a support ticket.
     struct FollowUp {
+        /// Action to take.
         #[schemars(length(min = 1))]
         action: String,
-        #[schemars(range(min = 1, max = 31))]
-        due_day: u8,
+        /// Due date in ISO 8601 `YYYY-MM-DD` form.
+        due_date: String,
     }
 
     async fn run() -> strands::Result<()> {

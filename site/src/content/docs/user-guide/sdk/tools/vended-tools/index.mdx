@@ -19,7 +19,7 @@ Each tool is imported from its own module under
   py="strands.vended_tools"
   ts="@strands-agents/sdk/vended-tools"
   rs="strands::vended_tools"
-/>:
+/> with no additional packages required:
 
 <Tabs>
 <Tab label="TypeScript">
@@ -55,32 +55,31 @@ agent = Agent(tools=[shell, edit, http_request, notebook])
 
 ## Available tools
 
-`All` means Python, TypeScript, and Rust.
-
 | Tool | Description | Supported in |
 |------|-------------|--------------|
-| [Edit](edit.mdx) | Make in-place changes to a text file | All |
-| [File Editor](file-editor.mdx) *(deprecated)* | View, create, and edit files | All |
-| [Read](read.mdx) | Read a file as numbered text or a media block | All |
-| [Write](write.mdx) | Create or overwrite a text file with full content | All |
-| [HTTP Request](http-request.mdx) | Make HTTP requests to external APIs | All |
-| [Notebook](notebook.mdx) | Manage persistent text notebooks | All |
-| [Shell](shell.mdx) | Execute shell commands through the agent's sandbox | All |
-| [MCP Router](mcp-router.mdx) | Connect to developer-allowlisted MCP servers | All |
-| [Sleep](sleep.mdx) | Pause for a bounded, cancellable duration | All |
-| [Handoff to User](handoff-to-user.mdx) | Pause and surface a message to the user | All |
-| [Stop](stop.mdx) | Gracefully end the agent loop | All |
-| [Web Fetch](web-fetch.mdx) | Fetch a URL and return cleaned markdown | All |
+| [Edit](edit.mdx) | Make in-place changes to a text file | Python, Rust, TypeScript (Node.js) |
+| [File Editor](file-editor.mdx) *(deprecated)* | View, create, and edit files | Python, Rust, TypeScript (Node.js) |
+| [Read](read.mdx) | Read a file as numbered text or a media block | Python, Rust, TypeScript (Node.js) |
+| [Write](write.mdx) | Create or overwrite a text file with the full provided content | Python, Rust, TypeScript (Node.js) |
+| [HTTP Request](http-request.mdx) | Make HTTP requests to external APIs | Python, Rust, TypeScript (Node.js 22+, browsers) |
+| [Notebook](notebook.mdx) | Manage persistent text notebooks | Python, Rust, TypeScript (Node.js, browsers) |
+| [Shell](shell.mdx) | Execute shell commands through the agent's sandbox | Python, Rust, TypeScript (Node.js, Unix/Linux/macOS) |
+| [MCP Router](mcp-router.mdx) | Connect to Model Context Protocol servers on a developer-set allowlist | Python, Rust, TypeScript (Node.js) |
+| [Sleep](sleep.mdx) | Pause execution for a bounded, cancellable duration | Python, Rust, TypeScript (Node.js, browsers) |
+| [Handoff to User](handoff-to-user.mdx) | Pause the agent loop and surface a message to the user | Python, Rust, TypeScript (Node.js, browsers) |
+| [Stop](stop.mdx) | Gracefully end the agent loop when the task is complete | Python, Rust, TypeScript (Node.js, browsers) |
+| [Web Fetch](web-fetch.mdx) | Fetch a URL and return cleaned markdown for a model to read | Python, Rust, TypeScript (Node.js) |
 | [A2A Client](a2a-client.mdx) | Discover and send messages to remote A2A-protocol agents | Python, TypeScript (Node.js, browsers) |
-| [Python REPL](python-repl.mdx) | Run Python in a sandbox | All |
-| [Subagent](subagent.mdx) | Delegate to a child agent | All |
+| [Python REPL](python-repl.mdx) | Execute Python code through the agent's sandbox | Python, Rust, TypeScript (Node.js, Unix/Linux/macOS) |
+| [Subagent](subagent.mdx) | Delegate a self-contained task to a child agent | Python, Rust, TypeScript (Node.js, browsers) |
 | [Swarm](swarm.mdx) | Spin up a team of agents that collaborate via the swarm pattern | Python, TypeScript (Node.js, browsers) |
 | [Graph](graph.mdx) | Run a team of sub-agents as a directed acyclic graph designed by the model | Python, TypeScript (Node.js, browsers) |
 
 ## Multi-agent tools
 
 The [subagent](subagent.mdx), [swarm](swarm.mdx), and [graph](graph.mdx)
-tools let the model configure child agents at runtime. Import policies from
+tools let the model configure child agents at runtime. They use axis policies
+to control how much freedom the model has over each parameter. Import policies from
 <Syntax
   py="strands.multiagent"
   ts="@strands-agents/sdk/multiagent"
@@ -165,8 +164,8 @@ authorization checks. It receives
   py='context_manager="auto"'
   ts="contextManager: 'auto'"
   rs="ContextManagerStrategy::Auto"
-/> unless its model is stateful, and it accesses the parent's long-term memory
-through inherited memory tools.
+/> in place of the parent's context-management tools unless its model is stateful,
+and it accesses the parent's long-term memory through inherited memory tools.
 
 The default builder does not pass the parent's [hooks](../../agents/hooks.mdx) or [plugins](../../plugins/index.mdx) to the child. A hook that logs or audits the parent's tool calls does not run for the child's. Tools that a plugin added to the parent are still inherited like any other tool, but they run in the child without the plugin's hooks. For a child that needs the hooks or plugins, use a custom builder.
 

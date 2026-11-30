@@ -109,9 +109,7 @@ option. Without a classifier, every tool call prompts.
 ## Set hard limits
 
 The classifier is a judgment, not a guarantee: it can rate a risky call safe. For a
-tool that must always ask, negate it with
-
-<Syntax
+tool that must always ask, negate it with <Syntax
   py='allowed_tools=["!delete_files"]'
   ts="allowedTools: ['!delete_files']"
   rs='allowed_tools: vec!["!delete_files".into()]'

@@ -178,10 +178,8 @@ Multi-agent session managers only track the current state of the Graph/Swarm exe
 
 ## Reading the session ID
 
-An agent exposes its session identifier through
-<Syntax py="agent.session_id" ts="agent.sessionId" rs="agent.session_id()" />.
-When a session manager is attached, the value matches
-<Syntax py="session_id" ts="sessionId" rs="session_id()" /> on the manager.
+An agent exposes its session identifier through <Syntax py="agent.session_id" ts="agent.sessionId" rs="agent.session_id()" />.
+When a session manager is attached, the value matches <Syntax py="session_id" ts="sessionId" rs="session_id()" /> on the manager.
 Without a session manager, the agent uses a generated, non-persisted identifier.
 
 Snapshot-based session managers accept a [Storage](../storage/index.mdx) backend.
@@ -449,10 +447,8 @@ agent = Agent(session_manager=session_manager)
 ### Listing and restoring snapshots
 
 Snapshot IDs are UUID v7, so they sort lexicographically in chronological
-order. Use
-<Syntax py="list_snapshot_ids" ts="listSnapshotIds" rs="list_snapshot_ids" />
-to retrieve them, then pass the selected ID to
-<Syntax py="restore_snapshot" ts="restoreSnapshot" rs="restore_snapshot" />:
+order. Use <Syntax py="list_snapshot_ids" ts="listSnapshotIds" rs="list_snapshot_ids" />
+to retrieve them, then pass the selected ID to <Syntax py="restore_snapshot" ts="restoreSnapshot" rs="restore_snapshot" />:
 
 <Tabs>
 <Tab label="Python">
@@ -611,9 +607,9 @@ There are two kinds of snapshots:
 <Tab label="Rust">
 
 `SessionManager` stores the versioned `Snapshot` JSON shape. Its data includes
-messages, agent state, system prompt, model state, interrupt state, and
-conversation-manager state. The manager maintains `snapshot_latest.json` and
-optional immutable snapshots under `immutable_history/`.
+messages, agent state, system prompt, model state, and interrupt state. The
+manager maintains `snapshot_latest.json` and optional immutable snapshots under
+`immutable_history/`.
 
 </Tab>
 </Tabs>

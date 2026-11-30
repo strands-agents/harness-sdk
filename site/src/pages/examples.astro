@@ -109,9 +109,6 @@ const headings = catalogSections.map((section) => ({
             class="sample-catalog__section"
             aria-labelledby={`sample-category-${section.key}`}
             data-sample-category={section.key}
-            hidden={!section.families.some((family) =>
-              family.guides.some((guide) => guide.data.language === defaultLanguage)
-            )}
           >
             <h2 id={`sample-category-${section.key}`}>{section.label}</h2>
             {section.description && <p>{section.description}</p>}
@@ -126,6 +123,7 @@ const headings = catalogSections.map((section) => ({
           define:vars={{
             STORAGE_KEY: LANGUAGE_STORAGE_KEY,
             DEFAULT_LANGUAGE: DEFAULT_LANGUAGE_LABEL,
+            LANGUAGE_LABELS: ['Python', 'TypeScript', 'Rust'],
           }}
         >
           ;(function () {
@@ -138,7 +136,8 @@ const headings = catalogSections.map((section) => ({
 
             function getPreference() {
               try {
-                return localStorage.getItem(STORAGE_KEY) || DEFAULT_LANGUAGE
+                var stored = localStorage.getItem(STORAGE_KEY)
+                return LANGUAGE_LABELS.indexOf(stored) !== -1 ? stored : DEFAULT_LANGUAGE
               } catch {
                 return DEFAULT_LANGUAGE
               }
@@ -154,6 +153,7 @@ const headings = catalogSections.map((section) => ({
             }
 
             function showLanguage(language) {
+              if (LANGUAGE_LABELS.indexOf(language) === -1) language = DEFAULT_LANGUAGE
               var code = language.toLowerCase()
               var visibleCards = 0
 

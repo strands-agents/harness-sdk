@@ -82,8 +82,9 @@ main model's family, Anthropic-on-Bedrock or OpenAI-on-Bedrock). Override the
         ```
       </Tab>
       <Tab label="Rust">
-        `web_fetch` is a harness tool. Use `web_fetch_tool` directly when you need it
-        on an SDK-built agent.
+        ```rust
+        --8<-- "user-guide/harness/tools/web-access.rs:sdk_fetch"
+        ```
       </Tab>
     </Tabs>
   </Tab>
@@ -96,30 +97,34 @@ turns on provider-native search when the selected model supports it.
 
 <Tabs>
   <Tab label="Python">
-    OpenAI, Anthropic, Google, and supported `bedrock-mantle` models provide native
-    search. Other Amazon Bedrock models use
+    OpenAI, Anthropic, Google, and GPT-5, GPT-6, and Daybreak models on
+    `bedrock-mantle` provide native search. Other Amazon Bedrock models use
     [Amazon Bedrock AgentCore web search][agentcore-search]. It runs with your AWS
-    credentials, so your role needs `bedrock-agentcore:InvokeWebSearch`.
+    credentials and is billed to your account, so your role needs
+    `bedrock-agentcore:InvokeWebSearch`.
 
     For other models, the harness logs a message and builds the agent without search.
     Explicitly selecting `web_search` makes that unsupported configuration fail during
     construction.
   </Tab>
   <Tab label="TypeScript">
-    OpenAI, Anthropic, Google, and supported `bedrock-mantle` models provide native
-    search. Other Amazon Bedrock models use
+    OpenAI, Anthropic, Google, and GPT-5, GPT-6, and Daybreak models on
+    `bedrock-mantle` provide native search. Other Amazon Bedrock models use
     [Amazon Bedrock AgentCore web search][agentcore-search]. It runs with your AWS
-    credentials, so your role needs `bedrock-agentcore:InvokeWebSearch`.
+    credentials and is billed to your account, so your role needs
+    `bedrock-agentcore:InvokeWebSearch`.
 
     For other models, the harness logs a message and builds the agent without search.
     Explicitly selecting `web_search` makes that unsupported configuration fail during
     construction.
   </Tab>
   <Tab label="Rust">
-    OpenAI, Anthropic, and supported `bedrock-mantle` models provide native search.
+    OpenAI, Anthropic, and GPT-5, GPT-6, and Daybreak models on
+    `bedrock-mantle` provide native search.
     An Amazon Bedrock model string without native search uses
     [Amazon Bedrock AgentCore web search][agentcore-search]. It runs with your AWS
-    credentials, so your role needs `bedrock-agentcore:InvokeWebSearch`.
+    credentials and is billed to your account, so your role needs
+    `bedrock-agentcore:InvokeWebSearch`.
 
     AgentCore selection depends on the model string. A pre-built model or model router
     does not expose enough provider information for the harness to add AgentCore search;

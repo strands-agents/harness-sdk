@@ -1,22 +1,24 @@
 ---
 title: Bash / shell
-description: "Let a Strands agent run shell commands: TypeScript's bash keeps a persistent host session, while shell runs each stateless command through the agent's sandbox."
+description: "Let a Strands agent run shell commands: bash keeps a persistent host session, while shell runs each stateless command through the agent's sandbox."
 tags: [tool-authoring]
 sourceLinks:
   - path: strands-ts/src/vended-tools/bash/bash.ts
   - path: strands-ts/src/vended-tools/shell/make-shell.ts
   - path: strands-py/src/strands/vended_tools/shell/shell.py
+  - path: strands-rs/strands/src/vended_tools/bash.rs
   - path: strands-rs/strands/src/vended_tools/shell.rs
 ---
 
-Lets your agent run shell commands and act on the output. The two SDKs expose
-different tools here:
+Lets your agent run shell commands and act on the output:
 
-- **TypeScript `bash`** spawns a persistent `bash` process on the host. Shell state (variables, working directory, exported functions) persists across invocations within the same session, so the agent can build up context incrementally. Sessions can be restarted to clear state.
+- **TypeScript and Rust `bash`** spawn a persistent `bash` process on the host. Shell state (variables, working directory, exported functions) persists across invocations within the same session, so the agent can build up context incrementally. Sessions can be restarted to clear state.
 - **Python and Rust `shell`** (and TypeScript's `makeShell`) route each
   command through the agent's [Sandbox](../../sandbox/index.mdx) and are
   stateless: every call runs in a fresh shell, so variables and the working
-  directory do not carry over.
+  directory do not carry over. The sandbox decides the interpreter (`sh`
+  locally and in Docker, the remote login shell over SSH), so use portable
+  POSIX syntax.
 
 _Supported in: Node.js on Unix/Linux/macOS (TypeScript), all platforms
 (Python and Rust)._
@@ -64,4 +66,7 @@ agent("List all Python files in the current directory and count them")
 --8<-- "user-guide/sdk/tools/vended-tools/shell.ts:bash_session"
 ```
 
-Full API reference: [shell](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/shell/README.md), [bash (TypeScript only)](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/bash/README.md)
+Full API reference: [Rust shell](@api/rust/strands/vended_tools/shell/index.html),
+[Rust bash](@api/rust/strands/vended_tools/bash/index.html),
+[TypeScript shell](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/shell/README.md),
+and [TypeScript bash](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/bash/README.md).

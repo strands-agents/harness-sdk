@@ -215,7 +215,6 @@ becomes a session manager keyed by the case ID:
 </Tabs>
 
 The result object reports the run status and which nodes ran, through
-
 <Syntax py="execution_order" ts="results" />, so you can assert the pipeline ran end to end. For conditional routing,
 give an edge a condition function, the equivalent of LangGraph's
 <Syntax py="add_conditional_edges" ts="addConditionalEdges" />. For more information, see the [conditional edges
@@ -583,7 +582,6 @@ the same values but the type also admits other strings, so handle an unknown
 value rather than assuming the list is complete.
 
 Beyond the limit and cancellation values above, common reasons include
-
 <Syntax py="end_turn" ts="endTurn" /> (the agent finished) and
 <Syntax py="guardrail_intervened" ts="guardrailIntervened" />. The three limit values mean the run used up the turns or
 tokens you allowed in `limits`. Nothing is raised and the run stops at a turn boundary. You can call the agent again

@@ -11,16 +11,22 @@ mod classifier {
     };
 
     #[tool(description = "List the files in a directory.")]
-    async fn list_files(_directory: String) -> Vec<String> {
+    async fn list_files(
+        /// Directory whose files should be listed.
+        directory: String,
+    ) -> Vec<String> {
         vec![
-            "app.log".into(),
-            "app.log.1".into(),
-            "app.log.2".into(),
+            format!("{directory}/app.log"),
+            format!("{directory}/app.log.1"),
+            format!("{directory}/app.log.2"),
         ]
     }
 
     #[tool(description = "Delete the files at the given paths.")]
-    async fn delete_files(paths: Vec<String>) -> String {
+    async fn delete_files(
+        /// Paths of the files to delete.
+        paths: Vec<String>,
+    ) -> String {
         format!("Deleted {} files", paths.len())
     }
 
@@ -65,16 +71,22 @@ mod cedar {
     };
 
     #[tool(description = "List the files in a directory.")]
-    async fn list_files(_directory: String) -> Vec<String> {
+    async fn list_files(
+        /// Directory whose files should be listed.
+        directory: String,
+    ) -> Vec<String> {
         vec![
-            "app.log".into(),
-            "app.log.1".into(),
-            "app.log.2".into(),
+            format!("{directory}/app.log"),
+            format!("{directory}/app.log.1"),
+            format!("{directory}/app.log.2"),
         ]
     }
 
     #[tool(description = "Delete the files at the given paths.")]
-    async fn delete_files(paths: Vec<String>) -> String {
+    async fn delete_files(
+        /// Paths of the files to delete.
+        paths: Vec<String>,
+    ) -> String {
         format!("Deleted {} files", paths.len())
     }
 

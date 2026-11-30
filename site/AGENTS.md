@@ -155,7 +155,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 
 - Python 3.10+
 - Node.js 22+, npm
-- Rust 1.96+ for validating Rust documentation snippets
+- Rust 1.96+ for validating Rust documentation snippets and generating the
+  embedded API reference
 
 #### Setup and Installation
 
@@ -199,6 +200,16 @@ npm run typecheck:snippets # validate TypeScript and Rust documentation snippets
 ```
 
 CI enforces these checks.
+
+When a Rust workspace dependency or a dependency in `rust-snippets/Cargo.toml`
+changes, refresh and commit the site-owned lockfile:
+
+```bash
+cargo update --manifest-path rust-snippets/Cargo.toml
+```
+
+A normal local build can omit the embedded Rust reference when `cargo` is not
+installed. Run `npm run build:all` to generate and validate every SDK reference.
 
 ## Coding Patterns and Best Practices
 

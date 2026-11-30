@@ -255,11 +255,18 @@ mod structured_output {
     use strands::{Agent, InvokeOptions};
 
     #[derive(Deserialize, JsonSchema)]
+    /// Product information extracted from text.
     struct ProductAnalysis {
+        /// Product name.
         name: String,
+        /// Product category.
         category: String,
+        /// Price in USD.
         price: f64,
+        /// Key product features.
         features: Vec<String>,
+        /// Customer rating from 1 through 5.
+        #[schemars(range(min = 1.0, max = 5.0))]
         rating: Option<f64>,
     }
 

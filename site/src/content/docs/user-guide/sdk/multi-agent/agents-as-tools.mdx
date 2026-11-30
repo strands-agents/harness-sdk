@@ -27,8 +27,7 @@ This mirrors how a manager coordinates specialists on a team, each bringing focu
 ## Implementing the pattern
 
 Strands provides three ways to implement agents as tools: pass agents directly
-in the `tools` array for the simplest setup, use
-<Syntax py=".as_tool()" ts=".asTool()" rs=".as_tool()" />
+in the `tools` array for the simplest setup, use <Syntax py=".as_tool()" ts=".asTool()" rs=".as_tool()" />
 to customize tool name, description, or context behavior, and use a custom
 function tool for full control over how the agent is invoked.
 
@@ -99,8 +98,7 @@ orchestrator = Agent(
 </Tab>
 </Tabs>
 
-Each specialist sets
-<Syntax py="callback_handler=None" ts="printer: false" rs=".printer(false)" />
+Each specialist sets <Syntax py="callback_handler=None" ts="printer: false" rs=".printer(false)" />
 so that only the orchestrator writes to the console. Without it, the
 specialist's default handler prints its own response alongside the
 orchestrator's output, and with [delegation](#delegation) the specialist's text
@@ -143,8 +141,7 @@ orchestrator = Agent(
 
 #### Context management
 
-By default, both direct passing and
-<Syntax py=".as_tool()" ts=".asTool()" rs=".as_tool()" />
+By default, both direct passing and <Syntax py=".as_tool()" ts=".asTool()" rs=".as_tool()" />
 reset the agent's conversation context between invocations, ensuring every call
 starts from a clean baseline. To preserve the agent's conversation history
 across invocations:
@@ -176,18 +173,16 @@ orchestrator = Agent(
 </Tabs>
 
 This setting also decides where a sub-agent's
-[interrupt](../interrupts.md) waits to be resumed. With
-<Syntax
+[interrupt](../interrupts.md) waits to be resumed. With <Syntax
   py="preserve_context=False"
   ts="preserveContext: false"
-  rs=".preserve_context(false)"
+  rs="AgentAsToolOptions::builder().preserve_context(false).build()"
 />
 the orchestrator stores the interrupted turn, so it can be resumed after a
-restart. With
-<Syntax
+restart. With <Syntax
   py="preserve_context=True"
   ts="preserveContext: true"
-  rs=".preserve_context(true)"
+  rs="AgentAsToolOptions::builder().preserve_context(true).build()"
 />
 the sub-agent keeps its own state, so give it its own session manager for that.
 
@@ -410,11 +405,10 @@ corrupt the sub-agent's response. For example:
   the user unchanged
 - A retrieval agent returning structured data the caller consumes directly
 
-In that case, enable delegation when you configure the agent tool:
-<Syntax
+In that case, enable delegation when you configure the agent tool: <Syntax
   py=".as_tool(delegate=True)"
   ts=".asTool({ delegate: true })"
-  rs=".as_tool().delegate(true)"
+  rs=".as_tool(AgentAsToolOptions::builder().delegate(true).build())"
 />. The orchestrator then returns the delegate's response directly to the user,
 skipping the extra orchestrator model round-trip.
 
@@ -457,6 +451,13 @@ result = orchestrator("Why was I charged twice?")
 </Tab>
 <Tab label="Rust">
 
+Add the derive crates used by the structured response:
+
+```bash
+cargo add schemars
+cargo add serde --features derive
+```
+
 ```rust
 --8<-- "user-guide/sdk/multi-agent/agents-as-tools.rs:delegation_basic"
 ```
@@ -464,8 +465,7 @@ result = orchestrator("Why was I charged twice?")
 </Tab>
 </Tabs>
 
-On success, the agent loop stops with
-<Syntax
+On success, the agent loop stops with <Syntax
   py="stop_reason == 'end_turn'"
   ts="stopReason === 'endTurn'"
   rs="stop_reason() == StopReason::EndTurn"

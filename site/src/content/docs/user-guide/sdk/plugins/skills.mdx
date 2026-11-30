@@ -300,8 +300,9 @@ The `allowed-tools` field is currently informational. When a skill is activated,
 :::note[Name validation]
 Skill names must match the parent directory name. By default, validation issues
 produce warnings rather than errors. Pass
-<Syntax py="strict=True" ts="strict: true" rs=".strict(true)" /> to return
-validation errors instead.
+<Syntax py="strict=True" ts="strict: true" rs=".strict(true)" /> to use strict
+validation instead: Python raises exceptions, TypeScript throws errors, and
+Rust returns errors.
 :::
 
 ### Resource directories

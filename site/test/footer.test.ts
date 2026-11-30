@@ -133,7 +133,7 @@ describe('showFooterLanguage', () => {
     expect(rust.hidden).toBe(false)
   })
 
-  it('keeps every stream visible when the preference has no matching release', () => {
+  it('hides every stream when the preference has no matching release', () => {
     const document = new JSDOM(`
       <footer class="site-footer">
         <span data-release-lang="Python" hidden></span>
@@ -143,7 +143,7 @@ describe('showFooterLanguage', () => {
 
     showFooterLanguage(document, 'Java')
 
-    expect([...document.querySelectorAll<HTMLElement>('[data-release-lang]')].every((release) => !release.hidden)).toBe(
+    expect([...document.querySelectorAll<HTMLElement>('[data-release-lang]')].every((release) => release.hidden)).toBe(
       true
     )
   })
@@ -166,8 +166,8 @@ describe('bindFooterLanguage', () => {
     expect(typescript.hidden).toBe(false)
 
     dom.window.dispatchEvent(new dom.window.CustomEvent('lang-effective-change', { detail: 'Rust' }))
-    expect(python.hidden).toBe(false)
-    expect(typescript.hidden).toBe(false)
+    expect(python.hidden).toBe(true)
+    expect(typescript.hidden).toBe(true)
 
     dom.window.dispatchEvent(new dom.window.CustomEvent('lang-change', { detail: 'Python' }))
     expect(python.hidden).toBe(false)

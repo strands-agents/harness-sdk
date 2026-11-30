@@ -123,11 +123,8 @@ accept only fixed values, so the agent can only pick a team and a priority you'v
 defined. The model reads each field description, so describe what a field means, not
 only its type.
 
-Pass the schema as
-
-<Syntax py="structured_output_model" ts="structuredOutputSchema" rs="InvokeOptions::structured_output_schema" />
-and read the object from
-<Syntax py="result.structured_output" ts="result.structuredOutput" rs="result.structured_output()" />.
+Pass the schema as <Syntax py="structured_output_model" ts="structuredOutputSchema" rs="InvokeOptions::structured_output_schema" />
+and read the object from <Syntax py="result.structured_output" ts="result.structuredOutput" rs="result.structured_output()" />.
 
 <Tabs>
 <Tab label="Python">
@@ -147,9 +144,7 @@ The method deserializes the result into your target type.
 </Tab>
 </Tabs>
 
-If the agent doesn't return an object, the call raises
-
-<Syntax py="StructuredOutputException" ts="StructuredOutputError" rs="StructuredOutputError" />. Handle it where your
+If the agent doesn't return an object, the call raises <Syntax py="StructuredOutputException" ts="StructuredOutputError" rs="StructuredOutputError" />. Handle it where your
 application can route the request to a fallback.
 
 Invalid field values don't raise. Strands sends the validation errors back to the

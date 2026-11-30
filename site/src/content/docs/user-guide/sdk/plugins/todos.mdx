@@ -17,8 +17,7 @@ task the agent keeps its plan in front of it without restating it.
 
 `Todos` has two halves. The `todo_write` tool writes the whole list to agent state,
 replacing whatever was there. An internal [Context Injector](context-injector.md)
-renders that list back as a `<system-reminder>` every
-<Syntax py="reminder_interval" ts="reminderInterval" rs="reminder_interval" />
+renders that list back as a `<system-reminder>` every <Syntax py="reminder_interval" ts="reminderInterval" rs="reminder_interval" />
 model calls, counted from the
 call that last showed it.
 
@@ -31,8 +30,7 @@ messages for anything inspecting history.
 
 The reminder is paced in model calls, not user turns, so a long single invocation gets
 it mid-loop. The model last saw the list on the call after a `todo_write`, whose result
-carries the full list, or in a reminder; the next reminder waits
-<Syntax py="reminder_interval" ts="reminderInterval" rs="reminder_interval" />
+carries the full list, or in a reminder; the next reminder waits <Syntax py="reminder_interval" ts="reminderInterval" rs="reminder_interval" />
 model calls after that. The
 count is read from the conversation, so a list that context management has removed is
 re-surfaced on the next model call. A session restored without its injected blocks
@@ -127,24 +125,18 @@ share across agents — each agent keeps its own list.
 
 ## Configuration
 
-- `name`: plugin name and reminder-block tag. Keep it stable so retries and
-  restored sessions do not inject a second copy. Defaults to `'strands:todos'`.
-- <Syntax py="state_key" ts="stateKey" rs="state_key" />: agent-state key for
-  the list. Defaults to `'todos'`.
-- <Syntax
-    py="reminder_interval"
-    ts="reminderInterval"
-    rs="reminder_interval"
-  />: calls between reminders. Must be positive. Defaults to `10`.
+| Field | Purpose |
+|-------|---------|
+| `name` | Plugin name. It also tags the reminder blocks the plugin injects, and that tag is what keeps a retry or a restored session from injecting a second copy, so keep it stable. Defaults to `'strands:todos'`. |
+| <Syntax py="state_key" ts="stateKey" rs="state_key" /> | Agent-state key the list is stored under. Defaults to `'todos'`. Set it to avoid colliding with another consumer of that key. |
+| <Syntax py="reminder_interval" ts="reminderInterval" rs="reminder_interval" /> | Re-surface the list every this many model calls, counted from the call that last showed it: the one after a `todo_write` call, or a reminder. `1` re-surfaces it on every call that does not already carry a `todo_write` result. Must be a positive integer. Defaults to `10`. |
 
 One agent takes one `Todos`. The tool is always named `todo_write`, so adding a second
-instance to the same agent raises, regardless of what `name` and
-<Syntax py="state_key" ts="stateKey" rs="state_key" /> are set to.
+instance to the same agent raises, regardless of what `name` and <Syntax py="state_key" ts="stateKey" rs="state_key" /> are set to.
 
 :::caution[A reminder costs tokens and moves the cache boundary]
 Each reminder adds the rendered list to a model call and changes the tail of that request.
-On a provider without explicit cache points that moves the cached prefix boundary. A lower
-<Syntax py="reminder_interval" ts="reminderInterval" rs="reminder_interval" />
+On a provider without explicit cache points that moves the cached prefix boundary. A lower <Syntax py="reminder_interval" ts="reminderInterval" rs="reminder_interval" />
 keeps the list fresher at that
 cost.
 :::

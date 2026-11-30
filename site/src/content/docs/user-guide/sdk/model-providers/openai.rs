@@ -52,9 +52,13 @@ mod structured_output {
     use strands::{Agent, InvokeOptions};
 
     #[derive(Deserialize, JsonSchema)]
+    /// Person information extracted from text.
     struct PersonInfo {
+        /// Full name of the person.
         name: String,
+        /// Age in years.
         age: u8,
+        /// Job or profession.
         occupation: String,
     }
 

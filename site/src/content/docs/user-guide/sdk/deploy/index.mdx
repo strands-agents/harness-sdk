@@ -109,10 +109,13 @@ def ping():
 </Tab>
 <Tab label="Rust">
 
-The handler types use Serde derives:
+The server uses Axum, Serde derives, and Tokio's runtime, TCP, and
+synchronization APIs:
 
 ```bash
+cargo add axum
 cargo add serde --features derive
+cargo add tokio --features macros,net,rt-multi-thread,sync
 ```
 
 Wire these handlers to `/invocations` and `/ping` with your HTTP framework.

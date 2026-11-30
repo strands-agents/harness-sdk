@@ -37,9 +37,7 @@ For full control over the strategy pipeline, see [Custom Strategies](./custom-st
 
 ## Automatic context management
 
-Pass
-
-<Syntax py='context_manager="auto"' ts='contextManager: "auto"' rs=".context_manager(ContextManagerStrategy::Auto)" />
+Pass <Syntax py='context_manager="auto"' ts='contextManager: "auto"' rs=".context_manager(ContextManagerStrategy::Auto)" />
 and the SDK manages context in the background with no model involvement:
 
 <Tabs>
@@ -89,9 +87,7 @@ Agentic context management is experimental and may change in future versions.
 :::
 
 Auto mode compresses on a fixed threshold the SDK controls. Agentic mode hands that
-control to the model. Pass
-
-<Syntax
+control to the model. Pass <Syntax
   py='context_manager="agentic"'
   ts='contextManager: "agentic"'
   rs=".context_manager(ContextManagerStrategy::Agentic)"
@@ -166,7 +162,8 @@ the model spends reading telemetry and calling the tools.
 
 ## Disabling context management
 
-To turn off all context management, use the language's disabled value:
+To turn off all context management (no compression, no offloading), use the
+language's disabled value:
 
 <Tabs>
 <Tab label="Python">

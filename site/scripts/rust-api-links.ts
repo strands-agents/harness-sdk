@@ -8,7 +8,7 @@ interface RustApiLink {
   sourceLine: number
 }
 
-const RUST_API_LINK_PATTERN = /@api\/rust\/([A-Za-z0-9_./-]+\.html)(?:#([A-Za-z0-9_.:%-]+))?/g
+const RUST_API_LINK_PATTERN = /@api\/rust\/([A-Za-z0-9_./-]+)(?:#([A-Za-z0-9_.:%-]+))?/g
 
 function documentationFiles(directory: string): string[] {
   const files: string[] = []
@@ -58,12 +58,16 @@ export function invalidRustApiLinks(documentationDirectory: string, rustdocDirec
     const target = resolve(outputRoot, link.path)
     const source = `${relative(documentationDirectory, link.sourceFile)}:${link.sourceLine}`
 
-    if (!target.startsWith(`${outputRoot}${sep}`) || !existsSync(target)) {
+    if (!target.startsWith(`${outputRoot}${sep}`) || !existsSync(target) || !statSync(target).isFile()) {
       errors.push(`${source}: missing Rust API page ${link.path}`)
       continue
     }
 
     if (!link.anchor) continue
+    if (!link.path.endsWith('.html')) {
+      errors.push(`${source}: Rust API anchor requires an HTML page ${link.path}`)
+      continue
+    }
 
     let html = htmlCache.get(target)
     if (html === undefined) {
@@ -71,7 +75,13 @@ export function invalidRustApiLinks(documentationDirectory: string, rustdocDirec
       htmlCache.set(target, html)
     }
 
-    const anchor = decodeURIComponent(link.anchor)
+    let anchor: string
+    try {
+      anchor = decodeURIComponent(link.anchor)
+    } catch {
+      errors.push(`${source}: invalid anchor encoding #${link.anchor} in ${link.path}`)
+      continue
+    }
     if (!html.includes(`id="${anchor}"`) && !html.includes(`name="${anchor}"`)) {
       errors.push(`${source}: missing #${link.anchor} in ${link.path}`)
     }

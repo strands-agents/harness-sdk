@@ -984,6 +984,7 @@ const useCases: UseCase[] = [
 </style>
 
 <script>
+  import { SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
   import { attachCopyButton } from '../util/clipboard'
   import { LANGUAGE_STORAGE_KEY, DEFAULT_LANGUAGE_LABEL } from '../util/language-preference'
 
@@ -1004,7 +1005,10 @@ const useCases: UseCase[] = [
 
     function currentLanguage() {
       try {
-        return localStorage.getItem(LANGUAGE_STORAGE_KEY) || DEFAULT_LANGUAGE_LABEL;
+        const stored = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+        return stored && (SDK_LANGUAGE_LABEL_LIST as readonly string[]).includes(stored)
+          ? stored
+          : DEFAULT_LANGUAGE_LABEL;
       } catch {
         return DEFAULT_LANGUAGE_LABEL;
       }

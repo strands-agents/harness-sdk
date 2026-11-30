@@ -1,6 +1,5 @@
 ---
 import { Icon } from '@astrojs/starlight/components'
-import { DEFAULT_LANGUAGE_LABEL } from '../../util/language-preference'
 import { pathWithBase } from '../../util/links'
 import { sampleGuidePath, type SampleGuideFamily } from '../../util/sample-guides'
 import { languageLabel } from '../../util/source-links'
@@ -10,7 +9,6 @@ interface Props {
 }
 
 const { family } = Astro.props
-const defaultLanguage = DEFAULT_LANGUAGE_LABEL.toLowerCase()
 ---
 
 {
@@ -19,7 +17,6 @@ const defaultLanguage = DEFAULT_LANGUAGE_LABEL.toLowerCase()
       class="sl-link-card sample-link-card"
       data-sample-family={family.key}
       data-sample-language={guide.data.language}
-      hidden={guide.data.language !== defaultLanguage}
     >
       <div class="sample-link-card__stack">
         <a class="title sample-link-card__title" href={pathWithBase(sampleGuidePath(guide))}>

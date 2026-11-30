@@ -89,6 +89,7 @@ fn baggage_processor(
         })),
         ..Default::default()
     })?;
+    tracer.try_init_subscriber()?;
     // --8<-- [end:baggage_processor]
     Ok(tracer)
 }
@@ -121,6 +122,7 @@ fn configuring_exporters(
         },
         ..Default::default()
     })?;
+    tracer.try_init_subscriber()?;
     // --8<-- [end:configuring_exporters]
     Ok(tracer)
 }

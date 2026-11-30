@@ -2,8 +2,6 @@
 
 mod getting_started {
     // --8<-- [start:getting_started]
-    use std::time::SystemTime;
-
     use strands::vended_plugins::context_injector::{
         ContextInjector,
         ContextInjectorConfig,
@@ -13,7 +11,7 @@ mod getting_started {
     fn agent() -> strands::Result<Agent> {
         let injector = ContextInjector::new(ContextInjectorConfig::new(
             |_context| async {
-                Ok(Some(format!("<now>{:?}</now>", SystemTime::now())))
+                Ok(Some(format!("<now>{}</now>", jiff::Timestamp::now())))
             },
         ));
         Agent::builder()
@@ -26,8 +24,6 @@ mod getting_started {
 
 mod every_turn {
     // --8<-- [start:every_turn]
-    use std::time::SystemTime;
-
     use strands::vended_plugins::context_injector::{
         ContextInjector,
         ContextInjectorConfig,
@@ -36,7 +32,7 @@ mod every_turn {
 
     fn clock() -> ContextInjector {
         let config = ContextInjectorConfig::new(|_context| async {
-            Ok(Some(format!("<now>{:?}</now>", SystemTime::now())))
+            Ok(Some(format!("<now>{}</now>", jiff::Timestamp::now())))
         })
         .with_name("clock")
         .with_trigger(InjectionTrigger::EveryTurn);
