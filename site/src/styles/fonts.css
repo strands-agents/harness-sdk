@@ -108,8 +108,10 @@
   /* Starlight header tweaks: the strands nav is 84px tall. It breaks out
      of the header container horizontally and cancels the vertical padding
      itself, so --sl-nav-pad-x/y keep their Starlight defaults (the docs
-     footer and other components derive their padding from them). */
-  --sl-nav-height: 84px;
+     footer and other components derive their padding from them).
+     --sl-nav-height is where the header ends, so it includes the visible part
+     of the announcement banner above it (set by overrides/PageFrame.astro). */
+  --sl-nav-height: calc(84px + var(--announcement-offset, 0px));
 }
 
 :root[data-theme='dark'] {
@@ -225,7 +227,7 @@ site-search button[data-close-modal] {
    docs content column's horizontal padding for more breathing room. */
 @media (max-width: 50rem) {
   :root {
-    --sl-nav-height: 3.75rem;
+    --sl-nav-height: calc(3.75rem + var(--announcement-offset, 0px));
     --sl-content-pad-x: 1.5rem;
   }
 }

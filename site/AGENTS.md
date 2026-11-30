@@ -87,7 +87,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   └── ...
 │   ├── config/                   # Site, product landing, and standalone-page configuration
 │   ├── content/                  # Content collections
-│   │   ├── announcements/        # Homepage announcement banner entries (one YAML each, auto-expire after 14 days)
+│   │   ├── announcements/        # Site-wide announcement banner entries (one YAML each, auto-expire after 14 days)
 │   │   ├── catalog/              # Community catalog entries (one YAML per integration, zod-validated)
 │   │   ├── changelog/            # Release notes by product, including shell/
 │   │   ├── courses/              # Course metadata (one YAML per course, zod-validated)

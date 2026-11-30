@@ -1085,7 +1085,12 @@ Helper functions used across all blog pages:
 | `tagToSlug(tag)` / `slugToTag(slug)` | Bidirectional tag↔URL conversion |
 | `formatDate(date)` | Human-readable date (e.g., "February 20, 2026") |
 
-### Homepage Banner
+### Announcement Banner
+
+The announcement banner renders above the navigation on every page and scrolls away with the page. The homepage and
+product landing pages render it at the top of `<body>`. Every other page gets it from the `PageFrame` override, which
+publishes the banner's visible height as `--announcement-offset`. `--sl-nav-height` includes that offset, so the fixed
+header and everything pinned below it start under the banner.
 
 `AnnouncementBanner.astro` compares the newest published blog post with the newest active entry in
 `src/content/announcements/`. The newer item appears in the banner. A same-day manual announcement wins as an explicit
