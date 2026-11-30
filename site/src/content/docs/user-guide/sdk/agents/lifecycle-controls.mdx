@@ -199,12 +199,12 @@ is a no-op.
 ```
 
 Pass a caller-owned
-[`CancelSignal`](https://docs.rs/strands/latest/strands/cancel/struct.CancelSignal.html)
+[`CancelSignal`](@api/rust/strands/cancel/struct.CancelSignal.html)
 through
-[`InvokeOptions`](https://docs.rs/strands/latest/strands/agent/struct.InvokeOptions.html).
+[`InvokeOptions`](@api/rust/strands/agent/struct.InvokeOptions.html).
 To cancel the current invocation through the agent, clone
 `agent.cancel_handle()` before invoking and call `cancel()` with
-[`CancelOptions`](https://docs.rs/strands/latest/strands/cancel/struct.CancelOptions.html)
+[`CancelOptions`](@api/rust/strands/cancel/struct.CancelOptions.html)
 from another task. Cancelling an idle agent handle is a no-op.
 
   </Tab>

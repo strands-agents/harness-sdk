@@ -20,7 +20,12 @@ We're using [Astro](https://astro.build/) with the [Starlight](https://starlight
 
 ### 2. Route Middleware (`src/route-middleware.ts`)
 
-**What it does:** Filters the sidebar at buildtime so each page only shows items from its section, and applies collapse behavior via `applyCollapse()`. For generated API pages (Python and TypeScript), it dynamically generates sidebars from the docs collection and computes pagination links. The Rust API route is a static landing page linking to docs.rs and uses the normal scoped sidebar.
+**What it does:** Filters the sidebar at buildtime so each page only shows
+items from its section, and applies collapse behavior via `applyCollapse()`.
+For generated API pages (Python and TypeScript), it dynamically generates
+sidebars from the docs collection and computes pagination links. The Rust API
+route is a static landing page for the embedded rustdoc reference and uses the
+normal scoped sidebar.
 
 **Why:** The sidebar is organized around products (Strands harness, SDK, Shell, Evals SDK) plus Examples and Community. Without this middleware, every page would show the entire tree. The middleware scopes it to the current section (matched by the longest `basePath` in `navigation.yml`'s `navbar`), so more specific paths win. Each product's sidebar follows the same shape — Get started → Build guides → Run guides → Components → Reference. First-level bands always render open; depth ≥ 1 subgroups collapse by default (see `applyCollapse()`), and no first-level band sets `collapsed:`. The SDK is the largest scope — the SDK concepts, deploy, observability, and safety pages plus the generated API reference (`/docs/api/`) all resolve to it — while Strands harness, Shell, and Evals SDK each scope to their own product pages under `user-guide/`.
 
@@ -818,9 +823,45 @@ This allows the content collection to validate and expose the category for sideb
 
 ## Rust API Reference
 
-The Rust API route (`src/content/docs/api/rust/index.mdx`) is a static landing page that links to the published crate documentation on docs.rs. Rust API pages are not generated into `.build/api-docs/`, so `npm run sdk:generate` continues to generate only the Python and TypeScript references.
+The Rust API route (`src/content/docs/api/rust/index.mdx`) is a Starlight landing
+page for rustdoc HTML generated from the workspace crates. The generated pages
+are hosted on the same domain under `/docs/api/rust/reference/`, so guide links
+stay valid before the crates are published.
 
-Keep this landing page aligned with the Rust crate names and publication status. It participates in the normal SDK navigation and language preference, but it does not use a generated dynamic sidebar.
+### Generation Script (`scripts/api-generation-rust.ts`)
+
+Run the generator with:
+
+```bash
+npm run sdk:generate:rs
+```
+
+The script runs:
+
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc \
+  --workspace \
+  --all-features \
+  --no-deps
+```
+
+It uses the site-local `.build/rustdoc-target/` Cargo target directory and
+copies the resulting rustdoc tree to
+`public/docs/api/rust/reference/`. This includes the `strands`,
+`strands-macros`, and `strands-harness` crate pages plus rustdoc's shared
+search, source, and static assets. The generated public directory is ignored
+by Git and copied into `dist` as regular files, which keeps preview uploads
+independent of symlink handling.
+
+Rustdoc keeps its own navigation and search rather than joining the Starlight
+content collection or dynamic sidebar. Links from MDX use the
+`@api/rust/<rustdoc-path>` shorthand, which resolves to the embedded reference
+and remains base-path aware in previews. The generator and
+`test/rust-api-links.test.ts` validate every shorthand target and anchor
+against the generated rustdoc tree. The general Astro broken-link checker
+skips pages inside the generated reference because `cargo doc --no-deps`
+intentionally leaves dependency links external; the Rust-specific validator
+still checks every site-authored entry point.
 
 
 ## Custom Landing Page

@@ -44,15 +44,15 @@ Choose between two main approaches:
 Choose among three approaches:
 
 - **Functions marked with
-  [`#[tool]`](https://docs.rs/strands/latest/strands/attr.tool.html)**: The macro
+  [`#[tool]`](@api/rust/strands/attr.tool.html)**: The macro
   derives the input schema from parameter types and creates a tool value.
 - **Methods marked with `#[tool]` inside a `#[tools]` implementation**: Group
   tools that share state.
 - **`FunctionTool` or the
-  [`Tool`](https://docs.rs/strands/latest/strands/tools/trait.Tool.html) trait**:
+  [`Tool`](@api/rust/strands/tools/trait.Tool.html) trait**:
   Define runtime schemas and callbacks, or implement the complete tool stream
   directly. Tool failures use
-  [`ToolError`](https://docs.rs/strands/latest/strands/tools/struct.ToolError.html).
+  [`ToolError`](@api/rust/strands/tools/struct.ToolError.html).
 
 Add the dependencies used by the examples on this page:
 
@@ -402,7 +402,7 @@ parameter to the callback function:
 <Tab label="Rust">
 
 Mark a
-[`ToolContext`](https://docs.rs/strands/latest/strands/tools/struct.ToolContext.html)
+[`ToolContext`](@api/rust/strands/tools/struct.ToolContext.html)
 parameter with `#[tool(context)]`:
 
 ```rust

@@ -121,13 +121,13 @@ cargo add tokio --features macros,rt-multi-thread
 --8<-- "user-guide/sdk/tools/index.rs:tool_overview"
 ```
 
+Custom tools work with the default crate features. To connect MCP tools, enable
+the optional `mcp` feature.
+
 </Tab>
 </Tabs>
 
 The agent reads the tool's description and decides when to call it. From here you add the tools your application needs and control how they run.
-
-Rust custom tools work with the default crate features. To connect MCP tools,
-enable the optional `mcp` feature.
 
 ## Where to go next
 

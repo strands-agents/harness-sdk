@@ -50,13 +50,16 @@ compatibility managers configure persistence directly.
 </Tab>
 <Tab label="Rust">
 
-| Backend | Where data lives | Best for |
-|---------|-----------------|----------|
-| [`InMemoryStorage`](https://docs.rs/strands/latest/strands/storage/struct.InMemoryStorage.html) | Process memory | Tests, short-lived agents |
-| [`LocalFileStorage`](https://docs.rs/strands/latest/strands/storage/struct.LocalFileStorage.html) | Local filesystem | Development, single-machine |
+| Storage implementation                     | Persistence      | Best for                    |
+| ------------------------------------------ | ---------------- | --------------------------- |
+| [`InMemoryStorage`][rust-in-memory-storage] | Process memory   | Tests, short-lived agents   |
+| [`LocalFileStorage`][rust-file-storage]     | Local filesystem | Development, single-machine |
+
+[rust-in-memory-storage]: @api/rust/strands/storage/struct.InMemoryStorage.html
+[rust-file-storage]: @api/rust/strands/storage/struct.LocalFileStorage.html
 
 Implement
-[`Storage`](https://docs.rs/strands/latest/strands/storage/trait.Storage.html)
+[`Storage`](@api/rust/strands/storage/trait.Storage.html)
 for another durable backend.
 
 </Tab>

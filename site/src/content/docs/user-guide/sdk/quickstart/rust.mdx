@@ -65,7 +65,7 @@ cargo run
 
 The default printer streams the model response to the terminal. Each invocation
 also returns an
-[`AgentResult`](https://docs.rs/strands/latest/strands/agent/struct.AgentResult.html)
+[`AgentResult`](@api/rust/strands/agent/struct.AgentResult.html)
 with the final response, stop reason, and metrics. Call `shutdown()` before the
 process exits so the agent can finish cleanup.
 
@@ -97,7 +97,7 @@ cargo add strands --no-default-features --features anthropic
 ```
 
 Without the default `bedrock` feature, pass an explicit model to
-[`Agent::builder()`](https://docs.rs/strands/latest/strands/agent/struct.Agent.html).
+[`Agent::builder()`](@api/rust/strands/agent/struct.Agent.html#method.builder).
 See the
 [Rust API reference](../../../api/rust/) for provider builders and feature flags.
 

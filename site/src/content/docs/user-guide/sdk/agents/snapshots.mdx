@@ -385,11 +385,15 @@ casual_snapshot = agent.take_snapshot(preset="session")
 
 [Session management](./session-management.mdx) handles persistence automatically:
 it saves and restores state at the right lifecycle points without you writing any
-persistence code. The snapshot-based session managers (`SnapshotSessionManager`
-in Python and `SessionManager` in TypeScript and Rust) persist these same
-snapshots to a [Storage](../storage/index.mdx) backend and support time-travel
-restore from immutable checkpoints. Snapshots give you manual control: you
-decide when to capture state, what to include, and where to store it.
+persistence code. The snapshot-based
+<Syntax
+  py="SnapshotSessionManager"
+  ts="SessionManager"
+  rs="SessionManager"
+/> persists these same snapshots to a [Storage](../storage/index.mdx) backend
+and supports time-travel restore from immutable checkpoints. Snapshots give you
+manual control: you decide when to capture state, what to include, and where to
+store it.
 
 ## See Also
 

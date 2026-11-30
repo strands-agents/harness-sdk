@@ -224,11 +224,13 @@ so an edited policy file takes effect the next time the handler is constructed.
 
 ## History and memory
 
-History is never pruned. The TypeScript wasm engine uses roughly 1.7 KB per
-event. `reset()` drops the history and keeps the handler deciding:
+History is never pruned. `reset()` drops the history and keeps the handler
+deciding:
 
 <Tabs>
 <Tab label="TypeScript">
+
+The wasm engine uses roughly 1.7 KB per event.
 
 ```typescript
 --8<-- "user-guide/sdk/agents/interventions/dogwood-authorization_imports.ts:session_scope_imports"

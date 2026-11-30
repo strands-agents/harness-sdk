@@ -17,6 +17,7 @@ import { faqAnswerText, faqItems } from '../src/config/faq'
 type JsonLdNode = Record<string, unknown>
 
 const distDir = path.resolve('dist')
+const rustdocDir = path.join(distDir, 'docs/api/rust/reference')
 const site = (process.env.SITE_DOMAIN || 'https://strandsagents.com').replace(/\/$/, '')
 const organization = { '@id': `${site}/#organization` }
 const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -62,12 +63,14 @@ function isRedirectStub(html: string): boolean {
 }
 
 function builtPages(dir: string, pages = new Map<string, string>()): Map<string, string> {
+  if (dir === rustdocDir) return pages
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const entryPath = path.join(dir, entry.name)
     if (entry.isDirectory()) builtPages(entryPath, pages)
     if (entry.name !== 'index.html') continue
+    const route = '/' + path.relative(distDir, dir).split(path.sep).join('/')
     const html = readFileSync(entryPath, 'utf8')
-    if (!isRedirectStub(html)) pages.set('/' + path.relative(distDir, dir).split(path.sep).join('/'), html)
+    if (!isRedirectStub(html)) pages.set(route, html)
   }
   return pages
 }

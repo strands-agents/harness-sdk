@@ -7,7 +7,9 @@ import { existsSync } from 'node:fs'
 import type { Plugin } from 'vite'
 
 function areApiDocsPresent(): boolean {
-  return existsSync('.build/api-docs')
+  return ['.build/api-docs/python', '.build/api-docs/typescript', 'public/docs/api/rust/reference'].every((directory) =>
+    existsSync(directory)
+  )
 }
 
 function run(command: string): void {

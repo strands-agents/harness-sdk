@@ -66,8 +66,10 @@ default. It works well with frameworks such as Express.js and NestJS.
 </Tab>
 <Tab label="Rust">
 
-`agent.stream()` returns an `AgentStream`. Add `futures` for the `StreamExt`
-methods used to consume it:
+[`Agent::stream`](@api/rust/strands/agent/struct.Agent.html#method.stream)
+returns an
+[`AgentStream`](@api/rust/strands/agent/struct.AgentStream.html). Add `futures`
+for the `StreamExt` methods used to consume it:
 
 ```bash
 cargo add futures
@@ -223,8 +225,10 @@ The output will show the sequence of events:
 --8<-- "user-guide/sdk/streaming/async-iterators.rs:agentic_loop"
 ```
 
-The output follows the typed `AgentStreamEvent` variants: invocation start,
-model calls, optional tool calls, and the final agent result.
+The output follows the typed
+[`AgentStreamEvent`](@api/rust/strands/hooks/enum.AgentStreamEvent.html)
+variants: invocation start, model calls, optional tool calls, and the final
+agent result.
 </Tab>
 </Tabs>
 

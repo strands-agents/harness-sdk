@@ -1,8 +1,11 @@
 ---
-languages: Python
+languages: [Python, Rust]
 title: Guardrails
 description: "Add safety guardrails to AI agents. Control tool permissions, validate outputs, and enforce responsible AI policies in production."
 tags: [safety, bedrock, aws]
+sourceLinks:
+  - path: strands-py/src/strands/models/bedrock.py
+  - path: strands-rs/strands/src/models/bedrock/mod.rs
 ---
 
 Guardrails screen what reaches the model and what it returns, giving you content filtering, topic blocking, and PII protection at the model boundary. This page shows how to configure them per model provider, and how to run them in shadow mode before you enforce.
@@ -22,7 +25,19 @@ Strands Agents SDK allows integration with different model providers, which impl
 
 ### Amazon Bedrock
 
-Amazon Bedrock provides a [built-in guardrails framework](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html) that integrates directly with Strands. When a guardrail triggers, Strands overwrites the offending user input in the conversation history so a follow-up turn is not blocked by the same content. Control this with the `guardrail_redact_input` boolean, and set the replacement text with `guardrail_redact_input_message`. The same redaction is available for model output, disabled by default: enable it with `guardrail_redact_output` and set its message with `guardrail_redact_output_message`. Below is an example of how to use Bedrock guardrails in your code:
+Amazon Bedrock provides a
+[built-in guardrails framework](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html)
+that integrates directly with Strands. Configure the guardrail on the model:
+
+<Tabs>
+<Tab label="Python">
+
+When a guardrail triggers, Strands overwrites the offending user input in the
+conversation history so a follow-up turn is not blocked by the same content.
+Control this with `guardrail_redact_input`, and set the replacement text with
+`guardrail_redact_input_message`. Output redaction is disabled by default.
+Enable it with `guardrail_redact_output`, and set its message with
+`guardrail_redact_output_message`.
 
 ```python
 import json
@@ -52,9 +67,37 @@ if response.stop_reason == "guardrail_intervened":
 print(f"Conversation: {json.dumps(agent.messages, indent=4)}")
 ```
 
-For the TypeScript equivalent and the full configuration reference, see [Bedrock guardrails](../model-providers/amazon-bedrock/#guardrails).
+For the full configuration reference, see
+[Bedrock guardrails](../model-providers/amazon-bedrock/#guardrails).
 
-To soft-launch your own guardrails, use hooks with Bedrock's ApplyGuardrail API in shadow mode. This tracks when a guardrail would trigger without blocking content, so you can monitor and tune it before you enforce.
+</Tab>
+<Tab label="Rust">
+
+Add the SDK with its default Amazon Bedrock feature:
+
+```bash
+cargo add strands
+```
+
+Configure input and output replacement through
+[`BedrockGuardrailConfig`](@api/rust/strands/models/bedrock/struct.BedrockGuardrailConfig.html):
+
+```rust
+--8<-- "user-guide/sdk/safety-security/guardrails.rs:bedrock_guardrail"
+```
+
+When Amazon Bedrock blocks content, the agent replaces input or output according
+to the configured redaction messages.
+
+</Tab>
+</Tabs>
+
+To soft-launch your own guardrails, use hooks with the Amazon Bedrock
+`ApplyGuardrail` API in shadow mode. This tracks when a guardrail would trigger
+without blocking content, so you can monitor and tune it before you enforce.
+
+<Tabs>
+<Tab label="Python">
 
 Steps:
 
@@ -139,17 +182,42 @@ Your agent response .......................
 [GUARDRAIL] Topic Policy: Your Guardrail Policy - BLOCKED
 ````
 
+</Tab>
+<Tab label="Rust">
+
+Register hooks that call `ApplyGuardrail` before model input and after the final
+response. Log the result without cancelling the invocation or replacing
+content. Keep the enforced configuration separate so shadow-mode results cannot
+change the conversation.
+
+</Tab>
+</Tabs>
+
 ### Ollama
 
-Ollama does not provide native guardrails the way Bedrock does. To constrain an Ollama model, combine these approaches:
+<Tabs>
+<Tab label="Python">
+
+Ollama does not provide native guardrails the way Amazon Bedrock does. To
+constrain an Ollama model, combine these approaches:
 
 - System prompt engineering with safety instructions (see [Prompt Engineering](./prompt-engineering.md))
 - Temperature and sampling controls
 - Custom pre- and post-processing with Python tools
 - Response filtering with pattern matching
 
+</Tab>
+<Tab label="Rust">
+
+The SDK does not provide an Ollama model provider. For a local endpoint that
+exposes an OpenAI-compatible API, configure `OpenAIModel`, then enforce safety
+at the endpoint or with hooks.
+
+</Tab>
+</Tabs>
+
 ## Additional Resources
 
 * [Amazon Bedrock Guardrails Documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html)
 * [Allen Institute for AI: Guardrails Project](https://www.guardrailsai.com/docs)
-* [AWS Boto3 Python Documentation](https://boto3.amazonaws.com/v1/documentation/api/latest/reference/services/bedrock-runtime/client/apply_guardrail.html#)
+* [Amazon Bedrock `ApplyGuardrail` API](https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ApplyGuardrail.html)

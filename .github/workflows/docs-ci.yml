@@ -37,6 +37,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
+
       - name: Check formatting
         run: npm run format:check
 
@@ -66,10 +70,6 @@ jobs:
           # Resolve the linked SDK's peer dependencies from the harness's dependency tree.
           npm run build -- --preserveSymlinks
         working-directory: harness-ts
-
-      - name: Install Rust toolchain
-        run: rustup toolchain install
-        working-directory: .
 
       - name: Typecheck snippets
         run: npm run typecheck:snippets

@@ -64,10 +64,11 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── external-docs.config.json    # Upstream refs plus site-owned routes and navigation
 ├── SITE-ARCHITECTURE.md          # Detailed Astro/Starlight customizations
 ├── .build/
-│   ├── api-docs/                 # Generated Python and TypeScript API reference (Rust links to docs.rs)
+│   ├── api-docs/                 # Generated Python and TypeScript API references
 │   ├── external-docs/
 │   │   ├── strands-box/          # Generated imported Box docs (not committed)
 │   │   └── strands-decider/      # Generated imported Decider docs (not committed)
+│   ├── rustdoc-target/           # Cargo target for Rust API generation
 │   └── samples/pages/            # Generated sample guides (not committed)
 ├── src/                          # Astro source files
 │   ├── components/               # Custom Astro components
@@ -97,7 +98,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │       │   ├── python/
 │   │       │   │   └── _generated/   # Symlink to .build/api-docs/python
 │   │       │   ├── rust/
-│   │       │   │   └── index.mdx     # Static landing page linking to docs.rs
+│   │       │   │   └── index.mdx     # Landing page for the embedded rustdoc reference
 │   │       │   └── typescript/
 │   │       │       └── _generated/   # Symlink to .build/api-docs/typescript
 │   │       ├── assets/
@@ -122,6 +123,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── plugins/                  # Remark/Rehype plugins
 │   ├── styles/                   # Global styles
 │   └── util/                     # Utility functions
+├── public/
+│   └── docs/api/rust/reference/  # Generated rustdoc HTML (not committed)
 ├── astro.config.mjs              # Astro configuration
 ├── package.json                  # Node.js dependencies and scripts
 ├── tsconfig.json                 # TypeScript configuration
@@ -132,6 +135,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── rust-snippets/                # Cargo crate that compiles page-adjacent Rust snippets
 ├── scripts/                      # Build and utility scripts
 │   ├── content-ref-overrides.ts  # Validate production source overrides and split them by importer
+│   ├── api-generation-rust.ts    # Generate the embedded rustdoc API reference
+│   ├── rust-api-links.ts         # Validate Rust API links against rustdoc output
 │   ├── catalog/                  # Catalog stats refresh
 │   ├── external-docs/            # External Markdown import
 │   └── samples/                  # Import samples metadata and guides at build time

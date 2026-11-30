@@ -146,7 +146,7 @@ describe('product documentation language scope', () => {
     expect(languageStates(byId.get('docs/user-guide/sdk/streaming/streaming-to-the-browser-guide')!.data)).toEqual({
       python: 'undocumented',
       typescript: 'available',
-      rust: 'undocumented',
+      rust: 'available',
     })
   })
 
@@ -171,8 +171,12 @@ describe('product documentation language scope', () => {
       expect(normalized(byId.get(id)?.data.unsupportedLanguages), id).toContain('rust')
     }
 
+    expect(normalized(byId.get('docs/user-guide/sdk/safety-security/guardrails')?.data.languages)).toEqual([
+      'python',
+      'rust',
+    ])
+
     for (const id of [
-      'docs/user-guide/sdk/safety-security/guardrails',
       'docs/user-guide/sdk/safety-security/pii-redaction',
       'docs/user-guide/sdk/safety-security/responsible-ai',
     ]) {

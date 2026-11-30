@@ -100,7 +100,7 @@ describe('Rust documentation language coverage', () => {
     )
     const undocumented = parse(
       readFileSync(
-        new URL('../dist/docs/user-guide/sdk/streaming/streaming-to-the-browser-guide/index.html', import.meta.url),
+        new URL('../dist/docs/user-guide/sdk/safety-security/pii-redaction/index.html', import.meta.url),
         'utf8'
       )
     )
@@ -126,8 +126,8 @@ describe('Rust documentation language coverage', () => {
     const undocumentedSupportAsides = undocumented.querySelectorAll('[data-language-support-for] aside')
     expect(undocumentedSupportAsides).toHaveLength(2)
     expect(undocumentedSupportAsides.every((aside) => !aside.textContent.includes('verified'))).toBe(true)
-    expect(undocumented.querySelector('[data-language-support-for="python"]')?.textContent).toContain(
-      'This page does not have Python documentation yet.'
+    expect(undocumented.querySelector('[data-language-support-for="typescript"]')?.textContent).toContain(
+      'This page does not have TypeScript documentation yet.'
     )
     expect(undocumented.querySelector('[data-language-support-for="rust"]')?.textContent).toContain(
       'This page does not have Rust documentation yet.'
@@ -141,7 +141,7 @@ describe('Rust documentation language coverage', () => {
         availability: 'unsupported',
       },
       {
-        pathname: '/docs/user-guide/sdk/streaming/streaming-to-the-browser-guide/',
+        pathname: '/docs/user-guide/sdk/safety-security/pii-redaction/',
         availability: 'undocumented',
       },
     ]

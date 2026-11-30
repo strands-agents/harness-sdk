@@ -15,10 +15,9 @@ import { CardGrid, LinkCard } from '@astrojs/starlight/components'
 Once an agent leaves your laptop, the loop you watched in the terminal runs
 where you cannot see it. Observability is how you get that view back: the SDK
 emits traces of model and tool calls, performance metrics for each run, and
-logs from its own operation. The exact setup varies by SDK. Rust configures
-OpenTelemetry tracing and metrics separately, and emits SDK logs through
-`tracing`. You reach for these signals to debug why a run went wrong, measure
-how fast and how expensive it is, and watch for regressions as you ship changes.
+logs from its own operation. The exact setup varies by SDK. You reach for these
+signals to debug why a run went wrong, measure how fast and how expensive it is,
+and watch for regressions as you ship changes.
 
 ## Instrument your agent
 
@@ -93,6 +92,9 @@ cargo add tokio --features macros,rt-multi-thread
 The standalone example installs a `tracing` subscriber. If your application
 already owns the subscriber, add the guard's layer to it instead of calling
 `try_init_subscriber()`.
+
+Tracing and metrics use separate OpenTelemetry configuration. SDK logs use
+`tracing`.
 
 </Tab>
 </Tabs>
