@@ -360,12 +360,28 @@ export function buildSampleGuideSidebar(guides: SampleGuideEntry[], currentGuide
   const currentWorkshop = sampleGuideWorkshopForGuide(guides, currentGuide)
   if (!currentWorkshop) return buildCategorySidebar(guides, currentGuide)
 
+  const moreExamples = sortSampleGuides(
+    standaloneSampleGuides(guides).filter((guide) => guide.data.language === currentGuide.data.language)
+  ).map((guide) => ({
+    label: guide.data.title,
+    link: sampleGuidePath(guide),
+  }))
+
   return [
     {
       label: currentWorkshop.metadata.title,
       collapsed: false,
       items: workshopSidebarItems(currentWorkshop, currentGuide),
     },
+    ...(moreExamples.length > 0
+      ? [
+          {
+            label: 'More examples',
+            collapsed: false,
+            items: moreExamples,
+          },
+        ]
+      : []),
   ]
 }
 

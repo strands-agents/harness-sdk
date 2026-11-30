@@ -83,7 +83,13 @@ Astro.locals.structuredData = [
 >
   {
     workshop && (
-      <div class="sample-guide__workshop-context" aria-label="Workshop progress">
+      <div
+        class:list={[
+          'sample-guide__workshop-context',
+          kind === 'workshop-overview' && 'sample-guide__workshop-context--overview',
+        ]}
+        aria-label="Workshop progress"
+      >
         <div class="sample-guide__workshop-trail">
           {overview && overview.data.slug !== guide.data.slug ? (
             <a href={pathWithBase(sampleGuidePath(overview))}>{workshop.metadata.title}</a>
