@@ -1,33 +1,16 @@
 import type { CollectionEntry } from 'astro:content'
-import { SAMPLE_LANGUAGES, type SampleLanguage } from '../config/samples'
+import {
+  SAMPLE_LANGUAGES,
+  type SampleLanguage,
+  type SampleWorkshopLessonDefinition,
+  type SampleWorkshopLessonReference,
+} from '../config/samples'
 import { pathWithBase } from './links'
 import { languageLabel } from './source-links'
 
 export type SampleGuideEntry = CollectionEntry<'sampleGuides'>
-export type SampleGuideKind = 'sample' | 'workshop-overview' | 'workshop-lesson'
-
-export interface WorkshopLessonGuide {
-  id: string
-  section?: string
-  sectionId?: string
-  title: string
-  description: string
-  story?: string
-  concepts?: string[]
-  walkthrough?: string
-  tryIt?: string
-  checkpoint: string
-  challenge?: string
-  order: number
-  run: string
-  sourcePath: string
-}
-
-type ExtendedSampleGuideData = SampleGuideEntry['data'] & {
-  guideKind?: SampleGuideKind
-  workshopLesson?: WorkshopLessonGuide
-  sampleSourceUrl?: string
-}
+export type SampleGuideKind = SampleGuideEntry['data']['guideKind']
+export type WorkshopLessonGuide = SampleWorkshopLessonDefinition & SampleWorkshopLessonReference
 
 export interface SampleGuideFamily {
   key: string
@@ -54,18 +37,19 @@ export interface SampleGuideWorkshop {
 
 export type WorkshopSectionGuide = NonNullable<SampleGuideWorkshop['metadata']['sections']>[number]
 
-function extendedData(guide: SampleGuideEntry): ExtendedSampleGuideData {
-  return guide.data as ExtendedSampleGuideData
-}
-
 export function sampleGuideKind(guide: SampleGuideEntry): SampleGuideKind {
-  const kind = extendedData(guide).guideKind
-  if (kind) return kind
-  return guide.data.familyMetadata ? 'workshop-overview' : 'sample'
+  return guide.data.guideKind
 }
 
-export function sampleGuideWorkshopLesson(guide: SampleGuideEntry): WorkshopLessonGuide | undefined {
-  return extendedData(guide).workshopLesson
+export function sampleGuideWorkshopLesson(
+  guide: SampleGuideEntry,
+  workshop?: SampleGuideWorkshop
+): WorkshopLessonGuide | undefined {
+  const reference = guide.data.workshopLesson
+  const metadata = workshop?.metadata ?? guide.data.familyMetadata
+  if (!reference || !metadata) return undefined
+  const definition = metadata.lessons.find((lesson) => lesson.id === reference.id)
+  return definition ? { ...definition, ...reference } : undefined
 }
 
 export function sampleGuideWorkshopSection(
@@ -77,10 +61,6 @@ export function sampleGuideWorkshopSection(
   if (lesson.sectionId) return sections.find((section) => section.id === lesson.sectionId)
   if (lesson.section) return sections.find((section) => section.title === lesson.section)
   return undefined
-}
-
-export function sampleGuideSampleSourceUrl(guide: SampleGuideEntry): string | undefined {
-  return extendedData(guide).sampleSourceUrl
 }
 
 function languageOrder(language: SampleLanguage): number {
@@ -144,17 +124,18 @@ export function groupSampleGuideWorkshops(guides: SampleGuideEntry[]): SampleGui
   for (const guide of sortSampleGuides(guides)) {
     const metadata = guide.data.familyMetadata
     if (!metadata || metadata.kind !== 'workshop') continue
-    let workshop = workshops.get(metadata.id)
-    if (!workshop) {
-      workshop = { key: metadata.id, metadata, guides: [], lessonGuides: [] }
-      workshops.set(metadata.id, workshop)
+    if (!workshops.has(metadata.id)) {
+      workshops.set(metadata.id, { key: metadata.id, metadata, guides: [], lessonGuides: [] })
     }
+  }
 
+  for (const guide of sortSampleGuides(guides)) {
+    if (!guide.data.family) continue
+    const workshop = workshops.get(guide.data.family)
+    if (!workshop) continue
     if (sampleGuideKind(guide) === 'workshop-lesson') {
-      const lesson = sampleGuideWorkshopLesson(guide)
-      if (lesson && sampleGuideWorkshopSection(workshop, lesson)?.status === 'planned') continue
       workshop.lessonGuides.push(guide)
-    } else {
+    } else if (sampleGuideKind(guide) === 'workshop-overview') {
       workshop.guides.push(guide)
     }
   }
@@ -165,8 +146,7 @@ export function groupSampleGuideWorkshops(guides: SampleGuideEntry[]): SampleGui
       const languageDifference = languageOrder(left.data.language) - languageOrder(right.data.language)
       if (languageDifference !== 0) return languageDifference
       return (
-        (sampleGuideWorkshopLesson(left)?.order ?? left.data.order) -
-        (sampleGuideWorkshopLesson(right)?.order ?? right.data.order)
+        (left.data.workshopLesson?.order ?? left.data.order) - (right.data.workshopLesson?.order ?? right.data.order)
       )
     })
   }
@@ -182,7 +162,7 @@ export function sampleGuideWorkshopForGuide(
   guides: SampleGuideEntry[],
   guide: SampleGuideEntry
 ): SampleGuideWorkshop | undefined {
-  if (!guide.data.familyMetadata || !guide.data.family) return undefined
+  if (!guide.data.family) return undefined
   return groupSampleGuideWorkshops(guides).find((workshop) => workshop.key === guide.data.family)
 }
 
@@ -194,8 +174,7 @@ export function sampleWorkshopGuideSequence(guides: SampleGuideEntry[], guide: S
     .filter((candidate) => candidate.data.language === guide.data.language)
     .sort(
       (left, right) =>
-        (sampleGuideWorkshopLesson(left)?.order ?? left.data.order) -
-        (sampleGuideWorkshopLesson(right)?.order ?? right.data.order)
+        (left.data.workshopLesson?.order ?? left.data.order) - (right.data.workshopLesson?.order ?? right.data.order)
     )
   return [...(overview ? [overview] : []), ...lessons]
 }
@@ -221,13 +200,13 @@ function workshopCounterpart(
   targetLanguage: string
 ): SampleGuideEntry | undefined {
   const currentKind = sampleGuideKind(current)
-  const currentLesson = sampleGuideWorkshopLesson(current)
+  const currentLessonId = current.data.workshopLesson?.id
 
   return guides.find((guide) => {
     if (guide.data.language !== targetLanguage || guide.data.family !== current.data.family) return false
     if (sampleGuideKind(guide) !== currentKind) return false
     if (currentKind !== 'workshop-lesson') return true
-    return sampleGuideWorkshopLesson(guide)?.id === currentLesson?.id
+    return guide.data.workshopLesson?.id === currentLessonId
   })
 }
 
@@ -251,14 +230,15 @@ export function sampleGuideSwitchPath(
   }
 
   if (!current.data.family) return undefined
-  const target = current.data.familyMetadata
-    ? workshopCounterpart(catalogGuides, current, targetLanguage)
-    : catalogGuides.find(
-        (guide) =>
-          guide.data.language === targetLanguage &&
-          guide.data.family === current.data.family &&
-          sampleGuideKind(guide) === sampleGuideKind(current)
-      )
+  const target =
+    sampleGuideKind(current) === 'sample'
+      ? catalogGuides.find(
+          (guide) =>
+            guide.data.language === targetLanguage &&
+            guide.data.family === current.data.family &&
+            sampleGuideKind(guide) === sampleGuideKind(current)
+        )
+      : workshopCounterpart(catalogGuides, current, targetLanguage)
   return target ? sampleGuidePath(target) : undefined
 }
 
@@ -286,12 +266,11 @@ function workshopSidebarItems(
     .filter((guide) => guide.data.language === currentGuide.data.language)
     .sort(
       (left, right) =>
-        (sampleGuideWorkshopLesson(left)?.order ?? left.data.order) -
-        (sampleGuideWorkshopLesson(right)?.order ?? right.data.order)
+        (left.data.workshopLesson?.order ?? left.data.order) - (right.data.workshopLesson?.order ?? right.data.order)
     )
 
   const overviewItems: WorkshopSidebarLink[] = overview ? [{ label: 'Overview', link: sampleGuidePath(overview) }] : []
-  const currentLesson = sampleGuideWorkshopLesson(currentGuide)
+  const currentLesson = sampleGuideWorkshopLesson(currentGuide, workshop)
   const currentSectionId = currentLesson
     ? (sampleGuideWorkshopSection(workshop, currentLesson)?.id ?? currentLesson.sectionId)
     : undefined
@@ -300,24 +279,23 @@ function workshopSidebarItems(
     : undefined
   const lessons = lessonGuides.map((guide, index) => ({
     section: (() => {
-      const lesson = sampleGuideWorkshopLesson(guide)
+      const lesson = sampleGuideWorkshopLesson(guide, workshop)
       if (!lesson) return undefined
       return sampleGuideWorkshopSection(workshop, lesson)?.title ?? lesson.section
     })(),
     sectionId: (() => {
-      const lesson = sampleGuideWorkshopLesson(guide)
+      const lesson = sampleGuideWorkshopLesson(guide, workshop)
       if (!lesson) return undefined
       return sampleGuideWorkshopSection(workshop, lesson)?.id ?? lesson.sectionId
     })(),
     item: {
-      label: lessonLabel(sampleGuideWorkshopLesson(guide) ?? workshop.metadata.lessons[index]!, index),
+      label: lessonLabel(sampleGuideWorkshopLesson(guide, workshop) ?? workshop.metadata.lessons[index]!, index),
       link: sampleGuidePath(guide),
     },
   }))
 
   if (workshop.metadata.sections) {
     const declaredSections = workshop.metadata.sections
-      .filter((section) => section.status === 'available')
       .map((section) => ({
         label: section.title,
         collapsed: currentSectionId !== section.id,
@@ -383,12 +361,28 @@ export function buildSampleGuideSidebar(guides: SampleGuideEntry[], currentGuide
   const currentWorkshop = sampleGuideWorkshopForGuide(guides, currentGuide)
   if (!currentWorkshop) return buildCategorySidebar(guides, currentGuide)
 
+  const moreExamples = sortSampleGuides(
+    standaloneSampleGuides(guides).filter((guide) => guide.data.language === currentGuide.data.language)
+  ).map((guide) => ({
+    label: guide.data.title,
+    link: sampleGuidePath(guide),
+  }))
+
   return [
     {
       label: currentWorkshop.metadata.title,
       collapsed: false,
       items: workshopSidebarItems(currentWorkshop, currentGuide),
     },
+    ...(moreExamples.length > 0
+      ? [
+          {
+            label: 'More examples',
+            collapsed: false,
+            items: moreExamples,
+          },
+        ]
+      : []),
   ]
 }
 

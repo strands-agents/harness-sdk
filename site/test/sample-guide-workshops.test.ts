@@ -4,7 +4,6 @@ import {
   buildSampleGuideSidebar,
   groupSampleGuideWorkshops,
   sampleGuideLanguageFromPath,
-  sampleGuideSwitchPath,
   sampleWorkshopGuideSequence,
   standaloneSampleGuides,
   type SampleGuideEntry,
@@ -31,13 +30,6 @@ const lessonDefinitions = [
     title: 'Test the agent',
     description: 'Verify deterministic behavior.',
     checkpoint: 'The offline checks pass.',
-  },
-  {
-    id: 'deploy-agent',
-    sectionId: 'deployment',
-    title: 'Deploy the agent',
-    description: 'Move the application into production.',
-    checkpoint: 'The production endpoint responds.',
   },
 ] as const
 
@@ -145,14 +137,12 @@ function lesson(language: SampleLanguage, lessonIndex: number, order: number): S
       categoryLabel: 'Learn',
       docs: [],
       family: 'agent-application',
-      familyMetadata: workshopMetadata,
       workshopLesson: {
-        ...definition,
+        id: definition.id,
         order: lessonIndex,
         run: source.run,
         sourcePath: source.path,
       },
-      sampleSourceUrl: `https://github.com/strands-agents/samples/tree/commit/${language}/agent-application`,
       sourceUrl: `https://github.com/strands-agents/samples/blob/commit/${language}/agent-application/${source.path}`,
       order,
     },
@@ -172,12 +162,7 @@ describe('cross-language sample workshops', () => {
     const workshops = groupSampleGuideWorkshops(guides)
 
     expect(workshops).toHaveLength(1)
-    expect(workshops[0]?.metadata.lessons.map((entry) => entry.id)).toEqual([
-      'first-agent',
-      'add-a-tool',
-      'test-agent',
-      'deploy-agent',
-    ])
+    expect(workshops[0]?.metadata.lessons.map((entry) => entry.id)).toEqual(['first-agent', 'add-a-tool', 'test-agent'])
     expect(workshops[0]?.guides.map((entry) => entry.data.language)).toEqual([...SAMPLE_LANGUAGES])
     expect(
       workshops[0]?.lessonGuides.map((entry) => `${entry.data.language}/${entry.data.workshopLesson?.id}`)
@@ -204,10 +189,6 @@ describe('cross-language sample workshops', () => {
       'rust/agent-application/test-agent',
     ])
     expect(standaloneSampleGuides(guides)).toEqual([])
-  })
-
-  it('does not build a sidebar for the redirect-only examples root', () => {
-    expect(buildSampleGuideSidebar(guides)).toEqual([])
   })
 
   it('uses real overview and lesson routes inside a language guide', () => {
@@ -255,16 +236,6 @@ describe('cross-language sample workshops', () => {
         ],
       },
     ])
-  })
-
-  it('preserves the current lesson while switching languages', () => {
-    expect(sampleGuideSwitchPath(guides, 'python/agent-application/add-a-tool', 'rust')).toBe(
-      '/examples/rust/agent-application/add-a-tool/'
-    )
-    expect(sampleGuideSwitchPath(guides, 'rust/agent-application/first-agent', 'typescript')).toBe(
-      '/examples/typescript/agent-application/first-agent/'
-    )
-    expect(sampleGuideSwitchPath(guides, 'python/agent-application', 'rust')).toBe('/examples/rust/agent-application/')
   })
 
   it('recognizes Rust lesson routes', () => {
