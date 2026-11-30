@@ -9,7 +9,7 @@ import {
   LANGUAGE_STORAGE_KEY,
   SAMPLE_LANGUAGE_STORAGE_KEY,
 } from '../src/util/language-preference'
-import { pathWithBase } from '../src/util/links'
+import { pathWithBase, previewVersionedHref } from '../src/util/links'
 import {
   buildSampleGuideSidebar,
   groupSampleGuideCategories,
@@ -182,8 +182,12 @@ function configuredPathWithBase(value: string): string {
   return `${base}${normalizedValue}`
 }
 
+function renderedPathWithBase(value: string): string {
+  return previewVersionedHref(configuredPathWithBase(value))
+}
+
 function sampleGuideHref(guide: SampleGuideEntry): string {
-  return configuredPathWithBase(sampleGuidePath(guide))
+  return renderedPathWithBase(sampleGuidePath(guide))
 }
 
 function normalizeText(value: string | undefined): string {
@@ -193,7 +197,7 @@ function normalizeText(value: string | undefined): string {
 function configuredLinks(items: unknown[]): string[] {
   return items.flatMap((item) => {
     const entry = item as { link?: string; items?: unknown[] }
-    if (entry.link) return [configuredPathWithBase(entry.link)]
+    if (entry.link) return [renderedPathWithBase(entry.link)]
     return entry.items ? configuredLinks(entry.items) : []
   })
 }
@@ -233,9 +237,7 @@ function expectLanguageToggle(
     const option = toggle?.querySelector(`[data-lang="${label}"]`)
     expect(option, `${current.id}/${language}`).not.toBeNull()
     expect(option?.hasAttribute('disabled')).toBe(current.data.language !== language && switchTarget === undefined)
-    expect(option?.getAttribute('data-switch-href')).toBe(
-      switchTarget ? configuredPathWithBase(switchTarget) : undefined
-    )
+    expect(option?.getAttribute('data-switch-href')).toBe(switchTarget ? renderedPathWithBase(switchTarget) : undefined)
   }
 }
 
@@ -426,7 +428,7 @@ describe('generated sample guide pages', () => {
       .filter((pathname) => pathname.startsWith(exampleRoot) && pathname !== exampleRoot)
       .sort()
 
-    expect(sitemapGuidePaths).toEqual(guides.map(sampleGuideHref).sort())
+    expect(sitemapGuidePaths).toEqual(guides.map((guide) => configuredPathWithBase(sampleGuidePath(guide))).sort())
   })
 
   it('renders fenced code with Expressive Code', () => {

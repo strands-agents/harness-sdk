@@ -7,7 +7,7 @@ import {
   LANGUAGE_STORAGE_KEY,
   SAMPLE_LANGUAGE_STORAGE_KEY,
 } from '../util/language-preference'
-import { pathWithBase } from '../util/links'
+import { pathWithBase, previewVersionedHref } from '../util/links'
 import {
   groupSampleGuideWorkshops,
   sampleGuideKind,
@@ -24,7 +24,7 @@ const entryGuides =
 const targetByLanguage = Object.fromEntries(
   SAMPLE_LANGUAGES.map((language) => {
     const guide = entryGuides.find((entry) => entry.data.language === language)
-    return [language, guide ? pathWithBase(sampleGuidePath(guide)) : undefined]
+    return [language, guide ? previewVersionedHref(pathWithBase(sampleGuidePath(guide))) : undefined]
   })
 )
 const defaultLanguage = DEFAULT_LANGUAGE_LABEL.toLowerCase()
