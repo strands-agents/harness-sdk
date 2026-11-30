@@ -87,7 +87,8 @@ Each constraint takes one of `bound` (a number, by position or keyword), `baseli
 During the search, constraints only rank: candidates likely to meet every constraint come
 first, and the others become parents only when none is likely to meet them. At the end,
 only a candidate that meets every constraint on validation can be the champion, and
-"meets" means the model puts the chance of meeting it at 90% or more. When no candidate
+"meets" means the model puts the chance of meeting it, P(met), at `feasibility_threshold`
+or more (0.9 by default; `--feasibility-threshold` on the command line). When no candidate
 qualifies, your current agent stays the champion.
 
 ### Set a limit from your current agent
@@ -105,10 +106,12 @@ until a candidate meets it, the search ranks candidates by how far they miss it 
 ignores the objective, and when none meets it on validation, your current agent stays the
 champion though it misses the limit too. To raise a score, put it in the objective.
 
-Leave room for noise. Because "meets" means a 90% chance, a limit at your current agent's
-score, or within its noise, is met by your current agent only about half the time, and a
-candidate has to be clearly better to count. The optimizer warns at setup when a limit
-sits within your current agent's noise, or when your current agent misses it.
+Leave room for noise. A limit at your current agent's score gives it a P(met) of about
+0.5, below the threshold, so the model counts it as missing the limit, and a candidate has
+to score clearly above the limit to reach the threshold. A limit within your current
+agent's noise of its score has the same problem, to a lesser degree. The optimizer warns
+at setup when a limit sits within your current agent's noise, or when your current agent
+misses it.
 
 Prefer a constraint over a cost term when you have a hard limit. A weighted cost term buys
 quality with tokens at a fixed rate; a constraint says "never above this".
