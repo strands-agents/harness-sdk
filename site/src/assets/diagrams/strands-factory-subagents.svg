@@ -1,4 +1,4 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 316" width="720" height="316">
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 720 296" width="720" height="296">
   <!-- Type: Fan-out. Story: one orchestrator fans work out to subagents that are built the same way, each on the model tier the task needs. -->
   <defs>
     <marker id="arrow" viewBox="0 0 8 6" markerWidth="8" markerHeight="6" refX="7" refY="3" orient="auto" markerUnits="userSpaceOnUse">
@@ -32,6 +32,4 @@
   <text class="dg-name" x="500" y="233" text-anchor="middle">Reproduce the bug</text>
   <text class="dg-sub" x="500" y="251" text-anchor="middle">advanced tier: the strongest model, maximum effort</text>
 
-  <!-- Note -->
-  <text class="dg-note" x="16" y="304">Every subagent is built by the same code as the orchestrator, one level deep.</text>
 </svg>
