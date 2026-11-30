@@ -93,22 +93,22 @@ qualifies, your current agent stays the champion.
 
 ### Set a limit from your current agent
 
-A limit set from your current agent comes from its mean on the train cases once it's
-scored, for the search, and again from its mean on the validation cases, for the final
-pick, so the champion is compared with your current agent on the same cases. The run's
-summary shows each limit it set, such as
+The search sets the limit from your current agent's mean on the train cases. The final
+pick sets it again from its mean on the validation cases, so the champion is compared with
+your current agent on the same cases. The run's summary shows each limit it set, such as
 `HelpfulnessEvaluator >= 0.75 (baseline 0.8 - 0.05)`, with an `On validation:` line when
 the final pick's limit differs.
 
 A constraint keeps the champion from getting worse; it doesn't make the search raise a
-score. A fixed limit above what your current agent scores today becomes a target instead:
-until a candidate meets it, the search ranks candidates by how far they miss it and
-ignores the objective, and when none meets it on validation, your current agent stays the
-champion though it misses the limit too. To raise a score, put it in the objective.
+score. A limit your current agent misses today, whether fixed or set from it like
+`baseline+0.1`, becomes a target instead: until a candidate meets it, the search ranks
+candidates by how far they miss it and ignores the objective, and when none meets it on
+validation, your current agent stays the champion though it misses the limit too. To raise
+a score, put it in the objective.
 
 Leave room for noise. A limit at your current agent's score gives it a P(met) of about
 0.5, below the threshold, so the model counts it as missing the limit, and a candidate has
-to score clearly above the limit to reach the threshold. A limit within your current
+to clear the limit by a margin to reach the threshold. A limit within your current
 agent's noise of its score has the same problem, to a lesser degree. The optimizer warns
 at setup when a limit sits within your current agent's noise, or when your current agent
 misses it.
@@ -218,9 +218,11 @@ strands-evals optimize run experiment.json --agent agent.py:create_agent \
 ```
 
 Several `--objective` flags make a weighted sum; add `--pareto` for a front. A
-`--constraint` limit can be set from your current agent as `baseline-D`, `baseline+D`, or
-`baseline*R`, such as `'tokens<=baseline*1.2'`. Run `strands-evals optimize run --help`
-for every flag.
+`--constraint` limit can be set from your current agent as `baseline`, `baseline-D`,
+`baseline+D`, or `baseline*R`, such as `'tokens<=baseline*1.2'`; `baseline` alone puts the
+limit at today's score, which needs room for noise (see
+[Set a limit from your current agent](#set-a-limit-from-your-current-agent)). Run
+`strands-evals optimize run --help` for every flag.
 
 To keep a long command in a file, see
 [Save a command as a run file](entry_routes.md#save-a-command-as-a-run-file).
