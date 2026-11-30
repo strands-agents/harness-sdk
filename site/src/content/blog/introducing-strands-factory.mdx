@@ -56,7 +56,7 @@ Sessions are durable. Each GitHub issue or pull request, Slack thread and web ch
 
 We run the agent and the sandbox as two separate runtimes. The agent runtime holds the agent's credentials and state: the GitHub token, the configuration secret, sessions and memory. It has no shell. Every command the model writes runs in the [sandbox runtime](https://github.com/strands-agents/devtools/blob/main/strands-factory/docs/operations.md#the-sandbox), which has a shell, git and a workspace. That's where the agent runs code it didn't write, such as a repository's build scripts or a package it installs. Because the credentials and state live in the other runtime, nothing running in the sandbox can read the GitHub token or change the agent's sessions and memory. If no sandbox is configured, the agent refuses to start instead of running commands next to its credentials.
 
-Keeping the credentials out of the sandbox also means we can give it a large disk, open internet access and model access.
+Keeping the credentials out of the sandbox also means we can give it a large disk, internet access and model access.
 
 ## A large, persistent sandbox
 
@@ -64,7 +64,7 @@ A maintainer's work means cloning large repositories, installing toolchains, bui
 
 Our sandbox started as a microVM. Builds kept running out of disk. We moved it to [AgentCore Runtime instances](https://aws.amazon.com/blogs/aws/runtime-instances-persistent-compute-for-production-ai-agents-on-amazon-bedrock-agentcore/), persistent EC2 instances that Amazon Bedrock AgentCore Runtime manages. Each session gets its own instance with a 40 GiB encrypted volume that persists between turns. The Rust build needed that space: one debug build of the Strands Harness in Rust writes about 5 GB of build artifacts before any test runs.
 
-The sandbox also has open internet access, because builds need `git clone`, `pip install` and `npm ci`. In our deployment it can also call models on Amazon Bedrock, because we build agents and their tests need a model. We accept both because the credentials live in the agent runtime. The sandbox never gets the agent's GitHub token. If it needs to push branches, you can give it a separate git token limited to the repositories you pick.
+The sandbox also has internet access, because builds need `git clone`, `pip install` and `npm ci`. In our deployment it can also call models on Amazon Bedrock, because we build agents and their tests need a model. We accept both because the credentials live in the agent runtime. The sandbox never gets the agent's GitHub token. If it needs to push branches, you can give it a separate git token limited to the repositories you pick.
 
 ## An outside contributor on GitHub
 
