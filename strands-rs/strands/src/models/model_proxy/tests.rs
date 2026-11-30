@@ -645,3 +645,205 @@ mod deferred_tools {
         );
     }
 }
+
+mod unaccepted_media {
+    use super::*;
+    use crate::types::{
+        AudioBlock, AudioFormat, AudioSource, DocumentBlock, DocumentFormat, DocumentSource, ImageBlock, ImageFormat,
+        ImageSource, TextBlock, ToolResultStatus, VideoBlock, VideoFormat, VideoSource,
+    };
+
+    const DOCX: &str = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+
+    fn image(format: ImageFormat) -> ImageBlock {
+        ImageBlock::new(format, ImageSource::Bytes(vec![1]))
+    }
+
+    fn docx() -> DocumentBlock {
+        DocumentBlock::new("report", DocumentFormat::Docx, DocumentSource::Bytes(vec![1]))
+    }
+
+    fn mp4() -> VideoBlock {
+        VideoBlock::new(VideoFormat::Mp4, VideoSource::Bytes(vec![1]))
+    }
+
+    fn accepting(accepted: Option<&[&str]>) -> MockModel {
+        let model = MockModel::new().with_turn("ok");
+        if let Some(accepted) = accepted {
+            with_capabilities(
+                &model,
+                ModelCapabilities {
+                    accepted_mime_types: Some(accepted.iter().map(|&t| t.to_owned()).collect()),
+                    ..ModelCapabilities::default()
+                },
+            );
+        }
+        model
+    }
+
+    async fn sent_to(messages: Vec<Message>, accepted: Option<&[&str]>) -> Vec<Message> {
+        let model = accepting(accepted);
+        drain(&model, request(messages), None).await.unwrap();
+        model.requests()[0].messages.clone()
+    }
+
+    #[tokio::test]
+    async fn sends_a_text_in_place_of_each_media_block_the_model_does_not_accept_in_messages_and_tool_results() {
+        let messages = vec![
+            Message::new(
+                Role::User,
+                vec![
+                    text("look"),
+                    ContentBlock::Image(image(ImageFormat::Png)),
+                    ContentBlock::Image(image(ImageFormat::Gif)),
+                    ContentBlock::Document(docx()),
+                ],
+            )
+            .with_tracking_id("msg-1"),
+            Message::new(
+                Role::User,
+                vec![ContentBlock::ToolResult(ToolResultBlock::new(
+                    "t-1",
+                    ToolResultStatus::Success,
+                    vec![
+                        ToolResultContent::Video(mp4()),
+                        ToolResultContent::Image(image(ImageFormat::Png)),
+                    ],
+                ))],
+            )
+            .with_tracking_id("msg-2"),
+        ];
+        assert_eq!(
+            sent_to(messages, Some(&["image/png", "application/pdf"])).await,
+            vec![
+                Message::new(
+                    Role::User,
+                    vec![
+                        text("look"),
+                        ContentBlock::Image(image(ImageFormat::Png)),
+                        text("[image omitted: this model can't read image/gif]"),
+                        text(&format!("[document \"report\" omitted: this model can't read {DOCX}]")),
+                    ],
+                )
+                .with_tracking_id("msg-1"),
+                Message::new(
+                    Role::User,
+                    vec![ContentBlock::ToolResult(ToolResultBlock::new(
+                        "t-1",
+                        ToolResultStatus::Success,
+                        vec![
+                            ToolResultContent::text("[video omitted: this model can't read video/mp4]"),
+                            ToolResultContent::Image(image(ImageFormat::Png)),
+                        ],
+                    ))],
+                )
+                .with_tracking_id("msg-2"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn passes_a_message_through_unchanged_when_the_model_accepts_all_of_its_media() {
+        let message = Message::new(
+            Role::User,
+            vec![ContentBlock::Image(image(ImageFormat::Png)), ContentBlock::Video(mp4())],
+        );
+        assert_eq!(
+            sent_to(vec![message.clone()], Some(&["image/*", "video/*"])).await,
+            vec![message]
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_every_block_to_a_model_without_an_accepted_list() {
+        let message = Message::new(
+            Role::User,
+            vec![
+                ContentBlock::Image(image(ImageFormat::Gif)),
+                ContentBlock::Document(docx()),
+                ContentBlock::Video(mp4()),
+            ],
+        );
+        assert_eq!(sent_to(vec![message.clone()], None).await, vec![message]);
+    }
+
+    #[tokio::test]
+    async fn counts_the_placeholder_it_would_send() {
+        let model = Arc::new(CountingModel::default());
+        with_capabilities(
+            &model.inner,
+            ModelCapabilities {
+                accepted_mime_types: Some(vec!["image/png".to_owned()]),
+                ..ModelCapabilities::default()
+            },
+        );
+        let messages = vec![Message::new(
+            Role::User,
+            vec![ContentBlock::Image(image(ImageFormat::Gif))],
+        )];
+        ModelProxy::new(model.clone())
+            .count_tokens(&messages, CountTokensOptions::default())
+            .await
+            .unwrap();
+        assert_eq!(
+            model.counted.lock().unwrap()[0].0[0].content,
+            vec![text("[image omitted: this model can't read image/gif]")]
+        );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_tool_result_error_and_status() {
+        let failed = ToolResultBlock::new(
+            "t-1",
+            ToolResultStatus::Error,
+            vec![ToolResultContent::Image(image(ImageFormat::Gif))],
+        )
+        .with_error(Error::other("boom"));
+        let sent = sent_to(
+            vec![Message::new(Role::User, vec![ContentBlock::ToolResult(failed)])],
+            Some(&[]),
+        )
+        .await;
+        let ContentBlock::ToolResult(result) = &sent[0].content[0] else {
+            panic!("expected a tool result");
+        };
+        assert_eq!(result.status, ToolResultStatus::Error);
+        assert_eq!(result.error.as_ref().map(ToString::to_string).as_deref(), Some("boom"));
+        assert_eq!(
+            result.content,
+            vec![ToolResultContent::Text(TextBlock::new(
+                "[image omitted: this model can't read image/gif]"
+            ))]
+        );
+    }
+
+    #[tokio::test]
+    async fn replaces_audio_by_its_audio_type() {
+        let audio = AudioBlock::new(AudioFormat::Mp3, AudioSource::Bytes(vec![1]));
+        let sent = sent_to(
+            vec![Message::new(Role::User, vec![ContentBlock::Audio(audio)])],
+            Some(&["image/*"]),
+        )
+        .await;
+        assert_eq!(
+            sent[0].content,
+            vec![text("[audio omitted: this model can't read audio/mp3]")]
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_only_text_to_a_text_only_model() {
+        let sent = sent_to(
+            vec![Message::new(
+                Role::User,
+                vec![ContentBlock::Image(image(ImageFormat::Png))],
+            )],
+            Some(&[]),
+        )
+        .await;
+        assert_eq!(
+            sent[0].content,
+            vec![text("[image omitted: this model can't read image/png]")]
+        );
+    }
+}

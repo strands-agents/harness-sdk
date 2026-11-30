@@ -482,6 +482,26 @@ mod injected_blocks {
     }
 
     #[tokio::test]
+    async fn receives_a_json_document_through_the_proxy_which_it_sends_as_text() {
+        let client = MockClient::capture();
+        let provider = model(&client, config().model_id("claude-sonnet-4-6").build());
+        let json = DocumentBlock::new(
+            "data",
+            DocumentFormat::Json,
+            DocumentSource::Text(r#"{"a": 1}"#.to_owned()),
+        );
+        let prepared = crate::models::model_proxy::prepare_request_for(
+            &provider,
+            super::request(vec![user(vec![ContentBlock::Document(json)])]),
+        );
+        let _ = collect(&provider, prepared).await;
+        assert_eq!(
+            client.last()["messages"],
+            json!([{"role": "user", "content": [{"type": "text", "text": r#"{"a": 1}"#}]}])
+        );
+    }
+
+    #[tokio::test]
     async fn leaves_cleared_injected_blocks_out_of_the_token_estimate() {
         let provider = model(&MockClient::capture(), config().model_id("claude-opus-5-5").build());
         let conversation = |first: Message| {

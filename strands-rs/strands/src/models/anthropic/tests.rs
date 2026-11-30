@@ -416,6 +416,81 @@ mod info {
         }
     }
 
+    const SENDABLE: [&str; 11] = [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "application/pdf",
+        "text/csv",
+        "text/html",
+        "text/markdown",
+        "text/plain",
+        "application/json",
+        "application/xml",
+    ];
+
+    fn accepted(info: &ModelInfo) -> Vec<&str> {
+        info.capabilities
+            .accepted_mime_types
+            .iter()
+            .flatten()
+            .map(String::as_str)
+            .collect()
+    }
+
+    #[test]
+    fn keeps_only_the_listed_types_it_sends() {
+        let docx = "application/vnd.openxmlformats-officedocument.wordprocessingml.document";
+        assert!(accepts_mime_type(&lookup_model_info("claude-sonnet-4-6"), docx));
+        let info = info_of(config().model_id("claude-sonnet-4-6").build());
+        assert_eq!(accepted(&info), SENDABLE);
+        assert!(!accepts_mime_type(&info, docx));
+    }
+
+    #[test]
+    fn narrows_wildcards_to_the_types_it_sends() {
+        for model_id in ["claude-sonnet-4-20250514", "claude-mythos-preview"] {
+            let shared = lookup_model_info(model_id);
+            assert!(
+                accepts_mime_type(&shared, "application/msword") || accepts_mime_type(&shared, "video/mp4"),
+                "{model_id}"
+            );
+            let info = info_of(config().model_id(model_id).build());
+            for mime_type in accepted(&info) {
+                assert!(SENDABLE.contains(&mime_type), "{model_id}: {mime_type}");
+            }
+            assert!(!accepts_mime_type(&info, "application/msword"), "{model_id}");
+            assert!(!accepts_mime_type(&info, "video/mp4"), "{model_id}");
+        }
+    }
+
+    #[test]
+    fn reports_the_types_it_sends_when_the_shared_data_has_no_list() {
+        assert_eq!(
+            lookup_model_info("claude-3-opus-20240229")
+                .capabilities
+                .accepted_mime_types,
+            None
+        );
+        let info = info_of(config().model_id("claude-3-opus-20240229").build());
+        assert_eq!(accepted(&info), SENDABLE);
+        assert!(!accepts_mime_type(&info, "video/mp4"));
+    }
+
+    #[test]
+    fn lets_the_model_info_config_set_the_accepted_types() {
+        let override_info = ModelInfo {
+            capabilities: ModelCapabilities {
+                accepted_mime_types: Some(vec!["application/msword".to_owned()]),
+                ..Default::default()
+            },
+            ..Default::default()
+        };
+        let info = info_of(config().model_id("claude-sonnet-4-6").model_info(override_info).build());
+        assert_eq!(accepted(&info), ["application/msword"]);
+    }
+
     #[test]
     fn lets_the_model_info_config_turn_temporary_messages_off() {
         let override_info = ModelInfo {

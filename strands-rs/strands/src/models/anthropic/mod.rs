@@ -66,7 +66,7 @@ use self::format::{FormatOptions, Formatter, from_last_compaction, is_tool_force
 use self::stream::{MessageAccumulator, ResponseState, UsageCounters, format_compaction_usage, stream_usage};
 use super::defaults::{MODEL_DEFAULTS, default_max_tokens_warning_message, default_model_warning_message};
 use super::http::{HttpError, RedactedHeaders, read_env};
-use super::model_info::lookup_model_info;
+use super::model_info::{accepts_mime_type, lookup_model_info};
 use super::native_output::to_native_output_schema;
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
 use super::streaming::{ModelMessageStopEvent, ModelMetadataEvent, ModelStreamEvent, Usage};
@@ -542,13 +542,43 @@ fn resolve(config: &AnthropicModelConfig) -> AnthropicModelConfig {
 
 /// The model info: the shared data and the base layers, temporary messages and native deferred
 /// tools back on for the models the shared data lists, and the user's override on top.
+/// The media types this provider's formatter sends; it fails on any other media block.
+const SENDABLE_MIME_TYPES: [&str; 9] = [
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "text/csv",
+    "text/html",
+    "text/markdown",
+    "text/plain",
+];
+
+/// The shared model info's accepted media types narrowed to those this provider sends, plus JSON
+/// and XML, which go out as text, when the model reads text.
+fn sendable_mime_types(shared: &ModelInfo) -> Vec<String> {
+    let as_text: &[&str] = if accepts_mime_type(shared, "text/plain") {
+        &["application/json", "application/xml"]
+    } else {
+        &[]
+    };
+    SENDABLE_MIME_TYPES
+        .into_iter()
+        .filter(|mime_type| accepts_mime_type(shared, mime_type))
+        .chain(as_text.iter().copied())
+        .map(str::to_owned)
+        .collect()
+}
+
 fn model_info_of(config: &AnthropicModelConfig) -> ModelInfo {
     let resolved = resolve(config).to_base();
-    let shared = lookup_model_info(model_id_of(config)).capabilities;
+    let shared = lookup_model_info(model_id_of(config));
     let provider = ModelInfo {
         capabilities: ModelCapabilities {
-            temporary_messages: shared.temporary_messages,
-            deferred_tool_loading: shared.deferred_tool_loading,
+            temporary_messages: shared.capabilities.temporary_messages,
+            deferred_tool_loading: shared.capabilities.deferred_tool_loading,
+            accepted_mime_types: Some(sendable_mime_types(&shared)),
             ..ModelCapabilities::default()
         },
         ..ModelInfo::default()

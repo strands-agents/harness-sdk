@@ -14,10 +14,11 @@ use std::sync::{Arc, Mutex, PoisonError};
 use serde_json::json;
 
 use super::model::{CountTokensOptions, Model, ModelRequest, latest_user_index};
-use super::model_info::DeferredToolLoading;
+use super::model_info::{DeferredToolLoading, ModelInfo, accepts_mime_type};
 use super::tool_references::{has_tool_references, with_tool_reference_schemas, with_tool_reference_text};
 use crate::agent::{InvocationContext, LocalAgent};
 use crate::error::Result;
+use crate::mime::{to_mime_type, wire_name};
 use crate::models::streaming::Usage;
 use crate::tools::LOAD_TOOLS_TOOL_NAME;
 use crate::types::{ContentBlock, Message, TextBlock, ToolResultBlock, ToolResultContent, ToolSpec};
@@ -178,7 +179,9 @@ pub(crate) async fn count_request_tokens(agent: &LocalAgent, messages: &[Message
 }
 
 fn prepare_for<M: Model + ?Sized>(model: &M, messages: Vec<Message>, tool_specs: &[ToolSpec]) -> Rendered {
-    let capabilities = model.model_info().capabilities;
+    let info = model.model_info();
+    let messages = with_unaccepted_media_omitted(messages, &info);
+    let capabilities = info.capabilities;
     let messages = with_summary_text(messages, capabilities.server_side_summary == Some(true));
     let messages =
         if has_tool_references(&messages) && capabilities.deferred_tool_loading != Some(DeferredToolLoading::Native) {
@@ -194,6 +197,88 @@ fn prepare_for<M: Model + ?Sized>(model: &M, messages: Vec<Message>, tool_specs:
         };
     }
     render_injected_blocks(messages)
+}
+
+/// Replaces each image, document, video or audio block the model doesn't accept, in a message or
+/// a tool result, with a text saying it was omitted, so the model knows something was there and
+/// the provider doesn't reject the request. A model without an accepted list gets every block.
+fn with_unaccepted_media_omitted(messages: Vec<Message>, info: &ModelInfo) -> Vec<Message> {
+    if info.capabilities.accepted_mime_types.is_none() {
+        return messages;
+    }
+    messages
+        .into_iter()
+        .map(|mut message| {
+            for block in &mut message.content {
+                omit_unaccepted_media(block, info);
+            }
+            message
+        })
+        .collect()
+}
+
+fn omit_unaccepted_media(block: &mut ContentBlock, info: &ModelInfo) {
+    if let ContentBlock::ToolResult(result) = block {
+        for content in &mut result.content {
+            if let Some(text) = media_of_tool_result(content).and_then(|media| omitted_text(&media, info)) {
+                *content = ToolResultContent::text(text);
+            }
+        }
+        return;
+    }
+    if let Some(text) = media_of_block(block).and_then(|media| omitted_text(&media, info)) {
+        *block = ContentBlock::Text(TextBlock::new(text));
+    }
+}
+
+/// A media block's kind, MIME type and, for a document, its name.
+struct Media<'a> {
+    kind: &'static str,
+    mime_type: Option<String>,
+    name: Option<&'a str>,
+}
+
+fn media_of_block(block: &ContentBlock) -> Option<Media<'_>> {
+    match block {
+        ContentBlock::Image(image) => Some(media("image", mime_of(image.format), None)),
+        ContentBlock::Document(document) => Some(media("document", mime_of(document.format), Some(&document.name))),
+        ContentBlock::Video(video) => Some(media("video", mime_of(video.format), None)),
+        ContentBlock::Audio(audio) => Some(media("audio", Some(format!("audio/{}", wire_name(audio.format))), None)),
+        _ => None,
+    }
+}
+
+fn media_of_tool_result(content: &ToolResultContent) -> Option<Media<'_>> {
+    match content {
+        ToolResultContent::Image(image) => Some(media("image", mime_of(image.format), None)),
+        ToolResultContent::Document(document) => {
+            Some(media("document", mime_of(document.format), Some(&document.name)))
+        }
+        ToolResultContent::Video(video) => Some(media("video", mime_of(video.format), None)),
+        _ => None,
+    }
+}
+
+fn media<'a>(kind: &'static str, mime_type: Option<String>, name: Option<&'a str>) -> Media<'a> {
+    Media { kind, mime_type, name }
+}
+
+fn mime_of(format: impl serde::Serialize) -> Option<String> {
+    to_mime_type(&wire_name(format)).map(str::to_owned)
+}
+
+/// The text sent in place of media the model doesn't accept; `None` when it accepts it.
+fn omitted_text(media: &Media<'_>, info: &ModelInfo) -> Option<String> {
+    let mime_type = media.mime_type.as_deref()?;
+    if accepts_mime_type(info, mime_type) {
+        return None;
+    }
+    tracing::debug!("mime_type=<{mime_type}> | model does not accept media type, sending a placeholder text");
+    let name = media.name.map(|name| format!(" \"{name}\"")).unwrap_or_default();
+    Some(format!(
+        "[{}{name} omitted: this model can't read {mime_type}]",
+        media.kind
+    ))
 }
 
 fn with_summary_text(messages: Vec<Message>, server_side_summary: bool) -> Vec<Message> {

@@ -1,8 +1,7 @@
 //! Formatting helpers both OpenAI adapters share.
 
-use serde::Serialize;
-
 use crate::mime::to_mime_type;
+pub(super) use crate::mime::wire_name;
 use crate::models::model::is_js_whitespace;
 use crate::types::media::base64_bytes;
 use crate::types::{ContentBlock, DocumentSource, ImageBlock, ImageSource, JsonObject, JsonValue, ToolResultContent};
@@ -17,14 +16,6 @@ pub(super) fn warn_managed_params(params: Option<&JsonObject>, managed: &[&str])
             );
         }
     }
-}
-
-/// The wire name of a serialized enum value, such as an image format.
-pub(super) fn wire_name(value: impl Serialize) -> String {
-    serde_json::to_value(value)
-        .ok()
-        .and_then(|value| value.as_str().map(str::to_owned))
-        .unwrap_or_default()
 }
 
 /// A `data:<mime>;base64,<payload>` URL for bytes in `format`, with `fallback_kind/<format>` as the

@@ -75,12 +75,16 @@ fn lookup(table: &[(&str, &'static str)], key: &str) -> Option<&'static str> {
 }
 
 /// The MIME type of a media format, case-insensitively.
-#[allow(
-    dead_code,
-    reason = "only providers format media blocks with it; unused without provider features"
-)]
 pub(crate) fn to_mime_type(format: &str) -> Option<&'static str> {
     lookup(&TO_MIME_TYPE, format)
+}
+
+/// The wire name of a serialized enum value, such as an image format.
+pub(crate) fn wire_name(value: impl serde::Serialize) -> String {
+    serde_json::to_value(value)
+        .ok()
+        .and_then(|value| value.as_str().map(str::to_owned))
+        .unwrap_or_default()
 }
 
 /// The canonical media format of a MIME type, case-insensitively.

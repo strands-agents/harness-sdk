@@ -93,6 +93,12 @@ pub struct ModelCapabilities {
     /// [`Model::model_info`]: crate::models::Model::model_info
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub deferred_tool_loading: Option<DeferredToolLoading>,
+    /// MIME types the model and provider take in the media blocks of a user message; an empty list
+    /// when they take only text, `None` for every type. An entry matches a type exactly
+    /// (`image/png`) or by its `type/*`; case and `; parameters` are ignored. A wildcard can also
+    /// mean the kind isn't verified. Tool results can take fewer.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accepted_mime_types: Option<Vec<String>>,
 }
 
 impl ModelCapabilities {
@@ -110,6 +116,9 @@ impl ModelCapabilities {
         self.server_side_summary = other.server_side_summary.or(self.server_side_summary);
         self.temporary_messages = other.temporary_messages.or(self.temporary_messages);
         self.deferred_tool_loading = other.deferred_tool_loading.or(self.deferred_tool_loading);
+        if other.accepted_mime_types.is_some() {
+            self.accepted_mime_types.clone_from(&other.accepted_mime_types);
+        }
     }
 }
 
@@ -369,6 +378,26 @@ pub(crate) fn lookup_system_prompt_placement(model_id: &str) -> Option<SystemPro
     provider_capabilities(model_id)?.system_prompt_placement
 }
 
+/// Whether a model takes a MIME type in a user message, by its `accepted_mime_types`: true when
+/// the list names the type or its `type/*`, or when the model has no list. Parameters
+/// (`; charset=utf-8`) are ignored.
+pub(crate) fn accepts_mime_type(info: &ModelInfo, mime_type: &str) -> bool {
+    let Some(accepted) = &info.capabilities.accepted_mime_types else {
+        return true;
+    };
+    let essence = mime_type
+        .split(';')
+        .next()
+        .unwrap_or_default()
+        .trim()
+        .to_ascii_lowercase();
+    let wildcard = format!("{}/*", essence.split('/').next().unwrap_or_default());
+    accepted.iter().any(|entry| {
+        let entry = entry.to_ascii_lowercase();
+        entry == essence || entry == wildcard
+    })
+}
+
 /// What the shared model info data knows about a model; empty when it knows nothing.
 pub(crate) fn lookup_model_info(model_id: &str) -> ModelInfo {
     ModelInfo::merge([lookup_model(model_id)])
@@ -387,6 +416,32 @@ mod tests {
 
     use super::*;
     use crate::types::JsonValue;
+
+    const CLAUDE_MIME_TYPES: [&str; 13] = [
+        "image/png",
+        "image/jpeg",
+        "image/gif",
+        "image/webp",
+        "application/pdf",
+        "text/csv",
+        "application/msword",
+        "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        "application/vnd.ms-excel",
+        "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+        "text/html",
+        "text/plain",
+        "text/markdown",
+    ];
+    const NOVA_VIDEO_MIME_TYPES: [&str; 8] = [
+        "video/x-flv",
+        "video/x-matroska",
+        "video/quicktime",
+        "video/mpeg",
+        "video/mp4",
+        "video/3gpp",
+        "video/webm",
+        "video/x-ms-wmv",
+    ];
 
     fn base() -> ModelInfo {
         ModelInfo {
@@ -442,6 +497,70 @@ mod tests {
             json!({"stateful": false, "promptCaching": "unsupported"})
         );
         assert_eq!(merged.limits.context_window, Some(2));
+    }
+
+    #[test]
+    fn keeps_an_empty_accepted_list_as_known() {
+        let first = ModelInfo::builder()
+            .capabilities(
+                ModelCapabilities::builder()
+                    .accepted_mime_types(vec!["image/png".to_owned()])
+                    .build(),
+            )
+            .build();
+        let second = ModelInfo::builder()
+            .capabilities(ModelCapabilities::builder().accepted_mime_types(Vec::new()).build())
+            .build();
+        let merged = ModelInfo::merge([Some(&first), Some(&second)]);
+        assert_eq!(merged.capabilities.accepted_mime_types, Some(Vec::new()));
+    }
+
+    #[test]
+    fn accepts_mime_types_by_the_accepted_list() {
+        let cases: [(Option<&[&str]>, &str, bool); 9] = [
+            (None, "application/x-anything", true),
+            (Some(&[]), "image/png", false),
+            (Some(&["image/png"]), "image/png", true),
+            (Some(&["image/png"]), "IMAGE/PNG", true),
+            (Some(&["Image/PNG"]), "image/png", true),
+            (Some(&["text/plain"]), "text/plain; charset=utf-8", true),
+            (Some(&["image/png"]), "image/jpeg", false),
+            (Some(&["video/*"]), "video/mp4", true),
+            (Some(&["video/*"]), "audio/mp4", false),
+        ];
+        for (accepted, mime_type, expected) in cases {
+            let info = ModelInfo {
+                capabilities: ModelCapabilities {
+                    accepted_mime_types: accepted.map(|types| types.iter().map(|&t| t.to_owned()).collect()),
+                    ..Default::default()
+                },
+                ..Default::default()
+            };
+            assert_eq!(
+                accepts_mime_type(&info, mime_type),
+                expected,
+                "{accepted:?} {mime_type}"
+            );
+        }
+    }
+
+    fn assert_mime_type_list(value: &JsonValue, label: &str) {
+        let types: Vec<&str> = value.as_array().unwrap().iter().map(|t| t.as_str().unwrap()).collect();
+        let unique: std::collections::HashSet<&str> = types.iter().copied().collect();
+        assert_eq!(unique.len(), types.len(), "{label}");
+        for mime_type in types {
+            let (kind, subtype) = mime_type.split_once('/').unwrap_or_default();
+            assert!(
+                ["image", "video", "audio", "application", "text"].contains(&kind),
+                "{label}: {mime_type}"
+            );
+            let subtype_ok = subtype == "*"
+                || (!subtype.is_empty()
+                    && subtype
+                        .chars()
+                        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || ".+-".contains(c)));
+            assert!(subtype_ok, "{label}: {mime_type}");
+        }
     }
 
     #[test]
@@ -549,6 +668,7 @@ mod tests {
                     "serverSideSummary": true,
                     "temporaryMessages": true,
                     "deferredToolLoading": "native",
+                    "acceptedMimeTypes": CLAUDE_MIME_TYPES,
                 },
                 "limits": {"contextWindow": 1_000_000, "maxOutputTokens": 128_000},
             })
@@ -560,7 +680,11 @@ mod tests {
         assert_eq!(
             serde_json::to_value(lookup_model_info("eu.anthropic.claude-sonnet-4-6")).unwrap(),
             json!({
-                "capabilities": {"promptCaching": "cachePoints", "deferredToolLoading": "native"},
+                "capabilities": {
+                    "promptCaching": "cachePoints",
+                    "deferredToolLoading": "native",
+                    "acceptedMimeTypes": CLAUDE_MIME_TYPES,
+                },
                 "limits": {"contextWindow": 1_000_000, "maxOutputTokens": 128_000},
             })
         );
@@ -579,6 +703,7 @@ mod tests {
                         "serverSideSummary": true,
                         "temporaryMessages": true,
                         "deferredToolLoading": "native",
+                        "acceptedMimeTypes": CLAUDE_MIME_TYPES,
                     },
                     "limits": {"contextWindow": 1_000_000, "maxOutputTokens": 128_000},
                 }),
@@ -592,6 +717,7 @@ mod tests {
                     "forcedToolChoice": true,
                     "nativeStructuredOutput": false,
                     "deferredToolLoading": "unsupported",
+                    "acceptedMimeTypes": ([CLAUDE_MIME_TYPES.as_slice(), NOVA_VIDEO_MIME_TYPES.as_slice()].concat()),
                 },
                 "limits": {"contextWindow": 300_000},
             })
@@ -656,6 +782,7 @@ mod tests {
                         ["unsupported", "native"].contains(&value.as_str().unwrap()),
                         "{id}.{key}"
                     ),
+                    "acceptedMimeTypes" => assert_mime_type_list(value, &format!("{id}.{key}")),
                     // Fields the shared file carries for other readers, which `ModelInfo` skips.
                     "defaultEffort" => assert!(
                         ["minimal", "low", "medium", "high", "xhigh", "max"].contains(&value.as_str().unwrap()),
