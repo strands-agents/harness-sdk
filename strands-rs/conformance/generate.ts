@@ -1138,7 +1138,6 @@ function vendedToolCases(): Case[] {
     ['read_media_off', vendedTools.makeRead({ media: false })],
     ['write', vendedTools.write],
     ['edit', vendedTools.edit],
-    ['file_editor', vendedTools.fileEditor],
     ['bash', vendedTools.bash],
     ['python_repl', vendedTools.pythonRepl],
     ['notebook', vendedTools.notebook],

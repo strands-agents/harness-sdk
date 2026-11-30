@@ -390,7 +390,6 @@ agent.invoke("Fetch https://strandsagents.com and save a one-paragraph summary t
 | Read | `read::read`, `read::make_read` | Read a file as numbered text, or an image or document as a media block |
 | Write | `write::write`, `write::make_write` | Create or overwrite a text file with the full provided content |
 | Edit | `edit::edit`, `edit::make_edit` | Replace an exact, unique string in a text file |
-| File editor *(deprecated)* | `file_editor::file_editor`, `file_editor::make_file_editor` | View, create and edit files. Use `edit` instead |
 | HTTP request | `http_request::http_request` | Make HTTP requests to external APIs |
 | Web fetch | `web_fetch::web_fetch`, `web_fetch::make_web_fetch` | Fetch a web page for the model to read |
 | Notebook | `notebook::notebook`, `notebook::make_notebook` | Keep persistent text notes |

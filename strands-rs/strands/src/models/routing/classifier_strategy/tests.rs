@@ -806,16 +806,3 @@ fn rejects_a_non_positive_or_non_integer() {
         );
     }
 }
-
-#[test]
-fn rejects_both_routing_policy_and_system_prompt() {
-    let options = ClassifierStrategyOptions {
-        routing_policy: Some("a".into()),
-        system_prompt: Some("b".into()),
-        ..Default::default()
-    };
-    assert_eq!(
-        construction_error(options),
-        "routingPolicy and systemPrompt cannot both be set; use routingPolicy"
-    );
-}

@@ -7,8 +7,7 @@ use crate::types::JsonValue;
 
 use super::subagent::{MakeSubagentOptions, generalist, make_subagent, subagent};
 use super::{
-    bash, edit, file_editor, handoff_to_user, http_request, notebook, python_repl, read, shell, sleep, stop, web_fetch,
-    write,
+    bash, edit, handoff_to_user, http_request, notebook, python_repl, read, shell, sleep, stop, web_fetch, write,
 };
 
 fn fixtures() -> Vec<(String, String)> {
@@ -27,7 +26,6 @@ fn fixtures() -> Vec<(String, String)> {
         .collect()
 }
 
-#[allow(deprecated, reason = "the fileEditor spec is part of the fixture")]
 fn tool(name: &str) -> Box<dyn Tool> {
     match name {
         "shell" => Box::new(shell::make_shell(shell::MakeShellOptions::default()).unwrap()),
@@ -38,7 +36,6 @@ fn tool(name: &str) -> Box<dyn Tool> {
         "read_media_off" => Box::new(read::make_read(read::MakeReadOptions::builder().media(false).build())),
         "write" => Box::new(write::write()),
         "edit" => Box::new(edit::edit()),
-        "file_editor" => Box::new(file_editor::file_editor()),
         "bash" => Box::new(bash::bash()),
         "python_repl" => Box::new(python_repl::python_repl()),
         "notebook" => Box::new(notebook::notebook()),
@@ -107,7 +104,7 @@ fn tool(name: &str) -> Box<dyn Tool> {
 #[test]
 fn every_vended_tool_spec_matches_the_ts_fixture_byte_for_byte() {
     let cases = fixtures();
-    assert_eq!(cases.len(), 20);
+    assert_eq!(cases.len(), 19);
     for (name, json) in cases {
         let spec = serde_json::to_string(&tool(&name).tool_spec()).unwrap();
         // The TS description ends with a runtime note ("Node.js only.") that does not apply here.

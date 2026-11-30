@@ -64,9 +64,6 @@ pub struct ClassifierStrategyOptions {
     /// input-complexity policy.
     #[builder(into)]
     pub routing_policy: Option<String>,
-    /// Deprecated name of `routing_policy`.
-    #[builder(into)]
-    pub system_prompt: Option<String>,
     /// How long to wait for the decision, in milliseconds. Defaults to 30000; the call is
     /// cancelled when it runs out. Agent cancellation does not reach the decision.
     pub timeout_ms: Option<u64>,
@@ -140,18 +137,12 @@ impl ClassifierStrategy {
     /// # Errors
     ///
     /// A [`ModelRouter`](super::ModelRouter) (`model must be a Model or DecisionModel`); a
-    /// Bedrock model id without the `bedrock` feature; both `routing_policy` and
-    /// `system_prompt`; a zero or too large `timeout_ms`; a zero character limit.
+    /// Bedrock model id without the `bedrock` feature; a zero or too large `timeout_ms`; a zero
+    /// character limit.
     pub fn new(model: impl Into<ModelSource>, options: ClassifierStrategyOptions) -> Result<Self> {
         let model = resolve_plain_model(model.into(), "model must be a Model or DecisionModel")?;
-        if options.routing_policy.is_some() && options.system_prompt.is_some() {
-            return Err(Error::other(
-                "routingPolicy and systemPrompt cannot both be set; use routingPolicy",
-            ));
-        }
         let policy = options
             .routing_policy
-            .or(options.system_prompt)
             .unwrap_or_else(|| DEFAULT_ROUTING_POLICY.to_owned());
         let timeout_ms = options.timeout_ms.unwrap_or(DEFAULT_TIMEOUT_MS);
         if timeout_ms == 0 {

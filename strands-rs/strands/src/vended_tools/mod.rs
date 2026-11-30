@@ -5,8 +5,7 @@
 //! [`Sandbox`]), and for most tools a function returning the default
 //! instance. The tool specs, descriptions and result texts are shared with the other Strands SDKs.
 //!
-//! - Sandbox-routed: [`shell`], [`read`], [`write`](mod@write), [`edit`], [`file_editor`] and
-//!   [`python_repl`] run through the bound sandbox, or the calling agent's
+//! - Sandbox-routed: [`shell`], [`read`], [`write`](mod@write), [`edit`] and [`python_repl`] run through the bound sandbox, or the calling agent's
 //!   [`sandbox`](crate::ToolAgent::sandbox).
 //! - Host: [`bash`] keeps a persistent `bash` process per agent; [`http_request`] and
 //!   [`web_fetch`] make HTTP requests.
@@ -15,7 +14,6 @@
 
 pub mod bash;
 pub mod edit;
-pub mod file_editor;
 pub mod handoff_to_user;
 pub mod http_request;
 mod input;
