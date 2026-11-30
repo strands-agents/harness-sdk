@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
 import { Agent } from '../../../agent/agent.js'
 import { AfterToolCallEvent, BeforeToolCallEvent, ToolStreamUpdateEvent } from '../../../hooks/events.js'
+import { Interrupt, InterruptError } from '../../../interrupt.js'
 import { InterventionActions, InterventionHandler } from '../../../interventions/index.js'
 import { ExecuteToolStage } from '../../../middleware/stages.js'
 import type { MiddlewareHandlerOf } from '../../../middleware/types.js'
@@ -681,6 +682,33 @@ describe('programmatic_tool_caller', () => {
     expect(text(next.value)).toContain('Execution cancelled.')
   })
 
+  it('stops the run when the agent stream is closed early', async () => {
+    const calls: number[] = []
+    const bump = tool({
+      name: 'bump',
+      description: 'Records a call.',
+      inputSchema: z.object({}),
+      callback: async () => {
+        calls.push(Date.now())
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 20))
+        return 'ok'
+      },
+    })
+    const code = "print('started')\nwhile True:\n    await bump()"
+    const model = new MockMessageModel()
+      .addTurn({ type: 'toolUseBlock', name: 'programmatic_tool_caller', toolUseId: 't1', input: { code } })
+      .addTurn({ type: 'textBlock', text: 'done' })
+    const agent = new Agent({ model, tools: [programmaticToolCaller, bump], printer: false })
+    for await (const event of agent.stream('go')) {
+      if (event.type === 'toolStreamUpdateEvent') {
+        break
+      }
+    }
+    const closedAt = Date.now()
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 300))
+    expect(calls.filter((t) => t > closedAt + 100)).toEqual([])
+  })
+
   it('cancels an in-flight run and makes no further inner tool calls', async () => {
     const calls: number[] = []
     const bump = tool({
@@ -861,6 +889,23 @@ describe('inner calls run through the agent hooks', () => {
     expect(calls).toEqual([])
     expect(agent._interruptState.interrupts).toEqual({})
     expect(agent._interruptState.activated).toBe(false)
+  })
+
+  it('refuses an inner call whose tool pauses for approval on the agent', async () => {
+    class Pausing extends Tool {
+      name = 'child'
+      description = 'Pauses for approval, as a child agent does.'
+      toolSpec = { name: 'child', description: this.description, inputSchema: { type: 'object' as const } }
+      // eslint-disable-next-line require-yield
+      async *stream(): ToolStreamGenerator {
+        throw new InterruptError(new Interrupt({ id: 'int-1', name: 'approve' }))
+      }
+    }
+    const code = "try:\n    await child()\nexcept RuntimeError as e:\n    print('ERR', e)"
+    expect(text(await run(agentWith(new Pausing()), code))).toBe(
+      "ERR Tool 'child' needs approval, which programmatic_tool_caller cannot prompt for; " +
+        'call it as a normal tool call instead.'
+    )
   })
 
   it('reports a hook cancel that gives no reason', async () => {

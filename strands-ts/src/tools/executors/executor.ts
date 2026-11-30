@@ -17,7 +17,7 @@ import type { AgentStreamEvent, InvocationState } from '../../types/agent.js'
 import type { InterruptParams } from '../../types/interrupt.js'
 import type { JSONValue } from '../../types/json.js'
 import type { Message, ToolResultBlockData } from '../../types/messages.js'
-import type { Tool, ToolContext } from '../tool.js'
+import type { Tool, ToolContext, ToolStreamEvent } from '../tool.js'
 
 /**
  * Dependencies supplied for one tool-executor invocation.
@@ -383,15 +383,21 @@ export abstract class ToolExecutor {
         // Iterate manually to wrap raw tool events at the agent boundary and
         // re-enter the tool span for every asynchronous step.
         const toolGenerator = options.tracer.withSpanContext(toolSpan, () => effectiveTool.stream(toolContext))
-        let toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
-        while (!toolNext.done) {
-          yield new ToolStreamUpdateEvent({
-            agent: options.agent,
-            invocationContext: options.invocationContext,
-            event: toolNext.value,
-            invocationState,
-          })
+        let toolNext: IteratorResult<ToolStreamEvent, ToolResultBlock>
+        try {
           toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
+          while (!toolNext.done) {
+            yield new ToolStreamUpdateEvent({
+              agent: options.agent,
+              invocationContext: options.invocationContext,
+              event: toolNext.value,
+              invocationState,
+            })
+            toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
+          }
+        } finally {
+          // A consumer that stops early closes the tool's stream too, so the tool can stop its work.
+          await toolGenerator.return(undefined as never)
         }
 
         toolResult =

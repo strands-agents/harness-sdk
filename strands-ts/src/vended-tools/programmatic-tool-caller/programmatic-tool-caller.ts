@@ -26,6 +26,7 @@
 import { z } from 'zod'
 import { assertTimerDelay } from '../../background-tasks/timer.js'
 import { Agent } from '../../agent/agent.js'
+import { InterruptError } from '../../interrupt.js'
 import { logger } from '../../logging/logger.js'
 import { tool } from '../../tools/tool-factory.js'
 import type { Tool, ToolContext } from '../../tools/tool.js'
@@ -270,6 +271,13 @@ async function callTool(
       throw guestError(
         'RuntimeError',
         `Tool '${toolName}' timed out after ${toolTimeout / 1000} seconds; it may still be running.`
+      )
+    }
+    if (error instanceof InterruptError) {
+      throw guestError(
+        'RuntimeError',
+        `Tool '${toolName}' needs approval, which programmatic_tool_caller cannot prompt for; ` +
+          'call it as a normal tool call instead.'
       )
     }
     throw guestError('RuntimeError', `Failed to execute tool '${toolName}': ${errorMessage(error)}`, error)
@@ -648,7 +656,8 @@ export function makeProgrammaticToolCaller(options: MakeProgrammaticToolCallerOp
         throw new Error('No agent available. The programmatic tool caller requires an agent context.')
       }
       // One controller stops the run and its inner tool calls: on a parent cancel (forwarded here rather
-      // than with AbortSignal.any, which needs Node >= 20.3), on a timeout, and when the run ends.
+      // than with AbortSignal.any, which needs Node >= 20.3), on a timeout, when the run ends, and
+      // when the stream is closed early.
       const controller = new globalThis.AbortController()
       const forwardCancel = (): void => controller.abort()
       if (context.cancelSignal?.aborted) {
@@ -664,6 +673,7 @@ export function makeProgrammaticToolCaller(options: MakeProgrammaticToolCallerOp
         yield* streamPrints(output, run)
         return await run
       } finally {
+        controller.abort()
         context.cancelSignal?.removeEventListener('abort', forwardCancel)
       }
     },
