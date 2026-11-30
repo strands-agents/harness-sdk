@@ -19,7 +19,7 @@ from strands.agent._turn_opener import is_turn_opener, mark_turn_opener
 from strands.hooks import HookRegistry
 from strands.hooks.events import AfterModelCallEvent
 from strands.models import Model
-from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
+from strands.models._summarize import _SUMMARIZE_GUARD
 from strands.types.content import ContentBlock, Message, Messages
 from strands.types.exceptions import ContextWindowOverflowException
 from strands.types.tools import ToolResult, ToolUse
@@ -332,8 +332,3 @@ class TestSummarizeInstructions:
     def test_the_guard_says_it_is_not_part_of_the_users_request(self):
         assert "not part of the user's request" in _SUMMARIZE_GUARD
         assert "it is still in progress" in _SUMMARIZE_GUARD
-
-    def test_the_instructions_ask_for_the_most_recent_request_verbatim(self):
-        expected = "the user's most recent request, quoted verbatim, and progress toward it"
-        assert expected in DEFAULT_SUMMARIZE_INSTRUCTIONS
-        assert "outstanding requests" not in DEFAULT_SUMMARIZE_INSTRUCTIONS

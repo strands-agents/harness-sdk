@@ -31,9 +31,9 @@ _SUMMARIZE_GUARD = (
 )
 
 DEFAULT_SUMMARIZE_INSTRUCTIONS = (
-    "Write a handoff summary for a fresh context window. Preserve: the user's most recent request, quoted verbatim, "
-    "and progress toward it; key data, values and identifiers; decisions and conclusions; error messages and stack "
-    "traces; and what was about to happen next. Be concise, third person, no preamble. Output only the summary."
+    "Write a handoff summary for a fresh context window. Preserve: key data, values and identifiers; decisions and "
+    "conclusions; error messages and stack traces; the user's outstanding requests and what was about to happen "
+    "next. Be concise, third person, no preamble. Output only the summary."
 )
 
 
