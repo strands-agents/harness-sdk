@@ -11,7 +11,15 @@ import remarkStringify from 'remark-stringify'
 import TurndownService from 'turndown'
 import { unified } from 'unified'
 import { visit } from 'unist-util-visit'
-import { CANONICAL_SAMPLES_REPOSITORY, SAMPLE_LANGUAGES, type SampleLanguage } from '../../src/config/samples'
+import {
+  CANONICAL_SAMPLES_REPOSITORY,
+  SAMPLE_LANGUAGES,
+  sampleFamilyIdSchema as familyIdSchema,
+  sampleNonEmptyStringSchema as nonEmptyString,
+  sampleWorkshopFamilyDefinitionSchema,
+  type SampleLanguage,
+  type SampleWorkshopLessonReference,
+} from '../../src/config/samples'
 
 const execFileAsync = promisify(execFile)
 
@@ -41,9 +49,7 @@ htmlConverter.addRule('sampleVideo', {
   },
 })
 
-const nonEmptyString = z.string().trim().min(1, 'must be a non-empty string')
 const languageSchema = nonEmptyString.transform((value) => value.toLowerCase()).pipe(z.enum(SAMPLE_LANGUAGES))
-const familyIdSchema = z.string().regex(/^[a-z0-9][a-z0-9-]*$/)
 
 const relativePathSchema = nonEmptyString
   .refine((value) => !value.includes('\\'), 'must use forward slashes')
@@ -79,87 +85,28 @@ const collectionSchema = z
   })
   .strict()
 
-const workshopLessonSourceSchema = z
-  .object({
-    path: relativePathSchema,
-    run: nonEmptyString,
-  })
-  .strict()
-
-const workshopLessonSourcesSchema = z
-  .object({
-    python: workshopLessonSourceSchema.optional(),
-    typescript: workshopLessonSourceSchema.optional(),
-    rust: workshopLessonSourceSchema.optional(),
-  })
-  .strict()
-
-const workshopSectionSchema = z
-  .object({
-    id: familyIdSchema,
-    title: nonEmptyString,
-    description: nonEmptyString,
-    outcome: nonEmptyString,
-    level: z.enum(['beginner', 'intermediate', 'advanced']),
-    durationMinutes: z.number().int().positive(),
-    status: z.enum(['available', 'planned']),
-    topics: z.array(nonEmptyString).min(1).optional(),
-  })
-  .strict()
-
-const workshopLessonSchema = z
-  .object({
-    id: familyIdSchema,
-    section: nonEmptyString.optional(),
-    sectionId: familyIdSchema.optional(),
-    title: nonEmptyString,
-    description: nonEmptyString,
-    story: nonEmptyString.optional(),
-    concepts: z.array(nonEmptyString).min(1).optional(),
-    walkthrough: nonEmptyString.optional(),
-    tryIt: nonEmptyString.optional(),
-    checkpoint: nonEmptyString,
-    challenge: nonEmptyString.optional(),
-    sources: workshopLessonSourcesSchema,
-  })
-  .strict()
-  .superRefine((lesson, context) => {
-    const narrativeFields = ['story', 'concepts', 'walkthrough', 'tryIt', 'challenge'] as const
-    if (!narrativeFields.some((field) => lesson[field] !== undefined)) return
-    for (const field of narrativeFields) {
-      if (lesson[field] === undefined) {
-        context.addIssue({
-          code: z.ZodIssueCode.custom,
-          path: [field],
-          message: 'is required when a lesson defines narrative metadata',
-        })
+const familyMetadataSchema = sampleWorkshopFamilyDefinitionSchema.transform((family, context) => {
+  const lessons = family.lessons.map((lesson, lessonIndex) => {
+    const sources = { ...lesson.sources }
+    for (const language of SAMPLE_LANGUAGES) {
+      const source = sources[language]
+      if (!source) continue
+      const parsedPath = relativePathSchema.safeParse(source.path)
+      if (!parsedPath.success) {
+        for (const issue of parsedPath.error.issues) {
+          context.addIssue({
+            ...issue,
+            path: ['lessons', lessonIndex, 'sources', language, 'path', ...issue.path],
+          })
+        }
+        continue
       }
+      sources[language] = { ...source, path: parsedPath.data }
     }
+    return { ...lesson, sources }
   })
-
-const workshopSamplesSchema = z
-  .object({
-    python: nonEmptyString.optional(),
-    typescript: nonEmptyString.optional(),
-    rust: nonEmptyString.optional(),
-  })
-  .strict()
-  .refine((samples) => Object.values(samples).some((sampleId) => sampleId !== undefined), {
-    message: 'must reference at least one sample',
-  })
-
-const familyMetadataSchema = z
-  .object({
-    kind: z.literal('workshop'),
-    title: nonEmptyString,
-    description: nonEmptyString,
-    level: z.enum(['beginner', 'intermediate', 'advanced']),
-    durationMinutes: z.number().int().positive(),
-    sections: z.array(workshopSectionSchema).min(1).optional(),
-    lessons: z.array(workshopLessonSchema).min(1),
-    samples: workshopSamplesSchema,
-  })
-  .strict()
+  return { ...family, lessons }
+})
 
 const documentationSchema = z
   .object({
@@ -243,10 +190,6 @@ function workshopSectionForLesson(
   if (lesson.sectionId) return family.sections.find((section) => section.id === lesson.sectionId)
   if (lesson.section) return family.sections.find((section) => section.title === lesson.section)
   return undefined
-}
-
-function publishedWorkshopLessons(family: WorkshopFamilyDefinition): WorkshopLessonDefinition[] {
-  return family.lessons.filter((lesson) => workshopSectionForLesson(family, lesson)?.status !== 'planned')
 }
 
 function parseManifest(value: unknown) {
@@ -414,7 +357,7 @@ function parseManifest(value: unknown) {
   const samplesById = new Map(samples.map((sample) => [sample.id, sample]))
   const routeSlugs = new Set(slugs)
   for (const sample of samples) {
-    for (const lesson of sample.familyMetadata ? publishedWorkshopLessons(sample.familyMetadata) : []) {
+    for (const lesson of sample.familyMetadata?.lessons ?? []) {
       const lessonSlug = `${sample.slug}/${lesson.id}`
       if (routeSlugs.has(lessonSlug)) throw new Error(`Duplicate sample guide slug: ${lessonSlug}`)
       routeSlugs.add(lessonSlug)
@@ -457,12 +400,8 @@ function parseManifest(value: unknown) {
     }
   }
 
-  // A curated workshop manifest may keep standalone catalog records for other consumers.
-  // Once workshop families exist, only their mapped samples become public site guides.
   const publishedSamples = curated
-    ? familyDefinitions.size > 0
-      ? samples.filter((sample) => familySampleMembership.has(sample.id))
-      : samples.filter((sample) => sample.collection !== undefined)
+    ? samples.filter((sample) => familySampleMembership.has(sample.id) || sample.collection !== undefined)
     : samples.filter((sample) => !WORKSHOP_SAMPLE_PREFIXES.some((prefix) => sample.path.startsWith(prefix)))
   const familyLanguages = new Set<string>()
   const familyCollections = new Map<string, string>()
@@ -1010,31 +949,13 @@ function lessonSourceUrl(commit: string, repositoryPath: string): string {
 
 type SampleGuideKind = 'sample' | 'workshop-overview' | 'workshop-lesson'
 
-interface WorkshopLessonFrontmatter {
-  id: string
-  section?: string
-  sectionId?: string
-  title: string
-  description: string
-  story?: string
-  concepts?: string[]
-  walkthrough?: string
-  tryIt?: string
-  checkpoint: string
-  challenge?: string
-  order: number
-  run: string
-  sourcePath: string
-}
-
 interface GuideFrontmatter {
   guideKind: SampleGuideKind
   title: string
   description: string
   slug: string
   sourceUrl: string
-  sampleSourceUrl?: string
-  workshopLesson?: WorkshopLessonFrontmatter
+  workshopLesson?: SampleWorkshopLessonReference
   order: number
 }
 
@@ -1052,9 +973,10 @@ function frontmatter(sample: ManifestSample, guide: GuideFrontmatter): string {
     ...(sample.collection ? [`collection: ${JSON.stringify(sample.collection)}`] : []),
     `docs: ${JSON.stringify(sample.docs)}`,
     ...(sample.family ? [`family: ${JSON.stringify(sample.family)}`] : []),
-    ...(sample.familyMetadata ? [`familyMetadata: ${JSON.stringify(sample.familyMetadata)}`] : []),
+    ...(guide.guideKind === 'workshop-overview' && sample.familyMetadata
+      ? [`familyMetadata: ${JSON.stringify(sample.familyMetadata)}`]
+      : []),
     ...(guide.workshopLesson ? [`workshopLesson: ${JSON.stringify(guide.workshopLesson)}`] : []),
-    ...(guide.sampleSourceUrl ? [`sampleSourceUrl: ${JSON.stringify(guide.sampleSourceUrl)}`] : []),
     `sourceUrl: ${JSON.stringify(guide.sourceUrl)}`,
     `order: ${guide.order}`,
     '---',
@@ -1174,22 +1096,12 @@ export async function buildSampleGuides(options: BuildSampleGuidesOptions): Prom
     )
     pageOrder += 1
 
-    const lessons = sample.familyMetadata ? publishedWorkshopLessons(sample.familyMetadata) : []
+    const lessons = sample.familyMetadata?.lessons ?? []
     for (const [lessonOrder, lesson] of lessons.entries()) {
       const lessonSource = await resolveWorkshopLessonSource(sourceDir, sample, lesson)
       const sourceCode = await readTextFile(lessonSource.filePath, MAX_GUIDE_BYTES)
-      const workshopLesson: WorkshopLessonFrontmatter = {
+      const workshopLesson: SampleWorkshopLessonReference = {
         id: lesson.id,
-        ...(lesson.section ? { section: lesson.section } : {}),
-        ...(lesson.sectionId ? { sectionId: lesson.sectionId } : {}),
-        title: lesson.title,
-        description: lesson.description,
-        ...(lesson.story ? { story: lesson.story } : {}),
-        ...(lesson.concepts ? { concepts: lesson.concepts } : {}),
-        ...(lesson.walkthrough ? { walkthrough: lesson.walkthrough } : {}),
-        ...(lesson.tryIt ? { tryIt: lesson.tryIt } : {}),
-        checkpoint: lesson.checkpoint,
-        ...(lesson.challenge ? { challenge: lesson.challenge } : {}),
         order: lessonOrder,
         run: lessonSource.run,
         sourcePath: lessonSource.sourcePath,
@@ -1205,7 +1117,6 @@ export async function buildSampleGuides(options: BuildSampleGuidesOptions): Prom
           description: lesson.description,
           slug: lessonSlug,
           workshopLesson,
-          sampleSourceUrl: rootSourceUrl,
           sourceUrl: lessonSourceUrl(commit, lessonSource.repositoryPath),
           order: pageOrder,
         })}${workshopLessonMarkdown(lesson, lessonSource, sourceCode, sample.language)}\n`

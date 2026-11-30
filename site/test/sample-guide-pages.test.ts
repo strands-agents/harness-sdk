@@ -27,13 +27,13 @@ import {
   standaloneSampleGuides,
   type SampleGuideEntry,
   type SampleGuideKind,
-  type WorkshopLessonGuide,
 } from '../src/util/sample-guides'
 import { languageLabel } from '../src/util/source-links'
 
 let guides: SampleGuideEntry[]
 
 type FamilyMetadataFixture = NonNullable<SampleGuideEntry['data']['familyMetadata']>
+type WorkshopLessonReferenceFixture = NonNullable<SampleGuideEntry['data']['workshopLesson']>
 
 interface GuideFixtureOptions {
   catalogMode?: 'legacy' | 'curated'
@@ -43,8 +43,7 @@ interface GuideFixtureOptions {
   categoryLabel?: string
   collection?: { id: string; label: string; description?: string; order: number }
   familyMetadata?: FamilyMetadataFixture
-  workshopLesson?: WorkshopLessonGuide
-  sampleSourceUrl?: string
+  workshopLesson?: WorkshopLessonReferenceFixture
   sourceUrl?: string
   title?: string
   description?: string
@@ -74,7 +73,6 @@ function guideFixture(
       family: options.family,
       familyMetadata: options.familyMetadata,
       workshopLesson: options.workshopLesson,
-      sampleSourceUrl: options.sampleSourceUrl,
       sourceUrl: options.sourceUrl ?? `https://github.com/strands-agents/samples/tree/commit/${slug}`,
       order,
     },
@@ -140,20 +138,14 @@ function workshopLesson(language: SampleLanguage, lessonIndex: number, order: nu
   return guideFixture(`${sampleSlug}/${lesson.id}`, language, order, {
     guideKind: 'workshop-lesson',
     family: 'agent-application',
-    familyMetadata: workshopMetadata,
     title: lesson.title,
     description: lesson.description,
     workshopLesson: {
       id: lesson.id,
-      section: lesson.section,
-      title: lesson.title,
-      description: lesson.description,
-      checkpoint: lesson.checkpoint,
       order: lessonIndex,
       run: source.run,
       sourcePath: source.path,
     },
-    sampleSourceUrl: `https://github.com/strands-agents/samples/tree/commit/${sampleSlug}`,
     sourceUrl: `https://github.com/strands-agents/samples/blob/commit/${sampleSlug}/${source.path}`,
   })
 }
@@ -282,7 +274,7 @@ function expectPersistentSidebar(
 
     const context = page.querySelector('.sample-guide__workshop-context')
     expect(normalizeText(context?.textContent)).toContain(workshop.metadata.title)
-    const lesson = sampleGuideWorkshopLesson(currentGuide)
+    const lesson = sampleGuideWorkshopLesson(currentGuide, workshop)
     if (lesson) {
       if (lesson.section) expect(normalizeText(context?.textContent)).toContain(lesson.section)
       expect(normalizeText(context?.textContent)).toContain(`${lesson.order + 1} / ${workshop.metadata.lessons.length}`)
@@ -354,7 +346,7 @@ describe('generated sample guide pages', () => {
 
       expect(page.querySelector('#_top')?.textContent.trim()).toBe(guide.data.title)
       expect(page.querySelectorAll('h1'), guide.id).toHaveLength(1)
-      const lesson = sampleGuideWorkshopLesson(guide)
+      const lesson = sampleGuideWorkshopLesson(guide, sampleGuideWorkshopForGuide(guides, guide))
       const sourceLinks = lesson
         ? page.querySelectorAll('.sample-guide__workshop-source')
         : page.querySelectorAll('.sample-guide__source a')
@@ -556,9 +548,7 @@ describe('groupSampleGuideWorkshops', () => {
 
     expect(workshop.guides.map((guide) => guide.data.language)).toEqual([...SAMPLE_LANGUAGES])
     expect(
-      workshop.lessonGuides.map(
-        (guide) => `${guide.data.language}/${sampleGuideWorkshopLesson(guide)?.id ?? 'missing'}`
-      )
+      workshop.lessonGuides.map((guide) => `${guide.data.language}/${guide.data.workshopLesson?.id ?? 'missing'}`)
     ).toEqual([
       'python/first-agent',
       'python/add-a-tool',
@@ -636,7 +626,7 @@ describe('buildSampleGuideSidebar', () => {
     expect(buildSampleGuideSidebar(workshopFixtures())).toEqual([])
   })
 
-  it('renders the progressive workshop sections and never adds standalone examples', () => {
+  it('renders the workshop plus standalone examples for only the selected language', () => {
     const learn = { id: 'learn', label: 'Learn', order: 0 }
     const entries = [
       ...workshopFixtures(),
@@ -686,6 +676,11 @@ describe('buildSampleGuideSidebar', () => {
           },
         ],
       },
+      {
+        label: 'More examples',
+        collapsed: false,
+        items: [{ label: 'Observe an agent', link: '/examples/python/observe/' }],
+      },
     ])
 
     const overview = entries.find((guide) => guide.data.slug === 'python/agent-application')!
@@ -717,6 +712,26 @@ describe('buildSampleGuideSidebar', () => {
           },
         ],
       },
+      {
+        label: 'More examples',
+        collapsed: false,
+        items: [{ label: 'Observe an agent', link: '/examples/python/observe/' }],
+      },
+    ])
+  })
+
+  it('omits More examples when the selected language has no standalone guides', () => {
+    const entries = [
+      ...workshopFixtures(),
+      guideFixture('typescript/dynamic-ui', 'typescript', 99, {
+        family: 'dynamic-ui',
+        title: 'Build a dynamic UI',
+      }),
+    ]
+    const current = entries.find((guide) => guide.data.slug === 'python/agent-application')!
+
+    expect(buildSampleGuideSidebar(entries, current).map((group) => group.label)).toEqual([
+      'Build an Agent Application',
     ])
   })
 

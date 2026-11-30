@@ -2,6 +2,7 @@ import { execFileSync } from 'node:child_process'
 import { mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import path from 'node:path'
+import { load } from 'js-yaml'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { buildSampleGuides } from '../scripts/samples/importer'
 
@@ -100,6 +101,15 @@ function updateManifest(update: (manifest: ManifestFixture) => void): void {
   const manifest = readManifest()
   update(manifest)
   write('samples.json', JSON.stringify(manifest))
+}
+
+function generatedGuide(source: string): { frontmatter: Record<string, unknown>; body: string } {
+  const match = /^---\n([\s\S]*?)\n---\n([\s\S]*)$/.exec(source)
+  if (!match) throw new Error('Generated guide is missing frontmatter')
+  return {
+    frontmatter: load(match[1]!) as Record<string, unknown>,
+    body: match[2]!,
+  }
 }
 
 function configureTypeScriptWorkshop(source?: { path: string; run: string }): void {
@@ -310,7 +320,7 @@ describe('buildSampleGuides', () => {
     expect(readme).not.toMatch(/^placement:/m)
   })
 
-  it('publishes a cross-language workshop family independently from standalone collections', async () => {
+  it('publishes a cross-language workshop family alongside standalone collections', async () => {
     const sections = [
       {
         id: 'fundamentals',
@@ -494,8 +504,11 @@ describe('buildSampleGuides', () => {
       )
     }
 
-    await expect(buildSampleGuides({ sourceDir, outputDir, requireSamples: true })).resolves.toMatchObject({
-      sampleCount: 3,
+    const commit = git('rev-parse', 'HEAD')
+    await expect(buildSampleGuides({ sourceDir, outputDir, requireSamples: true })).resolves.toEqual({
+      repository: 'strands-agents/samples',
+      commit,
+      sampleCount: 5,
     })
 
     const outputFiles = (readdirSync(outputDir, { recursive: true }) as string[])
@@ -510,26 +523,63 @@ describe('buildSampleGuides', () => {
         ...availableLessons.map((lesson) => `rust/agent-fundamentals/${lesson.id}.md`),
         'typescript/workshop.md',
         ...availableLessons.map((lesson) => `typescript/workshop/${lesson.id}.md`),
+        'python/notebook.md',
+        'typescript/readme.md',
       ].sort()
     )
     expect(outputFiles).not.toContain('rust/agent-fundamentals/deploy-agent.md')
 
-    const rust = readFileSync(path.join(outputDir, 'rust/agent-fundamentals.md'), 'utf8')
-    expect(rust).toContain('guideKind: "workshop-overview"')
-    expect(rust).toContain('language: "rust"')
-    expect(rust).toContain('family: "agent-fundamentals"')
-    expect(rust).toContain('"kind":"workshop"')
-    expect(rust).toContain('"durationMinutes":60')
-    expect(rust.indexOf('"id":"first-agent"')).toBeLessThan(rust.indexOf('"id":"test-your-agent"'))
-    expect(rust).not.toMatch(/^collection:/m)
+    const manifest = readManifest()
+    const family = manifest.families!['agent-fundamentals']!
+    const rustSample = manifest.samples.find((sample) => sample.id === 'rust/01-learn/01-agent-fundamentals')!
+    const rustOverview = generatedGuide(readFileSync(path.join(outputDir, 'rust/agent-fundamentals.md'), 'utf8'))
+    expect(rustOverview.frontmatter).toEqual({
+      catalogMode: 'curated',
+      guideKind: 'workshop-overview',
+      title: rustSample.title,
+      description: rustSample.description,
+      slug: rustSample.slug,
+      language: 'rust',
+      category: 'learn',
+      categoryLabel: 'Learn',
+      docs: rustSample.docs,
+      family: 'agent-fundamentals',
+      familyMetadata: {
+        id: 'agent-fundamentals',
+        order: 0,
+        ...family,
+      },
+      sourceUrl: `https://github.com/strands-agents/samples/tree/${commit}/${rustSample.path}`,
+      order: 12,
+    })
 
-    const commit = git('rev-parse', 'HEAD')
-    const rustLesson = readFileSync(path.join(outputDir, 'rust/agent-fundamentals/first-agent.md'), 'utf8').replaceAll(
-      commit,
-      '<source-commit>'
+    const firstLesson = availableLessons[0]!
+    const rustLesson = generatedGuide(
+      readFileSync(path.join(outputDir, 'rust/agent-fundamentals/first-agent.md'), 'utf8')
     )
-    const lessonBody = rustLesson.slice(rustLesson.indexOf('\n---\n') + 5).trimStart()
-    await expect(lessonBody).toMatchFileSnapshot('./snapshots/sample-guide-importer/workshop-lesson.md')
+    expect(rustLesson.frontmatter).toEqual({
+      catalogMode: 'curated',
+      guideKind: 'workshop-lesson',
+      title: firstLesson.title,
+      description: firstLesson.description,
+      slug: 'rust/agent-fundamentals/first-agent',
+      language: 'rust',
+      category: 'learn',
+      categoryLabel: 'Learn',
+      docs: rustSample.docs,
+      family: 'agent-fundamentals',
+      workshopLesson: {
+        id: 'first-agent',
+        order: 0,
+        run: firstLesson.sources.rust!.run,
+        sourcePath: firstLesson.sources.rust!.path,
+      },
+      sourceUrl: `https://github.com/strands-agents/samples/blob/${commit}/${rustSample.path}/${firstLesson.sources.rust!.path}`,
+      order: 13,
+    })
+    await expect(rustLesson.body.trimStart()).toMatchFileSnapshot(
+      './snapshots/sample-guide-importer/workshop-lesson.md'
+    )
   })
 
   it('rejects a workshop family that maps a language to the wrong sample', async () => {

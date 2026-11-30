@@ -25,8 +25,8 @@ const { guide, guides } = Astro.props
 const sidebar = buildSampleGuideSidebar(guides, guide)
 const { Content, headings } = await render(guide)
 const kind = sampleGuideKind(guide)
-const lesson = sampleGuideWorkshopLesson(guide)
 const workshop = sampleGuideWorkshopForGuide(guides, guide)
+const lesson = sampleGuideWorkshopLesson(guide, workshop)
 const workshopSequence = sampleWorkshopGuideSequence(guides, guide)
 const workshopIndex = workshopSequence.findIndex((entry) => entry.data.slug === guide.data.slug)
 const overview = workshopSequence[0]
@@ -37,7 +37,7 @@ const lessonSection = workshop && lesson ? sampleGuideWorkshopSection(workshop, 
 const workshopLessonCount = workshop?.lessonGuides.filter((entry) => entry.data.language === guide.data.language).length
 
 const navigationLabel = (entry: SampleGuideEntry) => {
-  const entryLesson = sampleGuideWorkshopLesson(entry)
+  const entryLesson = sampleGuideWorkshopLesson(entry, workshop)
   return entryLesson ? `${String(entryLesson.order + 1).padStart(2, '0')} ${entryLesson.title}` : 'Workshop overview'
 }
 
