@@ -3,7 +3,6 @@ title: Run harness tools in the background
 description: >-
   Strands harness runs its subagent tool in the background and lets the model
   run other tools there too. Tune or disable that with a background tasks policy.
-languages: [Python, TypeScript, Rust]
 sourceLinks:
   - path: harness-py/src/strands_harness/agent.py
   - path: harness-ts/src/agent.ts
@@ -15,9 +14,11 @@ sidebar:
 
 [Background tasks](../../sdk/tools/background-tasks.md) let a tool run while the agent
 keeps working, instead of blocking the agent loop until it finishes. Strands harness
-enables them by default. When you create the harness, configure them through
-
-<Syntax py="background_tasks" ts="backgroundTasks" rs=".background_tasks" />.
+enables them by default. When you create the harness, configure them through <Syntax
+  py="background_tasks"
+  ts="backgroundTasks"
+  rs=".background_tasks"
+/>.
 
 This is a Strands Harness SDK capability. For the full walkthrough, including the
 execution diagram, configuration options, and examples, see the
@@ -144,13 +145,11 @@ the next invocation.
 
 ## Choose the management tool name
 
-To keep a stable management tool name across harness upgrades, set it explicitly.
-
-For Python and TypeScript, use
-
-<Syntax py="background_tasks.manage_tool_name" ts="backgroundTasks.manageToolName" />.
-
-For Rust, set `manage_tool_name`.
+To keep a stable management tool name across harness upgrades, set <Syntax
+  py="background_tasks.manage_tool_name"
+  ts="backgroundTasks.manageToolName"
+  rs="manage_tool_name"
+/> explicitly.
 
 Set it to `manage_background_task` for listing, inspecting, and cancelling tasks.
 

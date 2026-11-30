@@ -27,8 +27,11 @@ This mirrors how a manager coordinates specialists on a team, each bringing focu
 ## Implementing the pattern
 
 Strands provides three ways to implement agents as tools: pass agents directly
-in the `tools` array for the simplest setup, use <Syntax py=".as_tool()" ts=".asTool()" rs=".as_tool()" />
-to customize tool name, description, or context behavior, and use a custom
+in the `tools` array for the simplest setup, use <Syntax
+  py=".as_tool()"
+  ts=".asTool()"
+  rs=".as_tool(AgentAsToolOptions::default())"
+/> to customize tool name, description, or context behavior, and use a custom
 function tool for full control over how the agent is invoked.
 
 <Diagram
@@ -107,7 +110,7 @@ appears twice.
 ### Customizing agent tools
 
 When you need to customize the tool name, description, or context behavior,
-use <Syntax py=".as_tool()" ts=".asTool()" rs=".as_tool()" /> explicitly:
+use <Syntax py=".as_tool()" ts=".asTool()" rs=".as_tool(AgentAsToolOptions::default())" /> explicitly:
 
 <Tabs>
 <Tab label="Python">
@@ -141,7 +144,7 @@ orchestrator = Agent(
 
 #### Context management
 
-By default, both direct passing and <Syntax py=".as_tool()" ts=".asTool()" rs=".as_tool()" />
+By default, both direct passing and <Syntax py=".as_tool()" ts=".asTool()" rs=".as_tool(AgentAsToolOptions::default())" />
 reset the agent's conversation context between invocations, ensuring every call
 starts from a clean baseline. To preserve the agent's conversation history
 across invocations:

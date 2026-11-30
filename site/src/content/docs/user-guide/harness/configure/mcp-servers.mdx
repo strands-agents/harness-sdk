@@ -57,6 +57,10 @@ be a flat `{name: {...}}` map, or that map nested under an `mcpServers` key:
         ```
       </Tab>
       <Tab label="Rust">
+        ```bash
+        cargo add strands-harness
+        ```
+
         ```rust
         --8<-- "user-guide/harness/configure/mcp-servers.rs:harness"
         ```
@@ -98,6 +102,12 @@ be a flat `{name: {...}}` map, or that map nested under an `mcpServers` key:
         ```
       </Tab>
       <Tab label="Rust">
+        Enable the `mcp` Cargo feature:
+
+        ```bash
+        cargo add strands --features mcp
+        ```
+
         ```rust
         --8<-- "user-guide/harness/configure/mcp-servers.rs:sdk"
         ```

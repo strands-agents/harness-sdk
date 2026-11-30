@@ -105,6 +105,11 @@ const PAGES_WITH_NON_DEFAULT_RUST_PREREQUISITES = [
     setupCommands: ['cargo add schemars', 'cargo add serde --features derive'],
   },
   {
+    page: 'user-guide/harness/configure/mcp-servers',
+    sourceMarkers: ['use strands_harness::{', 'use strands::mcp::{'],
+    setupCommands: ['cargo add strands-harness', 'cargo add strands --features mcp'],
+  },
+  {
     page: 'user-guide/sdk/plugins/context-injector',
     sourceMarkers: ['jiff::Timestamp::now()'],
     setupCommands: ['cargo add jiff'],
@@ -133,6 +138,16 @@ const PAGES_WITH_NON_DEFAULT_RUST_PREREQUISITES = [
     page: 'user-guide/sdk/tools/vended-tools/mcp-router',
     sourceMarkers: ['use strands::mcp::McpServerConfig;', 'use strands::vended_tools::mcp_router::'],
     setupCommands: ['cargo add strands --features mcp'],
+  },
+  {
+    page: 'user-guide/sdk/tools/mcp-transports',
+    sourceMarkers: ['use strands::mcp::{'],
+    setupCommands: ['cargo add strands --features mcp'],
+  },
+  {
+    page: 'user-guide/sdk/tools/background-tasks',
+    sourceMarkers: ['use serde_json::json;', 'tokio::time::sleep'],
+    setupCommands: ['cargo add serde_json', 'cargo add tokio --features macros,rt-multi-thread,time'],
   },
 ]
 

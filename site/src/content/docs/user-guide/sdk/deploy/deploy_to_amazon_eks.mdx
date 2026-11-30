@@ -1,10 +1,7 @@
 ---
 title: Deploying Strands Agents SDK Agents to Amazon EKS
 description: 'Deploy Strands agents to Amazon EKS Auto Mode: containerize a FastAPI agent and run it on managed Kubernetes with high availability.'
-sourceLinks:
-  - path: strands-py/src/strands/agent/agent.py
-  - path: strands-ts/src/agent/agent.ts
-  - path: strands-rs/strands/src/agent/agent.rs
+languages: [Python]
 sidebar:
   label: 'Amazon EKS'
 tags: [deployment, aws]
@@ -17,9 +14,6 @@ This guide uses [Amazon EKS Auto Mode](https://aws.amazon.com/eks/auto-mode), wh
 This guide discusses EKS integration at a high level. For a complete example project deploying to EKS, see the [`deploy_to_eks` sample project on GitHub][project_code].
 
 ## Creating your agent
-
-<Tabs>
-<Tab label="Python">
 
 The core of your EKS deployment is a containerized FastAPI application that
 hosts your Strands Agents SDK agent. It initializes your agent and processes
@@ -83,36 +77,9 @@ async def get_weather(request: PromptRequest):
         raise HTTPException(status_code=500, detail=str(e))
 ```
 
-</Tab>
-<Tab label="TypeScript">
-
-Expose invocation and health routes from the Node.js framework you use:
-
-```typescript
---8<-- "user-guide/sdk/deploy/deploy_imports.ts:deploy_ready_agent_imports"
-
---8<-- "user-guide/sdk/deploy/deploy.ts:deploy_ready_agent"
-```
-
-</Tab>
-<Tab label="Rust">
-
-Expose invocation and health handlers from Axum, Actix Web, or another
-asynchronous framework:
-
-```rust
---8<-- "user-guide/sdk/deploy/index.rs:deploy_ready_agent"
-```
-
-</Tab>
-</Tabs>
-
 ### Streaming responses
 
 Stream the response to send content to the client as the agent produces it, rather than waiting for the full answer. This matters most for long responses, where the wait to first token is otherwise noticeable.
-
-<Tabs>
-<Tab label="Python">
 
 Web servers commonly implement streaming with iterators. The Strands Agents SDK
 provides response streaming through `stream_async(prompt)`:
@@ -157,35 +124,9 @@ async def get_weather_streaming(request: PromptRequest):
 
 The implementation above employs a [custom tool](../tools/custom-tools.md#creating-custom-tools) to mark the boundary between information gathering and summary generation phases. This approach ensures that only the final, user-facing content is streamed to the client, maintaining consistency with the non-streaming endpoint while providing the benefits of incremental response delivery.
 
-</Tab>
-<Tab label="TypeScript">
-
-Create the agent stream inside the request handler and pipe text deltas into the
-framework response:
-
-```typescript
---8<-- "user-guide/sdk/streaming/async-iterators.ts:express_example"
-```
-
-</Tab>
-<Tab label="Rust">
-
-Create the agent stream inside the request handler and adapt its text deltas to
-your framework's streaming body:
-
-```rust
---8<-- "user-guide/sdk/streaming/async-iterators.rs:server_stream"
-```
-
-</Tab>
-</Tabs>
-
 ## Containerization
 
 To deploy your agent to EKS, you need to containerize it using Podman or Docker. The Dockerfile defines how your application is packaged and run. The example below installs the dependencies and application code and configures the FastAPI server to run via Uvicorn ([Dockerfile][dockerfile]):
-
-<Tabs>
-<Tab label="Python">
 
 ```dockerfile
 FROM public.ecr.aws/docker/library/python:3.12-slim
@@ -215,57 +156,6 @@ EXPOSE 8000
 # - port: 8000
 CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "2"]
 ```
-
-</Tab>
-<Tab label="TypeScript">
-
-Build the application before copying its production output into a smaller
-runtime image:
-
-```dockerfile
-FROM public.ecr.aws/docker/library/node:22-slim AS build
-WORKDIR /app
-COPY package*.json ./
-RUN npm ci
-COPY . .
-RUN npm run build
-
-FROM public.ecr.aws/docker/library/node:22-slim
-WORKDIR /app
-ENV NODE_ENV=production
-COPY --from=build /app/package*.json ./
-RUN npm ci --omit=dev
-COPY --from=build /app/dist ./dist
-USER node
-EXPOSE 8080
-CMD ["node", "dist/server.js"]
-```
-
-</Tab>
-<Tab label="Rust">
-
-Build a release binary, then copy only that binary into the runtime image:
-
-```dockerfile
-FROM public.ecr.aws/docker/library/rust:1.96-bookworm AS build
-WORKDIR /app
-COPY Cargo.toml Cargo.lock ./
-COPY src ./src
-RUN cargo build --locked --release
-
-FROM public.ecr.aws/docker/library/debian:bookworm-slim
-RUN apt-get update \
-    && apt-get install --yes --no-install-recommends ca-certificates \
-    && rm -rf /var/lib/apt/lists/* \
-    && useradd --create-home appuser
-COPY --from=build /app/target/release/agent-service /usr/local/bin/agent-service
-USER appuser
-EXPOSE 8000
-CMD ["agent-service"]
-```
-
-</Tab>
-</Tabs>
 
 ## Infrastructure
 
@@ -334,26 +224,8 @@ Possible follow-up tasks would be to:
 
 ## Complete Example
 
-<Tabs>
-<Tab label="Python">
-
 For all files and configurations, see the
 [`deploy_to_eks` sample project on GitHub][project_code].
-
-</Tab>
-<Tab label="TypeScript">
-
-Use the application, container, and Kubernetes configuration from this guide
-together as the complete example.
-
-</Tab>
-<Tab label="Rust">
-
-Use the application, container, and Kubernetes configuration from this guide
-together as the complete example.
-
-</Tab>
-</Tabs>
 
 ## Related Resources
 

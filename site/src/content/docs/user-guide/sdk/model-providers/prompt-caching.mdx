@@ -127,9 +127,11 @@ request without them, logs a warning, and sends none for that model in that regi
 the rest of the process.
 
 Converse rejects cache points for GPT-5.5 and earlier, `gpt-oss`, and xAI models with an
-`AccessDeniedException`, so don't place them by hand or use the
-<Syntax py='"anthropic"' ts="'anthropic'" rs="CacheStrategy::Anthropic" />
-strategy with them; `auto` places none. These models, and GPT-5.6 and later without a
+`AccessDeniedException`, so don't place them by hand or use the <Syntax
+  py='"anthropic"'
+  ts="'anthropic'"
+  rs="CacheStrategy::Anthropic"
+/> strategy with them; `auto` places none. These models, and GPT-5.6 and later without a
 cache configuration, rely on implicit caching, so the injection gap above applies: with
 a context injector that fires on every model call, every call writes to the cache and
 none reads from it. On GPT-5.6 and later, writes cost 1.25 times the input rate. To stay

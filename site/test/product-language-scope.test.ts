@@ -165,16 +165,19 @@ describe('product documentation language scope', () => {
 
     for (const id of [
       'docs/user-guide/sdk/experimental/agent-config',
+      'docs/user-guide/sdk/tools/vended-tools/file-editor',
       'docs/integrations/memory-stores/agentcore-memory-store',
+      'docs/integrations/integrations/welt',
       'docs/integrations/storage/github',
     ]) {
       expect(normalized(byId.get(id)?.data.unsupportedLanguages), id).toContain('rust')
     }
 
-    expect(normalized(byId.get('docs/user-guide/sdk/safety-security/guardrails')?.data.languages)).toEqual([
-      'python',
-      'rust',
-    ])
+    expect(languageStates(byId.get('docs/user-guide/sdk/safety-security/guardrails')!.data)).toEqual({
+      python: 'available',
+      typescript: 'available',
+      rust: 'available',
+    })
 
     for (const id of [
       'docs/user-guide/sdk/safety-security/pii-redaction',
@@ -187,6 +190,22 @@ describe('product documentation language scope', () => {
     const langGraph = byId.get('docs/user-guide/migrate/langgraph')
     expect(normalized(langGraph?.data.languages)).toEqual(['python', 'typescript'])
     expect(normalized(langGraph?.data.unsupportedLanguages)).not.toContain('rust')
+
+    for (const id of [
+      'docs/contribute/contributing/extensions',
+      'docs/user-guide/build-with-ai',
+      'docs/user-guide/sdk/deploy/deploy_to_kubernetes',
+      'docs/user-guide/sdk/deploy/deploy_to_terraform',
+      'docs/user-guide/sdk/safety-security/prompt-engineering',
+    ]) {
+      const doc = byId.get(id)
+      expect(normalized(doc?.data.languages), id).toEqual(['python', 'typescript'])
+      expect(normalized(doc?.data.unsupportedLanguages), id).not.toContain('rust')
+    }
+
+    const eks = byId.get('docs/user-guide/sdk/deploy/deploy_to_amazon_eks')
+    expect(normalized(eks?.data.languages)).toEqual(['python'])
+    expect(normalized(eks?.data.unsupportedLanguages)).not.toContain('rust')
   })
 
   it('keeps Rust examples on OpenAI-compatible provider pages', async () => {

@@ -1,10 +1,10 @@
 ---
-languages: [Python, Rust]
 title: Guardrails
 description: "Add safety guardrails to AI agents. Control tool permissions, validate outputs, and enforce responsible AI policies in production."
 tags: [safety, bedrock, aws]
 sourceLinks:
   - path: strands-py/src/strands/models/bedrock.py
+  - path: strands-ts/src/models/bedrock.ts
   - path: strands-rs/strands/src/models/bedrock/mod.rs
 ---
 
@@ -69,6 +69,18 @@ print(f"Conversation: {json.dumps(agent.messages, indent=4)}")
 
 For the full configuration reference, see
 [Bedrock guardrails](../model-providers/amazon-bedrock/#guardrails).
+
+</Tab>
+<Tab label="TypeScript">
+
+Configure the guardrail and its redaction behavior on `BedrockModel`:
+
+```typescript
+--8<-- "user-guide/sdk/safety-security/guardrails.ts:bedrock_guardrail"
+```
+
+When Amazon Bedrock blocks content, the agent replaces input or output according
+to the configured redaction messages.
 
 </Tab>
 <Tab label="Rust">
@@ -183,6 +195,14 @@ Your agent response .......................
 ````
 
 </Tab>
+<Tab label="TypeScript">
+
+Register hooks that call the Amazon Bedrock `ApplyGuardrail` API before model input
+and after the final response. Log the result without cancelling the invocation or
+replacing content. Keep the enforced configuration separate so shadow-mode results
+cannot change the conversation.
+
+</Tab>
 <Tab label="Rust">
 
 Register hooks that call `ApplyGuardrail` before model input and after the final
@@ -205,6 +225,13 @@ constrain an Ollama model, combine these approaches:
 - Temperature and sampling controls
 - Custom pre- and post-processing with Python tools
 - Response filtering with pattern matching
+
+</Tab>
+<Tab label="TypeScript">
+
+The SDK does not provide a dedicated Ollama model provider. Connect through
+[`VercelModel`](../model-providers/vercel.md) and a community Ollama provider, then
+enforce safety at the endpoint or with hooks.
 
 </Tab>
 <Tab label="Rust">

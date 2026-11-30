@@ -64,6 +64,12 @@ with stdio_mcp_client:
 </Tab>
 <Tab label="Rust">
 
+Enable the `mcp` Cargo feature:
+
+```bash
+cargo add strands --features mcp
+```
+
 ```rust
 --8<-- "user-guide/sdk/tools/mcp-transports.rs:stdio"
 ```
@@ -201,8 +207,7 @@ mcp_client = MCPClient(lambda: aws_iam_streamablehttp_client(
 </Tab>
 <Tab label="Rust">
 
-Enable the `mcp` Cargo feature, then configure the URL, headers, and optional OAuth
-client credentials:
+Configure the URL, headers, and optional OAuth client credentials:
 
 ```rust
 --8<-- "user-guide/sdk/tools/mcp-transports.rs:streamable_http"
