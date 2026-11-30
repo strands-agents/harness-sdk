@@ -74,6 +74,7 @@ from strands_evals.optimization import AtLeast, AtMost
 
 constraints = [
     AtMost("seconds", 30),
+    AtLeast("Correctness", 0.8),  # a hard requirement
     AtLeast("Helpfulness", baseline_offset=-0.05),  # at most 0.05 below your agent today
     AtMost("tokens", baseline_ratio=1.2),  # at most 20% more than your agent today
 ]
