@@ -5,7 +5,7 @@ These types are modeled after the Bedrock API.
 
 from typing import Literal
 
-from typing_extensions import TypedDict
+from typing_extensions import NotRequired, TypedDict
 
 
 class CitationsConfig(TypedDict):
@@ -172,12 +172,15 @@ class Citation(TypedDict, total=False):
         location: The precise location within the source document where the
             cited content can be found, including character positions, page
             numbers, or chunk identifiers.
+        source: The source from the original search result that provided the
+            cited content.
         sourceContent: The specific content from the source document that was
             referenced or cited in the generated response.
         title: The title or identifier of the source document being cited.
     """
 
     location: CitationLocation
+    source: str
     sourceContent: list[CitationSourceContent]
     title: str
 
@@ -198,3 +201,29 @@ class CitationsContentBlock(TypedDict, total=False):
 
     citations: list[Citation]
     content: list[CitationGeneratedContent]
+
+
+class SearchResultContentBlock(TypedDict):
+    """A block of text within a search result.
+
+    Attributes:
+        text: The text content.
+    """
+
+    text: str
+
+
+class SearchResultBlock(TypedDict):
+    """A search result, such as a retrieved passage, that the model can cite.
+
+    Attributes:
+        source: The source URL or identifier of the content.
+        title: A descriptive title for the search result.
+        content: The text blocks of the search result.
+        citations: Citation settings for the search result.
+    """
+
+    source: str
+    title: str
+    content: list[SearchResultContentBlock]
+    citations: NotRequired[CitationsConfig]

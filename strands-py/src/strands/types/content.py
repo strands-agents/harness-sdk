@@ -12,7 +12,7 @@ from typing import Any, Literal
 
 from typing_extensions import NotRequired, TypedDict
 
-from .citations import CitationsContentBlock
+from .citations import CitationsContentBlock, SearchResultBlock
 from .event_loop import Metrics, Usage
 from .media import AudioContent, DocumentContent, ImageContent, VideoContent
 from .offload import OffloadedBlock
@@ -145,6 +145,7 @@ class ContentBlock(TypedDict, total=False):
         injected: Text the app adds to a user turn, kept apart from the user's own words.
         offloaded: Where a placeholder's text came from, when a context manager's strategy offloaded the content.
         reasoningContent: Contains content regarding the reasoning that is carried out by the model.
+        searchResult: A search result that the model can cite.
         summary: A summary of earlier conversation history.
         text: Text to include in the message.
         toolResult: The result for a tool request that a model makes.
@@ -161,6 +162,7 @@ class ContentBlock(TypedDict, total=False):
     injected: InjectedBlock
     offloaded: OffloadedBlock
     reasoningContent: ReasoningContentBlock
+    searchResult: SearchResultBlock
     summary: SummaryBlock
     text: str
     toolResult: ToolResult
