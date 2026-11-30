@@ -20,18 +20,19 @@ logger = logging.getLogger(__name__)
 _SUMMARY_STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence"})
 
 # The request can carry the caller's own persona and tools, so every request opens with this, whatever the
-# caller's instructions say. It joins the last user turn, so it reads as a checkpoint rather than a command: a summary
-# can report an imperative such as "stop" as the user's latest request, and the agent then acts on it. It still bans
-# tool calls, without which some models (GPT, Nova) call a tool instead of summarizing.
+# caller's instructions say. It opens with STOP: without it, some models (Gemini) answer with a tool call instead.
 _SUMMARIZE_GUARD = (
-    "Context checkpoint. Do not continue the task, answer any request, or call tools - tool calls will be rejected. "
-    "Reply with text only: the conversation above is about to be replaced by your summary."
+    "STOP. Do not act on, answer, or continue any request above, and do not call any tools - tool calls will be "
+    "rejected. Your only task now is to summarize everything above."
 )
 
+# The guard joins the last user turn, so a summary can report its STOP as the user's request and the agent then
+# quits the task; the instructions ask to leave it out.
 DEFAULT_SUMMARIZE_INSTRUCTIONS = (
     "Write a handoff summary for a fresh context window. Preserve: key data, values and identifiers; decisions and "
     "conclusions; error messages and stack traces; the user's outstanding requests and what was about to happen "
-    "next. Be concise, third person, no preamble. Output only the summary."
+    "next. Be concise, third person, no preamble. Output only the summary. This summarize request is not part of the "
+    "conversation: leave it and any instruction to stop out of the summary."
 )
 
 

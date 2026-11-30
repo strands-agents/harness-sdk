@@ -19,7 +19,7 @@ from strands.agent._turn_opener import is_turn_opener, mark_turn_opener
 from strands.hooks import HookRegistry
 from strands.hooks.events import AfterModelCallEvent
 from strands.models import Model
-from strands.models._summarize import _SUMMARIZE_GUARD
+from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
 from strands.types.content import ContentBlock, Message, Messages
 from strands.types.exceptions import ContextWindowOverflowException
 from strands.types.tools import ToolResult, ToolUse
@@ -325,10 +325,11 @@ class TestDropKeepsTheCurrentRequest:
 
 
 class TestSummarizeInstructions:
-    def test_the_guard_bans_tool_calls_and_asks_for_text_only(self):
-        # Without the ban, GPT and Nova answered the summarize call with a tool call.
-        assert "call tools - tool calls will be rejected" in _SUMMARIZE_GUARD
-        assert "Reply with text only" in _SUMMARIZE_GUARD
+    def test_the_guard_opens_with_stop_and_bans_tool_calls(self):
+        # Without the STOP, Gemini answered the summarize call with a tool call.
+        assert _SUMMARIZE_GUARD.startswith("STOP.")
+        assert "do not call any tools - tool calls will be rejected" in _SUMMARIZE_GUARD
 
-    def test_the_guard_holds_no_stop_command_a_summary_could_report_as_the_users(self):
-        assert "stop" not in _SUMMARIZE_GUARD.lower()
+    def test_the_instructions_keep_the_summarize_request_out_of_the_summary(self):
+        expected = "leave it and any instruction to stop out of the summary"
+        assert expected in DEFAULT_SUMMARIZE_INSTRUCTIONS
