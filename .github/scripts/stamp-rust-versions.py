@@ -18,8 +18,9 @@ Run from the repo root.
 import argparse
 import re
 import sys
-import tomllib
 from pathlib import Path
+
+import tomllib
 
 ROOT_MANIFEST = Path("Cargo.toml")
 HARNESS_MANIFEST = Path("harness-rs/strands-harness/Cargo.toml")
