@@ -224,7 +224,7 @@ var o=new IntersectionObserver(function(es){es.forEach(function(e){if(e.isInters
 document.querySelectorAll(".figure").forEach(function(f){o.observe(f)})})();
 </script>
 <script>
-(function(){function post(){var h=Math.ceil(document.body.getBoundingClientRect().height);
+(function(){function post(){var h=Math.ceil(document.documentElement.getBoundingClientRect().height);
 if(h>0)parent.postMessage({type:"embed-height",height:h},"*")}
 if("ResizeObserver" in window){new ResizeObserver(post).observe(document.body)}
 window.addEventListener("load",post);post()})();

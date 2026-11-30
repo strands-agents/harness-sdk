@@ -389,7 +389,7 @@ tabs.forEach(function(t,j){t.addEventListener("click",function(){show(j)})});
 f.addEventListener("keydown",function(e){if(e.key==="ArrowRight"){show(i+1)}else if(e.key==="ArrowLeft"){show(i-1)}})})();
 </script>
 <script>
-(function(){function post(){var h=Math.ceil(document.body.getBoundingClientRect().height);
+(function(){function post(){var h=Math.ceil(document.documentElement.getBoundingClientRect().height);
 if(h>0)parent.postMessage({type:"embed-height",height:h},"*")}
 if("ResizeObserver" in window){new ResizeObserver(post).observe(document.body)}
 window.addEventListener("load",post);post()})();

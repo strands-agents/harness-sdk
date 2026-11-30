@@ -222,7 +222,7 @@ html,body{margin:0;padding:0;background:var(--page)}
 </div>
 
 <script>
-(function(){function post(){var h=Math.ceil(document.body.getBoundingClientRect().height);
+(function(){function post(){var h=Math.ceil(document.documentElement.getBoundingClientRect().height);
 if(h>0)parent.postMessage({type:"embed-height",height:h},"*")}
 if("ResizeObserver" in window){new ResizeObserver(post).observe(document.body)}
 window.addEventListener("load",post);post()})();
