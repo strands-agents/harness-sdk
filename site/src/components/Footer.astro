@@ -4,7 +4,7 @@ import awsLogo from '../assets/footer/aws.svg?raw';
 import shape from '../assets/next-steps/shape.svg?raw';
 import shapeMobile from '../assets/next-steps/shape-mobile.svg?raw';
 import InstallCommand from './InstallCommand.astro';
-import { pathWithBase } from '../util/links';
+import { pathWithBase, previewVersionedHref } from '../util/links';
 import { LEGAL_LINKS } from '../config/footer';
 
 interface Props {
@@ -22,7 +22,7 @@ const columns = [
     links: [
       { label: 'Quickstart', href: pathWithBase('/docs/user-guide/harness/quickstart/') },
       { label: 'Migrate', href: pathWithBase('/docs/user-guide/migrate/choosing-an-agent-foundation/') },
-      { label: 'Tutorials', href: pathWithBase('/examples/') },
+      { label: 'Tutorials', href: previewVersionedHref(pathWithBase('/examples/')) },
       { label: 'Guides', href: pathWithBase('/docs/user-guide/sdk/') },
     ],
   },
@@ -60,7 +60,7 @@ const columns = [
     links: [
       { label: 'Docs', href: pathWithBase('/docs/user-guide/sdk/quickstart/overview/') },
       { label: 'FAQ', href: pathWithBase('/faq/') },
-      { label: 'Examples', href: pathWithBase('/examples/') },
+      { label: 'Examples', href: previewVersionedHref(pathWithBase('/examples/')) },
       { label: 'API References', href: pathWithBase('/docs/api/python/') },
       { label: 'Changelog', href: pathWithBase('/changelog/') },
       { label: 'Blog', href: pathWithBase('/blog/') },

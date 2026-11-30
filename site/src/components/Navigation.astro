@@ -9,7 +9,7 @@ import wordmark from '../assets/nav/wordmark.svg?raw';
 import NavMenu from './NavMenu.astro';
 import LanguageToggle from './LanguageToggle.astro';
 import { products } from '../config/navbar';
-import { pathWithBase } from '../util/links';
+import { pathWithBase, previewVersionedHref } from '../util/links';
 import { getProductNav, normalizedSidebarToProductNav } from '../util/product-nav';
 import { isSampleGuidePath } from '../util/sample-guides';
 import MobileNavTree from './MobileNavTree.astro';
@@ -50,7 +50,7 @@ const learnCategories = [
   {
     title: 'Examples',
     description: 'Runnable samples you can drop into your own project.',
-    href: pathWithBase('/examples/'),
+    href: previewVersionedHref(pathWithBase('/examples/')),
     nav: isExamplesPage
       ? normalizedSidebarToProductNav(Astro.locals.starlightRoute.sidebar)
       : undefined,
