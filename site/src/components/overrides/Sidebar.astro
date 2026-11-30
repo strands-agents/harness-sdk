@@ -52,7 +52,8 @@ const staticSlug = isLearning
     function set(label) {
       if (SAMPLE_GUIDE_LANGUAGE === 'python') label = 'Python'
       if (SAMPLE_GUIDE_LANGUAGE === 'typescript') label = 'TypeScript'
-      document.documentElement.dataset.langPref = label === 'Python' ? 'python' : 'typescript'
+      if (SAMPLE_GUIDE_LANGUAGE === 'rust') label = 'Rust'
+      document.documentElement.dataset.langPref = label.toLowerCase()
     }
     try {
       set(localStorage.getItem(KEY) || 'TypeScript')
@@ -193,8 +194,8 @@ const staticSlug = isLearning
 </style>
 
 <script>
-  // Catalog pages (integrations, examples) own the input via their own scripts
-  // to live-filter cards; here we only handle the docs-page case.
+  // The integrations catalog owns this input via its card-filter script; on
+  // documentation and examples pages it searches the current sidebar.
   const sidebarSearch = document.querySelector<HTMLInputElement>('[data-sidebar-search]')
   const isCatalogPage = !!document.querySelector('.cat-grid')
   const sidebarNav = document.querySelector<HTMLElement>('.sidebar-content')
