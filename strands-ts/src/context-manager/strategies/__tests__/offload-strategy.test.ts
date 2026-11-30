@@ -1,7 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { Offload } from '../offload/index.js'
 import { EmergencyTruncateStrategy } from '../offload/base.js'
-import { formatDroppedMessages, formatElided, offloadPlaceholder } from '../../placeholder.js'
+import { formatDroppedMessages, formatElided, formatSummarized, offloadPlaceholder, REMOVED_MESSAGES } from '../../placeholder.js'
 import { parseCondition, ResolvedConditions } from '../offload/conditions.js'
 import type { OffloadConditions, Percent } from '../offload/conditions.js'
 import { OffloadTargetMatcher } from '../offload/target.js'
@@ -1011,6 +1011,32 @@ describe('EmergencyTruncateStrategy', () => {
       ['assistant', ['a2', '[... earlier messages elided, ~2 tokens ...]']],
       ['user', ['u3']],
     ])
+  })
+
+  it('skips summary messages and their tool-pair partners when other messages can be dropped', async () => {
+    const summaryBlock = offloadPlaceholder('summarize', formatSummarized(REMOVED_MESSAGES, 500, 'key facts'), undefined, 500)
+    const messages = [
+      text('user', 'pin'),
+      new Message({
+        role: 'assistant',
+        content: [summaryBlock, new ToolUseBlock({ name: 'read', toolUseId: 't1', input: {} })],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('file body')] })],
+      }),
+      text('assistant', 'a2'),
+      text('user', 'u3'),
+      text('assistant', 'a3'),
+      text('user', 'u4'),
+    ]
+
+    expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
+    const allTexts = messages.flatMap((m) =>
+      m.content.map((b) => ('text' in b && typeof b.text === 'string' ? b.text : ''))
+    )
+    expect(allTexts.some((t) => t.includes('key facts'))).toBe(true)
+    expect(messages.some((m) => m.content.some((b) => b instanceof ToolResultBlock && b.toolUseId === 't1'))).toBe(true)
   })
 })
 

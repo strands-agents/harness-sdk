@@ -13,7 +13,7 @@ from ....models._model_proxy import ModelProxy
 from ....types.content import ContentBlock, Message, Messages
 from ....types.offload import OffloadMethod
 from ....types.tools import ToolResult, ToolResultContent
-from ...message_trimming import collect_removable_with_pair, remove_messages, repair_alternation
+from ...message_trimming import collect_removable_with_pair, remove_messages, repair_alternation, with_pairs
 from ...placeholder import (
     carried_tokens,
     format_elided,
@@ -386,17 +386,28 @@ class EmergencyTruncateStrategy:
                 return False
 
         removable = messages[1:]
-        remove_count = max(1, int(len(removable) * _EMERGENCY_REMOVAL_RATIO))
+        summary_messages = [m for m in removable if _has_summary(m)]
+        protected = {id(m) for m in with_pairs(messages, summary_messages)} if summary_messages else set()
+        candidates = [m for m in removable if id(m) not in protected] or removable
+        remove_count = max(1, int(len(candidates) * _EMERGENCY_REMOVAL_RATIO))
         # Cut just before an assistant message, which holds no tool result to orphan and never merges into message 0.
-        if removable[remove_count]["role"] != "assistant":
+        if remove_count < len(candidates) and candidates[remove_count]["role"] != "assistant":
             remove_count += 1
         model = context.agent.model
         if not await remove_messages(
-            messages, removable[:remove_count], model, format_elided, "truncate", context.archive
+            messages, candidates[:remove_count], model, format_elided, "truncate", context.archive
         ):
             return False
         repair_alternation(messages)
         return True
+
+
+def _has_summary(message: Message) -> bool:
+    """Whether a message carries a summary placeholder or summary block."""
+    return any(
+        (is_offloaded(block) and block["offloaded"].get("method") == "summarize") or "summaryContent" in block
+        for block in message["content"]
+    )
 
 
 def _pinned_ids(messages: Messages) -> set[int]:
