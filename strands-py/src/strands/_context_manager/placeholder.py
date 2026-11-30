@@ -80,6 +80,11 @@ def format_summarized(description: str, tokens: int, summary: str | None = None)
     return _with_body(_marker("Summarized", description, _approx_tokens(tokens)), summary)
 
 
+def format_summarized_after_next() -> str:
+    """Marker standing before a kept request for the summary that follows it."""
+    return _marker("Summarized", REMOVED_MESSAGES, "the summary follows the next user message")
+
+
 def format_truncated(block_count: int, tokens: int, preview: str) -> str:
     """Marker for ``block_count`` blocks shortened to ``preview``, followed by the preview."""
     blocks = f"{block_count} block" if block_count == 1 else f"{block_count} blocks"

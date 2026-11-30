@@ -5,7 +5,13 @@ import unittest.mock
 import pytest
 
 from strands._context_manager.context_manager import ContextManager
-from strands._context_manager.placeholder import REMOVED_MESSAGES, format_summarized, is_offloaded, offload_placeholder
+from strands._context_manager.placeholder import (
+    REMOVED_MESSAGES,
+    format_summarized,
+    format_summarized_after_next,
+    is_offloaded,
+    offload_placeholder,
+)
 from strands._context_manager.strategies.offload import Offload
 from strands._context_manager.strategies.offload.base import EmergencyTruncateStrategy, current_turn_opener
 from strands._context_manager.types import ContextState
@@ -158,13 +164,36 @@ class TestSummarizeKeepsTheCurrentRequest:
 
         assert await strategy.apply(ContextState(messages=messages, agent=agent, utilization=0.9)) is True
 
-        # The greeting reply and the finished tool steps are one summary after the request, which stays user text
-        # beside the greeting it now follows directly.
-        assert [message["role"] for message in messages] == ["user", "assistant", "user"]
-        assert messages[0]["content"] == [*_tool_loop()[0]["content"], *opener["content"]]
-        assert messages[1]["content"][0]["text"].startswith("[Summarized")
-        assert "toolUse" in messages[1]["content"][-1]
+        # The greeting reply and the finished tool steps are one summary after the request, which stays a user
+        # message of its own: a marker before it points at the summary, so it is not merged into the greeting.
+        assert [message["role"] for message in messages] == ["user", "assistant", "user", "assistant", "user"]
+        assert messages[0]["content"] == _tool_loop()[0]["content"]
+        assert [is_offloaded(block) for block in messages[1]["content"]] == [True]
+        assert messages[1]["content"][0]["text"] == format_summarized_after_next()
+        assert messages[2] is opener
+        assert messages[3]["content"][0]["text"].startswith("[Summarized")
+        assert "toolUse" in messages[3]["content"][-1]
         assert model.summarize.await_count == 1
+
+    @pytest.mark.asyncio
+    async def test_message_0_holds_only_the_first_prompt_after_several_summarized_turns(self):
+        messages: Messages = [_text("user", "hello"), _text("assistant", "Hello! How can I help?")]
+        model = _summarizing_model()
+        agent = make_agent(messages, model)
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+        requests = [f"Task {turn}: read the files." for turn in range(1, 4)]
+
+        for turn, request in enumerate(requests, start=1):
+            messages.extend(mark_turn_opener([_text("user", request)]))
+            for step in range(1, 3):
+                messages += [_tool_use(f"t{turn}.{step}"), _tool_result(f"t{turn}.{step}")]
+            assert await strategy.apply(ContextState(messages=messages, agent=agent, utilization=0.9)) is True
+            messages.append(_text("assistant", f"Done with task {turn}."))
+
+        assert messages[0]["content"] == [ContentBlock(text="hello")]
+        # Each earlier request was summarized once its turn was over; only the current one is still user text.
+        assert [text for text in _user_texts(messages) if text.startswith("Task")] == [requests[-1]]
+        assert [message["role"] for message in messages[:3]] == ["user", "assistant", "user"]
 
     @pytest.mark.asyncio
     async def test_summarizes_the_tool_loop_over_the_agent_prefix_which_holds_the_request(self):
