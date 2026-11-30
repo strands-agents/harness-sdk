@@ -329,7 +329,9 @@ The `[agent]` table holds the route:
 
 Paths in the file (`experiment`, `config`, and file paths in `MODULE:ATTR` values) resolve
 against the file's own folder, so the run works from any directory. Each objective and
-constraint is a named table; the name is only a label.
+constraint is a named table; the name is only a label. A constraint's `at_most` or
+`at_least` is a number, or a limit set from your current agent as `--constraint` takes it,
+such as `at_least = "baseline-0.05"`.
 
 A flag given on the command line wins over the file, so
 `strands-evals optimize run runs/triage.toml --max-rollouts 300` reruns with a bigger
