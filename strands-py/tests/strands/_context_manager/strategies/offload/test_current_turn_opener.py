@@ -4,18 +4,19 @@ import unittest.mock
 
 import pytest
 
+from strands import Agent
 from strands._context_manager.context_manager import ContextManager
 from strands._context_manager.placeholder import (
     REMOVED_MESSAGES,
+    SUMMARY_FOLLOWS_NEXT_USER_MESSAGE,
     format_summarized,
-    format_summarized_after_next,
     is_offloaded,
     offload_placeholder,
 )
 from strands._context_manager.strategies.offload import Offload
 from strands._context_manager.strategies.offload.base import EmergencyTruncateStrategy, current_turn_opener
+from strands._context_manager.turn_opener import is_turn_opener, mark_turn_opener
 from strands._context_manager.types import ContextState
-from strands.agent._turn_opener import is_turn_opener, mark_turn_opener
 from strands.hooks import HookRegistry
 from strands.hooks.events import AfterModelCallEvent
 from strands.models import Model
@@ -24,6 +25,7 @@ from strands.types.content import ContentBlock, Message, Messages
 from strands.types.exceptions import ContextWindowOverflowException
 from strands.types.tools import ToolResult, ToolUse
 from tests.fixtures.context_manager_helpers import heuristic_model, make_agent
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 TASK = "Read every file in the project, then tell me the total line count."
 
@@ -153,6 +155,24 @@ class TestMarkTurnOpener:
         assert mark_turn_opener(messages) is messages
 
 
+class TestContextManagerMarksTheOpener:
+    def test_marks_each_prompt_the_caller_adds(self):
+        model = MockedModelProvider([_text("assistant", "Hi!"), _text("assistant", "Done.")])
+        agent = Agent(model=model, context_manager=ContextManager(strategies=[]), callback_handler=None)
+
+        agent("hello")
+        agent(TASK)
+
+        assert [is_turn_opener(message) for message in agent.messages] == [True, False, True, False]
+
+    def test_leaves_prompts_unmarked_without_a_context_manager(self):
+        agent = Agent(model=MockedModelProvider([_text("assistant", "Hi!")]), callback_handler=None)
+
+        agent("hello")
+
+        assert not any(is_turn_opener(message) for message in agent.messages)
+
+
 class TestSummarizeKeepsTheCurrentRequest:
     @pytest.mark.asyncio
     async def test_keeps_the_request_as_a_user_message_after_summarizing_the_tool_loop(self):
@@ -169,7 +189,7 @@ class TestSummarizeKeepsTheCurrentRequest:
         assert [message["role"] for message in messages] == ["user", "assistant", "user", "assistant", "user"]
         assert messages[0]["content"] == _tool_loop()[0]["content"]
         assert [is_offloaded(block) for block in messages[1]["content"]] == [True]
-        assert messages[1]["content"][0]["text"] == format_summarized_after_next()
+        assert messages[1]["content"][0]["text"] == SUMMARY_FOLLOWS_NEXT_USER_MESSAGE
         assert messages[2] is opener
         assert messages[3]["content"][0]["text"].startswith("[Summarized")
         assert "toolUse" in messages[3]["content"][-1]

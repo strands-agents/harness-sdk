@@ -8,7 +8,6 @@ import warnings
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Protocol, runtime_checkable
 
-from ....agent._turn_opener import is_turn_opener
 from ....agent.conversation_manager.compression.pin_message import is_pinned
 from ....models._model_proxy import ModelProxy
 from ....types.content import ContentBlock, Message, Messages
@@ -23,6 +22,7 @@ from ...placeholder import (
     placeholder_result,
 )
 from ...retrieval_tool import RETRIEVAL_TOOL_NAME
+from ...turn_opener import is_turn_opener
 from ...types import ContextState, ContextStrategy, is_text_block, is_tool_result_block
 from .conditions import OffloadConditions, ResolvedConditions, build_conditions
 from .target import OffloadTarget, OffloadTargetMatcher, build_tool_name_map, is_media_block, is_protocol_block

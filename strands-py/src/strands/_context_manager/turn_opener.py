@@ -7,7 +7,7 @@ TURN_OPENER_KEY = "turn_opener"
 
 
 def is_turn_opener(message: Message) -> bool:
-    """Whether ``message`` is a user message the agent marked as the opener of a turn."""
+    """Whether ``message`` is a user message marked as the opener of a turn."""
     metadata = message.get("metadata")
     return metadata is not None and metadata.get("custom", {}).get(TURN_OPENER_KEY) is True
 

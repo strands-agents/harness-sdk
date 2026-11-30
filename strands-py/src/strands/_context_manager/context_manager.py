@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Literal
 from typing_extensions import deprecated
 
 from ..agent.invocation_context import _create_auxiliary_invocation_context
-from ..hooks.events import AfterModelCallEvent, BeforeModelCallEvent, MessageAddedEvent
+from ..hooks.events import AfterModelCallEvent, BeforeInvocationEvent, BeforeModelCallEvent, MessageAddedEvent
 from ..models._model_proxy import _count_request_tokens
 from ..plugins.plugin import Plugin
 from ..storage.in_memory_storage import InMemoryStorage
@@ -26,6 +26,7 @@ from .presets import _resolve_strategies
 from .retrieval_tool import _create_retrieval_tool, _retrieval_calls_before
 from .strategies.offload import Offload
 from .strategies.offload.base import EmergencyTruncateStrategy
+from .turn_opener import mark_turn_opener
 from .types import ArchiveConfig, ContextManagerConfig, ContextState, ContextStrategy
 
 if TYPE_CHECKING:
@@ -58,6 +59,12 @@ ContextManagerStrategy = Literal["auto", "agentic"]
 - ``"agentic"``: Experimental. Model-driven context management via injected tools, with a higher
   truncation threshold and summarization only on overflow.
 """
+
+
+def _mark_turn_opener(event: BeforeInvocationEvent) -> None:
+    """Mark the prompt before it joins the history, so the strategies can keep the request the turn works on."""
+    if event.messages:
+        event.messages = mark_turn_opener(event.messages)
 
 
 class ContextManager(Plugin):
@@ -303,6 +310,8 @@ class ContextManager(Plugin):
             init = getattr(strategy, "init", None)
             if init is not None:
                 _init_strategy(init, agent, self._archive)
+
+        agent.hooks.add_callback(BeforeInvocationEvent, _mark_turn_opener)
 
         async def _on_before_model_call(event: BeforeModelCallEvent) -> None:
             await self._run_strategies(

@@ -13,7 +13,7 @@ from typing import TYPE_CHECKING, Any, cast
 from ..models._model_proxy import ModelProxy
 from ..types.content import ContentBlock, Message, MessageMetadata, Messages, Role, _ensure_tracking_id
 from ..types.offload import OffloadMethod
-from .placeholder import carried_tokens, format_summarized_after_next, offload_placeholder
+from .placeholder import SUMMARY_FOLLOWS_NEXT_USER_MESSAGE, carried_tokens, offload_placeholder
 from .types import is_tool_use_block
 
 if TYPE_CHECKING:
@@ -224,7 +224,7 @@ async def _replace_run(
     if keep is not None and len(removed) < len(run):
         messages.insert(start, keep)
         if start > 0 and messages[start - 1]["role"] == "user":
-            insert_marker(messages, start, offload_placeholder(method, format_summarized_after_next(), None))
+            insert_marker(messages, start, offload_placeholder(method, SUMMARY_FOLLOWS_NEXT_USER_MESSAGE, None))
             start += 1
         start += 1
     insert_marker(messages, start, offload_placeholder(method, text, archive_ref, tokens))

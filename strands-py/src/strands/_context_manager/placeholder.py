@@ -15,6 +15,9 @@ _AFTER_RECEIVING = "removed from context after it was received"
 REMOVED_MESSAGES = "earlier messages"
 """What a message-level marker stands for."""
 
+SUMMARY_FOLLOWS_NEXT_USER_MESSAGE = "[Summarized: earlier messages, the summary follows the next user message]"
+"""Marker standing before a kept request for the summary that follows it."""
+
 
 def offload_placeholder(method: OffloadMethod, preview: str, archive_ref: str | None, tokens: int = 0) -> ContentBlock:
     """The block that stands in for offloaded content.
@@ -78,11 +81,6 @@ def format_offloaded(tokens: int, media_kind: str | None = None) -> str:
 def format_summarized(description: str, tokens: int, summary: str | None = None) -> str:
     """Marker for summarized content, followed by the summary when there is one."""
     return _with_body(_marker("Summarized", description, _approx_tokens(tokens)), summary)
-
-
-def format_summarized_after_next() -> str:
-    """Marker standing before a kept request for the summary that follows it."""
-    return _marker("Summarized", REMOVED_MESSAGES, "the summary follows the next user message")
 
 
 def format_truncated(block_count: int, tokens: int, preview: str) -> str:
