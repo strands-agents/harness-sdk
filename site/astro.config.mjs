@@ -113,7 +113,7 @@ export default defineConfig({
         baseUrl: 'https://github.com/strands-agents/harness-sdk/edit/main/site/',
       },
       components: {
-        Banner: './src/components/AnnouncementBanner.astro',
+        Banner: './src/components/overrides/Banner.astro',
         EditLink: './src/components/overrides/EditLink.astro',
         Footer: './src/components/overrides/Footer.astro',
         Head: './src/components/overrides/Head.astro',

@@ -3,29 +3,30 @@ import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vitest'
 
-function builtPage(route: string): Document {
+function banners(route: string): Element[] {
   const html = readFileSync(new URL(`../dist/${route}index.html`, import.meta.url), 'utf8')
-  return new JSDOM(html).window.document
-}
-
-function linkTargets(banner: Element | null): (string | null)[] {
-  return [...(banner?.querySelectorAll('a') ?? [])].map((link) => link.getAttribute('href'))
+  return [...new JSDOM(html).window.document.querySelectorAll('.announcement')]
 }
 
 describe('announcement banner', () => {
-  const homepageTargets = linkTargets(builtPage('').querySelector('.announcement'))
+  const [homepageBanner] = banners('')
 
-  it('renders on the homepage', () => {
-    expect(homepageTargets).not.toEqual([])
+  it.each([
+    ['', 'BODY'],
+    ['box/', 'BODY'],
+    ['decider/', 'BODY'],
+    ['docs/user-guide/sdk/', 'MAIN'],
+    ['blog/', 'MAIN'],
+    ['changelog/', 'MAIN'],
+    ['integrations/', 'MAIN'],
+    ['faq/', 'MAIN'],
+    ['examples/', 'MAIN'],
+  ])('renders the homepage announcement once on "%s", directly in <%s>', (route, parent) => {
+    const found = banners(route)
+
+    expect(found).toHaveLength(1)
+    expect(found[0]?.parentElement?.tagName).toBe(parent)
+    expect(found[0]?.outerHTML).toBe(homepageBanner?.outerHTML)
+    expect(found[0]?.hasAttribute('data-pagefind-ignore')).toBe(true)
   })
-
-  it.each(['docs/user-guide/sdk/', 'blog/', 'changelog/', 'integrations/', 'faq/', 'examples/'])(
-    'repeats the homepage announcement on %s without adding it to the search index',
-    (route) => {
-      const banner = builtPage(route).querySelector('main > .announcement')
-
-      expect(linkTargets(banner)).toEqual(homepageTargets)
-      expect(banner?.hasAttribute('data-pagefind-ignore')).toBe(true)
-    }
-  )
 })
