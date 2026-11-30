@@ -50,8 +50,20 @@ jobs:
       - name: Test (all features)
         run: cargo test --workspace --all-features --no-fail-fast
 
+      # Each test binary links every dependency; the Windows runner's disk can't hold both test
+      # passes' binaries and the docs build. Later steps need only the .rlib/.rmeta files.
+      - name: Free disk space (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: rm -rf target/debug/deps/*.exe target/debug/deps/*.pdb target/debug/examples
+
       - name: Test (no default features)
         run: cargo test --workspace --no-default-features --no-fail-fast
+
+      - name: Free disk space (Windows)
+        if: runner.os == 'Windows'
+        shell: bash
+        run: rm -rf target/debug/deps/*.exe target/debug/deps/*.pdb target/debug/examples
 
       - name: Docs
         shell: bash
