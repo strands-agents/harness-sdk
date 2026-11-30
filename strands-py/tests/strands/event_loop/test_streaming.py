@@ -1365,7 +1365,7 @@ async def test_process_stream_adds_nothing_to_the_invocation_context_when_the_st
 async def test_process_stream_adds_reported_usage_when_message_stop_is_missing(agenerator, alist):
     invocation_context = _create_invocation_context()
 
-    with pytest.raises(IncompleteStreamError, match="ended without messageStop"):
+    with pytest.raises(IncompleteStreamError) as error:
         await alist(
             strands.event_loop.streaming.process_stream(
                 agenerator([_USAGE_METADATA]),
@@ -1374,6 +1374,11 @@ async def test_process_stream_adds_reported_usage_when_message_stop_is_missing(a
             )
         )
 
+    exp_error = (
+        "provider_name=<bedrock>, model_id=<model-a> | model response stream ended without messageStop; "
+        "every completed Model.stream response must emit messageStop"
+    )
+    assert str(error.value) == exp_error
     exp_usage = {"inputTokens": 3, "outputTokens": 4, "totalTokens": 7}
     assert invocation_context.usage == {"turns_taken": 0, **exp_usage}
     assert invocation_context.usage_by_model == [
@@ -1662,8 +1667,14 @@ async def test_process_stream_signature_does_not_leak_into_later_empty_block(age
 async def test_process_stream_raises_when_stream_ends_without_message_stop(response, agenerator, alist):
     stream = strands.event_loop.streaming.process_stream(agenerator(response))
 
-    with pytest.raises(IncompleteStreamError, match="ended without messageStop"):
+    with pytest.raises(IncompleteStreamError) as error:
         await alist(stream)
+
+    exp_error = (
+        "provider_name=<unknown>, model_id=<unknown> | model response stream ended without messageStop; "
+        "every completed Model.stream response must emit messageStop"
+    )
+    assert str(error.value) == exp_error
 
 
 @pytest.mark.asyncio

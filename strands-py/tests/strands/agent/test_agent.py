@@ -2059,6 +2059,7 @@ def test_shared_model_carries_each_agents_own_session(mock_model, agenerator):
 
 
 def test_incomplete_stream_does_not_persist_partial_assistant_message(mock_model, agenerator):
+    """Incomplete streams never enter durable session history (#4334)."""
     mock_model.mock_stream.return_value = agenerator(
         [
             {"contentBlockDelta": {"delta": {"text": "partial"}}},

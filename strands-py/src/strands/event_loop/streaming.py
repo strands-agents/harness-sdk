@@ -535,7 +535,12 @@ async def process_stream(
             )
             return
         _record_usage(invocation_context, usage, model_key)
-        raise IncompleteStreamError("model response stream ended without messageStop")
+        provider_name, model_id = model_key
+        raise IncompleteStreamError(
+            f"provider_name=<{provider_name or 'unknown'}>, model_id=<{model_id or 'unknown'}> | "
+            "model response stream ended without messageStop; every completed Model.stream response must emit "
+            "messageStop"
+        )
 
     _record_usage(invocation_context, usage, model_key)
     yield ModelStopReason(stop_reason=stop_reason, message=state["message"], usage=usage, metrics=metrics)

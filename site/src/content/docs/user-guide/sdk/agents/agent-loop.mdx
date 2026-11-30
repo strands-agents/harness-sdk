@@ -456,8 +456,10 @@ output as a completed turn. The partial assistant message is not added to conver
 history, although streaming consumers may already have received its content events.
 
 The default retry strategy does not retry this error. Use a
-[model call retry hook](hooks.md#model-call-retry) or a custom model retry strategy
-when retrying an incomplete response is appropriate for your application.
+[model call retry hook](hooks.md#model-call-retry) or a
+[custom model retry strategy](retry-strategies.mdx#custom-retry-logic) that includes
+this error in <Syntax py="is_retryable" ts="isRetryable" /> when retrying an
+incomplete response is appropriate for your application.
 
 ## What Comes Next
 
