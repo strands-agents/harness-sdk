@@ -456,8 +456,9 @@ async def process_stream(
         chunks: The chunks of the response stream from the model.
         start_time: Time when the model request is initiated
         cancel_signal: Optional threading.Event to check for cancellation during streaming.
-        invocation_context: The request the call's usage adds to once the stream ends. A cancelled stream adds the
-            usage reported before it stopped; a stream that raises adds nothing.
+        invocation_context: The request the call's usage adds to once the stream ends. Completed, cancelled, and
+            incomplete streams add any usage reported before they stop; a stream that raises while iterating adds
+            nothing.
         model_key: The provider name and model id the usage is recorded under; ``None`` for what is not known.
 
     Yields:
@@ -533,6 +534,7 @@ async def process_stream(
                 metrics=metrics,
             )
             return
+        _record_usage(invocation_context, usage, model_key)
         raise IncompleteStreamError("model response stream ended without messageStop")
 
     _record_usage(invocation_context, usage, model_key)

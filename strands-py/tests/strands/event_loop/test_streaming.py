@@ -1361,6 +1361,26 @@ async def test_process_stream_adds_nothing_to_the_invocation_context_when_the_st
     assert invocation_context.usage == {"turns_taken": 0, "inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
 
 
+@pytest.mark.asyncio
+async def test_process_stream_adds_reported_usage_when_message_stop_is_missing(agenerator, alist):
+    invocation_context = _create_invocation_context()
+
+    with pytest.raises(IncompleteStreamError, match="ended without messageStop"):
+        await alist(
+            strands.event_loop.streaming.process_stream(
+                agenerator([_USAGE_METADATA]),
+                invocation_context=invocation_context,
+                model_key=("bedrock", "model-a"),
+            )
+        )
+
+    exp_usage = {"inputTokens": 3, "outputTokens": 4, "totalTokens": 7}
+    assert invocation_context.usage == {"turns_taken": 0, **exp_usage}
+    assert invocation_context.usage_by_model == [
+        ModelUsage(provider_name="bedrock", model_id="model-a", usage=exp_usage)
+    ]
+
+
 def _get_message_from_event(event: ModelStopReason) -> Message:
     return cast(Message, event["stop"][1])
 
