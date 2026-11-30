@@ -2070,9 +2070,10 @@ def test_incomplete_stream_does_not_persist_partial_assistant_message(mock_model
     session_manager = RepositorySessionManager(session_id="incomplete", session_repository=repository)
     agent = Agent(model=mock_model, session_manager=session_manager)
 
-    with pytest.raises(IncompleteStreamError):
+    with pytest.raises(IncompleteStreamError) as error:
         agent("hello")
 
+    assert f"model=<{type(mock_model).__qualname__}>" in str(error.value)
     tru_messages = agent.messages
     exp_messages = [{"role": "user", "content": [{"text": "hello"}], "tracking_id": unittest.mock.ANY}]
     assert tru_messages == exp_messages

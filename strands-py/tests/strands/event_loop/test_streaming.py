@@ -1371,12 +1371,13 @@ async def test_process_stream_adds_reported_usage_when_message_stop_is_missing(a
                 agenerator([_USAGE_METADATA]),
                 invocation_context=invocation_context,
                 model_key=("bedrock", "model-a"),
+                model_name="CustomModel",
             )
         )
 
     exp_error = (
-        "provider_name=<bedrock>, model_id=<model-a> | model response stream ended without messageStop; "
-        "every completed Model.stream response must emit messageStop"
+        "model=<CustomModel>, provider_name=<bedrock>, model_id=<model-a> | model response stream ended without "
+        "messageStop; every completed Model.stream response must emit messageStop"
     )
     assert str(error.value) == exp_error
     exp_usage = {"inputTokens": 3, "outputTokens": 4, "totalTokens": 7}
@@ -1671,8 +1672,8 @@ async def test_process_stream_raises_when_stream_ends_without_message_stop(respo
         await alist(stream)
 
     exp_error = (
-        "provider_name=<unknown>, model_id=<unknown> | model response stream ended without messageStop; "
-        "every completed Model.stream response must emit messageStop"
+        "model=<unknown>, provider_name=<unknown>, model_id=<unknown> | model response stream ended without "
+        "messageStop; every completed Model.stream response must emit messageStop"
     )
     assert str(error.value) == exp_error
 

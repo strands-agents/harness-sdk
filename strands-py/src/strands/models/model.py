@@ -381,11 +381,11 @@ class Model(abc.ABC):
             **kwargs: Additional keyword arguments for future extensibility.
 
         Yields:
-            Formatted message chunks from the model. Every completed response must end with a ``messageStop`` event.
+            Formatted message chunks from the model. Every completed response must end with a ``messageStop`` event;
+            otherwise the agent raises ``IncompleteStreamError``.
 
         Raises:
             ModelThrottledException: When the model service is throttling requests from the client.
-            IncompleteStreamError: Raised by the agent if the stream ends without a ``messageStop`` event.
         """
         pass
 

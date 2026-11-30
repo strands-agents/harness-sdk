@@ -449,6 +449,7 @@ async def process_stream(
     cancel_signal: threading.Event | None = None,
     invocation_context: InvocationContext | None = None,
     model_key: tuple[str | None, str | None] = (None, None),
+    model_name: str | None = None,
 ) -> AsyncGenerator[TypedEvent, None]:
     """Processes the response stream from the API, constructing the final message and extracting usage metrics.
 
@@ -460,6 +461,7 @@ async def process_stream(
             incomplete streams add any usage reported before they stop; a stream that raises while iterating adds
             nothing.
         model_key: The provider name and model id the usage is recorded under; ``None`` for what is not known.
+        model_name: The model class name used to identify the implementation in errors.
 
     Yields:
         The reason for stopping, the constructed message, and the usage metrics.
@@ -537,9 +539,9 @@ async def process_stream(
         _record_usage(invocation_context, usage, model_key)
         provider_name, model_id = model_key
         raise IncompleteStreamError(
-            f"provider_name=<{provider_name or 'unknown'}>, model_id=<{model_id or 'unknown'}> | "
-            "model response stream ended without messageStop; every completed Model.stream response must emit "
-            "messageStop"
+            f"model=<{model_name or 'unknown'}>, provider_name=<{provider_name or 'unknown'}>, "
+            f"model_id=<{model_id or 'unknown'}> | model response stream ended without messageStop; every completed "
+            "Model.stream response must emit messageStop"
         )
 
     _record_usage(invocation_context, usage, model_key)

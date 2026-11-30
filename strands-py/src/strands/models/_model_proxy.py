@@ -136,7 +136,14 @@ class ModelProxy:
             **optional_kwargs,
         )
         model_key = _model_key(self._model)
-        async for event in process_stream(chunks, start_time, cancel_signal, invocation_context, model_key):
+        async for event in process_stream(
+            chunks,
+            start_time,
+            cancel_signal,
+            invocation_context,
+            model_key,
+            model_name=type(self._model).__qualname__,
+        ):
             yield event
 
     def structured_output(
