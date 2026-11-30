@@ -1085,7 +1085,11 @@ Helper functions used across all blog pages:
 | `tagToSlug(tag)` / `slugToTag(slug)` | Bidirectional tag↔URL conversion |
 | `formatDate(date)` | Human-readable date (e.g., "February 20, 2026") |
 
-### Homepage Banner
+### Announcement Banner
+
+The announcement banner renders on every page. The homepage and product landing pages place it above the navigation.
+Every other page gets it through Starlight's `Banner` slot at the top of the page content, where `astro.config.mjs`
+registers `AnnouncementBanner.astro` as the `Banner` override.
 
 `AnnouncementBanner.astro` compares the newest published blog post with the newest active entry in
 `src/content/announcements/`. The newer item appears in the banner. A same-day manual announcement wins as an explicit
