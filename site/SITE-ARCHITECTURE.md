@@ -69,9 +69,7 @@ Each language has an overview at `/examples/{language}/{workshop}/` and one gene
 group lessons under the available sections declared by the workshop. The overview renders all declared sections as a
 roadmap, including planned sections and their proposed topics. The header language switcher preserves the current
 lesson, and planned sections never enter the sidebar, pagination, sitemap, or language-switch targets. Workshop
-sidebars collapse every section on the overview and expand only the section containing the current lesson. A
-language-specific **More examples** group follows the workshop when that language has standalone collection guides;
-the group is omitted when there are none.
+sidebars collapse every section on the overview and expand only the section containing the current lesson.
 
 - Set `SAMPLES_SOURCE_DIR` to a checkout of the samples repository.
 - Set `SAMPLES_REQUIRE_SOURCE=1` to fail when the source checkout is missing or has no samples. Without it, the build clears generated guides and renders the local setup message at `/examples/`.
