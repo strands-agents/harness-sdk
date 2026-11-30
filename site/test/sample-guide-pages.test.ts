@@ -356,17 +356,10 @@ describe('generated sample guide pages', () => {
       expect(page.querySelector('.sample-guide__metadata')).toBeNull()
 
       const workshop = sampleGuideWorkshopForGuide(guides, guide)
-      if (workshop) {
-        expect(
-          page
-            .querySelectorAll('.sidebar-content .top-level > li > .section-group > .section-label')
-            .map((label) => normalizeText(label.textContent)),
-          guide.id
-        ).toEqual([workshop.metadata.title])
-        expect(normalizeText(page.querySelector('.sidebar-content')?.textContent), guide.id).not.toContain(
-          'More examples'
-        )
-      }
+      const workshopContext = page.querySelector('.sample-guide__workshop-context')
+      expect(workshopContext?.classList.contains('sample-guide__workshop-context--overview') ?? false, guide.id).toBe(
+        sampleGuideKind(guide) === 'workshop-overview'
+      )
 
       if (sampleGuideKind(guide) === 'workshop-lesson') {
         expect(sourceLinks).toHaveLength(1)
@@ -639,7 +632,7 @@ describe('buildSampleGuideSidebar', () => {
     expect(buildSampleGuideSidebar(workshopFixtures())).toEqual([])
   })
 
-  it('keeps workshop navigation focused on the workshop for every language', () => {
+  it('renders the workshop plus standalone examples for only the selected language', () => {
     const learn = { id: 'learn', label: 'Learn', order: 0 }
     const entries = [
       ...workshopFixtures(),
@@ -659,21 +652,93 @@ describe('buildSampleGuideSidebar', () => {
         title: 'Build a dynamic UI',
       }),
     ]
+    const current = entries.find((guide) => guide.data.slug === 'python/agent-application/add-a-tool')!
 
-    for (const language of SAMPLE_LANGUAGES) {
-      for (const slug of [`${language}/agent-application`, `${language}/agent-application/add-a-tool`]) {
-        const current = entries.find((guide) => guide.data.slug === slug)!
-        const sidebar = buildSampleGuideSidebar(entries, current)
+    expect(buildSampleGuideSidebar(entries, current)).toEqual([
+      {
+        label: 'Build an Agent Application',
+        collapsed: false,
+        items: [
+          { label: 'Overview', link: '/examples/python/agent-application/' },
+          {
+            label: 'Agent fundamentals',
+            collapsed: true,
+            items: [
+              {
+                label: '01 Create your first agent',
+                link: '/examples/python/agent-application/first-agent/',
+              },
+            ],
+          },
+          {
+            label: 'Build the application',
+            collapsed: false,
+            items: [
+              {
+                label: '02 Add a tool',
+                link: '/examples/python/agent-application/add-a-tool/',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'More examples',
+        collapsed: false,
+        items: [{ label: 'Observe an agent', link: '/examples/python/observe/' }],
+      },
+    ])
 
-        expect(
-          sidebar.map((group) => group.label),
-          slug
-        ).toEqual(['Build an Agent Application'])
-        expect(configuredLinks(sidebar[0]!.items), slug).not.toContain(
-          configuredPathWithBase(`/examples/${language}/observe/`)
-        )
-      }
-    }
+    const overview = entries.find((guide) => guide.data.slug === 'python/agent-application')!
+    expect(buildSampleGuideSidebar(entries, overview)).toEqual([
+      {
+        label: 'Build an Agent Application',
+        collapsed: false,
+        items: [
+          { label: 'Overview', link: '/examples/python/agent-application/' },
+          {
+            label: 'Agent fundamentals',
+            collapsed: true,
+            items: [
+              {
+                label: '01 Create your first agent',
+                link: '/examples/python/agent-application/first-agent/',
+              },
+            ],
+          },
+          {
+            label: 'Build the application',
+            collapsed: true,
+            items: [
+              {
+                label: '02 Add a tool',
+                link: '/examples/python/agent-application/add-a-tool/',
+              },
+            ],
+          },
+        ],
+      },
+      {
+        label: 'More examples',
+        collapsed: false,
+        items: [{ label: 'Observe an agent', link: '/examples/python/observe/' }],
+      },
+    ])
+  })
+
+  it('omits More examples when the selected language has no standalone guides', () => {
+    const entries = [
+      ...workshopFixtures(),
+      guideFixture('typescript/dynamic-ui', 'typescript', 99, {
+        family: 'dynamic-ui',
+        title: 'Build a dynamic UI',
+      }),
+    ]
+    const current = entries.find((guide) => guide.data.slug === 'python/agent-application')!
+
+    expect(buildSampleGuideSidebar(entries, current).map((group) => group.label)).toEqual([
+      'Build an Agent Application',
+    ])
   })
 
   it('preserves curated category navigation for a standalone guide', () => {
