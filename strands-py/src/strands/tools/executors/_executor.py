@@ -659,6 +659,8 @@ def _end_tool_telemetry(
     An interrupt or an abandoned stream leaves no result event.
     """
     result = result_event.tool_result if result_event is not None else None
+    if ToolExecutor._is_agent(ctx.agent):
+        _trace_interrupt_resolutions(ctx, tracer, span)
     tracer.end_tool_call_span(span, result, error=result_event.exception if result_event is not None else None)
     if ToolExecutor._is_agent(ctx.agent):
         if result is None:
@@ -673,6 +675,19 @@ def _end_tool_telemetry(
             )
     if cycle_trace is not None:
         cycle_trace.add_child(tool_trace)
+
+
+def _trace_interrupt_resolutions(ctx: ExecuteToolContext, tracer: Tracer, span: Any) -> None:
+    """Record each interrupt this tool call resolved as an event on its span.
+
+    Interrupt ids encode the tool call they belong to (see ToolContext._interrupt_id and
+    BeforeToolCallEvent._interrupt_id), so a prefix match ties a resolution to this call.
+    """
+    tool_use_id = ctx.tool_use["toolUseId"]
+    prefixes = (f"v1:tool_call:{tool_use_id}:", f"v1:before_tool_call:{tool_use_id}:")
+    for interrupt in cast("Agent", ctx.agent)._interrupt_state.interrupts.values():
+        if interrupt.response is not None and interrupt.id.startswith(prefixes):
+            tracer.trace_interrupt_resolution(span, ctx.tool_use, interrupt)
 
 
 def _accepts_var_kwargs(func: Callable[..., Any]) -> bool:
