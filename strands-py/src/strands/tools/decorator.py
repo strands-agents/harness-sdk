@@ -101,15 +101,18 @@ class FunctionToolMetadata:
     validate tool usage.
     """
 
-    def __init__(self, func: Callable[..., Any], context_param: str | None = None) -> None:
+    def __init__(self, func: Callable[..., Any], context_param: str | None = None, strict: bool = False) -> None:
         """Initialize with the function to process.
 
         Args:
             func: The function to extract metadata from.
                  Can be a standalone function or a class method.
             context_param: Name of the context parameter to inject, if any.
+            strict: If True, validated values keep the types the function annotates, so a BaseModel parameter
+                receives a model instance. If False, values are dumped to plain dicts and lists.
         """
         self.func = func
+        self._strict = strict
         self.signature = inspect.signature(func)
         self.type_hints = get_type_hints(func, include_extras=True)
         self._context_param = context_param
@@ -388,12 +391,15 @@ class FunctionToolMetadata:
             input_data: A dictionary of parameter names and values to validate.
 
         Returns:
-            A dictionary of validated parameter values. BaseModel fields are model instances.
+            A dictionary of validated parameter values. With strict=False, BaseModel values are dumped to plain dicts.
+            With strict=True, they keep their annotated types, so a BaseModel parameter is a model instance.
 
         Raises:
             ValueError: If the input data fails validation, with details about what failed.
         """
         try:
+            if not self._strict:
+                return self.input_model(**input_data).model_dump()
             validated = self.input_model(**_isolate_from_input(input_data))
             return {name: getattr(validated, name) for name in type(validated).model_fields}
         except Exception as e:
@@ -753,6 +759,7 @@ def tool(
     inputSchema: JSONSchema | None = None,
     name: str | None = None,
     context: bool | str = False,
+    strict: bool = False,
 ) -> Callable[[Callable[P, R]], DecoratedFunctionTool[P, R]]: ...
 # Suppressing the type error because we want callers to be able to use both `tool` and `tool()` at the
 # call site, but the actual implementation handles that and it's not representable via the type-system
@@ -762,6 +769,7 @@ def tool(  # type: ignore
     inputSchema: JSONSchema | None = None,
     name: str | None = None,
     context: bool | str = False,
+    strict: bool = False,
 ) -> DecoratedFunctionTool[P, R] | Callable[[Callable[P, R]], DecoratedFunctionTool[P, R]]:
     """Decorator that transforms a Python function into a Strands tool.
 
@@ -790,6 +798,9 @@ def tool(  # type: ignore
         context: When provided, places an object in the designated parameter. If True, the param name
             defaults to 'tool_context', or if an override is needed, set context equal to a string to designate
             the param name.
+        strict: When True, each argument is passed with the type its annotation declares after validation, so a
+            BaseModel parameter receives a model instance instead of a dict. Defaults to False, which passes
+            BaseModel values as plain dicts.
 
     Returns:
         An AgentTool that also mimics the original function when invoked
@@ -836,7 +847,7 @@ def tool(  # type: ignore
                 raise ValueError("Context parameter name cannot be empty")
 
         # Create function tool metadata
-        tool_meta = FunctionToolMetadata(f, context_param)
+        tool_meta = FunctionToolMetadata(f, context_param, strict=strict)
         tool_spec = tool_meta.extract_metadata()
         if name is not None:
             tool_spec["name"] = name

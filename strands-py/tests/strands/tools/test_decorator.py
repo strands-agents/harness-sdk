@@ -2238,9 +2238,9 @@ class Payload(BaseModel):
 
 @pytest.mark.asyncio
 async def test_basemodel_parameter_is_coerced_from_dict():
-    """A nested BaseModel parameter arrives as that model, not a dict (#4383)."""
+    """With strict=True, a nested BaseModel parameter arrives as that model, not a dict (#4383)."""
 
-    @strands.tool
+    @strands.tool(strict=True)
     def takes_a_model(payload: Payload) -> str:
         """Accept a nested model.
 
@@ -2264,10 +2264,32 @@ async def test_basemodel_parameter_is_coerced_from_dict():
     assert "count=1" in text
 
 
+@pytest.mark.asyncio
+async def test_basemodel_parameter_stays_a_dict_by_default():
+    """Without strict, a BaseModel parameter is still passed as a dict, so subscripting keeps working (#4383)."""
+
+    @strands.tool
+    def takes_a_model(payload: Payload) -> str:
+        """Accept a nested model.
+
+        Args:
+            payload: A Payload object.
+        """
+        return payload["name"]
+
+    validated = takes_a_model._metadata.validate_input({"payload": {"name": "a", "count": 1}})
+    assert validated == {"payload": {"name": "a", "count": 1}}
+
+    tool_use = {"toolUseId": "test-id", "input": {"payload": {"name": "a", "count": 1}}}
+    events = [event async for event in takes_a_model.stream(tool_use, {})]
+    assert events[-1]["tool_result"]["status"] == "success"
+    assert events[-1]["tool_result"]["content"][0]["text"] == "a"
+
+
 def test_basemodel_parameter_rejects_invalid_payload():
     """An invalid nested payload fails input validation, not the tool body (#4383)."""
 
-    @strands.tool
+    @strands.tool(strict=True)
     def takes_a_model(payload: Payload) -> str:
         """Accept a nested model."""
         return payload.name
@@ -2279,7 +2301,7 @@ def test_basemodel_parameter_rejects_invalid_payload():
 def test_basemodel_parameters_in_containers_are_coerced_from_dicts():
     """Models nested in containers arrive as models too (#4383)."""
 
-    @strands.tool
+    @strands.tool(strict=True)
     def takes_models(items: list[Payload], maybe: Payload | None = None) -> str:
         """Accept nested models.
 
@@ -2300,7 +2322,7 @@ def test_basemodel_parameters_in_containers_are_coerced_from_dicts():
 def test_dict_parameter_is_copied_from_tool_input():
     """Mutating a dict tool arg must not rewrite tool_use input (#4383)."""
 
-    @strands.tool
+    @strands.tool(strict=True)
     def takes_config(config: dict) -> str:
         """Accept a config mapping.
 
@@ -2326,7 +2348,7 @@ def test_live_object_is_not_deep_copied():
         def __deepcopy__(self, memo):
             raise TypeError("cannot copy live handle")
 
-    @strands.tool
+    @strands.tool(strict=True)
     def takes_handle(handle: Any, config: dict) -> str:
         """Accept a live handle.
 
