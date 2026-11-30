@@ -325,10 +325,10 @@ class TestDropKeepsTheCurrentRequest:
 
 
 class TestSummarizeInstructions:
-    def test_the_guard_opens_with_the_stop_and_the_tool_ban(self):
-        # A guard that opens by saying it is not from the user led GPT and Nova to call a tool instead.
-        assert _SUMMARIZE_GUARD.startswith("STOP. Do not call any tools")
+    def test_the_guard_bans_tool_calls_and_asks_for_text_only(self):
+        # Without the ban, GPT and Nova answered the summarize call with a tool call.
+        assert "call tools - tool calls will be rejected" in _SUMMARIZE_GUARD
+        assert "Reply with text only" in _SUMMARIZE_GUARD
 
-    def test_the_guard_says_it_is_not_part_of_the_users_request(self):
-        assert "not part of the user's request" in _SUMMARIZE_GUARD
-        assert "it is still in progress" in _SUMMARIZE_GUARD
+    def test_the_guard_holds_no_stop_command_a_summary_could_report_as_the_users(self):
+        assert "stop" not in _SUMMARIZE_GUARD.lower()
