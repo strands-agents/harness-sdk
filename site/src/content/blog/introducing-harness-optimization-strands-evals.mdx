@@ -52,12 +52,20 @@ Combining an objective with a constraint lets you balance accuracy against cost,
 
 ```python
 # The highest pass rate within a token budget
-optimizer = Optimizer(experiment, create_agent,
-                      objective=Maximize("TaskSuccess"), constraints=[AtMost("tokens", 3000)])
+optimizer = Optimizer(
+    experiment,
+    create_agent,
+    objective=Maximize("TaskSuccess"),
+    constraints=[AtMost("tokens", 3000)],
+)
 
 # The fewest tokens that keep the pass rate at 90% or more
-optimizer = Optimizer(experiment, create_agent,
-                      objective=Minimize("tokens"), constraints=[AtLeast("TaskSuccess", 0.9)])
+optimizer = Optimizer(
+    experiment,
+    create_agent,
+    objective=Minimize("tokens"),
+    constraints=[AtLeast("TaskSuccess", 0.9)],
+)
 ```
 
 <EmbedFigure
