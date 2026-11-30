@@ -123,6 +123,11 @@
   role: "Software Developer, AWS"
   bio: Po-Shin Chen is a Software Developer focusing on agentic AI development and evaluations at Amazon Web Services, responsible for core capabilities in agent frameworks and evaluation.
 
+- id: nhung-van
+  name: Nhung Van
+  role: "Software Engineer, AWS"
+  bio: Nhung Van is a Software Engineer at AWS working on agent evaluation and optimization in Strands Evals.
+
 - id: smeet-dhakecha
   name: Smeet Dhakecha
   role: "Research Engineer, Amazon"
