@@ -16,7 +16,7 @@ import {
 } from '../util/language-preference'
 import { getLanguageSwitchTarget } from '../util/language-switch'
 import { getApiCounterpartMap } from '../util/api-counterparts'
-import { getBase, pathWithBase } from '../util/links'
+import { getBase, pathWithBase, previewVersionedHref } from '../util/links'
 import {
   sampleGuideKind,
   sampleGuideLanguageFromPath,
@@ -52,7 +52,7 @@ const currentSampleGuideIsWorkshop = currentSampleGuide
 function switchHref(lang: SampleLanguage): string | undefined {
   if (currentSampleGuide) {
     const target = sampleGuideSwitchPath(sampleGuides, currentSampleGuide.data.slug, lang)
-    return target ? pathWithBase(target) : undefined
+    return target ? previewVersionedHref(pathWithBase(target)) : undefined
   }
 
   if (lang === 'rust') return undefined

@@ -2,7 +2,7 @@
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import { render } from 'astro:content'
 import { CANONICAL_SAMPLES_REPOSITORY } from '../../config/samples'
-import { pathWithBase } from '../../util/links'
+import { pathWithBase, previewVersionedHref } from '../../util/links'
 import {
   buildSampleGuideSidebar,
   sampleGuideKind,
@@ -40,13 +40,14 @@ const navigationLabel = (entry: SampleGuideEntry) => {
   const entryLesson = sampleGuideWorkshopLesson(entry, workshop)
   return entryLesson ? `${String(entryLesson.order + 1).padStart(2, '0')} ${entryLesson.title}` : 'Workshop overview'
 }
+const workshopHref = (entry: SampleGuideEntry) => previewVersionedHref(pathWithBase(sampleGuidePath(entry)))
 
 const workshopPrev =
   workshop && workshopIndex > 0 && previousGuide
-    ? { label: navigationLabel(previousGuide), link: pathWithBase(sampleGuidePath(previousGuide)) }
+    ? { label: navigationLabel(previousGuide), link: workshopHref(previousGuide) }
     : undefined
 const workshopNext = nextGuide
-  ? { label: navigationLabel(nextGuide), link: pathWithBase(sampleGuidePath(nextGuide)) }
+  ? { label: navigationLabel(nextGuide), link: workshopHref(nextGuide) }
   : undefined
 
 const siteUrl = Astro.site?.origin || 'https://strandsagents.com'
@@ -92,7 +93,7 @@ Astro.locals.structuredData = [
       >
         <div class="sample-guide__workshop-trail">
           {overview && overview.data.slug !== guide.data.slug ? (
-            <a href={pathWithBase(sampleGuidePath(overview))}>{workshop.metadata.title}</a>
+            <a href={workshopHref(overview)}>{workshop.metadata.title}</a>
           ) : (
             <strong>{workshop.metadata.title}</strong>
           )}
