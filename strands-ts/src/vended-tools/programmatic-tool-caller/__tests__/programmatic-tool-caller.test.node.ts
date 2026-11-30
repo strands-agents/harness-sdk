@@ -704,9 +704,11 @@ describe('programmatic_tool_caller', () => {
         break
       }
     }
-    const closedAt = Date.now()
+    // At most a call already in flight finishes after the close.
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 50))
+    const callsAfterClose = calls.length
     await new Promise((resolve) => globalThis.setTimeout(resolve, 300))
-    expect(calls.filter((t) => t > closedAt + 100)).toEqual([])
+    expect(calls.length).toBe(callsAfterClose)
   })
 
   it('cancels an in-flight run and makes no further inner tool calls', async () => {

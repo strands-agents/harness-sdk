@@ -397,7 +397,7 @@ export abstract class ToolExecutor {
           }
         } finally {
           // A consumer that stops early closes the tool's stream too, so the tool can stop its work.
-          await toolGenerator.return(undefined as never)
+          await options.tracer.withSpanContext(toolSpan, () => toolGenerator.return(undefined as never))
         }
 
         toolResult =
