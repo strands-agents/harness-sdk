@@ -8,6 +8,11 @@ import fastGlob from 'fast-glob'
 import { pathToDocsSlug } from './util/links'
 import { TagSchema } from './config/tags'
 import { SDK_META, hasLanguageStreams, type Sdk } from './config/changelog'
+import {
+  SAMPLE_LANGUAGES,
+  sampleWorkshopFamilyMetadataSchema,
+  sampleWorkshopLessonReferenceSchema,
+} from './config/samples'
 
 export const ALL_SDK_LANGUAGES = ['python', 'typescript'] as const
 
@@ -306,10 +311,11 @@ export type Announcement = z.infer<typeof announcementSchema>
 const sampleGuideSchema = z
   .object({
     catalogMode: z.enum(['legacy', 'curated']),
+    guideKind: z.enum(['sample', 'workshop-overview', 'workshop-lesson']),
     title: z.string(),
     description: z.string(),
     slug: z.string(),
-    language: z.enum(ALL_SDK_LANGUAGES),
+    language: z.enum(SAMPLE_LANGUAGES),
     category: z.string(),
     categoryLabel: z.string(),
     collection: z
@@ -327,6 +333,8 @@ const sampleGuideSchema = z
       })
     ),
     family: z.string().optional(),
+    familyMetadata: sampleWorkshopFamilyMetadataSchema.optional(),
+    workshopLesson: sampleWorkshopLessonReferenceSchema.optional(),
     sourceUrl: z.string().url(),
     order: z.number().int().nonnegative(),
   })
@@ -337,6 +345,48 @@ const sampleGuideSchema = z
         code: z.ZodIssueCode.custom,
         path: ['slug'],
         message: `slug must begin with the guide language "${guide.language}/"`,
+      })
+    }
+    if (guide.familyMetadata && guide.family !== guide.familyMetadata.id) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['familyMetadata'],
+        message: `family metadata id "${guide.familyMetadata.id}" must match family "${guide.family ?? 'unset'}"`,
+      })
+    }
+    if (guide.guideKind !== 'workshop-overview' && guide.familyMetadata) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['familyMetadata'],
+        message: 'only workshop-overview guides may include workshop family metadata',
+      })
+    }
+    if (guide.guideKind === 'workshop-overview' && !guide.familyMetadata) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['familyMetadata'],
+        message: 'workshop-overview guides require workshop family metadata',
+      })
+    }
+    if (guide.guideKind !== 'sample' && !guide.family) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['family'],
+        message: `${guide.guideKind} guides require a workshop family id`,
+      })
+    }
+    if (guide.guideKind !== 'workshop-lesson' && guide.workshopLesson) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['workshopLesson'],
+        message: 'only workshop-lesson guides may include a workshop lesson reference',
+      })
+    }
+    if (guide.guideKind === 'workshop-lesson' && !guide.workshopLesson) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['workshopLesson'],
+        message: 'workshop-lesson guides require a workshop lesson reference',
       })
     }
   })

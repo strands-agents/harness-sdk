@@ -169,6 +169,16 @@ a[aria-current="page"]:hover {
 		max-width: calc(100cqw + 2 * var(--wide-grow));
 		transform: translateX(min(0px, 50cqw - 50%));
 	}
+	/* Workshop overviews use compact roadmap tables that belong with the surrounding prose.
+	   Keep them inside the reading column instead of applying the general wide-table treatment. */
+	:root[data-has-sidebar]
+		.sl-markdown-content
+		> .sample-guide__workshop-context--overview
+		~ table:not(:where(.not-content *)) {
+		width: 100%;
+		max-width: 100%;
+		transform: none;
+	}
 	/* Markdown images sit in a <p>, inside the zoom control when image zoom wraps them. */
 	:root[data-has-sidebar] .sl-markdown-content > p > :is(img, starlight-image-zoom-zoomable > img) {
 		max-width: calc(100cqw + 2 * var(--wide-grow));
