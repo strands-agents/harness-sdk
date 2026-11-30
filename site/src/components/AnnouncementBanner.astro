@@ -27,7 +27,7 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
 {
   announcement && (
     <>
-      <aside class="announcement print:hidden" aria-label="Announcement" data-expires={announcement.expires} data-pagefind-ignore>
+      <aside class="announcement print:hidden" aria-label="Announcement" data-expires={announcement.expires}>
         {announcement.links ? (
           <div class="announcement__links" role="group" aria-label={announcement.title}>
             <span class="announcement__frog" set:html={frog} aria-hidden="true" />

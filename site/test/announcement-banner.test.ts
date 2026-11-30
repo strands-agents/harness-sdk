@@ -3,30 +3,29 @@ import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vitest'
 
-function banners(route: string): Element[] {
+function builtPage(route: string): Document {
   const html = readFileSync(new URL(`../dist/${route}index.html`, import.meta.url), 'utf8')
-  return [...new JSDOM(html).window.document.querySelectorAll('.announcement')]
+  return new JSDOM(html).window.document
 }
 
 describe('announcement banner', () => {
-  const [homepageBanner] = banners('')
+  const homepageBanner = builtPage('').querySelector('.announcement')
 
   it.each([
-    ['', 'BODY'],
-    ['box/', 'BODY'],
-    ['decider/', 'BODY'],
-    ['docs/user-guide/sdk/', 'MAIN'],
-    ['blog/', 'MAIN'],
-    ['changelog/', 'MAIN'],
-    ['integrations/', 'MAIN'],
-    ['faq/', 'MAIN'],
-    ['examples/', 'MAIN'],
-  ])('renders the homepage announcement once on "%s", directly in <%s>', (route, parent) => {
-    const found = banners(route)
+    '',
+    'box/',
+    'decider/',
+    'docs/user-guide/sdk/',
+    'blog/',
+    'changelog/',
+    'integrations/',
+    'faq/',
+    'examples/',
+  ])('renders the homepage announcement once, above the navigation, on "%s"', (route) => {
+    const page = builtPage(route)
+    const inOrder = [...page.querySelectorAll('.announcement, .strands-nav')]
 
-    expect(found).toHaveLength(1)
-    expect(found[0]?.parentElement?.tagName).toBe(parent)
-    expect(found[0]?.outerHTML).toBe(homepageBanner?.outerHTML)
-    expect(found[0]?.hasAttribute('data-pagefind-ignore')).toBe(true)
+    expect(inOrder.map((element) => element.classList[0])).toEqual(['announcement', 'strands-nav'])
+    expect(inOrder[0]?.outerHTML).toBe(homepageBanner?.outerHTML)
   })
 })

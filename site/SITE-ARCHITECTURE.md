@@ -512,7 +512,6 @@ Replaces the default anchor element to enable MkDocs-style relative linking. Res
 These override default Starlight components:
 
 - **`Head.astro`**: Adds Mermaid diagram support, loads `SiteScripts` (Shortbread + WebSDK), and emits the page JSON-LD `@graph` built by `src/util/structured-data.ts`. Non-docs pages add their own nodes (blog post, changelog release, integrations list, sample guide) by setting `Astro.locals.structuredData` in frontmatter.
-- **`Banner.astro`**: Renders the site-wide `AnnouncementBanner`, followed by Starlight's default banner for pages that set the `banner` frontmatter field.
 - **`EditLink.astro`**: Renders nothing, so Starlight's footer has no "Edit page" link; the edit link is in `PageActions` beside the title.
 - **`Header.astro`**: Custom header with navigation tabs and theme-aware logos (see [Header Navigation](#header-navigation) below).
 - **`Hero.astro`**: Suppresses the Starlight hero on `/blog/` paths. Blog pages pass a dummy `hero: { actions: [] }` to collapse Starlight's two-panel layout, and this override ensures that dummy hero has no visual output.
@@ -1088,8 +1087,10 @@ Helper functions used across all blog pages:
 
 ### Announcement Banner
 
-The announcement banner renders on every page. The homepage and product landing pages place it above the navigation.
-Every other page gets it through Starlight's `Banner` slot at the top of the page content, from the `Banner` override.
+The announcement banner renders above the navigation on every page and scrolls away with the page. The homepage and
+product landing pages render it at the top of `<body>`. Every other page gets it from the `PageFrame` override, which
+publishes the banner's visible height as `--announcement-offset`. `--sl-nav-height` includes that offset, so the fixed
+header and everything pinned below it start under the banner.
 
 `AnnouncementBanner.astro` compares the newest published blog post with the newest active entry in
 `src/content/announcements/`. The newer item appears in the banner. A same-day manual announcement wins as an explicit
