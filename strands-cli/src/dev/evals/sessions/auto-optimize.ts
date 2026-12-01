@@ -108,6 +108,8 @@ export interface AutoOptimizeOutcome {
 export interface AutoOptimizeDecision {
   readonly flags: readonly string[]
   readonly reasons: Readonly<Partial<Record<AutoOptimizePart, string>>>
+  /** How many times the agent fixed what strands dev refused. */
+  readonly fixes?: number
 }
 
 /** A knob that the agent can pick, as the plan offers it. */
@@ -176,11 +178,12 @@ const estimate = ({ rollouts, tokens }: AutoOptimizeCost): string =>
 
 const REASON_LENGTH = 120
 
-const decisionText = ({ flags, reasons }: AutoOptimizeDecision): string => {
+const decisionText = ({ flags, reasons, fixes }: AutoOptimizeDecision): string => {
   const why = Object.values(reasons)
     .map((reason) => (reason.length > REASON_LENGTH ? `${reason.slice(0, REASON_LENGTH - 1)}…` : reason))
     .join('; ')
-  return `your agent picked ${flags.join(' ') || 'the defaults'}${why ? ` · ${why}` : ''}`
+  const fixed = fixes ? ` · fixed after ${fixes} ${fixes === 1 ? 'refusal' : 'refusals'}` : ''
+  return `your agent picked ${flags.join(' ') || 'the defaults'}${why ? ` · ${why}` : ''}${fixed}`
 }
 
 /** The notice once the experiment is made: what it holds, what it cost, and what the optimization may cost. */
@@ -622,6 +625,76 @@ const readDecision = async (
   }
 }
 
+/** The agent gets this many more tries to give flags that the optimizer takes. */
+const MOST_FIXES = 2
+
+const sumTokens = (made: number | undefined, fixes: number | undefined): number | undefined =>
+  made === undefined && fixes === undefined ? undefined : (made ?? 0) + (fixes ?? 0)
+
+/** The task of the agent once strands dev refused what it decided: only the flags, the experiment stays. */
+const fixTask = (
+  decide: readonly AutoOptimizePart[],
+  knobs: readonly AutoOptimizeKnobChoice[],
+  file: string,
+  refused: string
+): string =>
+  [
+    'strands dev runs you in the background again, for the same auto-optimize run. The experiment is saved: do ' +
+      'not change it, and do not read the chats again.',
+    `strands dev refused what you decided in ${file}: ${refused}`,
+    'Fix only that file, by the rules below, then stop.',
+    decisionTask(decide, knobs, file),
+  ].join('\n\n')
+
+interface DecidedStart {
+  readonly decide: readonly AutoOptimizePart[]
+  readonly knobs: () => Promise<readonly AutoOptimizeKnobChoice[]>
+  readonly decision: string
+  readonly log: string
+  readonly usage: string
+  readonly signal: AbortSignal
+  /** Runs the agent on a task in a process of its own, with its usage to this file. */
+  readonly ask: (prompt: string, usage: string) => Promise<unknown>
+  /** Starts the optimizer with the decided flags; it throws, and starts nothing, when it refuses them. */
+  readonly begin: (flags: readonly string[], fixTokens: number | undefined) => Promise<AutoOptimizeCost>
+}
+
+/** Starts the run with what the agent decided. When strands dev refuses it, the agent is told why and fixes it. */
+const startWithDecision = async ({
+  decide,
+  knobs,
+  decision,
+  log,
+  usage,
+  signal,
+  ask,
+  begin,
+}: DecidedStart): Promise<{ cost: AutoOptimizeCost; decided: AutoOptimizeDecision; fixTokens?: number }> => {
+  let fixTokens: number | undefined
+  for (let fixes = 0; ; fixes++) {
+    let refused: string
+    try {
+      const decided = await readDecision(decision, decide, log)
+      const cost = await begin(decided.flags, fixTokens)
+      return {
+        cost,
+        decided: fixes > 0 ? { ...decided, fixes } : decided,
+        ...(fixTokens === undefined ? {} : { fixTokens }),
+      }
+    } catch (error) {
+      refused = errorMessage(error)
+    }
+    if (fixes === MOST_FIXES)
+      throw new Error(`your agent picked flags that the optimizer refused ${fixes + 1} times: ${refused}`)
+    signal.throwIfAborted()
+    const fixUsage = usage.replace(/\.usage\.json$/u, `.fix-${fixes + 1}.usage.json`)
+    await rm(fixUsage, { force: true })
+    await ask(fixTask(decide, await knobs(), decision, refused), fixUsage)
+    signal.throwIfAborted()
+    fixTokens = sumTokens(fixTokens, await readTokens(fixUsage))
+  }
+}
+
 /** What the optimizer said a run may cost when it started. */
 export interface AutoOptimizeCost {
   readonly rollouts: number
@@ -734,18 +807,27 @@ export const autoOptimizeRun =
         )
       if (cases < FEWEST_CASES)
         throw new Error(`${experiment} has ${cases} of the ${FEWEST_CASES} cases an optimization needs`)
-      const experimentTokens = await readTokens(usage)
-      const decided = decide.length > 0 ? await readDecision(decision, decide, log) : undefined
+      const madeTokens = await readTokens(usage)
       await idle()
       // Turned off while it waited: start nothing.
       signal.throwIfAborted()
-      const cost = await start(experiment, [...(flags ?? []), ...(decided?.flags ?? [])], experimentTokens).catch(
-        (error: unknown) => {
-          throw decided
-            ? new Error(`your agent picked flags that the optimizer refused: ${errorMessage(error)}`)
-            : error
-        }
-      )
+      const begin = (decidedFlags: readonly string[], tokens: number | undefined): Promise<AutoOptimizeCost> =>
+        start(experiment, [...(flags ?? []), ...decidedFlags], tokens)
+      const started =
+        decide.length > 0
+          ? await startWithDecision({
+              decide,
+              knobs,
+              decision,
+              log,
+              usage,
+              signal,
+              ask: (prompt, fixUsage) => worker({ workspace, prompt, log, usage: fixUsage, signal }),
+              begin: (decidedFlags, fixTokens) => begin(decidedFlags, sumTokens(madeTokens, fixTokens)),
+            })
+          : { cost: await begin([], madeTokens), fixTokens: undefined, decided: undefined }
+      const { cost, decided } = started
+      const experimentTokens = sumTokens(madeTokens, started.fixTokens)
       await rm(join(folder, `${experiment}.last.json`), { force: true })
       return {
         experiment,

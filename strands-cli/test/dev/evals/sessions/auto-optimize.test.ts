@@ -570,6 +570,9 @@ interface Made {
   readonly decide?: readonly AutoOptimizePart[]
   /** What the agent writes for the parts it decides; a string is written as it is. */
   readonly decision?: object | string
+  /** What it writes on each later run, when strands dev asks it to fix the decision. */
+  readonly fixes?: readonly (object | string)[]
+  readonly fixTokens?: number
 }
 
 /** The background work with an agent that the test plays: it saves the cases it is told to, or none. */
@@ -586,14 +589,20 @@ const runSetup = async (made: Made = { cases: 5 }) => {
   const worker = vi.fn<AutoOptimizeWorker>(async (request) => {
     order.push('agent')
     requests.push(request)
-    if (made.cases !== undefined) {
+    if (made.cases !== undefined && !request.prompt.includes('strands dev refused what you decided')) {
       await mkdir(dirname(file), { recursive: true })
       await writeFile(file, experimentWith(made.cases))
     }
-    if (made.tokens !== undefined) await writeFile(request.usage, JSON.stringify({ totalTokens: made.tokens }))
+    if (made.tokens !== undefined && !request.prompt.includes('strands dev refused what you decided'))
+      await writeFile(request.usage, JSON.stringify({ totalTokens: made.tokens }))
     const decisionFile = /write (\S+\.decided\.json) as JSON/u.exec(request.prompt)?.[1]
-    if (decisionFile && made.decision !== undefined)
-      await writeFile(decisionFile, typeof made.decision === 'string' ? made.decision : JSON.stringify(made.decision))
+    const fix = request.prompt.includes('strands dev refused what you decided')
+    const fixesSoFar = requests.filter(({ prompt }) => prompt.includes('strands dev refused what you decided')).length
+    const written = fix ? made.fixes?.[fixesSoFar - 1] : made.decision
+    if (fix && made.fixTokens !== undefined)
+      await writeFile(request.usage, JSON.stringify({ totalTokens: made.fixTokens }))
+    if (decisionFile && written !== undefined)
+      await writeFile(decisionFile, typeof written === 'string' ? written : JSON.stringify(written))
     return { code: made.code ?? 0 }
   })
   const unattendedConverter = vi.fn(async ({ name }: UnattendedConversion) => `the skill: save it as ${name}`)
@@ -799,18 +808,80 @@ describe('what auto-optimize does in the background when it is due', () => {
     expect(requests[0]!.prompt).not.toContain('such as Maximize(OutputEvaluator)')
   })
 
-  it('shouldSayThatTheAgentPickedTheFlagsWhenTheOptimizerRefusesThem', async () => {
-    const { go, start } = await runSetup({
+  it('shouldTellTheAgentWhyTheOptimizerRefusedItsFlagsAndStartWithTheFixedOnes', async () => {
+    const { go, start, requests, worker } = await runSetup({
       cases: 5,
       flags: [],
       decide: ['objective'],
       decision: { flags: ['--objective', 'Maximize(OutputEvaluator)'] },
+      fixes: [{ flags: ['--objective', 'maximize:OutputEvaluator'], reasons: { objective: 'answers were wrong' } }],
     })
     start.mockRejectedValueOnce(new Error('--objective Maximize(OutputEvaluator) must look like maximize:METRIC.'))
 
-    await expect(go()).rejects.toThrow(
-      'your agent picked flags that the optimizer refused: --objective Maximize(OutputEvaluator) must look like maximize:METRIC.'
+    const outcome = await go()
+
+    expect(worker).toHaveBeenCalledTimes(2)
+    expect(requests[1]!.prompt).toContain(
+      'strands dev refused what you decided in ' +
+        join(dirname(requests[1]!.log), 'chat-history-20261123-1502.decided.json') +
+        ': --objective Maximize(OutputEvaluator) must look like maximize:METRIC.'
     )
+    expect(requests[1]!.prompt).toContain('The experiment is saved: do not change it')
+    expect(requests[1]!.usage).toMatch(/chat-history-20261123-1502\.fix-1\.usage\.json$/u)
+    expect(start.mock.calls.map(([, flags]) => flags)).toEqual([
+      ['--objective', 'Maximize(OutputEvaluator)'],
+      ['--objective', 'maximize:OutputEvaluator'],
+    ])
+    expect(outcome.decided).toMatchObject({ flags: ['--objective', 'maximize:OutputEvaluator'], fixes: 1 })
+    expect(autoOptimizeStarted(outcome)).toContain('· fixed after 1 refusal')
+  })
+
+  it('shouldAskTheAgentAgainWhenItWroteNoDecision', async () => {
+    const { go, start, worker } = await runSetup({
+      cases: 5,
+      flags: [],
+      decide: ['knobs'],
+      fixes: [{ flags: ['--tune', 'tools'] }],
+    })
+
+    const outcome = await go()
+
+    expect(worker).toHaveBeenCalledTimes(2)
+    expect(start.mock.calls[0]![1]).toEqual(['--tune', 'tools'])
+    expect(outcome.decided?.fixes).toBe(1)
+  })
+
+  it('shouldStopAfterTwoFixesAndSayHowOftenTheOptimizerRefused', async () => {
+    const wrong = { flags: ['--objective', 'Maximize(OutputEvaluator)'] }
+    const { go, start, worker } = await runSetup({
+      cases: 5,
+      flags: [],
+      decide: ['objective'],
+      decision: wrong,
+      fixes: [wrong, wrong],
+    })
+    start.mockRejectedValue(new Error('--objective Maximize(OutputEvaluator) must look like maximize:METRIC.'))
+
+    await expect(go()).rejects.toThrow(
+      'your agent picked flags that the optimizer refused 3 times: --objective Maximize(OutputEvaluator) must look like maximize:METRIC.'
+    )
+    expect(worker).toHaveBeenCalledTimes(3)
+  })
+
+  it('shouldCountTheTokensOfTheFixesWithThoseOfTheExperiment', async () => {
+    const { go, start } = await runSetup({
+      cases: 5,
+      tokens: 10_000,
+      fixTokens: 2_000,
+      flags: [],
+      decide: ['knobs'],
+      fixes: [{ flags: ['--tune', 'tools'] }],
+    })
+
+    const outcome = await go()
+
+    expect(outcome.experimentTokens).toBe(12_000)
+    expect(start.mock.calls[0]![2]).toBe(12_000)
   })
 
   it('shouldGiveTheAgentNoDecisionToMakeWhenTheRecipeFixesEveryPart', async () => {
