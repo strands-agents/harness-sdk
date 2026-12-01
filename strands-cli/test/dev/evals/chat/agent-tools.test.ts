@@ -413,8 +413,10 @@ describe('dev chat instructions', () => {
       'call strands_dev_status again whenever the question is what exists',
       // What the two automatic settings do, so the agent does not go looking for them.
       'Auto-optimize every N turns makes an experiment from the chats',
+      'from only the turns since the last run',
+      'follow the auto-optimize skill',
       'Auto-accept optimization results writes the edits of a finished run',
-      'strands_dev_auto_optimize reads and sets them, so do not search files',
+      'strands_dev_auto_optimize reads and sets them and the recipe, so do not search files',
       'say what it does and that every automatic run is paid',
       'A question whether you can is not yet a request',
       // A message that came with a diff on screen answers that diff.
@@ -434,7 +436,7 @@ describe('dev chat part', () => {
   it('shouldOfferTheSkillAndLetOnlyTheStatusSkipThePromptWhenThePartIsBuilt', () => {
     const { part } = setup()
 
-    expect(part.skills.map(({ name }) => name)).toEqual(['strands-evals', 'optimize', 'background-evals'])
+    expect(part.skills.map(({ name }) => name)).toEqual(['strands-evals', 'optimize', 'background-evals', 'auto-optimize'])
     expect(part.tools.map(({ name, readOnly }) => [name, readOnly === true])).toEqual([
       ['strands_dev_status', true],
       ['strands_dev_session_converter', false],

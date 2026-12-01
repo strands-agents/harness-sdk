@@ -4,15 +4,47 @@ import { evalsCommandWorkflows, evalsWorkflowSkills } from '../../../../src/dev/
 
 describe('background-evals skill', () => {
   it('shouldRunEveryStrandsEvalsCommandThroughTheBackgroundToolAndStayOutOfTheExportedAgent', () => {
-    const [skill, ...others] = evalsWorkflowSkills()
+    const [skill] = evalsWorkflowSkills()
 
-    expect(others).toEqual([])
     expect(skill!.name).toBe('background-evals')
     expect(skill!.description).toContain('Not part of the exported agent')
     expect(skill!.instructions).toContain('strands_dev_run_background')
     expect(skill!.instructions).toContain('run, optimize run, or generate')
     expect(skill!.instructions).toContain('there is no resume command')
     expect(skill!.instructions).toContain('strands_dev_stop_background only when the developer asks')
+  })
+})
+
+describe('auto-optimize skill', () => {
+  const skill = evalsWorkflowSkills().find(({ name }) => name === 'auto-optimize')!
+
+  it('shouldAskTheOptimizeQuestionsOnTheChatsAndSayWhatEveryRunCostsBeforeItSavesTheRecipe', () => {
+    expect(skill.description).toContain('"optimize every 20 turns from my history"')
+    expect(skill.description).toContain('Not part of the exported agent')
+    for (const step of [
+      'only the chat turns since the last run',
+      'Activate the optimize skill',
+      'Skip its question on the experiment: the experiment is always chat-history',
+      'strands_dev_optimization_plan with chat-history',
+      'Optimize after how many chat turns?',
+      'Add a Cost section',
+      'at most --max-rollouts',
+      'no estimate until the first run',
+      'the agent that makes the experiment also uses tokens',
+      '100/N runs in 100 turns',
+      'call strands_dev_auto_optimize with everyTurns and flags',
+      'Also optimize on your <pastChats> past chats now?',
+      'backfill true or false',
+    ])
+      expect(skill.instructions).toContain(step)
+    expect(skill.instructions).not.toMatch(/\$|dollar|USD/u)
+  })
+
+  it('shouldOfferTheScheduleAsTheLastRowOfTheExperimentQuestionOfOptimize', () => {
+    expect(evalsCommandWorkflows.optimize).toContain(
+      'then a last row "Optimize on my chats every N turns" (value schedule, detail "auto-optimize · paid")'
+    )
+    expect(evalsCommandWorkflows.optimize).toContain('For schedule, follow the auto-optimize skill')
   })
 })
 

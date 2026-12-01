@@ -24,7 +24,7 @@ const OPTIMIZE_COMMAND = `# /optimize
 
 The developer typed /optimize, and the optimize skill is active. ${DEV}
 
-When the skill asks which experiment to use, call strands_dev_single_select with the question "Which experiment should the run tune?" and one row per saved experiment from strands_dev_status (the name as label, the case count as detail). Do not name experiments in the question or list them in chat; the rows show every one.
+When the skill asks which experiment to use, call strands_dev_single_select with the question "Which experiment should the run tune?" and one row per saved experiment from strands_dev_status (the name as label, the case count as detail), then a last row "Optimize on my chats every N turns" (value schedule, detail "auto-optimize · paid"). Do not name experiments in the question or list them in chat; the rows show every one. For schedule, follow the auto-optimize skill instead of the rest of this one.
 
 strands_dev_optimization_plan gives the knobs this agent can tune, the case split, and the budget; use them instead of reading the agent file. Offer exactly the knobs it returns, no others, even where the skill lists more. A list knob such as tools or MCP servers turns each entry on or off; pass --tune KEY for each one picked, such as --tune tools. A knob with notInCall is an option the call leaves out: the run starts it from the strands-harness default, and applying its edit writes the option into the call, so say that in the review. In the constraints question, leave out the skill's list of what can be constrained: no parenthetical of metrics in the question or the rows. Ask the budget in one strands_dev_number_input, one field per setting (max rollouts, steps, candidates, runs, finalists, trials at once), each with the plan's value and min. Any whole number from the min works; the estimate says when the total passes the max rollouts.
 
@@ -36,6 +36,17 @@ strands dev runs strands-evals commands for you with strands_dev_run_background,
 
 Read the results with strands_dev_status and strands_dev_evaluation_results. Stop a run with strands_dev_stop_background only when the developer asks; cancelling the chat turn leaves it running.`
 
+const AUTO_OPTIMIZE = `# Set up auto-optimize
+
+Auto-optimize optimizes this agent in the background every N chat turns. Each run makes the experiment chat-history from only the chat turns since the last run, then tunes the agent on it with the recipe: the flags of optimize run that the developer approved. strands_dev_auto_optimize reads and saves all of it. Ask each question with the strands_dev_ UI tools, one question per call. A cancelled question is a no.
+
+1. Activate the optimize skill, and ask its questions on the knobs, the objective, the constraints, and the budget. Skip its question on the experiment: the experiment is always chat-history. Call strands_dev_optimization_plan with chat-history, or with another saved experiment when chat-history is not there. With no saved experiment, offer only the defaults, which tune the instructions, and say that the developer can change the recipe after the first run.
+2. Ask how often in one strands_dev_number_input: "Optimize after how many chat turns?", with 20 as the value and 1 as the min.
+3. Print the review in chat in the optimize skill's format and end the turn. Add a Cost section with these rows: one run makes up to the rollouts of the plan, which change with the number of cases of the new chats, and at most --max-rollouts; the token estimate of the plan, or "no estimate until the first run"; the agent that makes the experiment also uses tokens to read the new chats; every N turns means 100/N runs in 100 turns; each run is paid. Say whether autoAccept writes the edits without a diff.
+4. When the developer approves, call strands_dev_auto_optimize with everyTurns and flags, the flags that the review shows. Then ask with strands_dev_single_select: "Also optimize on your <pastChats> past chats now?", with the rows "Yes, run on them now" (value yes, detail "one paid run now; the N turns count from its end") and "No, only new chats" (value no). Call strands_dev_auto_optimize with backfill true or false, and say its backfill line in one line.
+
+To change the recipe later, ask the same questions and save the new flags. To turn it off, call strands_dev_auto_optimize with everyTurns 0.`
+
 /** Runtime-only guidance that the skill commands and plain requests share. */
 export const evalsWorkflowSkills = (): AgentExtensionInlineSkill[] => [
   {
@@ -45,6 +56,14 @@ export const evalsWorkflowSkills = (): AgentExtensionInlineSkill[] => [
       'progress below the chat input. Use it whenever the strands-evals or optimize skill says to run a ' +
       'strands-evals command. Not part of the exported agent.',
     instructions: BACKGROUND_EVALS,
+  },
+  {
+    name: 'auto-optimize',
+    description:
+      'Set up, change, or turn off auto-optimize: an optimization every N chat turns on the new chats, with a ' +
+      'recipe the developer approves and its cost. Use it for requests such as "optimize every 20 turns from my ' +
+      'history". Not part of the exported agent.',
+    instructions: AUTO_OPTIMIZE,
   },
 ]
 

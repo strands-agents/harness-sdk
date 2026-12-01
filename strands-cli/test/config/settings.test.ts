@@ -134,7 +134,7 @@ describe('autoOptimize setting', () => {
 
   it('shouldSayThatItWorksInTheBackgroundAndIsPaidWhenItIsOn', () => {
     expect(settingDescription({ ...DEFAULT_CHAT_SETTINGS, autoOptimize: 20 }, 'autoOptimize')).toBe(
-      'every 20 chat turns · in the background, makes an experiment from your chats and optimizes on it · paid'
+      'every 20 chat turns · in the background, makes an experiment from your new chats and optimizes on it with strands-dev/auto-optimize.json · paid'
     )
     expect(settingDescription(DEFAULT_CHAT_SETTINGS, 'autoOptimize')).toBe(
       'off · an optimization runs only when you start one'

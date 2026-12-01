@@ -323,7 +323,7 @@ export function settingDescription(settings: ChatSettings, key: SettingKey): str
     case 'autoOptimize':
       return settingValue(settings, key) === 0
         ? 'off · an optimization runs only when you start one'
-        : `every ${settings.autoOptimize} chat turns · in the background, makes an experiment from your chats and optimizes on it · paid`
+        : `every ${settings.autoOptimize} chat turns · in the background, makes an experiment from your new chats and optimizes on it with strands-dev/auto-optimize.json · paid`
     case 'contextOffloadThreshold':
       return `${CONTEXT_OFFLOAD_THRESHOLD_OPTIONS.find(({ value }) => value === settings.contextOffloadThreshold)!.label} · tool-result tokens · applies at next launch`
     default:
