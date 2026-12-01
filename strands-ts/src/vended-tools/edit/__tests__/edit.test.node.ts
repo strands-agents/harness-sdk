@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { edit, makeEdit, DEFAULT_EDIT_DESCRIPTION } from '../index.js'
+import { makeWrite } from '../../write/index.js'
 import type { ToolContext } from '../../../index.js'
 import { createMockAgent } from '../../../__fixtures__/agent-helpers.js'
 import type { Sandbox } from '../../../sandbox/base.js'
@@ -93,6 +94,42 @@ describe('edit tool', () => {
       const filePath = await writeFile('x = 1')
       await editTool.invoke({ path: filePath, old_str: '1', new_str: '$& $1 $$' }, context)
       expect(await readFile(filePath)).toBe('x = $& $1 $$')
+    })
+
+    it('applies concurrent edits to one file in turn', async () => {
+      for (let run = 0; run < 50; run++) {
+        const filePath = await writeFile('alpha\nbeta\n')
+        const results = await Promise.all([
+          editTool.invoke({ path: filePath, old_str: 'alpha', new_str: 'ALPHA' }, context),
+          editTool.invoke({ path: filePath, old_str: 'beta', new_str: 'BETA' }, context),
+        ])
+        expect(results).toStrictEqual([`Edited ${filePath}.`, `Edited ${filePath}.`])
+        expect(await readFile(filePath)).toBe('ALPHA\nBETA\n')
+      }
+    })
+
+    it('keeps a write made during an edit', async () => {
+      const sandbox = new NotASandboxLocalEnvironment()
+      const [boundEdit, boundWrite] = [makeEdit(sandbox), makeWrite(sandbox)]
+      for (let run = 0; run < 50; run++) {
+        const filePath = await writeFile('alpha\nbeta\n')
+        await Promise.all([
+          boundEdit.invoke({ path: filePath, old_str: 'alpha', new_str: 'ALPHA' }, context),
+          boundWrite.invoke({ path: filePath, content: 'alpha\nwritten\n' }, context),
+        ])
+        expect(['alpha\nwritten\n', 'ALPHA\nwritten\n']).toContain(await readFile(filePath))
+      }
+    })
+
+    it('applies an edit queued behind a failing one', async () => {
+      const filePath = await writeFile('alpha\nbeta\n')
+      const [missing, applied] = await Promise.allSettled([
+        editTool.invoke({ path: filePath, old_str: 'zeta', new_str: 'x' }, context),
+        editTool.invoke({ path: filePath, old_str: 'beta', new_str: 'BETA' }, context),
+      ])
+      expect(missing.status).toBe('rejected')
+      expect(applied).toStrictEqual({ status: 'fulfilled', value: `Edited ${filePath}.` })
+      expect(await readFile(filePath)).toBe('alpha\nBETA\n')
     })
   })
 
