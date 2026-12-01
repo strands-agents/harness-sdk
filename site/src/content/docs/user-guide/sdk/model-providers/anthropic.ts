@@ -5,7 +5,7 @@
 
 import Anthropic from '@anthropic-ai/sdk'
 import { Agent } from '@strands-agents/sdk'
-import { Offload } from '@strands-agents/sdk/experimental'
+import { Offload } from '@strands-agents/sdk/context-manager'
 import { AnthropicModel } from '@strands-agents/sdk/models/anthropic'
 import { z } from 'zod'
 
@@ -126,8 +126,8 @@ async function serverSideSummary() {
     model,
     contextManager: {
       strategies: [
-        Offload.summarize('toolResults').when({ threshold: 2000 }),
-        Offload.summarize('*').when({ utilization: 0.85, preserveRecent: 4 }),
+        Offload.summarize('toolResults').when({ blockThreshold: 2000 }),
+        Offload.summarize('*').when({ contextUtilization: '85%', preserveRecent: 4 }),
       ],
     },
   })
