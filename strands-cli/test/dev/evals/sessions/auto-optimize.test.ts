@@ -17,7 +17,10 @@ import {
   type AutoOptimizeWorkerRequest,
 } from '../../../../src/dev/evals/sessions/auto-optimize.js'
 import type { EvalsSessionHost } from '../../../../src/dev/evals/host.js'
-import type { UnattendedConversion } from '../../../../src/dev/evals/sessions/session-converter.js'
+import type {
+  UnattendedConversion,
+  UsedChatMessages,
+} from '../../../../src/dev/evals/sessions/session-converter.js'
 import type { DevChatCommandContext } from '../../../../src/ui/chat/types.js'
 import type { DevWorkspace } from '../../../../src/dev/workspace.js'
 import { temporaryDirectory } from '../../../fixtures/tempdir.js'
@@ -29,7 +32,15 @@ const workspaceIn = (root: string): DevWorkspace => ({
   config: { version: 1, name: 'desk', language: 'typescript', entrypoint: 'agent.ts', origin: { kind: 'discovered' } },
 })
 
-const MADE: AutoOptimizeOutcome = { experiment: 'history-20261123-1502', cases: 5 }
+const MADE: AutoOptimizeOutcome = {
+  experiment: 'chat-history',
+  cases: 5,
+  chats: 2,
+  used: { '20261123t140000z-a/agent/agent': 6 },
+  experimentTokens: 41_000,
+  cost: { rollouts: 340, tokens: { low: 1_200_000, high: 1_800_000 } },
+  recipe: true,
+}
 
 /** A chat as the dev sessions see it: what it was told, and nothing else it could be asked to do. */
 const chat = () => {
@@ -66,7 +77,7 @@ const counting = async (every = 5, root?: string) => {
   const run = vi.fn<AutoOptimizeRun>(
     ({ signal, building }) =>
       new Promise((end, fail) => {
-        building(MADE.experiment, '/w/strands-dev/tmp/.state/auto-optimize/history-20261123-1502.log')
+        building(MADE.experiment, '/w/strands-dev/tmp/.state/auto-optimize/chat-history-20261123-1502.log')
         works.push({ signal, end: (outcome = MADE) => end(outcome), fail })
         signal.addEventListener('abort', () => fail(new Error('stopped')), { once: true })
       })
@@ -112,13 +123,13 @@ describe('auto-optimize every N turns', () => {
     expect(whileItWorks).toEqual([
       {
         status: 'running',
-        text: 'auto-optimize 1/2 · 5 chat turns since the last one · making the experiment from your chats in the background',
+        text: 'auto-optimize 1/2 · 5 chat turns since the last one · making the experiment from your new chats in the background',
       },
     ])
     expect(state.chat.notices).toEqual([
       {
         status: 'delivered',
-        text: 'auto-optimize 1/2 done · history-20261123-1502 (5 cases) · 2/2 optimizing now · agent unchanged so far',
+        text: 'auto-optimize 1/2 done · chat-history (5 cases from 2 chats, 41k tokens) · 2/2 optimizing now · up to 340 rollouts · est. 1.2M–1.8M tokens · paid · agent unchanged so far',
       },
     ])
   })
@@ -136,8 +147,8 @@ describe('auto-optimize every N turns', () => {
       {
         everyTurns: 5,
         turnsSince: 5,
-        building: 'history-20261123-1502',
-        log: '/w/strands-dev/tmp/.state/auto-optimize/history-20261123-1502.log',
+        building: 'chat-history',
+        log: '/w/strands-dev/tmp/.state/auto-optimize/chat-history-20261123-1502.log',
       },
     ])
     expect(autoOptimizeJobs(auto.snapshot())).toEqual([])
@@ -212,7 +223,7 @@ describe('auto-optimize every N turns', () => {
     const stopped = await auto.settingChanged()
 
     expect(whileOn).toBeUndefined()
-    expect(stopped).toBe('history-20261123-1502')
+    expect(stopped).toBe('chat-history')
     expect(works[0]!.signal.aborted).toBe(true)
     expect(state.chat.notices).toEqual([{ status: 'error', text: 'auto-optimize · stopped, as it was turned off' }])
     expect(await auto.status()).toEqual({ everyTurns: 0, turnsSince: 0 })
@@ -245,7 +256,7 @@ describe('auto-optimize every N turns', () => {
     expect(reloaded.notices).toEqual([
       {
         status: 'delivered',
-        text: 'auto-optimize 1/2 done · history-20261123-1502 (5 cases) · 2/2 optimizing now · agent unchanged so far',
+        text: 'auto-optimize 1/2 done · chat-history (5 cases from 2 chats, 41k tokens) · 2/2 optimizing now · up to 340 rollouts · est. 1.2M–1.8M tokens · paid · agent unchanged so far',
       },
     ])
   })
@@ -329,6 +340,75 @@ describe('auto-optimize every N turns', () => {
     expect(await again.auto.status()).toEqual({ everyTurns: 5, turnsSince: 1 })
   })
 
+  it('shouldGiveTheRunTheChatMessagesThatEarlierRunsUsedWhenItIsDue', async () => {
+    const first = await counting(5)
+    await writeFile(first.file, '{"every":5,"used":{"c1/agent/agent":8,"bad":-1,"also-bad":"x"}}\n')
+
+    const again = await counting(5, first.root)
+    await again.turns(...FIVE)
+
+    expect(again.run).toHaveBeenCalledOnce()
+    expect(again.run.mock.calls[0]![0].used).toEqual({ 'c1/agent/agent': 8 })
+  })
+
+  it('shouldSaveWhereTheNextRunStartsOnlyWhenTheOptimizationStarted', async () => {
+    const { works, turns, ended, file } = await counting(5)
+
+    await turns(...FIVE)
+    works[0]!.fail(new Error('chat-history has 2 of the 3 cases an optimization needs'))
+    await ended()
+    const afterAFailure = JSON.parse(await readFile(file, 'utf8'))
+    await turns(...FIVE)
+    works[1]!.end()
+    await ended()
+
+    expect(afterAFailure).toEqual({ every: 5 })
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ every: 5, used: MADE.used })
+  })
+
+  it('shouldStartOnEveryChatAtOnceWhenTheDeveloperAskedForTheirPastChatsToo', async () => {
+    const { auto, state, run, works, turns, ended } = await counting(5)
+    await turns('one', 'two')
+
+    const started = await auto.startNow(run)
+    const whileItWorks = state.chat.notices.map((notice) => ({ ...notice }))
+    works[0]!.end()
+    await ended()
+
+    expect(started).toBe(true)
+    expect(run.mock.calls[0]![0].used).toEqual({})
+    expect(whileItWorks).toEqual([
+      {
+        status: 'running',
+        text: 'auto-optimize 1/2 · all your past chats · making the experiment from them in the background',
+      },
+    ])
+    // The schedule starts after the backfill: its turns are counted from its end.
+    expect(await auto.status()).toEqual({ everyTurns: 5, turnsSince: 0 })
+  })
+
+  it('shouldNotStartOnThePastChatsWhileOtherWorkIsInTheWay', async () => {
+    const { auto, state, run, turns } = await counting(5)
+    await turns(...FIVE)
+
+    const whileItsOwnGoes = await auto.startNow(run)
+    state.busy = true
+    const whileAnotherRuns = await auto.startNow(run)
+
+    expect([whileItsOwnGoes, whileAnotherRuns]).toEqual([false, false])
+    expect(run).toHaveBeenCalledOnce()
+  })
+
+  it('shouldCountTheChatsSoFarAsUsedWhenTheDeveloperDidNotWantTheirPastChats', async () => {
+    const { auto, run, turns, file } = await counting(5)
+
+    await auto.markUsed({ 'c1/agent/agent': 12 })
+    await turns(...FIVE)
+
+    expect(JSON.parse(await readFile(file, 'utf8'))).toMatchObject({ used: { 'c1/agent/agent': 12 } })
+    expect(run.mock.calls[0]![0].used).toEqual({ 'c1/agent/agent': 12 })
+  })
+
   it('shouldWaitWhileAnOptimizationRunsOrItsEditsWaitAndThenStart', async () => {
     const { auto, state, run, turns } = await counting(5)
     state.busy = true
@@ -382,7 +462,10 @@ describe('auto-optimize every N turns', () => {
 })
 
 const NOW = new Date(2026, 10, 23, 15, 2)
-const NAME = 'history-20261123-1502'
+const NAME = 'chat-history'
+const STAMP = '20261123-1502'
+const USED = { '20261123t140000z-a/agent/agent': 4 }
+const COST = { rollouts: 340, tokens: { low: 1_200_000, high: 1_800_000 } }
 
 const experimentWith = (cases: number): string =>
   JSON.stringify({
@@ -390,28 +473,43 @@ const experimentWith = (cases: number): string =>
     evaluators: [{ evaluator_type: 'OutputEvaluator' }],
   })
 
+interface Made {
+  readonly cases?: number
+  readonly code?: number
+  readonly chats?: number
+  readonly tokens?: number
+  readonly flags?: readonly string[]
+}
+
 /** The background work with an agent that the test plays: it saves the cases it is told to, or none. */
-const runSetup = async (made: { cases?: number; code?: number } = { cases: 5 }) => {
+const runSetup = async (made: Made = { cases: 5 }) => {
   const root = await temporaryDirectory()
   const workspace = workspaceIn(root)
-  const file = (name: string): string => join(root, 'strands-dev', 'experiments', name, `${name}.json`)
-  const log = join(root, 'strands-dev', 'tmp', '.state', 'auto-optimize', `${NAME}.log`)
+  const file = join(root, 'strands-dev', 'experiments', NAME, `${NAME}.json`)
+  const state = join(root, 'strands-dev', 'tmp', '.state', 'auto-optimize')
+  const log = join(state, `${NAME}-${STAMP}.log`)
+  const usage = join(state, `${NAME}-${STAMP}.usage.json`)
+  const staging = join(state, 'chats')
   const order: string[] = []
   const requests: AutoOptimizeWorkerRequest[] = []
   const worker = vi.fn<AutoOptimizeWorker>(async (request) => {
     order.push('agent')
     requests.push(request)
-    const name = /save it as (\S+)/u.exec(request.prompt)![1]!
     if (made.cases !== undefined) {
-      await mkdir(dirname(file(name)), { recursive: true })
-      await writeFile(file(name), experimentWith(made.cases))
+      await mkdir(dirname(file), { recursive: true })
+      await writeFile(file, experimentWith(made.cases))
     }
+    if (made.tokens !== undefined) await writeFile(request.usage, JSON.stringify({ totalTokens: made.tokens }))
     return { code: made.code ?? 0 }
   })
   const unattendedConverter = vi.fn(async ({ name }: UnattendedConversion) => `the skill: save it as ${name}`)
-  const start = vi.fn(async (_experiment: string) => {
+  const stageNewChats = vi.fn(async (_used: UsedChatMessages, _staging: string) => ({
+    chats: made.chats ?? 2,
+    used: USED,
+  }))
+  const start = vi.fn(async (_experiment: string, _flags: readonly string[], _tokens?: number) => {
     order.push('optimizer')
-    return 'run-1'
+    return COST
   })
   const idle = vi.fn(async (): Promise<void> => {
     order.push('idle')
@@ -420,37 +518,85 @@ const runSetup = async (made: { cases?: number; code?: number } = { cases: 5 }) 
   const stop = new AbortController()
   const run = autoOptimizeRun({
     workspace,
-    history: { unattendedConverter },
+    history: { unattendedConverter, stageNewChats },
     start,
+    recipe: async () =>
+      made.flags ? { version: 1, flags: made.flags, approvedAt: '2026-11-23T15:00:00.000Z' } : undefined,
     worker,
     now: () => NOW,
   })
-  const go = () => run({ signal: stop.signal, building, idle })
-  return { file, log, worker, requests, unattendedConverter, start, idle, building, stop, order, go }
+  const go = (used: UsedChatMessages = {}) => run({ signal: stop.signal, used, building, idle })
+  return {
+    file,
+    log,
+    usage,
+    staging,
+    worker,
+    requests,
+    unattendedConverter,
+    stageNewChats,
+    start,
+    idle,
+    building,
+    stop,
+    order,
+    go,
+  }
 }
 
 describe('what auto-optimize does in the background when it is due', () => {
   it('shouldHaveAnAgentMakeTheExperimentAndThenStartTheOptimizerItself', async () => {
-    const { go, order, start } = await runSetup({ cases: 5 })
+    const { go, order, start } = await runSetup({ cases: 5, tokens: 41_000 })
 
     const outcome = await go()
 
-    expect(outcome).toEqual({ experiment: NAME, cases: 5 })
+    expect(outcome).toEqual({
+      experiment: NAME,
+      cases: 5,
+      chats: 2,
+      used: USED,
+      experimentTokens: 41_000,
+      cost: COST,
+      recipe: false,
+    })
     // The optimizer is started by strands dev and not by the agent: no model decides whether a paid run may begin.
     expect(order).toEqual(['agent', 'idle', 'optimizer'])
-    expect(start).toHaveBeenCalledExactlyOnceWith(NAME)
+    expect(start).toHaveBeenCalledExactlyOnceWith(NAME, [], 41_000)
   })
 
-  it('shouldGiveTheAgentTheSkillForItsExperimentWhenItStarts', async () => {
-    const { go, requests, unattendedConverter, log } = await runSetup()
+  it('shouldStartTheOptimizerWithTheFlagsOfTheRecipeAndGiveTheAgentItsScoring', async () => {
+    const flags = ['--tune', 'tools', '--objective', 'OutputEvaluator', '--constraint', 'tokens<=4000']
+    const { go, start, unattendedConverter } = await runSetup({ cases: 5, flags })
 
-    await go()
+    const outcome = await go()
 
-    expect(unattendedConverter).toHaveBeenCalledExactlyOnceWith({ name: NAME, fewestCases: 3 })
+    expect(outcome.recipe).toBe(true)
+    expect(start).toHaveBeenCalledExactlyOnceWith(NAME, flags, undefined)
+    expect(unattendedConverter).toHaveBeenCalledWith(
+      expect.objectContaining({ scoring: 'OutputEvaluator; tokens<=4000' })
+    )
+  })
+
+  it('shouldGiveTheAgentOnlyTheChatsSinceTheLastRunWhenItStarts', async () => {
+    const { go, requests, unattendedConverter, stageNewChats, staging, log, usage } = await runSetup()
+    const used = { '20261123t140000z-a/agent/agent': 2 }
+
+    await go(used)
+
+    expect(stageNewChats).toHaveBeenCalledExactlyOnceWith(used, staging)
+    expect(unattendedConverter).toHaveBeenCalledExactlyOnceWith({ name: NAME, fewestCases: 3, chats: staging })
     expect(requests[0]!.prompt).toContain('strands dev runs you in the background')
     expect(requests[0]!.prompt).toContain('strands dev starts the optimization itself')
     expect(requests[0]!.prompt.endsWith(`the skill: save it as ${NAME}`)).toBe(true)
-    expect(requests[0]!.log).toBe(log)
+    expect(requests[0]!).toMatchObject({ log, usage })
+  })
+
+  it('shouldStartNoAgentWhenNoChatHasNewTurns', async () => {
+    const { go, worker, start } = await runSetup({ cases: 5, chats: 0 })
+
+    await expect(go({ 'x/agent/agent': 2 })).rejects.toThrow('no new chats since the last run')
+    expect(worker).not.toHaveBeenCalled()
+    expect(start).not.toHaveBeenCalled()
   })
 
   it('shouldNameTheExperimentAndItsLogBeforeTheAgentStarts', async () => {
@@ -462,13 +608,29 @@ describe('what auto-optimize does in the background when it is due', () => {
     expect(building.mock.invocationCallOrder[0]).toBeLessThan(worker.mock.invocationCallOrder[0]!)
   })
 
-  it('shouldTakeANameThatNoExperimentHasWhenOneWasMadeInTheSameMinute', async () => {
-    const { go, file } = await runSetup()
-    await mkdir(dirname(file(NAME)), { recursive: true })
+  it('shouldReplaceTheCasesOfTheLastRunWithThoseOfTheNewChats', async () => {
+    const { go, file } = await runSetup({ cases: 4 })
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, experimentWith(9))
 
     const outcome = await go()
 
-    expect(outcome.experiment).toBe(`${NAME}-2`)
+    expect(outcome.cases).toBe(4)
+    expect(JSON.parse(await readFile(file, 'utf8')).cases).toHaveLength(4)
+  })
+
+  it.each([
+    ['too few cases', { cases: 2 }],
+    ['no file', {}],
+    ['a failed agent', { code: 1 }],
+  ])('shouldKeepTheCasesOfTheLastRunWhenTheNewChatsGave%s', async (_name, made) => {
+    const { go, file } = await runSetup(made)
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, experimentWith(9))
+
+    await expect(go()).rejects.toThrow()
+
+    expect(JSON.parse(await readFile(file, 'utf8')).cases).toHaveLength(9)
   })
 
   it('shouldStartNoOptimizerWhenTheChatsGaveTooFewCases', async () => {
@@ -489,6 +651,17 @@ describe('what auto-optimize does in the background when it is due', () => {
     const { go, log } = await runSetup({ code: 1 })
 
     await expect(go()).rejects.toThrow(`the agent that makes the experiment stopped with code 1 · see ${log}`)
+  })
+
+  it('shouldReadTheTokensOfTheAgentAsUnknownWhenItWroteNoUsage', async () => {
+    const { go, usage } = await runSetup({ cases: 5 })
+    await mkdir(dirname(usage), { recursive: true })
+    await writeFile(usage, JSON.stringify({ totalTokens: 999 }))
+
+    const outcome = await go()
+
+    // A file of an earlier run in the same minute is not this run's usage.
+    expect(outcome.experimentTokens).toBeUndefined()
   })
 
   it('shouldStartNoOptimizerWhenItWasStoppedWhileTheAgentWorked', async () => {
@@ -517,6 +690,8 @@ describe('what auto-optimize does in the background when it is due', () => {
     expect(start).toHaveBeenCalledOnce()
   })
 })
+
+const USAGE = '/w/strands-dev/tmp/.state/auto-optimize/chat-history.usage.json'
 
 const PROGRAM = fileURLToPath(new URL('../../../fixtures/auto-optimize-worker.mjs', import.meta.url))
 
@@ -568,9 +743,10 @@ describe('the process that auto-optimize works in', () => {
   it('shouldGiveTheRequestOnStandardInputAndWriteAllItPrintsToTheLog', async () => {
     const { root, workspace, log, worker } = await workerSetup()
 
-    const exit = await worker({ workspace, prompt: 'exit 0', log, signal: new AbortController().signal })
+    const exit = await worker({ workspace, prompt: 'exit 0', log, usage: USAGE, signal: new AbortController().signal })
 
     const printed = await readFile(log, 'utf8')
+    expect(printed).toContain(`usage: ${USAGE}`)
     expect(exit).toEqual({ code: 0 })
     expect(printed).toContain('request: exit 0')
     expect(printed).toContain(`arguments: ${JSON.stringify(autoOptimizeWorkerArguments(workspace))}`)
@@ -582,7 +758,7 @@ describe('the process that auto-optimize works in', () => {
   it('shouldGiveTheExitCodeOfAnAgentThatFailed', async () => {
     const { workspace, log, worker } = await workerSetup()
 
-    const exit = await worker({ workspace, prompt: 'exit 3', log, signal: new AbortController().signal })
+    const exit = await worker({ workspace, prompt: 'exit 3', log, usage: USAGE, signal: new AbortController().signal })
 
     expect(exit).toEqual({ code: 3 })
   })
@@ -592,7 +768,7 @@ describe('the process that auto-optimize works in', () => {
     const started = join(root, 'started')
     const stop = new AbortController()
 
-    const exit = worker({ workspace, prompt: `wait ${started}`, log, signal: stop.signal })
+    const exit = worker({ workspace, prompt: `wait ${started}`, log, usage: USAGE, signal: stop.signal })
     await vi.waitFor(() => expect(existsSync(started)).toBe(true), { timeout: 10_000 })
     stop.abort()
 
@@ -603,7 +779,7 @@ describe('the process that auto-optimize works in', () => {
     const { workspace, log, worker } = await workerSetup()
     const before = process.listenerCount('exit')
 
-    await worker({ workspace, prompt: 'exit 0', log, signal: new AbortController().signal })
+    await worker({ workspace, prompt: 'exit 0', log, usage: USAGE, signal: new AbortController().signal })
 
     expect(process.listenerCount('exit')).toBe(before)
   })

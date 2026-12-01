@@ -1,19 +1,22 @@
 import { spawn } from 'node:child_process'
 import { closeSync, existsSync, openSync } from 'node:fs'
-import { mkdir, readFile, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, rename, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 
 import { errorMessage } from '../../../terminal/text.js'
 import type { DevChatJob, DevChatNotice, DevChatTurnEnd } from '../../../ui/chat/types.js'
+import { USAGE_FILE_VARIABLE } from '../../../usage.js'
 import { isRecord } from '../../../values.js'
 import { DEV_PROJECT_PREPARED } from '../../runtime.js'
 import type { DevWorkspace } from '../../workspace.js'
 import { stopEvalsProcessGroup, evalsWorkspaceDirectory } from '../runs/evals-process.js'
 import { readEvalsExperimentFile } from '../runs/experiment.js'
 import type { EvalsHost } from '../host.js'
-import { Store } from '../jobs.js'
+import { evalsTokenText, Store } from '../jobs.js'
 import { evalsExperimentFile, evalsStateFolder } from '../layout.js'
-import type { EvalsSessionHistory } from './session-converter.js'
+import type { UsageRange } from '../model.js'
+import { readAutoOptimizeRecipe, type AutoOptimizeRecipe } from './auto-optimize-recipe.js'
+import type { EvalsSessionHistory, UsedChatMessages } from './session-converter.js'
 
 const STATE_FILE = 'auto-optimize.json'
 const OFF_CHECK_MS = 1000
@@ -43,6 +46,8 @@ interface Count {
    * the first turn after strands dev opens is counted, and the turn that sets a cadence is not.
    */
   readonly every: number
+  /** The messages of each chat that the last runs used. Kept on disk, so a run uses only the turns after them. */
+  readonly used?: UsedChatMessages
 }
 
 /** What stands in the way of a run that is due, if anything. */
@@ -56,6 +61,15 @@ interface AutoOptimizeGate {
 export interface AutoOptimizeOutcome {
   readonly experiment: string
   readonly cases: number
+  /** The chats that had turns since the last run. */
+  readonly chats: number
+  /** The messages of every chat once this run used them: where the next run starts. */
+  readonly used: UsedChatMessages
+  /** The tokens of the agent that made the experiment, when it reported them. */
+  readonly experimentTokens?: number
+  readonly cost: AutoOptimizeCost
+  /** The run took the flags of a recipe, and not the defaults of its plan. */
+  readonly recipe: boolean
 }
 
 /**
@@ -64,6 +78,8 @@ export interface AutoOptimizeOutcome {
  */
 export type AutoOptimizeRun = (work: {
   readonly signal: AbortSignal
+  /** The messages of the chats that earlier runs used. None makes the experiment from every chat. */
+  readonly used: UsedChatMessages
   building(experiment: string, log: string): void
   /**
    * Resolves when no other optimization is in the way. One the developer started while the experiment was made
@@ -76,6 +92,41 @@ const isChatMessage = (prompt: string): boolean => prompt.trim() !== '' && !/^[!
 
 export const autoOptimizeJobs = ({ building }: AutoOptimizeActivity): readonly DevChatJob[] =>
   building ? [{ id: AUTO_OPTIMIZE_JOB, label: 'auto-optimize 1/2 · making the experiment from your chats' }] : []
+
+const usedMessages = (saved: Record<string, unknown>): UsedChatMessages =>
+  Object.fromEntries(
+    Object.entries(saved).filter(
+      (entry): entry is [string, number] => typeof entry[1] === 'number' && Number.isInteger(entry[1]) && entry[1] >= 0
+    )
+  )
+
+const estimate = ({ rollouts, tokens }: AutoOptimizeCost): string =>
+  [
+    `up to ${rollouts} rollouts`,
+    tokens
+      ? `est. ${evalsTokenText(tokens.low)}–${evalsTokenText(tokens.high)} tokens`
+      : 'no token estimate yet',
+  ].join(' · ')
+
+/** The notice once the experiment is made: what it holds, what it cost, and what the optimization may cost. */
+export const autoOptimizeStarted = ({
+  experiment,
+  cases,
+  chats,
+  experimentTokens,
+  cost,
+  recipe,
+}: AutoOptimizeOutcome): string => {
+  const made = [`${cases} cases from ${chats} ${chats === 1 ? 'chat' : 'chats'}`]
+  if (experimentTokens !== undefined) made.push(`${evalsTokenText(experimentTokens)} tokens`)
+  return [
+    `auto-optimize 1/2 done · ${experiment} (${made.join(', ')})`,
+    '2/2 optimizing now',
+    estimate(cost),
+    ...(recipe ? [] : ['no recipe, using defaults']),
+    'paid · agent unchanged so far',
+  ].join(' · ')
+}
 
 /**
  * Counts the chat turns of a workspace and, every so many of them, has an experiment made from the chats and an
@@ -126,32 +177,51 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     if (every === 0) this.running?.stop.abort()
     // Off, or the cadence is not the one counted under: the count starts again after this turn. So the turn that
     // sets a cadence is not one of its turns, and a new cadence never starts a run with the turns of the old one.
-    if (every === 0 || counted.every !== every) return this.remember({ turns: 0, every })
+    if (every === 0 || counted.every !== every) return this.remember({ ...counted, turns: 0, every })
     const turns = counted.turns + (isChatMessage(turn.prompt) ? 1 : 0)
-    await this.remember({ turns, every })
+    await this.remember({ ...counted, turns, every })
     // A run that is due waits for the run before it to be done with.
     if (turns < every || this.running || this.gate.busy()) return
-    this.begin(turns, run)
+    this.begin(`${turns} chat turns since the last one · making the experiment from your new chats`, run, counted.used)
+  }
+
+  /**
+   * Starts the work now on every chat, as the developer asked when they set auto-optimize up. The count of turns
+   * starts when it ends. Returns false when other work is in the way.
+   */
+  async startNow(run: AutoOptimizeRun): Promise<boolean> {
+    await this.work
+    if (this.running || this.gate.busy()) return false
+    this.begin('all your past chats · making the experiment from them', run, {})
+    return true
+  }
+
+  /** The chats so far count as used, so the first run takes only the turns after this. */
+  async markUsed(used: UsedChatMessages): Promise<void> {
+    await this.work
+    const counted = await this.counted()
+    await this.remember({ ...counted, used })
   }
 
   /** The count starts again when the work is over, not when it begins: the turns during the work are its own. */
-  private begin(turns: number, run: AutoOptimizeRun): void {
+  private begin(what: string, run: AutoOptimizeRun, used: UsedChatMessages = {}): void {
     const stop = new AbortController()
-    const began = `auto-optimize 1/2 · ${turns} chat turns since the last one · making the experiment from your chats in the background`
+    const began = `auto-optimize 1/2 · ${what} in the background`
     // The notice is the one of the chat that is open when the work ends, which a reload may have replaced.
     const tell = (status: 'delivered' | 'error', text: string): void => this.running?.notice?.update(status, text)
     const done = run({
       signal: stop.signal,
+      used,
       building: (building, log): void => this.set({ building, log }),
       idle: (): Promise<void> => this.gate.idle(stop.signal),
     })
       .then(
-        ({ experiment, cases }) =>
+        async (outcome) => {
+          this.work = this.work.then(async () => this.remember({ ...(await this.counted()), used: outcome.used }))
+          await this.work
           // Half of the work is done and the agent is as it was, so this is not the tick of a finished run.
-          tell(
-            'delivered',
-            `auto-optimize 1/2 done · ${experiment} (${cases} cases) · 2/2 optimizing now · agent unchanged so far`
-          ),
+          tell('delivered', autoOptimizeStarted(outcome))
+        },
         (error: unknown) =>
           tell(
             'error',
@@ -165,7 +235,7 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
         this.running = undefined
         this.set({})
         this.work = this.work
-          .then(async () => this.remember({ turns: 0, every: (await this.counted()).every }))
+          .then(async () => this.remember({ ...(await this.counted()), turns: 0 }))
           .catch(() => undefined)
       })
     // Turned off in the settings panel, the work stops within a moment and not at the end of the next turn.
@@ -212,16 +282,20 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     }
     const whole = (value: unknown): value is number =>
       typeof value === 'number' && Number.isInteger(value) && value >= 0
-    this.count = { turns: 0, every: isRecord(saved) && whole(saved.every) ? saved.every : 0 }
+    const used = isRecord(saved) && isRecord(saved.used) ? usedMessages(saved.used) : undefined
+    this.count = { turns: 0, every: isRecord(saved) && whole(saved.every) ? saved.every : 0, ...(used ? { used } : {}) }
     return this.count
   }
 
   private async remember(count: Count): Promise<void> {
-    const { every } = await this.counted()
+    const { every, used } = await this.counted()
     this.count = count
-    if (every === count.every) return
+    if (every === count.every && used === count.used) return
     await mkdir(dirname(this.path()), { recursive: true })
-    await writeFile(this.path(), `${JSON.stringify({ every: count.every })}\n`)
+    await writeFile(
+      this.path(),
+      `${JSON.stringify({ every: count.every, ...(count.used ? { used: count.used } : {}) })}\n`
+    )
   }
 }
 
@@ -231,6 +305,8 @@ export interface AutoOptimizeWorkerRequest {
   readonly prompt: string
   /** The file that takes everything the agent prints. */
   readonly log: string
+  /** The file that the agent writes its token usage to when it ends. */
+  readonly usage: string
   readonly signal: AbortSignal
 }
 
@@ -273,7 +349,7 @@ export const autoOptimizeWorkerArguments = (workspace: DevWorkspace): readonly s
 /** A worker that is started with this command, which a test replaces with a program of its own. */
 export const autoOptimizeWorker =
   (program: () => readonly string[] = strandsCommand): AutoOptimizeWorker =>
-  async ({ workspace, prompt, log, signal }) => {
+  async ({ workspace, prompt, log, usage, signal }) => {
     await mkdir(dirname(log), { recursive: true })
     const [command, ...leading] = program()
     const output = openSync(log, 'a')
@@ -282,7 +358,7 @@ export const autoOptimizeWorker =
         const child = spawn(command!, [...leading, ...autoOptimizeWorkerArguments(workspace)], {
           cwd: workspace.root,
           // The strands dev that starts it has the project open, so it is installed and built already.
-          env: { ...process.env, [DEV_PROJECT_PREPARED]: '1' },
+          env: { ...process.env, [DEV_PROJECT_PREPARED]: '1', [USAGE_FILE_VARIABLE]: usage },
           // The request goes in on stdin: it is long, and a command line has a limit.
           stdio: ['pipe', output, output],
           // A group of its own, so the commands that the agent runs stop with it.
@@ -323,16 +399,29 @@ export const autoOptimizeWorker =
 /** With fewer cases the optimizer has nothing to train, validate, and test on. */
 const FEWEST_CASES = 3
 
+/** The one experiment of auto-optimize. Each run replaces its cases with those of the chats since the last run. */
+export const AUTO_OPTIMIZE_EXPERIMENT = 'chat-history'
+
 const TASK =
   'strands dev runs you in the background, for the developer of this agent. They turned on auto-optimize, and it ' +
   'is due. Your whole task is to make one experiment from their chats with this agent, by the skill and the rules ' +
   'below. When the file is saved and valid, you are done: strands dev starts the optimization itself.'
 
+const SCORING_FLAGS: readonly string[] = ['--objective', '--constraint']
+
+/** What the optimizer said a run may cost when it started. */
+export interface AutoOptimizeCost {
+  readonly rollouts: number
+  readonly tokens?: UsageRange
+}
+
 export interface AutoOptimizeRunOptions {
   readonly workspace: DevWorkspace
-  readonly history: Pick<EvalsSessionHistory, 'unattendedConverter'>
-  /** Starts an optimization of the saved experiment with the defaults of its plan, marked as auto-optimize's own. */
-  readonly start: (experiment: string) => Promise<unknown>
+  readonly history: Pick<EvalsSessionHistory, 'unattendedConverter' | 'stageNewChats'>
+  /** Starts an optimization of the saved experiment with these flags, marked as auto-optimize's own. */
+  readonly start: (experiment: string, flags: readonly string[], experimentTokens?: number) => Promise<AutoOptimizeCost>
+  /** The recipe that the developer approved; with none, the run takes the defaults of its plan. */
+  readonly recipe?: () => Promise<AutoOptimizeRecipe | undefined>
   readonly worker?: AutoOptimizeWorker
   readonly now?: () => Date
 }
@@ -342,47 +431,103 @@ const two = (value: number): string => String(value).padStart(2, '0')
 const stamp = (at: Date): string =>
   `${at.getFullYear()}${two(at.getMonth() + 1)}${two(at.getDate())}-${two(at.getHours())}${two(at.getMinutes())}`
 
-/** A name no experiment has yet: two runs in one minute do not write the same file. */
-const freshName = (directory: string, at: Date): string => {
-  const base = `history-${stamp(at)}`
-  let name = base
-  for (let next = 2; existsSync(dirname(evalsExperimentFile(directory, name))); next++) name = `${base}-${next}`
-  return name
+/** The objective and the constraints of the flags, which the experiment needs evaluators for. */
+export const autoOptimizeScoring = (flags: readonly string[]): string | undefined => {
+  const values = flags.flatMap((flag, index) => {
+    const [name, inline] = flag.split(/=(.*)/su)
+    if (!SCORING_FLAGS.includes(name!)) return []
+    const value = inline ?? flags[index + 1]
+    return value === undefined ? [] : [value]
+  })
+  return values.length > 0 ? values.join('; ') : undefined
+}
+
+const readTokens = async (usage: string): Promise<number | undefined> => {
+  try {
+    const saved: unknown = JSON.parse(await readFile(usage, 'utf8'))
+    return isRecord(saved) && typeof saved.totalTokens === 'number' ? saved.totalTokens : undefined
+  } catch {
+    return undefined
+  }
+}
+
+const caseCount = async (file: string): Promise<number | undefined> =>
+  existsSync(file) ? (await readEvalsExperimentFile(file)).raw.cases.length : undefined
+
+/** The cases of the last run stay in place until the new chats give an experiment that can be optimized. */
+const keepLastCases = async (file: string, kept: string): Promise<() => Promise<void>> => {
+  await rm(kept, { force: true })
+  if (existsSync(file)) await rename(file, kept)
+  return async () => {
+    if (existsSync(kept)) await rename(kept, file)
+    else await rm(file, { force: true })
+  }
 }
 
 /**
- * What auto-optimize does when it is due. An agent in a process of its own makes the experiment, because that takes
- * a model; strands dev then starts the optimizer on it, because that takes none. So the developer's chat is asked
- * nothing and holds none of it.
+ * What auto-optimize does when it is due. An agent in a process of its own makes the experiment from the turns of the
+ * chats since the last run, because that takes a model; strands dev then starts the optimizer on it with the flags of
+ * the recipe, because that takes none. So the developer's chat is asked nothing and holds none of it.
  */
 export const autoOptimizeRun =
   ({
     workspace,
     history,
     start,
+    recipe = (): Promise<AutoOptimizeRecipe | undefined> =>
+      readAutoOptimizeRecipe(evalsWorkspaceDirectory(workspace)),
     worker = autoOptimizeWorker(),
     now = (): Date => new Date(),
   }: AutoOptimizeRunOptions): AutoOptimizeRun =>
-  async ({ signal, building, idle }) => {
+  async ({ signal, used, building, idle }) => {
     const directory = evalsWorkspaceDirectory(workspace)
-    const experiment = freshName(directory, now())
-    const log = join(evalsStateFolder(directory), 'auto-optimize', `${experiment}.log`)
+    const experiment = AUTO_OPTIMIZE_EXPERIMENT
+    const folder = join(evalsStateFolder(directory), 'auto-optimize')
+    const log = join(folder, `${experiment}-${stamp(now())}.log`)
+    const usage = join(folder, `${experiment}-${stamp(now())}.usage.json`)
     building(experiment, log)
-    const guide = await history.unattendedConverter({ name: experiment, fewestCases: FEWEST_CASES })
-    signal.throwIfAborted()
-    const { code } = await worker({ workspace, prompt: `${TASK}\n\n${guide}`, log, signal })
+    await mkdir(folder, { recursive: true })
+    const flags = (await recipe())?.flags
+    const staged = await history.stageNewChats(used, join(folder, 'chats'))
+    if (staged.chats === 0) throw new Error('no new chats since the last run')
+    const scoring = flags ? autoOptimizeScoring(flags) : undefined
+    const guide = await history.unattendedConverter({
+      name: experiment,
+      fewestCases: FEWEST_CASES,
+      chats: join(folder, 'chats'),
+      ...(scoring ? { scoring } : {}),
+    })
     signal.throwIfAborted()
     const file = evalsExperimentFile(directory, experiment)
-    const cases = existsSync(file) ? (await readEvalsExperimentFile(file)).raw.cases.length : undefined
-    if (cases === undefined)
-      throw new Error(
-        code === 0
-          ? `the chats gave no experiment · the agent's reasons are in ${log}`
-          : `the agent that makes the experiment stopped with code ${code} · see ${log}`
-      )
-    if (cases < FEWEST_CASES)
-      throw new Error(`${experiment} has ${cases} of the ${FEWEST_CASES} cases an optimization needs`)
-    await idle()
-    await start(experiment)
-    return { experiment, cases }
+    const restore = await keepLastCases(file, join(folder, `${experiment}.last.json`))
+    try {
+      await rm(usage, { force: true })
+      const { code } = await worker({ workspace, prompt: `${TASK}\n\n${guide}`, log, usage, signal })
+      signal.throwIfAborted()
+      const cases = await caseCount(file)
+      if (cases === undefined)
+        throw new Error(
+          code === 0
+            ? `the chats gave no experiment · the agent's reasons are in ${log}`
+            : `the agent that makes the experiment stopped with code ${code} · see ${log}`
+        )
+      if (cases < FEWEST_CASES)
+        throw new Error(`${experiment} has ${cases} of the ${FEWEST_CASES} cases an optimization needs`)
+      const experimentTokens = await readTokens(usage)
+      await idle()
+      const cost = await start(experiment, flags ?? [], experimentTokens)
+      await rm(join(folder, `${experiment}.last.json`), { force: true })
+      return {
+        experiment,
+        cases,
+        chats: staged.chats,
+        used: staged.used,
+        ...(experimentTokens === undefined ? {} : { experimentTokens }),
+        cost,
+        recipe: flags !== undefined,
+      }
+    } catch (error) {
+      await restore()
+      throw error
+    }
   }

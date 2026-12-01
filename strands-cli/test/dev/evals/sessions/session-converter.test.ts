@@ -1,4 +1,4 @@
-import { mkdir, writeFile } from 'node:fs/promises'
+import { mkdir, readdir, readFile, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -175,5 +175,131 @@ describe('past chats', () => {
     const { history } = await setup()
 
     await expect(history.pastChats()).resolves.toBe(0)
+  })
+})
+
+const prompt = (text: string) => ({ role: 'user', content: [{ text }] })
+const answer = (text: string) => ({ role: 'assistant', content: [{ text }] })
+const toolResult = () => ({ role: 'user', content: [{ toolResult: { toolUseId: 't1', content: [] } }] })
+
+const chatWith = async (folder: string, name: string, messages: readonly object[]): Promise<void> => {
+  const snapshots = join(folder, name, 'scopes', 'agent', 'agent', 'snapshots')
+  await mkdir(snapshots, { recursive: true })
+  await writeFile(
+    join(snapshots, 'snapshot_latest.json'),
+    JSON.stringify({ scope: 'agent', createdAt: 'x', data: { messages, systemPrompt: 'Be brief.' } })
+  )
+}
+
+const stagedMessages = async (staging: string, name: string): Promise<unknown> =>
+  (
+    JSON.parse(
+      await readFile(join(staging, name, 'scopes', 'agent', 'agent', 'snapshots', 'snapshot_latest.json'), 'utf8')
+    ) as { data: { messages: unknown } }
+  ).data.messages
+
+describe('the chats since the last automatic optimization', () => {
+  const FIRST = '20261116t090000z-first'
+  const SECOND = '20261116t100000z-second'
+
+  it('shouldStageOnlyTheMessagesAfterThoseThatTheLastRunUsedWhenChatsGrew', async () => {
+    const { workspace, history } = await setup()
+    const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
+    await chatWith(chats, FIRST, [prompt('a'), answer('b'), prompt('c'), answer('d')])
+    await chatWith(chats, SECOND, [prompt('e'), answer('f')])
+    const staging = join(await temporaryDirectory(), 'chats')
+
+    const staged = await history.stageNewChats({ [`${FIRST}/agent/agent`]: 2, [`${SECOND}/agent/agent`]: 2 }, staging)
+
+    expect(staged).toEqual({ chats: 1, used: { [`${FIRST}/agent/agent`]: 4, [`${SECOND}/agent/agent`]: 2 } })
+    expect(await readdir(staging)).toEqual([FIRST])
+    expect(await stagedMessages(staging, FIRST)).toEqual([prompt('c'), answer('d')])
+  })
+
+  it('shouldStageEveryMessageOfEveryChatWhenNoRunUsedAnyYet', async () => {
+    const { workspace, history } = await setup()
+    const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
+    await chatWith(chats, FIRST, [prompt('a'), answer('b')])
+    await chatWith(chats, CURRENT, [prompt('c'), answer('d')])
+    const staging = join(await temporaryDirectory(), 'chats')
+
+    const staged = await history.stageNewChats({}, staging)
+
+    expect(staged.chats).toBe(2)
+    expect((await readdir(staging)).sort()).toEqual([FIRST, CURRENT].sort())
+    expect(await stagedMessages(staging, CURRENT)).toEqual([prompt('c'), answer('d')])
+  })
+
+  it('shouldStartTheNewMessagesAtTheNextPromptOfTheDeveloper', async () => {
+    const { workspace, history } = await setup()
+    const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
+    await chatWith(chats, FIRST, [prompt('a'), answer('b'), toolResult(), answer('c'), prompt('d'), answer('e')])
+    const staging = join(await temporaryDirectory(), 'chats')
+
+    await history.stageNewChats({ [`${FIRST}/agent/agent`]: 2 }, staging)
+
+    expect(await stagedMessages(staging, FIRST)).toEqual([prompt('d'), answer('e')])
+  })
+
+  it('shouldStageNothingAndKeepTheCountWhenTheNewMessagesHoldNoPrompt', async () => {
+    const { workspace, history } = await setup()
+    const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
+    await chatWith(chats, FIRST, [prompt('a'), answer('b'), toolResult(), answer('c')])
+    const staging = join(await temporaryDirectory(), 'chats')
+
+    const staged = await history.stageNewChats({ [`${FIRST}/agent/agent`]: 2 }, staging)
+
+    expect(staged).toEqual({ chats: 0, used: { [`${FIRST}/agent/agent`]: 2 } })
+  })
+
+  it('shouldStageTheWholeChatWhenItHasFewerMessagesThanTheLastRunUsedAsAfterACompaction', async () => {
+    const { workspace, history } = await setup()
+    const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
+    await chatWith(chats, FIRST, [prompt('summary'), answer('ok')])
+    const staging = join(await temporaryDirectory(), 'chats')
+
+    const staged = await history.stageNewChats({ [`${FIRST}/agent/agent`]: 9 }, staging)
+
+    expect(staged).toEqual({ chats: 1, used: { [`${FIRST}/agent/agent`]: 2 } })
+    expect(await stagedMessages(staging, FIRST)).toEqual([prompt('summary'), answer('ok')])
+  })
+
+  it('shouldStartFromAnEmptyStagingFolderAndSkipASnapshotItCannotRead', async () => {
+    const { workspace, history } = await setup()
+    const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
+    await chatWith(chats, FIRST, [prompt('a'), answer('b')])
+    const broken = join(chats, SECOND, 'scopes', 'agent', 'agent', 'snapshots')
+    await mkdir(broken, { recursive: true })
+    await writeFile(join(broken, 'snapshot_latest.json'), '{')
+    const staging = join(await temporaryDirectory(), 'chats')
+    await mkdir(join(staging, 'left-over'), { recursive: true })
+
+    const staged = await history.stageNewChats({}, staging)
+
+    expect(staged.chats).toBe(1)
+    expect(await readdir(staging)).toEqual([FIRST])
+  })
+
+  it('shouldStageNothingWhenTheWorkspaceHasNoChatsYet', async () => {
+    const { history } = await setup()
+    const staging = join(await temporaryDirectory(), 'chats')
+
+    await expect(history.stageNewChats({}, staging)).resolves.toEqual({ chats: 0, used: {} })
+  })
+
+  it('shouldPointTheAgentThatWorksOnItsOwnAtTheStagedChatsAndTheEvaluatorsOfTheRecipe', async () => {
+    const { history } = await setup()
+
+    const guide = await history.unattendedConverter({
+      name: 'chat-history',
+      fewestCases: 3,
+      chats: '/desk/strands-dev/tmp/.state/auto-optimize/chats',
+      scoring: 'WeightedSum(OutputEvaluator, Minimize(tokens, scale=1000)); tokens<=4000',
+    })
+
+    expect(guide).toContain('/desk/strands-dev/tmp/.state/auto-optimize/chats is their <directory>. Use all of them')
+    expect(guide).toContain(
+      'Scoring: the optimization scores the experiment with WeightedSum(OutputEvaluator, Minimize(tokens, scale=1000)); tokens<=4000. Give the experiment every evaluator that it names.'
+    )
   })
 })

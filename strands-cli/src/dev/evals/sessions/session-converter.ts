@@ -1,8 +1,9 @@
 import { Skill } from '@strands-agents/sdk/vended-plugins/skills'
-import { readdir } from 'node:fs/promises'
-import { join, relative, sep } from 'node:path'
+import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
+import { dirname, join, relative, sep } from 'node:path'
 
 import { savedSessionCount } from '../../../session/sessions.js'
+import { isRecord } from '../../../values.js'
 import { STRANDS_EVALS_LABEL } from '../package.js'
 import { devSessionsFolder } from '../../runtime.js'
 import type { DevWorkspace } from '../../workspace.js'
@@ -23,6 +24,20 @@ export interface UnattendedConversion {
   readonly name: string
   /** The fewest cases that are worth an experiment. */
   readonly fewestCases: number
+  /** The folder of the chats to use, when it is not the session folder of the agent. */
+  readonly chats?: string
+  /** How the optimization scores the experiment, so the experiment has the evaluators it names. */
+  readonly scoring?: string
+}
+
+/** The messages of each chat that a run used, by the chat and the scope of its snapshot. */
+export type UsedChatMessages = Readonly<Record<string, number>>
+
+export interface StagedChats {
+  /** The chats with new turns, copied with only those turns. */
+  readonly chats: number
+  /** The messages of every chat once this run uses them. */
+  readonly used: UsedChatMessages
 }
 
 export interface EvalsSessionHistory {
@@ -30,6 +45,8 @@ export interface EvalsSessionHistory {
   converter(): Promise<string>
   /** The skill with the rules for an agent that converts the chats on its own, away from the developer's chat. */
   unattendedConverter(conversion: UnattendedConversion): Promise<string>
+  /** Copies into staging only the turns of the chats that come after those in used. */
+  stageNewChats(used: UsedChatMessages, staging: string): Promise<StagedChats>
 }
 
 interface EvalsSessionHistoryOptions {
@@ -83,11 +100,14 @@ const strandsDevRules = (guide: Guide): string[] => {
   ]
 }
 
-const unattendedRules = (guide: Guide, { name, fewestCases }: UnattendedConversion): string[] => {
+const unattendedRules = (guide: Guide, { name, fewestCases, scoring }: UnattendedConversion): string[] => {
   const { python, workspaceDirectory, chats } = guide
   return [
     `Past chats: the chats with this agent are Strands CLI sessions, and ${chats} is their <directory>. Use all of ` +
       'them and nothing else.',
+    ...(scoring
+      ? [`Scoring: the optimization scores the experiment with ${scoring}. Give the experiment every evaluator that it names.`]
+      : []),
     'Questions: ask none. Nobody reads what you write while you work, and nobody answers. Where the skill asks the ' +
       'developer, take its default, or the choice that keeps the most real requests of the chats.',
     `Commands: run strands-evals as "${python}" -m strands_evals.cli, for example "${python}" -m strands_evals.cli ` +
@@ -121,6 +141,78 @@ const guideText = (guide: Guide, unattended?: UnattendedConversion): string => {
   ].join('\n\n')
 }
 
+
+const SNAPSHOT = join('snapshots', 'snapshot_latest.json')
+
+const folders = async (folder: string): Promise<string[]> =>
+  (await readdir(folder, { withFileTypes: true }).catch(() => []))
+    .filter((entry) => entry.isDirectory())
+    .map(({ name }) => name)
+    .sort()
+
+/** Each snapshot of the chats as `<chat>/<scope>/<name>`: the layout that the session-converter skill reads. */
+const snapshotKeys = async (chats: string): Promise<string[]> => {
+  const keys: string[] = []
+  for (const chat of await folders(chats))
+    for (const scope of await folders(join(chats, chat, 'scopes')))
+      for (const name of await folders(join(chats, chat, 'scopes', scope))) keys.push(`${chat}/${scope}/${name}`)
+  return keys
+}
+
+const snapshotPath = (chats: string, key: string): string => {
+  const [chat = '', scope = '', name = ''] = key.split('/')
+  return join(chats, chat, 'scopes', scope, name, SNAPSHOT)
+}
+
+interface Snapshot {
+  readonly document: Record<string, unknown> & { readonly data: Record<string, unknown> }
+  readonly messages: readonly unknown[]
+}
+
+const readSnapshot = async (path: string): Promise<Snapshot | undefined> => {
+  try {
+    const document: unknown = JSON.parse(await readFile(path, 'utf8'))
+    if (!isRecord(document) || !isRecord(document.data) || !Array.isArray(document.data.messages)) return undefined
+    return { document: { ...document, data: document.data }, messages: document.data.messages }
+  } catch {
+    return undefined
+  }
+}
+
+/** A message the developer typed: a user message with text, not the result of a tool. */
+const isPrompt = (message: unknown): boolean =>
+  isRecord(message) &&
+  message.role === 'user' &&
+  Array.isArray(message.content) &&
+  message.content.some((block) => isRecord(block) && typeof block.text === 'string') &&
+  !message.content.some((block) => isRecord(block) && 'toolResult' in block)
+
+const stageChats = async (
+  chats: string | undefined,
+  used: UsedChatMessages,
+  staging: string
+): Promise<StagedChats> => {
+  await rm(staging, { recursive: true, force: true })
+  await mkdir(staging, { recursive: true })
+  const next: Record<string, number> = { ...used }
+  const staged = new Set<string>()
+  for (const key of chats ? await snapshotKeys(chats) : []) {
+    const snapshot = await readSnapshot(snapshotPath(chats!, key))
+    if (!snapshot) continue
+    const { document, messages } = snapshot
+    // A chat with fewer messages than were used was rewritten, as a compaction does, so all of it is new.
+    const seen = (used[key] ?? 0) > messages.length ? 0 : (used[key] ?? 0)
+    const start = messages.findIndex((message, index) => index >= seen && isPrompt(message))
+    if (start < 0) continue
+    const target = snapshotPath(staging, key)
+    await mkdir(dirname(target), { recursive: true })
+    await writeFile(target, JSON.stringify({ ...document, data: { ...document.data, messages: messages.slice(start) } }))
+    next[key] = messages.length
+    staged.add(key.split('/')[0]!)
+  }
+  return { chats: staged.size, used: next }
+}
+
 export const evalsSessionHistory = ({
   workspace,
   agent,
@@ -145,7 +237,7 @@ export const evalsSessionHistory = ({
         files: await skillFiles(folder),
         python: interpreter,
         workspaceDirectory,
-        chats: chatsFolder(facts, workspaceDirectory),
+        chats: unattended?.chats ?? chatsFolder(facts, workspaceDirectory),
         currentChat: facts.sessionId,
         language: workspace.config.language,
       },
@@ -160,5 +252,9 @@ export const evalsSessionHistory = ({
     },
     converter: (): Promise<string> => guide(),
     unattendedConverter: (conversion): Promise<string> => guide(conversion),
+    stageNewChats: async (used, staging): Promise<StagedChats> => {
+      const folder = workspace.directory ? chatsFolder(agent(), evalsWorkspaceDirectory(workspace)) : undefined
+      return stageChats(folder, used, staging)
+    },
   }
 }
