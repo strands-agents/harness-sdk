@@ -5,7 +5,7 @@
 //! per call through a `_background_execution` property added to each eligible tool's schema
 //! (the `agentic` policy, by default for every tool), or a tool always or never runs in the
 //! background. A detached call returns a dispatch acknowledgement at once; its result is
-//! delivered later as a synthetic `strands_manage_background_task` `get` call, before the next
+//! delivered later as a synthetic `manage_background_task` `get` call, before the next
 //! model call or at the end of the invocation. By default the invocation waits for its tasks.
 //!
 //! ```
@@ -57,7 +57,7 @@ pub struct BackgroundTasksConfig {
     /// Name of the tool the model calls to list, get or cancel background tasks
     /// (`manageToolName`). Must not match another tool on the agent. The name is written into
     /// conversation history, so keep it stable across a saved session. Defaults to
-    /// `strands_manage_background_task`.
+    /// `manage_background_task`.
     #[builder(into)]
     pub manage_tool_name: Option<String>,
 }

@@ -32,7 +32,7 @@ use crate::types::{
 
 pub(crate) const BACKGROUND_TASKS_STATE_KEY: &str = "strands.backgroundTasks";
 pub(crate) const BACKGROUND_PROPERTY: &str = "_background_execution";
-pub(crate) const MANAGE_TOOL_NAME: &str = "strands_manage_background_task";
+pub(crate) const MANAGE_TOOL_NAME: &str = "manage_background_task";
 const PLUGIN_NAME: &str = "strands:background-tasks";
 const COMPOSITE_SCHEMA_KEYS: [&str; 8] = ["$ref", "allOf", "anyOf", "oneOf", "not", "if", "then", "else"];
 const FOREGROUND_TOOL_NAMES: [&str; 4] = [
@@ -738,7 +738,7 @@ impl Plugin for BackgroundTasksPlugin {
 /// The plugin form of [`BackgroundTasks`]; the agent keeps the `Arc` to route tool calls.
 pub(crate) struct BackgroundTasksPlugin(pub(crate) Arc<BackgroundTasks>);
 
-/// The management tool (`strands_manage_background_task` unless renamed): lists, inspects or
+/// The management tool (`manage_background_task` unless renamed): lists, inspects or
 /// cancels tasks.
 struct ManageTool {
     shared: Arc<Shared>,

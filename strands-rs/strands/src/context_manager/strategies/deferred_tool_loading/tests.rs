@@ -342,10 +342,7 @@ async fn keeps_the_agent_skills_skills_tool_which_the_skills_listing_tells_the_m
 #[tokio::test]
 async fn keeps_the_background_tasks_manage_tool_out_of_the_deferred_tools_under_its_default_name_and_a_manage_tool_name()
  {
-    for (manage_tool_name, tool_name) in [
-        (None, "strands_manage_background_task"),
-        (Some("tasks".to_owned()), "tasks"),
-    ] {
+    for (manage_tool_name, tool_name) in [(None, "manage_background_task"), (Some("tasks".to_owned()), "tasks")] {
         let (mut agent, model) = native(Options {
             background_tasks: Some(BackgroundTasksConfig {
                 manage_tool_name,

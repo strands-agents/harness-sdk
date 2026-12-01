@@ -193,12 +193,39 @@ async fn attaches_a_model_router_through_the_model_parameter() {
     assert!(Arc::ptr_eq(agent.model(), &router.default_model()));
 }
 
+async fn built_tool_names(options: HarnessAgentOptions) -> Vec<String> {
+    let mut agent = create_harness_boxed(options, offline_env()).await.unwrap();
+    agent.initialize().await.unwrap();
+    agent.tools().iter().map(|tool| tool.name().to_owned()).collect()
+}
+
 #[tokio::test]
 async fn backgrounds_the_subagent_and_leaves_other_compatible_tools_agent_selectable() {
     let policy = background(&assembled(quiet_with_mock()).await.config).unwrap();
     assert_eq!(policy.agentic, strings(&["*"]));
     assert_eq!(policy.always, strings(&["subagent"]));
     assert_eq!(policy.never, None);
+    assert!(
+        built_tool_names(quiet_with_mock())
+            .await
+            .contains(&"manage_background_task".to_owned())
+    );
+}
+
+#[tokio::test]
+async fn uses_the_harness_management_tool_name_when_the_policy_names_none() {
+    let options = HarnessAgentOptions {
+        background_tasks: Some(Toggle::On(BackgroundTasksConfig {
+            manage_tool_name: None,
+            ..Default::default()
+        })),
+        ..quiet_with_mock()
+    };
+    assert!(
+        built_tool_names(options)
+            .await
+            .contains(&"manage_background_task".to_owned())
+    );
 }
 
 #[tokio::test]
@@ -215,16 +242,18 @@ async fn treats_background_tasks_true_the_same_as_the_default() {
 #[tokio::test]
 async fn keeps_the_subagent_backgrounded_under_a_custom_policy() {
     let custom = BackgroundTasksConfig {
+        manage_tool_name: Some("task_admin".to_owned()),
         always: strings(&["sample_tool", "subagent"]),
         never: strings(&["*", "subagent"]),
         wait_for_completion: Some(false),
         ..Default::default()
     };
-    let options = HarnessAgentOptions {
-        background_tasks: Some(Toggle::On(custom)),
+    let options = || HarnessAgentOptions {
+        background_tasks: Some(Toggle::On(custom.clone())),
         ..quiet_with_mock()
     };
-    let policy = background(&assembled(options).await.config).unwrap();
+    assert!(built_tool_names(options()).await.contains(&"task_admin".to_owned()));
+    let policy = background(&assembled(options()).await.config).unwrap();
     assert_eq!(policy.always, strings(&["sample_tool", "subagent"]));
     assert_eq!(policy.never, strings(&["*"]));
     assert_eq!(policy.agentic, None);
