@@ -21,64 +21,13 @@ env:
   RUSTFLAGS: -D warnings -C debuginfo=0
 
 jobs:
-  lint:
-    name: ${{ matrix.os == 'strands-agents_windows-latest_4-core' && 'Lint (Windows)' || 'Lint' }}
+  test-lint:
+    name: ${{ matrix.os == 'strands-agents_windows-latest_4-core' && 'Test and Lint (Windows)' || 'Test and Lint' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
         os: [strands-agents_ubuntu-latest_4-core, strands-agents_windows-latest_4-core]
-        exclude:
-          - os: ${{ !inputs.windows && 'strands-agents_windows-latest_4-core' || 'none' }}
-    timeout-minutes: 30
-    permissions:
-      contents: read
-    steps:
-      - name: Checkout code
-        uses: actions/checkout@v7
-        with:
-          ref: ${{ inputs.ref }}
-          persist-credentials: false
-
-      - name: Install toolchain
-        shell: bash
-        run: |
-          rustup toolchain install  # from rust-toolchain.toml
-
-      - name: Cache cargo
-        # Only a push to main writes the cache, so a pull request can't change what main reads.
-        uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
-        with:
-          key: lint
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
-
-      - name: Format
-        run: cargo fmt --all --check
-
-      - name: Clippy
-        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
-
-      - name: Examples
-        run: cargo build --workspace --examples --all-features
-
-      - name: Docs
-        shell: bash
-        env:
-          RUSTDOCFLAGS: -D warnings
-        run: |
-          cargo doc --workspace --all-features --no-deps
-          cargo doc -p strands --no-deps
-          cargo doc -p strands --no-deps --no-default-features
-
-  test:
-    # The workspace tests in two parts that run at the same time: the SDK crates and the harness.
-    name: Test (${{ matrix.part }}${{ matrix.os == 'strands-agents_windows-latest_4-core' && ', Windows' || '' }})
-    runs-on: ${{ matrix.os }}
-    strategy:
-      fail-fast: false
-      matrix:
-        os: [strands-agents_ubuntu-latest_4-core, strands-agents_windows-latest_4-core]
-        part: [sdk, harness]
         exclude:
           - os: ${{ !inputs.windows && 'strands-agents_windows-latest_4-core' || 'none' }}
     timeout-minutes: 45
@@ -97,35 +46,47 @@ jobs:
           rustup toolchain install  # from rust-toolchain.toml
 
       - name: Cache cargo
+        # Only a push to main writes the cache, so a pull request can't change what main reads.
         uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2.9.2
         with:
-          key: test-${{ matrix.part }}
-          save-if: ${{ github.event_name == 'push' && github.ref == 'refs/heads/main' }}
+          # TEMP for the timing test on this PR: PR runs also save. Revert to the main-only rule before merge.
+          save-if: ${{ (github.event_name == 'push' && github.ref == 'refs/heads/main') || github.event_name == 'pull_request' }}
 
-      - name: Select packages
-        shell: bash
-        env:
-          PART: ${{ matrix.part }}
-        run: |
-          case "$PART" in
-            sdk) echo "PACKAGES=-p strands -p strands-macros" >> "$GITHUB_ENV" ;;
-            harness) echo "PACKAGES=-p strands-harness" >> "$GITHUB_ENV" ;;
-            *) echo "::error::unknown part: $PART"; exit 1 ;;
-          esac
+      - name: Format
+        run: cargo fmt --all --check
+
+      - name: Clippy
+        run: cargo clippy --workspace --all-targets --all-features -- -D warnings
+
+      - name: Examples
+        run: cargo build --workspace --examples --all-features
 
       - name: Test (all features)
-        shell: bash
-        run: cargo test $PACKAGES --all-features --no-fail-fast
+        run: cargo test --workspace --all-features --no-fail-fast
 
-      # Each test binary links every dependency. Later steps need only the .rlib/.rmeta files.
+      # Each test binary links every dependency; the Windows runner's disk can't hold both test
+      # passes' binaries and the docs build. Later steps need only the .rlib/.rmeta files.
       - name: Free disk space (Windows)
         if: runner.os == 'Windows'
         shell: bash
-        run: rm -rf target/debug/deps/*.exe target/debug/deps/*.pdb
+        run: rm -rf target/debug/deps/*.exe target/debug/deps/*.pdb target/debug/examples
 
       - name: Test (no default features)
+        run: cargo test --workspace --no-default-features --no-fail-fast
+
+      - name: Free disk space (Windows)
+        if: runner.os == 'Windows'
         shell: bash
-        run: cargo test $PACKAGES --no-default-features --no-fail-fast
+        run: rm -rf target/debug/deps/*.exe target/debug/deps/*.pdb target/debug/examples
+
+      - name: Docs
+        shell: bash
+        env:
+          RUSTDOCFLAGS: -D warnings
+        run: |
+          cargo doc --workspace --all-features --no-deps
+          cargo doc -p strands --no-deps
+          cargo doc -p strands --no-deps --no-default-features
 
   msrv:
     name: MSRV
