@@ -233,8 +233,18 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     })
       .then(
         async (outcome) => {
-          this.work = this.work.then(async () => this.remember({ ...(await this.counted()), used: outcome.used }))
-          await this.work
+          const saved = this.work.then(async () => this.remember({ ...(await this.counted()), used: outcome.used }))
+          this.work = saved.catch(() => undefined)
+          try {
+            await saved
+          } catch (error) {
+            // The optimization goes on. Only the next run may use some of these chats again.
+            tell(
+              'error',
+              `${autoOptimizeStarted(outcome)} · could not save where the next run starts: ${errorMessage(error)}`
+            )
+            return
+          }
           // Half of the work is done and the agent is as it was, so this is not the tick of a finished run.
           tell('delivered', autoOptimizeStarted(outcome))
         },
@@ -530,6 +540,8 @@ export const autoOptimizeRun =
         throw new Error(`${experiment} has ${cases} of the ${FEWEST_CASES} cases an optimization needs`)
       const experimentTokens = await readTokens(usage)
       await idle()
+      // Turned off while it waited: start nothing.
+      signal.throwIfAborted()
       const cost = await start(experiment, flags ?? [], experimentTokens)
       await rm(join(folder, `${experiment}.last.json`), { force: true })
       return {

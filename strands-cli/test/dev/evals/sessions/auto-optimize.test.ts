@@ -1,5 +1,5 @@
 import { existsSync } from 'node:fs'
-import { mkdir, readFile, realpath, writeFile } from 'node:fs/promises'
+import { mkdir, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
 import { describe, expect, it, vi } from 'vitest'
@@ -363,6 +363,25 @@ describe('auto-optimize every N turns', () => {
     expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ every: 5, used: MADE.used })
   })
 
+  it('shouldSayThatTheOptimizationStartedButItsChatsMayBeUsedAgainWhenTheirCountCannotBeSaved', async () => {
+    const { state, works, turns, ended, file } = await counting(5)
+
+    await turns(...FIVE)
+    await rm(file, { force: true })
+    await mkdir(file, { recursive: true })
+    works[0]!.end()
+    await ended()
+
+    expect(state.chat.notices).toEqual([
+      {
+        status: 'error',
+        text: expect.stringMatching(
+          /^auto-optimize 1\/2 done · chat-history .* · could not save where the next run starts: /u
+        ),
+      },
+    ])
+  })
+
   it('shouldStartOnEveryChatAtOnceWhenTheDeveloperAskedForTheirPastChatsToo', async () => {
     const { auto, state, run, works, turns, ended } = await counting(5)
     await turns('one', 'two')
@@ -698,6 +717,18 @@ describe('what auto-optimize does in the background when it is due', () => {
 
     await expect(go()).rejects.toThrow()
     expect(start).not.toHaveBeenCalled()
+  })
+
+  it('shouldStartNoOptimizerWhenItWasTurnedOffWhileItWaitedForAnotherRun', async () => {
+    const { go, idle, stop, start, file } = await runSetup()
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, experimentWith(9))
+    idle.mockImplementationOnce(async () => stop.abort())
+
+    await expect(go()).rejects.toThrow()
+
+    expect(start).not.toHaveBeenCalled()
+    expect(JSON.parse(await readFile(file, 'utf8')).cases).toHaveLength(9)
   })
 
   it('shouldWaitForAnOptimizationThatTheDeveloperStartedMeanwhileBeforeItStartsItsOwn', async () => {

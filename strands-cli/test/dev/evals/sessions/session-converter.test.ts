@@ -205,13 +205,16 @@ describe('the chats since the last automatic optimization', () => {
   it('shouldStageOnlyTheMessagesAfterThoseThatTheLastRunUsedWhenChatsGrew', async () => {
     const { workspace, history } = await setup()
     const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
-    await chatWith(chats, FIRST, [prompt('a'), answer('b'), prompt('c'), answer('d')])
+    await chatWith(chats, FIRST, [prompt('a'), answer('b')])
     await chatWith(chats, SECOND, [prompt('e'), answer('f')])
     const staging = join(await temporaryDirectory(), 'chats')
+    const { used } = await history.stageNewChats({}, staging)
+    await chatWith(chats, FIRST, [prompt('a'), answer('b'), prompt('c'), answer('d')])
 
-    const staged = await history.stageNewChats({ [`${FIRST}/agent/agent`]: 2, [`${SECOND}/agent/agent`]: 2 }, staging)
+    const staged = await history.stageNewChats(used, staging)
 
-    expect(staged).toEqual({ chats: 1, used: { [`${FIRST}/agent/agent`]: 4, [`${SECOND}/agent/agent`]: 2 } })
+    expect(staged.chats).toBe(1)
+    expect(Object.values(staged.used).sort()).toEqual([2, 4])
     expect(await readdir(staging)).toEqual([FIRST])
     expect(await stagedMessages(staging, FIRST)).toEqual([prompt('c'), answer('d')])
   })
@@ -233,10 +236,12 @@ describe('the chats since the last automatic optimization', () => {
   it('shouldStartTheNewMessagesAtTheNextPromptOfTheDeveloper', async () => {
     const { workspace, history } = await setup()
     const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
-    await chatWith(chats, FIRST, [prompt('a'), answer('b'), toolResult(), answer('c'), prompt('d'), answer('e')])
+    await chatWith(chats, FIRST, [prompt('a'), answer('b')])
     const staging = join(await temporaryDirectory(), 'chats')
+    const { used } = await history.stageNewChats({}, staging)
+    await chatWith(chats, FIRST, [prompt('a'), answer('b'), toolResult(), answer('c'), prompt('d'), answer('e')])
 
-    await history.stageNewChats({ [`${FIRST}/agent/agent`]: 2 }, staging)
+    await history.stageNewChats(used, staging)
 
     expect(await stagedMessages(staging, FIRST)).toEqual([prompt('d'), answer('e')])
   })
@@ -244,24 +249,32 @@ describe('the chats since the last automatic optimization', () => {
   it('shouldStageNothingAndKeepTheCountWhenTheNewMessagesHoldNoPrompt', async () => {
     const { workspace, history } = await setup()
     const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
-    await chatWith(chats, FIRST, [prompt('a'), answer('b'), toolResult(), answer('c')])
+    await chatWith(chats, FIRST, [prompt('a'), answer('b')])
     const staging = join(await temporaryDirectory(), 'chats')
+    const { used } = await history.stageNewChats({}, staging)
+    await chatWith(chats, FIRST, [prompt('a'), answer('b'), toolResult(), answer('c')])
 
-    const staged = await history.stageNewChats({ [`${FIRST}/agent/agent`]: 2 }, staging)
+    const staged = await history.stageNewChats(used, staging)
 
-    expect(staged).toEqual({ chats: 0, used: { [`${FIRST}/agent/agent`]: 2 } })
+    expect(staged).toEqual({ chats: 0, used })
   })
 
-  it('shouldStageTheWholeChatWhenItHasFewerMessagesThanTheLastRunUsedAsAfterACompaction', async () => {
+  it.each([
+    ['shorter', [prompt('summary'), answer('ok')]],
+    ['grown again', [prompt('summary'), answer('ok'), prompt('g'), answer('h'), prompt('i'), answer('j')]],
+  ])('shouldStageTheWholeChatWhenACompactionRewroteItAndIt%s', async (_case, after) => {
     const { workspace, history } = await setup()
     const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
-    await chatWith(chats, FIRST, [prompt('summary'), answer('ok')])
+    await chatWith(chats, FIRST, [prompt('a'), answer('b'), prompt('c'), answer('d')])
     const staging = join(await temporaryDirectory(), 'chats')
+    const { used } = await history.stageNewChats({}, staging)
+    await chatWith(chats, FIRST, after)
 
-    const staged = await history.stageNewChats({ [`${FIRST}/agent/agent`]: 9 }, staging)
+    const staged = await history.stageNewChats(used, staging)
 
-    expect(staged).toEqual({ chats: 1, used: { [`${FIRST}/agent/agent`]: 2 } })
-    expect(await stagedMessages(staging, FIRST)).toEqual([prompt('summary'), answer('ok')])
+    expect(staged.chats).toBe(1)
+    expect(Object.values(staged.used)).toEqual([after.length])
+    expect(await stagedMessages(staging, FIRST)).toEqual(after)
   })
 
   it('shouldStartFromAnEmptyStagingFolderAndSkipASnapshotItCannotRead', async () => {

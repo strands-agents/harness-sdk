@@ -1,4 +1,5 @@
 import { Skill } from '@strands-agents/sdk/vended-plugins/skills'
+import { createHash } from 'node:crypto'
 import { mkdir, readdir, readFile, rm, writeFile } from 'node:fs/promises'
 import { dirname, join, relative, sep } from 'node:path'
 
@@ -30,7 +31,7 @@ export interface UnattendedConversion {
   readonly scoring?: string
 }
 
-/** The messages of each chat that a run used, by the chat and the scope of its snapshot. */
+/** The messages of each chat that a run used, by the chat, the scope of its snapshot, and its first message. */
 export type UsedChatMessages = Readonly<Record<string, number>>
 
 export interface StagedChats {
@@ -188,18 +189,31 @@ const isPrompt = (message: unknown): boolean =>
   message.content.some((block) => isRecord(block) && typeof block.text === 'string') &&
   !message.content.some((block) => isRecord(block) && 'toolResult' in block)
 
+/**
+ * The mark of a chat in used: its snapshot and its first message. A compaction or a window that drops old turns
+ * changes the first message, so the chat counts as new again and no turn of it is skipped.
+ */
+const markOf = (key: string, messages: readonly unknown[]): string =>
+  `${key}#${createHash('sha256')
+    .update(JSON.stringify(messages[0] ?? null))
+    .digest('hex')
+    .slice(0, 12)}`
+
 const stageChats = async (chats: string | undefined, used: UsedChatMessages, staging: string): Promise<StagedChats> => {
   await rm(staging, { recursive: true, force: true })
   await mkdir(staging, { recursive: true })
-  const next: Record<string, number> = { ...used }
+  // Only the chats that are there now: the mark of a chat before a compaction is not kept.
+  const next: Record<string, number> = {}
   const staged = new Set<string>()
   for (const key of chats ? await snapshotKeys(chats) : []) {
     const snapshot = await readSnapshot(snapshotPath(chats!, key))
     if (!snapshot) continue
     const { document, messages } = snapshot
-    // A chat with fewer messages than were used was rewritten, as a compaction does, so all of it is new.
-    const seen = (used[key] ?? 0) > messages.length ? 0 : (used[key] ?? 0)
+    const mark = markOf(key, messages)
+    // A chat with fewer messages than were used was rewritten, so all of it is new.
+    const seen = (used[mark] ?? 0) > messages.length ? 0 : (used[mark] ?? 0)
     const start = messages.findIndex((message, index) => index >= seen && isPrompt(message))
+    next[mark] = start < 0 ? seen : messages.length
     if (start < 0) continue
     const target = snapshotPath(staging, key)
     await mkdir(dirname(target), { recursive: true })
@@ -207,7 +221,6 @@ const stageChats = async (chats: string | undefined, used: UsedChatMessages, sta
       target,
       JSON.stringify({ ...document, data: { ...document.data, messages: messages.slice(start) } })
     )
-    next[key] = messages.length
     staged.add(key.split('/')[0]!)
   }
   return { chats: staged.size, used: next }
