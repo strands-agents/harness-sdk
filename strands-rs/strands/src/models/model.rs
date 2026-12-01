@@ -693,10 +693,16 @@ impl Aggregator {
         if let Some(redacted) = &delta.redacted_content {
             self.reasoning.redacted_content = Some(redacted.clone());
         }
+        if let Some(provider_data) = &delta.provider_data {
+            self.reasoning.provider_data = Some(provider_data.clone());
+        }
     }
 
     fn has_reasoning(&self) -> bool {
-        self.reasoning.text.is_some() || self.reasoning.signature.is_some() || self.reasoning.redacted_content.is_some()
+        self.reasoning.text.is_some()
+            || self.reasoning.signature.is_some()
+            || self.reasoning.redacted_content.is_some()
+            || self.reasoning.provider_data.is_some()
     }
 
     fn reset_citations(&mut self) {

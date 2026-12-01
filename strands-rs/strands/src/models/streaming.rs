@@ -7,7 +7,7 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::json::present;
 use crate::types::media::base64_bytes;
-use crate::types::{Citation, CitationGeneratedContent, JsonValue, Role, StopReason};
+use crate::types::{Citation, CitationGeneratedContent, JsonValue, ReasoningProviderData, Role, StopReason};
 
 /// Token usage of a model response (`Usage`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -355,6 +355,10 @@ pub struct ReasoningContentDelta {
     /// Redacted reasoning bytes.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "base64_bytes::option")]
     pub redacted_content: Option<Vec<u8>>,
+    /// Provider-native reasoning for the block, sent only to the provider and model that produced
+    /// it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_data: Option<ReasoningProviderData>,
 }
 
 impl ReasoningContentDelta {
@@ -381,6 +385,13 @@ impl ReasoningContentDelta {
     #[must_use]
     pub fn with_redacted_content(mut self, redacted_content: Vec<u8>) -> Self {
         self.redacted_content = Some(redacted_content);
+        self
+    }
+
+    /// Sets the provider-native reasoning.
+    #[must_use]
+    pub fn with_provider_data(mut self, provider_data: ReasoningProviderData) -> Self {
+        self.provider_data = Some(provider_data);
         self
     }
 }

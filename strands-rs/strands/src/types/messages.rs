@@ -938,6 +938,37 @@ pub struct ReasoningBlock {
     /// Redacted reasoning bytes.
     #[serde(default, skip_serializing_if = "Option::is_none", with = "base64_bytes::option")]
     pub redacted_content: Option<Vec<u8>>,
+    /// Provider-native reasoning, sent only to the provider and model that produced it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub provider_data: Option<ReasoningProviderData>,
+}
+
+/// Provider-native reasoning that only the provider and model that produced it can replay
+/// (`ReasoningProviderData`).
+///
+/// Written and read only by the SDK model provider named in `provider`; other models never
+/// receive the block.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+#[non_exhaustive]
+pub struct ReasoningProviderData {
+    /// The format tag of the provider that wrote it, such as `openai_responses`.
+    pub provider: String,
+    /// The model that produced the reasoning.
+    pub model_id: String,
+    /// The provider's own JSON payload; private to that provider and not a stable shape.
+    pub data: JsonObject,
+}
+
+impl ReasoningProviderData {
+    /// Creates the provider data.
+    pub fn new(provider: impl Into<String>, model_id: impl Into<String>, data: JsonObject) -> Self {
+        Self {
+            provider: provider.into(),
+            model_id: model_id.into(),
+            data,
+        }
+    }
 }
 
 impl ReasoningBlock {
@@ -964,6 +995,13 @@ impl ReasoningBlock {
     #[must_use]
     pub fn with_redacted_content(mut self, redacted_content: Vec<u8>) -> Self {
         self.redacted_content = Some(redacted_content);
+        self
+    }
+
+    /// Sets the provider-native reasoning.
+    #[must_use]
+    pub fn with_provider_data(mut self, provider_data: ReasoningProviderData) -> Self {
+        self.provider_data = Some(provider_data);
         self
     }
 }

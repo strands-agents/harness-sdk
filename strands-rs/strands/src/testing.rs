@@ -210,6 +210,7 @@ fn block_events(block: &ContentBlock) -> Vec<ModelStreamEvent> {
                 text: reasoning.text.clone(),
                 signature: reasoning.signature.clone(),
                 redacted_content: reasoning.redacted_content.clone(),
+                provider_data: reasoning.provider_data.clone(),
             };
             vec![start(), delta(reasoning.into()), stop()]
         }

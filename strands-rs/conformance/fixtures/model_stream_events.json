@@ -74,6 +74,10 @@
       "json": "{\"type\":\"modelContentBlockDeltaEvent\",\"delta\":{\"type\":\"reasoningContentDelta\",\"redactedContent\":{\"0\":1,\"1\":2,\"2\":3}}}"
     },
     {
+      "name": "content_block_delta_reasoning_provider_data",
+      "json": "{\"type\":\"modelContentBlockDeltaEvent\",\"delta\":{\"type\":\"reasoningContentDelta\",\"providerData\":{\"provider\":\"anthropic\",\"modelId\":\"claude-sonnet-4-5\",\"data\":{}}}}"
+    },
+    {
       "name": "metadata_full",
       "json": "{\"type\":\"modelMetadataEvent\",\"usage\":{\"inputTokens\":10,\"outputTokens\":5,\"totalTokens\":15,\"cacheReadInputTokens\":2,\"cacheWriteInputTokens\":3},\"metrics\":{\"latencyMs\":250,\"timeToFirstByteMs\":40},\"trace\":{\"guardrail\":{\"action\":\"NONE\"}}}"
     },

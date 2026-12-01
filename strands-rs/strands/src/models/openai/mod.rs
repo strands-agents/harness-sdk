@@ -77,8 +77,8 @@ use self::formatting::{positive_count, token_count};
 use self::open_a_i_model_options_builder::IsComplete;
 
 use self::responses::{
-    ResponsesStreamError, ResponsesStreamState, finalize_responses_stream, format_responses_request,
-    map_responses_event, warn_responses_managed_params,
+    REASONING_PROVIDER, ResponsesStreamError, ResponsesStreamState, finalize_responses_stream,
+    format_responses_request, map_responses_event, warn_responses_managed_params, without_rejected_reasoning,
 };
 use super::defaults::{MODEL_DEFAULTS, default_model_warning_message};
 use super::http::{HttpError, RedactedHeaders, read_env};
@@ -486,6 +486,8 @@ struct Inner {
     api: OpenAIApi,
     config: RwLock<OpenAIModelConfig>,
     client: RwLock<Arc<dyn OpenAIClient>>,
+    /// The model id whose replayed reasoning the endpoint rejected; it is not replayed again.
+    rejected_reasoning_model_id: RwLock<Option<String>>,
     #[cfg(feature = "mantle")]
     mantle: Option<RwLock<mantle::MantleRoute>>,
 }
@@ -533,6 +535,7 @@ impl OpenAIModel {
             api,
             config: RwLock::new(config),
             client: RwLock::new(client),
+            rejected_reasoning_model_id: RwLock::new(None),
             #[cfg(feature = "mantle")]
             mantle: None,
         })
@@ -631,13 +634,17 @@ fn resolve(config: &OpenAIModelConfig) -> OpenAIModelConfig {
 }
 
 /// The model info: the base layers for the id requests send, server-side summaries off, whether
-/// the model is stateful (Responses with `stateful` only), and the user's override on top.
+/// the model is stateful (Responses with `stateful` only), the reasoning a Responses model takes
+/// back, and the user's override on top.
 fn model_info_of(api: OpenAIApi, config: &OpenAIModelConfig) -> ModelInfo {
     let mut base = resolve(config).to_base();
     base.model_id = Some(model_id_of(config).to_owned());
+    let responses = api == OpenAIApi::Responses;
     let stateful = ModelInfo {
         capabilities: ModelCapabilities {
-            stateful: Some(api == OpenAIApi::Responses && config.stateful == Some(true)),
+            stateful: Some(responses && config.stateful == Some(true)),
+            // Only reasoning from the configured model is replayed, which the request formatting checks.
+            reasoning_provider: responses.then(|| REASONING_PROVIDER.to_owned()),
             ..ModelCapabilities::default()
         },
         ..ModelInfo::default()
@@ -862,15 +869,35 @@ impl Inner {
         })
     }
 
+    fn replays_reasoning(&self, model_id: &str) -> bool {
+        self.rejected_reasoning_model_id
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .as_deref()
+            != Some(model_id)
+    }
+
+    fn stop_replaying_reasoning(&self, model_id: &str) {
+        *self
+            .rejected_reasoning_model_id
+            .write()
+            .unwrap_or_else(PoisonError::into_inner) = Some(model_id.to_owned());
+    }
+
     fn stream_responses(self: Arc<Self>, request: ModelRequest) -> BoxStream<'static, Result<ModelStreamEvent>> {
         Box::pin(async_stream::stream! {
             let config = self.config();
             let stateful = self.stateful();
             let model_info = model_info_of(self.api, &config);
-            let body = format_responses_request(&config, &request, stateful, &model_info);
+            let model_id = model_id_of(&config).to_owned();
+            let replay = self.replays_reasoning(&model_id);
+            let body = format_responses_request(&config, &request, stateful, &model_info, replay);
             let cancel = request.cancel_signal.as_ref();
-            let mut events = self.client().stream(RESPONSES_PATH, JsonValue::Object(body));
-            let mut state = ResponsesStreamState::default();
+            let client = self.client();
+            let mut events = client.stream(RESPONSES_PATH, JsonValue::Object(body.clone()));
+            // Stateless only: a stored conversation keeps its reasoning server-side.
+            let mut state = ResponsesStreamState::new((!stateful).then(|| model_id.clone()));
+            let mut started = false;
             loop {
                 let Some(event) = next_event(&mut events, cancel).await else {
                     // Closes the connection before the consumer sees the abort.
@@ -884,11 +911,23 @@ impl Inner {
                 let event = match event {
                     Ok(event) => event,
                     Err(error) => {
+                        let retry = (!started).then(|| without_rejected_reasoning(&body, &error)).flatten();
+                        if let Some(retry) = retry {
+                            // History keeps the reasoning for another model or a new instance; this one stops replaying it.
+                            tracing::warn!(
+                                "error=<{error}> | endpoint rejected replayed reasoning | retrying and no longer replaying it"
+                            );
+                            self.stop_replaying_reasoning(&model_id);
+                            started = true;
+                            events = client.stream(RESPONSES_PATH, JsonValue::Object(retry));
+                            continue;
+                        }
                         drop(events);
                         yield Err(translate_error(StreamFailure::Http(error)));
                         return;
                     }
                 };
+                started = true;
                 match map_responses_event(&event, &mut state, stateful, &request.model_state) {
                     Ok(mapped) => {
                         for event in mapped {

@@ -145,7 +145,8 @@ mod request_formatting {
                 "model": "gpt-5.4",
                 "input": [{"role": "user", "content": [{"type": "input_text", "text": "Hi"}]}],
                 "stream": true,
-                "store": false
+                "store": false,
+                "include": ["reasoning.encrypted_content"]
             })
         );
     }
@@ -253,7 +254,7 @@ mod request_formatting {
             ])
         );
         let keys: Vec<&String> = body.as_object().unwrap().keys().collect();
-        assert_eq!(keys, ["tools", "model", "input", "stream", "store"]);
+        assert_eq!(keys, ["tools", "model", "input", "stream", "store", "include"]);
     }
 
     #[tokio::test]
@@ -653,7 +654,7 @@ mod request_formatting {
         .await;
         assert_eq!(body["input"][1], json!({"role": "assistant", "content": "a"}));
         let text = logs.text();
-        assert!(text.contains("block_type=<reasoningBlock> | reasoning content is not yet supported in multi-turn conversations with the responses api"), "{text}");
+        assert!(text.contains("block_type=<reasoningBlock> | reasoning from another provider or model cannot be replayed to the responses api | skipping"), "{text}");
         assert!(
             text.contains("source_type=<documentSourceText> | only byte source documents supported in responses api"),
             "{text}"
@@ -1172,5 +1173,442 @@ mod error_mapping {
         let error = collect_error(&responses_model(&client), x()).await;
         assert!(matches!(error, Error::Model(_)), "{error:?}");
         assert_eq!(error.to_string(), "500 some other failure");
+    }
+}
+
+mod stateless_reasoning_replay {
+    use super::*;
+    use crate::types::{JsonObject, ReasoningBlock, ReasoningProviderData};
+
+    #[allow(clippy::needless_pass_by_value, reason = "tests pass json! literals")]
+    fn reasoning_item(id: &str, extra: JsonValue) -> JsonValue {
+        let mut item = json!({"type": "reasoning", "id": id, "summary": [], "content": [], "encrypted_content": "enc"});
+        for (key, value) in extra.as_object().cloned().unwrap_or_default() {
+            item[key] = value;
+        }
+        item
+    }
+
+    #[allow(clippy::needless_pass_by_value, reason = "tests pass json! literals")]
+    fn data(value: JsonValue) -> JsonObject {
+        value.as_object().cloned().unwrap()
+    }
+
+    fn tagged_with(id: &str, model_id: &str, extra: JsonValue) -> ReasoningBlock {
+        let mut payload = data(json!({"id": id, "encrypted_content": "enc"}));
+        payload.extend(data(extra));
+        ReasoningBlock::new().with_provider_data(ReasoningProviderData::new("openai_responses", model_id, payload))
+    }
+
+    fn tagged(id: &str) -> ReasoningBlock {
+        tagged_with(id, "gpt-4o", json!({}))
+    }
+
+    fn options(extra: OpenAIModelOptions) -> OpenAIModelOptions {
+        OpenAIModelOptions {
+            api: OpenAIApi::Responses,
+            model_id: Some("gpt-4o".to_owned()),
+            ..extra
+        }
+    }
+
+    async fn stream_message(events: Vec<JsonValue>, extra: OpenAIModelOptions) -> Message {
+        let mut script = vec![created("resp_1")];
+        script.extend(events);
+        let model = model_with(&MockClient::replying(script), options(extra));
+        aggregate(&model, request(vec![Message::user("go")]))
+            .await
+            .unwrap()
+            .1
+            .message
+    }
+
+    async fn sent(messages: Vec<Message>, extra: OpenAIModelOptions, model_state: Option<StateStore>) -> JsonValue {
+        let client = MockClient::replying(vec![completed(None)]);
+        let model = model_with(&client, options(extra));
+        let mut request = request(messages);
+        if let Some(model_state) = model_state {
+            request.model_state = model_state;
+        }
+        collect(&model, request).await.unwrap();
+        client.last()
+    }
+
+    fn params(params: JsonValue) -> OpenAIModelOptions {
+        OpenAIModelOptions {
+            params: Some(params),
+            ..Default::default()
+        }
+    }
+
+    fn reasoning_block(block: ReasoningBlock) -> ContentBlock {
+        ContentBlock::Reasoning(block)
+    }
+
+    fn has_reasoning(body: &JsonValue) -> bool {
+        body["input"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|item| item["type"] == "reasoning")
+    }
+
+    #[tokio::test]
+    async fn merges_reasoning_encrypted_content_into_include() {
+        let cases = [
+            (None, json!(["reasoning.encrypted_content"])),
+            (
+                Some(json!(["web_search_call.results"])),
+                json!(["web_search_call.results", "reasoning.encrypted_content"]),
+            ),
+            (
+                Some(json!(["reasoning.encrypted_content"])),
+                json!(["reasoning.encrypted_content"]),
+            ),
+        ];
+        for (include, expected) in cases {
+            let extra = include.map_or_else(OpenAIModelOptions::default, |include| {
+                params(json!({"include": include}))
+            });
+            let body = sent(vec![Message::user("hi")], extra, None).await;
+            assert_eq!(body["include"], expected);
+        }
+    }
+
+    #[tokio::test]
+    async fn omits_include_when_params_set_it_to_null() {
+        let body = sent(vec![Message::user("hi")], params(json!({"include": null})), None).await;
+        assert!(body.get("include").is_none());
+    }
+
+    #[tokio::test]
+    async fn keeps_the_stateful_path_as_is_no_include_and_no_replayed_reasoning() {
+        let model_state = StateStore::new();
+        model_state.set("responseId", "resp_0").unwrap();
+        let messages = vec![
+            Message::user("hi"),
+            assistant(vec![reasoning_block(tagged("rs_1"))]),
+            Message::user("next"),
+        ];
+        let stateful = OpenAIModelOptions {
+            stateful: Some(true),
+            ..Default::default()
+        };
+        let body = sent(messages, stateful, Some(model_state)).await;
+        assert_eq!(body["previous_response_id"], "resp_0");
+        assert!(body.get("include").is_none());
+        assert!(!has_reasoning(&body));
+    }
+
+    #[tokio::test]
+    async fn captures_each_reasoning_output_item_as_its_own_block_keeping_streamed_text() {
+        let summary = json!([{"type": "summary_text", "text": "streamed"}]);
+        let message = stream_message(
+            vec![
+                json!({"type": "response.reasoning_summary_text.delta", "delta": "streamed"}),
+                json!({"type": "response.output_item.done", "item": reasoning_item("rs_1", json!({"summary": summary}))}),
+                json!({"type": "response.output_item.done", "item": reasoning_item("rs_2", json!({"encrypted_content": "enc2"}))}),
+                text_delta("answer"),
+                json!({"type": "response.completed", "response": {"output": [reasoning_item("rs_1", json!({})), reasoning_item("rs_2", json!({}))]}}),
+            ],
+            OpenAIModelOptions::default(),
+        )
+        .await;
+        let first = ReasoningProviderData::new(
+            "openai_responses",
+            "gpt-4o",
+            data(json!({"id": "rs_1", "summary": summary, "encrypted_content": "enc"})),
+        );
+        let second = ReasoningProviderData::new(
+            "openai_responses",
+            "gpt-4o",
+            data(json!({"id": "rs_2", "encrypted_content": "enc2"})),
+        );
+        assert_eq!(
+            message.content,
+            vec![
+                reasoning_block(ReasoningBlock::new().with_text("streamed").with_provider_data(first)),
+                reasoning_block(ReasoningBlock::new().with_provider_data(second)),
+                ContentBlock::text("answer"),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn captures_a_reasoning_item_that_has_no_summary() {
+        let message = stream_message(
+            vec![
+                json!({"type": "response.output_item.done", "item": {"type": "reasoning", "id": "rs_1", "encrypted_content": "enc"}}),
+                completed(None),
+            ],
+            OpenAIModelOptions::default(),
+        )
+        .await;
+        assert_eq!(message.content, vec![reasoning_block(tagged("rs_1"))]);
+    }
+
+    #[tokio::test]
+    async fn replays_captured_reasoning_on_the_next_tool_turn_of_an_agent() {
+        let turns = [
+            vec![
+                json!({"type": "response.output_item.done", "item": reasoning_item("rs_1", json!({}))}),
+                json!({"type": "response.output_item.added", "item": {"type": "function_call", "id": "fc_1", "call_id": "c1", "name": "add"}}),
+                json!({"type": "response.function_call_arguments.done", "item_id": "fc_1", "arguments": "{\"a\":1}"}),
+                completed(None),
+            ],
+            vec![text_delta("2"), completed(None)],
+        ];
+        let client = MockClient::new(move |index| {
+            turns
+                .get(index)
+                .cloned()
+                .unwrap_or_default()
+                .into_iter()
+                .map(Ok)
+                .collect()
+        });
+        let model = model_with(&client, options(OpenAIModelOptions::default()));
+        let add: Arc<dyn crate::tools::Tool> = Arc::new(
+            crate::tools::FunctionTool::builder("add", "Add one.")
+                .callback(|input, _| async move { Ok(json!(input["a"].as_i64().unwrap_or_default() + 1)) }),
+        );
+        let mut agent = crate::Agent::builder()
+            .model(model)
+            .tools([add])
+            .printer(false)
+            .build()
+            .unwrap();
+        agent.invoke("add one to 1").await.unwrap();
+        let second = &client.requests()[1].body;
+        let types: Vec<&str> = second["input"].as_array().unwrap()[1..]
+            .iter()
+            .map(|item| item["type"].as_str().unwrap())
+            .collect();
+        assert_eq!(types, ["reasoning", "function_call", "function_call_output"]);
+        assert_eq!(
+            second["input"][1],
+            json!({"type": "reasoning", "summary": [], "id": "rs_1", "encrypted_content": "enc"})
+        );
+    }
+
+    #[tokio::test]
+    async fn captures_reasoning_found_only_in_the_terminal_output() {
+        let content = json!([{"type": "reasoning_text", "text": "full reasoning"}]);
+        let item = reasoning_item("rs_1", json!({"content": content, "encrypted_content": null}));
+        let message = stream_message(
+            vec![
+                text_delta("answer"),
+                json!({"type": "response.completed", "response": {"output": [item]}}),
+            ],
+            OpenAIModelOptions::default(),
+        )
+        .await;
+        let provider_data = ReasoningProviderData::new(
+            "openai_responses",
+            "gpt-4o",
+            data(json!({"id": "rs_1", "content": content})),
+        );
+        assert_eq!(
+            message.content,
+            vec![
+                ContentBlock::text("answer"),
+                reasoning_block(
+                    ReasoningBlock::new()
+                        .with_text("full reasoning")
+                        .with_provider_data(provider_data)
+                ),
+            ]
+        );
+    }
+
+    #[tokio::test]
+    async fn streams_response_reasoning_delta_as_reasoning_content() {
+        let message = stream_message(
+            vec![
+                json!({"type": "response.reasoning.delta", "delta": "thinking"}),
+                completed(None),
+            ],
+            OpenAIModelOptions::default(),
+        )
+        .await;
+        assert_eq!(
+            message.content,
+            vec![reasoning_block(ReasoningBlock::new().with_text("thinking"))]
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_capture_reasoning_items_when_stateful() {
+        let message = stream_message(
+            vec![
+                json!({"type": "response.output_item.done", "item": reasoning_item("rs_1", json!({}))}),
+                text_delta("answer"),
+                json!({"type": "response.completed", "response": {"output": [reasoning_item("rs_1", json!({}))]}}),
+            ],
+            OpenAIModelOptions {
+                stateful: Some(true),
+                ..Default::default()
+            },
+        )
+        .await;
+        assert_eq!(message.content, vec![ContentBlock::text("answer")]);
+    }
+
+    #[tokio::test]
+    async fn replays_captured_reasoning_ahead_of_the_turn_it_belongs_to_in_a_fixed_key_order() {
+        let summary = json!([{"type": "summary_text", "text": "plan"}]);
+        let mut reasoning = tagged_with("rs_1", "gpt-4o", json!({"summary": summary}));
+        reasoning.text = Some("plan".to_owned());
+        let messages = vec![
+            Message::user("add"),
+            assistant(vec![
+                ContentBlock::text("calling"),
+                reasoning_block(reasoning),
+                ToolUseBlock::new("add", "c1", json!({"a": 1})).into(),
+            ]),
+            user(vec![ToolResultBlock::success("c1", vec!["2".into()]).into()]),
+        ];
+        let body = sent(messages, OpenAIModelOptions::default(), None).await;
+        assert_eq!(
+            JsonValue::Array(body["input"].as_array().unwrap()[1..].to_vec()),
+            json!([
+                {"type": "reasoning", "summary": summary, "id": "rs_1", "encrypted_content": "enc"},
+                {"role": "assistant", "content": "calling"},
+                {"type": "function_call", "call_id": "c1", "name": "add", "arguments": "{\"a\":1}"},
+                {"type": "function_call_output", "call_id": "c1", "output": "2"}
+            ])
+        );
+        let keys: Vec<&String> = body["input"][1].as_object().unwrap().keys().collect();
+        assert_eq!(keys, ["type", "summary", "id", "encrypted_content"]);
+    }
+
+    #[tokio::test]
+    async fn drops_reasoning_from_another_model_provider_or_without_provider_data() {
+        let cases = [
+            ("another model", tagged_with("rs_1", "gpt-5", json!({}))),
+            (
+                "another provider",
+                ReasoningBlock::new().with_provider_data(ReasoningProviderData::new(
+                    "other",
+                    "gpt-4o",
+                    data(json!({"id": "rs_1"})),
+                )),
+            ),
+            (
+                "plain text reasoning",
+                ReasoningBlock::new().with_text("plain").with_signature("sig"),
+            ),
+            (
+                "redacted reasoning",
+                ReasoningBlock::new().with_redacted_content(vec![1]),
+            ),
+        ];
+        for (label, block) in cases {
+            let (logs, _guard) = record_logs();
+            let messages = vec![
+                Message::user("hi"),
+                assistant(vec![reasoning_block(block), ContentBlock::text("a")]),
+            ];
+            let body = sent(messages, OpenAIModelOptions::default(), None).await;
+            assert_eq!(
+                JsonValue::Array(body["input"].as_array().unwrap()[1..].to_vec()),
+                json!([{"role": "assistant", "content": "a"}]),
+                "{label}"
+            );
+            assert!(
+                logs.text().contains("reasoning from another provider or model"),
+                "{label}: {}",
+                logs.text()
+            );
+        }
+    }
+
+    mod when_the_endpoint_rejects_replayed_reasoning {
+        use super::*;
+
+        fn history() -> Vec<Message> {
+            vec![
+                Message::user("go"),
+                assistant(vec![reasoning_block(tagged("rs_1")), ContentBlock::text("ok")]),
+                Message::user("next"),
+            ]
+        }
+
+        async fn run(messages: Vec<Message>, message: &'static str, calls: usize) -> Vec<JsonValue> {
+            let client = MockClient::new(move |index| {
+                if index == 0 {
+                    vec![Err(status_error(400, message, None))]
+                } else {
+                    vec![Ok(completed(None))]
+                }
+            });
+            let model = model_with(&client, options(OpenAIModelOptions::default()));
+            for _ in 0..calls {
+                let _ = collect(&model, request(messages.clone())).await;
+            }
+            client.requests().into_iter().map(|sent| sent.body).collect()
+        }
+
+        #[tokio::test]
+        async fn retries_once_without_the_reasoning_and_stops_replaying_it() {
+            let messages = history();
+            let requests = run(
+                messages.clone(),
+                "The encrypted content for item rs_1 could not be verified.",
+                2,
+            )
+            .await;
+            assert_eq!(requests.len(), 3);
+            assert!(has_reasoning(&requests[0]));
+            assert!(!requests[1..].iter().any(has_reasoning));
+            assert_eq!(messages[1].content[0], reasoning_block(tagged("rs_1")));
+        }
+
+        #[tokio::test]
+        async fn does_not_retry_an_unrelated_bad_request_or_a_request_with_no_replayed_reasoning() {
+            let cases = [
+                (history(), "Invalid value for temperature."),
+                (vec![Message::user("next")], "Invalid reasoning effort."),
+            ];
+            for (messages, message) in cases {
+                assert_eq!(run(messages, message, 1).await.len(), 1, "{message}");
+            }
+        }
+    }
+
+    #[tokio::test]
+    async fn drops_reasoning_from_a_turn_with_nothing_after_it() {
+        let messages = vec![
+            Message::user("go"),
+            assistant(vec![reasoning_block(tagged("rs_1"))]),
+            Message::user("next"),
+        ];
+        let body = sent(messages, OpenAIModelOptions::default(), None).await;
+        assert!(!has_reasoning(&body));
+    }
+
+    #[test]
+    fn names_the_reasoning_provider_it_takes_back_in_its_model_info() {
+        let responses = model_with(&idle(), options(OpenAIModelOptions::default()));
+        assert_eq!(
+            responses.model_info().capabilities.reasoning_provider.as_deref(),
+            Some("openai_responses")
+        );
+        let chat = model_with(
+            &idle(),
+            OpenAIModelOptions {
+                api: OpenAIApi::Chat,
+                model_id: Some("gpt-4o".to_owned()),
+                ..Default::default()
+            },
+        );
+        assert_eq!(chat.model_info().capabilities.reasoning_provider, None);
+    }
+
+    #[test]
+    fn keeps_provider_data_through_a_json_round_trip() {
+        let block = reasoning_block(tagged("rs_1"));
+        let json = serde_json::to_string(&block).unwrap();
+        assert_eq!(serde_json::from_str::<ContentBlock>(&json).unwrap(), block);
     }
 }

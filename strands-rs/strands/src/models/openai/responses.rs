@@ -4,6 +4,8 @@
 //! emitted); `file_search`, `code_interpreter`, `mcp` and `shell` work without their extra output
 //! (file citations, executed code, approvals); `image_generation` is not supported.
 
+use std::collections::HashSet;
+
 use indexmap::IndexMap;
 use serde_json::json;
 
@@ -14,6 +16,7 @@ use super::formatting::{
     positive_count, token_count, tool_result_content_type, warn_managed_params, wire_name,
 };
 use crate::models::defaults::MODEL_DEFAULTS;
+use crate::models::http::HttpError;
 use crate::models::model_info::{SystemPromptPlacement, lookup_system_prompt_placement};
 use crate::models::streaming::{
     CitationsDelta, ModelContentBlockDeltaEvent, ModelContentBlockStartEvent, ModelContentBlockStopEvent,
@@ -24,8 +27,8 @@ use crate::models::{CacheSectionSetting, ModelInfo, ModelRequest, PromptCaching}
 use crate::state_store::StateStore;
 use crate::types::{
     Citation, CitationGeneratedContent, ContentBlock, DocumentBlock, DocumentSource, ImageBlock, JsonObject, JsonValue,
-    Role, StopReason, SystemContentBlock, SystemPrompt, ToolChoice, ToolResultBlock, ToolResultContent,
-    ToolResultStatus, WebLocation,
+    ReasoningBlock, ReasoningProviderData, Role, StopReason, SystemContentBlock, SystemPrompt, ToolChoice,
+    ToolResultBlock, ToolResultContent, ToolResultStatus, WebLocation,
 };
 
 /// Request fields the provider sets itself; `params` cannot override them.
@@ -40,18 +43,31 @@ pub(super) const RESPONSE_ID_KEY: &str = "responseId";
 /// The message of a failed response that carries no error details.
 const RESPONSE_FAILED_MESSAGE: &str = "OpenAI Responses API response failed";
 
+/// The [`ReasoningProviderData::provider`] tag of the reasoning items this adapter captures: their
+/// format, not the endpoint. Byte-identical to the other SDKs', since it is persisted.
+pub(super) const REASONING_PROVIDER: &str = "openai_responses";
+
+/// The `include` value that returns encrypted reasoning, which lets the next stateless request
+/// continue from it.
+const ENCRYPTED_REASONING: &str = "reasoning.encrypted_content";
+
+/// The fields of a reasoning output item that replaying it needs, in capture order.
+const REASONING_FIELDS: [&str; 4] = ["id", "summary", "content", "encrypted_content"];
+
 /// Logs a warning for each Responses managed key in `params`.
 pub(super) fn warn_responses_managed_params(params: Option<&JsonObject>) {
     warn_managed_params(params, &MANAGED_PARAMS);
 }
 
 /// Builds a Responses API streaming request body. `model_info` decides
-/// whether durable message checkpoints are placed.
+/// whether durable message checkpoints are placed; `replay_reasoning` whether captured reasoning
+/// is replayed, false once the endpoint has rejected it.
 pub(super) fn format_responses_request(
     config: &OpenAIModelConfig,
     request: &ModelRequest,
     stateful: bool,
     model_info: &ModelInfo,
+    replay_reasoning: bool,
 ) -> JsonObject {
     let cache_config = config.cache_config.as_ref();
     let cache_points = model_info.capabilities.prompt_caching == Some(PromptCaching::CachePoints);
@@ -64,12 +80,14 @@ pub(super) fn format_responses_request(
         .map(|message| (message.role, message.content.as_slice()))
         .collect();
     let dynamic_trailing_blocks = request.dynamic_trailing_blocks.unwrap_or_default();
-    let (mut input, explicit_cache) = if cache_messages {
-        format_cacheable_messages(&messages, dynamic_trailing_blocks, messages_ttl)
-    } else {
-        (format_messages(&messages), false)
-    };
     let model_id = config.model_id.as_deref().unwrap_or(MODEL_DEFAULTS.openai.model_id);
+    // A stored conversation already has its reasoning, so only a stateless request replays it.
+    let reasoning_model_id = (!stateful && replay_reasoning).then_some(model_id);
+    let (mut input, explicit_cache) = if cache_messages {
+        format_cacheable_messages(&messages, dynamic_trailing_blocks, messages_ttl, reasoning_model_id)
+    } else {
+        (format_messages(&messages, reasoning_model_id), false)
+    };
     let mut instructions = format_instructions(request.system_prompt.as_ref());
     // Some models append instructions after the input, where they never cache; a leading developer
     // message does. A stored conversation would keep every resent copy.
@@ -95,11 +113,14 @@ pub(super) fn format_responses_request(
     body.insert("stream".to_owned(), true.into());
     body.insert("store".to_owned(), stateful.into());
 
-    if stateful
-        && let Some(response_id) = request.model_state.get_value(RESPONSE_ID_KEY)
-        && is_truthy(Some(&response_id))
-    {
-        body.insert("previous_response_id".to_owned(), response_id);
+    if stateful {
+        if let Some(response_id) = request.model_state.get_value(RESPONSE_ID_KEY)
+            && is_truthy(Some(&response_id))
+        {
+            body.insert("previous_response_id".to_owned(), response_id);
+        }
+    } else {
+        include_encrypted_reasoning(&mut body);
     }
 
     if let Some(instructions) = instructions {
@@ -154,6 +175,43 @@ pub(super) fn format_responses_request(
     body
 }
 
+/// Adds `reasoning.encrypted_content` to a stateless request's `include`; an explicit `null` in
+/// `params` opts out of it and sends no `include`.
+fn include_encrypted_reasoning(body: &mut JsonObject) {
+    match body.get_mut("include") {
+        Some(JsonValue::Null) => {
+            body.remove("include");
+        }
+        Some(JsonValue::Array(include)) => {
+            if !include.iter().any(|value| value.as_str() == Some(ENCRYPTED_REASONING)) {
+                include.push(ENCRYPTED_REASONING.into());
+            }
+        }
+        Some(_) => {}
+        None => {
+            body.insert("include".to_owned(), json!([ENCRYPTED_REASONING]));
+        }
+    }
+}
+
+/// The request without its replayed reasoning, when the endpoint rejected it with a 400 that names
+/// the reasoning; otherwise `None`.
+pub(super) fn without_rejected_reasoning(body: &JsonObject, error: &HttpError) -> Option<JsonObject> {
+    let input = body.get("input").and_then(JsonValue::as_array)?;
+    let is_reasoning = |item: &JsonValue| item.get("type").and_then(JsonValue::as_str) == Some("reasoning");
+    if error.status_code() != Some(400) || !input.iter().any(is_reasoning) {
+        return None;
+    }
+    let message = error.message().to_lowercase();
+    if !message.contains("reasoning") && !message.contains("encrypted") {
+        return None;
+    }
+    let mut retry = body.clone();
+    let kept: Vec<JsonValue> = input.iter().filter(|item| !is_reasoning(item)).cloned().collect();
+    retry.insert("input".to_owned(), JsonValue::Array(kept));
+    Some(retry)
+}
+
 fn format_tool_choice(choice: &ToolChoice) -> JsonValue {
     match choice {
         ToolChoice::Auto => "auto".into(),
@@ -189,6 +247,7 @@ fn format_cacheable_messages(
     messages: &[(Role, &[ContentBlock])],
     dynamic_trailing_blocks: usize,
     messages_ttl: Option<&CacheSectionSetting>,
+    reasoning_model_id: Option<&str>,
 ) -> (Vec<JsonValue>, bool) {
     let ttl = match messages_ttl {
         Some(CacheSectionSetting::Ttl(ttl)) if is_cache_lifetime(ttl) => Some(ttl.as_str()),
@@ -205,7 +264,7 @@ fn format_cacheable_messages(
         let is_latest_user = *role == Role::User && index + 1 == messages.len();
         let dynamic_count = if is_latest_user { dynamic_trailing_blocks } else { 0 };
         let boundary = content.len().saturating_sub(dynamic_count);
-        let mut items = format_messages(&[(*role, &content[..boundary])]);
+        let mut items = format_messages(&[(*role, &content[..boundary])], reasoning_model_id);
         normalize_tool_outputs(&mut items);
         if *role == Role::User
             && let Some(part) = last_cacheable_part(&mut items)
@@ -217,7 +276,7 @@ fn format_cacheable_messages(
             has_checkpoints = true;
         }
         if dynamic_count > 0 {
-            let mut tail = format_messages(&[(Role::User, &content[boundary..])]);
+            let mut tail = format_messages(&[(Role::User, &content[boundary..])], reasoning_model_id);
             normalize_tool_outputs(&mut tail);
             append_dynamic_content(&mut items, tail);
         }
@@ -287,13 +346,16 @@ fn append_dynamic_content(items: &mut Vec<JsonValue>, mut tail: Vec<JsonValue>) 
     items.extend(tail);
 }
 
-/// Formats messages as Responses input items: text and media grouped
-/// per message, then each tool call and each tool result as its own item.
-fn format_messages(messages: &[(Role, &[ContentBlock])]) -> Vec<JsonValue> {
+/// Formats messages as Responses input items: text and media grouped per message, and each tool
+/// call and each tool result as its own item. Reasoning this adapter captured from
+/// `reasoning_model_id` goes ahead of the rest as `reasoning` items; other reasoning, or all of it
+/// when `reasoning_model_id` is `None`, is dropped.
+fn format_messages(messages: &[(Role, &[ContentBlock])], reasoning_model_id: Option<&str>) -> Vec<JsonValue> {
     let mut input = Vec::new();
     for (role, content) in messages {
         let is_assistant = *role == Role::Assistant;
         let text_type = if is_assistant { "output_text" } else { "input_text" };
+        let mut reasoning_items = Vec::new();
         let mut content_items = Vec::new();
         let mut tool_calls = Vec::new();
         let mut tool_results = Vec::new();
@@ -319,9 +381,12 @@ fn format_messages(messages: &[(Role, &[ContentBlock])]) -> Vec<JsonValue> {
                     ("call_id", result.tool_use_id.clone().into()),
                     ("output", format_tool_result_output(result)),
                 ])),
-                ContentBlock::Reasoning(_) => tracing::warn!(
-                    "block_type=<reasoningBlock> | reasoning content is not yet supported in multi-turn conversations with the responses api"
-                ),
+                ContentBlock::Reasoning(reasoning) => match format_reasoning_item(reasoning, reasoning_model_id) {
+                    Some(item) => reasoning_items.push(item),
+                    None => tracing::warn!(
+                        "block_type=<reasoningBlock> | reasoning from another provider or model cannot be replayed to the responses api | skipping"
+                    ),
+                },
                 ContentBlock::Unknown(_) => {}
                 block => tracing::warn!(
                     "block_type=<{}> | unsupported content type in responses api message formatting | skipping",
@@ -329,6 +394,7 @@ fn format_messages(messages: &[(Role, &[ContentBlock])]) -> Vec<JsonValue> {
                 ),
             }
         }
+        input.extend(followed_reasoning(reasoning_items, &content_items, &tool_calls));
         // A tool output follows its call directly, ahead of any user text in the same message.
         input.extend(tool_results);
         if !content_items.is_empty() {
@@ -341,6 +407,46 @@ fn format_messages(messages: &[(Role, &[ContentBlock])]) -> Vec<JsonValue> {
         input.extend(tool_calls);
     }
     input
+}
+
+/// A turn's reasoning items, when the turn also holds the output they produced: a message or a
+/// function call. A reasoning item without one is rejected by the API, so they are dropped.
+fn followed_reasoning(
+    reasoning_items: Vec<JsonValue>,
+    content_items: &[JsonValue],
+    tool_calls: &[JsonValue],
+) -> Vec<JsonValue> {
+    let is_output_text = |item: &JsonValue| {
+        item.get("type").and_then(JsonValue::as_str) == Some("output_text") && is_truthy(item.get("text"))
+    };
+    if reasoning_items.is_empty() || !tool_calls.is_empty() || content_items.iter().any(is_output_text) {
+        return reasoning_items;
+    }
+    tracing::warn!(
+        "count=<{}> | reasoning without a message or tool call in its turn cannot be replayed to the responses api | skipping",
+        reasoning_items.len()
+    );
+    Vec::new()
+}
+
+/// The `reasoning` input item for a block this adapter captured from `model_id`.
+fn format_reasoning_item(block: &ReasoningBlock, model_id: Option<&str>) -> Option<JsonValue> {
+    let provider_data = block.provider_data.as_ref()?;
+    if provider_data.provider != REASONING_PROVIDER || Some(provider_data.model_id.as_str()) != model_id {
+        return None;
+    }
+    let data = &provider_data.data;
+    // A fixed key order keeps the replayed prefix byte-identical across requests, so it stays cached.
+    let mut item = JsonObject::new();
+    item.insert("type".to_owned(), "reasoning".into());
+    let summary = data.get("summary").filter(|summary| !summary.is_null());
+    item.insert("summary".to_owned(), summary.cloned().unwrap_or_else(|| json!([])));
+    for key in ["id", "content", "encrypted_content"] {
+        if let Some(value) = data.get(key) {
+            item.insert(key.to_owned(), value.clone());
+        }
+    }
+    Some(JsonValue::Object(item))
 }
 
 /// Assistant history as the string message form, the only assistant input shape without the
@@ -466,6 +572,10 @@ struct ToolCall {
 #[derive(Debug)]
 pub(super) struct ResponsesStreamState {
     data_type: Option<DataType>,
+    /// The model whose reasoning items are captured for replay; `None` captures none.
+    reasoning_model_id: Option<String>,
+    /// Ids of the reasoning items already captured, so the terminal output only adds the rest.
+    captured_reasoning: HashSet<String>,
     /// Function calls by item id, in the order they were added.
     tool_calls: IndexMap<String, ToolCall>,
     final_usage: Option<Usage>,
@@ -474,8 +584,17 @@ pub(super) struct ResponsesStreamState {
 
 impl Default for ResponsesStreamState {
     fn default() -> Self {
+        Self::new(None)
+    }
+}
+
+impl ResponsesStreamState {
+    /// The state of a stream that captures the reasoning items of `reasoning_model_id` for replay.
+    pub(super) fn new(reasoning_model_id: Option<String>) -> Self {
         Self {
             data_type: None,
+            reasoning_model_id,
+            captured_reasoning: HashSet::new(),
             tool_calls: IndexMap::new(),
             final_usage: None,
             stop_reason: StopReason::EndTurn,
@@ -553,6 +672,15 @@ pub(super) fn map_responses_event(
             let delta = ReasoningContentDelta::new().with_text(delta_text());
             events.push(ModelContentBlockDeltaEvent::new(delta).into());
         }
+        // The reasoning_text variant some OpenAI-compatible servers stream.
+        "response.reasoning.delta" => {
+            if let Some(text) = event.get("delta").and_then(JsonValue::as_str) {
+                switch_content(DataType::Reasoning, state, &mut events);
+                let delta = ReasoningContentDelta::new().with_text(text);
+                events.push(ModelContentBlockDeltaEvent::new(delta).into());
+            }
+        }
+        "response.output_item.done" => capture_reasoning(event.get("item").into_iter(), state, &mut events),
         "response.output_text.annotation.added" => map_annotation(event.get("annotation"), state, &mut events),
         "response.output_item.added" => add_function_call(event.get("item"), state),
         "response.function_call_arguments.delta" => {
@@ -582,16 +710,109 @@ pub(super) fn map_responses_event(
                 Some("content_filter") => state.stop_reason = StopReason::ContentFiltered,
                 _ => {}
             }
+            capture_reasoning(response_output(response), state, &mut events);
         }
         "response.failed" => {
             let error = event.get("response").and_then(|response| response.get("error"));
             return Err(ResponsesStreamError::new(error.filter(|error| error.is_object())));
         }
         "error" => return Err(ResponsesStreamError::new(Some(event))),
-        "response.completed" => record_usage(event.get("response"), state),
+        "response.completed" => {
+            let response = event.get("response");
+            record_usage(response, state);
+            capture_reasoning(response_output(response), state, &mut events);
+        }
         _ => {}
     }
     Ok(events)
+}
+
+/// The output items of a terminal response.
+fn response_output(response: Option<&JsonValue>) -> impl Iterator<Item = &JsonValue> {
+    response
+        .and_then(|response| response.get("output"))
+        .and_then(JsonValue::as_array)
+        .into_iter()
+        .flatten()
+}
+
+/// Emits each new reasoning output item as its own reasoning block, carrying what replaying it
+/// needs. Reasoning text already streamed into the open reasoning block stays there; an item whose
+/// text was not streamed gets it from its `content` or `summary`.
+fn capture_reasoning<'a>(
+    items: impl Iterator<Item = &'a JsonValue>,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<ModelStreamEvent>,
+) {
+    let Some(model_id) = state.reasoning_model_id.clone() else {
+        return;
+    };
+    for item in items {
+        if item.get("type").and_then(JsonValue::as_str) != Some("reasoning") {
+            continue;
+        }
+        let id = item.get("id").and_then(JsonValue::as_str);
+        if id.is_some_and(|id| state.captured_reasoning.contains(id)) {
+            continue;
+        }
+        if let Some(id) = id.filter(|id| !id.is_empty()) {
+            state.captured_reasoning.insert(id.to_owned());
+        }
+        capture_reasoning_item(item, &model_id, state, events);
+    }
+}
+
+fn capture_reasoning_item(
+    item: &JsonValue,
+    model_id: &str,
+    state: &mut ResponsesStreamState,
+    events: &mut Vec<ModelStreamEvent>,
+) {
+    let mut data = JsonObject::new();
+    for key in REASONING_FIELDS {
+        let value = item.get(key);
+        let empty_list = value.and_then(JsonValue::as_array).is_some_and(Vec::is_empty);
+        if let Some(value) = value.filter(|value| is_truthy(Some(value)) && !empty_list) {
+            data.insert(key.to_owned(), value.clone());
+        }
+    }
+    let text = reasoning_item_text(item);
+    let replayable = data.contains_key("content") || data.contains_key("encrypted_content");
+    if state.data_type != Some(DataType::Reasoning) {
+        if text.is_empty() && !replayable {
+            return;
+        }
+        switch_content(DataType::Reasoning, state, events);
+        if !text.is_empty() {
+            events.push(ModelContentBlockDeltaEvent::new(ReasoningContentDelta::new().with_text(text)).into());
+        }
+    }
+    if replayable {
+        let provider_data = ReasoningProviderData::new(REASONING_PROVIDER, model_id, data);
+        let delta = ReasoningContentDelta::new().with_provider_data(provider_data);
+        events.push(ModelContentBlockDeltaEvent::new(delta).into());
+    }
+    events.push(ModelContentBlockStopEvent::new().into());
+    state.data_type = None;
+}
+
+/// A reasoning item's text: its `content` parts, else its `summary` parts, joined by newlines.
+fn reasoning_item_text(item: &JsonValue) -> String {
+    let parts = |key| {
+        item.get(key)
+            .and_then(JsonValue::as_array)
+            .filter(|parts| !parts.is_empty())
+    };
+    parts("content")
+        .or_else(|| parts("summary"))
+        .map(|parts| {
+            parts
+                .iter()
+                .map(|part| part.get("text").and_then(JsonValue::as_str).unwrap_or_default())
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default()
 }
 
 fn record_usage(response: Option<&JsonValue>, state: &mut ResponsesStreamState) {

@@ -99,6 +99,12 @@ pub struct ModelCapabilities {
     /// mean the kind isn't verified. Tool results can take fewer.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub accepted_mime_types: Option<Vec<String>>,
+    /// The [`ReasoningProviderData::provider`] tag of the reasoning the model takes back from
+    /// history, such as `openai_responses`. Reasoning tagged otherwise does not reach the model.
+    ///
+    /// [`ReasoningProviderData::provider`]: crate::types::ReasoningProviderData::provider
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub reasoning_provider: Option<String>,
 }
 
 impl ModelCapabilities {
@@ -118,6 +124,9 @@ impl ModelCapabilities {
         self.deferred_tool_loading = other.deferred_tool_loading.or(self.deferred_tool_loading);
         if other.accepted_mime_types.is_some() {
             self.accepted_mime_types.clone_from(&other.accepted_mime_types);
+        }
+        if other.reasoning_provider.is_some() {
+            self.reasoning_provider.clone_from(&other.reasoning_provider);
         }
     }
 }

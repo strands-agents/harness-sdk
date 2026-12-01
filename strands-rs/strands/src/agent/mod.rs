@@ -168,6 +168,7 @@ pub(crate) use agent::resolve_plain_model;
 pub use agent_as_tool::{AgentAsTool, AgentAsToolOptions, DELEGATION_DESCRIPTION_SUFFIX};
 pub(crate) use agent_as_tool::{AgentToolStreamer, Resume, merge_events_first};
 pub use config::{AgentBuilder, AgentConfig, InvokeOptions, ModelSource};
+pub(crate) use event_loop::BLANK_TEXT_PLACEHOLDER;
 #[cfg(test)]
 pub(crate) use event_loop::cancelled_error;
 pub(crate) use event_loop::is_cancelled_error;

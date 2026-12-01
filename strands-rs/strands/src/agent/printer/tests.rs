@@ -84,6 +84,15 @@ async fn prints_reasoning_content_wrapped_in_tags() {
 }
 
 #[tokio::test]
+async fn prints_no_reasoning_header_for_a_reasoning_block_without_text() {
+    let redacted = ContentBlock::Reasoning(ReasoningBlock::new().with_redacted_content(vec![1]));
+    let turn = MockTurn::content([redacted, ContentBlock::text("Hi")]);
+    let (mut agent, out) = agent(MockModel::new().with_turn(turn), vec![]);
+    drain(&mut agent).await;
+    assert_eq!(output(&out), "Hi\n");
+}
+
+#[tokio::test]
 async fn prints_text_and_reasoning_together() {
     let turn = MockTurn::content([ContentBlock::text("Answer: "), reasoning("thinking")]);
     let (mut agent, out) = agent(MockModel::new().with_turn(turn), vec![]);
@@ -202,11 +211,7 @@ async fn prints_comprehensive_scenario_with_all_output_types() {
 fn indents_reasoning_split_across_deltas() {
     let (mut printer, out) = printer();
     for text in ["First ", "line\nSec", "ond"] {
-        let delta = ModelContentBlockDeltaEvent::new(ReasoningContentDelta {
-            text: Some(text.to_owned()),
-            signature: None,
-            redacted_content: None,
-        });
+        let delta = ModelContentBlockDeltaEvent::new(ReasoningContentDelta::new().with_text(text));
         let record = AgentStreamEvent::ModelStreamUpdate(ModelStreamUpdateEventData::new(delta.into()));
         printer.process_event(&record, false);
     }

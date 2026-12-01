@@ -362,6 +362,7 @@ impl OpenAIModel {
             api: parts.api,
             config: RwLock::new(config),
             client: RwLock::new(Arc::new(client)),
+            rejected_reasoning_model_id: RwLock::new(None),
             mantle: Some(RwLock::new(route)),
         }))
     }

@@ -847,3 +847,56 @@ mod unaccepted_media {
         );
     }
 }
+
+mod reasoning_provider_data {
+    use super::*;
+    use crate::types::{ReasoningBlock, ReasoningProviderData};
+
+    fn tagged() -> ContentBlock {
+        let data = ReasoningProviderData::new("openai_responses", "m", JsonObject::new());
+        ContentBlock::Reasoning(ReasoningBlock::new().with_provider_data(data))
+    }
+
+    fn plain() -> ContentBlock {
+        ContentBlock::Reasoning(ReasoningBlock::new().with_text("plain"))
+    }
+
+    fn history() -> Vec<Message> {
+        vec![
+            user("go"),
+            Message::new(Role::Assistant, vec![tagged(), plain(), text("done")]),
+            user("next"),
+        ]
+    }
+
+    async fn sent_with(accepts: bool, messages: Vec<Message>) -> Vec<ContentBlock> {
+        let model = MockModel::new().with_turn("ok");
+        if accepts {
+            with_capabilities(
+                &model,
+                ModelCapabilities {
+                    reasoning_provider: Some("openai_responses".to_owned()),
+                    ..ModelCapabilities::default()
+                },
+            );
+        }
+        drain(&model, request(messages), None).await.unwrap();
+        model.requests()[0].messages[1].content.clone()
+    }
+
+    #[tokio::test]
+    async fn leaves_reasoning_with_provider_data_out_for_a_model_that_does_not_take_it_back() {
+        assert_eq!(sent_with(false, history()).await, vec![plain(), text("done")]);
+    }
+
+    #[tokio::test]
+    async fn keeps_a_turn_that_held_only_dropped_reasoning_as_blank_text() {
+        let messages = vec![user("go"), Message::new(Role::Assistant, vec![tagged()]), user("next")];
+        assert_eq!(sent_with(false, messages).await, vec![text("[blank text]")]);
+    }
+
+    #[tokio::test]
+    async fn sends_reasoning_with_provider_data_to_a_model_that_takes_it_back() {
+        assert_eq!(sent_with(true, history()).await, vec![tagged(), plain(), text("done")]);
+    }
+}

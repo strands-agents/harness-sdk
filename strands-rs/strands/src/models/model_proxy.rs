@@ -16,7 +16,7 @@ use serde_json::json;
 use super::model::{CountTokensOptions, Model, ModelRequest, latest_user_index};
 use super::model_info::{DeferredToolLoading, ModelInfo, accepts_mime_type};
 use super::tool_references::{has_tool_references, with_tool_reference_schemas, with_tool_reference_text};
-use crate::agent::{InvocationContext, LocalAgent};
+use crate::agent::{BLANK_TEXT_PLACEHOLDER, InvocationContext, LocalAgent};
 use crate::error::Result;
 use crate::mime::{to_mime_type, wire_name};
 use crate::models::streaming::Usage;
@@ -180,6 +180,7 @@ pub(crate) async fn count_request_tokens(agent: &LocalAgent, messages: &[Message
 
 fn prepare_for<M: Model + ?Sized>(model: &M, messages: Vec<Message>, tool_specs: &[ToolSpec]) -> Rendered {
     let info = model.model_info();
+    let messages = without_foreign_reasoning(messages, info.capabilities.reasoning_provider.as_deref());
     let messages = with_unaccepted_media_omitted(messages, &info);
     let capabilities = info.capabilities;
     let messages = with_summary_text(messages, capabilities.server_side_summary == Some(true));
@@ -197,6 +198,32 @@ fn prepare_for<M: Model + ?Sized>(model: &M, messages: Vec<Message>, tool_specs:
         };
     }
     render_injected_blocks(messages)
+}
+
+/// Leaves out reasoning blocks whose `provider_data` names a provider other than `accepted`, the
+/// model's `reasoning_provider`. A turn that held only such reasoning gets the placeholder an empty
+/// assistant turn gets.
+fn without_foreign_reasoning(messages: Vec<Message>, accepted: Option<&str>) -> Vec<Message> {
+    let foreign = |block: &ContentBlock| {
+        matches!(block, ContentBlock::Reasoning(reasoning)
+            if reasoning.provider_data.as_ref().is_some_and(|data| Some(data.provider.as_str()) != accepted))
+    };
+    if !messages.iter().any(|message| message.content.iter().any(foreign)) {
+        return messages;
+    }
+    messages
+        .into_iter()
+        .map(|mut message| {
+            if !message.content.iter().any(foreign) {
+                return message;
+            }
+            message.content.retain(|block| !foreign(block));
+            if message.content.is_empty() {
+                message.content.push(ContentBlock::text(BLANK_TEXT_PLACEHOLDER));
+            }
+            message
+        })
+        .collect()
 }
 
 /// Replaces each image, document, video or audio block the model doesn't accept, in a message or

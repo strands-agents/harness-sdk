@@ -40,7 +40,9 @@ fn format(config: OpenAIModelConfig, messages: Vec<Message>, dynamic_trailing_bl
         dynamic_trailing_blocks,
         ..Default::default()
     };
-    JsonValue::Object(format_responses_request(&config, &request, false, &model.model_info()))
+    let mut body = format_responses_request(&config, &request, false, &model.model_info(), true);
+    body.remove("include");
+    JsonValue::Object(body)
 }
 
 fn default_config() -> OpenAIModelConfig {

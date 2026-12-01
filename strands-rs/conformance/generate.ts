@@ -277,6 +277,17 @@ function blockCases(): [string, { toJSON(): unknown }][] {
     ['reasoning_block_text_signature', new ReasoningBlock({ text: 'Let me think.', signature: 'sig-123' })],
     ['reasoning_block_text_only', new ReasoningBlock({ text: 'Only text.' })],
     ['reasoning_block_redacted_content', new ReasoningBlock({ redactedContent: BYTES })],
+    [
+      'reasoning_block_provider_data',
+      new ReasoningBlock({
+        text: 'Planned.',
+        providerData: {
+          provider: 'openai_responses',
+          modelId: 'gpt-4o',
+          data: { id: 'rs_1', summary: [{ type: 'summary_text', text: 'Planned.' }], encrypted_content: 'enc' },
+        },
+      }),
+    ],
     ['cache_point_block', new CachePointBlock({ cacheType: 'default' })],
     ['cache_point_block_ttl', new CachePointBlock({ cacheType: 'default', ttl: '1h' })],
     [
@@ -568,6 +579,16 @@ function modelStreamEventCases(): Case[] {
       new ModelContentBlockDeltaEvent({
         type: 'modelContentBlockDeltaEvent',
         delta: { type: 'reasoningContentDelta', redactedContent: new Uint8Array([1, 2, 3]) },
+      }),
+    ],
+    [
+      'content_block_delta_reasoning_provider_data',
+      new ModelContentBlockDeltaEvent({
+        type: 'modelContentBlockDeltaEvent',
+        delta: {
+          type: 'reasoningContentDelta',
+          providerData: { provider: 'anthropic', modelId: 'claude-sonnet-4-5', data: {} },
+        },
       }),
     ],
     [

@@ -53,7 +53,7 @@ use crate::types::{
 
 const CANCELLED_BY_USER: &str = "Cancelled by user";
 const INVALID_TOOL_NAME_PLACEHOLDER: &str = "INVALID_TOOL_NAME";
-const BLANK_TEXT_PLACEHOLDER: &str = "[blank text]";
+pub(crate) const BLANK_TEXT_PLACEHOLDER: &str = "[blank text]";
 
 /// Why the loop stopped before producing a result.
 pub(crate) enum Halt {

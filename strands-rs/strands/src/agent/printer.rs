@@ -81,15 +81,16 @@ impl AgentPrinter {
                 self.write(&text);
             }
             ContentBlockDelta::ReasoningContent(delta) => {
+                let Some(text) = delta.text.as_deref().filter(|text| !text.is_empty()) else {
+                    return;
+                };
+                let text = text.to_owned();
                 if !self.in_reasoning_block {
                     self.in_reasoning_block = true;
                     self.need_reasoning_indent = true;
                     self.write("\n💭 Reasoning:\n");
                 }
-                if let Some(text) = delta.text.as_deref().filter(|text| !text.is_empty()) {
-                    let text = text.to_owned();
-                    self.write_reasoning_text(&text);
-                }
+                self.write_reasoning_text(&text);
             }
             _ => {}
         }
