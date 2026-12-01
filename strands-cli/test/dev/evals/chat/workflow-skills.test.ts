@@ -25,7 +25,7 @@ describe('auto-optimize skill', () => {
       'only the chat turns since the last run',
       'so they stay for every later chat',
       'Ask how often first, before any other question',
-      'Optimize after how many chat turns?',
+      'Optimize after how many chat turns?", with 20 as the value and 5 as the min.',
       'Activate the optimize skill and do all of it, from its first question to its review, as /optimize does',
       'skip its question on the experiment, because the experiment is always chat-history',
       'call strands_dev_optimization_plan with chat-history',

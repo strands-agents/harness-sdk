@@ -404,7 +404,10 @@ const sessionConverterTool = (history: EvalsSessionHistory): DevChatTool => ({
   run: (): Promise<string> => history.converter(),
 })
 
-const AUTO_OPTIMIZE_TURNS = `a whole number from 0 to ${AUTO_OPTIMIZE_MAX_TURNS}`
+/** Fewer turns give too few new cases: an experiment needs 3, and a short chat gives about one. */
+const AUTO_OPTIMIZE_FEWEST_TURNS = 5
+
+const AUTO_OPTIMIZE_TURNS = `0 to turn it off, or a whole number from ${AUTO_OPTIMIZE_FEWEST_TURNS} to ${AUTO_OPTIMIZE_MAX_TURNS}`
 
 const AUTO_OPTIMIZE_ON =
   'Every that many chat turns, strands dev works in the background, outside this chat: an agent in a process of ' +
@@ -495,7 +498,7 @@ const autoOptimizeTool = (
         type: 'integer',
         minimum: 0,
         maximum: AUTO_OPTIMIZE_MAX_TURNS,
-        description: 'How many chat turns pass between the automatic optimizations. 0 turns them off.',
+        description: `How many chat turns pass between the automatic optimizations: at least ${AUTO_OPTIMIZE_FEWEST_TURNS}, or 0 to turn them off.`,
       },
       acceptResults: {
         type: 'boolean',
@@ -522,7 +525,11 @@ const autoOptimizeTool = (
   run: async (input): Promise<string> => {
     const every = input.everyTurns
     const cadence = autoOptimizeCadence(every)
-    if (every !== undefined && every !== null && cadence === undefined)
+    if (
+      every !== undefined &&
+      every !== null &&
+      (cadence === undefined || (cadence > 0 && cadence < AUTO_OPTIMIZE_FEWEST_TURNS))
+    )
       throw new Error(`everyTurns must be ${AUTO_OPTIMIZE_TURNS}.`)
     const accept = flag(input, 'acceptResults')
     const flags = input.flags
