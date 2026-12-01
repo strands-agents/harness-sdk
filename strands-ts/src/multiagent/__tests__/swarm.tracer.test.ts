@@ -2,6 +2,7 @@ import { describe, expect, it, vi, beforeEach, type MockInstance } from 'vitest'
 import { Agent } from '../../agent/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { TextBlock } from '../../types/messages.js'
+import { ModelError } from '../../errors.js'
 import type { JSONValue } from '../../types/json.js'
 import { Tracer } from '../../telemetry/tracer.js'
 import { Swarm } from '../swarm.js'
@@ -88,6 +89,17 @@ function createHandoffAgentWithUsage(
   return new Agent({ model, printer: false, id: agentId, description })
 }
 
+/** Creates an agent that makes the same handoff every time it runs (a single mock turn repeats). */
+function createRepeatingHandoffAgent(agentId: string, handoff: { agentId: string; message: string }): Agent {
+  const model = new MockMessageModel().addTurn({
+    type: 'toolUseBlock',
+    name: 'strands_structured_output',
+    toolUseId: 'tool-1',
+    input: handoff,
+  })
+  return new Agent({ model, printer: false, id: agentId })
+}
+
 describe('Swarm tracer integration', () => {
   let swarm: Swarm
   let tracer: MockTracerInstance
@@ -150,6 +162,30 @@ describe('Swarm tracer integration', () => {
       })
       expect(endOpts.duration).toBeGreaterThanOrEqual(0)
     })
+
+    it('ends multi-agent span with the result error on repetitive handoff', async () => {
+      swarm = new Swarm({
+        nodes: [
+          createRepeatingHandoffAgent('a', { agentId: 'b', message: 'go' }),
+          createRepeatingHandoffAgent('b', { agentId: 'a', message: 'go' }),
+          createHandoffAgent('c', { message: 'unused' }),
+        ],
+        repetitiveHandoffDetectionWindow: 3,
+        repetitiveHandoffMinUniqueAgents: 3,
+      })
+      tracer = getSwarmTracer()
+
+      await swarm.invoke('Hello')
+
+      const [span, endOpts] = tracer.endMultiAgentSpan.mock.calls[0]!
+      expect(span).toStrictEqual({ mock: 'multiAgentSpan' })
+      expect(endOpts).toEqual({
+        status: Status.FAILED,
+        duration: expect.any(Number),
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        error: new Error('Repetitive handoff: 2 unique nodes out of 3 recent iterations'),
+      })
+    })
   })
 
   describe('node span lifecycle', () => {
@@ -208,13 +244,19 @@ describe('Swarm tracer integration', () => {
       expect(result.status).toBe(Status.FAILED)
       const [span, endOpts] = tracer.endNodeSpan.mock.calls[0]!
       expect(span).toStrictEqual({ mock: 'nodeSpan' })
-      expect(endOpts.status).toBe(Status.FAILED)
-      expect(endOpts.error).toEqual(expect.objectContaining({ message: 'agent exploded' }))
+      expect(endOpts).toEqual({
+        status: Status.FAILED,
+        duration: expect.any(Number),
+        error: new ModelError('agent exploded', { cause: new Error('agent exploded') }),
+      })
       expect(endOpts.duration).toBeGreaterThanOrEqual(0)
 
       const [, swarmEndOpts] = tracer.endMultiAgentSpan.mock.calls[0]!
-      expect(swarmEndOpts.status).toBe(Status.FAILED)
-      expect(swarmEndOpts.error).toBeUndefined()
+      expect(swarmEndOpts).toEqual({
+        status: Status.FAILED,
+        duration: expect.any(Number),
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      })
     })
 
     it('ends node span with CANCELLED status and zero duration when cancelled by hook', async () => {
