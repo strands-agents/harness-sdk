@@ -192,9 +192,16 @@ async fn cancellation_stops_the_call_and_propagates_unwrapped() {
     }
     let handle = CancelHandle::new();
     let canceller = handle.clone();
-    let input = json!({"code": "print('partial', flush=True)\nimport time; time.sleep(10)"});
+    let dir = tempfile::tempdir().unwrap();
+    let printed = dir.path().join("printed");
+    let marker = serde_json::to_string(&printed.to_string_lossy()).unwrap();
+    let code = format!("print('partial', flush=True)\nopen({marker}, 'w').close()\nimport time; time.sleep(10)");
+    let input = json!({ "code": code });
+    // Cancels once the interpreter has printed, however long it takes to start.
     let cancel = async move {
-        tokio::time::sleep(Duration::from_millis(500)).await;
+        while !printed.exists() {
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
         canceller.cancel(CancelOptions::default());
     };
     let (tool, agent) = (python_repl(), agent());
