@@ -2302,3 +2302,24 @@ def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     assert len(messages_logged) == 2
     assert "count=<3> | Location sources are not supported by Gemini" in messages_logged[0]
     assert "count=<3> | cachePoint content block is not supported by Gemini" in messages_logged[1]
+
+
+def test_format_request_sends_search_results_as_text(model):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            "citations": {"enabled": True},
+        }
+    }
+    tool_result = {"toolResult": {"toolUseId": "t1", "status": "success", "content": [search_result]}}
+    messages = [{"role": "user", "content": [tool_result, search_result]}]
+
+    tru_parts = model._format_request(messages, None, None, None)["contents"][0]["parts"]
+    text = "Source: https://example.com/returns\nTitle: Returns\nOpened items: 14 days."
+    exp_parts = [
+        {"function_response": {"id": "t1", "name": "t1", "response": {"output": [{"text": text}]}}},
+        {"text": text},
+    ]
+    assert tru_parts == exp_parts

@@ -26,7 +26,7 @@ from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResultContent, ToolSpec
 from ._defaults import resolve_config_metadata
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
-from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
+from ._validation import _has_location_source, _log_skipped_blocks, _search_results_as_text, validate_config_keys
 from .model import BaseModelConfig, Model
 
 logger = logging.getLogger(__name__)
@@ -344,7 +344,7 @@ class GeminiModel(Model):
 
         contents = []
         skipped: Counter[str] = Counter()
-        for message in messages:
+        for message in _search_results_as_text(messages):
             parts = []
             for content in message["content"]:
                 # Check for location sources and skip with warning

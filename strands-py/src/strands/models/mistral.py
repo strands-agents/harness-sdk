@@ -25,6 +25,7 @@ from ._openai_cache import _resolve_cache_key
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
+    _search_results_as_text,
     validate_config_keys,
     warn_on_cache_config_not_supported,
     warn_on_tool_choice_not_supported,
@@ -259,7 +260,7 @@ class MistralModel(Model):
         if system_prompt:
             formatted_messages.append({"role": "system", "content": system_prompt})
 
-        for message in messages:
+        for message in _search_results_as_text(messages):
             role = message["role"]
             contents = message["content"]
 

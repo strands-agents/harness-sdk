@@ -3333,3 +3333,24 @@ async def test_stream_captures_reasoning_from_an_incomplete_response_and_skips_e
     message, _ = await _stream_message(model, [incomplete], agenerator, alist)
 
     assert message["content"] == [_reasoning_block("rs_1", encrypted_content="enc")]
+
+
+def test_format_request_messages_sends_search_results_as_text():
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            "citations": {"enabled": True},
+        }
+    }
+    tool_result = {"toolResult": {"toolUseId": "t1", "status": "success", "content": [search_result]}}
+    messages = [{"role": "user", "content": [tool_result, search_result]}]
+
+    tru_messages = OpenAIResponsesModel._format_request_messages(messages)
+    text = "Source: https://example.com/returns\nTitle: Returns\nOpened items: 14 days."
+    exp_messages = [
+        {"type": "function_call_output", "call_id": "t1", "output": text},
+        {"role": "user", "content": [{"type": "input_text", "text": text}]},
+    ]
+    assert tru_messages == exp_messages

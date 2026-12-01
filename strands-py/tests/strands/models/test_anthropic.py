@@ -834,6 +834,36 @@ def test_format_request_with_tool_results(model, model_id, max_tokens):
     assert tru_request == exp_request
 
 
+@pytest.mark.parametrize("citations", [{"citations": {"enabled": True}}, {}], ids=["citations", "no_citations"])
+@pytest.mark.parametrize("in_tool_result", [False, True], ids=["message", "tool_result"])
+def test_format_request_with_search_result(model, in_tool_result, citations):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}, {"text": "Unopened items: 30 days."}],
+            **citations,
+        }
+    }
+    tool_result = {"toolResult": {"toolUseId": "t1", "status": "success", "content": [search_result]}}
+    content = [tool_result] if in_tool_result else [search_result]
+
+    tru_content = model.format_request([{"role": "user", "content": content}])["messages"][0]["content"]
+    exp_search_result = {
+        "content": [
+            {"text": "Opened items: 14 days.", "type": "text"},
+            {"text": "Unopened items: 30 days.", "type": "text"},
+        ],
+        "source": "https://example.com/returns",
+        "title": "Returns",
+        "type": "search_result",
+        **citations,
+    }
+    exp_tool_result = {"content": [exp_search_result], "is_error": False, "tool_use_id": "t1", "type": "tool_result"}
+    exp_content = [exp_tool_result] if in_tool_result else [exp_search_result]
+    assert tru_content == exp_content
+
+
 def test_format_request_with_unsupported_type(model):
     messages = [
         {
@@ -2850,6 +2880,20 @@ class TestPromptCaching:
         assert content[0]["cache_control"] == {"type": "ephemeral"}
         assert "cache_control" not in content[1]
 
+    def test_manual_cache_point_attaches_to_a_search_result(self, model):
+        search_result = {"source": "https://example.com/returns", "title": "Returns", "content": [{"text": "14 days."}]}
+        messages = [
+            {
+                "role": "user",
+                "content": [{"text": "question"}, {"searchResult": search_result}, {"cachePoint": {"type": "default"}}],
+            }
+        ]
+
+        content = model.format_request(messages)["messages"][0]["content"]
+
+        assert "cache_control" not in content[0]
+        assert content[1]["cache_control"] == {"type": "ephemeral"}
+
     def test_cross_sdk_media_request_parity(self, model):
         """Mirror of ``pins the media request body shared with strands-py`` in
         strands-ts/src/models/__tests__/anthropic.test.ts. Update both together or the SDKs will drift.
@@ -3320,6 +3364,23 @@ def test_update_config_rejects_function_tools_in_anthropic_tools(model):
         (
             {"type": "search_result_location", "search_result_index": 1, "start_block_index": 2, "end_block_index": 3},
             {"location": {"searchResultLocation": {"searchResultIndex": 1, "start": 2, "end": 3}}},
+        ),
+        (
+            {
+                "type": "search_result_location",
+                "source": "https://example.com/returns",
+                "title": "Returns",
+                "cited_text": "Opened items: 14 days.",
+                "search_result_index": 0,
+                "start_block_index": 0,
+                "end_block_index": 0,
+            },
+            {
+                "title": "Returns",
+                "sourceContent": [{"text": "Opened items: 14 days."}],
+                "source": "https://example.com/returns",
+                "location": {"searchResultLocation": {"searchResultIndex": 0, "start": 0, "end": 0}},
+            },
         ),
         (
             {
