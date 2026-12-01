@@ -184,6 +184,43 @@ describe('optimization rollouts', () => {
   })
 })
 
+describe('optimization tokens', () => {
+  const trial = (tokens: number, judge = 0): string =>
+    JSON.stringify({
+      event: 'trial',
+      iteration: 1,
+      record: { usage: { tokens }, judge_usage: { OutputEvaluator: { tokens: judge } } },
+    })
+  const proposerUsage = (tokens: number): string =>
+    JSON.stringify({ event: 'proposer_usage', iteration: 1, usage: { tokens } })
+
+  it('shouldSumTheTokensOfTheTrialsTheirJudgesAndTheProposerWhenTheRecordGrows', () => {
+    const progress = readerOf([optimizerConfig(), trial(100, 20), proposerUsage(300), trial(50)]).progress()
+
+    expect(progress.tokens).toBe(470)
+  })
+
+  it('shouldCloseOneBucketOfTokensAtTheEndOfEachIterationAndKeepTheOpenOneLast', () => {
+    const progress = readerOf([
+      optimizerConfig(),
+      trial(100),
+      proposerUsage(200),
+      optimizerIterationEnd(['base']),
+      trial(40),
+      optimizerIterationEnd(['base']),
+      trial(5),
+    ]).progress()
+
+    expect(progress.tokensByIteration).toEqual([300, 40, 5])
+  })
+
+  it('shouldReportNoTokensWhenTheRecordHasNoUsage', () => {
+    const progress = readerOf([optimizerConfig()]).progress()
+
+    expect(progress).toMatchObject({ tokens: 0, tokensByIteration: [] })
+  })
+})
+
 describe('optimization phase', () => {
   it('shouldMeasureYourAgentUntilTheBaselineScoreArrives', () => {
     const progress = readerOf([
