@@ -1,0 +1,8 @@
+name: tokenusage-mcp
+description: Free, keyless hosted MCP servers for Strands agents, with Codex usage-limit reset announcements and their calendar, plus Nerf Watch model benchmark scores and score history.
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/stdcmms-lang/tokenusage-mcp
+docsUrl: https://tokenusage.dev/strands
+addedDate: 2026-11-30
