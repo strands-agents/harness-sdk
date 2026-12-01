@@ -1,5 +1,6 @@
 """The user message that opens the current turn survives whole-message offloading (goal loss after compaction)."""
 
+import logging
 import unittest.mock
 
 import pytest
@@ -14,11 +15,15 @@ from strands._context_manager.placeholder import (
     offload_placeholder,
 )
 from strands._context_manager.strategies.offload import Offload
-from strands._context_manager.strategies.offload.base import EmergencyTruncateStrategy, current_turn_opener
-from strands._context_manager.turn_opener import is_turn_opener, mark_turn_opener
+from strands._context_manager.strategies.offload.base import (
+    EmergencyTruncateStrategy,
+    current_turn_opener,
+    is_turn_opener,
+    mark_turn_opener,
+)
 from strands._context_manager.types import ContextState
 from strands.hooks import HookRegistry
-from strands.hooks.events import AfterModelCallEvent
+from strands.hooks.events import AfterModelCallEvent, BeforeInvocationEvent
 from strands.models import Model
 from strands.models._summarize import _SUMMARIZE_GUARD
 from strands.types.content import ContentBlock, Message, Messages
@@ -114,6 +119,25 @@ def _user_texts(messages: Messages) -> list[str]:
     return [block["text"] for message in user_messages for block in message["content"] if "text" in block]
 
 
+def _after_structured_output() -> Messages:
+    """A structured output turn, then a tool loop whose prompt was merged into the structured output tool result."""
+    result = ToolResult(toolUseId="so1", status="success", content=[{"text": "ok"}])
+    opener = mark_turn_opener([_text("user", TASK)])[0]
+    opener["content"] = [ContentBlock(toolResult=result), *opener["content"]]
+    steps = [message for index in (1, 2, 3) for message in (_tool_use(f"t{index}"), _tool_result(f"t{index}"))]
+    return [*mark_turn_opener([_text("user", "hello")]), _tool_use("so1"), opener, *steps]
+
+
+def _orphan_tool_results(messages: Messages) -> list[str]:
+    """The tool result ids with no matching tool use in the message before them."""
+    return [
+        block["toolResult"]["toolUseId"]
+        for index, message in enumerate(messages)
+        for block in message["content"]
+        if "toolResult" in block and block["toolResult"]["toolUseId"] not in _tool_use_ids(messages[index - 1 : index])
+    ]
+
+
 class TestCurrentTurnOpener:
     def test_finds_the_last_user_message_without_a_tool_result(self):
         assert current_turn_opener(_tool_loop()) == 2
@@ -149,6 +173,11 @@ class TestMarkTurnOpener:
 
         assert mark_turn_opener([pinned])[0]["metadata"] == {"custom": {"pinned": True, "turn_opener": True}}
 
+    def test_marks_a_message_whose_metadata_is_none(self):
+        message = Message(role="user", content=[ContentBlock(text=TASK)], metadata=None)  # type: ignore[typeddict-item]
+
+        assert is_turn_opener(mark_turn_opener([message])[0])
+
     def test_leaves_messages_without_a_request_unchanged(self):
         messages = [_tool_result("t1")]
 
@@ -164,6 +193,18 @@ class TestContextManagerMarksTheOpener:
         agent(TASK)
 
         assert [is_turn_opener(message) for message in agent.messages] == [True, False, True, False]
+
+    def test_marks_the_prompt_a_later_hook_rebuilt(self):
+        model = MockedModelProvider([_text("assistant", "Done.")])
+        agent = Agent(model=model, context_manager=ContextManager(strategies=[]), callback_handler=None)
+
+        def redact(event: BeforeInvocationEvent) -> None:
+            event.messages = [_text("user", "[redacted]")]
+
+        agent.hooks.add_callback(BeforeInvocationEvent, redact)
+        agent(TASK)
+
+        assert [is_turn_opener(message) for message in agent.messages] == [True, False]
 
     def test_leaves_prompts_unmarked_without_a_context_manager(self):
         agent = Agent(model=MockedModelProvider([_text("assistant", "Hi!")]), callback_handler=None)
@@ -228,6 +269,30 @@ class TestSummarizeKeepsTheCurrentRequest:
         # One request, the history up to the run's last message as the agent sent it, so it shares the agent's prompt
         # cache, its instruction joins the tool result turn, and the summarizer sees the request the loop works on.
         assert [call.args[0] for call in model.summarize.await_args_list] == [expected_prefix]
+
+
+class TestOpenerHoldingAToolResult:
+    @pytest.mark.asyncio
+    async def test_summarize_keeps_the_tool_use_the_opener_answers(self):
+        messages = _after_structured_output()
+        agent = make_agent(messages, _summarizing_model())
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        await strategy.apply(ContextState(messages=messages, agent=agent, utilization=0.9))
+
+        assert _orphan_tool_results(messages) == []
+        assert TASK in _user_texts(messages)
+
+    @pytest.mark.asyncio
+    async def test_emergency_truncation_keeps_the_tool_use_the_opener_answers(self):
+        messages = _after_structured_output()
+        context = ContextState(messages=messages, agent=make_agent(messages), utilization=1.1, overflow=True)
+
+        for _ in range(3):
+            await EmergencyTruncateStrategy().apply(context)
+
+        assert _orphan_tool_results(messages) == []
+        assert TASK in _user_texts(messages)
 
 
 class TestSummarizeSkipsAnEarlierSummary:
@@ -327,6 +392,21 @@ class TestEmergencyTruncateKeepsTheCurrentRequest:
         assert results[-1] is False
         assert "t1" not in _tool_use_ids(messages)
         assert opener in messages
+
+    @pytest.mark.asyncio
+    async def test_warns_when_too_little_is_left_besides_the_request(self, caplog):
+        messages = [*_after_greeting_summary(tool_steps=0), _text("assistant", "Reading the files now.")]
+        before = list(messages)
+        context = ContextState(messages=messages, agent=make_agent(messages), utilization=1.1, overflow=True)
+
+        with caplog.at_level(logging.WARNING, logger="strands._context_manager.strategies.offload.base"):
+            assert await EmergencyTruncateStrategy().apply(context) is False
+
+        assert messages == before
+        assert [record.getMessage() for record in caplog.records] == [
+            "opener_index=<2>, removable=<1> | too little is left to remove besides the current request, its tool "
+            "partner and earlier placeholders | keeping the request"
+        ]
 
 
 class TestDropKeepsTheCurrentRequest:
