@@ -420,8 +420,184 @@
   document.addEventListener('astro:page-load', resetScrollData)
 })()
 </script><style>@layer starlight.components{svg:where(.astro-hkc32dio){color:var(--sl-icon-color);font-size:var(--sl-icon-size,1em);width:1em;height:1em;overflow:visible}}
-</style><link rel="stylesheet" href="/_astro/AnnouncementBanner.CJb9S1YA.css"><link rel="stylesheet" href="/_astro/index.C4PFH6vQ.css"><style>.toolkit__card-terminal:where(.astro-lptqyiku){background:var(--terminal-bg);border:.5px solid var(--strands-charcoal-1);border-radius:8px;width:100%;min-width:0;font-family:JetBrains Mono,ui-monospace,monospace;overflow:hidden}.toolkit__card-terminal-header:where(.astro-lptqyiku){background:var(--terminal-bg);border-bottom:.5px solid var(--strands-charcoal-1);grid-template-columns:1fr auto 1fr;align-items:center;padding:8px 12px;display:grid}.toolkit__card-terminal-dots:where(.astro-lptqyiku){gap:4px;display:flex}.toolkit__card-terminal-dot:where(.astro-lptqyiku){border-radius:50%;width:8px;height:8px;display:inline-block}.toolkit__card-terminal-dot--red:where(.astro-lptqyiku){background:var(--strands-red)}.toolkit__card-terminal-dot--yellow:where(.astro-lptqyiku){background:var(--strands-yellow)}.toolkit__card-terminal-dot--green:where(.astro-lptqyiku){background:var(--strands-green)}.toolkit__card-terminal-language:where(.astro-lptqyiku){color:var(--terminal-fg,var(--strands-grey-600));font-size:10px;line-height:1}.toolkit__card-terminal-copy:where(.astro-lptqyiku){color:var(--terminal-fg,var(--strands-grey-600));cursor:pointer;background:0 0;border:none;justify-self:end;align-items:center;gap:6px;padding:0;font-family:inherit;font-size:12px;line-height:1;display:inline-flex}.toolkit__card-terminal-copy:where(.astro-lptqyiku):hover{opacity:.8}.toolkit__card-terminal-copy-icon:where(.astro-lptqyiku){width:10px;height:12px}.toolkit__card-terminal-copy-icon--check:where(.astro-lptqyiku){height:10px;display:none}.toolkit__card-terminal-copy:where(.astro-lptqyiku).is-copied{color:var(--strands-green)}.toolkit__card-terminal-copy:where(.astro-lptqyiku).is-copied .toolkit__card-terminal-copy-icon--copy:where(.astro-lptqyiku){display:none}.toolkit__card-terminal-copy:where(.astro-lptqyiku).is-copied .toolkit__card-terminal-copy-icon--check:where(.astro-lptqyiku){display:inline-block}.toolkit__card-terminal-copy:where(.astro-lptqyiku):disabled{cursor:not-allowed;opacity:.55}.toolkit__card-terminal-code:where(.astro-lptqyiku){color:var(--terminal-fg,var(--fg));background:0 0;margin:0;padding:16px 20px;font-size:12px;line-height:1.5}.toolkit__card-terminal-row:where(.astro-lptqyiku){gap:12px;min-height:16px;display:flex}.toolkit__card-terminal-lineno:where(.astro-lptqyiku){width:18px;color:var(--strands-grey-600);text-align:right;user-select:none;flex:none;display:inline-block}.toolkit__card-terminal-line:where(.astro-lptqyiku){white-space:pre-wrap;word-break:break-word}.toolkit__card-terminal-unavailable:where(.astro-lptqyiku){color:var(--terminal-fg,var(--fg));text-align:center;margin:0;padding:24px 20px;font-size:12px;line-height:1.5}@media (width<=767px){.toolkit__card-terminal-code:where(.astro-lptqyiku){padding:12px 14px}}
-</style><link rel="stylesheet" href="/_astro/SiteHead.Fkbq0qo8.css"><script type="module" src="/_astro/page.cNngjUgL.js"></script></head><body><aside class="announcement print:hidden astro-mpls5b2o" aria-label="Announcement"><a class="announcement__link astro-mpls5b2o" href="/blog/introducing-strands-stash/"><span class="announcement__frog astro-mpls5b2o" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+</style><link rel="stylesheet" href="/_astro/AnnouncementBanner.B6XTKGbN.css"><link rel="stylesheet" href="/_astro/index.C4PFH6vQ.css"><style>.toolkit__card-terminal:where(.astro-lptqyiku){background:var(--terminal-bg);border:.5px solid var(--strands-charcoal-1);border-radius:8px;width:100%;min-width:0;font-family:JetBrains Mono,ui-monospace,monospace;overflow:hidden}.toolkit__card-terminal-header:where(.astro-lptqyiku){background:var(--terminal-bg);border-bottom:.5px solid var(--strands-charcoal-1);grid-template-columns:1fr auto 1fr;align-items:center;padding:8px 12px;display:grid}.toolkit__card-terminal-dots:where(.astro-lptqyiku){gap:4px;display:flex}.toolkit__card-terminal-dot:where(.astro-lptqyiku){border-radius:50%;width:8px;height:8px;display:inline-block}.toolkit__card-terminal-dot--red:where(.astro-lptqyiku){background:var(--strands-red)}.toolkit__card-terminal-dot--yellow:where(.astro-lptqyiku){background:var(--strands-yellow)}.toolkit__card-terminal-dot--green:where(.astro-lptqyiku){background:var(--strands-green)}.toolkit__card-terminal-language:where(.astro-lptqyiku){color:var(--terminal-fg,var(--strands-grey-600));font-size:10px;line-height:1}.toolkit__card-terminal-copy:where(.astro-lptqyiku){color:var(--terminal-fg,var(--strands-grey-600));cursor:pointer;background:0 0;border:none;justify-self:end;align-items:center;gap:6px;padding:0;font-family:inherit;font-size:12px;line-height:1;display:inline-flex}.toolkit__card-terminal-copy:where(.astro-lptqyiku):hover{opacity:.8}.toolkit__card-terminal-copy-icon:where(.astro-lptqyiku){width:10px;height:12px}.toolkit__card-terminal-copy-icon--check:where(.astro-lptqyiku){height:10px;display:none}.toolkit__card-terminal-copy:where(.astro-lptqyiku).is-copied{color:var(--strands-green)}.toolkit__card-terminal-copy:where(.astro-lptqyiku).is-copied .toolkit__card-terminal-copy-icon--copy:where(.astro-lptqyiku){display:none}.toolkit__card-terminal-copy:where(.astro-lptqyiku).is-copied .toolkit__card-terminal-copy-icon--check:where(.astro-lptqyiku){display:inline-block}.toolkit__card-terminal-copy:where(.astro-lptqyiku):disabled{cursor:not-allowed;opacity:.55}.toolkit__card-terminal-code:where(.astro-lptqyiku){color:var(--terminal-fg,var(--fg));background:0 0;margin:0;padding:16px 20px;font-size:12px;line-height:1.5}.toolkit__card-terminal-row:where(.astro-lptqyiku){gap:12px;min-height:16px;display:flex}.toolkit__card-terminal-lineno:where(.astro-lptqyiku){width:18px;color:var(--strands-grey-600);text-align:right;user-select:none;flex:none;display:inline-block}.toolkit__card-terminal-line:where(.astro-lptqyiku){white-space:pre-wrap;word-break:break-word}.toolkit__card-terminal-unavailable:where(.astro-lptqyiku){color:var(--terminal-fg,var(--fg));text-align:center;margin:0;padding:24px 20px;font-size:12px;line-height:1.5}@media (width<=767px){.toolkit__card-terminal-code:where(.astro-lptqyiku){padding:12px 14px}}
+</style><link rel="stylesheet" href="/_astro/SiteHead.Fkbq0qo8.css"><script type="module" src="/_astro/page.cNngjUgL.js"></script></head><body><aside class="announcement print:hidden astro-mpls5b2o" aria-label="Announcement" data-expires="2026-12-13"><div class="announcement__links astro-mpls5b2o" role="group" aria-label="New from Strands: Rust support, Strands Factory, and self-improving agents"><a class="announcement__item is-active astro-mpls5b2o" href="/blog/introducing-strands-stash/"><span class="announcement__frog astro-mpls5b2o" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M32 15.2402H30.48V25.9102H32V15.2402Z" fill="currentColor"/>
+<path d="M30.4802 25.9102H28.9502V27.4302H30.4802V25.9102Z" fill="currentColor"/>
+<path d="M30.4802 12.1899H28.9502V15.2399H30.4802V12.1899Z" fill="currentColor"/>
+<path d="M28.9502 27.4302H27.4302V28.9602H28.9502V27.4302Z" fill="currentColor"/>
+<path d="M28.9502 9.1499H27.4302V12.1899H28.9502V9.1499Z" fill="currentColor"/>
+<path d="M27.4302 28.96H25.9102V30.48H27.4302V28.96Z" fill="currentColor"/>
+<path d="M27.4302 7.62012H25.9102V9.15012H27.4302V7.62012Z" fill="currentColor"/>
+<path d="M25.9099 3.0498H24.3799V7.6198H25.9099V3.0498Z" fill="currentColor"/>
+<path d="M16.7601 30.4802V28.9602H19.8101V27.4302H15.2401V28.9602H7.62012V30.4802H15.2401V32.0002H25.9101V30.4802H16.7601Z" fill="currentColor"/>
+<path d="M24.3799 1.52979H22.8599V3.04979H24.3799V1.52979Z" fill="currentColor"/>
+<path d="M22.8601 15.2402H19.8101V16.7602H22.8601V15.2402Z" fill="currentColor"/>
+<path d="M21.3401 25.9102H19.8101V27.4302H21.3401V25.9102Z" fill="currentColor"/>
+<path d="M22.86 0H18.29V1.53H22.86V0Z" fill="currentColor"/>
+<path d="M19.81 24.3799H18.29V25.9099H19.81V24.3799Z" fill="currentColor"/>
+<path d="M19.81 16.7598H18.29V18.2898H19.81V16.7598Z" fill="currentColor"/>
+<path d="M21.34 3.0498H18.29V6.0998H21.34V3.0498Z" fill="currentColor"/>
+<path d="M18.2898 18.29H16.7598V24.38H18.2898V18.29Z" fill="currentColor"/>
+<path d="M18.2898 1.52979H16.7598V3.04979H18.2898V1.52979Z" fill="currentColor"/>
+<path d="M16.7602 3.0498H15.2402V6.0998H16.7602V3.0498Z" fill="currentColor"/>
+<path d="M15.2402 25.9102H13.7202V27.4302H15.2402V25.9102Z" fill="currentColor"/>
+<path d="M13.7199 21.3398H12.1899V25.9098H13.7199V21.3398Z" fill="currentColor"/>
+<path d="M15.2399 6.1001H12.1899V7.6201H15.2399V6.1001Z" fill="currentColor"/>
+<path d="M12.1899 19.8101H10.6699V21.3401H12.1899V19.8101Z" fill="currentColor"/>
+<path d="M12.1899 9.1499H10.6699V10.6699H12.1899V9.1499Z" fill="currentColor"/>
+<path d="M12.1899 3.0498H10.6699V6.0998H12.1899V3.0498Z" fill="currentColor"/>
+<path d="M10.6699 1.52979H9.1499V3.04979H10.6699V1.52979Z" fill="currentColor"/>
+<path d="M10.6701 10.6699H6.1001V12.1899H10.6701V10.6699Z" fill="currentColor"/>
+<path d="M7.6201 27.4302H6.1001V28.9602H7.6201V27.4302Z" fill="currentColor"/>
+<path d="M9.14982 0H4.56982V1.53H9.14982V0Z" fill="currentColor"/>
+<path d="M1.53 30.48V28.96H0V32H7.62V30.48H1.53Z" fill="currentColor"/>
+<path d="M10.6698 18.29H3.0498V19.81H10.6698V18.29Z" fill="currentColor"/>
+<path d="M7.61982 3.0498H4.56982V6.0998H7.61982V3.0498Z" fill="currentColor"/>
+<path d="M4.56979 27.4302H6.09978V25.9102H3.04979V27.4302H1.52979V28.9602H4.56979V27.4302Z" fill="currentColor"/>
+<path d="M4.5698 7.62012H3.0498V10.6701H4.5698V7.62012Z" fill="currentColor"/>
+<path d="M4.5698 1.52979H3.0498V3.04979H4.5698V1.52979Z" fill="currentColor"/>
+<path d="M3.04979 24.3799H1.52979V25.9099H3.04979V24.3799Z" fill="currentColor"/>
+<path d="M3.04979 10.6699H1.52979V13.7199H3.04979V10.6699Z" fill="currentColor"/>
+<path d="M3.04979 3.0498H1.52979V7.6198H3.04979V3.0498Z" fill="currentColor"/>
+<path d="M3.05 21.3402V19.8102H1.53V13.7202H0V24.3802H1.53V21.3402H3.05Z" fill="currentColor"/>
+</svg>
+</span><span class="announcement__item-title astro-mpls5b2o">Introducing Strands Stash: a workspace for your agent&#39;s context</span><span class="announcement__arrow astro-mpls5b2o" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 9" fill="none" aria-hidden="true">
+  <path d="M5.77722 0.178969C6.02991 -0.0596564 6.44035 -0.0596564 6.69304 0.178969L10.8105 4.06798C11.0632 4.3066 11.0632 4.6934 10.8105 4.93202L6.69304 8.82103C6.44035 9.05966 6.02991 9.05966 5.77722 8.82103C5.52452 8.5824 5.52452 8.19481 5.77722 7.95619L8.79094 5.11104H0V3.88896H8.79094L5.77722 1.04381C5.52452 0.805186 5.52452 0.417595 5.77722 0.178969Z" fill="currentColor"/>
+</svg>
+</span></a><a class="announcement__item astro-mpls5b2o" href="/blog/strands-agents-rust-harness-sdk/"><span class="announcement__frog astro-mpls5b2o" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M32 15.2402H30.48V25.9102H32V15.2402Z" fill="currentColor"/>
+<path d="M30.4802 25.9102H28.9502V27.4302H30.4802V25.9102Z" fill="currentColor"/>
+<path d="M30.4802 12.1899H28.9502V15.2399H30.4802V12.1899Z" fill="currentColor"/>
+<path d="M28.9502 27.4302H27.4302V28.9602H28.9502V27.4302Z" fill="currentColor"/>
+<path d="M28.9502 9.1499H27.4302V12.1899H28.9502V9.1499Z" fill="currentColor"/>
+<path d="M27.4302 28.96H25.9102V30.48H27.4302V28.96Z" fill="currentColor"/>
+<path d="M27.4302 7.62012H25.9102V9.15012H27.4302V7.62012Z" fill="currentColor"/>
+<path d="M25.9099 3.0498H24.3799V7.6198H25.9099V3.0498Z" fill="currentColor"/>
+<path d="M16.7601 30.4802V28.9602H19.8101V27.4302H15.2401V28.9602H7.62012V30.4802H15.2401V32.0002H25.9101V30.4802H16.7601Z" fill="currentColor"/>
+<path d="M24.3799 1.52979H22.8599V3.04979H24.3799V1.52979Z" fill="currentColor"/>
+<path d="M22.8601 15.2402H19.8101V16.7602H22.8601V15.2402Z" fill="currentColor"/>
+<path d="M21.3401 25.9102H19.8101V27.4302H21.3401V25.9102Z" fill="currentColor"/>
+<path d="M22.86 0H18.29V1.53H22.86V0Z" fill="currentColor"/>
+<path d="M19.81 24.3799H18.29V25.9099H19.81V24.3799Z" fill="currentColor"/>
+<path d="M19.81 16.7598H18.29V18.2898H19.81V16.7598Z" fill="currentColor"/>
+<path d="M21.34 3.0498H18.29V6.0998H21.34V3.0498Z" fill="currentColor"/>
+<path d="M18.2898 18.29H16.7598V24.38H18.2898V18.29Z" fill="currentColor"/>
+<path d="M18.2898 1.52979H16.7598V3.04979H18.2898V1.52979Z" fill="currentColor"/>
+<path d="M16.7602 3.0498H15.2402V6.0998H16.7602V3.0498Z" fill="currentColor"/>
+<path d="M15.2402 25.9102H13.7202V27.4302H15.2402V25.9102Z" fill="currentColor"/>
+<path d="M13.7199 21.3398H12.1899V25.9098H13.7199V21.3398Z" fill="currentColor"/>
+<path d="M15.2399 6.1001H12.1899V7.6201H15.2399V6.1001Z" fill="currentColor"/>
+<path d="M12.1899 19.8101H10.6699V21.3401H12.1899V19.8101Z" fill="currentColor"/>
+<path d="M12.1899 9.1499H10.6699V10.6699H12.1899V9.1499Z" fill="currentColor"/>
+<path d="M12.1899 3.0498H10.6699V6.0998H12.1899V3.0498Z" fill="currentColor"/>
+<path d="M10.6699 1.52979H9.1499V3.04979H10.6699V1.52979Z" fill="currentColor"/>
+<path d="M10.6701 10.6699H6.1001V12.1899H10.6701V10.6699Z" fill="currentColor"/>
+<path d="M7.6201 27.4302H6.1001V28.9602H7.6201V27.4302Z" fill="currentColor"/>
+<path d="M9.14982 0H4.56982V1.53H9.14982V0Z" fill="currentColor"/>
+<path d="M1.53 30.48V28.96H0V32H7.62V30.48H1.53Z" fill="currentColor"/>
+<path d="M10.6698 18.29H3.0498V19.81H10.6698V18.29Z" fill="currentColor"/>
+<path d="M7.61982 3.0498H4.56982V6.0998H7.61982V3.0498Z" fill="currentColor"/>
+<path d="M4.56979 27.4302H6.09978V25.9102H3.04979V27.4302H1.52979V28.9602H4.56979V27.4302Z" fill="currentColor"/>
+<path d="M4.5698 7.62012H3.0498V10.6701H4.5698V7.62012Z" fill="currentColor"/>
+<path d="M4.5698 1.52979H3.0498V3.04979H4.5698V1.52979Z" fill="currentColor"/>
+<path d="M3.04979 24.3799H1.52979V25.9099H3.04979V24.3799Z" fill="currentColor"/>
+<path d="M3.04979 10.6699H1.52979V13.7199H3.04979V10.6699Z" fill="currentColor"/>
+<path d="M3.04979 3.0498H1.52979V7.6198H3.04979V3.0498Z" fill="currentColor"/>
+<path d="M3.05 21.3402V19.8102H1.53V13.7202H0V24.3802H1.53V21.3402H3.05Z" fill="currentColor"/>
+</svg>
+</span><span class="announcement__item-title astro-mpls5b2o">The Strands Harness and Harness SDK now support Rust</span><span class="announcement__arrow astro-mpls5b2o" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 9" fill="none" aria-hidden="true">
+  <path d="M5.77722 0.178969C6.02991 -0.0596564 6.44035 -0.0596564 6.69304 0.178969L10.8105 4.06798C11.0632 4.3066 11.0632 4.6934 10.8105 4.93202L6.69304 8.82103C6.44035 9.05966 6.02991 9.05966 5.77722 8.82103C5.52452 8.5824 5.52452 8.19481 5.77722 7.95619L8.79094 5.11104H0V3.88896H8.79094L5.77722 1.04381C5.52452 0.805186 5.52452 0.417595 5.77722 0.178969Z" fill="currentColor"/>
+</svg>
+</span></a><a class="announcement__item astro-mpls5b2o" href="/blog/introducing-strands-factory/"><span class="announcement__frog astro-mpls5b2o" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M32 15.2402H30.48V25.9102H32V15.2402Z" fill="currentColor"/>
+<path d="M30.4802 25.9102H28.9502V27.4302H30.4802V25.9102Z" fill="currentColor"/>
+<path d="M30.4802 12.1899H28.9502V15.2399H30.4802V12.1899Z" fill="currentColor"/>
+<path d="M28.9502 27.4302H27.4302V28.9602H28.9502V27.4302Z" fill="currentColor"/>
+<path d="M28.9502 9.1499H27.4302V12.1899H28.9502V9.1499Z" fill="currentColor"/>
+<path d="M27.4302 28.96H25.9102V30.48H27.4302V28.96Z" fill="currentColor"/>
+<path d="M27.4302 7.62012H25.9102V9.15012H27.4302V7.62012Z" fill="currentColor"/>
+<path d="M25.9099 3.0498H24.3799V7.6198H25.9099V3.0498Z" fill="currentColor"/>
+<path d="M16.7601 30.4802V28.9602H19.8101V27.4302H15.2401V28.9602H7.62012V30.4802H15.2401V32.0002H25.9101V30.4802H16.7601Z" fill="currentColor"/>
+<path d="M24.3799 1.52979H22.8599V3.04979H24.3799V1.52979Z" fill="currentColor"/>
+<path d="M22.8601 15.2402H19.8101V16.7602H22.8601V15.2402Z" fill="currentColor"/>
+<path d="M21.3401 25.9102H19.8101V27.4302H21.3401V25.9102Z" fill="currentColor"/>
+<path d="M22.86 0H18.29V1.53H22.86V0Z" fill="currentColor"/>
+<path d="M19.81 24.3799H18.29V25.9099H19.81V24.3799Z" fill="currentColor"/>
+<path d="M19.81 16.7598H18.29V18.2898H19.81V16.7598Z" fill="currentColor"/>
+<path d="M21.34 3.0498H18.29V6.0998H21.34V3.0498Z" fill="currentColor"/>
+<path d="M18.2898 18.29H16.7598V24.38H18.2898V18.29Z" fill="currentColor"/>
+<path d="M18.2898 1.52979H16.7598V3.04979H18.2898V1.52979Z" fill="currentColor"/>
+<path d="M16.7602 3.0498H15.2402V6.0998H16.7602V3.0498Z" fill="currentColor"/>
+<path d="M15.2402 25.9102H13.7202V27.4302H15.2402V25.9102Z" fill="currentColor"/>
+<path d="M13.7199 21.3398H12.1899V25.9098H13.7199V21.3398Z" fill="currentColor"/>
+<path d="M15.2399 6.1001H12.1899V7.6201H15.2399V6.1001Z" fill="currentColor"/>
+<path d="M12.1899 19.8101H10.6699V21.3401H12.1899V19.8101Z" fill="currentColor"/>
+<path d="M12.1899 9.1499H10.6699V10.6699H12.1899V9.1499Z" fill="currentColor"/>
+<path d="M12.1899 3.0498H10.6699V6.0998H12.1899V3.0498Z" fill="currentColor"/>
+<path d="M10.6699 1.52979H9.1499V3.04979H10.6699V1.52979Z" fill="currentColor"/>
+<path d="M10.6701 10.6699H6.1001V12.1899H10.6701V10.6699Z" fill="currentColor"/>
+<path d="M7.6201 27.4302H6.1001V28.9602H7.6201V27.4302Z" fill="currentColor"/>
+<path d="M9.14982 0H4.56982V1.53H9.14982V0Z" fill="currentColor"/>
+<path d="M1.53 30.48V28.96H0V32H7.62V30.48H1.53Z" fill="currentColor"/>
+<path d="M10.6698 18.29H3.0498V19.81H10.6698V18.29Z" fill="currentColor"/>
+<path d="M7.61982 3.0498H4.56982V6.0998H7.61982V3.0498Z" fill="currentColor"/>
+<path d="M4.56979 27.4302H6.09978V25.9102H3.04979V27.4302H1.52979V28.9602H4.56979V27.4302Z" fill="currentColor"/>
+<path d="M4.5698 7.62012H3.0498V10.6701H4.5698V7.62012Z" fill="currentColor"/>
+<path d="M4.5698 1.52979H3.0498V3.04979H4.5698V1.52979Z" fill="currentColor"/>
+<path d="M3.04979 24.3799H1.52979V25.9099H3.04979V24.3799Z" fill="currentColor"/>
+<path d="M3.04979 10.6699H1.52979V13.7199H3.04979V10.6699Z" fill="currentColor"/>
+<path d="M3.04979 3.0498H1.52979V7.6198H3.04979V3.0498Z" fill="currentColor"/>
+<path d="M3.05 21.3402V19.8102H1.53V13.7202H0V24.3802H1.53V21.3402H3.05Z" fill="currentColor"/>
+</svg>
+</span><span class="announcement__item-title astro-mpls5b2o">Strands Factory, the software factory that built it</span><span class="announcement__arrow astro-mpls5b2o" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 9" fill="none" aria-hidden="true">
+  <path d="M5.77722 0.178969C6.02991 -0.0596564 6.44035 -0.0596564 6.69304 0.178969L10.8105 4.06798C11.0632 4.3066 11.0632 4.6934 10.8105 4.93202L6.69304 8.82103C6.44035 9.05966 6.02991 9.05966 5.77722 8.82103C5.52452 8.5824 5.52452 8.19481 5.77722 7.95619L8.79094 5.11104H0V3.88896H8.79094L5.77722 1.04381C5.52452 0.805186 5.52452 0.417595 5.77722 0.178969Z" fill="currentColor"/>
+</svg>
+</span></a><a class="announcement__item astro-mpls5b2o" href="/blog/introducing-harness-optimization-strands-evals/"><span class="announcement__frog astro-mpls5b2o" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
+<path d="M32 15.2402H30.48V25.9102H32V15.2402Z" fill="currentColor"/>
+<path d="M30.4802 25.9102H28.9502V27.4302H30.4802V25.9102Z" fill="currentColor"/>
+<path d="M30.4802 12.1899H28.9502V15.2399H30.4802V12.1899Z" fill="currentColor"/>
+<path d="M28.9502 27.4302H27.4302V28.9602H28.9502V27.4302Z" fill="currentColor"/>
+<path d="M28.9502 9.1499H27.4302V12.1899H28.9502V9.1499Z" fill="currentColor"/>
+<path d="M27.4302 28.96H25.9102V30.48H27.4302V28.96Z" fill="currentColor"/>
+<path d="M27.4302 7.62012H25.9102V9.15012H27.4302V7.62012Z" fill="currentColor"/>
+<path d="M25.9099 3.0498H24.3799V7.6198H25.9099V3.0498Z" fill="currentColor"/>
+<path d="M16.7601 30.4802V28.9602H19.8101V27.4302H15.2401V28.9602H7.62012V30.4802H15.2401V32.0002H25.9101V30.4802H16.7601Z" fill="currentColor"/>
+<path d="M24.3799 1.52979H22.8599V3.04979H24.3799V1.52979Z" fill="currentColor"/>
+<path d="M22.8601 15.2402H19.8101V16.7602H22.8601V15.2402Z" fill="currentColor"/>
+<path d="M21.3401 25.9102H19.8101V27.4302H21.3401V25.9102Z" fill="currentColor"/>
+<path d="M22.86 0H18.29V1.53H22.86V0Z" fill="currentColor"/>
+<path d="M19.81 24.3799H18.29V25.9099H19.81V24.3799Z" fill="currentColor"/>
+<path d="M19.81 16.7598H18.29V18.2898H19.81V16.7598Z" fill="currentColor"/>
+<path d="M21.34 3.0498H18.29V6.0998H21.34V3.0498Z" fill="currentColor"/>
+<path d="M18.2898 18.29H16.7598V24.38H18.2898V18.29Z" fill="currentColor"/>
+<path d="M18.2898 1.52979H16.7598V3.04979H18.2898V1.52979Z" fill="currentColor"/>
+<path d="M16.7602 3.0498H15.2402V6.0998H16.7602V3.0498Z" fill="currentColor"/>
+<path d="M15.2402 25.9102H13.7202V27.4302H15.2402V25.9102Z" fill="currentColor"/>
+<path d="M13.7199 21.3398H12.1899V25.9098H13.7199V21.3398Z" fill="currentColor"/>
+<path d="M15.2399 6.1001H12.1899V7.6201H15.2399V6.1001Z" fill="currentColor"/>
+<path d="M12.1899 19.8101H10.6699V21.3401H12.1899V19.8101Z" fill="currentColor"/>
+<path d="M12.1899 9.1499H10.6699V10.6699H12.1899V9.1499Z" fill="currentColor"/>
+<path d="M12.1899 3.0498H10.6699V6.0998H12.1899V3.0498Z" fill="currentColor"/>
+<path d="M10.6699 1.52979H9.1499V3.04979H10.6699V1.52979Z" fill="currentColor"/>
+<path d="M10.6701 10.6699H6.1001V12.1899H10.6701V10.6699Z" fill="currentColor"/>
+<path d="M7.6201 27.4302H6.1001V28.9602H7.6201V27.4302Z" fill="currentColor"/>
+<path d="M9.14982 0H4.56982V1.53H9.14982V0Z" fill="currentColor"/>
+<path d="M1.53 30.48V28.96H0V32H7.62V30.48H1.53Z" fill="currentColor"/>
+<path d="M10.6698 18.29H3.0498V19.81H10.6698V18.29Z" fill="currentColor"/>
+<path d="M7.61982 3.0498H4.56982V6.0998H7.61982V3.0498Z" fill="currentColor"/>
+<path d="M4.56979 27.4302H6.09978V25.9102H3.04979V27.4302H1.52979V28.9602H4.56979V27.4302Z" fill="currentColor"/>
+<path d="M4.5698 7.62012H3.0498V10.6701H4.5698V7.62012Z" fill="currentColor"/>
+<path d="M4.5698 1.52979H3.0498V3.04979H4.5698V1.52979Z" fill="currentColor"/>
+<path d="M3.04979 24.3799H1.52979V25.9099H3.04979V24.3799Z" fill="currentColor"/>
+<path d="M3.04979 10.6699H1.52979V13.7199H3.04979V10.6699Z" fill="currentColor"/>
+<path d="M3.04979 3.0498H1.52979V7.6198H3.04979V3.0498Z" fill="currentColor"/>
+<path d="M3.05 21.3402V19.8102H1.53V13.7202H0V24.3802H1.53V21.3402H3.05Z" fill="currentColor"/>
+</svg>
+</span><span class="announcement__item-title astro-mpls5b2o">Self-improving agents: from 60% to 99% task success</span><span class="announcement__arrow astro-mpls5b2o" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 9" fill="none" aria-hidden="true">
+  <path d="M5.77722 0.178969C6.02991 -0.0596564 6.44035 -0.0596564 6.69304 0.178969L10.8105 4.06798C11.0632 4.3066 11.0632 4.6934 10.8105 4.93202L6.69304 8.82103C6.44035 9.05966 6.02991 9.05966 5.77722 8.82103C5.52452 8.5824 5.52452 8.19481 5.77722 7.95619L8.79094 5.11104H0V3.88896H8.79094L5.77722 1.04381C5.52452 0.805186 5.52452 0.417595 5.77722 0.178969Z" fill="currentColor"/>
+</svg>
+</span></a></div><template class="announcement__fallback astro-mpls5b2o"><a class="announcement__link astro-mpls5b2o" href="/blog/introducing-strands-stash/"><span class="announcement__frog astro-mpls5b2o" aria-hidden="true"><svg viewBox="0 0 32 32" fill="none" xmlns="http://www.w3.org/2000/svg">
 <path d="M32 15.2402H30.48V25.9102H32V15.2402Z" fill="currentColor"/>
 <path d="M30.4802 25.9102H28.9502V27.4302H30.4802V25.9102Z" fill="currentColor"/>
 <path d="M30.4802 12.1899H28.9502V15.2399H30.4802V12.1899Z" fill="currentColor"/>
@@ -465,7 +641,7 @@
 </span><span class="announcement__title astro-mpls5b2o">Introducing Strands Stash: a workspace for your agent&#39;s context</span><span class="announcement__cta astro-mpls5b2o">Read the post<span class="announcement__arrow astro-mpls5b2o" aria-hidden="true"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 9" fill="none" aria-hidden="true">
   <path d="M5.77722 0.178969C6.02991 -0.0596564 6.44035 -0.0596564 6.69304 0.178969L10.8105 4.06798C11.0632 4.3066 11.0632 4.6934 10.8105 4.93202L6.69304 8.82103C6.44035 9.05966 6.02991 9.05966 5.77722 8.82103C5.52452 8.5824 5.52452 8.19481 5.77722 7.95619L8.79094 5.11104H0V3.88896H8.79094L5.77722 1.04381C5.52452 0.805186 5.52452 0.417595 5.77722 0.178969Z" fill="currentColor"/>
 </svg>
-</span></span></a></aside><script type="module">function e(e,t){let n=e.querySelector(`.announcement[data-expires]`);if(!n||n.dataset.expires>=t)return;let r=n.querySelector(`.announcement__fallback`);r?(n.removeAttribute(`data-expires`),n.replaceChildren(r.content.cloneNode(!0))):n.remove()}e(document,new Date().toISOString().slice(0,10));</script><nav class="strands-nav astro-yxete6jp" aria-label="Primary"><div class="strands-nav__inner astro-yxete6jp"><div class="strands-nav__left astro-yxete6jp"><a href="/" class="strands-nav__logo astro-yxete6jp" aria-label="Strands home"><span class="strands-nav__wordmark astro-yxete6jp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1512 217" fill="currentColor" role="img" aria-label="STRANDS">
+</span></span></a></template></aside><script type="module">function e(e,t){let n=e.querySelector(`.announcement[data-expires]`);if(!n||n.dataset.expires>=t)return;let r=n.querySelector(`.announcement__fallback`);r?(n.removeAttribute(`data-expires`),n.replaceChildren(r.content.cloneNode(!0))):n.remove()}function t(e,t=3e3){let n=e.querySelector(`.announcement__links`),r=[...n?.querySelectorAll(`.announcement__item`)??[]];if(!n||r.length<2)return;let i=0,a=e=>{e!==i&&(n.toggleAttribute(`data-rotating`,!0),r.forEach((t,n)=>{t.classList.toggle(`is-leaving`,n===i),t.classList.toggle(`is-active`,n===e)}),i=e)};if(n.addEventListener(`focusin`,e=>a(r.indexOf(e.target))),window.matchMedia?.(`(prefers-reduced-motion: reduce)`).matches)return;let o=setInterval(()=>{n.matches(`:hover`)||n.contains(n.ownerDocument.activeElement)||a((i+1)%r.length)},t);n.addEventListener(`pointerdown`,()=>clearInterval(o),{once:!0})}e(document,new Date().toISOString().slice(0,10)),t(document);</script><nav class="strands-nav astro-yxete6jp" aria-label="Primary"><div class="strands-nav__inner astro-yxete6jp"><div class="strands-nav__left astro-yxete6jp"><a href="/" class="strands-nav__logo astro-yxete6jp" aria-label="Strands home"><span class="strands-nav__wordmark astro-yxete6jp"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1512 217" fill="currentColor" role="img" aria-label="STRANDS">
   <!-- Each glyph is shifted right by 30px * its index to widen the inter-letter
        spacing (the raw paths sit ~37px apart, which reads as squished at nav
        size). Bump the 30 to loosen further, or the viewBox width with it. -->
@@ -2223,7 +2399,7 @@ const LANGUAGE_LABELS = ["Python","TypeScript","Rust"];
 </span></button></div></div></section><script type="module">document.querySelectorAll(`[data-carousel]`).forEach(e=>{let t=e.querySelector(`[data-track]`),n=Array.from(e.querySelectorAll(`[data-slide]`)),r=e.querySelector(`[data-prev]`),i=e.querySelector(`[data-next]`),a=e.querySelector(`[data-progress-fill]`);if(!t||!n.length||!r||!i||!a)return;let o=n.length,s=e=>{let t=e.cloneNode(!0);return t.setAttribute(`aria-hidden`,`true`),t.setAttribute(`data-clone`,``),t.querySelectorAll(`a, button, [tabindex]`).forEach(e=>e.setAttribute(`tabindex`,`-1`)),t};n.forEach(e=>t.insertBefore(s(e),n[0])),n.forEach(e=>t.appendChild(s(e)));let c=Array.from(t.querySelectorAll(`[data-slide]`)),l=o,u=window.matchMedia(`(max-width: 1023px)`).matches?0:1%o,d=l+u,f=!1,p=null;function m(){let e=getComputedStyle(t).transform;if(!e||e===`none`)return 0;try{return new DOMMatrixReadOnly(e).m41}catch{return 0}}function h(n,r){let i=e.querySelector(`.prove__viewport`),a=c[n];if(!i)return;let o=i.getBoundingClientRect(),s=a.getBoundingClientRect(),l=o.left+o.width/2,u=s.left+s.width/2,d=m()+(l-u);r?t.style.transform=`translateX(${d}px)`:(t.style.transition=`none`,t.style.transform=`translateX(${d}px)`,t.offsetWidth,t.style.transition=``)}function g(){let e=o>1?u/(o-1):0,t=a.parentElement?.clientWidth??257,n=a.offsetWidth||68;a.style.left=`${e*(t-n)}px`}function _(e){f||(u=(u+e+o)%o,d+=e,f=!0,h(d,!0),g(),p!==null&&clearTimeout(p),p=setTimeout(v,600))}function v(){p!==null&&(clearTimeout(p),p=null),f=!1,(d<l||d>=l+o)&&(d=l+u,h(d,!1))}t.addEventListener(`transitionend`,e=>{e.propertyName===`transform`&&v()}),r.addEventListener(`click`,()=>{T(),_(-1)}),i.addEventListener(`click`,()=>{T(),_(1)});let y=window.matchMedia(`(prefers-reduced-motion: reduce)`),b=null,x=!1,S=!1;function C(){b!==null&&(clearInterval(b),b=null)}function w(){C(),x||y.matches||S||document.hidden||(b=setInterval(()=>_(1),7e3))}function T(){x=!0,C()}e.addEventListener(`mouseenter`,()=>{S=!0,C()}),e.addEventListener(`mouseleave`,()=>{S=!1,w()}),e.addEventListener(`focusin`,T),document.addEventListener(`visibilitychange`,()=>{document.hidden?C():w()}),y.addEventListener(`change`,()=>{y.matches&&C()}),window.addEventListener(`resize`,()=>{h(d,!1),g()}),requestAnimationFrame(()=>{h(d,!1),g(),w()})});</script><section class="community astro-x2tpgoop" aria-label="Community &amp; learning hub"><div class="community__card astro-x2tpgoop"><div class="community__main astro-x2tpgoop"><div class="community__header astro-x2tpgoop"><h2 class="community__title astro-x2tpgoop">Community &amp; learning hub</h2><p class="community__lede astro-x2tpgoop">Tutorials, deep-dive articles, and community projects to help you go from your first agent to production, and connect with others building on Strands.</p><a href="/docs/learning/how-agents-really-work/" class="community__cta astro-x2tpgoop">Start learning<span class="community__cta-arrow astro-x2tpgoop"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 9" fill="none" aria-hidden="true">
   <path d="M5.77722 0.178969C6.02991 -0.0596564 6.44035 -0.0596564 6.69304 0.178969L10.8105 4.06798C11.0632 4.3066 11.0632 4.6934 10.8105 4.93202L6.69304 8.82103C6.44035 9.05966 6.02991 9.05966 5.77722 8.82103C5.52452 8.5824 5.52452 8.19481 5.77722 7.95619L8.79094 5.11104H0V3.88896H8.79094L5.77722 1.04381C5.52452 0.805186 5.52452 0.417595 5.77722 0.178969Z" fill="currentColor"/>
 </svg>
-</span></a></div><div class="community__panel community__panel--divided astro-x2tpgoop"><h3 class="community__panel-title community__panel-title--accent astro-x2tpgoop">More from the blog</h3><a class="community__blog-link astro-x2tpgoop" href="/blog/strands-agents-rust-harness-sdk/">The Strands Harness and Harness SDK now support Rust</a></div></div><div class="community__panel community__panel--events astro-x2tpgoop"><h3 class="community__panel-title community__panel-title--accent astro-x2tpgoop">Events</h3><ul class="community__list astro-x2tpgoop" role="list"><li class="community__row astro-x2tpgoop"><a class="community__row-link astro-x2tpgoop" href="https://aws.amazon.com/events/reinvent/" target="_blank" rel="noopener"><span class="community__row-kicker astro-x2tpgoop">Nov 30 – Dec 4</span><span class="community__row-title astro-x2tpgoop">AWS re:Invent 2026</span><span class="community__row-meta astro-x2tpgoop">Las Vegas, NV</span></a></li></ul></div></div></section><section class="home-faq astro-llin7ky3" aria-labelledby="home-faq-title"><div class="home-faq__inner astro-llin7ky3"><header class="home-faq__header astro-llin7ky3"><h2 id="home-faq-title" class="home-faq__eyebrow astro-llin7ky3">FAQ</h2><p class="home-faq__lede astro-llin7ky3">Start with five common questions about choosing, building, evaluating, and deploying an agent.</p><a class="home-faq__cta cta-button astro-llin7ky3" href="/faq/">View all FAQs<span class="home-faq__cta-arrow astro-llin7ky3"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 9" fill="none" aria-hidden="true">
+</span></a></div><div class="community__panel community__panel--divided astro-x2tpgoop"><h3 class="community__panel-title community__panel-title--accent astro-x2tpgoop">More from the blog</h3><a class="community__blog-link astro-x2tpgoop" href="/blog/introducing-strands-decider-v2/">Introducing Strands Decider v2: open, calibrated system one models</a></div></div><div class="community__panel community__panel--events astro-x2tpgoop"><h3 class="community__panel-title community__panel-title--accent astro-x2tpgoop">Events</h3><ul class="community__list astro-x2tpgoop" role="list"><li class="community__row astro-x2tpgoop"><a class="community__row-link astro-x2tpgoop" href="https://aws.amazon.com/events/reinvent/" target="_blank" rel="noopener"><span class="community__row-kicker astro-x2tpgoop">Nov 30 – Dec 4</span><span class="community__row-title astro-x2tpgoop">AWS re:Invent 2026</span><span class="community__row-meta astro-x2tpgoop">Las Vegas, NV</span></a></li></ul></div></div></section><section class="home-faq astro-llin7ky3" aria-labelledby="home-faq-title"><div class="home-faq__inner astro-llin7ky3"><header class="home-faq__header astro-llin7ky3"><h2 id="home-faq-title" class="home-faq__eyebrow astro-llin7ky3">FAQ</h2><p class="home-faq__lede astro-llin7ky3">Start with five common questions about choosing, building, evaluating, and deploying an agent.</p><a class="home-faq__cta cta-button astro-llin7ky3" href="/faq/">View all FAQs<span class="home-faq__cta-arrow astro-llin7ky3"><svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 11 9" fill="none" aria-hidden="true">
   <path d="M5.77722 0.178969C6.02991 -0.0596564 6.44035 -0.0596564 6.69304 0.178969L10.8105 4.06798C11.0632 4.3066 11.0632 4.6934 10.8105 4.93202L6.69304 8.82103C6.44035 9.05966 6.02991 9.05966 5.77722 8.82103C5.52452 8.5824 5.52452 8.19481 5.77722 7.95619L8.79094 5.11104H0V3.88896H8.79094L5.77722 1.04381C5.52452 0.805186 5.52452 0.417595 5.77722 0.178969Z" fill="currentColor"/>
 </svg>
 </span></a></header><div class="home-faq__list astro-llin7ky3"><details class="home-faq__item astro-llin7ky3" open><summary class="astro-llin7ky3"><span class="astro-llin7ky3">Should I use Strands harness or the Strands Harness SDK?</span><span class="home-faq__toggle astro-llin7ky3" aria-hidden="true"></span></summary><p class="astro-llin7ky3">Strands harness gives you a complete agent harness with defaults you can replace. Use the SDK when you want to choose and wire the components yourself.</p></details><details class="home-faq__item astro-llin7ky3"><summary class="astro-llin7ky3"><span class="astro-llin7ky3">Which Strands SDK should I use?</span><span class="home-faq__toggle astro-llin7ky3" aria-hidden="true"></span></summary><p class="astro-llin7ky3">Choose the SDK that matches your runtime. Python, TypeScript, and Rust share the same core concepts and aim for API parity.</p></details><details class="home-faq__item astro-llin7ky3"><summary class="astro-llin7ky3"><span class="astro-llin7ky3">Should I build a custom tool or use an MCP tool?</span><span class="home-faq__toggle astro-llin7ky3" aria-hidden="true"></span></summary><p class="astro-llin7ky3">Use a custom tool for code registered directly with an agent. Use an MCP tool when the capability comes from an MCP server. You can use both together.</p></details><details class="home-faq__item astro-llin7ky3"><summary class="astro-llin7ky3"><span class="astro-llin7ky3">How do I evaluate a Strands agent before production?</span><span class="home-faq__toggle astro-llin7ky3" aria-hidden="true"></span></summary><p class="astro-llin7ky3">Use Strands Evals to run repeatable cases, score the agent&#39;s output and behavior, and diagnose failed runs before production.</p></details><details class="home-faq__item astro-llin7ky3"><summary class="astro-llin7ky3"><span class="astro-llin7ky3">Where can I deploy a Strands agent?</span><span class="home-faq__toggle astro-llin7ky3" aria-hidden="true"></span></summary><p class="astro-llin7ky3">Strands agents run inside your application process, which you can deploy to a serverless platform, a container or Kubernetes environment, or a managed agent runtime.</p></details></div></div></section><section class="next-steps astro-zkuglizp" aria-label="Next steps"><div class="next-steps__shape next-steps__shape--desktop astro-zkuglizp" aria-hidden="true"><svg preserveAspectRatio="none" overflow="visible" style="display: block;" width="1454" height="370" viewBox="0 0 1454 370" fill="none" xmlns="http://www.w3.org/2000/svg">

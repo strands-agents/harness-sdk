@@ -54,7 +54,7 @@ Rate something on an ordered scale. Decider returns an expected value along the 
 
 ### Image input
 
-Decider can also answer questions about images: pass up to four base64 images alongside the state, and the model reads them through its vision tower and answers the same three question types. Every v2 model accepts images out of the box. The [Quickstart](/docs/labs/strands-decider/quickstart/index.md#ask-about-an-image) has a runnable example; [designs/images](https://github.com/strands-labs/strands-decider/blob/40b78d3ae08798144cc74362e34b2a837c6e729c/designs/images.md) has the full request shape and vision benchmark results.
+Decider can also answer questions about images: pass up to four base64 images alongside the state, and the model reads them through its vision tower and answers the same three question types. Every v2 model accepts images out of the box. The [Quickstart](/docs/labs/strands-decider/quickstart/index.md#ask-about-an-image) has a runnable example; [designs/images](https://github.com/strands-labs/strands-decider/blob/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/designs/images.md) has the full request shape and vision benchmark results.
 
 > Note: on the v1 Qwen3.5 checkpoint, load the server with `serve --vision` (or `ask --image …`) to attach the vision tower. v2 Gemma 4 models don’t need the flag. The other v1 Gemma 4 checkpoints don’t support images.
 

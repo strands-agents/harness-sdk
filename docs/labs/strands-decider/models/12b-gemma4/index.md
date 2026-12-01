@@ -20,7 +20,7 @@ The dense Gemma 4 12B v1 checkpoint: a LoRA adapter on `google/gemma-4-12B-it` p
 | Held-out code tasks (n=1,996) | 0.870 |
 | HotpotQA, never trained on (n=959) | 0.911 |
 
-Full per-task table in the [model card](https://huggingface.co/StrandsAgents/strands-decider-12B-gemma4-v1-2610) and in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/40b78d3ae08798144cc74362e34b2a837c6e729c/evaluation/results.md).
+Full per-task table in the [model card](https://huggingface.co/StrandsAgents/strands-decider-12B-gemma4-v1-2610) and in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/evaluation/results.md).
 
 ## Run it
 

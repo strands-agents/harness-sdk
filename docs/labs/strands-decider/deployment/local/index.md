@@ -20,8 +20,8 @@ That’s it — `POST /v1/systemone` is up on `http://localhost:8000`. See [Infe
 -   **`--device mlx`** — Apple Silicon through MLX, 1.4–1.6x faster than MPS on the Qwen3.5 model. Needs the `mlx` extra.
 -   **`--device cpu`** — portable fallback; works everywhere, slower on the larger models.
 
-See [designs/inference](https://github.com/strands-labs/strands-decider/blob/40b78d3ae08798144cc74362e34b2a837c6e729c/designs/inference.md#environments-for-serving) for the full matrix of device × model combinations.
+See [designs/inference](https://github.com/strands-labs/strands-decider/blob/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/designs/inference.md#environments-for-serving) for the full matrix of device × model combinations.
 
 ## See also
 
--   Source: [`deploy/README.md`](https://github.com/strands-labs/strands-decider/blob/40b78d3ae08798144cc74362e34b2a837c6e729c/deploy/README.md) — the top-level deploy guide in the SDK repo, covering local plus every other target.
+-   Source: [`deploy/README.md`](https://github.com/strands-labs/strands-decider/blob/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/deploy/README.md) — the top-level deploy guide in the SDK repo, covering local plus every other target.

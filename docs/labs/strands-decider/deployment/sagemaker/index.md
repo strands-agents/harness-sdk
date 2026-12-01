@@ -20,7 +20,7 @@ Trade-offs vs. CDK:
 
 ## CDK deploy
 
-For repeatable deploys with every tuning knob exposed, use the CDK stack in [`deploy/sagemaker/`](https://github.com/strands-labs/strands-decider/tree/40b78d3ae08798144cc74362e34b2a837c6e729c/deploy/sagemaker) on the Decider repo. One stack copies the model to S3, picks (or builds) a serving image, and creates the endpoint; `cdk destroy` removes everything.
+For repeatable deploys with every tuning knob exposed, use the CDK stack in [`deploy/sagemaker/`](https://github.com/strands-labs/strands-decider/tree/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/deploy/sagemaker) on the Decider repo. One stack copies the model to S3, picks (or builds) a serving image, and creates the endpoint; `cdk destroy` removes everything.
 
 ### Deploy it
 
@@ -111,5 +111,5 @@ Callers need IAM `sagemaker:InvokeEndpoint` on the endpoint. The container has n
 
 ## See also
 
--   Source: [`deploy/sagemaker/`](https://github.com/strands-labs/strands-decider/tree/40b78d3ae08798144cc74362e34b2a837c6e729c/deploy/sagemaker)
--   Full README: [`deploy/sagemaker/README.md`](https://github.com/strands-labs/strands-decider/blob/40b78d3ae08798144cc74362e34b2a837c6e729c/deploy/sagemaker/README.md)
+-   Source: [`deploy/sagemaker/`](https://github.com/strands-labs/strands-decider/tree/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/deploy/sagemaker)
+-   Full README: [`deploy/sagemaker/README.md`](https://github.com/strands-labs/strands-decider/blob/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/deploy/sagemaker/README.md)
