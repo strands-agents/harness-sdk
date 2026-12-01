@@ -74,7 +74,7 @@ mod manage {
             record_direct_tool_call: Some(false),
         };
         let listing = agent
-            .tool("strands_manage_background_task")
+            .tool("manage_background_task")
             .invoke_with(json!({"mode": "list"}), options)
             .await?;
         let tasks = listing
@@ -92,7 +92,7 @@ mod manage {
                 continue;
             };
             let details = agent
-                .tool("strands_manage_background_task")
+                .tool("manage_background_task")
                 .invoke_with(json!({"mode": "get", "taskId": task_id}), options)
                 .await?;
             println!("{details:?}");
@@ -102,7 +102,7 @@ mod manage {
                 Some("queued" | "working" | "input_required")
             ) {
                 agent
-                    .tool("strands_manage_background_task")
+                    .tool("manage_background_task")
                     .invoke_with(json!({"mode": "cancel", "taskId": task_id}), options)
                     .await?;
             }

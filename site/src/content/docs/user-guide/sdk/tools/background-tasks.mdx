@@ -133,7 +133,7 @@ Every option is optional; the defaults apply when you pass <Syntax
 | <Syntax py="wait_for_completion" ts="waitForCompletion" rs="wait_for_completion" /> | <Syntax py="True" ts="true" rs="true" /> | Wait for outstanding tasks before returning.                                 |
 | <Syntax py="max_concurrency" ts="maxConcurrency" rs="max_concurrency" />            | `4`                                      | Maximum simultaneous executions; a positive integer.                         |
 | `timeout`                                                                           | No limit                                 | Per-execution limit: seconds in Python, milliseconds in TypeScript and Rust. |
-| <Syntax py="manage_tool_name" ts="manageToolName" rs="manage_tool_name" />          | `strands_manage_background_task`         | [Management tool](#inspect-and-manage-tasks) name.                           |
+| <Syntax py="manage_tool_name" ts="manageToolName" rs="manage_tool_name" />          | <Syntax py="strands_manage_background_task" ts="strands_manage_background_task" rs="manage_background_task" /> | [Management tool](#inspect-and-manage-tasks) name.                           |
 
 :::note[Omitted and empty lists behave differently]
 
@@ -218,7 +218,7 @@ listed until [delivery](#receive-and-inspect-results).
 
 ## Inspect and manage tasks
 
-The default management tool, `strands_manage_background_task`, lets the model or
+The default management tool, `strands_manage_background_task` (`manage_background_task` in Rust), lets the model or
 your application list, inspect, and cancel tasks.
 
 | `mode`   | <Syntax py="task_id" ts="taskId" rs="taskId" /> | Response content                                       |
