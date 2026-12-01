@@ -187,6 +187,7 @@ jobs:
       contents: read
     with:
       ref: ${{ needs.scan-commits.outputs.release_sha }}
+      windows: false
 
   # ── Security audit (informational) ─────────────────────────────────────
   security-audit:
