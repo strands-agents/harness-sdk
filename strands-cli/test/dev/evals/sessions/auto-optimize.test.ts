@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   autoOptimizeJobs,
   autoOptimizeRun,
+  AUTO_OPTIMIZE_FLAG_EXAMPLES,
   autoOptimizeStarted,
   autoOptimizeStatusJobs,
   autoOptimizeWorker,
@@ -18,6 +19,7 @@ import {
   type AutoOptimizeWorker,
   type AutoOptimizeWorkerRequest,
 } from '../../../../src/dev/evals/sessions/auto-optimize.js'
+import { optimizeFlagSettings } from '../../../../src/dev/evals/chat/background-flags.js'
 import type { EvalsSessionHost } from '../../../../src/dev/evals/host.js'
 import type { AutoOptimizePart } from '../../../../src/dev/evals/sessions/auto-optimize-recipe.js'
 import type { UnattendedConversion, UsedChatMessages } from '../../../../src/dev/evals/sessions/session-converter.js'
@@ -773,6 +775,42 @@ describe('what auto-optimize does in the background when it is due', () => {
 
     expect(start).not.toHaveBeenCalled()
     expect(JSON.parse(await readFile(file, 'utf8')).cases).toHaveLength(9)
+  })
+
+  it.each(Object.entries(AUTO_OPTIMIZE_FLAG_EXAMPLES))(
+    'shouldShowTheAgentFlagsOfThe%sThatTheOptimizerTakes',
+    (_part, flags) => {
+      expect(() => optimizeFlagSettings(flags)).not.toThrow()
+    }
+  )
+
+  it('shouldShowTheAgentTheObjectiveAsTheFlagParserReadsIt', async () => {
+    const { go, requests } = await runSetup({
+      cases: 5,
+      flags: [],
+      decide: ['objective', 'constraints'],
+      decision: { flags: [...AUTO_OPTIMIZE_FLAG_EXAMPLES.objective, ...AUTO_OPTIMIZE_FLAG_EXAMPLES.constraints] },
+    })
+
+    await go()
+
+    expect(requests[0]!.prompt).toContain('--objective maximize:METRIC or --objective minimize:METRIC:scale=NUMBER')
+    expect(requests[0]!.prompt).toContain('Not Maximize(...): that form is refused.')
+    expect(requests[0]!.prompt).not.toContain('such as Maximize(OutputEvaluator)')
+  })
+
+  it('shouldSayThatTheAgentPickedTheFlagsWhenTheOptimizerRefusesThem', async () => {
+    const { go, start } = await runSetup({
+      cases: 5,
+      flags: [],
+      decide: ['objective'],
+      decision: { flags: ['--objective', 'Maximize(OutputEvaluator)'] },
+    })
+    start.mockRejectedValueOnce(new Error('--objective Maximize(OutputEvaluator) must look like maximize:METRIC.'))
+
+    await expect(go()).rejects.toThrow(
+      'your agent picked flags that the optimizer refused: --objective Maximize(OutputEvaluator) must look like maximize:METRIC.'
+    )
   })
 
   it('shouldGiveTheAgentNoDecisionToMakeWhenTheRecipeFixesEveryPart', async () => {

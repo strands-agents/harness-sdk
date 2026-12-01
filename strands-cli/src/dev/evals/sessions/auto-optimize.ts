@@ -545,6 +545,24 @@ const TASK =
 
 const SCORING_FLAGS: readonly string[] = ['--objective', '--constraint']
 
+/** Flags as the optimizer takes them, which the task shows the agent; a test runs each through the real parser. */
+export const AUTO_OPTIMIZE_FLAG_EXAMPLES = {
+  objective: ['--objective', 'maximize:OutputEvaluator', '--objective', 'minimize:tokens:scale=1000'],
+  constraints: ['--constraint', 'tokens<=4000', '--constraint', 'OutputEvaluator>=0.8'],
+  budget: [
+    '--max-iterations',
+    '2',
+    '--proposals-per-iteration',
+    '2',
+    '--runs-per-candidate',
+    '1',
+    '--max-rollouts',
+    '200',
+  ],
+} as const
+
+const example = (flags: readonly string[]): string => flags.join(' ')
+
 const PART_RULES: Readonly<Record<AutoOptimizePart, (knobs: readonly AutoOptimizeKnobChoice[]) => string>> = {
   knobs: (knobs) =>
     'knobs: --tune KEY for each knob to tune, of these keys: ' +
@@ -554,13 +572,17 @@ const PART_RULES: Readonly<Record<AutoOptimizePart, (knobs: readonly AutoOptimiz
       .join(', ') +
     '. The instructions are tuned unless you pass --no-tune-instructions. Leave the model out.',
   objective: () =>
-    'objective: --objective EXPRESSION, such as Maximize(OutputEvaluator) or ' +
-    'WeightedSum(Maximize(OutputEvaluator), Minimize(tokens, scale=1000)), of the evaluators of the experiment ' +
-    `and of ${EVALS_USAGE_METRICS.join(', ')}.`,
-  constraints: () => 'constraints: --constraint METRIC<=NUMBER or --constraint METRIC>=NUMBER, once for each.',
+    'objective: --objective maximize:METRIC or --objective minimize:METRIC:scale=NUMBER, once for each goal. ' +
+    'Two goals or more are a weighted sum; add --pareto for a Pareto front. METRIC is an evaluator of the ' +
+    `experiment or one of ${EVALS_USAGE_METRICS.join(', ')}. Not Maximize(...): that form is refused. ` +
+    `For example: ${example(AUTO_OPTIMIZE_FLAG_EXAMPLES.objective)}.`,
+  constraints: () =>
+    'constraints: --constraint METRIC<=NUMBER or --constraint METRIC>=NUMBER, once for each. ' +
+    `For example: ${example(AUTO_OPTIMIZE_FLAG_EXAMPLES.constraints)}.`,
   budget: () =>
     `budget: --max-iterations N (at least ${EVALS_BUDGET_MINIMUMS.iterations}), --proposals-per-iteration N, ` +
-    '--runs-per-candidate N, and --max-rollouts N. Keep the run small for few cases: each rollout is paid.',
+    '--runs-per-candidate N, and --max-rollouts N. Keep the run small for few cases: each rollout is paid. ' +
+    `For example: ${example(AUTO_OPTIMIZE_FLAG_EXAMPLES.budget)}.`,
 }
 
 /** The part of the task for the agent when the developer lets it decide parts of each run. */
@@ -717,7 +739,13 @@ export const autoOptimizeRun =
       await idle()
       // Turned off while it waited: start nothing.
       signal.throwIfAborted()
-      const cost = await start(experiment, [...(flags ?? []), ...(decided?.flags ?? [])], experimentTokens)
+      const cost = await start(experiment, [...(flags ?? []), ...(decided?.flags ?? [])], experimentTokens).catch(
+        (error: unknown) => {
+          throw decided
+            ? new Error(`your agent picked flags that the optimizer refused: ${errorMessage(error)}`)
+            : error
+        }
+      )
       await rm(join(folder, `${experiment}.last.json`), { force: true })
       return {
         experiment,
