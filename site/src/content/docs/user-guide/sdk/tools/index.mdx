@@ -1,6 +1,8 @@
 ---
 title: Add tools to your agent
-description: "Give AI agents the ability to take real-world actions. Strands supports built-in tools, custom Python functions, MCP servers, and community packages."
+description: >-
+  Give Strands agents tools that call APIs, read files, run code, and query
+  databases. Learn to create and use custom, vended, MCP, and community tools.
 sidebar:
   label: "Overview"
 tags: [tool-authoring, mcp]
@@ -9,11 +11,16 @@ sourceLinks:
   - path: strands-py/src/strands/tools/registry.py
   - path: strands-ts/src/tools/tool.ts
   - path: strands-ts/src/tools/tool-factory.ts
+  - path: strands-rs/strands/src/tools/tool.rs
+  - path: strands-rs/strands-macros/src/tool_fn.rs
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components'
 
-Give your agent the ability to do things beyond generating text: call an API, read a file, run code, or query a database. You pass tools to an agent, and the agent decides when to call them based on the request. Strands works with tools you write yourself, prebuilt tools the SDK and community ship, and any MCP server.
+Give your agent the ability to do things beyond generating text: call an API,
+read a file, run code, or query a database. You pass tools to an agent, and the
+agent decides when to call them based on the request. Strands works with custom,
+vended, community, and MCP tools.
 
 :::caution[Tool Security]
 All tools, whether custom, community-provided, or included in the Strands tools package, execute code on behalf of your agent with the permissions of the host process. Under the shared responsibility model, you should audit each tool's behavior (file access patterns, network calls, shell execution) and ensure it is appropriate for your deployment environment and threat model. See [Responsible AI](../safety-security/responsible-ai.md) for more details.
@@ -44,7 +51,7 @@ All tools, whether custom, community-provided, or included in the Strands tools 
   />
 </CardGrid>
 
-## Prebuilt tools and how they run
+## Vended and community tools
 
 <CardGrid>
   <LinkCard
@@ -55,7 +62,7 @@ All tools, whether custom, community-provided, or included in the Strands tools 
   <LinkCard
     title="Community tools package"
     href="../../migrate/strands-agents-tools/"
-    description="Migration guidance from the former community tools package."
+    description="Python migration guidance from the former community tools package."
   />
   <LinkCard
     title="Tool executors"
@@ -98,6 +105,24 @@ agent("What's the weather in Seattle?")
 
 --8<-- "user-guide/sdk/tools/tools.ts:hub_agent"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+This example uses the default Amazon Bedrock model. Complete the
+[Rust quickstart](../quickstart/rust/) first, or configure another model.
+
+```bash
+cargo add strands
+cargo add tokio --features macros,rt-multi-thread
+```
+
+```rust
+--8<-- "user-guide/sdk/tools/index.rs:tool_overview"
+```
+
+Custom tools work with the default crate features. To connect MCP tools, enable
+the optional `mcp` feature.
 
 </Tab>
 </Tabs>

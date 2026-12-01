@@ -51,6 +51,9 @@ describe('optimize objective', () => {
     ['AMetricTwice', 'WeightedSum(Maximize(Contains), Maximize(Contains))', '', 'Contains is in the objective twice'],
     ['AZeroWeight', 'WeightedSum(Maximize(Contains, weight=0), Maximize(Equals))', '', "'0' does not fit"],
     ['AConstraintWithoutABound', '', 'tokens < 4000', "'tokens < 4000' does not fit"],
+    ['ABaselineDivided', '', 'tokens <= baseline/2', "'tokens <= baseline/2' does not fit"],
+    ['ABaselineMinusANegative', '', 'tokens <= baseline - -0.1', "'tokens <= baseline - -0.1' does not fit"],
+    ['ABaselineRatioOfZero', '', 'tokens <= baseline*0', 'A baseline ratio must be more than 0'],
     ['AConstraintOnAnUnknownMetric', '', 'Nope >= 1', 'Nope is not an evaluator of this experiment or a usage number'],
   ])('shouldExplainWhatIsWrongWithAnObjectiveThatHas%s', (_case, expression, constraints, problem) => {
     expect(checkEvalsObjective({ expression, constraints }, EVALUATORS).problem).toContain(problem)
@@ -77,6 +80,25 @@ describe('optimize objective', () => {
       'TheObjectiveAndEachConstraint',
       { expression: ' Minimize(tokens) ', constraints: 'Contains >= 0.8, tokens <= 4000' },
       ['--objective', 'minimize:tokens', '--constraint', 'Contains>=0.8', '--constraint', 'tokens<=4000'],
+    ],
+    [
+      'EachConstraintRelativeToTheBaseline',
+      {
+        expression: 'Minimize(tokens)',
+        constraints: 'Contains >= baseline - 0.1, Equals >= baseline, seconds <= baseline + 5, tokens <= baseline*1.2',
+      },
+      [
+        '--objective',
+        'minimize:tokens',
+        '--constraint',
+        'Contains>=baseline-0.1',
+        '--constraint',
+        'Equals>=baseline',
+        '--constraint',
+        'seconds<=baseline+5',
+        '--constraint',
+        'tokens<=baseline*1.2',
+      ],
     ],
     [
       'OneSpecForEachTermOfAWeightedSum',
