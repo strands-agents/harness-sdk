@@ -2610,3 +2610,25 @@ async def test_stream_cancel_between_chunks_closes_the_response(gemini_client, m
         {"contentBlockDelta": {"delta": {"text": "hi"}}},
     ]
     assert closed.is_set()
+
+
+def test_format_request_sends_search_results_as_text(model):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            "citations": {"enabled": True},
+        }
+    }
+    tool_result = {"toolResult": {"toolUseId": "t1", "status": "success", "content": [search_result]}}
+    messages = [{"role": "user", "content": [tool_result, search_result]}]
+
+    contents = model._format_request(messages, None, None, None)["contents"]
+    tru_parts = [part for content in contents for part in content["parts"]]
+    text = "Source: https://example.com/returns\nTitle: Returns\nOpened items: 14 days."
+    exp_parts = [
+        {"function_response": {"id": "t1", "name": "t1", "response": {"output": [{"text": text}]}}},
+        {"text": text},
+    ]
+    assert tru_parts == exp_parts
