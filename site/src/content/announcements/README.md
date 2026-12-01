@@ -25,7 +25,7 @@ then rotates through the links one at a time instead of showing `title` and `lin
 visitors who prefer reduced motion.
 
 A newer blog post does not replace a `links` announcement. It is added as the first link until the announcement's
-window ends.
+window ends. Announcements with `expires` are pinned as written and do not get the newer post.
 
 ```yaml
 links:

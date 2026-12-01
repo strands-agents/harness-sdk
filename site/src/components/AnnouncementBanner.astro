@@ -87,6 +87,8 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
   .announcement {
     background: var(--strands-green);
     color: var(--strands-black);
+    /* Starlight antialiases body text, which thins the banner on docs pages. */
+    -webkit-font-smoothing: auto;
   }
 
   .announcement__link {

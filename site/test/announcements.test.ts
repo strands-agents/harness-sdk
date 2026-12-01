@@ -199,6 +199,20 @@ describe('homepageBanner', () => {
     expect(homepageBanner([manual], posts, day('2026-10-21'))).toEqual(latestPostBanner(posts))
   })
 
+  it('keeps a pinned multi-link announcement as written', () => {
+    const links = [
+      { title: 'First', href: '/blog/first/' },
+      { title: 'Second', href: '/blog/second/' },
+    ]
+    const manual = {
+      ...makeAnnouncement('2026-10-07', 'Campaign'),
+      links,
+      expires: new Date('2026-10-20T00:00:00Z'),
+    }
+
+    expect(homepageBanner([manual], [makePost('2026-10-09', 'New post')], day('2026-10-09'))?.links).toEqual(links)
+  })
+
   it('does not repeat a newer blog post the announcement already links to', () => {
     const links = [
       { title: 'First', href: '/blog/first/' },
