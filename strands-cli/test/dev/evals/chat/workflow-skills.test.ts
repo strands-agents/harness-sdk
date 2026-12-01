@@ -31,11 +31,10 @@ describe('auto-optimize skill', () => {
       'call strands_dev_optimization_plan with chat-history',
       'it plans on a draft of chat-history',
       'Ask each question that the optimize skill asks: the knobs, the objective, the constraints, and the budget',
-      'Add a Cost section',
-      'at most --max-rollouts',
+      'Then a Cost section with exactly these rows',
+      'never more than <max rollouts>',
       'no estimate until the first run',
-      'the agent that makes the experiment also uses tokens',
-      '100/N runs in 100 turns',
+      'Making the experiment also uses tokens to read your new chats.',
       'call strands_dev_auto_optimize with everyTurns and flags',
       'Also optimize on your <pastChats> past chats now?',
       'backfill true or false',
@@ -55,6 +54,22 @@ describe('auto-optimize skill', () => {
     expect(skill.instructions).toContain('pass --tune KEY for each one picked, such as --tune tools')
     expect(skill.instructions).toContain('Ask the budget in one strands_dev_number_input, one field per setting')
     expect(evalsCommandWorkflows.optimize).toContain('Ask the budget in one strands_dev_number_input')
+  })
+
+  it('shouldAskWhichModelsToTryBeforeTheReviewWhenTheModelKnobIsPicked', () => {
+    for (const workflow of [skill.instructions, evalsCommandWorkflows.optimize]) {
+      expect(workflow).toContain('When the developer picks the model knob, ask in chat which models to try')
+      expect(workflow).toContain('--tune \'model=["<id>", ...]\'')
+      expect(workflow).toContain('--tune model alone does not run')
+    }
+  })
+
+  it('shouldEndTheReviewWithOneQuestionAndNotNarrateItsOwnSteps', () => {
+    expect(skill.instructions).toContain('End with exactly one question, "Turn on auto-optimize with this setup?"')
+    expect(skill.instructions).toContain('Do not say what you will do or ask after the developer approves.')
+    expect(skill.instructions).toContain('Do not describe this skill, its steps, or the questions you will ask next.')
+    expect(skill.instructions).toContain('- Paid: each run makes model calls.')
+    expect(skill.instructions).not.toContain('100/N')
   })
 
   it('shouldOfferTheScheduleAsTheLastRowOfTheExperimentQuestionOfOptimize', () => {

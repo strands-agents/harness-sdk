@@ -608,6 +608,14 @@ const planTool = (sessions: Sessions, history: EvalsSessionHistory): DevChatTool
               notInCall: notInCall === true ? true : undefined,
             })
           ),
+        ...(plan.models
+          ? {
+              models: {
+                current: plan.models.current,
+                tune: 'With the model knob, ask the developer which models to try, then pass --tune \'model=["<id>", ...]\'.',
+              },
+            }
+          : {}),
         metrics: plan.metrics,
         objective: defined({
           current: plan.objective.expression || undefined,

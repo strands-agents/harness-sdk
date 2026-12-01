@@ -1527,6 +1527,27 @@ describe('dev chat tool errors and states', () => {
     })
   })
 
+  it('shouldNameTheCurrentModelAndHowToTuneItWhenThePlanHasAModelKnob', async () => {
+    const { call, sessions, optimize } = setup()
+    sessions.optimize.plan.mockImplementationOnce(() =>
+      setTimeout(
+        () =>
+          optimize.set({
+            step: 'setup',
+            plan: { ...plan(), models: { current: 'us.anthropic.claude-sonnet-4-6', picked: [] } },
+          }),
+        0
+      )
+    )
+
+    const planned = (await call('strands_dev_optimization_plan', { experiment: 'refunds' })) as {
+      models: { current: string; tune: string }
+    }
+
+    expect(planned.models.current).toBe('us.anthropic.claude-sonnet-4-6')
+    expect(planned.models.tune).toContain('ask the developer which models to try')
+  })
+
   it('shouldPlanAutoOptimizeOnADraftOfChatHistoryBeforeAnyRunMadeIt', async () => {
     const { call, sessions, history } = setup()
 
