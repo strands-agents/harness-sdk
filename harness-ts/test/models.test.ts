@@ -313,24 +313,24 @@ describe('resolveModel', () => {
     )
   })
 
-  it.each(['amazon.ergo-1.0', 'us.amazon.ergo-1.0', 'global.amazon.ergo-1.0'])(
-    'sends no reasoning field for %s on auto or off',
-    async (modelId) => {
-      expect(supportsThinking(`bedrock/${modelId}`)).toBe(false)
-      expect((await resolve(`bedrock/${modelId}`)).getConfig().additionalRequestFields).toBeUndefined()
-      expect((await resolve(`bedrock/${modelId}`, 'off')).getConfig().additionalRequestFields).toBeUndefined()
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
+    'sends Ergo effort %s as reasoning.effort on Bedrock',
+    async (level) => {
+      const model = await resolve('bedrock/us.amazon.ergo-1.0', level)
+      expect(model.getConfig().additionalRequestFields).toEqual({ reasoning: { effort: level } })
     }
   )
 
-  it.each(['minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const)(
-    'ignores Ergo effort %s on Bedrock with a warning',
-    async (level) => {
-      const warn = vi.fn()
-      configureLogging({ debug: () => {}, info: () => {}, warn, error: () => {} })
-      const model = await resolve('bedrock/us.amazon.ergo-1.0', level)
-      expect(model.getConfig().additionalRequestFields).toBeUndefined()
-      expect(warn).toHaveBeenCalledWith(
-        `model=<us.amazon.ergo-1.0>, effort=<${level}> | model reasons at a fixed effort; ignoring effort`
+  it.each(['amazon.ergo-1.0', 'us.amazon.ergo-1.0', 'global.amazon.ergo-1.0'])(
+    'runs %s at medium by default and sends no reasoning field when off',
+    async (modelId) => {
+      expect(supportsThinking(`bedrock/${modelId}`)).toBe(true)
+      expect((await resolve(`bedrock/${modelId}`)).getConfig().additionalRequestFields).toEqual({
+        reasoning: { effort: 'medium' },
+      })
+      expect((await resolve(`bedrock/${modelId}`, 'off')).getConfig().additionalRequestFields).toBeUndefined()
+      await expect(resolve(`bedrock/${modelId}`, 'minimal')).rejects.toThrow(
+        `not supported by Bedrock model ${modelId}`
       )
     }
   )
@@ -776,6 +776,7 @@ describe('default effort', () => {
     ['bedrock/openai.gpt-oss-120b-1:0', BEDROCK_REASONING_EFFORT, 'medium'],
     ['bedrock/qwen.qwen3-32b-v1:0', BEDROCK_REASONING_EFFORT, 'high'],
     ['bedrock/us.xai.grok-4', BEDROCK_REASONING_EFFORT, 'high'],
+    ['bedrock/us.amazon.ergo-1.0', BEDROCK_GPT, 'medium'],
     ['anthropic/claude-opus-5', ['params', 'output_config', 'effort'], 'high'],
     ['anthropic/claude-opus-5-5', ['params', 'output_config', 'effort'], 'medium'],
     ['anthropic/claude-haiku-5-5-20260601', ['params', 'output_config', 'effort'], 'medium'],
