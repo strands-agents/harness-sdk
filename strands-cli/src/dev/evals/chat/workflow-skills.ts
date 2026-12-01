@@ -40,7 +40,7 @@ Read the results with strands_dev_status and strands_dev_evaluation_results. Sto
 
 const AUTO_OPTIMIZE = `# Set up auto-optimize
 
-The developer asked for auto-optimize. ${DEV}
+The developer typed /auto-optimize or asked for auto-optimize in the chat. ${DEV}
 
 Talk to the developer directly about their agent and its cost. Do not describe this skill, its steps, or the questions you will ask next.
 
@@ -85,4 +85,5 @@ export const evalsWorkflowSkills = (): AgentExtensionInlineSkill[] => [
 export const evalsCommandWorkflows = {
   experiment: EXPERIMENT_COMMAND,
   optimize: OPTIMIZE_COMMAND,
+  autoOptimize: AUTO_OPTIMIZE,
 } as const

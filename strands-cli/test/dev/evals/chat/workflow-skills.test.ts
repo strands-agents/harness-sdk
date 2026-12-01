@@ -89,7 +89,8 @@ describe('skill command workflows', () => {
     expect(workflow).toContain('through the background-evals skill')
     expect(workflow).toContain('start it only when the developer approves in a later turn')
     expect(workflow).toContain('When strands_dev_status gives fileChanges, say it in each question or message')
-    expect(workflow.split('\n\n').length).toBeLessThanOrEqual(7)
+    // auto-optimize carries the setup rules of /optimize as well, so it is longer.
+    expect(workflow.split('\n\n').length).toBeLessThanOrEqual(workflow === evalsCommandWorkflows.autoOptimize ? 12 : 7)
   })
 
   it('shouldOfferTheSavedExperimentsAndCreateANewOneThenOpenThePickInTheEditorWhenExperimentRuns', () => {
@@ -123,7 +124,7 @@ describe('skill command workflows', () => {
 
 describe('/experiment runs and reports', () => {
   it('shouldHaveNoEvaluateWorkflowNowThatExperimentRunsThem', () => {
-    expect(Object.keys(evalsCommandWorkflows)).toEqual(['experiment', 'optimize'])
+    expect(Object.keys(evalsCommandWorkflows)).toEqual(['experiment', 'optimize', 'autoOptimize'])
   })
 
   it('shouldOfferTheReportFirstOnceAnExperimentHasRunThenRunAndEdit', () => {

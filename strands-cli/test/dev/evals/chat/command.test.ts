@@ -36,7 +36,7 @@ const experimentChat = async (
   stream: (tool: (name: string) => DevChatTool) => Parameters<typeof idleBackend>[0]
 ): Promise<{ controller: ChatController; broker: ReturnType<typeof evalsDevSessions>['ask'] }> => {
   const { workspace, project } = await fixture()
-  const [experiment, , ask] = evalsDevCommands(workspace, project)
+  const [experiment, , , ask] = evalsDevCommands(workspace, project)
   const broker = evalsDevSessions({ workspace, agent: () => ({}) }).ask
   const tools = uiTools(() => broker)
   const tool = (name: string): DevChatTool => tools.find((candidate) => candidate.name === name)!
@@ -56,11 +56,12 @@ describe('dev commands', () => {
 
     const commands = evalsDevCommands(workspace, project)
 
-    expect(commands.map(({ spec }) => spec.usage)).toEqual(['/experiment', '/optimize', '/ask'])
+    expect(commands.map(({ spec }) => spec.usage)).toEqual(['/experiment', '/optimize', '/auto-optimize', '/ask'])
     expect(commands.every(({ spec }) => spec.replacement === undefined)).toBe(true)
     expect(commands.map(({ spec }) => spec.description)).toEqual([
       'Make, run, and review the test cases of this agent with the strands-evals skill',
       'Tune this agent against an experiment with the optimize skill and review the changes',
+      'Optimize this agent by itself every N chat turns, on your new chats',
       'Answer the setup question that the agent is asking',
     ])
   })
@@ -74,11 +75,14 @@ describe('dev commands', () => {
       'strands-dev/experiments/<name>/<name>.json',
       'strands-dev/experiments/<name>/optimizations/',
       undefined,
+      undefined,
     ])
     expect(details[0]).toContain('strands-dev/experiments/<name>/runs/')
     expect(details[0]).toContain('the latest as <name>.report.json')
-    expect(details.slice(0, 2).every((text) => text.includes(`Experimental: strands dev`))).toBe(true)
-    expect(details.slice(0, 2).every((text) => text.includes(STRANDS_EVALS_LABEL))).toBe(true)
+    expect(details.slice(0, 3).every((text) => text.includes(`Experimental: strands dev`))).toBe(true)
+    expect(details.slice(0, 3).every((text) => text.includes(STRANDS_EVALS_LABEL))).toBe(true)
+    expect(details[2]).toContain('strands-dev/auto-optimize.json')
+    expect(details[2]).toContain('These are not in /settings.')
     expect(details.some((text) => text.includes('fork'))).toBe(false)
     expect(details.some((text) => text.includes('TEMPORARY'))).toBe(false)
   })
@@ -106,6 +110,7 @@ describe('dev commands', () => {
       ['strands_dev_run_background'],
       ['strands_dev_run_background'],
       undefined,
+      undefined,
     ])
   })
 
@@ -114,7 +119,7 @@ describe('dev commands', () => {
 
     const commands = evalsDevCommands(workspace, project)
 
-    expect(commands.map(({ jobs }) => jobs?.snapshot())).toEqual([[], [], undefined])
+    expect(commands.map(({ jobs }) => jobs?.snapshot())).toEqual([[], [], [], undefined])
   })
 
   it('shouldResumeTheEvaluationsAndStartTheEvalsUiWhenTheChatAttachesAndKeepTheChatWorkingWhenItCannotStart', async () => {
@@ -136,15 +141,16 @@ describe('dev commands', () => {
   it('shouldRunEachEvalsCommandAsItsSkillWithoutAPanel', async () => {
     const { workspace, project } = await fixture()
 
-    const commands = evalsDevCommands(workspace, project).slice(0, 2)
+    const commands = evalsDevCommands(workspace, project).slice(0, 3)
 
-    expect(commands.map(({ open }) => open)).toEqual([undefined, undefined])
-    expect(commands.map(({ skill }) => skill?.skill)).toEqual(['strands-evals', 'optimize'])
+    expect(commands.map(({ open }) => open)).toEqual([undefined, undefined, undefined])
+    expect(commands.map(({ skill }) => skill?.skill)).toEqual(['strands-evals', 'optimize', 'optimize'])
     expect(commands.map(({ skill }) => skill?.workflow)).toEqual(Object.values(evalsCommandWorkflows))
     expect(commands[1]!.skill?.unavailable).toContain('could not load the optimize skill from https://')
     expect(commands.map(({ skill }) => skill?.job?.('missing'))).toEqual([
       'how is the evaluation of the experiment going?',
       'how is the optimization of the experiment going?',
+      'how is the automatic optimization going?',
     ])
   })
 

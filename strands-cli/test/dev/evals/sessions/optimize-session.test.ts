@@ -1853,7 +1853,7 @@ describe('optimization session', () => {
           },
           now: () => new Date(2026, 10, 23, 15, 2),
         }
-      ).find(({ spec }) => spec.name === 'optimize')!
+      ).find(({ spec }) => spec.name === 'auto-optimize')!
       const { context, notices } = chat()
       const turns = async (prompts: readonly string[]): Promise<void> => {
         for (const prompt of prompts) optimize.turnEnded?.(context, { prompt })
