@@ -620,28 +620,20 @@ describe('workspace Settings', () => {
     }
   })
 
-  it('shouldOfferAutoAcceptInTheWorkspaceSectionAndSaveItAndKeepTheRowsWhenTheToggleChanges', async () => {
-    const setSettings = vi.fn(async () => undefined)
+  it('shouldLeaveAutoOptimizeAndAutoAcceptOutOfTheWorkspaceSectionBecauseTheAgentManagesThem', async () => {
     const dev = new ChatController(idleBackend(), {
       runtime: { devWorkspace: info },
       workspaceAction: vi.fn(),
-      setSettings,
+      setSettings: vi.fn(async () => undefined),
     })
     try {
       await dev.submit('/settings')
       await dev.activatePanelRow({ label: '', description: '', value: 'settings:Workspace' })
-      const toggle = () => dev.getSnapshot().panel?.rows.find(({ value }) => value === 'autoAcceptOptimizationResults')
-      expect(toggle()).toMatchObject({ label: 'Auto-accept optimization results', control: { checked: false } })
-      expect(dev.getSnapshot().panel?.rows.find(({ value }) => value === 'autoOptimize')).toMatchObject({
-        label: 'Auto-optimize every N turns',
-        control: { kind: 'number', value: '0', max: 9999 },
-      })
+      const values = dev.getSnapshot().panel?.rows.map(({ value }) => value)
 
-      await dev.activatePanelRow(toggle()!)
-
-      expect(setSettings).toHaveBeenCalledExactlyOnceWith({ autoAcceptOptimizationResults: true })
-      expect(toggle()).toMatchObject({ control: { checked: true } })
-      expect(dev.getSnapshot().panel?.rows).toContainEqual(expect.objectContaining({ value: 'workspace:edit' }))
+      expect(values).not.toContain('autoAcceptOptimizationResults')
+      expect(values).not.toContain('autoOptimize')
+      expect(values).toContain('workspace:edit')
     } finally {
       await dev.dispose()
     }

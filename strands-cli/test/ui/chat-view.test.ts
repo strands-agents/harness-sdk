@@ -6,7 +6,7 @@ import { afterEach, describe, expect, it, vi } from 'vitest'
 import { snapshot } from '../fixtures/chat-snapshot.js'
 import { render, ttyOutput } from '../fixtures/terminal.js'
 
-import { ChatView } from '../../src/ui/chat/view.js'
+import { ChatView, stackedDevJobs } from '../../src/ui/chat/view.js'
 import { useStartupContentRows } from '../../src/ui/startup.js'
 import { FROG_INTRO_DURATION_MS } from '../../src/ui/frog-renderer.js'
 import { TurnView } from '../../src/ui/chat/transcript-turn.js'
@@ -1320,6 +1320,47 @@ describe('ChatView', () => {
     expect(selectedRow.trimEnd().endsWith('←→ Enter Esc')).toBe(true)
     expect(stringWidth(selectedRow)).toBeLessThanOrEqual(width - 2)
     expect(selected.split('\n').every((line) => stringWidth(line) <= width)).toBe(true)
+  })
+
+  describe('a state that stays on in the dev jobs line', () => {
+    const STATUS = {
+      id: 'auto-optimize-status',
+      label: 'auto-optimize every 20 turns · 7 to go · auto-apply on',
+      standing: true,
+      tip: 'ask your agent to manage this',
+    }
+    const RUN = { id: 'run-1', label: 'r1 · 2/101 rollouts' }
+    const props = (jobs: readonly object[]) => ({
+      snapshot: snapshot({ devJobs: [{ command: 'optimize', jobs }] } as never),
+      terminalWidth: 120,
+      terminalHeight: 30,
+    })
+    const jobsRow = (output: string): string => output.split('\n').find((line) => line.includes('/optimize'))!
+
+    it('shouldShowItWithAHollowDotAndTheUsualKeysWhenNothingPointsAtIt', () => {
+      const row = jobsRow(renderView(props([STATUS])))
+
+      expect(row).toContain('○ auto-optimize every 20 turns · 7 to go · auto-apply on')
+      expect(row).not.toContain('ask your agent to manage this')
+    })
+
+    it('shouldSayToAskTheAgentInPlaceOfTheKeysWhenItIsHoveredOrSelected', () => {
+      const hovered = jobsRow(renderView({ ...props([STATUS]), hoveredDevJobs: true }))
+      const selected = jobsRow(
+        renderView({ ...props([STATUS]), focusedDevJob: { command: 'optimize', id: STATUS.id } })
+      )
+
+      expect(hovered.trimEnd().endsWith('ask your agent to manage this')).toBe(true)
+      expect(selected.trimEnd().endsWith('ask your agent to manage this · ←→ Esc')).toBe(true)
+    })
+
+    it('shouldShowTheWorkThatRunsBeforeIt', () => {
+      expect(stackedDevJobs([{ command: 'optimize', jobs: [STATUS, RUN] }]).map(({ job }) => job.id)).toEqual([
+        'run-1',
+        'auto-optimize-status',
+      ])
+      expect(jobsRow(renderView(props([STATUS, RUN])))).toContain('● r1 · 2/101 rollouts')
+    })
   })
 
   it('scrolls the startup lockup with the conversation', () => {

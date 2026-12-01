@@ -21,7 +21,9 @@ import type { DevWorkspace } from '../../workspace.js'
 import { startEvalsOptimizationWithFlags, evalsDevChatPart as evalsAgentTools } from './agent-tools.js'
 import {
   AUTO_OPTIMIZE_JOB,
+  AUTO_OPTIMIZE_STATUS_JOB,
   autoOptimizeJobs,
+  autoOptimizeStatusJobs,
   autoOptimizeRun,
   type AutoOptimizeRun,
   type AutoOptimizeRunOptions,
@@ -63,7 +65,7 @@ const OPTIMIZE_DETAILS = paragraphs(
   'The run goes on in the background, and a notice says when it finishes. Then its proposed edits appear on screen as a diff, one edit at a time: pick Apply this change or Leave it as it is. The agent source changes once every edit has an answer, and only with the edits you applied. Then run the experiment again from /experiment. Ask the agent to open the run in the evals UI for a closer look.',
   'While a diff is on screen you can also answer it in the chat: say "approve this" or "leave it", and the agent picks that choice for you. Any other message leaves the diff where it is.',
   'Esc closes a diff without an answer. The run stays on the line below the chat input, also after strands dev opens again, and clicking that line, or asking the agent, shows the diff again.',
-  'With Auto-accept optimization results on in /settings, a run that finishes writes its edits to the agent source without showing them. A run that you stopped still shows its edits for review.',
+  'With Auto-accept optimization results on, a run that finishes writes its edits to the agent source without showing them. A run that you stopped still shows its edits for review.',
   'strands dev saves the records in strands-dev/experiments/<name>/optimizations/. From a shell, strands dev optimize <experiment> runs the optimizer and prints the result, but it does not change the agent source.',
   `Experimental: strands dev runs the optimizer of ${STRANDS_EVALS_LABEL}, with strands-evals optimize run and strands-evals optimize resume.`
 )
@@ -141,17 +143,21 @@ const EVALS_COMMANDS: readonly ((sessions: Sessions, auto: AutoOptimizeRun) => D
       const { optimize, auto: counting } = sessions(context)
       optimize.reannounce()
       counting.reannounce()
+      void counting.refresh()
       void optimize.resume()
     },
     // Auto-optimize counts the chat turns. When the cadence comes round, its work goes on away from the chat.
     turnEnded: (context, turn): void => void sessions(context).auto.turnEnded(turn, auto),
     jobs: mergedJobsFeed(
       evalsJobsFeed(sessions().auto, autoOptimizeJobs),
-      evalsJobsFeed(sessions().optimize, evalsOptimizeJobs)
+      evalsJobsFeed(sessions().optimize, evalsOptimizeJobs),
+      evalsJobsFeed(sessions().auto, autoOptimizeStatusJobs)
     ),
     backgroundTools: BACKGROUND_TOOLS,
     // A finished run's line is its review: open the diff it waits on instead of asking the chat.
     openJob: (context, job): boolean => {
+      // The state of auto-optimize is not work to ask about: the agent manages it when asked in the chat.
+      if (job === AUTO_OPTIMIZE_STATUS_JOB) return true
       const opened = sessions(context)
       if (!evalsRunAwaitsReview(opened.optimize.snapshot(), job)) return false
       return showOptimizeReview(opened, job) && context.openPanel('ask')

@@ -209,7 +209,7 @@ export function settingsRows(
   includeSetupAction = false
 ): ChatPanelRow[] {
   const rows = SETTING_DEFINITIONS.filter(({ section }) => category === undefined || section === category).map(
-    ({ key, label, section, control, options, max }): ChatPanelRow => ({
+    ({ key, label, section, control, options }): ChatPanelRow => ({
       label,
       description: settingDescription(settings, key),
       value: key,
@@ -218,16 +218,14 @@ export function settingsRows(
       control:
         control === 'toggle'
           ? { kind: 'toggle', checked: settingValue(settings, key) as boolean }
-          : control === 'number'
-            ? { kind: 'number', value: String(settingValue(settings, key)), max: max ?? Number.MAX_SAFE_INTEGER }
-            : {
-                kind: 'segmented',
-                options: options.map((option) => ({
-                  label: option.label,
-                  value: String(option.value),
-                  ...(settingValue(settings, key) === option.value ? { active: true } : {}),
-                })),
-              },
+          : {
+              kind: 'segmented',
+              options: options.map((option) => ({
+                label: option.label,
+                value: String(option.value),
+                ...(settingValue(settings, key) === option.value ? { active: true } : {}),
+              })),
+            },
     })
   )
   return includeSetupAction && category === 'Agent'
@@ -321,16 +319,7 @@ export function sanitizePanelRow(row: ChatPanelRow): ChatPanelRow {
               })),
             },
           }
-        : row.control?.kind === 'number'
-          ? {
-              control: {
-                kind: 'number',
-                value: row.control.value.replace(/\D/gu, ''),
-                max: row.control.max,
-                ...(row.control.editing ? { editing: true } : {}),
-              },
-            }
-          : {}),
+        : {}),
     ...(row.badge
       ? {
           badge: {

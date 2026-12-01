@@ -107,6 +107,10 @@ export interface DevChatJob {
   readonly total?: number
   /** Nothing is running for this job: it waits on the developer, as a finished run waits for its review. */
   readonly waiting?: boolean
+  /** A state that stays on, not work that runs: it shows after the jobs, and Enter does nothing to it. */
+  readonly standing?: boolean
+  /** Said in place of the keys while the job is hovered or selected. */
+  readonly tip?: string
 }
 
 export interface DevChatJobs {
@@ -194,13 +198,6 @@ export interface ChatPanelRow {
           value: string
           active?: boolean
         }[]
-      }
-    | {
-        /** A field for a whole number: `value` holds its digits, and `editing` marks an unsaved draft. */
-        kind: 'number'
-        value: string
-        max: number
-        editing?: boolean
       }
   badge?: {
     text: string

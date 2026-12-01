@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   autoOptimizeJobs,
   autoOptimizeRun,
+  autoOptimizeStatusJobs,
   autoOptimizeWorker,
   autoOptimizeWorkerArguments,
   strandsCommandOf,
@@ -587,6 +588,55 @@ const runSetup = async (made: Made = { cases: 5 }) => {
     go,
   }
 }
+
+describe('what is on, below the chat input', () => {
+  it.each([
+    [{ every: 20, turns: 13, autoApply: true }, 'auto-optimize every 20 turns · 7 to go · auto-apply on'],
+    [{ every: 1, turns: 0, autoApply: false }, 'auto-optimize every turn · 1 to go · auto-apply off'],
+    [
+      { every: 5, turns: 5, autoApply: false },
+      'auto-optimize every 5 turns · due, waits for the run before it · auto-apply off',
+    ],
+    [{ every: 0, turns: 0, autoApply: true }, 'auto-apply optimization results on'],
+  ])('shouldSayWhatIsOnWhenItIs %j', (standing, label) => {
+    expect(autoOptimizeStatusJobs({ standing })).toEqual([
+      { id: 'auto-optimize-status', label, standing: true, tip: 'ask your agent to manage this' },
+    ])
+  })
+
+  it('shouldShowNothingWhenBothAreOffOrWhileItsWorkGoes', () => {
+    expect(autoOptimizeStatusJobs({ standing: { every: 0, turns: 0, autoApply: false } })).toEqual([])
+    expect(autoOptimizeStatusJobs({})).toEqual([])
+    expect(
+      autoOptimizeStatusJobs({ standing: { every: 5, turns: 2, autoApply: false }, building: 'chat-history' })
+    ).toEqual([])
+  })
+
+  it('shouldCountDownWithEachTurnAndStartAgainWhenTheWorkEnds', async () => {
+    const { auto, works, turns, ended } = await counting(5)
+    const label = (): string | undefined => autoOptimizeStatusJobs(auto.snapshot())[0]?.label
+
+    await turns('one', 'two')
+    const afterTwo = label()
+    await turns('three', 'four', 'five')
+    const whileItWorks = label()
+    works[0]!.end()
+    await ended()
+
+    expect(afterTwo).toBe('auto-optimize every 5 turns · 3 to go · auto-apply off')
+    expect(whileItWorks).toBeUndefined()
+    expect(label()).toBe('auto-optimize every 5 turns · 5 to go · auto-apply off')
+  })
+
+  it('shouldShowTheNewStateOnceTheAgentChangedASetting', async () => {
+    const { auto, state } = await counting(5)
+
+    state.every = 0
+    await auto.settingChanged()
+
+    expect(autoOptimizeStatusJobs(auto.snapshot())).toEqual([])
+  })
+})
 
 describe('what auto-optimize does in the background when it is due', () => {
   it('shouldHaveAnAgentMakeTheExperimentAndThenStartTheOptimizerItself', async () => {

@@ -416,7 +416,7 @@ describe('dev chat instructions', () => {
       'from only the turns since the last run',
       'follow the auto-optimize skill',
       'Auto-accept optimization results writes the edits of a finished run',
-      'strands_dev_auto_optimize reads and sets them and the recipe, so do not search files',
+      'Neither is in /settings: strands_dev_auto_optimize reads and sets them and the recipe',
       'say what it does and that every automatic run is paid',
       'A question whether you can is not yet a request',
       // A message that came with a diff on screen answers that diff.
@@ -1321,7 +1321,7 @@ describe('dev chat tool errors and states', () => {
         pastChats: 12,
         choices: { everyTurns: 'a whole number from 0 to 9999' },
         where:
-          'Both settings are in /settings, under Strands dev workspace. The recipe is strands-dev/auto-optimize.json.',
+          'Only you change them, with this tool: they are not in /settings. The line below the chat input shows what is on. The recipe is strands-dev/auto-optimize.json.',
       })
       expect(sessions.setSettings).not.toHaveBeenCalled()
     })

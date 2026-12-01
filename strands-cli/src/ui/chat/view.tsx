@@ -892,8 +892,11 @@ function McpStartupStatus({ startup, spinner }: { startup: ChatMcpStartup; spinn
   )
 }
 
-export const stackedDevJobs = (groups: readonly DevChatJobGroup[]): { command: string; job: DevChatJob }[] =>
-  groups.flatMap(({ command, jobs }) => jobs.map((job) => ({ command, job })))
+/** Every job of every command, with the states that stay on after the work that runs. */
+export const stackedDevJobs = (groups: readonly DevChatJobGroup[]): { command: string; job: DevChatJob }[] => {
+  const stacked = groups.flatMap(({ command, jobs }) => jobs.map((job) => ({ command, job })))
+  return [...stacked.filter(({ job }) => !job.standing), ...stacked.filter(({ job }) => job.standing)]
+}
 
 function DevJobsStatus({
   groups,
@@ -931,14 +934,20 @@ function DevJobsStatus({
       </Box>
       <Box flexGrow={1} flexShrink={1} overflow="hidden">
         <Text wrap="truncate-end">
-          <Text color={accent}>●</Text> {devJobText(shown.job)}
+          {shown.job.standing ? <Text dimColor>○</Text> : <Text color={accent}>●</Text>} {devJobText(shown.job)}
         </Text>
       </Box>
       <Box marginLeft={1} flexShrink={0}>
-        <Text dimColor>{focused ? '←→ Enter Esc' : hint}</Text>
+        <Text dimColor>{devJobHint(shown.job, focused !== undefined, hovered, hint)}</Text>
       </Box>
     </Box>
   )
+}
+
+function devJobHint({ tip, standing }: DevChatJob, focused: boolean, hovered: boolean, hint: string): string {
+  if (tip && (focused || hovered)) return focused ? `${tip} · ←→ Esc` : tip
+  if (focused) return standing ? '←→ Esc' : '←→ Enter Esc'
+  return hint
 }
 
 function devJobText({ label, done, total }: DevChatJob): string {

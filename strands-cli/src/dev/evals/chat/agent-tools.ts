@@ -80,7 +80,7 @@ Runs cost money. Name the scope in chat and end the turn; start a run only after
 
 When an optimization run finishes, its edits appear on the developer's screen as a diff, and they apply or leave each edit there, unless auto-accept writes them. Do not print the edits or ask in chat which ones to apply; strands_dev_review_optimization puts a closed diff back on screen. A message that comes with a <strands_dev_screen> block was written while that diff was on their screen: when it answers the diff, such as "approve this" or "leave it", pick for them with strands_dev_answer_review as the block says, and do not ask them to confirm. Call strands_dev_apply_optimization only for edits the developer names in chat when no diff of them is on screen. strands_dev_status gives each edit's answer: one they left as it is has been answered, so a bare "yes" never applies it.
 
-Optimization can also run by itself. Auto-optimize every N turns makes an experiment from the chats of the developer with this agent every N chat turns, from only the turns since the last run, and tunes the agent on it with the recipe in strands-dev/auto-optimize.json, in the background and outside this chat: you take no part in it, and a notice and the line below the chat input show it; Auto-accept optimization results writes the edits of a finished run without showing them. Both are in /settings under Strands dev workspace, and strands_dev_auto_optimize reads and sets them and the recipe, so do not search files for how they work. When the developer asks for it, such as "optimize every 20 turns from my history", follow the auto-optimize skill: say what it does and that every automatic run is paid. A question whether you can is not yet a request: set it once they say to.
+Optimization can also run by itself. Auto-optimize every N turns makes an experiment from the chats of the developer with this agent every N chat turns, from only the turns since the last run, and tunes the agent on it with the recipe in strands-dev/auto-optimize.json, in the background and outside this chat: you take no part in it, and a notice and the line below the chat input show it; Auto-accept optimization results writes the edits of a finished run without showing them. Neither is in /settings: strands_dev_auto_optimize reads and sets them and the recipe, and the line below the chat input shows what is on, so do not search files for how they work. When the developer asks for it, such as "optimize every 20 turns from my history", follow the auto-optimize skill: say what it does and that every automatic run is paid. A question whether you can is not yet a request: set it once they say to.
 
 Answer what was asked from tool output of this turn: call strands_dev_status again whenever the question is what exists, because runs and files change between turns. Ask the developer to choose or enter numbers with the strands_dev_ UI tools, and ask a free-form question in chat. When a question comes back interrupted, the developer wrote to you instead of answering: reply to that message and end the turn, and never take its unsubmitted draft as the answer. Never make up the evals UI address; pass on only what strands_dev_open_evals_ui returns, as a markdown link with a short label such as [open the run](url).`
 
@@ -280,7 +280,7 @@ const reviewReport = (review: OptimizeReview): object => {
 const AUTO_PLAN =
   'Auto-accept optimization results is on in the settings of this workspace: when this run finishes, strands dev writes its edits to ' +
   'the agent source without showing them. Say so in the review the developer approves before the run starts. A ' +
-  'run they stop early is not applied. They turn the setting off in /settings, under Strands dev workspace.'
+  'run they stop early is not applied. They turn it off by asking you, and you call strands_dev_auto_optimize with acceptResults false.'
 
 const WAITING_NEXT =
   "for the developer's yes or no. They answer on their screen, not in chat. The diff may not be showing: the run is " +
@@ -435,7 +435,8 @@ const autoOptimizeReport = async (sessions: Sessions, history: EvalsSessionHisto
     recipe: recipe ? { flags: recipe.flags, approvedAt: recipe.approvedAt } : NO_RECIPE,
     pastChats: await history.pastChats(),
     choices: { everyTurns: AUTO_OPTIMIZE_TURNS },
-    where: 'Both settings are in /settings, under Strands dev workspace. The recipe is strands-dev/auto-optimize.json.',
+    where:
+      'Only you change them, with this tool: they are not in /settings. The line below the chat input shows what is on. The recipe is strands-dev/auto-optimize.json.',
   }
 }
 

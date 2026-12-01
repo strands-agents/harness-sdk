@@ -29,6 +29,14 @@ interface AutoOptimizeActivity {
   readonly building?: string
   /** Where that agent writes what it does. */
   readonly log?: string
+  /** What is on, for the line below the chat input. */
+  readonly standing?: AutoOptimizeStanding
+}
+
+interface AutoOptimizeStanding {
+  readonly every: number
+  readonly turns: number
+  readonly autoApply: boolean
 }
 
 export interface AutoOptimizeStatus extends AutoOptimizeActivity {
@@ -89,6 +97,24 @@ export type AutoOptimizeRun = (work: {
 }) => Promise<AutoOptimizeOutcome>
 
 const isChatMessage = (prompt: string): boolean => prompt.trim() !== '' && !/^[!/$]/u.test(prompt.trimStart())
+
+export const AUTO_OPTIMIZE_STATUS_JOB = 'auto-optimize-status'
+
+const TIP = 'ask your agent to manage this'
+
+const standingLabel = ({ every, turns, autoApply }: AutoOptimizeStanding): string | undefined => {
+  const apply = `auto-apply ${autoApply ? 'on' : 'off'}`
+  if (every === 0) return autoApply ? 'auto-apply optimization results on' : undefined
+  const left = every - turns
+  const due = left > 0 ? `${left} to go` : 'due, waits for the run before it'
+  return `auto-optimize every ${every === 1 ? 'turn' : `${every} turns`} · ${due} · ${apply}`
+}
+
+/** What is on, while no work of auto-optimize goes: the work line says it then. */
+export const autoOptimizeStatusJobs = ({ standing, building }: AutoOptimizeActivity): readonly DevChatJob[] => {
+  const label = standing && !building ? standingLabel(standing) : undefined
+  return label ? [{ id: AUTO_OPTIMIZE_STATUS_JOB, label, standing: true, tip: TIP }] : []
+}
 
 export const autoOptimizeJobs = ({ building }: AutoOptimizeActivity): readonly DevChatJob[] =>
   building ? [{ id: AUTO_OPTIMIZE_JOB, label: 'auto-optimize 1/2 · making the experiment from your chats' }] : []
@@ -155,7 +181,16 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     await this.work
     const everyTurns = this.everyTurns()
     const { turns, every } = await this.counted()
-    return { everyTurns, turnsSince: every === everyTurns ? turns : 0, ...this.snapshot() }
+    const { standing: _standing, ...activity } = this.snapshot()
+    return { everyTurns, turnsSince: every === everyTurns ? turns : 0, ...activity }
+  }
+
+  /** Shows what is on below the chat input: the cadence, the turns to go, and auto-apply. */
+  async refresh(): Promise<void> {
+    const every = this.everyTurns()
+    const counted = await this.counted()
+    const autoApply = this.host().settings?.().autoAcceptOptimizationResults ?? false
+    this.set({ ...this.snapshot(), standing: { every, turns: counted.every === every ? counted.turns : 0, autoApply } })
   }
 
   /** A turn of the developer's ended with a reply. One at a time, so two turns cannot both find the run due. */
@@ -228,7 +263,7 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     const done = run({
       signal: stop.signal,
       used,
-      building: (building, log): void => this.set({ building, log }),
+      building: (building, log): void => this.set({ ...this.snapshot(), building, log }),
       idle: (): Promise<void> => this.gate.idle(stop.signal),
     })
       .then(
@@ -259,7 +294,8 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
       .finally(() => {
         clearInterval(watch)
         this.running = undefined
-        this.set({})
+        const { standing } = this.snapshot()
+        this.set(standing ? { standing } : {})
         this.work = this.work
           .then(async () => this.remember({ ...(await this.counted()), turns: 0 }))
           .catch(() => undefined)
@@ -277,6 +313,7 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
    * experiment it was making is named.
    */
   async settingChanged(): Promise<string | undefined> {
+    await this.refresh()
     const work = this.running
     if (!work || this.everyTurns() !== 0) return undefined
     const { building } = this.snapshot()
@@ -314,6 +351,11 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
   }
 
   private async remember(count: Count): Promise<void> {
+    await this.save(count)
+    await this.refresh()
+  }
+
+  private async save(count: Count): Promise<void> {
     const { every, used } = await this.counted()
     this.count = count
     if (every === count.every && used === count.used) return
