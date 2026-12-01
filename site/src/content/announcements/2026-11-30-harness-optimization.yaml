@@ -1,0 +1,6 @@
+# Harness optimization launch banner; same date as the blog post, so it overrides the default
+# newest-post banner with this phrasing.
+title: "From works sometimes to works every time: how self-improving agents get from 60% to 99% task success"
+href: "/blog/introducing-harness-optimization-strands-evals/"
+linkText: "Read the post"
+date: 2026-11-30
