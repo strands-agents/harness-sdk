@@ -350,7 +350,7 @@ export const announcementSchema = z
     // Required unless `links` is set.
     href: z.string().optional(),
     linkText: z.string().default('Learn more'),
-    // Several links side by side (e.g. two launches on one day). Shown instead of title and
+    // Several links shown one at a time (e.g. two launches on one day). Shown instead of title and
     // linkText; title becomes the accessible label for the group.
     links: z
       .array(z.object({ title: z.string(), href: z.string() }))
