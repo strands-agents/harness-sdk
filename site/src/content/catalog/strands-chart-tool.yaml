@@ -1,0 +1,9 @@
+name: strands-chart-tool
+description: Create bar, line, scatter, pie, and histogram charts from structured data or CSV for Strands agents.
+integrationType: tool
+languages:
+  python:
+    package: strands-chart-tool
+github: https://github.com/AditHash/strands-chart-tool
+docsUrl: https://github.com/AditHash/strands-chart-tool#readme
+addedDate: 2026-12-01
