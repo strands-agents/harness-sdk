@@ -26,11 +26,11 @@ const docsCategories = [
   ...(await Promise.all(
     products.map(async (p) => ({
       title: p.slug,
-      description: p.description,
+      description: p.navDescription ?? p.description,
       href: p.href,
       accent: p.accent,
       pages: p.pages,
-      nav: await getProductNav(p.href, [p.label, p.name]),
+      nav: await getProductNav(p.docsHref ?? p.href, [p.label, p.name]),
     })),
   )),
   {
@@ -1031,6 +1031,10 @@ const learnCategories = [
         top 0.2s ease,
         background-color 0.15s ease,
         color 0.15s ease;
+    }
+    /* The header follows the announcement banner as it scrolls away. */
+    :global(html[data-announcement] :is(.page > .header, mobile-starlight-toc nav, .sidebar-pane, .toc-lang, .cat-mobile-filters)) {
+      transition: none;
     }
     :global(html[data-header-hidden] .page > .header) {
       top: calc(-1 * var(--sl-nav-height));

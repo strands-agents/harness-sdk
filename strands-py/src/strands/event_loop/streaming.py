@@ -28,7 +28,7 @@ from ..types._events import (
     TypedEvent,
 )
 from ..types.citations import CitationsContentBlock
-from ..types.content import ContentBlock, Message, Messages, SystemContentBlock
+from ..types.content import ContentBlock, Message, Messages, ReasoningContentBlock, SystemContentBlock
 from ..types.streaming import (
     ContentBlockDeltaEvent,
     ContentBlockStart,
@@ -283,25 +283,28 @@ def handle_content_block_delta(
             state["redactedContent"] = state.get("redactedContent", b"") + redacted_content
             typed_event = ReasoningRedactedContentStreamEvent(redacted_content=redacted_content, delta=delta_content)
 
+        if "providerData" in reasoning_delta:
+            # A redacted payload becomes its own block, so its tag must not land on the reasoning text block.
+            key = "redactedProviderData" if "redactedContent" in reasoning_delta else "reasoningProviderData"
+            state[key] = reasoning_delta["providerData"]
+
     return state, typed_event
 
 
 def _finalize_reasoning_text(state: dict[str, Any]) -> None:
-    """Append only the pending reasoning text and consume its signature."""
-    if state["reasoningText"] or "signature" in state:
-        content_block: ContentBlock = {
-            "reasoningContent": {
-                "reasoningText": {
-                    "text": state["reasoningText"],
-                }
-            }
-        }
+    """Append only the pending reasoning text and consume its signature and provider data."""
+    provider_data = state.pop("reasoningProviderData", None)
+    if state["reasoningText"] or "signature" in state or provider_data:
+        reasoning: ReasoningContentBlock = {}
+        if state["reasoningText"] or "signature" in state:
+            reasoning["reasoningText"] = {"text": state["reasoningText"]}
+            # Consume the signature so it belongs to exactly this block and does not leak into the next one.
+            if (signature := state.pop("signature", None)) is not None:
+                reasoning["reasoningText"]["signature"] = signature
+        if provider_data:
+            reasoning["providerData"] = provider_data
 
-        # Consume the signature so it belongs to exactly this block and does not leak into the next one.
-        if (signature := state.pop("signature", None)) is not None:
-            content_block["reasoningContent"]["reasoningText"]["signature"] = signature
-
-        state["content"].append(content_block)
+        state["content"].append({"reasoningContent": reasoning})
         state["reasoningText"] = ""
 
 
@@ -376,7 +379,10 @@ def handle_content_block_stop(state: dict[str, Any]) -> dict[str, Any]:
 
     _finalize_reasoning_text(state)
     if redacted_content:
-        content.append({"reasoningContent": {"redactedContent": redacted_content}})
+        redacted: ReasoningContentBlock = {"redactedContent": redacted_content}
+        if provider_data := state.pop("redactedProviderData", None):
+            redacted["providerData"] = provider_data
+        content.append({"reasoningContent": redacted})
         state["redactedContent"] = b""
 
     return state
@@ -446,6 +452,7 @@ async def process_stream(
     start_time: float | None = None,
     cancel_signal: threading.Event | None = None,
     invocation_context: InvocationContext | None = None,
+    model_key: tuple[str | None, str | None] = (None, None),
 ) -> AsyncGenerator[TypedEvent, None]:
     """Processes the response stream from the API, constructing the final message and extracting usage metrics.
 
@@ -455,6 +462,7 @@ async def process_stream(
         cancel_signal: Optional threading.Event to check for cancellation during streaming.
         invocation_context: The request the call's usage adds to once the stream ends. A cancelled stream adds the
             usage reported before it stopped; a stream that raises adds nothing.
+        model_key: The provider name and model id the usage is recorded under; ``None`` for what is not known.
 
     Yields:
         The reason for stopping, the constructed message, and the usage metrics.
@@ -479,7 +487,7 @@ async def process_stream(
         # Check for cancellation during stream processing
         if cancel_signal and cancel_signal.is_set():
             logger.debug("cancellation detected during stream processing")
-            _record_usage(invocation_context, usage)
+            _record_usage(invocation_context, usage, model_key)
             # Return cancelled stop reason with cancellation message
             # The incomplete message in state["message"] is discarded and never added to agent.messages
             yield ModelStopReason(
@@ -518,7 +526,7 @@ async def process_stream(
     # A provider that aborts in flight ends the stream without messageStop; the in-loop check
     # above cannot see it, so report the cancellation here rather than a truncated end_turn.
     if not saw_message_stop and cancel_signal and cancel_signal.is_set():
-        _record_usage(invocation_context, usage)
+        _record_usage(invocation_context, usage, model_key)
         yield ModelStopReason(
             stop_reason="cancelled",
             message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
@@ -527,14 +535,16 @@ async def process_stream(
         )
         return
 
-    _record_usage(invocation_context, usage)
+    _record_usage(invocation_context, usage, model_key)
     yield ModelStopReason(stop_reason=stop_reason, message=state["message"], usage=usage, metrics=metrics)
 
 
-def _record_usage(invocation_context: InvocationContext | None, usage: Usage) -> None:
-    """Add a finished model call's usage to the request it ran in, if any."""
+def _record_usage(
+    invocation_context: InvocationContext | None, usage: Usage, model_key: tuple[str | None, str | None]
+) -> None:
+    """Add a finished model call's usage to the request it ran in, if any, under the model that made the call."""
     if invocation_context is not None:
-        invocation_context._record_usage(usage)
+        invocation_context._record_usage(usage, *model_key)
 
 
 async def stream_messages(
