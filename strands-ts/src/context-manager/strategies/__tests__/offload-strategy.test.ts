@@ -932,13 +932,18 @@ describe('insertMarker', () => {
   })
 
   // A text block after a toolUse reads as assistant prefill to Anthropic models with thinking enabled.
-  it('places the marker before a trailing tool use block', () => {
+  it('places the marker before trailing tool use blocks', () => {
     const toolUse = new ToolUseBlock({ toolUseId: 'tu-1', name: 'read', input: {} })
-    const carrier = new Message({ role: 'assistant', content: [new TextBlock('a1'), toolUse] })
-    const messages = [text('user', 'task'), carrier, text('user', 'u1')]
+    const tu2 = new ToolUseBlock({ toolUseId: 'tu-2', name: 'read', input: {} })
+    const carrier = new Message({ role: 'assistant', content: [new TextBlock('a1'), toolUse, tu2] })
+    const [task, u1] = [text('user', 'task'), text('user', 'u1')]
+    const messages = [task, carrier, u1]
     insertMarker(messages, 1, new TextBlock('marker'))
-    expect(messages).toHaveLength(3)
-    expect(messages[1]!.content).toEqual([new TextBlock('a1'), new TextBlock('marker'), toolUse])
+    expect(messages).toEqual([
+      task,
+      carrier.with({ content: [new TextBlock('a1'), new TextBlock('marker'), toolUse, tu2] }),
+      u1,
+    ])
   })
 
   it.each([
