@@ -1403,7 +1403,27 @@ class BedrockModel(Model):
         auto = cast(ToolChoice, {"auto": ToolChoiceAuto()})
         variant = {key: value for key, value in request.items() if key != "additionalModelRequestFields"}
         if "toolConfig" in request:
-            variant["toolConfig"] = {**request["toolConfig"], "toolChoice": auto}
+            tool_config = {**request["toolConfig"], "toolChoice": auto}
+            if mechanism == "native":
+                tool_name = structured_output_model.__name__
+                has_history_call = any(
+                    block.get("toolUse", {}).get("name") == tool_name
+                    for msg in request.get("messages", [])
+                    for block in msg.get("content", [])
+                    if isinstance(block, dict)
+                )
+                if not has_history_call:
+                    remaining_tools = [
+                        t for t in tool_config.get("tools", []) if t.get("toolSpec", {}).get("name") != tool_name
+                    ]
+                    if remaining_tools:
+                        tool_config["tools"] = remaining_tools
+                    else:
+                        tool_config = None
+            if tool_config is not None:
+                variant["toolConfig"] = tool_config
+            else:
+                variant.pop("toolConfig", None)
         # Rebuilt for auto to restore the thinking forcing strips; additional_args still wins, as in format_request.
         variant.update(self._get_additional_request_fields(auto))
         if (user_fields := (self.config.get("additional_args") or {}).get("additionalModelRequestFields")) is not None:
