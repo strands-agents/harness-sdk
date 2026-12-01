@@ -234,7 +234,7 @@ Callbacks for one event are often independent, for example an approval gate and 
 
 ### Decision
 
-SDKs MUST produce byte-identical output where it crosses an SDK boundary: wire formats, persisted data (sessions, snapshots, the context stash, interrupt state), prompts and tool specs the SDK sends to models, and metric and attribute names. Everything else follows the idiom of the language, including string indexing, log text, error messages and in-process event objects.
+SDKs MUST produce byte-identical output where it crosses an SDK boundary: wire formats, persisted data (sessions, snapshots, the context archive, interrupt state), prompts and tool specs the SDK sends to models, and metric and attribute names. Everything else follows the idiom of the language, including string indexing, log text, error messages and in-process event objects.
 
 ### Rationale
 
