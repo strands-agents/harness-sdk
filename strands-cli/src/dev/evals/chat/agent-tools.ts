@@ -8,6 +8,7 @@ import type { DevChatPart, DevChatTool } from '../../chat-extension.js'
 import { STRANDS_EVALS_OPTIMIZE_SKILL, STRANDS_EVALS_SKILL } from '../package.js'
 import { isGenerating, type CrashScore } from '../model.js'
 import { AUTO_OPTIMIZE_EXPERIMENT, type AutoOptimizeCost, type AutoOptimizeRun } from '../sessions/auto-optimize.js'
+import { AUTO_OPTIMIZE_PARTS, type AutoOptimizePart } from '../sessions/auto-optimize-recipe.js'
 import type {
   ExperimentSummary,
   Generation,
@@ -411,6 +412,13 @@ const AUTO_OPTIMIZE_ON =
   'optimization on it with the defaults of its plan. Nobody is asked, and you are sent nothing and start nothing. ' +
   'Each one is a paid run. A new everyTurns starts the count at 0 after the turn that set it.'
 
+const decidedParts = (value: unknown): AutoOptimizePart[] => {
+  if (value === undefined || value === null) return []
+  if (!Array.isArray(value) || !value.every((part) => AUTO_OPTIMIZE_PARTS.includes(part as AutoOptimizePart)))
+    throw new Error(`decide must list some of ${AUTO_OPTIMIZE_PARTS.join(', ')}.`)
+  return value as AutoOptimizePart[]
+}
+
 const NO_RECIPE = 'none: each automatic run takes the defaults of its plan, which tune only the instructions'
 
 const autoOptimizeReport = async (sessions: Sessions, history: EvalsSessionHistory): Promise<object> => {
@@ -432,7 +440,13 @@ const autoOptimizeReport = async (sessions: Sessions, history: EvalsSessionHisto
     autoAcceptOptimizationResults: accept
       ? 'on: the edits of a finished run are written to the agent source without a diff to answer'
       : 'off: the edits of a finished run show as a diff, and the developer applies or leaves each one',
-    recipe: recipe ? { flags: recipe.flags, approvedAt: recipe.approvedAt } : NO_RECIPE,
+    recipe: recipe
+      ? {
+          flags: recipe.flags,
+          ...(recipe.decide ? { yourAgentDecidesEachRun: recipe.decide } : {}),
+          approvedAt: recipe.approvedAt,
+        }
+      : NO_RECIPE,
     pastChats: await history.pastChats(),
     choices: { everyTurns: AUTO_OPTIMIZE_TURNS },
     where:
@@ -496,6 +510,12 @@ const autoOptimizeTool = (
         type: 'boolean',
         description: 'true starts one run on every past chat now; false counts the past chats as used.',
       },
+      decide: {
+        type: 'array',
+        items: { type: 'string', enum: [...AUTO_OPTIMIZE_PARTS] },
+        description:
+          'With flags: the parts that the agent of each run decides from the new chats. flags holds none of them.',
+      },
     },
     additionalProperties: false,
   },
@@ -509,7 +529,7 @@ const autoOptimizeTool = (
     if (flags !== undefined && flags !== null) {
       if (!Array.isArray(flags) || !flags.every((item) => typeof item === 'string'))
         throw new Error('flags must be a list of strings, one argument per item.')
-      await sessions().auto.saveRecipe(flags, validateAutoOptimizeFlags)
+      await sessions().auto.saveRecipe(flags, validateAutoOptimizeFlags, decidedParts(input.decide))
     }
     if (cadence !== undefined || accept !== undefined)
       await sessions().setSettings({

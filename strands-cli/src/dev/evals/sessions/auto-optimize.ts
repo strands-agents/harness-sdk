@@ -15,7 +15,16 @@ import type { EvalsHost } from '../host.js'
 import { evalsTokenText, Store } from '../jobs.js'
 import { evalsExperimentFile, evalsStateFolder } from '../layout.js'
 import type { ExperimentSummary, UsageRange } from '../model.js'
-import { readAutoOptimizeRecipe, writeAutoOptimizeRecipe, type AutoOptimizeRecipe } from './auto-optimize-recipe.js'
+import { readEvalsKnobs } from '../tuning/knobs.js'
+import { EVALS_USAGE_METRICS } from '../tuning/objective.js'
+import { EVALS_BUDGET_MINIMUMS } from '../tuning/plan.js'
+import {
+  autoOptimizeDecidedFlags,
+  readAutoOptimizeRecipe,
+  writeAutoOptimizeRecipe,
+  type AutoOptimizePart,
+  type AutoOptimizeRecipe,
+} from './auto-optimize-recipe.js'
 import type { EvalsSessionHistory, UsedChatMessages } from './session-converter.js'
 
 const STATE_FILE = 'auto-optimize.json'
@@ -92,6 +101,20 @@ export interface AutoOptimizeOutcome {
   readonly cost: AutoOptimizeCost
   /** The run took the flags of a recipe, and not the defaults of its plan. */
   readonly recipe: boolean
+  /** What the agent chose for the parts it decides, and why. */
+  readonly decided?: AutoOptimizeDecision
+}
+
+export interface AutoOptimizeDecision {
+  readonly flags: readonly string[]
+  readonly reasons: Readonly<Partial<Record<AutoOptimizePart, string>>>
+}
+
+/** A knob that the agent can pick, as the plan offers it. */
+export interface AutoOptimizeKnobChoice {
+  readonly key: string
+  readonly label: string
+  readonly kind: string
 }
 
 /**
@@ -146,6 +169,15 @@ const estimate = ({ rollouts, tokens }: AutoOptimizeCost): string =>
     tokens ? `est. ${evalsTokenText(tokens.low)}–${evalsTokenText(tokens.high)} tokens` : 'no token estimate yet',
   ].join(' · ')
 
+const REASON_LENGTH = 120
+
+const decisionText = ({ flags, reasons }: AutoOptimizeDecision): string => {
+  const why = Object.values(reasons)
+    .map((reason) => (reason.length > REASON_LENGTH ? `${reason.slice(0, REASON_LENGTH - 1)}…` : reason))
+    .join('; ')
+  return `your agent picked ${flags.join(' ') || 'the defaults'}${why ? ` · ${why}` : ''}`
+}
+
 /** The notice once the experiment is made: what it holds, what it cost, and what the optimization may cost. */
 export const autoOptimizeStarted = ({
   experiment,
@@ -154,6 +186,7 @@ export const autoOptimizeStarted = ({
   experimentTokens,
   cost,
   recipe,
+  decided,
 }: AutoOptimizeOutcome): string => {
   const made = [`${cases} cases from ${chats} ${chats === 1 ? 'chat' : 'chats'}`]
   if (experimentTokens !== undefined) made.push(`${evalsTokenText(experimentTokens)} tokens`)
@@ -161,6 +194,7 @@ export const autoOptimizeStarted = ({
     `auto-optimize 1/2 done · ${experiment} (${made.join(', ')})`,
     '2/2 optimizing now',
     estimate(cost),
+    ...(decided ? [decisionText(decided)] : []),
     ...(recipe ? [] : ['no recipe, using defaults']),
     'paid · agent unchanged so far',
   ].join(' · ')
@@ -247,8 +281,12 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     return readAutoOptimizeRecipe(evalsWorkspaceDirectory(this.host().workspace))
   }
 
-  saveRecipe(flags: readonly string[], validate: (flags: readonly string[]) => void): Promise<AutoOptimizeRecipe> {
-    return writeAutoOptimizeRecipe(evalsWorkspaceDirectory(this.host().workspace), flags, { validate })
+  saveRecipe(
+    flags: readonly string[],
+    validate: (flags: readonly string[]) => void,
+    decide: readonly AutoOptimizePart[] = []
+  ): Promise<AutoOptimizeRecipe> {
+    return writeAutoOptimizeRecipe(evalsWorkspaceDirectory(this.host().workspace), flags, { validate, decide })
   }
 
   /** The developer wants no run on the chats so far: the first run takes only the turns after now. Returns them. */
@@ -502,6 +540,61 @@ const TASK =
 
 const SCORING_FLAGS: readonly string[] = ['--objective', '--constraint']
 
+const PART_RULES: Readonly<Record<AutoOptimizePart, (knobs: readonly AutoOptimizeKnobChoice[]) => string>> = {
+  knobs: (knobs) =>
+    'knobs: --tune KEY for each knob to tune, of these keys: ' +
+    knobs
+      .filter(({ kind }) => kind !== 'models')
+      .map(({ key, label }) => `${key} (${label})`)
+      .join(', ') +
+    '. The instructions are tuned unless you pass --no-tune-instructions. Leave the model out.',
+  objective: () =>
+    'objective: --objective EXPRESSION, such as Maximize(OutputEvaluator) or ' +
+    'WeightedSum(Maximize(OutputEvaluator), Minimize(tokens, scale=1000)), of the evaluators of the experiment ' +
+    `and of ${EVALS_USAGE_METRICS.join(', ')}.`,
+  constraints: () => 'constraints: --constraint METRIC<=NUMBER or --constraint METRIC>=NUMBER, once for each.',
+  budget: () =>
+    `budget: --max-iterations N (at least ${EVALS_BUDGET_MINIMUMS.iterations}), --proposals-per-iteration N, ` +
+    '--runs-per-candidate N, and --max-rollouts N. Keep the run small for few cases: each rollout is paid.',
+}
+
+/** The part of the task for the agent when the developer lets it decide parts of each run. */
+const decisionTask = (
+  decide: readonly AutoOptimizePart[],
+  knobs: readonly AutoOptimizeKnobChoice[],
+  file: string
+): string =>
+  [
+    `Decide: the developer lets you decide the ${decide.join(', ')} of this optimization. Pick what the new chats ` +
+      'show needs to change, for example the tools when the chats fail on a tool. When the experiment is saved, ' +
+      `write ${file} as JSON: {"flags": [...], "reasons": {"<part>": "<one line from the new chats>"}}, one argument ` +
+      'per item of flags. Use only these flags:',
+    ...decide.map((part) => `- ${PART_RULES[part](knobs)}`),
+  ].join('\n')
+
+const isReasons = (value: unknown): value is AutoOptimizeDecision['reasons'] =>
+  isRecord(value) && Object.values(value).every((reason) => typeof reason === 'string')
+
+const readDecision = async (
+  file: string,
+  decide: readonly AutoOptimizePart[],
+  log: string
+): Promise<AutoOptimizeDecision> => {
+  let saved: unknown
+  try {
+    saved = JSON.parse(await readFile(file, 'utf8'))
+  } catch {
+    throw new Error(`the agent decided nothing for this run · see ${log}`)
+  }
+  const flags: unknown[] | undefined = isRecord(saved) && Array.isArray(saved.flags) ? saved.flags : undefined
+  if (!flags?.every((flag): flag is string => typeof flag === 'string'))
+    throw new Error(`the agent wrote no list of flags for this run · see ${log}`)
+  return {
+    flags: autoOptimizeDecidedFlags(flags as string[], decide),
+    reasons: isRecord(saved) && isReasons(saved.reasons) ? saved.reasons : {},
+  }
+}
+
 /** What the optimizer said a run may cost when it started. */
 export interface AutoOptimizeCost {
   readonly rollouts: number
@@ -515,6 +608,8 @@ export interface AutoOptimizeRunOptions {
   readonly start: (experiment: string, flags: readonly string[], experimentTokens?: number) => Promise<AutoOptimizeCost>
   /** The recipe that the developer approved; with none, the run takes the defaults of its plan. */
   readonly recipe?: () => Promise<AutoOptimizeRecipe | undefined>
+  /** The knobs of this agent, which the agent can pick from when it decides the knobs. */
+  readonly knobs?: () => Promise<readonly AutoOptimizeKnobChoice[]>
   readonly worker?: AutoOptimizeWorker
   readonly now?: () => Date
 }
@@ -568,6 +663,8 @@ export const autoOptimizeRun =
     history,
     start,
     recipe = (): Promise<AutoOptimizeRecipe | undefined> => readAutoOptimizeRecipe(evalsWorkspaceDirectory(workspace)),
+    knobs = async (): Promise<readonly AutoOptimizeKnobChoice[]> =>
+      (await readEvalsKnobs(workspace)).filter(({ unavailable }) => !unavailable),
     worker = autoOptimizeWorker(),
     now = (): Date => new Date(),
   }: AutoOptimizeRunOptions): AutoOptimizeRun =>
@@ -579,7 +676,10 @@ export const autoOptimizeRun =
     const usage = join(folder, `${experiment}-${stamp(now())}.usage.json`)
     building(experiment, log)
     await mkdir(folder, { recursive: true })
-    const flags = (await recipe())?.flags
+    const saved = await recipe()
+    const flags = saved?.flags
+    const decide = saved?.decide ?? []
+    const decision = join(folder, `${experiment}-${stamp(now())}.decided.json`)
     const staged = await history.stageNewChats(used, join(folder, 'chats'))
     if (staged.chats === 0) throw new Error('no new chats since the last run')
     const scoring = flags ? autoOptimizeScoring(flags) : undefined
@@ -594,7 +694,9 @@ export const autoOptimizeRun =
     const restore = await keepLastCases(file, join(folder, `${experiment}.last.json`))
     try {
       await rm(usage, { force: true })
-      const { code } = await worker({ workspace, prompt: `${TASK}\n\n${guide}`, log, usage, signal })
+      await rm(decision, { force: true })
+      const decideTask = decide.length > 0 ? `\n\n${decisionTask(decide, await knobs(), decision)}` : ''
+      const { code } = await worker({ workspace, prompt: `${TASK}${decideTask}\n\n${guide}`, log, usage, signal })
       signal.throwIfAborted()
       const cases = await caseCount(file)
       if (cases === undefined)
@@ -606,10 +708,11 @@ export const autoOptimizeRun =
       if (cases < FEWEST_CASES)
         throw new Error(`${experiment} has ${cases} of the ${FEWEST_CASES} cases an optimization needs`)
       const experimentTokens = await readTokens(usage)
+      const decided = decide.length > 0 ? await readDecision(decision, decide, log) : undefined
       await idle()
       // Turned off while it waited: start nothing.
       signal.throwIfAborted()
-      const cost = await start(experiment, flags ?? [], experimentTokens)
+      const cost = await start(experiment, [...(flags ?? []), ...(decided?.flags ?? [])], experimentTokens)
       await rm(join(folder, `${experiment}.last.json`), { force: true })
       return {
         experiment,
@@ -619,6 +722,7 @@ export const autoOptimizeRun =
         ...(experimentTokens === undefined ? {} : { experimentTokens }),
         cost,
         recipe: flags !== undefined,
+        ...(decided ? { decided } : {}),
       }
     } catch (error) {
       await restore()

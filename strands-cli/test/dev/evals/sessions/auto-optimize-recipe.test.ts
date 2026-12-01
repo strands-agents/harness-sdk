@@ -3,6 +3,7 @@ import { join } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import {
+  autoOptimizeDecidedFlags,
   autoOptimizeRecipeFile,
   readAutoOptimizeRecipe,
   writeAutoOptimizeRecipe,
@@ -55,5 +56,63 @@ describe('the auto-optimize recipe', () => {
       '--tune nope is not a knob that strands dev tunes.'
     )
     expect(await readAutoOptimizeRecipe(directory)).toBeUndefined()
+  })
+})
+
+describe('the parts that the agent decides for each run', () => {
+  it('shouldSaveAndReadThePartsTheAgentDecides', async () => {
+    const directory = await temporaryDirectory()
+
+    await writeAutoOptimizeRecipe(directory, ['--max-iterations', '1'], {
+      validate: accept,
+      now: () => AT,
+      decide: ['knobs', 'objective'],
+    })
+
+    expect(await readAutoOptimizeRecipe(directory)).toEqual({
+      version: 1,
+      flags: ['--max-iterations', '1'],
+      decide: ['knobs', 'objective'],
+      approvedAt: AT.toISOString(),
+    })
+  })
+
+  it.each([
+    ['a part it does not know', ['knobs', 'weather']],
+    ['a part twice', ['knobs', 'knobs']],
+  ])('shouldReadNoRecipeWhenItDecides%s', async (_case, decide) => {
+    const directory = await temporaryDirectory()
+    await writeFile(
+      autoOptimizeRecipeFile(directory),
+      JSON.stringify({ version: 1, flags: [], decide, approvedAt: AT.toISOString() })
+    )
+
+    expect(await readAutoOptimizeRecipe(directory)).toBeUndefined()
+  })
+
+  it('shouldRejectARecipeThatFixesAPartItAlsoLetsTheAgentDecide', async () => {
+    const directory = await temporaryDirectory()
+
+    await expect(
+      writeAutoOptimizeRecipe(directory, ['--tune', 'tools'], { validate: accept, decide: ['knobs'] })
+    ).rejects.toThrow('--tune sets the knobs, which the agent decides for each run. Leave it out of the flags.')
+  })
+
+  it('shouldTakeTheFlagsOfThePartsTheAgentDecides', () => {
+    const decided = autoOptimizeDecidedFlags(
+      ['--tune', 'tools', '--objective', 'Minimize(tokens, scale=1000)', '--max-rollouts=200'],
+      ['knobs', 'objective', 'budget']
+    )
+
+    expect(decided).toEqual(['--tune', 'tools', '--objective', 'Minimize(tokens, scale=1000)', '--max-rollouts=200'])
+  })
+
+  it.each([
+    [['--tune', 'tools'], ['objective'], '--tune sets the knobs, which the recipe fixes.'],
+    [['--constraint', 'tokens<=4000'], ['knobs'], '--constraint sets the constraints, which the recipe fixes.'],
+    [['--seed', '3'], ['budget'], 'The agent cannot set --seed.'],
+    [['tools'], ['knobs'], 'tools is not a flag.'],
+  ])('shouldRejectFlagsOfTheAgentOutsideThePartsItDecides %j', (flags, decide, message) => {
+    expect(() => autoOptimizeDecidedFlags(flags, decide as never)).toThrow(message)
   })
 })

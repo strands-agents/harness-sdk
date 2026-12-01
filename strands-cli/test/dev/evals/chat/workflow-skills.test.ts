@@ -35,7 +35,7 @@ describe('auto-optimize skill', () => {
       'never more than <max rollouts>',
       'no estimate until the first run',
       'Making the experiment also uses tokens to read your new chats.',
-      'call strands_dev_auto_optimize with everyTurns and flags',
+      'call strands_dev_auto_optimize with everyTurns, flags,',
       'Also optimize on your <pastChats> past chats now?',
       'backfill true or false',
     ])
@@ -65,7 +65,7 @@ describe('auto-optimize skill', () => {
   })
 
   it('shouldAskAboutAutoApplyOnceTheRecipeIsSavedAndBeforeThePastChats', () => {
-    const saved = skill.instructions.indexOf('call strands_dev_auto_optimize with everyTurns and flags')
+    const saved = skill.instructions.indexOf('call strands_dev_auto_optimize with everyTurns, flags,')
     const apply = skill.instructions.indexOf('Apply the edits of each run without asking you?')
     const past = skill.instructions.indexOf('Also optimize on your <pastChats> past chats now?')
 
@@ -77,6 +77,24 @@ describe('auto-optimize skill', () => {
     )
     expect(skill.instructions).toContain('Call strands_dev_auto_optimize with acceptResults true or false.')
     expect(skill.instructions).toContain('Skip this question when autoAccept is already on')
+  })
+
+  it('shouldOfferToLetTheAgentDecideEachPartButNotTheTurnsOrAutoApply', () => {
+    expect(skill.instructions).toContain(
+      'Give the knobs, objective, and constraints questions a last row "Let my agent decide for each run"'
+    )
+    expect(skill.instructions).toContain('"How should each run be sized?"')
+    expect(skill.instructions).toContain(
+      'A part with decide has no flags: leave them out, and pass the part in decide.'
+    )
+    expect(skill.instructions).toContain('"Your agent decides each run" as the row of each part with decide')
+    expect(skill.instructions).toContain('No fixed cap: your agent sizes each run from its new chats.')
+    expect(skill.instructions).toContain('and decide, the parts with decide.')
+    const turns = skill.instructions.slice(
+      skill.instructions.indexOf('1. Ask how often'),
+      skill.instructions.indexOf('2. Activate')
+    )
+    expect(turns).not.toContain('Let my agent decide')
   })
 
   it('shouldEndTheReviewWithOneQuestionAndNotNarrateItsOwnSteps', () => {

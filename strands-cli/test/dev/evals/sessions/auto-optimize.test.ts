@@ -7,6 +7,7 @@ import { describe, expect, it, vi } from 'vitest'
 import {
   autoOptimizeJobs,
   autoOptimizeRun,
+  autoOptimizeStarted,
   autoOptimizeStatusJobs,
   autoOptimizeWorker,
   autoOptimizeWorkerArguments,
@@ -18,6 +19,7 @@ import {
   type AutoOptimizeWorkerRequest,
 } from '../../../../src/dev/evals/sessions/auto-optimize.js'
 import type { EvalsSessionHost } from '../../../../src/dev/evals/host.js'
+import type { AutoOptimizePart } from '../../../../src/dev/evals/sessions/auto-optimize-recipe.js'
 import type { UnattendedConversion, UsedChatMessages } from '../../../../src/dev/evals/sessions/session-converter.js'
 import type { DevChatCommandContext } from '../../../../src/ui/chat/types.js'
 import type { DevWorkspace } from '../../../../src/dev/workspace.js'
@@ -553,6 +555,9 @@ interface Made {
   readonly chats?: number
   readonly tokens?: number
   readonly flags?: readonly string[]
+  readonly decide?: readonly AutoOptimizePart[]
+  /** What the agent writes for the parts it decides; a string is written as it is. */
+  readonly decision?: object | string
 }
 
 /** The background work with an agent that the test plays: it saves the cases it is told to, or none. */
@@ -574,6 +579,9 @@ const runSetup = async (made: Made = { cases: 5 }) => {
       await writeFile(file, experimentWith(made.cases))
     }
     if (made.tokens !== undefined) await writeFile(request.usage, JSON.stringify({ totalTokens: made.tokens }))
+    const decisionFile = /write (\S+\.decided\.json) as JSON/u.exec(request.prompt)?.[1]
+    if (decisionFile && made.decision !== undefined)
+      await writeFile(decisionFile, typeof made.decision === 'string' ? made.decision : JSON.stringify(made.decision))
     return { code: made.code ?? 0 }
   })
   const unattendedConverter = vi.fn(async ({ name }: UnattendedConversion) => `the skill: save it as ${name}`)
@@ -596,7 +604,19 @@ const runSetup = async (made: Made = { cases: 5 }) => {
     history: { unattendedConverter, stageNewChats },
     start,
     recipe: async () =>
-      made.flags ? { version: 1, flags: made.flags, approvedAt: '2026-11-23T15:00:00.000Z' } : undefined,
+      made.flags
+        ? {
+            version: 1,
+            flags: made.flags,
+            ...(made.decide ? { decide: made.decide } : {}),
+            approvedAt: '2026-11-23T15:00:00.000Z',
+          }
+        : undefined,
+    knobs: async () => [
+      { key: 'instructions', label: 'Instructions', kind: 'text' },
+      { key: 'tools', label: 'Tools', kind: 'switches' },
+      { key: 'model', label: 'Model', kind: 'models' },
+    ],
     worker,
     now: () => NOW,
   })
@@ -699,6 +719,58 @@ describe('what auto-optimize does in the background when it is due', () => {
     expect(unattendedConverter).toHaveBeenCalledWith(
       expect.objectContaining({ scoring: 'OutputEvaluator; tokens<=4000' })
     )
+  })
+
+  it('shouldLetTheAgentPickThePartsItDecidesAndStartWithThemBesideTheFixedFlags', async () => {
+    const { go, start, requests } = await runSetup({
+      cases: 5,
+      flags: ['--max-iterations', '1'],
+      decide: ['knobs'],
+      decision: { flags: ['--tune', 'tools'], reasons: { knobs: '4 of 9 new chats failed on the refund lookup tool' } },
+    })
+
+    const outcome = await go()
+
+    expect(requests[0]!.prompt).toContain('Decide: the developer lets you decide the knobs of this optimization.')
+    expect(requests[0]!.prompt).toContain('instructions (Instructions), tools (Tools).')
+    expect(requests[0]!.prompt).not.toContain('model (Model)')
+    expect(start).toHaveBeenCalledExactlyOnceWith(NAME, ['--max-iterations', '1', '--tune', 'tools'], undefined)
+    expect(outcome.decided).toEqual({
+      flags: ['--tune', 'tools'],
+      reasons: { knobs: '4 of 9 new chats failed on the refund lookup tool' },
+    })
+    expect(autoOptimizeStarted(outcome)).toContain(
+      'your agent picked --tune tools · 4 of 9 new chats failed on the refund lookup tool'
+    )
+  })
+
+  it.each([
+    ['wrote no decision', undefined, 'the agent decided nothing for this run'],
+    ['wrote no JSON', '{', 'the agent decided nothing for this run'],
+    ['wrote no list of flags', { reasons: {} }, 'the agent wrote no list of flags for this run'],
+    ['set a part the recipe fixes', { flags: ['--objective', 'Maximize(OutputEvaluator)'] }, 'which the recipe fixes'],
+  ])('shouldStartNothingAndKeepTheLastCasesWhenTheAgent%s', async (_case, decision, message) => {
+    const { go, start, file } = await runSetup({
+      cases: 5,
+      flags: [],
+      decide: ['knobs'],
+      ...(decision === undefined ? {} : { decision }),
+    })
+    await mkdir(dirname(file), { recursive: true })
+    await writeFile(file, experimentWith(9))
+
+    await expect(go()).rejects.toThrow(message)
+
+    expect(start).not.toHaveBeenCalled()
+    expect(JSON.parse(await readFile(file, 'utf8')).cases).toHaveLength(9)
+  })
+
+  it('shouldGiveTheAgentNoDecisionToMakeWhenTheRecipeFixesEveryPart', async () => {
+    const { go, requests } = await runSetup({ cases: 5, flags: ['--tune', 'tools'] })
+
+    await go()
+
+    expect(requests[0]!.prompt).not.toContain('Decide:')
   })
 
   it('shouldGiveTheAgentOnlyTheChatsSinceTheLastRunWhenItStarts', async () => {

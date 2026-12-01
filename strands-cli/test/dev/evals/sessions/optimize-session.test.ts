@@ -1816,13 +1816,18 @@ describe('optimization session', () => {
     }
     const FIVE = ['one', 'two', 'three', 'four', 'five']
 
-    const autoSetup = async (recipe?: readonly string[]) => {
+    const autoSetup = async (recipe?: readonly string[], decide?: readonly string[], decided?: readonly string[]) => {
       const optimizer = optimizingProcess()
       const { workspace, sessions } = await sessionsFor({ spawnOptimizer: optimizer }, everyFive)
       if (recipe)
         await writeFileAt(
           join(workspace.directory!, 'auto-optimize.json'),
-          JSON.stringify({ version: 1, flags: recipe, approvedAt: '2026-11-23T15:00:00.000Z' })
+          JSON.stringify({
+            version: 1,
+            flags: recipe,
+            ...(decide ? { decide } : {}),
+            approvedAt: '2026-11-23T15:00:00.000Z',
+          })
         )
       const order: string[] = []
       const staged: UsedChatMessages[] = []
@@ -1831,6 +1836,9 @@ describe('optimization session', () => {
         order.push('agent')
         await savedExperiment(workspace, ['c0', 'c1', 'c2', 'c3'], /save it as (\S+)/u.exec(prompt)![1])
         await writeFileAt(usage, JSON.stringify({ totalTokens: 30_000 }))
+        const decisionFile = /write (\S+\.decided\.json) as JSON/u.exec(prompt)?.[1]
+        if (decisionFile && decided)
+          await writeFileAt(decisionFile, JSON.stringify({ flags: decided, reasons: { budget: 'few new cases' } }))
         return { code: 0 }
       })
       optimizer.mockImplementation(async (process) => {
@@ -1905,6 +1913,27 @@ describe('optimization session', () => {
       const { args } = optimizer.mock.calls[0]![0]
       expect([flagValue(args, '--max-iterations'), flagValue(args, '--proposals-per-iteration')]).toEqual(['1', '2'])
       expect(sessions.optimize.snapshot().runs?.[0]).toMatchObject({ fromAutoOptimize: true, experimentTokens: 30_000 })
+    })
+
+    it('shouldStartTheOptimizerWithTheBudgetThatTheAgentDecidedForThisRun', async () => {
+      const { optimizer, notices, turns } = await autoSetup(
+        [],
+        ['budget'],
+        ['--max-iterations', '1', '--proposals-per-iteration', '2']
+      )
+
+      await turns(['optimize every 5 turns', ...FIVE])
+      await vi.waitFor(() => expect(optimizer).toHaveBeenCalled(), { timeout: 5000 })
+
+      const { args } = optimizer.mock.calls[0]![0]
+      expect([flagValue(args, '--max-iterations'), flagValue(args, '--proposals-per-iteration')]).toEqual(['1', '2'])
+      await vi.waitFor(() =>
+        expect(
+          notices.some(({ text }) =>
+            text.includes('your agent picked --max-iterations 1 --proposals-per-iteration 2 · few new cases')
+          )
+        ).toBe(true)
+      )
     })
 
     it('shouldGiveTheNextRunOnlyTheTurnsAfterThoseTheLastRunUsed', async () => {

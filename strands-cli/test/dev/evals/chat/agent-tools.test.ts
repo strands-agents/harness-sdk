@@ -222,11 +222,18 @@ const fakeSessions = () => {
       settingChanged: vi.fn(async (): Promise<string | undefined> => undefined),
       everyTurns: vi.fn((): number => settings.autoOptimize),
       recipe: vi.fn(async (): Promise<AutoOptimizeRecipe | undefined> => recipe.saved),
-      saveRecipe: vi.fn(async (flags: readonly string[], validate: (flags: readonly string[]) => void) => {
-        validate(flags)
-        recipe.saved = { version: 1 as const, flags, approvedAt: '2026-12-01T15:00:00.000Z' }
-        return recipe.saved
-      }),
+      saveRecipe: vi.fn(
+        async (flags: readonly string[], validate: (flags: readonly string[]) => void, decide?: readonly string[]) => {
+          validate(flags)
+          recipe.saved = {
+            version: 1 as const,
+            flags,
+            ...(decide?.length ? { decide: decide as AutoOptimizeRecipe['decide'] & object } : {}),
+            approvedAt: '2026-12-01T15:00:00.000Z',
+          }
+          return recipe.saved
+        }
+      ),
       startNow: vi.fn(async (_run: unknown): Promise<boolean> => true),
       skipPastChats: vi.fn(async (_history: unknown): Promise<number> => 12),
       draftExperiment: vi.fn(async (_history: unknown) => ({
@@ -1341,6 +1348,28 @@ describe('dev chat tool errors and states', () => {
       expect(sessions.auto.saveRecipe).toHaveBeenCalledOnce()
       expect(sessions.auto.saveRecipe.mock.calls[0]![0]).toEqual(flags)
       expect(set).toMatchObject({ recipe: { flags, approvedAt: '2026-12-01T15:00:00.000Z' } })
+    })
+
+    it('shouldSaveThePartsThatTheAgentOfEachRunDecides', async () => {
+      const { call, sessions } = setup()
+
+      const set = await call('strands_dev_auto_optimize', {
+        flags: ['--max-iterations', '1'],
+        decide: ['knobs', 'objective'],
+      })
+
+      expect(sessions.auto.saveRecipe.mock.calls[0]![2]).toEqual(['knobs', 'objective'])
+      expect(set).toMatchObject({
+        recipe: { flags: ['--max-iterations', '1'], yourAgentDecidesEachRun: ['knobs', 'objective'] },
+      })
+    })
+
+    it('shouldRefuseAPartThatAutoOptimizeDoesNotKnow', async () => {
+      const { tool } = setup()
+
+      await expect(tool('strands_dev_auto_optimize').run({ flags: [], decide: ['weather'] })).rejects.toThrow(
+        'decide must list some of knobs, objective, constraints, budget.'
+      )
     })
 
     it.each([

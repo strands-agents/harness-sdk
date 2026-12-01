@@ -47,17 +47,19 @@ Talk to the developer directly about their agent and its cost. Do not describe t
 Auto-optimize optimizes this agent in the background every N chat turns. Each run makes the experiment chat-history from only the chat turns since the last run, then tunes the agent on it with the recipe: the flags of optimize run that the developer approved. strands_dev_auto_optimize saves the recipe and the turns in the strands-dev folder, so they stay for every later chat. Do these steps in this order.
 
 1. Ask how often first, before any other question, in one strands_dev_number_input: "Optimize after how many chat turns?", with 20 as the value and 1 as the min.
-2. Activate the optimize skill and do all of it, from its first question to its review, as /optimize does, with two changes: skip its question on the experiment, because the experiment is always chat-history, and call strands_dev_optimization_plan with chat-history. Before the first run, it plans on a draft of chat-history with one case for each prompt since the last run, so its knobs and budget are this agent's own. Ask each question that the optimize skill asks: the knobs, the objective, the constraints, and the budget. These rules of /optimize apply:
+2. Activate the optimize skill and do all of it, from its first question to its review, as /optimize does, with two changes: skip its question on the experiment, because the experiment is always chat-history, and call strands_dev_optimization_plan with chat-history. Before the first run, it plans on a draft of chat-history with one case for each prompt since the last run, so its knobs and budget are this agent's own. Ask each question that the optimize skill asks: the knobs, the objective, the constraints, and the budget. Give the knobs, objective, and constraints questions a last row "Let my agent decide for each run" (value decide, detail "picks it from the new chats of each run"). Before the budget, ask with strands_dev_single_select "How should each run be sized?", with the rows "Set the budget now" (value set) and "Let my agent decide for each run" (value decide); ask the budget only for set. A part with decide has no flags: leave them out, and pass the part in decide. These rules of /optimize apply:
 
 ${OPTIMIZE_SETUP}
 
-3. Print the review in chat in the optimize skill's format, with "One run every N chat turns" as a row. Then a Cost section with exactly these rows:
+3. Print the review in chat in the optimize skill's format, with "One run every N chat turns" as a row, and "Your agent decides each run" as the row of each part with decide. Then a Cost section with exactly these rows:
 - Paid: each run makes model calls.
 - Up to <rollouts> rollouts and <judgeCalls> judge calls per run, and never more than <max rollouts>. The count follows the cases of your new chats.
 - Tokens: the estimate of the plan, or "no estimate until the first run".
 - Making the experiment also uses tokens to read your new chats.
+- When your agent decides a part: Tokens change with what your agent picks each run.
+- When your agent decides the budget, in place of the rollouts row: No fixed cap: your agent sizes each run from its new chats.
 Say whether autoAccept writes the edits without a diff. End with exactly one question, "Turn on auto-optimize with this setup?", and end the turn. Do not say what you will do or ask after the developer approves.
-4. When the developer approves, call strands_dev_auto_optimize with everyTurns and flags, the flags of optimize run that the review shows.
+4. When the developer approves, call strands_dev_auto_optimize with everyTurns, flags, the flags of optimize run that the review shows, and decide, the parts with decide.
 5. Ask with strands_dev_single_select: "Apply the edits of each run without asking you?", with the rows "No, show me each diff" (value no, detail "you apply or leave each edit") first and "Yes, apply them" (value yes, detail "edits are written to the agent source without a review"). Call strands_dev_auto_optimize with acceptResults true or false. Skip this question when autoAccept is already on, and say so in the review.
 6. Ask with strands_dev_single_select: "Also optimize on your <pastChats> past chats now?", with the rows "Yes, run on them now" (value yes, detail "one paid run now; the N turns count from its end") and "No, only new chats" (value no). Call strands_dev_auto_optimize with backfill true or false, and say in one line what is on: the turns, auto-apply, and the backfill line.
 
