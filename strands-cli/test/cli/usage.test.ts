@@ -22,7 +22,19 @@ import {
 
 import { GoogleModel } from '@strands-agents/sdk/models/google'
 
-import { latestResultModelUsage, latestRootModelUsage, normalizeUsage, RunUsage } from '../../src/usage.js'
+import { existsSync } from 'node:fs'
+import { readFile, writeFile } from 'node:fs/promises'
+import { join } from 'node:path'
+
+import {
+  latestResultModelUsage,
+  latestRootModelUsage,
+  normalizeUsage,
+  RunUsage,
+  USAGE_FILE_VARIABLE,
+  writeUsageFile,
+} from '../../src/usage.js'
+import { temporaryDirectory } from '../fixtures/tempdir.js'
 import { projectAgentResult } from '../../src/agent/events.js'
 import { StrandsChatBackend } from '../../src/agent/backend.js'
 import { AgentModelRuntime } from '../../src/model/runtime.js'
@@ -581,5 +593,54 @@ describe('delegated run usage', () => {
       })
     )
     expect(usage.total()?.totalTokens).toBe(15)
+  })
+})
+
+describe('writeUsageFile', () => {
+  const USAGE = { inputTokens: 1200, outputTokens: 300, totalTokens: 1500, cacheReadInputTokens: 40 }
+
+  it('shouldWriteTheUsageAsJsonWhenTheVariableNamesAFile', async () => {
+    const file = join(await temporaryDirectory(), 'nested', 'run.usage.json')
+
+    writeUsageFile(USAGE, { [USAGE_FILE_VARIABLE]: file })
+
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual(USAGE)
+  })
+
+  it('shouldWriteNothingWhenTheVariableIsNotSet', async () => {
+    const file = join(await temporaryDirectory(), 'run.usage.json')
+
+    writeUsageFile(USAGE, {})
+
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('shouldWriteNothingWhenTheTurnReportedNoUsage', async () => {
+    const file = join(await temporaryDirectory(), 'run.usage.json')
+
+    writeUsageFile(undefined, { [USAGE_FILE_VARIABLE]: file })
+
+    expect(existsSync(file)).toBe(false)
+  })
+
+  it('shouldNotThrowWhenTheFileCannotBeWritten', async () => {
+    const blocker = join(await temporaryDirectory(), 'a-file')
+    await writeFile(blocker, 'not a folder')
+
+    expect(() => writeUsageFile(USAGE, { [USAGE_FILE_VARIABLE]: join(blocker, 'x.json') })).not.toThrow()
+  })
+
+  it('shouldWriteTheUsageOfAPrintTurnWhenTheRendererFinishes', async () => {
+    const file = join(await temporaryDirectory(), 'turn.usage.json')
+    vi.stubEnv(USAGE_FILE_VARIABLE, file)
+    const write = vi.spyOn(process.stdout, 'write').mockImplementation(() => true)
+    try {
+      new TurnRenderer().finish(undefined, { inputTokens: 10, outputTokens: 5, totalTokens: 15 })
+    } finally {
+      write.mockRestore()
+      vi.unstubAllEnvs()
+    }
+
+    expect(JSON.parse(await readFile(file, 'utf8'))).toEqual({ inputTokens: 10, outputTokens: 5, totalTokens: 15 })
   })
 })

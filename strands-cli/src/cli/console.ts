@@ -15,7 +15,7 @@ import {
 import { stdin, stdout } from 'node:process'
 import type { ChatEvent } from '../agent/types.js'
 import { graphemes, sanitizeTerminalText } from '../terminal/text.js'
-import { normalizeUsage, RunUsage, type NormalizedUsage } from '../usage.js'
+import { normalizeUsage, RunUsage, writeUsageFile, type NormalizedUsage } from '../usage.js'
 
 const EXIT_WORDS = new Set(['exit', 'quit'])
 const SPINNER_FRAMES = '⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏'
@@ -174,6 +174,7 @@ export class TurnRenderer {
     this.breakStream()
     const reportedUsage = result?.metrics?.latestAgentInvocation?.usage ?? result?.metrics?.accumulatedUsage
     const usage = runUsage ?? (reportedUsage ? normalizeUsage(this.model, reportedUsage) : undefined)
+    writeUsageFile(usage)
     if (usage) {
       const parts: string[] = []
       if (usage.inputTokens !== undefined && usage.outputTokens !== undefined) {
