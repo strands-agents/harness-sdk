@@ -90,8 +90,10 @@ async function loadTurndown(): Promise<typeof TurndownService> {
   }
 }
 
-async function _createTurndownService(): Promise<TurndownService> {
+async function _createConverter(): Promise<(html: string) => string> {
   const Turndown = await loadTurndown()
+  // The first title of the page being converted.
+  let firstTitle = ''
 
   const td = new Turndown({
     headingStyle: 'atx',
@@ -122,8 +124,10 @@ async function _createTurndownService(): Promise<TurndownService> {
         .trim()
       if (!text) return ''
       // A later title, as in a feed, is a heading where it stands.
-      if (_firstTitle) return `\n\n# ${text}\n\n`
-      _firstTitle = text
+      if (firstTitle) return `\n\n# ${text}\n\n`
+      firstTitle = text
+      // A code block reads textContent, so the moved title must not stay in it.
+      element.textContent = ''
       return ''
     },
   })
@@ -163,14 +167,15 @@ async function _createTurndownService(): Promise<TurndownService> {
     },
   })
 
-  return td
+  return (html) => {
+    firstTitle = ''
+    const body = td.turndown(html).trim()
+    return firstTitle ? `# ${firstTitle}\n\n${body}`.trim() : body
+  }
 }
 
-// Cache the configured service so rules are registered once across all calls.
-let _turndownServicePromise: Promise<TurndownService> | null = null
-
-// The first title of the page being converted. turndown converts synchronously, so calls cannot interleave.
-let _firstTitle = ''
+// Cache the converter so rules are registered once across all calls.
+let _converterPromise: Promise<(html: string) => string> | null = null
 
 /**
  * Convert HTML to markdown suitable for a model to read.
@@ -183,12 +188,10 @@ let _firstTitle = ''
  * @returns The converted markdown string, or the original HTML if conversion failed.
  */
 export async function htmlToMarkdown(html: string): Promise<string> {
-  _turndownServicePromise ??= _createTurndownService()
-  const td = await _turndownServicePromise
+  _converterPromise ??= _createConverter()
+  const convert = await _converterPromise
   try {
-    _firstTitle = ''
-    const body = td.turndown(html).trim()
-    const markdown = _firstTitle ? `# ${_firstTitle}\n\n${body}`.trim() : body
+    const markdown = convert(html)
     return markdown ? markdown + '\n' : ''
   } catch (error) {
     logger.warn(`error=<${error}> | html_to_markdown failed, returning raw html`)

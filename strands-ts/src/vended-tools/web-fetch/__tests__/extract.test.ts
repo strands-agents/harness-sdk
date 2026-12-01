@@ -204,6 +204,7 @@ describe('htmlToMarkdown', () => {
     ],
     ['<html><head><title>T</title><body><p>body</p></body></html>', '# T\n\nbody'],
     ['<svg><title>icon</title></svg><p>body</p>', 'body'],
+    ['<pre><code><title>T</title>x</code></pre><p>b</p>', '# T\n\n```\nx\n```\n\nb'],
     [
       '<a href="https://example.com/a" title=\'path C:\\" end\'>link</a>',
       '[link](https://example.com/a "path C:\\\\\\" end")',
