@@ -436,7 +436,12 @@ describe('dev chat part', () => {
   it('shouldOfferTheSkillAndLetOnlyTheStatusSkipThePromptWhenThePartIsBuilt', () => {
     const { part } = setup()
 
-    expect(part.skills.map(({ name }) => name)).toEqual(['strands-evals', 'optimize', 'background-evals', 'auto-optimize'])
+    expect(part.skills.map(({ name }) => name)).toEqual([
+      'strands-evals',
+      'optimize',
+      'background-evals',
+      'auto-optimize',
+    ])
     expect(part.tools.map(({ name, readOnly }) => [name, readOnly === true])).toEqual([
       ['strands_dev_status', true],
       ['strands_dev_session_converter', false],
@@ -1315,7 +1320,8 @@ describe('dev chat tool errors and states', () => {
         recipe: 'none: each automatic run takes the defaults of its plan, which tune only the instructions',
         pastChats: 12,
         choices: { everyTurns: 'a whole number from 0 to 9999' },
-        where: 'Both settings are in /settings, under Strands dev workspace. The recipe is strands-dev/auto-optimize.json.',
+        where:
+          'Both settings are in /settings, under Strands dev workspace. The recipe is strands-dev/auto-optimize.json.',
       })
       expect(sessions.setSettings).not.toHaveBeenCalled()
     })

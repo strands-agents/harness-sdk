@@ -452,7 +452,8 @@ const backfillReply = async (
   }
   if (!run) throw new Error('This chat cannot start auto-optimize now. It starts after the next turns are counted.')
   const chats = await history.pastChats()
-  if (!(await auto.startNow(run))) return 'not started: an optimization runs or its edits wait. Ask again when it is done.'
+  if (!(await auto.startNow(run)))
+    return 'not started: an optimization runs or its edits wait. Ask again when it is done.'
   const every = auto.everyTurns()
   const schedule = every > 0 ? `; the ${every} turns count from its end` : ''
   return `started: a run on all ${chats} past chats goes on in the background${schedule}. It is paid.`

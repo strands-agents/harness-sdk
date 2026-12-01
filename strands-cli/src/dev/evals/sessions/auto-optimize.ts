@@ -103,9 +103,7 @@ const usedMessages = (saved: Record<string, unknown>): UsedChatMessages =>
 const estimate = ({ rollouts, tokens }: AutoOptimizeCost): string =>
   [
     `up to ${rollouts} rollouts`,
-    tokens
-      ? `est. ${evalsTokenText(tokens.low)}–${evalsTokenText(tokens.high)} tokens`
-      : 'no token estimate yet',
+    tokens ? `est. ${evalsTokenText(tokens.low)}–${evalsTokenText(tokens.high)} tokens` : 'no token estimate yet',
   ].join(' · ')
 
 /** The notice once the experiment is made: what it holds, what it cost, and what the optimization may cost. */
@@ -492,8 +490,7 @@ export const autoOptimizeRun =
     workspace,
     history,
     start,
-    recipe = (): Promise<AutoOptimizeRecipe | undefined> =>
-      readAutoOptimizeRecipe(evalsWorkspaceDirectory(workspace)),
+    recipe = (): Promise<AutoOptimizeRecipe | undefined> => readAutoOptimizeRecipe(evalsWorkspaceDirectory(workspace)),
     worker = autoOptimizeWorker(),
     now = (): Date => new Date(),
   }: AutoOptimizeRunOptions): AutoOptimizeRun =>

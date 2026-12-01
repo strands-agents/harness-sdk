@@ -106,7 +106,9 @@ const unattendedRules = (guide: Guide, { name, fewestCases, scoring }: Unattende
     `Past chats: the chats with this agent are Strands CLI sessions, and ${chats} is their <directory>. Use all of ` +
       'them and nothing else.',
     ...(scoring
-      ? [`Scoring: the optimization scores the experiment with ${scoring}. Give the experiment every evaluator that it names.`]
+      ? [
+          `Scoring: the optimization scores the experiment with ${scoring}. Give the experiment every evaluator that it names.`,
+        ]
       : []),
     'Questions: ask none. Nobody reads what you write while you work, and nobody answers. Where the skill asks the ' +
       'developer, take its default, or the choice that keeps the most real requests of the chats.',
@@ -140,7 +142,6 @@ const guideText = (guide: Guide, unattended?: UnattendedConversion): string => {
     Skill.fromFile(folder).instructions,
   ].join('\n\n')
 }
-
 
 const SNAPSHOT = join('snapshots', 'snapshot_latest.json')
 
@@ -187,11 +188,7 @@ const isPrompt = (message: unknown): boolean =>
   message.content.some((block) => isRecord(block) && typeof block.text === 'string') &&
   !message.content.some((block) => isRecord(block) && 'toolResult' in block)
 
-const stageChats = async (
-  chats: string | undefined,
-  used: UsedChatMessages,
-  staging: string
-): Promise<StagedChats> => {
+const stageChats = async (chats: string | undefined, used: UsedChatMessages, staging: string): Promise<StagedChats> => {
   await rm(staging, { recursive: true, force: true })
   await mkdir(staging, { recursive: true })
   const next: Record<string, number> = { ...used }
@@ -206,7 +203,10 @@ const stageChats = async (
     if (start < 0) continue
     const target = snapshotPath(staging, key)
     await mkdir(dirname(target), { recursive: true })
-    await writeFile(target, JSON.stringify({ ...document, data: { ...document.data, messages: messages.slice(start) } }))
+    await writeFile(
+      target,
+      JSON.stringify({ ...document, data: { ...document.data, messages: messages.slice(start) } })
+    )
     next[key] = messages.length
     staged.add(key.split('/')[0]!)
   }

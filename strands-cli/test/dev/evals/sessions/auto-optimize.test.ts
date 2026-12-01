@@ -17,10 +17,7 @@ import {
   type AutoOptimizeWorkerRequest,
 } from '../../../../src/dev/evals/sessions/auto-optimize.js'
 import type { EvalsSessionHost } from '../../../../src/dev/evals/host.js'
-import type {
-  UnattendedConversion,
-  UsedChatMessages,
-} from '../../../../src/dev/evals/sessions/session-converter.js'
+import type { UnattendedConversion, UsedChatMessages } from '../../../../src/dev/evals/sessions/session-converter.js'
 import type { DevChatCommandContext } from '../../../../src/ui/chat/types.js'
 import type { DevWorkspace } from '../../../../src/dev/workspace.js'
 import { temporaryDirectory } from '../../../fixtures/tempdir.js'

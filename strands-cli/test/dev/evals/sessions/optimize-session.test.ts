@@ -1892,7 +1892,12 @@ describe('optimization session', () => {
     })
 
     it('shouldStartTheOptimizerWithTheRecipeAndCountTheTokensOfTheExperimentWithTheRun', async () => {
-      const { sessions, optimizer, turns } = await autoSetup(['--max-iterations', '1', '--proposals-per-iteration', '2'])
+      const { sessions, optimizer, turns } = await autoSetup([
+        '--max-iterations',
+        '1',
+        '--proposals-per-iteration',
+        '2',
+      ])
 
       await turns(['optimize every 5 turns', ...FIVE])
       await vi.waitFor(() => expect(optimizer).toHaveBeenCalled(), { timeout: 5000 })
