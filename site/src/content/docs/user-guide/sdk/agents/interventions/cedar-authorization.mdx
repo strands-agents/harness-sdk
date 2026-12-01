@@ -5,10 +5,13 @@ tags: [safety, interventions, tool-execution]
 sourceLinks:
   - path: strands-py/src/strands/vended_interventions/cedar/cedar_authorization.py
   - path: strands-ts/src/vended-interventions/cedar/cedar.ts
+  - path: strands-rs/strands/src/vended_interventions/cedar/mod.rs
 addedDate: 2026-06-15
 ---
 
-Cedar Authorization evaluates [Cedar](https://cedarpolicy.com) policies before each tool call, giving you declarative, identity-aware access control over agent behavior. It ships as a vended intervention handler in both the Python and TypeScript SDKs.
+Cedar Authorization evaluates [Cedar](https://cedarpolicy.com) policies before each
+tool call, giving you declarative, identity-aware access control over agent behavior.
+It ships as a vended intervention handler.
 
 ## How it works
 
@@ -31,11 +34,15 @@ Permit specific tools and deny everything else:
 <Tabs>
 <Tab label="Python">
 
+Schema generation uses `cedar-for-agents`:
+
 ```python
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization.py:basic_example"
 ```
 </Tab>
 <Tab label="TypeScript">
+
+Schema generation uses `cedar-for-agents`:
 
 ```typescript
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization_imports.ts:basic_example_imports"
@@ -43,13 +50,36 @@ Permit specific tools and deny everything else:
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization.ts:basic_example"
 ```
 </Tab>
+<Tab label="Rust">
+
+Create
+[`CedarAuthorization`](
+  @api/rust/strands/vended_interventions/cedar/struct.CedarAuthorization.html
+)
+with a
+[`CedarAuthorizationConfig`](
+  @api/rust/strands/vended_interventions/cedar/struct.CedarAuthorizationConfig.html
+).
+
+```rust
+--8<-- "user-guide/sdk/agents/interventions/cedar-authorization.rs:basic_example"
+```
+
+</Tab>
 </Tabs>
 
 Cedar uses default-deny semantics. Tools without a matching `permit` statement are automatically blocked.
 
 ## Role-based access control
 
-For multi-tenant agents where each request carries user identity, use <Syntax py="principal_resolver" ts="principalResolver" /> to extract the principal from <Syntax py="invocation_state" ts="invocationState" /> and <Syntax py="context_enricher" ts="contextEnricher" /> to forward role information into Cedar context:
+For multi-tenant agents where each request carries user identity, use <Syntax
+  py="principal_resolver"
+  ts="principalResolver"
+  rs="principal_resolver"
+/>
+to extract the principal from <Syntax py="invocation_state" ts="invocationState" rs="InvocationState" />
+and <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />
+to forward role information into Cedar context:
 
 <Tabs>
 <Tab label="Python">
@@ -66,9 +96,22 @@ For multi-tenant agents where each request carries user identity, use <Syntax py
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization.ts:role_based"
 ```
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/interventions/cedar-authorization.rs:role_based"
+```
+
+</Tab>
 </Tabs>
 
-When <Syntax py="principal_resolver" ts="principalResolver" /> returns <Syntax py="None" ts="undefined" /> (no identity found), the handler denies all tool calls for that request.
+When <Syntax
+  py="principal_resolver"
+  ts="principalResolver"
+  rs="principal_resolver"
+/>
+returns <Syntax py="None" ts="undefined" rs="None" /> (no identity found), the
+handler denies all tool calls for that request.
 
 ## Rate limiting
 
@@ -89,9 +132,23 @@ Cedar policies can reference `context.session.call_count`, which tracks how many
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization.ts:rate_limit"
 ```
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/interventions/cedar-authorization.rs:rate_limit"
+```
+
+</Tab>
 </Tabs>
 
-Call counts persist with the agent's state and survive session reloads. Only successful tool calls increment the counter. Counts are tracked per agent, so when several agents share one handler, each has its own budget. By default, the agents that the `subagent`, `swarm`, and `graph` tools create share the intervention handlers of the agent that calls the tool. A `call_count` limit therefore caps each agent rather than the whole delegation tree. To bound the total, also limit calls to these tools with `call_count`.
+Call counts persist with the agent's state and survive session reloads. Only
+successful tool calls increment the counter. Counts are tracked per agent, so
+when several agents share one handler, each has its own budget. By default,
+agents created through delegation tools share the intervention handlers of the
+agent that calls the tool. This includes `subagent` in every SDK and `swarm` or
+`graph` where those tools are available. A `call_count` limit therefore caps
+each agent rather than the whole delegation tree. To bound the total, also
+limit calls to the delegation tools you enable.
 
 ## Schema validation
 
@@ -112,15 +169,32 @@ Pass your tool definitions to catch policy typos at construction time. The handl
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization.ts:schema_validation"
 ```
 </Tab>
-</Tabs>
+<Tab label="Rust">
 
-Schema validation integrates with the [`cedar-for-agents`](https://github.com/cedar-policy/cedar-for-agents) ecosystem via `@cedar-policy/mcp-schema-generator-wasm` (TypeScript) and `cedar-policy-mcp-schema-generator` (Python).
+The handler generates the validation schema directly from `ToolDefinition`
+values. The tool schema is a JSON value:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+--8<-- "user-guide/sdk/agents/interventions/cedar-authorization.rs:schema_validation"
+```
+
+</Tab>
+</Tabs>
 
 ## Namespaced policies
 
 When using policy generators like [`cedar-agent-policy-builder`](https://github.com/cedar-policy/cedar-for-agents) that produce namespaced Cedar policies (e.g. `Agent::Action::"search"` instead of `Action::"search"`), set the `namespace` option to match:
 
 <Tabs>
+<Tab label="Python">
+
+The `namespace` option is not available.
+
+</Tab>
 <Tab label="TypeScript">
 
 ```typescript
@@ -128,6 +202,13 @@ When using policy generators like [`cedar-agent-policy-builder`](https://github.
 
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization.ts:namespace"
 ```
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/interventions/cedar-authorization.rs:namespace"
+```
+
 </Tab>
 </Tabs>
 
@@ -139,15 +220,13 @@ When `namespace` is set:
 | **Resource** | `Resource::"agent"` | `Agent::Resource::"default"` |
 | **Default principal** | `User::"anonymous"` | `Agent::User::"anonymous"` |
 
-Schema generation also uses the configured namespace, so `tools` and `namespace` work together correctly.
-
-:::note
-The `namespace` option is currently available in the TypeScript SDK only. Python support is planned.
-:::
+Schema generation also uses the configured namespace, so `tools` and
+`namespace` work together correctly.
 
 ## Environment gating
 
-Block tools based on deployment context by forwarding environment metadata through <Syntax py="context_enricher" ts="contextEnricher" />:
+Block tools based on deployment context by forwarding environment metadata
+through <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />:
 
 <Tabs>
 <Tab label="Python">
@@ -164,9 +243,20 @@ Block tools based on deployment context by forwarding environment metadata throu
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization.ts:env_gating"
 ```
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/interventions/cedar-authorization.rs:env_gating"
+```
+
+</Tab>
 </Tabs>
 
-Permit an allowlist of environments rather than denying `"production"`. An allowlist stays fail-closed: when `environment` is missing from <Syntax py="invocation_state" ts="invocationState" />, the enricher's fallback value falls outside the permitted set and the call is denied. A rule that denies `"production"` instead would permit that call, along with any spelling the rule doesn't match exactly: `"Production"`, `"prod"`, `"prod-us-east-1"`.
+Permit an allowlist of environments rather than denying `"production"`. An
+allowlist stays fail-closed: when `environment` is missing from <Syntax py="invocation_state" ts="invocationState" rs="InvocationState" />,
+the enricher's fallback value falls outside the permitted set and the call is
+denied. A rule that denies `"production"` instead would permit that call, along
+with any spelling the rule doesn't match exactly.
 
 ## File-based policies
 
@@ -186,6 +276,13 @@ For production deployments, keep policies in `.cedar` files rather than inline s
 
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization.ts:file_policies"
 ```
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/interventions/cedar-authorization.rs:file_policies"
+```
+
 </Tab>
 </Tabs>
 
@@ -210,6 +307,13 @@ Update policies without restarting your agent process:
 --8<-- "user-guide/sdk/agents/interventions/cedar-authorization.ts:hot_reload"
 ```
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/interventions/cedar-authorization.rs:hot_reload"
+```
+
+</Tab>
 </Tabs>
 
 `reload()` reads fresh policy, entity, and schema files, validates them, and atomically swaps the active policy set. If validation fails, the previous policies remain in effect and the method throws.
@@ -232,20 +336,28 @@ Every authorization request includes a structured context object:
 - `context.input` contains the tool's input arguments, accessible in policies via `context.input.fieldName`
 - `context.session.hour_utc` is auto-populated with the current UTC hour (0-23)
 - `context.session.call_count` tracks per-tool invocation count
-- Additional `context.session` fields come from your <Syntax py="context_enricher" ts="contextEnricher" />
+- Additional `context.session` fields come from your <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />
 
 ## Error handling
 
 Cedar engine failures (malformed policies, evaluation errors) are always fail-closed: the tool call is denied regardless of configuration.
 
-The <Syntax py="on_error" ts="onError" /> option controls what happens when your user-supplied callbacks (<Syntax py="principal_resolver" ts="principalResolver" /> or <Syntax py="context_enricher" ts="contextEnricher" />) raise an exception:
+The <Syntax py="on_error" ts="onError" rs="on_error" /> option controls what
+happens when your user-supplied callbacks
+(<Syntax py="principal_resolver" ts="principalResolver" rs="principal_resolver" />
+or <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />)
+raise an exception:
 
-- `'throw'` (default): re-raises the exception to the caller
-- `'deny'`: treats the callback failure as a denial (fail-closed)
-- `'proceed'`: allows the tool call despite the callback error (fail-open)
+- <Syntax py="'throw'" ts="'throw'" rs="OnError::Throw" /> (default): re-raises the exception to the caller
+- <Syntax py="'deny'" ts="'deny'" rs="OnError::Deny" />: treats the callback failure as a denial (fail-closed)
+- <Syntax py="'proceed'" ts="'proceed'" rs="OnError::Proceed" />: allows the tool call despite the callback error (fail-open)
 
 :::caution[Fail-open on callback errors]
-With `'proceed'`, any exception from <Syntax py="principal_resolver" ts="principalResolver" /> or <Syntax py="context_enricher" ts="contextEnricher" /> lets the tool call run without a Cedar authorization check. Don't use it when your agent relies on Cedar to enforce access. To block the tool call instead of failing the invocation, use `'deny'`.
+With <Syntax py="'proceed'" ts="'proceed'" rs="OnError::Proceed" />, any exception from <Syntax py="principal_resolver" ts="principalResolver" rs="principal_resolver" />
+or <Syntax py="context_enricher" ts="contextEnricher" rs="context_enricher" />
+lets the tool call run without a Cedar authorization check. Don't use it when
+your agent relies on Cedar to enforce access. To block the tool call instead of
+failing the invocation, use <Syntax py="'deny'" ts="'deny'" rs="OnError::Deny" />.
 :::
 
 ## Installation
@@ -266,6 +378,13 @@ npm install @strands-agents/sdk
 ```
 
 Cedar support is included in the core package via `@cedar-policy/mcp-schema-generator-wasm`.
+</Tab>
+<Tab label="Rust">
+
+```bash
+cargo add strands --features cedar
+```
+
 </Tab>
 </Tabs>
 

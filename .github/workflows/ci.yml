@@ -74,6 +74,7 @@ jobs:
               - 'shared/model-info.json'
               - 'Cargo.toml'
               - 'Cargo.lock'
+              - 'rust-toolchain.toml'
               - 'deny.toml'
               - 'rustfmt.toml'
               - 'clippy.toml'
@@ -147,7 +148,7 @@ jobs:
   docs:
     name: Docs
     needs: detect-changes
-    if: needs.detect-changes.outputs.docs == 'true' || needs.detect-changes.outputs.python == 'true' || needs.detect-changes.outputs.typescript == 'true'
+    if: needs.detect-changes.outputs.docs == 'true' || needs.detect-changes.outputs.python == 'true' || needs.detect-changes.outputs.typescript == 'true' || needs.detect-changes.outputs.rust == 'true'
     uses: ./.github/workflows/docs-ci.yml
     permissions:
       contents: read

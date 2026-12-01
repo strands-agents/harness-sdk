@@ -3,7 +3,7 @@
 This document provides guidance for AI agents working on the Strands Agents documentation site (the `site/` directory). For human contributor guidelines, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Purpose and Scope
-This directory contains the documentation site for Strands Agents, providing guides on how to develop with the SDK in both Python and TypeScript.
+This directory contains the documentation site for Strands Agents, providing guides for the Python, TypeScript, and Rust SDKs.
 
 **AGENTS.md** contains agent-specific repository information including:
 - Directory structure with summaries of what is included in each directory
@@ -64,10 +64,11 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── external-docs.config.json    # Upstream refs plus site-owned routes and navigation
 ├── SITE-ARCHITECTURE.md          # Detailed Astro/Starlight customizations
 ├── .build/
-│   ├── api-docs/                 # Generated Python and TypeScript API reference
+│   ├── api-docs/                 # Generated Python and TypeScript API references
 │   ├── external-docs/
 │   │   ├── strands-box/          # Generated imported Box docs (not committed)
 │   │   └── strands-decider/      # Generated imported Decider docs (not committed)
+│   ├── rustdoc-target/           # Cargo target for Rust API generation
 │   └── samples/pages/            # Generated sample guides (not committed)
 ├── src/                          # Astro source files
 │   ├── components/               # Custom Astro components
@@ -96,6 +97,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │       ├── api/
 │   │       │   ├── python/
 │   │       │   │   └── _generated/   # Symlink to .build/api-docs/python
+│   │       │   ├── rust/
+│   │       │   │   └── index.mdx     # Landing page for the embedded rustdoc reference
 │   │       │   └── typescript/
 │   │       │       └── _generated/   # Symlink to .build/api-docs/typescript
 │   │       ├── assets/
@@ -120,6 +123,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── plugins/                  # Remark/Rehype plugins
 │   ├── styles/                   # Global styles
 │   └── util/                     # Utility functions
+├── public/
+│   └── docs/api/rust/reference/  # Generated rustdoc HTML (not committed)
 ├── astro.config.mjs              # Astro configuration
 ├── package.json                  # Node.js dependencies and scripts
 ├── tsconfig.json                 # TypeScript configuration
@@ -127,8 +132,11 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── NOTICE
 ├── README.md
 ├── overrides/                    # Legacy MkDocs overrides (being migrated)
+├── rust-snippets/                # Cargo crate that compiles page-adjacent Rust snippets
 ├── scripts/                      # Build and utility scripts
 │   ├── content-ref-overrides.ts  # Validate production source overrides and split them by importer
+│   ├── api-generation-rust.ts    # Generate the embedded rustdoc API reference
+│   ├── rust-api-links.ts         # Validate Rust API links against rustdoc output
 │   ├── catalog/                  # Catalog stats refresh
 │   ├── external-docs/            # External Markdown import
 │   └── samples/                  # Import samples metadata and guides at build time
@@ -147,6 +155,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 
 - Python 3.10+
 - Node.js 22+, npm
+- Rust 1.96+ for validating Rust documentation snippets and generating the
+  embedded API reference
 
 #### Setup and Installation
 
@@ -186,9 +196,20 @@ From `site/`:
 ```bash
 npm run format        # apply formatting fixes
 npm run check         # check formatting, build, check types, and run tests
+npm run typecheck:snippets # validate TypeScript and Rust documentation snippets
 ```
 
 CI enforces these checks.
+
+When a Rust workspace dependency or a dependency in `rust-snippets/Cargo.toml`
+changes, refresh and commit the site-owned lockfile:
+
+```bash
+cargo update --manifest-path rust-snippets/Cargo.toml
+```
+
+A normal local build can omit the embedded Rust reference when `cargo` is not
+installed. Run `npm run build:all` to generate and validate every SDK reference.
 
 ## Coding Patterns and Best Practices
 
@@ -224,7 +245,9 @@ For the underlying Astro/Starlight implementation (the snippets plugin, custom c
 ## Additional Resources
 
 - [TypeScript Handbook](https://www.typescriptlang.org/docs/handbook/intro.html)
+- [The Rust Programming Language](https://doc.rust-lang.org/book/)
 - [TSDoc Reference](https://tsdoc.org/)
 - [Conventional Commits](https://www.conventionalcommits.org/)
 - [Strands Agents Documentation](https://strandsagents.com/)
 - [TypeScript SDK](../strands-ts/)
+- [Rust SDK](../strands-rs/)

@@ -37,6 +37,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
+
       - name: Check formatting
         run: npm run format:check
 
