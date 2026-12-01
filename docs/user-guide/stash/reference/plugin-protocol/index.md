@@ -1,6 +1,6 @@
 A plugin is a program that serves one store as a Stash source. You write it in any language, and keep it in your own repository. Stash starts it, and sends it requests over the plugin protocol. The [configuration reference](/docs/user-guide/stash/reference/configuration/index.md#plugin) tells how a user adds a plugin to a mount.
 
-The [Python SDK](https://github.com/strands-agents/stash/tree/c387469588bbe961f58ead57252f750336ac601d/integrations/plugin-sdk/python) speaks this protocol for you. Read on to write a plugin in another language.
+The [Python SDK](https://github.com/strands-agents/stash/tree/d2de98fba4345284281092560f797ddce5f58e86/integrations/plugin-sdk/python) speaks this protocol for you. Read on to write a plugin in another language.
 
 ## Transport
 

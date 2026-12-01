@@ -20,7 +20,7 @@ The smallest Gemma 4 v1 checkpoint: a LoRA adapter on `google/gemma-4-E2B-it` pl
 | Held-out code tasks (n=1,996) | 0.773 |
 | GPU memory (bf16) | ~9 GB |
 
-Decision Index was measured before the E2B attention fix; multi-question yes/no answers went through a faulty GPU kernel, so that figure may be off. Single-question numbers (JevBench, internal sets) are unaffected. Full per-skill results: [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/evaluation/results.md).
+Decision Index was measured before the E2B attention fix; multi-question yes/no answers went through a faulty GPU kernel, so that figure may be off. Single-question numbers (JevBench, internal sets) are unaffected. Full per-skill results: [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/40b78d3ae08798144cc74362e34b2a837c6e729c/evaluation/results.md).
 
 ## Run it
 

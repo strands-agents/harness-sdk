@@ -9,17 +9,31 @@ Run Stash beside your agent in the same Amazon Bedrock AgentCore Runtime session
 
 ## 1\. Install Stash
 
-Install pinned releases of the Stash CLI and the Strands memory manager when you build the agent image:
+Every Runtime integration needs the Stash CLI. Install its published Linux binary when you build the agent image. The npm package requires Node.js 18 or later:
 
 ```dockerfile
 ARG STASH_CLI_VERSION
+RUN npm install --global "@strands-agents/stash@${STASH_CLI_VERSION}"
+```
+
+Python images can instead install the wheel from PyPI:
+
+```dockerfile
+ARG STASH_CLI_VERSION
+RUN python -m pip install "strands-stash==${STASH_CLI_VERSION}"
+```
+
+Both packages install the same `stash` command. Use one of them. The published Linux binaries require glibc 2.17 or later; the Runtime examples use Linux ARM64 images based on Amazon Linux 2023.
+
+If the application constructs a Strands agent, also install the published Python memory-manager integration:
+
+```dockerfile
 ARG STASH_MEMORY_MANAGER_VERSION
-RUN npm install --global "@strands-agents/stash@${STASH_CLI_VERSION}" \
- && python -m pip install \
+RUN python -m pip install \
       "strands-stash-memory-manager==${STASH_MEMORY_MANAGER_VERSION}"
 ```
 
-Pin both versions with the other application dependencies.
+Pass `StrandsStash` to the agent as shown below. A harness integration instead uses `stash attach` and `stash mcp`; it does not need the Python memory-manager package. Pin each package with the other application dependencies.
 
 ## 2\. Configure durable storage
 

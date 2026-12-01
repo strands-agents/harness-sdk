@@ -1,6 +1,6 @@
 [Strands Box](https://strandsagents.com/box/) lets you run an agent in a contained sandbox, where you control which files, network hosts, and commands it can reach. This page tells how to give an agent running in a box access to a Stash mount.
 
-![Stash with Strands Box. The agent and its hooks run in the box sandbox. They reach Stash only by running the stash command, and the Box policy checks each command. Other commands stop there. The Stash daemon runs outside the box, holds the credentials, and calls the sources. The daemon writes the mount point, and the box grants the agent read access to it.](https://raw.githubusercontent.com/strands-agents/stash/c387469588bbe961f58ead57252f750336ac601d/docs/user/images/stash-in-a-box.svg)
+![Stash with Strands Box. The agent and its hooks run in the box sandbox. They reach Stash only by running the stash command, and the Box policy checks each command. Other commands stop there. The Stash daemon runs outside the box, holds the credentials, and calls the sources. The daemon writes the mount point, and the box grants the agent read access to it.](https://raw.githubusercontent.com/strands-agents/stash/d2de98fba4345284281092560f797ddce5f58e86/docs/user/images/stash-in-a-box.svg)
 
 ## Before you start
 
@@ -30,18 +30,33 @@ Box’s hook import does not bring in the hooks of a global attach (`stash attac
 
 This guide uses `--no-mcp`, which attaches in [CLI mode](/docs/user-guide/stash/guides/attachment-modes/index.md#cli-mode). The agent and its hooks then reach Stash only through the `stash` command. So a single Box policy on that command governs everything the agent does with Stash, including its searches, its notes, and the turns its hooks send.
 
-## Run the agent
+## Create your profile
 
-A Box profile sets which agent runs in a box, its model provider, and the tools it can use. See the [Box quickstart](https://strandsagents.com/docs/user-guide/box/quickstart/) to learn more. A pack adds a program or a setting to a profile. The `@box/stash` pack is a tool pack that lets the agent and its hooks run the `stash` CLI in the box. The Stash daemon stays on your machine, outside the box, and the tool connects to it.
+A Box profile sets which agent runs in a box, its model provider, and the tools it can use. See the [Box quickstart](https://strandsagents.com/docs/user-guide/box/quickstart/) to learn more. The profile needs a tool pack that lets the agent and its hooks run the `stash` CLI in the box. The Stash daemon stays on your machine, outside the box, and the tool connects to it.
 
-Make a profile with the pack, then run it from the project. This example uses Amazon Bedrock as the model provider:
+The [example `stash` pack](https://github.com/strands-agents/stash/blob/d2de98fba4345284281092560f797ddce5f58e86/examples/agentcore-runtime/strands-sdk-box/box/packs/stash/pack.toml) does this. To install it as one of your own packs, download it into your Box packs folder:
 
 ```bash
-box profile create claude-stash --with claude,bedrock,@box/stash
-box run claude-stash
+mkdir -p ~/.strands/box/packs/stash
+curl -fsSL -o ~/.strands/box/packs/stash/pack.toml \
+  https://raw.githubusercontent.com/strands-agents/stash/d2de98fba4345284281092560f797ddce5f58e86/examples/agentcore-runtime/strands-sdk-box/box/packs/stash/pack.toml
 ```
 
-For Codex, use `--with codex,bedrock-mantle,@box/stash`. Codex runs the project’s hooks only after you trust the project and the hooks.
+Then make a profile with the pack. This example uses Amazon Bedrock as the model provider:
+
+```bash
+box profile create claude-stash --with claude,bedrock,stash
+```
+
+For Codex, use `--with codex,bedrock-mantle,stash`. Codex runs the project’s hooks only after you trust the project and the hooks.
+
+## Run the agent
+
+Run the profile from the project:
+
+```bash
+box run claude-stash
+```
 
 ## Limit the agent to one mount
 
@@ -87,13 +102,13 @@ The policy permits `stash search`, `status`, `tool list`, `tool call`, `note sav
 
 ## Run in AgentCore Runtime
 
-The [Strands SDK in a Box sample](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/examples/agentcore-runtime/strands-sdk-box/README.md) runs a Python Strands agent in a box on AgentCore Runtime. A trusted handler serves the mount outside the box. The box policy limits the agent to `stash search` and the hooks on one mount.
+The [Strands SDK in a Box sample](https://github.com/strands-agents/stash/blob/d2de98fba4345284281092560f797ddce5f58e86/examples/agentcore-runtime/strands-sdk-box/README.md) runs a Python Strands agent in a box on AgentCore Runtime. A trusted handler serves the mount outside the box. The box policy limits the agent to `stash search` and the hooks on one mount.
 
 ## Troubleshoot
 
 | What you see | What to do |
 | --- | --- |
-| `box: skipped tool stash (@box/stash): stash is not on PATH` | Make sure that `stash` is installed and on your `PATH` |
+| `box: skipped tool stash (stash): stash is not on PATH` | Make sure that `stash` is installed and on your `PATH` |
 | A hook fails with `EPERM` and `posix_spawn '/bin/sh'` | Run `stash attach ops --no-mcp` again |
 | `no mount "ops" is being served` | Start the daemon, then run `box run` again |
 | Codex runs no hook | Trust the project, then choose **Trust all and continue** at **Hooks need review** |

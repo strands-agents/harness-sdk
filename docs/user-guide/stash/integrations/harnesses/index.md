@@ -44,7 +44,7 @@ stash detach --global   # the harness homes
 
 ## Let the agent set it up
 
-The repository has agent skills in [`skills/`](https://github.com/strands-agents/stash/tree/c387469588bbe961f58ead57252f750336ac601d/skills). They work in Claude Code, Codex, and Kiro:
+The repository has agent skills in [`skills/`](https://github.com/strands-agents/stash/tree/d2de98fba4345284281092560f797ddce5f58e86/skills). They work in Claude Code, Codex, and Kiro:
 
 -   `/stash-setup` installs Stash, writes the mount config, creates the mount, and attaches your folder.
 -   `/stash-import-mcp-servers` moves the MCP servers that your harness uses into the mount.
