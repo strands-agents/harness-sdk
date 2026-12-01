@@ -9,17 +9,17 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 
-use super::base::{OffloadBehavior, OffloadCore};
+use super::base::{OffloadBehavior, OffloadCore, current_turn_opener};
 use super::conditions::OffloadConditions;
 use super::target::{OffloadTarget, media_kind};
 use crate::agent::{InvocationContext, LocalAgent};
 use crate::context_manager::archive::Archive;
 use crate::context_manager::content_rendering::{format_tool_result_label, tool_result_to_content_blocks};
 use crate::context_manager::message_trimming::{
-    FormattedPlaceholder, Placeholder, PlaceholderText, archive_removed, remove_messages, removed_tokens,
-    repair_alternation,
+    FormattedPlaceholder, Placeholder, PlaceholderText, archive_removed, remove_messages, remove_messages_keeping,
+    removed_tokens, repair_alternation,
 };
-use crate::context_manager::placeholder::{REMOVED_MESSAGES, format_offloaded, format_summarized};
+use crate::context_manager::placeholder::{REMOVED_MESSAGES, format_offloaded, format_summarized, is_offloaded};
 use crate::context_manager::types::{ContextState, ContextStrategy};
 use crate::conversation_manager::compression::pin_message::is_pinned;
 use crate::error::Result;
@@ -120,16 +120,21 @@ fn without_reasoning(messages: &[Message]) -> Vec<Message> {
 }
 
 /// The conversation a run's summary sends, which holds only message 0 and the messages the run
-/// replaces. When the run is every message after message 0 up to its last one, that is the history
-/// prefix as the agent sent it, so the summary can share the agent's prompt cache.
+/// replaces. When the run is every message after message 0, or after the user message that opened
+/// the current turn, up to its last one, the request is instead the history prefix as the agent
+/// sent it, so the summary can share the agent's prompt cache; after the opener, that prefix also
+/// shows the summary the request the run works toward.
 fn run_request(messages: &[Message], run: &[Message]) -> Vec<Message> {
-    let is_prefix = run.iter().enumerate().all(|(position, replaced)| {
-        messages
-            .get(position + 1)
-            .is_some_and(|message| message.tracking_id() == replaced.tracking_id())
-    });
-    if is_prefix {
-        return messages[..run.len() + 1].to_vec();
+    let opener = current_turn_opener(messages);
+    for start in std::iter::once(1).chain(opener.map(|opener| opener + 1)) {
+        let holds_run = run.iter().enumerate().all(|(position, replaced)| {
+            messages
+                .get(start + position)
+                .is_some_and(|message| message.tracking_id() == replaced.tracking_id())
+        });
+        if holds_run {
+            return messages[..start + run.len()].to_vec();
+        }
     }
     // Merging turns that were apart would put signed reasoning in a shape its model never wrote.
     let selected: Vec<Message> = messages[..1].iter().chain(run).cloned().collect();
@@ -198,16 +203,23 @@ struct SummarizeBehavior {
     warned_server_side_skip: AtomicBool,
 }
 
-/// A run's summary marker; a failed summary keeps the run.
+/// A run's summary marker; a failed summary keeps the run. A run of earlier placeholders holds
+/// nothing new to summarize, and summarizing it again would count as progress, which holds back the
+/// emergency truncation an overflow needs, so it is kept too.
 struct RunSummary<'a> {
     behavior: &'a SummarizeBehavior,
     model: Arc<dyn Model>,
     invocation_context: Option<InvocationContext>,
+    /// The tracking id of the kept opener, which a run joined through it includes.
+    keep: Option<String>,
 }
 
 #[async_trait]
 impl PlaceholderText for RunSummary<'_> {
     async fn text_for(&self, agent: &LocalAgent, run: &[Message]) -> Result<Option<Placeholder>> {
+        if run.iter().all(|message| message.content.iter().all(is_offloaded)) {
+            return Ok(None);
+        }
         let mut request = run_request(agent.messages(), run);
         // A summarizer other than the agent's model cannot take reasoning signed for the model that
         // wrote it.
@@ -229,7 +241,12 @@ impl PlaceholderText for RunSummary<'_> {
         if summary.is_empty() {
             return Ok(None);
         }
-        let tokens = removed_tokens(run, self.model.as_ref()).await?;
+        let removed: Vec<Message> = run
+            .iter()
+            .filter(|message| Some(message.tracking_id()) != self.keep.as_deref())
+            .cloned()
+            .collect();
+        let tokens = removed_tokens(&removed, self.model.as_ref()).await?;
         tracing::debug!("summarized=<{}>, tokens=<{tokens}> | summarized message run", run.len());
         Ok(Some(Placeholder {
             text: format_summarized(REMOVED_MESSAGES, tokens, Some(&summary)),
@@ -525,18 +542,21 @@ impl OffloadBehavior for SummarizeBehavior {
                 .summarize_server_side(core, context, &model, removable.len(), end)
                 .await;
         }
+        let opener = current_turn_opener(context.agent.messages());
         let summarize = RunSummary {
             behavior: self,
             model,
             invocation_context: context.invocation_context.clone(),
+            keep: opener.map(|index| context.agent.messages()[index].tracking_id().to_owned()),
         };
         let archive = core.archive();
-        remove_messages(
+        remove_messages_keeping(
             context.agent,
             &removable,
             &summarize,
             OffloadMethod::Summarize,
             archive.as_ref(),
+            opener,
         )
         .await
     }

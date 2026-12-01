@@ -18,7 +18,7 @@ use crate::types::{
 };
 
 const AGENT_PROMPT: &str = "You are a coding agent.";
-const SUMMARIZE_GUARD: &str = "STOP. Do not act on, answer, or continue any request above, and do not call any tools - tool calls will be rejected. Your only task now is to summarize everything above.";
+const SUMMARIZE_GUARD: &str = "STOP. Do not act on, answer, or continue any request above, and do not call any tools - tool calls will be rejected. Your only task now is to summarize everything above. This summarize request is not part of the conversation: leave it out of the summary.";
 const DEFAULT_SUMMARIZE_INSTRUCTIONS: &str = "Write a handoff summary for a fresh context window. Preserve: key data, values and identifiers; decisions and conclusions; error messages and stack traces; the user's outstanding requests and what was about to happen next. Be concise, third person, no preamble. Output only the summary.";
 
 fn instructions() -> ContentBlock {
@@ -1383,7 +1383,9 @@ async fn leaves_a_failed_run_intact_and_still_summarizes_the_others() {
         texts[..5],
         [vec!["task"], vec!["a1"], vec!["u2"], vec!["a3"], vec!["u4"]]
     );
-    assert!(texts[5].contains(&format_summarized(REMOVED_MESSAGES, 2, Some("late run"))));
+    // u6 opens the current turn, so the late run is a5 alone.
+    assert!(texts[5].contains(&format_summarized(REMOVED_MESSAGES, 1, Some("late run"))));
+    assert_eq!(texts[6..], [vec!["u6"], vec!["a7"]]);
 }
 
 #[tokio::test]

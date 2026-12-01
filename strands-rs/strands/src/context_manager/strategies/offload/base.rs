@@ -35,7 +35,7 @@ use crate::logging::warn_once;
 use crate::models::model_proxy::ModelProxy;
 use crate::models::tool_references::holds_tool_reference;
 use crate::models::{CountTokensOptions, is_js_whitespace};
-use crate::types::{ContentBlock, Message, OffloadMethod, Role, TextBlock, ToolResultBlock};
+use crate::types::{ContentBlock, JsonObject, JsonValue, Message, OffloadMethod, Role, TextBlock, ToolResultBlock};
 
 /// How one offload method replaces a block and removes whole messages.
 #[async_trait]
@@ -267,8 +267,10 @@ impl OffloadCore {
     }
 
     /// Messages outside `preserve_recent` and larger than `block_threshold`, excluding message 0,
-    /// pinned messages, and messages whose tool partner is protected, since removing a message
-    /// removes its partner too.
+    /// the user message that opened the current turn, pinned messages, and messages whose tool
+    /// partner is protected, since removing a message removes its partner too. Removing the current
+    /// turn's opener would leave the request the agent is working on only in an assistant-voiced
+    /// summary, and the agent can then answer an earlier request instead.
     ///
     /// # Errors
     ///
@@ -277,13 +279,17 @@ impl OffloadCore {
         let messages = agent.messages();
         let unprotected = self.unprotected_matches(messages, &build_tool_name_map(messages));
         let unprotected_set: HashSet<usize> = unprotected.iter().copied().collect();
+        let opener = current_turn_opener(messages);
         let removable: Vec<usize> = unprotected
             .into_iter()
             .filter(|&index| {
                 index != 0
+                    // The last message is never removed, so it is left to the existing checks.
+                    && (Some(index) != opener || index == messages.len() - 1)
                     && collect_removable_with_pair(messages, index)
                         .iter()
                         .all(|removed| unprotected_set.contains(removed))
+                    && !pairs_with_opener(messages, index, opener)
             })
             .collect();
         let Some(threshold) = self.conditions.threshold_tokens(agent) else {
@@ -452,7 +458,8 @@ const EMERGENCY_REMOVAL_RATIO: f64 = 0.2;
 
 /// The last-resort strategy the context manager appends: when the window still overflows after
 /// every configured strategy, it drops the oldest 20% of the messages after message 0, ignoring
-/// pins so an all-pinned overflow is still recoverable (`EmergencyTruncateStrategy`).
+/// pins so an all-pinned overflow is still recoverable, but keeping the user message that opened
+/// the current turn (`EmergencyTruncateStrategy`).
 #[derive(Debug, Default)]
 pub struct EmergencyTruncateStrategy;
 
@@ -470,12 +477,6 @@ impl ContextStrategy for EmergencyTruncateStrategy {
         "offload:emergency-truncate"
     }
 
-    #[allow(
-        clippy::cast_possible_truncation,
-        clippy::cast_sign_loss,
-        clippy::cast_precision_loss,
-        reason = "message counts are small"
-    )]
     async fn apply(&self, context: &mut ContextState<'_>) -> Result<bool> {
         let length = context.agent.messages().len();
         if length <= 3 {
@@ -494,35 +495,128 @@ impl ContextStrategy for EmergencyTruncateStrategy {
                 return Ok(false);
             }
         }
-        let removable: Vec<usize> = (1..length).collect();
-        let mut remove_count = ((removable.len() as f64 * EMERGENCY_REMOVAL_RATIO).floor() as usize).max(1);
-        // Cut just before an assistant message, which holds no tool result to orphan and never
-        // merges into message 0.
-        let next_is_assistant = removable
-            .get(remove_count)
-            .is_some_and(|&index| context.agent.messages()[index].role == Role::Assistant);
-        if !next_is_assistant {
-            remove_count += 1;
+        let opener = current_turn_opener(context.agent.messages());
+        if truncate(context, opener).await? {
+            return Ok(true);
         }
-        let to_remove = &removable[..remove_count.min(removable.len())];
-        let text_for = FormattedPlaceholder::new(format_elided);
-        let archive = context.archive.clone();
-        if !remove_messages(
-            context.agent,
-            to_remove,
-            &text_for,
-            OffloadMethod::Truncate,
-            archive.as_ref(),
-        )
-        .await?
+        if context.overflow
+            && let Some(opener) = opener
         {
-            return Ok(false);
+            tracing::warn!(
+                "opener_index=<{opener}> | nothing is left to remove besides the current request, the last message and earlier placeholders | keeping the request"
+            );
         }
-        repair_alternation(context.agent.messages_mut());
-        Ok(true)
+        Ok(false)
     }
+}
+
+/// Elides the oldest fifth of the messages, keeping message 0, the `opener` and the last message.
+#[allow(
+    clippy::cast_possible_truncation,
+    clippy::cast_sign_loss,
+    clippy::cast_precision_loss,
+    reason = "message counts are small"
+)]
+async fn truncate(context: &mut ContextState<'_>, opener: Option<usize>) -> Result<bool> {
+    let messages = context.agent.messages();
+    let mut remove_count = (((messages.len() - 1) as f64 * EMERGENCY_REMOVAL_RATIO).floor() as usize).max(1);
+    // With an opener kept, a message of only placeholders would come back as a fresh marker, so it
+    // is skipped.
+    let removable: Vec<usize> = (1..messages.len())
+        .filter(|&index| {
+            Some(index) != opener
+                && !pairs_with_opener(messages, index, opener)
+                && (opener.is_none() || !messages[index].content.iter().all(is_offloaded))
+        })
+        .collect();
+    if removable.len() <= remove_count {
+        return Ok(false);
+    }
+    // Cut just before an assistant message, which holds no tool result to orphan and never merges
+    // into message 0.
+    if messages[removable[remove_count]].role != Role::Assistant {
+        remove_count += 1;
+    }
+    let text_for = FormattedPlaceholder::new(format_elided);
+    let archive = context.archive.clone();
+    if !remove_messages(
+        context.agent,
+        &removable[..remove_count],
+        &text_for,
+        OffloadMethod::Truncate,
+        archive.as_ref(),
+    )
+    .await?
+    {
+        return Ok(false);
+    }
+    repair_alternation(context.agent.messages_mut());
+    Ok(true)
+}
+
+/// The `metadata.custom` key set on the user message a caller's prompt became.
+pub(crate) const TURN_OPENER_KEY: &str = "turn_opener";
+
+/// Whether `message` is a user message holding no tool result, which is what a caller's prompt
+/// becomes.
+fn is_request(message: &Message) -> bool {
+    message.role == Role::User
+        && !message
+            .content
+            .iter()
+            .any(|block| matches!(block, ContentBlock::ToolResult(_)))
+}
+
+/// Whether `message` is marked as the opener of a turn (`isTurnOpener`).
+pub(crate) fn is_turn_opener(message: &Message) -> bool {
+    message
+        .metadata
+        .as_ref()
+        .and_then(|metadata| metadata.custom.as_ref())
+        .and_then(|custom| custom.get(TURN_OPENER_KEY))
+        == Some(&JsonValue::Bool(true))
+}
+
+/// Marks the last user message in `messages` that holds no tool result as the turn's opener
+/// (`markTurnOpener`). Messages the SDK adds later in the turn, such as a structured output
+/// prompt, are not marked. A prompt an `AfterInvocationEvent` resume adds goes through
+/// `BeforeInvocationEvent` again, so it takes the mark.
+pub(crate) fn mark_turn_opener(messages: &mut [Message]) {
+    let Some(message) = messages.iter_mut().rev().find(|message| is_request(message)) else {
+        return;
+    };
+    let mut metadata = message.metadata.take().unwrap_or_default();
+    metadata
+        .custom
+        .get_or_insert_with(JsonObject::new)
+        .insert(TURN_OPENER_KEY.to_owned(), JsonValue::Bool(true));
+    message.metadata = Some(metadata);
+}
+
+/// The index of the user message that opened the current turn (`currentTurnOpener`).
+///
+/// That is the last message the agent marked as a turn's opener. A history holding no mark, such
+/// as one restored from a session saved before marks existed, falls back to the last user message
+/// holding no tool result. `None` when the opener is message 0, which is protected already, or
+/// when there is none.
+pub(crate) fn current_turn_opener(messages: &[Message]) -> Option<usize> {
+    if let Some(marked) = messages.iter().rposition(is_turn_opener) {
+        return Some(marked).filter(|&index| index > 0);
+    }
+    messages.iter().rposition(is_request).filter(|&index| index > 0)
+}
+
+/// Whether the message at `index` is the opener's tool partner. A prompt that follows a tool
+/// result can be merged into it, so the opener can hold a tool result whose tool use precedes it,
+/// and removing that tool use would orphan the result.
+fn pairs_with_opener(messages: &[Message], index: usize, opener: Option<usize>) -> bool {
+    opener.is_some_and(|opener| collect_removable_with_pair(messages, index).contains(&opener))
 }
 
 #[cfg(test)]
 #[path = "tests.rs"]
 mod tests;
+
+#[cfg(test)]
+#[path = "current_turn_opener_tests.rs"]
+mod current_turn_opener_tests;
