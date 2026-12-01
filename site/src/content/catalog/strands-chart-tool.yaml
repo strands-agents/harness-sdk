@@ -4,6 +4,8 @@ integrationType: tool
 languages:
   python:
     package: strands-chart-tool
+  typescript:
+    package: strands-chart-tool
 github: https://github.com/AditHash/strands-chart-tool
 docsUrl: https://github.com/AditHash/strands-chart-tool#use-with-a-strands-agent
 addedDate: 2026-12-01
