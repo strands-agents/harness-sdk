@@ -421,7 +421,7 @@ describe('dev startup screen', () => {
               onConfirm: resolve,
               onCancel: resolve,
             }),
-            'Strands dev workspace'
+            'Strands Dev'
           )
         })
         return false
@@ -598,7 +598,7 @@ describe('workspace Settings', () => {
       await dev.submit('/settings')
       expect(dev.getSnapshot().panel?.filters).toContainEqual({
         id: 'settings:Workspace',
-        label: 'Strands dev workspace',
+        label: 'Strands Dev',
       })
       await dev.activatePanelRow({ label: '', description: '', value: 'settings:Workspace' })
       expect(dev.getSnapshot().panel?.rows).toEqual(

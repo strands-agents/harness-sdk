@@ -2762,7 +2762,7 @@ export class ChatController implements ChatControllerApi {
   private _openSettingsCategory(value: string, replace = false): boolean {
     const category =
       value === 'settings:Workspace' && this._workspaceAction && this._runtime.devWorkspace
-        ? { id: 'Workspace' as const, label: 'Strands dev workspace' }
+        ? { id: 'Workspace' as const, label: 'Strands Dev' }
         : SETTINGS_CATEGORIES.find(({ id }) => value === `settings:${id}`)
     if (!category) {
       return false

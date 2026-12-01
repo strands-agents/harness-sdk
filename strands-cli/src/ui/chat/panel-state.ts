@@ -199,7 +199,7 @@ function formatDate(value: string): string {
 export function settingsCategoryFilters(includeWorkspace = false): ChatPanelFilter[] {
   return [
     ...SETTINGS_CATEGORIES.map(({ id, label }) => ({ id: `settings:${id}`, label })),
-    ...(includeWorkspace ? [{ id: 'settings:Workspace', label: 'Strands dev workspace' }] : []),
+    ...(includeWorkspace ? [{ id: 'settings:Workspace', label: 'Strands Dev' }] : []),
   ]
 }
 
