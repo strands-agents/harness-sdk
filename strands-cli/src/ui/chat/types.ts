@@ -86,6 +86,8 @@ export interface DevChatCommandContext {
 export interface DevChatTurnEnd {
   /** What the developer sent, as the chat shows it. */
   readonly prompt: string
+  /** The tools that the agent called in the turn, by name. */
+  readonly tools?: readonly string[]
 }
 
 export interface DevChatPanelProps {

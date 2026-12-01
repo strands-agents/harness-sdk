@@ -270,6 +270,16 @@ describe('auto-optimize every N turns', () => {
     expect(run).not.toHaveBeenCalled()
   })
 
+  it('shouldNotCountTheTurnsOfASlashCommandWorkflowThatCallTheDevTools', async () => {
+    const { auto, run } = await counting(5)
+
+    for (const tools of [['strands_dev_single_select'], ['strands_dev_run_background', 'bash']])
+      await auto.turnEnded({ prompt: 'approve', tools }, run)
+    await auto.turnEnded({ prompt: 'what is the refund window?', tools: ['lookup_order'] }, run)
+
+    expect(await auto.status()).toMatchObject({ turnsSince: 1 })
+  })
+
   it('shouldCountNothingAndWriteNothingWhileItIsOff', async () => {
     const { auto, run, turns, file } = await counting(0)
 

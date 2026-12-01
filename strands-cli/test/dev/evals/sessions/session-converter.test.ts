@@ -249,6 +249,53 @@ describe('the chats since the last automatic optimization', () => {
     expect(staged.prompts).toBe(3)
   })
 
+  it('shouldLeaveOutTheTurnsOfASlashCommandWorkflowAndKeepThoseForTheAgent', async () => {
+    const { workspace, history } = await setup()
+    const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
+    const devTool = (name: string) => ({
+      role: 'assistant',
+      content: [{ toolUse: { name, toolUseId: 't1', input: {} } }],
+    })
+    await chatWith(chats, FIRST, [
+      prompt(
+        '<strands_dev_command name="optimize">\nThe developer typed /optimize.\n</strands_dev_command>\n\n/optimize'
+      ),
+      answer('Which experiment should the run tune?'),
+      prompt('approve'),
+      devTool('strands_dev_run_background'),
+      toolResult(),
+      answer('Started.'),
+      prompt('Can I return a shirt after 40 days?'),
+      answer('The policy allows 30 days.'),
+    ])
+    const staging = join(await temporaryDirectory(), 'chats')
+
+    const staged = await history.stageNewChats({}, staging)
+
+    expect(staged.prompts).toBe(1)
+    expect(await stagedMessages(staging, FIRST)).toEqual([
+      prompt('Can I return a shirt after 40 days?'),
+      answer('The policy allows 30 days.'),
+    ])
+  })
+
+  it('shouldCountAChatOfOnlyWorkflowTurnsAsSeenAndStageNothingOfIt', async () => {
+    const { workspace, history } = await setup()
+    const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
+    await chatWith(chats, FIRST, [
+      prompt('<strands_dev_command name="experiment">\n…\n</strands_dev_command>\n\n/experiment'),
+      answer('Which experiment?'),
+    ])
+    const staging = join(await temporaryDirectory(), 'chats')
+
+    const staged = await history.stageNewChats({}, staging)
+
+    expect(staged.chats).toBe(0)
+    expect(staged.prompts).toBe(0)
+    expect(Object.values(staged.used)).toEqual([2])
+    expect(await readdir(staging)).toEqual([])
+  })
+
   it('shouldStartTheNewMessagesAtTheNextPromptOfTheDeveloper', async () => {
     const { workspace, history } = await setup()
     const chats = join(workspace.directory!, '.strands', 'state', 'sessions')

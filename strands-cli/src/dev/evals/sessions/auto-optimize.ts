@@ -133,7 +133,12 @@ export type AutoOptimizeRun = (work: {
   idle(): Promise<void>
 }) => Promise<AutoOptimizeOutcome>
 
-const isChatMessage = (prompt: string): boolean => prompt.trim() !== '' && !/^[!/$]/u.test(prompt.trimStart())
+/**
+ * A turn of the developer with the agent: not a command, and not a turn of a /experiment or /optimize workflow,
+ * which calls the dev tools. Those make bad cases, so they bring no run nearer.
+ */
+const isChatTurn = ({ prompt, tools = [] }: DevChatTurnEnd): boolean =>
+  prompt.trim() !== '' && !/^[!/$]/u.test(prompt.trimStart()) && !tools.some((tool) => tool.startsWith('strands_dev_'))
 
 export const AUTO_OPTIMIZE_STATUS_JOB = 'auto-optimize-status'
 
@@ -259,7 +264,7 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     // Off, or the cadence is not the one counted under: the count starts again after this turn. So the turn that
     // sets a cadence is not one of its turns, and a new cadence never starts a run with the turns of the old one.
     if (every === 0 || counted.every !== every) return this.remember({ ...counted, turns: 0, every })
-    const turns = counted.turns + (isChatMessage(turn.prompt) ? 1 : 0)
+    const turns = counted.turns + (isChatTurn(turn) ? 1 : 0)
     await this.remember({ ...counted, turns, every })
     // A run that is due waits for the run before it to be done with.
     if (turns < every || this.running || this.gate.busy()) return

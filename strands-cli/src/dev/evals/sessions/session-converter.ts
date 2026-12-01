@@ -203,6 +203,36 @@ const markOf = (key: string, messages: readonly unknown[]): string =>
     .digest('hex')
     .slice(0, 12)}`
 
+const DEV_TOOL = 'strands_dev_'
+const DEV_COMMAND = '<strands_dev_command'
+
+const blocksOf = (message: unknown): readonly unknown[] =>
+  isRecord(message) && Array.isArray(message.content) ? message.content : []
+
+const sentCommand = (prompt: unknown): boolean =>
+  blocksOf(prompt).some(
+    (block) => isRecord(block) && typeof block.text === 'string' && block.text.includes(DEV_COMMAND)
+  )
+
+const calledDevTool = (message: unknown): boolean =>
+  blocksOf(message).some(
+    (block) =>
+      isRecord(block) &&
+      isRecord(block.toolUse) &&
+      typeof block.toolUse.name === 'string' &&
+      block.toolUse.name.startsWith(DEV_TOOL)
+  )
+
+/** The turns from each prompt to the next, without those of a strands dev workflow: a slash command, or dev tools. */
+const agentTurns = (messages: readonly unknown[]): unknown[] => {
+  const turns: unknown[][] = []
+  for (const message of messages) {
+    if (isPrompt(message) || turns.length === 0) turns.push([message])
+    else turns.at(-1)!.push(message)
+  }
+  return turns.filter((turn) => !sentCommand(turn[0]) && !turn.some(calledDevTool)).flat()
+}
+
 /** With no staging folder, it only counts. */
 const stageChats = async (
   chats: string | undefined,
@@ -227,15 +257,15 @@ const stageChats = async (
     const start = messages.findIndex((message, index) => index >= seen && isPrompt(message))
     next[mark] = start < 0 ? seen : messages.length
     if (start < 0) continue
+    // The turns of a /experiment or /optimize workflow count as seen, but they are no cases of this agent.
+    const kept = agentTurns(messages.slice(start))
+    if (kept.length === 0) continue
     staged.add(key.split('/')[0]!)
-    prompts += messages.slice(start).filter(isPrompt).length
+    prompts += kept.filter(isPrompt).length
     if (!staging) continue
     const target = snapshotPath(staging, key)
     await mkdir(dirname(target), { recursive: true })
-    await writeFile(
-      target,
-      JSON.stringify({ ...document, data: { ...document.data, messages: messages.slice(start) } })
-    )
+    await writeFile(target, JSON.stringify({ ...document, data: { ...document.data, messages: kept } }))
   }
   return { chats: staged.size, prompts, used: next }
 }
