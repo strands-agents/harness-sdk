@@ -118,6 +118,16 @@
   role: "Generative AI Data Scientist, AWS"
   bio: Akarsha Sehwag is a Generative AI Data Scientist for the Amazon Bedrock AgentCore team with over 6 years of experience in production AI/ML solutions across enterprise sectors.
 
+- id: noor-randhawa
+  name: Noor Randhawa
+  role: "Senior Software Development Engineer, AWS"
+  bio: Noor Randhawa is a Senior Software Development Engineer at AWS and a contributor to Strands Stash.
+
+- id: saurav-das
+  name: Saurav Das
+  role: "Senior Product Manager, Technical, AWS"
+  bio: Saurav Das is a Senior Product Manager, Technical, at AWS.
+
 - id: po-shin-chen
   name: Po-Shin Chen
   role: "Software Developer, AWS"

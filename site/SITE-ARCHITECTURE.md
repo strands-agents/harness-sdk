@@ -27,7 +27,7 @@ sidebars from the docs collection and computes pagination links. The Rust API
 route is a static landing page for the embedded rustdoc reference and uses the
 normal scoped sidebar.
 
-**Why:** The sidebar is organized around products (Strands harness, SDK, Shell, Evals SDK) plus Examples and Community. Without this middleware, every page would show the entire tree. The middleware scopes it to the current section (matched by the longest `basePath` in `navigation.yml`'s `navbar`), so more specific paths win. Each product's sidebar follows the same shape — Get started → Build guides → Run guides → Components → Reference. First-level bands always render open; depth ≥ 1 subgroups collapse by default (see `applyCollapse()`), and no first-level band sets `collapsed:`. The SDK is the largest scope — the SDK concepts, deploy, observability, and safety pages plus the generated API reference (`/docs/api/`) all resolve to it — while Strands harness, Shell, and Evals SDK each scope to their own product pages under `user-guide/`.
+**Why:** The sidebar is organized around products (Strands harness, SDK, Shell, Box, Stash, Evals SDK, and Decider) plus Examples and Community. Without this middleware, every page would show the entire tree. The middleware scopes it to the current section (matched by the longest `basePath` in `navigation.yml`'s `navbar`), so more specific paths win. Site-owned product sidebars follow Get started → Build guides → Run guides → Components → Reference. Federated products use the bands from their manifests; Stash uses Get started, Capabilities, Guides, Sources, Integrations, and Reference. First-level bands always render open; depth ≥ 1 subgroups collapse by default (see `applyCollapse()`), and no first-level band sets `collapsed:`. The SDK is the largest scope — the SDK concepts, deploy, observability, and safety pages plus the generated API reference (`/docs/api/`) all resolve to it — while Strands harness, Shell, Box, Stash, Evals SDK, and Decider each scope to their own product pages.
 
 **Product scoping, the switcher & hubs:** The scoped sidebar renders as the normal Starlight left rail. On product pages, `Sidebar.astro` leads with a **product switcher** (the current product slug, e.g. `/harness`, opening the full product list) so you can jump products without leaving the rail. The `PageTitle` override (`src/components/overrides/PageTitle.astro`) renders a product's hub page (`currentPath === product.href`) as a lightweight hero (slug eyebrow, H1, tagline, Quickstart CTA) and every other product page with a small slug eyebrow above the H1. The current product is resolved by `currentProduct()` (`src/util/current-product.ts`) using the same longest-`basePath` rule. Products are declared once in `navigation.yml` under `products:` (the single source of truth for the header "Products" dropdown), and per-product `navbar` `basePath` entries drive the scoping. API/Blog/Changelog pages keep their traditional left sidebar.
 
@@ -152,8 +152,8 @@ The collection base is `src/content` (not `src/content/docs`), so all doc slugs 
 ### 7. External Documentation Federation
 
 **What it does:** Imports versioned Markdown from product repositories into the Starlight
-content collection. The current integrations publish Box under `/docs/user-guide/box/` and
-Strands Decider under `/docs/labs/strands-decider/`.
+content collection. The current integrations publish Box and Stash under `/docs/user-guide/`
+and Strands Decider under `/docs/labs/strands-decider/`.
 
 **Why:** Product documentation changes with its implementation. Keeping the source Markdown
 in the product repository lets one commit update behavior and documentation together. The
@@ -209,7 +209,7 @@ source-repository change.
 #### Site registry and source resolution
 
 `external-docs.config.json` owns the GitHub repository, tracked ref, manifest path, route
-prefix, sidebar label, and publication status. Box and Decider both track `main`; every other ref
+prefix, sidebar label, and publication status. Each current product tracks `main`; every other ref
 is rejected by the config schema.
 
 Every `external-docs:generate` invocation creates a fresh shallow checkout for each product,
@@ -220,7 +220,7 @@ A failed fetch fails the build instead of falling back to stale content.
 
 Manual production deploys accept an emergency-only `content_ref_overrides` input. The value is a
 comma-separated list of source IDs and exact revisions, such as
-`samples=<40-character SHA>,strands-box=<40-character SHA>,strands-decider=<40-character SHA>`.
+`samples=<40-character SHA>,strands-box=<40-character SHA>,strands-decider=<40-character SHA>,strands-stash=<40-character SHA>`.
 Overrides apply only to that production run. CI, pull request previews, and production otherwise
 follow `main` for every source. Local builds follow `main` for external documentation products;
 Samples uses the `SAMPLES_SOURCE_DIR` behavior described above.
@@ -253,8 +253,8 @@ Upstream product commits do not trigger site rebuilds, but the next website buil
 Tracked content symlinks expose each product's generated content to Astro. Each
 `externalDocs: <product-id>` entry in `navigation.yml` expands that product's `navigation.json`;
 page lists do not need a second manually maintained copy. Static aliases serve the Box
-quickstart at `/docs/user-guide/box/` and Decider's overview at
-`/docs/labs/strands-decider/`.
+quickstart at `/docs/user-guide/box/`, Stash's overview at `/docs/user-guide/stash/`, and
+Decider's overview at `/docs/labs/strands-decider/`.
 
 The generator:
 
@@ -298,6 +298,7 @@ variable:
 ```bash
 EXTERNAL_DOCS_STRANDS_BOX_SOURCE=/path/to/box \
 EXTERNAL_DOCS_STRANDS_DECIDER_SOURCE=/path/to/decider \
+EXTERNAL_DOCS_STRANDS_STASH_SOURCE=/path/to/stash \
 npm run dev
 ```
 
