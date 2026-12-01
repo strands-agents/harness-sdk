@@ -1,3 +1,4 @@
+import logging
 from unittest.mock import MagicMock
 
 import pytest
@@ -295,7 +296,6 @@ _BEDROCK_REASONING_EFFORT = ("additional_request_fields", "reasoning_effort")
         ("bedrock/openai.gpt-oss-120b-1:0", _BEDROCK_REASONING_EFFORT, "medium"),
         ("bedrock/qwen.qwen3-32b-v1:0", _BEDROCK_REASONING_EFFORT, "high"),
         ("bedrock/us.xai.grok-4", _BEDROCK_REASONING_EFFORT, "high"),
-        ("bedrock/us.amazon.ergo-1.0", _BEDROCK_GPT, "medium"),
         (
             "bedrock/global.amazon.nova-2-lite-v1:0",
             ("additional_request_fields", "reasoningConfig", "maxReasoningEffort"),
@@ -474,19 +474,22 @@ _ERGO_IDS = ["amazon.ergo-1.0", "us.amazon.ergo-1.0", "global.amazon.ergo-1.0"]
 
 
 @pytest.mark.parametrize("model_id", _ERGO_IDS)
-def test_ergo_on_bedrock_runs_only_at_medium_and_sends_no_reasoning_field_when_off(model_id):
-    assert supports_thinking(f"bedrock/{model_id}") is True
-    assert resolve(f"bedrock/{model_id}").config["additional_request_fields"] == {"reasoning": {"effort": "medium"}}
-    assert resolve(f"bedrock/{model_id}", effort="medium").config["additional_request_fields"] == {
-        "reasoning": {"effort": "medium"}
-    }
-    assert "additional_request_fields" not in resolve(f"bedrock/{model_id}", effort="off").config
+@pytest.mark.parametrize("effort", ["auto", "off"])
+def test_ergo_on_bedrock_sends_no_reasoning_field_and_does_not_warn(model_id, effort, caplog):
+    assert supports_thinking(f"bedrock/{model_id}") is False
+    with caplog.at_level(logging.WARNING, logger="strands_harness.models"):
+        model = resolve(f"bedrock/{model_id}", effort=effort)
+    assert "additional_request_fields" not in model.config
+    assert "fixed effort" not in caplog.text
 
 
-@pytest.mark.parametrize("level", ["minimal", "low", "high", "xhigh", "max"])
-def test_ergo_on_bedrock_rejects_every_level_but_medium(level):
-    with pytest.raises(ValueError, match="not supported by Bedrock model us.amazon.ergo-1.0"):
-        resolve("bedrock/us.amazon.ergo-1.0", effort=level)
+@pytest.mark.parametrize("model_id", _ERGO_IDS)
+@pytest.mark.parametrize("level", ["minimal", "low", "medium", "high", "xhigh", "max"])
+def test_ergo_on_bedrock_ignores_an_explicit_level_with_a_warning(model_id, level, caplog):
+    with caplog.at_level(logging.WARNING, logger="strands_harness.models"):
+        model = resolve(f"bedrock/{model_id}", effort=level)
+    assert "additional_request_fields" not in model.config
+    assert f"model=<{model_id}>, effort=<{level}> | model reasons at a fixed effort; ignoring effort" in caplog.text
 
 
 def test_unknown_bedrock_family_does_not_get_claude_thinking_fields():

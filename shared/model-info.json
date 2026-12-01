@@ -742,7 +742,6 @@
         "promptCaching": "auto",
         "forcedToolChoice": true,
         "nativeStructuredOutput": true,
-        "defaultEffort": "medium",
         "acceptedMimeTypes": ["text/plain"]
       }
     },

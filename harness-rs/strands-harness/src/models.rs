@@ -54,6 +54,8 @@ const BEDROCK_GPT_PREFIXES: [&str; 4] = [
     "openai.gpt-6.",
 ];
 const BEDROCK_TEXT_ONLY_FAMILIES: [&str; 2] = ["openai.", "amazon.ergo-"];
+// Models that always reason at a fixed effort, so the harness sends no reasoning field.
+const BEDROCK_FIXED_REASONING_FAMILIES: [&str; 1] = ["amazon.ergo-"];
 
 const ANTHROPIC_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OPENAI_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "none"];
@@ -64,7 +66,6 @@ const BEDROCK_GPT_NO_NONE_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", 
 const BEDROCK_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
 const BEDROCK_QWEN_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const BEDROCK_XAI_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
-const BEDROCK_ERGO_LEVELS: &[&str] = &["medium"];
 // Gemma 4 on Mantle only reasons at `high`.
 const MANTLE_MODEL_LEVELS: [(&str, &[&str]); 1] = [("google.gemma-4-", &["none", "high"])];
 const NO_THINKING_LEVELS: &[&str] = &[];
@@ -363,9 +364,6 @@ fn bedrock_levels(model_id: &str) -> &'static [&'static str] {
     if family.starts_with("xai.") {
         return BEDROCK_XAI_LEVELS;
     }
-    if family.starts_with("amazon.ergo-") {
-        return BEDROCK_ERGO_LEVELS;
-    }
     NO_THINKING_LEVELS
 }
 
@@ -375,7 +373,7 @@ fn bedrock_thinking(model_id: &str, effort: Option<&str>) -> Option<Value> {
     if family.starts_with("anthropic.") {
         return Some(claude_thinking_block(family, effort, claude_output_tokens(model_id)));
     }
-    if is_bedrock_gpt(family) || family.starts_with("amazon.ergo-") {
+    if is_bedrock_gpt(family) {
         return Some(json!({ "reasoning": { "effort": effort } }));
     }
     let reasoning_effort = ["openai.gpt-oss-", "qwen.", "xai."]
@@ -494,7 +492,18 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
         } else {
             default_effort(name, levels, provider.recommended())
         };
-        resolve_effort(request.effort, fallback, levels, &format!("Bedrock model {name}"))?
+        let fixed = BEDROCK_FIXED_REASONING_FAMILIES
+            .iter()
+            .any(|prefix| bedrock_family(name).starts_with(prefix));
+        if fixed && !matches!(request.effort, Effort::Auto | Effort::Off) {
+            warn_once(&format!(
+                "model=<{name}>, effort=<{}> | model reasons at a fixed effort; ignoring effort",
+                request.effort.as_str()
+            ));
+            None
+        } else {
+            resolve_effort(request.effort, fallback, levels, &format!("Bedrock model {name}"))?
+        }
     } else {
         let fallback = default_effort(name, levels, recommended);
         resolve_effort(request.effort, fallback, levels, &format!("model {name}"))?

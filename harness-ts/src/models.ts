@@ -67,6 +67,8 @@ const CUSTOM_ENDPOINT_VARS: Record<string, string | undefined> = {
 const BEDROCK_REGION_PREFIXES = ['global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.'] as const
 const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.gpt-6-', 'openai.gpt-6.'] as const
 const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-'] as const
+// Models that always reason at a fixed effort, so the harness sends no reasoning field.
+const BEDROCK_FIXED_REASONING_FAMILIES = ['amazon.ergo-'] as const
 
 // Reasoning levels each provider's API accepts. `'off'` is the harness's spelling of a provider's
 // "none" where it has one (OpenAI, Bedrock GPT and Qwen) and omits the reasoning field elsewhere.
@@ -81,7 +83,6 @@ const BEDROCK_GPT_NO_NONE_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 const BEDROCK_GPT_OSS_LEVELS = ['low', 'medium', 'high'] as const
 const BEDROCK_QWEN_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const BEDROCK_XAI_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
-const BEDROCK_ERGO_LEVELS = ['medium'] as const
 const GOOGLE_LEVELS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 // Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
@@ -186,13 +187,15 @@ function bedrockLevels(modelId: string): readonly string[] {
   if (family.startsWith('xai.')) {
     return BEDROCK_XAI_LEVELS
   }
-  if (family.startsWith('amazon.ergo-')) {
-    return BEDROCK_ERGO_LEVELS
-  }
   return NO_THINKING_LEVELS
 }
 
 function bedrockEffort(modelId: string, effort: Effort, recommended: string | null): string | null {
+  const family = bedrockFamily(modelId)
+  if (effort !== 'auto' && effort !== 'off' && BEDROCK_FIXED_REASONING_FAMILIES.some((p) => family.startsWith(p))) {
+    warnOnce(`model=<${modelId}>, effort=<${effort}> | model reasons at a fixed effort; ignoring effort`)
+    return null
+  }
   const levels = bedrockLevels(modelId)
   // Families that take no level get none by default; an explicit level is rejected by resolveEffort.
   const fallback = levels.length > 0 ? defaultEffort(modelId, levels, recommended) : null
@@ -218,9 +221,6 @@ function bedrockThinking(modelId: string, effort: string | null): JSONValue | un
   }
   if (family.startsWith('xai.')) {
     return { reasoning_effort: effort }
-  }
-  if (family.startsWith('amazon.ergo-')) {
-    return { reasoning: { effort } }
   }
   return undefined
 }
