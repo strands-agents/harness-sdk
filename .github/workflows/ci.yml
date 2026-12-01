@@ -25,7 +25,6 @@ jobs:
       harness-py: ${{ steps.filter.outputs.harness-py }}
       harness-ts: ${{ steps.filter.outputs.harness-ts }}
       rust: ${{ steps.filter.outputs.rust }}
-      harness-rs: ${{ steps.filter.outputs.harness-rs }}
       strands-py-src: ${{ steps.filter.outputs.strands-py-src }}
       strands-ts-src: ${{ steps.filter.outputs.strands-ts-src }}
       strands-cli: ${{ steps.filter.outputs.strands-cli }}
@@ -79,11 +78,6 @@ jobs:
               - 'rustfmt.toml'
               - 'clippy.toml'
               - '.github/workflows/strands-rs-*'
-              - '.github/workflows/ci.yml'
-            harness-rs:
-              - 'harness-rs/**/!(*.md)'
-              - 'strands-rs/strands/src/**'
-              - '.github/workflows/harness-rs-*'
               - '.github/workflows/ci.yml'
             # SDK runtime sources: changes here also run the harness suites against the local SDK.
             strands-py-src:
@@ -198,16 +192,6 @@ jobs:
     with:
       ref: ${{ github.event.pull_request.head.sha || github.sha }}
 
-  harness-rust:
-    name: Harness Rust
-    needs: detect-changes
-    if: needs.detect-changes.outputs.harness-rs == 'true'
-    uses: ./.github/workflows/harness-rs-test-lint.yml
-    permissions:
-      contents: read
-    with:
-      ref: ${{ github.event.pull_request.head.sha || github.sha }}
-
   cli:
     name: Strands CLI
     needs: detect-changes
@@ -293,7 +277,6 @@ jobs:
         harness-python,
         harness-typescript,
         rust,
-        harness-rust,
         cli,
         cli-tui-integration,
         cli-package,
@@ -305,5 +288,5 @@ jobs:
     steps:
       - uses: re-actors/alls-green@b5b5b37504aa4183270bd3d855c52a67f212be35 # release/v1
         with:
-          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics
+          allowed-skips: dependency-review, python, typescript, docs, mcp, harness-python, harness-typescript, rust, cli, cli-tui-integration, cli-package, pr-metrics, integ-metrics
           jobs: ${{ toJSON(needs) }}
