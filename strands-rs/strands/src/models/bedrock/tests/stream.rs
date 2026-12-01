@@ -162,7 +162,7 @@ async fn yields_and_validates_redacted_content_events_correctly() {
         assert!(
             events.contains(&json!({
                 "type": "modelContentBlockDeltaEvent",
-                "delta": {"type": "reasoningContentDelta", "redactedContent": "AQID"}
+                "delta": {"type": "reasoningContentDelta", "redactedContent": "AQID", "providerData": claude_tag()}
             })),
             "{events:?}"
         );
@@ -815,12 +815,17 @@ async fn handles_reasoning_content_delta_with_both_text_and_signature_as_well_as
     let events = events_json(&model, request(hello(), Options::default())).await;
     assert!(events.contains(&json!({
         "type": "modelContentBlockDeltaEvent",
-        "delta": {"type": "reasoningContentDelta", "text": "thinking...", "signature": "sig123"}
+        "delta": {"type": "reasoningContentDelta", "text": "thinking...", "signature": "sig123", "providerData": claude_tag()}
     })));
     assert!(events.contains(&json!({
         "type": "modelContentBlockDeltaEvent",
-        "delta": {"type": "reasoningContentDelta", "redactedContent": "AA=="}
+        "delta": {"type": "reasoningContentDelta", "redactedContent": "AA==", "providerData": claude_tag()}
     })));
+}
+
+/// The provider data a Claude model on Bedrock, the default, tags signed reasoning with.
+fn claude_tag() -> JsonValue {
+    json!({"provider": "anthropic", "modelId": crate::models::defaults::MODEL_DEFAULTS.bedrock.model_id, "data": {}})
 }
 
 fn reasoning_delta(events: &[JsonValue]) -> JsonValue {
@@ -1114,4 +1119,88 @@ async fn releases_the_response_before_reporting_the_abort() {
         released.load(std::sync::atomic::Ordering::SeqCst),
         "the response is still held while the consumer sees the abort"
     );
+}
+
+mod reasoning_provenance {
+    use super::*;
+    use crate::models::bedrock::tag_claude_reasoning;
+    use crate::models::streaming::{ModelContentBlockDeltaEvent, ReasoningContentDelta};
+    use crate::models::{ModelCapabilities, ModelInfo};
+
+    fn config_for(model_id: &str) -> BedrockModelConfig {
+        BedrockModelConfig {
+            model_id: Some(model_id.to_owned()),
+            ..BedrockModelConfig::default()
+        }
+    }
+
+    #[test]
+    fn reports_the_reasoning_provider_each_model_id_takes_back() {
+        let cases = [
+            ("us.anthropic.claude-x", Some("anthropic")),
+            (
+                "arn:aws:bedrock:us-west-2:1:application-inference-profile/abc",
+                Some("anthropic"),
+            ),
+            ("arn:aws:bedrock:us-west-2::foundation-model/meta.llama3-x", None),
+            ("us.amazon.nova-pro-v1:0", None),
+        ];
+        for (model_id, expected) in cases {
+            let (model, _) = provider(config_for(model_id));
+            assert_eq!(
+                model.model_info().capabilities.reasoning_provider.as_deref(),
+                expected,
+                "{model_id}"
+            );
+        }
+        let overridden = BedrockModelConfig {
+            model_info: Some(ModelInfo {
+                capabilities: ModelCapabilities {
+                    reasoning_provider: Some("anthropic".to_owned()),
+                    ..ModelCapabilities::default()
+                },
+                ..ModelInfo::default()
+            }),
+            ..config_for("us.amazon.nova-pro-v1:0")
+        };
+        let (model, _) = provider(overridden);
+        assert_eq!(
+            model.model_info().capabilities.reasoning_provider.as_deref(),
+            Some("anthropic")
+        );
+    }
+
+    fn delta(delta: ReasoningContentDelta) -> ModelStreamEvent {
+        ModelContentBlockDeltaEvent::new(delta).into()
+    }
+
+    fn provider_data_of(event: &ModelStreamEvent) -> Option<&crate::types::ReasoningProviderData> {
+        let ModelStreamEvent::ContentBlockDelta(event) = event else {
+            return None;
+        };
+        let crate::models::streaming::ContentBlockDelta::ReasoningContent(reasoning) = &event.delta else {
+            return None;
+        };
+        reasoning.provider_data.as_ref()
+    }
+
+    #[test]
+    fn tags_signed_reasoning_only_from_a_claude_model_id() {
+        let cases = [
+            ("us.anthropic.claude-x", true),
+            ("us.amazon.nova-pro-v1:0", false),
+            ("arn:aws:bedrock:us-west-2:1:x", false),
+        ];
+        for (model_id, tagged) in cases {
+            let event = tag_claude_reasoning(delta(ReasoningContentDelta::new().with_signature("sig")), model_id);
+            assert_eq!(provider_data_of(&event).is_some(), tagged, "{model_id}");
+        }
+    }
+
+    #[test]
+    fn leaves_text_only_reasoning_untagged() {
+        let plain = delta(ReasoningContentDelta::new().with_text("plain"));
+        let event = tag_claude_reasoning(plain.clone(), "us.anthropic.claude-x");
+        assert_eq!(event, plain);
+    }
 }

@@ -46,7 +46,7 @@ use super::model::{BaseModelConfig, BoxStream, CacheConfig, CacheTtl, CountToken
 use super::model::{base_model_info, estimate_tokens, resolve_config_metadata, resolve_max_tokens};
 use super::model_info::{DeferredToolLoading, ModelCapabilities, ModelInfo, server_side_summary_off};
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
-use super::streaming::ModelStreamEvent;
+use super::streaming::{ANTHROPIC_REASONING_PROVIDER, ModelStreamEvent, tag_signed_reasoning};
 use crate::error::{ContextWindowOverflowError, Error, ModelError, Result};
 use crate::logging::warn_once;
 use crate::types::{JsonValue, Message, ToolChoice};
@@ -704,6 +704,16 @@ fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
     base.model_id
         .get_or_insert_with(|| MODEL_DEFAULTS.bedrock.model_id.to_owned());
     let caching = bedrock_cache_model_info(config.model_id_or_default());
+    // Claude-signed reasoning is taken back on a Claude model id, and on one that names no vendor
+    // (an application inference profile ARN); reasoning produced through the latter is not tagged,
+    // so it is not kept from other vendors.
+    let reasoning = takes_claude_reasoning(config.model_id_or_default()).then(|| ModelInfo {
+        capabilities: ModelCapabilities {
+            reasoning_provider: Some(ANTHROPIC_REASONING_PROVIDER.to_owned()),
+            ..ModelCapabilities::default()
+        },
+        ..ModelInfo::default()
+    });
     // Strict mode needs each tool's full input schema, so it can't take a deferred tool as a stub.
     let strict = (config.strict_tools == Some(true)).then(|| ModelInfo {
         capabilities: ModelCapabilities {
@@ -716,9 +726,32 @@ fn bedrock_model_info(config: &BedrockModelConfig) -> ModelInfo {
         Some(&base_model_info(&base)),
         Some(&server_side_summary_off()),
         caching.as_ref(),
+        reasoning.as_ref(),
         strict.as_ref(),
         config.model_info.as_ref(),
     ])
+}
+
+/// Whether a Bedrock model id names an Anthropic model.
+fn names_anthropic(model_id: &str) -> bool {
+    let model_id = model_id.to_lowercase();
+    model_id.contains("anthropic") || model_id.contains("claude")
+}
+
+/// Whether a Bedrock model takes back Claude-signed reasoning: its id names Anthropic, or names no
+/// vendor (no `vendor.` prefix after the last `/`).
+fn takes_claude_reasoning(model_id: &str) -> bool {
+    let names_no_vendor = !model_id.rsplit('/').next().unwrap_or_default().contains('.');
+    names_anthropic(model_id) || names_no_vendor
+}
+
+/// Tags a Claude model's signed or redacted reasoning; a model id that names no vendor stays
+/// untagged.
+fn tag_claude_reasoning(event: ModelStreamEvent, model_id: &str) -> ModelStreamEvent {
+    if !names_anthropic(model_id) {
+        return event;
+    }
+    tag_signed_reasoning(event, ANTHROPIC_REASONING_PROVIDER, model_id)
 }
 
 /// What one model call needs, cloned out of the provider so the stream is `'static`.
@@ -747,6 +780,7 @@ impl Call {
 
     fn events(self, request: ModelRequest) -> BoxStream<'static, Result<ModelStreamEvent>> {
         Box::pin(async_stream::try_stream! {
+            let model_id = self.config.model_id_or_default().to_owned();
             let api = if self.config.stream == Some(false) { Api::Converse } else { Api::ConverseStream };
             match self.send_request(&request, api).await.map_err(Error::from)? {
                 Response::Stream(mut chunks) => {
@@ -754,7 +788,7 @@ impl Call {
                     while let Some(chunk) = chunks.next().await {
                         let chunk = chunk.map_err(Error::from)?;
                         for event in state.apply(&chunk)? {
-                            yield event;
+                            yield tag_claude_reasoning(event, &model_id);
                         }
                     }
                     for event in state.finish() {
@@ -763,7 +797,7 @@ impl Call {
                 }
                 Response::Converse(output) => {
                     for event in map_converse_output(&output, self.config.guardrail_config.as_ref())? {
-                        yield event;
+                        yield tag_claude_reasoning(event, &model_id);
                     }
                 }
             }

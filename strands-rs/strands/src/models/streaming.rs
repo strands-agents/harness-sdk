@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 
 use crate::types::json::present;
 use crate::types::media::base64_bytes;
-use crate::types::{Citation, CitationGeneratedContent, JsonValue, ReasoningProviderData, Role, StopReason};
+use crate::types::{
+    Citation, CitationGeneratedContent, JsonObject, JsonValue, ReasoningProviderData, Role, StopReason,
+};
 
 /// Token usage of a model response (`Usage`).
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -394,6 +396,36 @@ impl ReasoningContentDelta {
         self.provider_data = Some(provider_data);
         self
     }
+}
+
+/// The [`ReasoningProviderData::provider`] tag of Claude-signed reasoning.
+#[cfg_attr(
+    not(any(feature = "anthropic", feature = "bedrock")),
+    allow(dead_code, reason = "the Claude providers tag reasoning")
+)]
+pub(crate) const ANTHROPIC_REASONING_PROVIDER: &str = "anthropic";
+
+/// Tags a signed or redacted reasoning delta with `provider` and `model_id`, and empty data since
+/// the block's own fields hold everything. The signature is bound to the vendor, so any of its
+/// models takes it back. Other events pass through as they are.
+#[cfg_attr(
+    not(any(feature = "anthropic", feature = "bedrock")),
+    allow(dead_code, reason = "the Claude providers tag reasoning")
+)]
+pub(crate) fn tag_signed_reasoning(mut event: ModelStreamEvent, provider: &str, model_id: &str) -> ModelStreamEvent {
+    if let ModelStreamEvent::ContentBlockDelta(ModelContentBlockDeltaEvent {
+        delta: ContentBlockDelta::ReasoningContent(delta),
+        ..
+    }) = &mut event
+        && (delta
+            .signature
+            .as_deref()
+            .is_some_and(|signature| !signature.is_empty())
+            || delta.redacted_content.is_some())
+    {
+        delta.provider_data = Some(ReasoningProviderData::new(provider, model_id, JsonObject::new()));
+    }
+    event
 }
 
 /// A citations delta (`CitationsDelta`).

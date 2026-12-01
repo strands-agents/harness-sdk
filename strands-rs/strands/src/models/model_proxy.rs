@@ -21,7 +21,7 @@ use crate::error::Result;
 use crate::mime::{to_mime_type, wire_name};
 use crate::models::streaming::Usage;
 use crate::tools::LOAD_TOOLS_TOOL_NAME;
-use crate::types::{ContentBlock, Message, TextBlock, ToolResultBlock, ToolResultContent, ToolSpec};
+use crate::types::{ContentBlock, Message, ReasoningBlock, TextBlock, ToolResultBlock, ToolResultContent, ToolSpec};
 
 const UNSUPPORTED_CONTENT_PLACEHOLDER: &str = "[unsupported content omitted]";
 
@@ -200,8 +200,9 @@ fn prepare_for<M: Model + ?Sized>(model: &M, messages: Vec<Message>, tool_specs:
     render_injected_blocks(messages)
 }
 
-/// Leaves out reasoning blocks whose `provider_data` names a provider other than `accepted`, the
-/// model's `reasoning_provider`. A turn that held only such reasoning gets the placeholder an empty
+/// Reduces each reasoning block whose `provider_data` names a provider other than `accepted`, the
+/// model's `reasoning_provider`, to its text. The signature, redacted payload and provider data
+/// stay out, and a block without text is left out. A turn left empty gets the placeholder an empty
 /// assistant turn gets.
 fn without_foreign_reasoning(messages: Vec<Message>, accepted: Option<&str>) -> Vec<Message> {
     let foreign = |block: &ContentBlock| {
@@ -217,13 +218,29 @@ fn without_foreign_reasoning(messages: Vec<Message>, accepted: Option<&str>) -> 
             if !message.content.iter().any(foreign) {
                 return message;
             }
-            message.content.retain(|block| !foreign(block));
+            message.content = message
+                .content
+                .into_iter()
+                .filter_map(|block| reduced_reasoning(block, foreign))
+                .collect();
             if message.content.is_empty() {
                 message.content.push(ContentBlock::text(BLANK_TEXT_PLACEHOLDER));
             }
             message
         })
         .collect()
+}
+
+/// `block`, or only the text of a foreign reasoning block; `None` for one without text.
+fn reduced_reasoning(block: ContentBlock, foreign: impl Fn(&ContentBlock) -> bool) -> Option<ContentBlock> {
+    if !foreign(&block) {
+        return Some(block);
+    }
+    let ContentBlock::Reasoning(reasoning) = block else {
+        return Some(block);
+    };
+    let text = reasoning.text.filter(|text| !text.is_empty())?;
+    Some(ContentBlock::Reasoning(ReasoningBlock::new().with_text(text)))
 }
 
 /// Replaces each image, document, video or audio block the model doesn't accept, in a message or

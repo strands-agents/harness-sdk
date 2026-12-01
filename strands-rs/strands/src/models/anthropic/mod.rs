@@ -69,7 +69,10 @@ use super::http::{HttpError, RedactedHeaders, read_env};
 use super::model_info::{accepts_mime_type, lookup_model_info};
 use super::native_output::to_native_output_schema;
 use super::native_output::{StructuredOutputMechanism, handle_rejected_mechanism, structured_output_mechanisms};
-use super::streaming::{ModelMessageStopEvent, ModelMetadataEvent, ModelStreamEvent, Usage};
+use super::streaming::{
+    ANTHROPIC_REASONING_PROVIDER, ModelMessageStopEvent, ModelMetadataEvent, ModelStreamEvent, Usage,
+    tag_signed_reasoning,
+};
 use super::thinking_binding::{is_thinking_binding_error, thinking_with_drop_block};
 use super::{
     BaseModelConfig, BoxStream, CacheConfig, CountTokensOptions, Model, ModelCapabilities, ModelInfo, ModelRequest,
@@ -579,6 +582,8 @@ fn model_info_of(config: &AnthropicModelConfig) -> ModelInfo {
             temporary_messages: shared.capabilities.temporary_messages,
             deferred_tool_loading: shared.capabilities.deferred_tool_loading,
             accepted_mime_types: Some(sendable_mime_types(&shared)),
+            // Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
+            reasoning_provider: Some(ANTHROPIC_REASONING_PROVIDER.to_owned()),
             ..ModelCapabilities::default()
         },
         ..ModelInfo::default()
@@ -862,6 +867,7 @@ impl Inner {
         mechanism: Option<StructuredOutputMechanism>,
     ) -> BoxStream<'static, std::result::Result<ModelStreamEvent, AttemptFailure>> {
         Box::pin(async_stream::stream! {
+            let model_id = model_id_of(&self.config()).to_owned();
             let (mut body, beta) = match self.prepare(&request, mechanism) {
                 Ok(prepared) => prepared,
                 Err(error) => {
@@ -886,7 +892,7 @@ impl Inner {
                         }
                     };
                     for output in state.handle(&event, continuations == 0) {
-                        yield Ok(output);
+                        yield Ok(tag_signed_reasoning(output, ANTHROPIC_REASONING_PROVIDER, &model_id));
                     }
                 }
                 drop(events);

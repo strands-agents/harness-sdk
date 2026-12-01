@@ -900,3 +900,68 @@ mod reasoning_provider_data {
         assert_eq!(sent_with(true, history()).await, vec![tagged(), plain(), text("done")]);
     }
 }
+
+mod signed_reasoning {
+    use super::*;
+    use crate::types::{ReasoningBlock, ReasoningProviderData};
+
+    fn tag(provider: &str) -> ReasoningProviderData {
+        ReasoningProviderData::new(provider, "m", JsonObject::new())
+    }
+
+    async fn sent_to(reasoning_provider: &str, content: Vec<ContentBlock>) -> Vec<ContentBlock> {
+        let model = MockModel::new().with_turn("ok");
+        with_capabilities(
+            &model,
+            ModelCapabilities {
+                reasoning_provider: Some(reasoning_provider.to_owned()),
+                ..ModelCapabilities::default()
+            },
+        );
+        let messages = vec![user("go"), Message::new(Role::Assistant, content)];
+        drain(&model, request(messages), None).await.unwrap();
+        model.requests()[0].messages[1].content.clone()
+    }
+
+    #[tokio::test]
+    async fn keeps_another_vendors_signed_reasoning_out_of_a_claude_request() {
+        let gemini = ContentBlock::Reasoning(
+            ReasoningBlock::new()
+                .with_text("")
+                .with_signature("g")
+                .with_provider_data(tag("google")),
+        );
+        let claude = ContentBlock::Reasoning(
+            ReasoningBlock::new()
+                .with_text("t")
+                .with_signature("c")
+                .with_provider_data(tag("anthropic")),
+        );
+        let legacy = ContentBlock::Reasoning(ReasoningBlock::new().with_text("t").with_signature("old"));
+        let sent = sent_to("anthropic", vec![gemini, claude.clone(), legacy.clone(), text("ok")]).await;
+        assert_eq!(sent, vec![claude, legacy, text("ok")]);
+    }
+
+    #[tokio::test]
+    async fn sends_a_claude_signed_block_to_another_vendor_as_text_without_its_signature() {
+        let claude = ContentBlock::Reasoning(
+            ReasoningBlock::new()
+                .with_text("t")
+                .with_signature("c")
+                .with_provider_data(tag("anthropic")),
+        );
+        let redacted = ContentBlock::Reasoning(
+            ReasoningBlock::new()
+                .with_redacted_content(vec![1])
+                .with_provider_data(tag("anthropic")),
+        );
+        let sent = sent_to("google", vec![claude, redacted, text("ok")]).await;
+        assert_eq!(
+            sent,
+            vec![
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("t")),
+                text("ok")
+            ]
+        );
+    }
+}

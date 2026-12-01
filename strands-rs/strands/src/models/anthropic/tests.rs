@@ -393,6 +393,12 @@ mod info {
     }
 
     #[test]
+    fn reports_anthropic_as_the_reasoning_provider_it_takes_back() {
+        let info = info_of(config().model_id("claude-x").build());
+        assert_eq!(info.capabilities.reasoning_provider.as_deref(), Some("anthropic"));
+    }
+
+    #[test]
     fn reads_cache_points_from_the_shared_model_info() {
         let info = info_of(config().model_id("claude-sonnet-4-6").build());
         assert_eq!(
@@ -709,8 +715,9 @@ mod stream_event_handling {
         assert!(events.contains(
             &json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "reasoningContentDelta", "text": "Hmm..."}})
         ));
+        let provider_data = json!({"provider": "anthropic", "modelId": crate::models::defaults::MODEL_DEFAULTS.anthropic.model_id, "data": {}});
         assert!(events.contains(
-            &json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "reasoningContentDelta", "signature": "sig_123"}})
+            &json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "reasoningContentDelta", "signature": "sig_123", "providerData": provider_data}})
         ));
     }
 
@@ -731,11 +738,18 @@ mod stream_event_handling {
             if let ModelStreamEvent::ContentBlockDelta(delta) = event.unwrap()
                 && let crate::models::streaming::ContentBlockDelta::ReasoningContent(reasoning) = delta.delta
             {
-                redacted = reasoning.redacted_content;
+                redacted = Some(reasoning);
             }
         }
 
-        assert_eq!(redacted, Some(vec![117, 171, 90]));
+        let redacted = redacted.unwrap();
+        assert_eq!(redacted.redacted_content, Some(vec![117, 171, 90]));
+        let provider_data = redacted.provider_data.unwrap();
+        assert_eq!(
+            (provider_data.provider.as_str(), provider_data.model_id.as_str()),
+            ("anthropic", crate::models::defaults::MODEL_DEFAULTS.anthropic.model_id)
+        );
+        assert!(provider_data.data.is_empty());
     }
 
     // Regression for #4587: redacted thinking data must reach the next request as the verbatim
