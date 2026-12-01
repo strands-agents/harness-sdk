@@ -241,7 +241,7 @@ describe('Offload strategies with archive', () => {
       const text = (role: 'user' | 'assistant', content: string, trackingId: string): Message =>
         new Message({ role, content: [new TextBlock(content)], trackingId })
       const first = text('assistant', 'first answer', 'm1')
-      const second = text('user', 'second question', 'm2')
+      const second = makeToolResultMessage('second question', 't1')
       const messages = [text('user', 'start', 'm0'), first, second, text('assistant', 'final', 'm3')]
       await archiveAll(archive, messages)
       const strategy = Offload.drop('*').when({ contextUtilization: '50%' })
@@ -264,6 +264,7 @@ describe('Offload strategies with archive', () => {
         new TextBlock('\n---\n[assistant]'),
         new TextBlock('first answer'),
         new TextBlock('\n---\n[user]'),
+        new TextBlock('[tool result]'),
         new TextBlock('second question'),
       ])
       expect(await invokeRetrievalTool(retrieve, { reference: 'removed-m1', pattern: 'second' })).toContain(
@@ -350,7 +351,7 @@ describe('Offload strategies with archive', () => {
       const messages = [
         makeToolResultMessage('a', 't0'),
         new Message({ role: 'assistant', content: [new TextBlock('mid')] }),
-        new Message({ role: 'user', content: [new TextBlock('next')] }),
+        makeToolResultMessage('next', 't1'),
         new Message({ role: 'assistant', content: [new TextBlock('final')] }),
       ]
 

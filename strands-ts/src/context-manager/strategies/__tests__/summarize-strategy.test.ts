@@ -479,7 +479,9 @@ describe('summarizing message runs', () => {
 
     const texts = messages.map((message) => message.content.map((block) => (block as TextBlock).text))
     expect(texts.slice(0, 5)).toEqual([['task'], ['a1'], ['u2'], ['a3'], ['u4']])
-    expect(texts[5]).toContain(formatSummarized(REMOVED_MESSAGES, 2, 'late run'))
+    // u6 opens the current turn, so the late run is a5 alone.
+    expect(texts[5]).toContain(formatSummarized(REMOVED_MESSAGES, 1, 'late run'))
+    expect(texts.slice(6)).toEqual([['u6'], ['a7']])
     warnSpy.mockRestore()
   })
 })
