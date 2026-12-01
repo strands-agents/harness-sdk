@@ -57,7 +57,9 @@ ${OPTIMIZE_SETUP}
 - Tokens: the estimate of the plan, or "no estimate until the first run".
 - Making the experiment also uses tokens to read your new chats.
 Say whether autoAccept writes the edits without a diff. End with exactly one question, "Turn on auto-optimize with this setup?", and end the turn. Do not say what you will do or ask after the developer approves.
-4. When the developer approves, call strands_dev_auto_optimize with everyTurns and flags, the flags of optimize run that the review shows. Then ask with strands_dev_single_select: "Also optimize on your <pastChats> past chats now?", with the rows "Yes, run on them now" (value yes, detail "one paid run now; the N turns count from its end") and "No, only new chats" (value no). Call strands_dev_auto_optimize with backfill true or false, and say its backfill line in one line.
+4. When the developer approves, call strands_dev_auto_optimize with everyTurns and flags, the flags of optimize run that the review shows.
+5. Ask with strands_dev_single_select: "Apply the edits of each run without asking you?", with the rows "No, show me each diff" (value no, detail "you apply or leave each edit") first and "Yes, apply them" (value yes, detail "edits are written to the agent source without a review"). Call strands_dev_auto_optimize with acceptResults true or false. Skip this question when autoAccept is already on, and say so in the review.
+6. Ask with strands_dev_single_select: "Also optimize on your <pastChats> past chats now?", with the rows "Yes, run on them now" (value yes, detail "one paid run now; the N turns count from its end") and "No, only new chats" (value no). Call strands_dev_auto_optimize with backfill true or false, and say in one line what is on: the turns, auto-apply, and the backfill line.
 
 To change the recipe later, do the same steps and save the new flags. To turn it off, call strands_dev_auto_optimize with everyTurns 0.`
 

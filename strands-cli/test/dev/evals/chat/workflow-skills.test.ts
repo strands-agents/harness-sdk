@@ -64,6 +64,21 @@ describe('auto-optimize skill', () => {
     }
   })
 
+  it('shouldAskAboutAutoApplyOnceTheRecipeIsSavedAndBeforeThePastChats', () => {
+    const saved = skill.instructions.indexOf('call strands_dev_auto_optimize with everyTurns and flags')
+    const apply = skill.instructions.indexOf('Apply the edits of each run without asking you?')
+    const past = skill.instructions.indexOf('Also optimize on your <pastChats> past chats now?')
+
+    expect(saved).toBeGreaterThan(0)
+    expect(apply).toBeGreaterThan(saved)
+    expect(past).toBeGreaterThan(apply)
+    expect(skill.instructions).toContain(
+      '"No, show me each diff" (value no, detail "you apply or leave each edit") first'
+    )
+    expect(skill.instructions).toContain('Call strands_dev_auto_optimize with acceptResults true or false.')
+    expect(skill.instructions).toContain('Skip this question when autoAccept is already on')
+  })
+
   it('shouldEndTheReviewWithOneQuestionAndNotNarrateItsOwnSteps', () => {
     expect(skill.instructions).toContain('End with exactly one question, "Turn on auto-optimize with this setup?"')
     expect(skill.instructions).toContain('Do not say what you will do or ask after the developer approves.')
