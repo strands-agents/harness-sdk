@@ -31,7 +31,7 @@ export interface StreamProcessOptions {
   cwd?: string | undefined
   /** Environment for the child (replaces, not merges). */
   env?: Record<string, string | undefined> | undefined
-  /** Written to the child's stdin, which is then closed. */
+  /** Written to the child's stdin, which is then closed. Without it stdin is empty: a read sees end of file. */
   input?: string | undefined
 }
 
@@ -59,6 +59,7 @@ export async function* streamProcess(
   const proc = spawn(command, args, {
     // Own process group on POSIX, so abort and timeout reach the command's children, not only `sh -c`.
     detached: process.platform !== 'win32',
+    stdio: [options?.input === undefined ? 'ignore' : 'pipe', 'pipe', 'pipe'],
     ...(options?.cwd !== undefined && { cwd: options.cwd }),
     ...(options?.env !== undefined && { env: options.env }),
   })

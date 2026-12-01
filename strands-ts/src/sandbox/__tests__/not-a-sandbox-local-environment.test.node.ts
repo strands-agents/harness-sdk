@@ -127,10 +127,15 @@ describe('NotASandboxLocalEnvironment', () => {
     })
   })
 
-  // The POSIX path is unchanged: stdin stays an open pipe, so a command that reads it waits rather than seeing EOF.
   describe.skipIf(WINDOWS)('execute on POSIX', () => {
-    it('keeps stdin open when no input is given', async () => {
-      await expect(sandbox.execute('cat', { timeout: 1 })).rejects.toThrow(/timed out/i)
+    it('gives a command that reads stdin an empty stdin', async () => {
+      const result = await sandbox.execute('cat', { timeout: 10 })
+      expect(result).toMatchObject({ exitCode: 0, stdout: '', stderr: '' })
+    })
+
+    it('lets read see end of file at once', async () => {
+      const result = await sandbox.execute('read line; echo "status=$? line=[$line]"', { timeout: 10 })
+      expect(result).toMatchObject({ exitCode: 0, stdout: 'status=1 line=[]\n', stderr: '' })
     })
   })
 
