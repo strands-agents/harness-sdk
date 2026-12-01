@@ -1161,6 +1161,10 @@
 ## Changelog
 
 - [Changelog](https://strandsagents.com/changelog/index.md): All releases across the SDK, Harness, Harness CLI, Evals, and Box
+- Harness Rust
+  - [v0.1.0](https://strandsagents.com/changelog/harness/rust-v0.1.0/index.md): Harness Rust v0.1.0 (2026-12-01)
+- SDK Rust
+  - [v0.1.0](https://strandsagents.com/changelog/sdk/rust-v0.1.0/index.md): SDK Rust v0.1.0 (2026-12-01)
 - Box
   - [v0.3.0](https://strandsagents.com/changelog/box/v0.3.0/index.md): Box v0.3.0 (2026-11-23)
   - [v0.3.0-preview.1](https://strandsagents.com/changelog/box/v0.3.0-preview.1/index.md): Box v0.3.0-preview.1 (2026-11-21)

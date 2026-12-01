@@ -1,4 +1,12 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Changelog</title><description>Releases across Strands Agents products.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Box v0.3.0</title><link>https://strandsagents.com/changelog/box/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.0/</guid><description>• name what a file needs of box in one [requires] table
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Changelog</title><description>Releases across Strands Agents products.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Harness Rust v0.1.0</title><link>https://strandsagents.com/changelog/harness/rust-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/rust-v0.1.0/</guid><description>First release of Strands harness for Rust, a developer preview published to
+crates.io as `strands-harness`: a fully assembled agent harness built on the
+Strands Harness SDK for Rust, with benchmarked defaults. See the
+[Strands harness docs](https://strandsagents.com/docs/user-guide/harness/).
+</description><pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item><item><title>SDK Rust v0.1.0</title><link>https://strandsagents.com/changelog/sdk/rust-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/rust-v0.1.0/</guid><description>First release of the Strands Harness SDK for Rust, a developer preview
+published to crates.io as `strands`, with its `#[tool]` macros in
+`strands-macros`. See the
+[Rust SDK quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/rust/).
+</description><pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.3.0</title><link>https://strandsagents.com/changelog/box/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.0/</guid><description>• name what a file needs of box in one [requires] table
 • use one ownership rule for box runs list &lt;name&gt; and box profile clean &lt;name&gt;
 • remove box clean, now that box profile clean removes boxes
 • show the welcome on updates too
