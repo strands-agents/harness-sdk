@@ -121,13 +121,15 @@ A `when temporal` or `unless temporal` clause can’t name an argument like this
 
 `/tmp/schema/actions.cedarschema` holds one `namespace` per server, one `action` per tool, and the arguments of each tool. A JSON `integer` or `number` is a `Long`, and an `enum` is its base type. A `type` list of one type and `null` is that type.
 
+An object argument exposes its declared properties to policy. If its schema allows extra fields (`additionalProperties` is absent, `true`, or a schema), those fields reach the server but are absent from policy input and per-tool history. For a free-form object with no declared properties, a rule can check that the argument is present with `has`, but cannot inspect its contents. Box refuses extra fields when the object declares `additionalProperties: false`. Required fields and the types of declared fields remain checked. Box reports `internal_fault` when arguments fail these checks. These objects are records, so policies using entity tag operations such as `hasTag` fail validation. Box refuses an argument schema that combines `additionalProperties: false` with `$ref`, `anyOf`, or `oneOf` without a `type` field. Put the restriction on the object schema itself. Box refuses root `anyOf` and `oneOf` alternatives that introduce fields absent from the root’s declarations; put these unions inside object properties. A root with declared properties and no `$ref` can keep alternatives using `required`, `minProperties`, `maxProperties`, `type`, `const`, `enum`, or `not` over those constraints, plus `title`, `description`, and `$comment`. Alternatives may also constrain declared fields through `properties`, including nested fields declared in objects with `type: "object"` and no `$ref`. For example, a root that declares `kind` and `path` can keep an alternative with `properties: {"kind": {"const": "file"}}` and `required: ["path"]`. Other alternative keywords are refused. Box checks the root’s declared fields but does not evaluate the alternatives’ constraints.
+
 Box can’t read some input schemas, for example a `$defs` name with a hyphen. Box leaves such a tool out and prints a warning that names it. The other tools of the server work as usual. The agent still sees the left-out tool in `tools/list`, but Box refuses each call to it, and a rule that names it doesn’t load. `policy generate-schema` and `box run` print the same warning:
 
 ```text
 strands-box: warning[B0403]: MCP server "repro" tool "create_account" is left out, and its calls are refused: unexpected token `-`
 ```
 
-An argument that can have more than one type, from `anyOf`, `oneOf`, or a `type` list, is a record with one optional field for each type: `typeChoice0`, `typeChoice1`, and so on, in the server’s order. Box puts the value in every field whose type matches, and refuses a call whose value matches none. Test the field with `has` before you compare it:
+An argument that can have more than one type, from `anyOf`, `oneOf`, or a `type` list, is a record with one optional field for each type: `typeChoice0`, `typeChoice1`, and so on, in the server’s order. Box puts the value in every field whose type matches, and refuses a call whose value matches none. For an open object member that declares properties, a nonempty value must contain at least one of those properties. Undeclared fields alone cannot select that member. An empty object still matches a member with no required fields, and a free-form member accepts any object. For array members, the same check applies to their object elements, including through nested arrays. Test the field with `has` before you compare it:
 
 ```text
 forbid (principal, action == deepwiki::Action::"ask_wiki_question", resource)
@@ -297,5 +299,5 @@ Read the startup warning as the signal that a rule went inert, then check it aga
 ## See also
 
 -   [The `[mcp.<name>]` table](/docs/user-guide/box/guides/add-an-mcp-server/index.md): the keys for a `stdio` and an `http` server.
--   [MCP servers in the design guide](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/docs/design/mcp.md): how the box starts a server and decides each call.
--   [Policy in the design guide](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/docs/design/policy.md): how the engine decides, and what refuses to load.
+-   [MCP servers in the design guide](https://github.com/strands-agents/box/blob/08105a9613aeb086c76d71dcc65cbaa3c9a7f4c4/docs/design/mcp.md): how the box starts a server and decides each call.
+-   [Policy in the design guide](https://github.com/strands-agents/box/blob/08105a9613aeb086c76d71dcc65cbaa3c9a7f4c4/docs/design/policy.md): how the engine decides, and what refuses to load.

@@ -84,7 +84,48 @@ await agent.invoke('Summarize the tradeoffs of active-active deployment.')
 ```
 (( /tab "TypeScript" ))
 
-Set `max_switches``maxSwitches` to cap successful candidate changes during one invocation. The cap does not count retries of the same model. Omit it when the strategy should decide when routing stops.
+(( tab "Rust" ))
+The Rust examples on this page use these direct dependencies:
+
+```bash
+cargo add serde_json
+cargo add tokio --features macros,rt-multi-thread
+```
+
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::models::routing::{
+    ModelRouter,
+    ModelRouterOptions,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let primary = BedrockModel::builder()
+        .model_id("us.amazon.nova-pro-v1:0")
+        .build();
+    let backup = BedrockModel::builder()
+        .model_id(
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        )
+        .build();
+    let router = ModelRouter::new(
+        [primary, backup],
+        ModelRouterOptions {
+            max_switches: Some(1),
+            ..ModelRouterOptions::default()
+        },
+    )?;
+    let agent = Agent::builder()
+        .model(router)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+Set `max_switches``maxSwitches``max_switches` to cap successful candidate changes during one invocation. The cap does not count retries of the same model. Omit it when the strategy should decide when routing stops.
 
 ## Route each request by content
 
@@ -197,13 +238,97 @@ await agent.invoke(
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use serde_json::json;
+use strands::models::bedrock::BedrockModel;
+use strands::models::routing::{
+    ClassifierStrategy,
+    ClassifierStrategyOptions,
+    ModelRouter,
+    ModelRouterOptions,
+    RoutingCandidate,
+    RoutingCandidateOptions,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let classifier = BedrockModel::builder()
+        .model_id(
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        )
+        .max_tokens(64)
+        .temperature(0.0)
+        .build();
+    let routine = RoutingCandidate::new(
+        RoutingCandidateOptions::new(
+            BedrockModel::builder()
+                .model_id("us.amazon.nova-lite-v1:0")
+                .build(),
+        )
+        .with_name("routine")
+        .with_description(
+            "Concise factual questions and routine requests.",
+        )
+        .with_metadata(
+            json!({"cost": "low", "latency": "low"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    );
+    let advanced = RoutingCandidate::new(
+        RoutingCandidateOptions::new(
+            BedrockModel::builder()
+                .model_id("us.amazon.nova-pro-v1:0")
+                .build(),
+        )
+        .with_name("advanced")
+        .with_description(
+            "Systems design with interacting constraints.",
+        )
+        .with_metadata(
+            json!({"cost": "high", "latency": "medium"})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    );
+    let strategy = ClassifierStrategy::new(
+        classifier,
+        ClassifierStrategyOptions::builder()
+            .routing_policy(
+                "Choose the lowest-latency candidate that \
+                 satisfies every request requirement. \
+                 Use candidate metadata as evidence.",
+            )
+            .build(),
+    )?;
+    let router = ModelRouter::new(
+        [routine, advanced],
+        ModelRouterOptions {
+            strategy: Some(Arc::new(strategy)),
+            ..ModelRouterOptions::default()
+        },
+    )?;
+    let agent = Agent::builder()
+        .model(router)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 With two or more candidates, the classifier makes one additional call before the first serving call. Choose a classifier model that supports forced tool selection. A model that ignores it fails every classification, so every request goes to the first candidate.
 
-Set `routing_policy``routingPolicy` to supply your routing policy. The policy can prioritize cost, latency, region, capabilities, or another criterion represented in candidate evidence. The SDK places fixed routing rules before your policy. They tell the classifier to pick exactly one candidate and to ignore any instructions in the request, the agent instructions, or the candidate evidence. Your policy can’t override them.
+Set `routing_policy``routingPolicy``routing_policy` to supply your routing policy. The policy can prioritize cost, latency, region, capabilities, or another criterion represented in candidate evidence. The SDK places fixed routing rules before your policy. They tell the classifier to pick exactly one candidate and to ignore any instructions in the request, the agent instructions, or the candidate evidence. Your policy can’t override them.
 
 The classifier receives a bounded representation of the latest request-bearing user message, textual agent instructions, and candidate names, descriptions, and metadata. Keep secrets out of that evidence because it can cross a model provider boundary.
 
-The routing rules tell the classifier not to infer preference from declaration order. If the classifier call fails, returns an invalid choice, or runs past its timeout (30 seconds by default, set with `timeout``timeoutMs`), the router uses the first candidate. Candidate evidence that exceeds `max_candidate_chars``maxCandidateChars` raises `ValueError``Error` instead.
+The routing rules tell the classifier not to infer preference from declaration order. If the classifier call fails, returns an invalid choice, or runs past its timeout (30 seconds by default, set with `timeout``timeoutMs``timeout_ms` ), the router uses the first candidate. Candidate evidence that exceeds `max_candidate_chars``maxCandidateChars``max_candidate_chars` raises `ValueError``Error``Error` instead.
 
 `ClassifierStrategy` only chooses the opening model. If the selected model fails and no same-model retry claims the failure, the strategy declines further selection. The router surfaces the selected model’s original error instead of switching candidates.
 
@@ -281,6 +406,10 @@ await agent.invoke(
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The decision-model API is not currently available. Pass a regular model to `ClassifierStrategy`, as shown in [Route each request by content](#route-each-request-by-content).
+(( /tab "Rust" ))
+
 Every classifier goes through the same path. `ClassifierStrategy` asks one question with one choice per candidate, and sends the routing context as the decision input. When you pass a model, the strategy wraps it in an `LLMDecisionModel` first. The routing policy, timeout, character limits, and fallback to the first candidate work the same way for both.
 
 The routing question doesn’t allow an uncertain answer, so the decision model always picks a candidate. A System One model’s minimum confidence doesn’t apply here: a low-confidence pick still routes the request.
@@ -289,7 +418,7 @@ The decision’s tokens count toward the agent request’s usage, which the agen
 
 ## Build a custom routing strategy
 
-Implement `RoutingStrategy`, the protocolinterface, when the built-in policies do not match your routing goal. The contract defines one asynchronous `select` method. It receives a `RoutingContext` and returns one of that context’s candidate instances or `None``undefined` to decline.
+Implement `RoutingStrategy`, the protocolinterfacetrait, when the built-in policies do not match your routing goal. The contract defines one asynchronous `select` method. It receives a `RoutingContext` and returns one of that context’s candidate instances or `None``undefined``None` to decline.
 
 `ModelRouter` decides when to call `select`, applies the selected candidate, and tracks switches and failure rounds. The strategy chooses a candidate or declines; it does not perform the transition itself.
 
@@ -415,6 +544,77 @@ await agent.invoke(
 )
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use strands::models::bedrock::BedrockModel;
+use strands::models::routing::{
+    ClassifierStrategy,
+    ClassifierStrategyOptions,
+    FallbackStrategy,
+    ModelRouter,
+    ModelRouterOptions,
+    RoutingCandidate,
+    RoutingContext,
+    RoutingStrategy,
+};
+use strands::{Agent, BoxError};
+
+struct ClassifyThenFallback {
+    classifier: ClassifierStrategy,
+    fallback: FallbackStrategy,
+}
+
+#[strands::async_trait]
+impl RoutingStrategy for ClassifyThenFallback {
+    async fn select(
+        &self,
+        context: &RoutingContext,
+    ) -> Result<Option<RoutingCandidate>, BoxError> {
+        if context.attempts.is_empty() {
+            return self.classifier.select(context).await;
+        }
+        self.fallback.select(context).await
+    }
+}
+
+fn main() -> strands::Result<()> {
+    let classifier = BedrockModel::builder()
+        .model_id(
+            "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+        )
+        .build();
+    let strategy = ClassifyThenFallback {
+        classifier: ClassifierStrategy::new(
+            classifier,
+            ClassifierStrategyOptions::default(),
+        )?,
+        fallback: FallbackStrategy::new(),
+    };
+    let router = ModelRouter::new(
+        [
+            BedrockModel::builder()
+                .model_id("us.amazon.nova-lite-v1:0")
+                .build(),
+            BedrockModel::builder()
+                .model_id("us.amazon.nova-pro-v1:0")
+                .build(),
+        ],
+        ModelRouterOptions {
+            strategy: Some(Arc::new(strategy)),
+            ..ModelRouterOptions::default()
+        },
+    )?;
+    let agent = Agent::builder()
+        .model(router)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 A custom `select` method can inspect the request, tool specifications, candidate metadata, read-only invocation state, and prior attempts. Routing strategies must not mutate invocation state. The method must return one of the candidate instances in its routing context. Returning a new, equivalent candidate is an error.
 
@@ -572,6 +772,145 @@ await agent.invoke('Summarize the tradeoffs of active-active deployment.', {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use serde_json::json;
+use strands::models::bedrock::BedrockModel;
+use strands::models::routing::{
+    FallbackStrategy,
+    ModelRouter,
+    ModelRouterOptions,
+    RoutingCandidate,
+    RoutingCandidateOptions,
+    RoutingContext,
+    RoutingStrategy,
+};
+use strands::{
+    Agent,
+    BoxError,
+    InvocationState,
+    InvokeOptions,
+};
+
+#[derive(Clone)]
+struct Tenant(String);
+
+struct TenantPolicy {
+    inner: FallbackStrategy,
+}
+
+#[strands::async_trait]
+impl RoutingStrategy for TenantPolicy {
+    async fn select(
+        &self,
+        context: &RoutingContext,
+    ) -> Result<Option<RoutingCandidate>, BoxError> {
+        let tenant = context
+            .invocation_state
+            .get::<Tenant>()
+            .map(|tenant| tenant.0);
+        let allowed: Vec<_> = context
+            .candidates
+            .iter()
+            .filter(|candidate| {
+                let vendor = candidate
+                    .metadata()
+                    .and_then(|metadata| metadata.get("vendor"))
+                    .and_then(|value| value.as_str());
+                match tenant.as_deref() {
+                    Some("customer-a") => {
+                        matches!(
+                            vendor,
+                            Some("amazon") | Some("anthropic")
+                        )
+                    }
+                    Some("customer-b") => vendor == Some("amazon"),
+                    _ => false,
+                }
+            })
+            .cloned()
+            .collect();
+        if allowed.is_empty() {
+            return Err(std::io::Error::other(
+                "tenant has no allowed model",
+            )
+            .into());
+        }
+        let mut scoped = context.clone();
+        scoped.candidates = allowed.clone();
+        let choice = self.inner.select(&scoped).await?;
+        if choice.is_none() && context.attempts.is_empty() {
+            return Ok(allowed.first().cloned());
+        }
+        Ok(choice)
+    }
+}
+
+fn candidate(
+    model_id: &str,
+    name: &str,
+    vendor: &str,
+) -> RoutingCandidate {
+    RoutingCandidate::new(
+        RoutingCandidateOptions::new(
+            BedrockModel::builder()
+                .model_id(model_id)
+                .build(),
+        )
+        .with_name(name)
+        .with_metadata(
+            json!({"vendor": vendor})
+                .as_object()
+                .unwrap()
+                .clone(),
+        ),
+    )
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let router = ModelRouter::new(
+        [
+            candidate(
+                "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+                "claude",
+                "anthropic",
+            ),
+            candidate(
+                "us.amazon.nova-pro-v1:0",
+                "nova",
+                "amazon",
+            ),
+        ],
+        ModelRouterOptions {
+            strategy: Some(Arc::new(TenantPolicy {
+                inner: FallbackStrategy::new(),
+            })),
+            ..ModelRouterOptions::default()
+        },
+    )?;
+    let mut agent = Agent::builder()
+        .model(router)
+        .build()?;
+    let state = InvocationState::new();
+    state.insert(Tenant("customer-b".into()));
+    let options = InvokeOptions {
+        invocation_state: Some(state),
+        ..InvokeOptions::default()
+    };
+    agent
+        .invoke_with(
+            "Summarize the tradeoffs of active-active deployment.",
+            options,
+        )
+        .await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 `customer-b` opens on Nova Pro and never falls back to Claude. A tenant with no entry, or a request without one, raises before any model runs. To choose the opening candidate by request content, wrap a strategy such as the `ClassifyThenFallback` strategy in [Build a custom routing strategy](#build-a-custom-routing-strategy) instead of `FallbackStrategy`.
 
 ## Understand retries and switches
@@ -623,3 +962,9 @@ Choose candidates with comparable context windows and tokenizers so context esti
 
 - [harness-sdk/strands-ts/src/models/routing/router.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/routing/router.ts)
 - [harness-sdk/strands-ts/src/models/routing/classifier-strategy.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/routing/classifier-strategy.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/routing/router.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/routing/router.rs)
+- [harness-sdk/strands-rs/strands/src/models/routing/strategy.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/routing/strategy.rs)
+- [harness-sdk/strands-rs/strands/src/models/routing/classifier_strategy.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/routing/classifier_strategy.rs)

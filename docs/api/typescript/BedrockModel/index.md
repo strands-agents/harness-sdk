@@ -117,7 +117,7 @@ Turns `serverSideSummary` off, reports how Converse caches the model where that 
 get modelId(): string;
 ```
 
-Defined in: [src/models/model.ts:414](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L414)
+Defined in: [src/models/model.ts:415](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L415)
 
 The model ID from the current configuration, if configured.
 
@@ -139,7 +139,7 @@ The model ID from the current configuration, if configured.
 get stateful(): boolean;
 ```
 
-Defined in: [src/models/model.ts:430](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L430)
+Defined in: [src/models/model.ts:431](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L431)
 
 Whether this model manages conversation state server-side.
 
@@ -165,7 +165,7 @@ Reads `modelInfo.capabilities.stateful`, so a provider that keeps state server-s
 updateConfig(modelConfig): void;
 ```
 
-Defined in: [src/models/bedrock.ts:852](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts#L852)
+Defined in: [src/models/bedrock.ts:857](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts#L857)
 
 Updates the model configuration. Merges the provided configuration with existing settings.
 
@@ -201,7 +201,7 @@ provider.updateConfig({
 getConfig(): BedrockModelConfig;
 ```
 
-Defined in: [src/models/bedrock.ts:867](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts#L867)
+Defined in: [src/models/bedrock.ts:872](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts#L872)
 
 Retrieves the current model configuration.
 
@@ -230,7 +230,7 @@ console.log(config.modelId)
 countTokens(messages, options?): Promise<number>;
 ```
 
-Defined in: [src/models/bedrock.ts:884](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts#L884)
+Defined in: [src/models/bedrock.ts:889](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts#L889)
 
 Count tokens using Bedrock’s native CountTokens API.
 
@@ -261,7 +261,7 @@ Total input token count
 stream(messages, options?): AsyncIterable<ModelStreamEvent>;
 ```
 
-Defined in: [src/models/bedrock.ts:965](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts#L965)
+Defined in: [src/models/bedrock.ts:970](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts#L970)
 
 Streams a conversation with the Bedrock model. Returns an async iterable that yields streaming events as they occur.
 
@@ -317,7 +317,7 @@ for await (const event of provider.stream(messages, options)) {
 summarize(messages, options?): Promise<SummarizeResult>;
 ```
 
-Defined in: [src/models/model.ts:510](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L510)
+Defined in: [src/models/model.ts:511](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L511)
 
 Summarizes `messages`.
 
@@ -350,7 +350,7 @@ The summary and the token usage of the calls made for it
 estimateUtilization(inputTokens): number;
 ```
 
-Defined in: [src/models/model.ts:523](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L523)
+Defined in: [src/models/model.ts:524](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L524)
 
 Estimate the fraction of the model’s context window consumed by the given input token count.
 
@@ -382,7 +382,7 @@ streamAggregated(messages, options?): AsyncGenerator<
 | ModelStreamEvent, StreamAggregatedResult, undefined>;
 ```
 
-Defined in: [src/models/model.ts:590](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L590)
+Defined in: [src/models/model.ts:591](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L591)
 
 Streams a conversation with aggregated content blocks and messages. Returns an async generator that yields streaming events and content blocks, and returns the final message with stop reason and optional metadata.
 

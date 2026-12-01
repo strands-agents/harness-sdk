@@ -10,7 +10,7 @@ The isolation boundary in Strands Shell is an in-process virtual filesystem and 
 | Isolation | Container namespace | MicroVM | In-process VFS |
 | Network | iptables or sidecar | Platform policy | URL allowlist plus SSRF guard |
 | Secrets | Environment variables the agent can read | Platform-specific | Injected per request, agent doesn’t see them |
-| Setup | Docker daemon | API key plus network | `pip install strands-shell` |
+| Setup | Docker daemon | API key plus network | Package install |
 | Platforms | Linux | Cloud only | macOS, Linux, WASM |
 
 This is a different tradeoff, not a strictly better one. A container isolates at the kernel; Strands Shell isolates at the process. Picking the wrong tool for an adversarial workload is a real risk, so the boundary is worth understanding precisely.
@@ -23,7 +23,7 @@ Your code talks to the shell through one of three surfaces: an MCP server, the P
 
 The engine parses and runs shell syntax. When a command needs to touch the outside world, it asks the Kernel, and the Kernel decides. The filesystem is an in-memory VFS with explicit bind mounts; network access goes through an SSRF guard that blocks private address ranges by default; credentials are injected per request and stripped before the agent can read them.
 
-Strands Shell is written in Rust and compiles from one source to native bindings for Python (via PyO3) and Node.js (via napi-rs), plus a WASM target. All three surfaces expose the same functionality.
+Strands Shell is written in Rust and compiles from one source to native bindings for Python (via PyO3) and Node.js (via napi-rs), plus a WASM target. The native bindings wrap the same core. WASM uses the same engine with a smaller host surface.
 
 ## What it is, and what it is not
 

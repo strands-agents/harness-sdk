@@ -99,7 +99,7 @@ Keep prose tight and focused. Readers scan documentation looking for answers.
 Code examples show developers exactly what to do, so always test them before submitting.
 
 -   Test all code: every example must actually work
--   Include both languages: provide Python and TypeScript when both are supported
+-   Include every supported language: provide a variant for each SDK that supports the feature
 -   Start simple: show the minimal example first, then add complexity
 -   Add comments: explain non-obvious parts
 -   Use realistic names: avoid foo/bar, use descriptive names
@@ -136,3 +136,26 @@ const configuredAgent = new Agent({
 await configuredAgent.invoke("What's the weather like?")
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```bash
+cargo add strands
+cargo add tokio --features macros,rt-multi-thread
+```
+
+```rust
+use strands::Agent;
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = Agent::builder()
+        .system_prompt("You are a concise assistant.")
+        .build()?;
+
+    agent
+        .invoke("What is an agent harness, in one sentence?")
+        .await?;
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))

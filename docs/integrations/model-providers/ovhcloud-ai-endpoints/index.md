@@ -20,6 +20,13 @@ npm install @strands-agents/sdk openai
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```bash
+cargo add strands --features openai
+cargo add tokio --features macros,rt-multi-thread
+```
+(( /tab "Rust" ))
+
 ## Usage
 
 Generate an API key in the [OVHcloud Manager](https://ovh.com/manager) under **Public Cloud** > **AI & Machine Learning** > **AI Endpoints** > **API keys**, export it as `OVHCLOUD_API_KEY`, and point the provider at the AI Endpoints endpoint:
@@ -67,12 +74,62 @@ console.log(response)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::openai::{
+    OpenAIApi,
+    OpenAIClientConfig,
+    OpenAIModel,
+};
+use strands::Agent;
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let api_key = std::env::var("OVHCLOUD_API_KEY")
+        .expect("OVHCLOUD_API_KEY must be set");
+    let client = OpenAIClientConfig::builder()
+        .base_url("https://oai.endpoints.kepler.ai.cloud.ovh.net/v1")
+        .build();
+    let model = OpenAIModel::builder()
+        .api(OpenAIApi::Chat)
+        .api_key(api_key)
+        .client_config(client)
+        .model_id("Meta-Llama-3_3-70B-Instruct")
+        .build()?;
+    let mut agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let response = agent
+        .invoke("Explain tool calling in one sentence.")
+        .await?;
+    println!("{response}");
+    agent.shutdown().await
+}
+```
+
+Set `OVHCLOUD_API_KEY`; the client requires a non-empty key.
+(( /tab "Rust" ))
+
 ## Configuration
 
-Two client settings connect the provider to OVHcloud AI Endpoints:
+Two client settings connect the provider to OVHcloud AI Endpoints.
 
--   **API key**: from the [OVHcloud Manager](https://ovh.com/manager). Without a key, requests use a rate-limited free tier; the Python provider accepts an empty key string, while the TypeScript provider requires a non-empty key.
--   **Base URL**: `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1`
+**API key:** Generate it in the [OVHcloud Manager](https://ovh.com/manager).
+
+(( tab "Python" ))
+An empty key string selects the rate-limited free tier.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Set a non-empty key.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Set a non-empty key.
+(( /tab "Rust" ))
+
+**Base URL:** `https://oai.endpoints.kepler.ai.cloud.ovh.net/v1`
 
 Model IDs come from the [AI Endpoints catalog](https://www.ovhcloud.com/en/public-cloud/ai-endpoints/catalog/), for example `Meta-Llama-3_3-70B-Instruct`. For model parameters and other provider options, see the [OpenAI provider](/docs/user-guide/sdk/model-providers/openai/index.md) guide.
 

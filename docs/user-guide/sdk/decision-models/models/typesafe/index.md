@@ -202,9 +202,7 @@ Beyond the [validation errors](/docs/user-guide/sdk/decision-models/questions/in
 | `httpx.TransportError``ModelError` | The request didn't complete, because of a network failure or a timeout.The request failed before the response arrived, because of a network failure or a timeout. A failure after that raises the underlying error. |
 | `StructuredOutputException``ModelError` | TypeSafe returned a response the decision model can’t read, such as an answer outside the question’s choices. |
 
-The throttling and context window errors keep the HTTP failure as their cause.
-
-Read its status code from the cause's response.Both extend ModelError, so check for them before you check for ModelError.
+The throttling and context window errors keep the HTTP failure as their cause. Read its status code from the cause's response.Both extend ModelError, so check for them before you check for ModelError.
 
 ## Related pages
 

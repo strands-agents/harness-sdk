@@ -20,7 +20,7 @@ type StopReason =
 };
 ```
 
-Defined in: [src/types/messages.ts:1011](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1011)
+Defined in: [src/types/messages.ts:1053](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1053)
 
 Reason why the model stopped generating content.
 

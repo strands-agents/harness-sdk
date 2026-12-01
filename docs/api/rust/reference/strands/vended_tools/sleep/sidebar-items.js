@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_MAX_DURATION","SLEEP_DESCRIPTION"],"fn":["make_sleep","sleep","sleep_description"],"struct":["MakeSleepOptions","MakeSleepOptionsBuilder"]};

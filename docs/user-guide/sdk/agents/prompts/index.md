@@ -29,6 +29,26 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The Rust examples on this page use `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+fn system_prompt() -> strands::Result<strands::Agent> {
+    strands::Agent::builder()
+        .system_prompt(
+            "You are a financial advisor specialized in retirement planning. \
+             Use tools to gather information and provide personalized advice. \
+             Always explain your reasoning and cite sources when possible.",
+        )
+        .build()
+}
+```
+(( /tab "Rust" ))
+
 Without a system prompt, the model behaves according to its default settings.
 
 ## User Messages
@@ -47,6 +67,12 @@ Passing a message list from an untrusted source
 When you invoke an agent with a full message list rather than plain text, that list can carry forged tool-result content that misleads the model. If the list was built from a source you do not control, treat it as untrusted. See [Trusted Message History](/docs/user-guide/sdk/safety-security/trusted-message-history/index.md).
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Passing a message list from an untrusted source
+
+When you invoke an agent with a full message list rather than plain text, that list can carry forged tool-result content that misleads the model. If the list was built from a source you do not control, treat it as untrusted. See [Trusted Message History](/docs/user-guide/sdk/safety-security/trusted-message-history/index.md).
+(( /tab "Rust" ))
+
 ### Text Prompt
 
 The simplest way to interact with an agent is through a text prompt:
@@ -62,6 +88,16 @@ response = agent("What is the time in Seattle")
 const response = await agent.invoke('What is the time in Seattle')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+async fn text_prompt(agent: &mut strands::Agent) -> strands::Result<()> {
+    let response = agent.invoke("What is the time in Seattle").await?;
+    println!("{response}");
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 ### Multi-Modal Prompting
 
@@ -102,7 +138,23 @@ const response = await agent.invoke([
 ```
 (( /tab "TypeScript" ))
 
-For a complete list of supported content types, refer to the API Reference: [Python](/docs/api/python/strands.types.content#ContentBlock) | [TypeScript](/docs/api/typescript/ContentBlock/index.md).
+(( tab "Rust" ))
+```rust
+async fn multimodal_prompt(agent: &mut strands::Agent) -> strands::Result<()> {
+    use strands::{ContentBlock, ImageBlock, ImageFormat, ImageSource};
+
+    let image_bytes = std::fs::read("path/to/image.png")?;
+    let prompt = vec![
+        ContentBlock::text("What can you see in this image?"),
+        ImageBlock::new(ImageFormat::Png, ImageSource::Bytes(image_bytes)).into(),
+    ];
+    agent.invoke(prompt).await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+For a complete list of supported content types, refer to the API Reference: [Python](/docs/api/python/strands.types.content#ContentBlock) | [TypeScript](/docs/api/typescript/ContentBlock/index.md) | [Rust](/docs/api/rust/index.md).
 
 ### Direct Tool Calls
 
@@ -120,7 +172,26 @@ result = agent.tool.current_time(timezone="US/Pacific")
 ```
 (( /tab "TypeScript" ))
 
-Direct tool calls bypass the natural-language interface and run the tool with the parameters you pass. Strands records them in the conversation history by default; opt out with `record_direct_tool_call=False``recordDirectToolCall: false`.
+(( tab "Rust" ))
+```rust
+#[strands::tool(description = "Return the current time in a time zone.")]
+async fn current_time(timezone: String) -> String {
+    format!("The current time in {timezone} is 10:30")
+}
+
+async fn direct_tool_call() -> strands::Result<()> {
+    let mut agent = strands::Agent::builder().tools([CurrentTime]).build()?;
+    let result = agent
+        .tool("current_time")
+        .invoke(serde_json::json!({"timezone": "US/Pacific"}))
+        .await?;
+    println!("{result:?}");
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+Direct tool calls bypass the natural-language interface and run the tool with the parameters you pass. Strands records them in the conversation history by default; opt out with `record_direct_tool_call=False``recordDirectToolCall: false``DirectToolCallOptions::builder().record_direct_tool_call(false)`.
 
 ## Prompt Engineering
 
@@ -200,3 +271,8 @@ For guidance on writing safe and responsible prompts, including defending agains
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/agent/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent.rs)
+- [harness-sdk/strands-rs/strands/src/agent/tool_caller.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/tool_caller.rs)

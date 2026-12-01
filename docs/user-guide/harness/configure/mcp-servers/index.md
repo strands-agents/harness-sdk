@@ -1,8 +1,8 @@
-[MCP tools](/docs/user-guide/sdk/tools/mcp-tools/index.md) let the agent use tools served by a Model Context Protocol server. Strands harness connects them from a standard `mcpServers` config, the same shape other MCP clients use, and adds every discovered tool to the agent’s tool list.
+[MCP tools](/docs/user-guide/sdk/tools/mcp-tools/index.md) let the agent use tools served by a Model Context Protocol server. Strands harness reads a standard MCP server configuration, adds every discovered tool to the agent, and manages its lifecycle.
 
 ## Pass a config file or an inline mapping
 
-`mcp_servers` accepts either a path to a JSON file or the mapping itself. The mapping can be a flat `{name: {...}}` map, or that map nested under an `mcpServers` key:
+The `mcp_servers``mcpServers``.mcp_servers` option accepts either a path to a JSON file or the mapping itself. The mapping can be a flat `{name: {...}}` map, or that map nested under an `mcpServers` key:
 
 (( tab "Strands harness" ))
 (( tab "Python" ))
@@ -38,6 +38,23 @@ const inline = await createHarness({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```bash
+cargo add strands-harness
+```
+
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let _agent = create_harness(
+    HarnessAgentOptions::builder()
+        .mcp_servers("./mcp.json")
+        .build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
 (( /tab "Strands harness" ))
 
 (( tab "SDK" ))
@@ -74,13 +91,36 @@ const agent = new Agent({ tools: [mcpClient] })
 await agent.invoke('list the files in this project')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Enable the `mcp` Cargo feature:
+
+```bash
+cargo add strands --features mcp
+```
+
+```rust
+use strands::mcp::{
+    McpClient, McpClientOptions, McpLoadServersOptions,
+};
+use strands::Agent;
+
+let clients = McpClient::load_servers(
+    "./mcp.json",
+    McpClientOptions::default(),
+    McpLoadServersOptions::default(),
+)
+.await?;
+let _agent = Agent::builder().tools(clients).build()?;
+```
+(( /tab "Rust" ))
 (( /tab "SDK" ))
 
 The Strands Harness SDK connects each server, discovers its tools, and manages its lifecycle.
 
 ## A failed server yields no tools, not a crash
 
-Each server defaults to continuing on error, so a server that fails to start yields no tools rather than taking construction down with it. Make a specific server’s failure fatal by setting `"continue_on_error": false` on it in the config.
+Each server defaults to continuing on error, so a server that fails to start yields no tools rather than taking construction down with it. Make a specific server’s failure fatal by setting `"continue_on_error": false``"continueOnError": false``"continueOnError": false` on it in the config.
 
 If two servers, or a server and a local tool, would register the same tool name, set a server’s `"prefix"` in the config so its tools are namespaced and cannot clash.
 
@@ -95,3 +135,7 @@ The [CLI](/docs/user-guide/harness/quickstart/index.md#build-an-agent-with-the-c
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)

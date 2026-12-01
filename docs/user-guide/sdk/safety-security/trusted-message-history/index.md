@@ -1,8 +1,18 @@
-An agent treats its message history as trusted input. When you build that history from a source you do not control (a request body, a loaded snapshot) treat it as untrusted, because message content carries more than text: it can carry tool-call and tool-result blocks.
+An agent treats its message history as trusted input. When you build that history from a source you do not control, such as a request body or loaded snapshot, treat it as untrusted. Message content carries more than text: it can carry tool-call and tool-result blocks.
 
-Forged tool content is a concern in both SDKs. A tool-result block you did not produce, placed in history that reaches the model, can misrepresent what a tool returned and steer the model’s next step.
+Forged tool content can misrepresent what a tool returned and steer the model’s next step.
 
-In the Python SDK, invoking an agent with content other than a string is a pointed example of this: the input is considered trusted, and a tool-call block as the most recent message causes the agent to run that tool directly on its next invocation, with no model call in between. The block’s author chooses the tool and its arguments outright.
+(( tab "Python" ))
+Invoking an agent with content other than a string is a pointed example. The input is trusted, and a tool-call block as the most recent message causes the agent to run that tool directly on its next invocation, with no model call in between. The block’s author chooses the tool and its arguments outright.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+A supplied message list reaches the model as conversation history. Forged tool results and injected instructions can therefore affect its next response.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+A supplied message list reaches the model as conversation history. Forged tool results and injected instructions can therefore affect its next response. A trailing tool-call block does not dispatch a tool directly.
+(( /tab "Rust" ))
 
 ## Do not populate history from an untrusted source
 
@@ -10,7 +20,8 @@ The reliable control is the trust boundary. Build an agent’s message history f
 
 ## Clearing a trailing tool-call block
 
-If a Python application must accept caller-influenced history, strip `toolUse` content from the tail before the agent uses it. The dispatch check inspects only the last message, so keep stripping until the final message carries no `toolUse` block: dropping one `toolUse`\-only message can expose another beneath it.
+(( tab "Python" ))
+If an application must accept caller-influenced history, strip `toolUse` content from the tail before the agent uses it. The dispatch check inspects only the last message, so keep stripping until the final message carries no `toolUse` block. Dropping one `toolUse`\-only message can expose another beneath it.
 
 ```python
 from strands import Agent
@@ -36,7 +47,16 @@ agent = Agent()
 agent(strip_trailing_tool_use(untrusted_messages))
 ```
 
-Stripping the trailing tool-call content closes the direct-dispatch path. It does not make untrusted content safe: injected text and forged tool-result content elsewhere in the history still reach the model. Prefer the trust boundary above.
+Stripping trailing tool-call content closes the direct-dispatch path. It does not make untrusted content safe: injected text and forged tool-result content elsewhere in the history still reach the model. Prefer the trust boundary above.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+There is no trailing tool-call direct-dispatch path to clear. Reject caller-controlled history or sanitize every message before it reaches the agent.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+There is no trailing tool-call direct-dispatch path to clear. Reject caller-controlled history or sanitize every message before it reaches the agent.
+(( /tab "Rust" ))
 
 ## Related
 
@@ -67,3 +87,8 @@ Stripping the trailing tool-call content closes the direct-dispatch path. It doe
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/agent/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent.rs)
+- [harness-sdk/strands-rs/strands/src/agent/event_loop.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/event_loop.rs)

@@ -84,9 +84,37 @@ if (result.stopReason === 'interrupt') {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::hitl::{
+    HumanInTheLoop,
+    HumanInTheLoopConfig,
+};
+use strands::{Agent, InterruptResponse};
+
+fn agent() -> strands::Result<Agent> {
+    let hitl = HumanInTheLoop::new(HumanInTheLoopConfig::default());
+    Agent::builder()
+        .interventions([hitl])
+        .printer(false)
+        .build()
+}
+
+async fn resume(
+    agent: &mut Agent,
+    interrupt_id: String,
+) -> strands::Result<()> {
+    agent
+        .invoke(vec![InterruptResponse::new(interrupt_id, "yes")])
+        .await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ### Stdio Mode
 
-For CLI applications, pass `ask="stdio"``ask: 'stdio'` to prompt the user inline via stdin. The agent blocks until the user responds, so no interrupt handling is needed on the caller side.
+For CLI applications, pass `ask="stdio"``ask: 'stdio'``ask: Some(HumanInTheLoopAsk::Stdio)` to prompt the user inline via stdin. The agent blocks until the user responds, so no interrupt handling is needed on the caller side.
 
 (( tab "Python" ))
 ```python
@@ -119,6 +147,30 @@ await agent.invoke('Delete the temp files')
 // Tool "delete_files" requires human approval. Input: {...} (y/n):
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::hitl::{
+    HumanInTheLoop,
+    HumanInTheLoopAsk,
+    HumanInTheLoopConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let hitl = HumanInTheLoop::new(HumanInTheLoopConfig {
+        ask: Some(HumanInTheLoopAsk::Stdio),
+        ..HumanInTheLoopConfig::default()
+    });
+    let agent = Agent::builder()
+        .interventions([hitl])
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 ### Custom UI Callback
 
@@ -163,9 +215,32 @@ await agent.invoke('Delete the temp files')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::hitl::{
+    HumanInTheLoop,
+    HumanInTheLoopAsk,
+    HumanInTheLoopConfig,
+};
+use strands::JsonValue;
+
+fn main() {
+    let ask = HumanInTheLoopAsk::callback(|prompt| async move {
+        let _ = prompt;
+        Ok(Some(JsonValue::from("yes")))
+    });
+    let hitl = HumanInTheLoop::new(HumanInTheLoopConfig {
+        ask: Some(ask),
+        ..HumanInTheLoopConfig::default()
+    });
+    let _ = hitl;
+}
+```
+(( /tab "Rust" ))
+
 ### Auto Mode
 
-Pass `"auto"``'auto'` to let the SDK decide which tool calls need a human, using the approval strategy it currently considers the best available. Today that is the built-in [risk classifier](#risk-classifier): low-risk calls run on their own and risky ones are escalated.
+Pass `"auto"``'auto'``HumanInTheLoop::auto` to let the SDK decide which tool calls need a human, using the approval strategy it currently considers the best available. Today that is the built-in [risk classifier](#risk-classifier): low-risk calls run on their own and risky ones are escalated.
 
 (( tab "Python" ))
 ```python
@@ -200,7 +275,23 @@ await agent.invoke('Read config.json then delete /tmp/old-logs')
 ```
 (( /tab "TypeScript" ))
 
-Two options compose with it, since neither decides the strategy: `ask` for how the human is reached, and `allowed_tools``allowedTools` for calls that skip the decision entirely. Like plain `HumanInTheLoop()``new HumanInTheLoop()`, auto mode uses interrupt/resume unless you pass `ask`.
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::hitl::{
+    HumanInTheLoop,
+    HumanInTheLoopAutoConfig,
+};
+
+fn main() {
+    let hitl = HumanInTheLoop::auto(
+        HumanInTheLoopAutoConfig::default(),
+    );
+    let _ = hitl;
+}
+```
+(( /tab "Rust" ))
+
+Two options compose with it, since neither decides the strategy: `ask` for how the human is reached, and `allowed_tools``allowedTools``allowed_tools` for calls that skip the decision entirely. Like plain `HumanInTheLoop()``new HumanInTheLoop()``HumanInTheLoop::new(HumanInTheLoopConfig::default())`, auto mode uses interrupt/resume unless you pass `ask`.
 
 (( tab "Python" ))
 ```python
@@ -239,13 +330,31 @@ await agent.invoke('Read config.json then delete /tmp/old-logs')
 ```
 (( /tab "TypeScript" ))
 
-The options that *do* decide the strategy — `classifier`, trust, and `evaluate` — are rejected alongside `"auto"``'auto'`: pick either the SDK’s judgment or your own, never both. To configure the strategy yourself, omit the mode and use the options below.
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::hitl::{
+    HumanInTheLoop,
+    HumanInTheLoopAsk,
+    HumanInTheLoopAutoConfig,
+};
+
+fn main() {
+    let hitl = HumanInTheLoop::auto(HumanInTheLoopAutoConfig {
+        allowed_tools: vec!["read_file".into()],
+        ask: Some(HumanInTheLoopAsk::Stdio),
+    });
+    let _ = hitl;
+}
+```
+(( /tab "Rust" ))
+
+The options that *do* decide the strategy — `classifier`, trust, and `evaluate` — are rejected alongside `"auto"``'auto'``HumanInTheLoop::auto`: pick either the SDK’s judgment or your own, never both. To configure the strategy yourself, omit the mode and use the options below.
 
 Caution
 
-What `"auto"``'auto'` resolves to can change in a minor release as better approaches become available, and a change can move calls in either direction: some that used to run on their own may start asking, and some that used to ask may stop. Every change is named in that version’s release notes.
+What `"auto"``'auto'``HumanInTheLoop::auto` resolves to can change in a minor release as better approaches become available, and a change can move calls in either direction: some that used to run on their own may start asking, and some that used to ask may stop. Every change is named in that version’s release notes.
 
-To fix the mechanism, configure the strategy explicitly: `classifier=True``classifier: true` always means the built-in LLM classifier. Note that this pins the mechanism, not its verdicts — the default risk prompt is SDK-owned and can change, and the classifier runs on `agent.aux_model``agent.auxModel`. To fix the criteria as well, pass your own prompt and model (`LLMClassifierConfig``LlmClassifierConfig`) or your own `DecisionModel`.
+To fix the mechanism, configure the strategy explicitly: `classifier=True``classifier: true``classifier: Some(ClassifierConfig::llm())` always means the built-in LLM classifier. Note that this pins the mechanism, not its verdicts — the default risk prompt is SDK-owned and can change, and the classifier runs on `agent.aux_model``agent.auxModel``agent.aux_model()`. To fix the criteria as well, pass your own prompt and model (`LLMClassifierConfig``LlmClassifierConfig``LlmClassifierConfig`) or your own classifier.
 
 ### Risk Classifier
 
@@ -294,6 +403,25 @@ await agent.invoke('Read config.json then delete /tmp/old-logs')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::hitl::{
+    ClassifierConfig,
+    HumanInTheLoop,
+    HumanInTheLoopConfig,
+};
+
+fn main() {
+    let hitl = HumanInTheLoop::new(HumanInTheLoopConfig {
+        allowed_tools: vec!["read_file".into()],
+        classifier: Some(ClassifierConfig::llm()),
+        ..HumanInTheLoopConfig::default()
+    });
+    let _ = hitl;
+}
+```
+(( /tab "Rust" ))
+
 To classify with a System One model, pass it as the classifier. A System One model is a small decision model that picks between options instead of generating text, so it responds faster and costs less per tool call than the LLM judge. It answers one yes/no question per tool call, judged against the same risk criteria as the built-in classifier. An uncertain answer requires approval. `TypeSafeDecisionModel` calls TypeSafe’s hosted Jev model, and `DecisionsAPIDecisionModel` calls decisionapi.net. To use another one, such as a local [Strands Decider](https://github.com/strands-labs/strands-decider) server, subclass `DecisionModel`.
 
 (( tab "Python" ))
@@ -337,6 +465,10 @@ await agent.invoke('Read config.json then delete /tmp/old-logs')
 // delete_files: decision model evaluates -> risky -> prompts human
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Use the built-in LLM classifier or a custom async classifier. Decision-model classifiers are not available.
+(( /tab "Rust" ))
 
 A small model can rate more risky calls safe than an LLM judge, so check its answers on your own tool calls before relying on it, and negate tools that must always ask.
 
@@ -414,17 +546,48 @@ const agentCustom = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Implement `HumanInTheLoopClassifier` directly or pass an async closure:
+
+```rust
+use strands::hooks::BeforeToolCallEvent;
+use strands::vended_interventions::hitl::{
+    ClassifierConfig,
+    ClassifierResult,
+    HumanInTheLoop,
+    HumanInTheLoopConfig,
+};
+
+fn main() {
+    let classifier = |event: &BeforeToolCallEvent| {
+        let requires_approval = event.tool_use().name == "deploy";
+        async move {
+            Ok(
+                ClassifierResult::new(requires_approval)
+                    .with_reason("deployment changes production"),
+            )
+        }
+    };
+    let hitl = HumanInTheLoop::new(HumanInTheLoopConfig {
+        classifier: Some(ClassifierConfig::custom(classifier)),
+        ..HumanInTheLoopConfig::default()
+    });
+    let _ = hitl;
+}
+```
+(( /tab "Rust" ))
+
 ## Configuration
 
 | Parameter | Type | Default | Description |
 | --- | --- | --- | --- |
-| `mode` | `"auto"``'auto'` | `None``undefined` | Positional. Lets the SDK pick the approval strategy; see [Auto Mode](#auto-mode). Only `ask` and `allowed_tools``allowedTools` may be passed alongside it. |
-| `allowed_tools``allowedTools` | `list[str]``string[]` | `None``undefined` | Tools that bypass approval. Supports `"*"` (all) and `"!tool_name"` (negation). |
-| `classifier` | `bool, LLMClassifierConfig, DecisionModel, or callable``boolean, LlmClassifierConfig, { decisionModel }, or function` | `None``undefined` | Risk classifier. `True``true` for built-in defaults, a config object for a custom prompt or model, a decision model, or a custom function. |
-| `enable_trust``enableTrust` | `bool``boolean` | `False``false` | When enabled, trust responses are remembered for the session. |
-| `evaluate_trust``evaluateTrust` | Function | Accepts `"t"` or `"trust"` | Custom validator for trust responses. Only evaluated when trust is enabled. |
-| `evaluate` | Function | Accepts `True, "y", or "yes"``true, 'y', or 'yes'` | Custom validator for approval responses. |
-| `ask` | `Function or "stdio"``Function or 'stdio'` | `None``undefined` | Pass a function for custom UIs, `"stdio"` for CLI prompting, or omit for interrupt/resume. |
+| `mode` | `"auto"``'auto'``HumanInTheLoop::auto` | `None``undefined``not set` | Positional. Lets the SDK pick the approval strategy. Only `ask` and `allowed_tools``allowedTools``allowed_tools` may be passed alongside it. |
+| `allowed_tools``allowedTools``allowed_tools` | `list[str]``string[]``Vec<String>` | `None``undefined``empty vector` | Tools that bypass approval. Supports `"*"` and `"!tool_name"`. |
+| `classifier` | `bool, LLMClassifierConfig, DecisionModel, or callable``boolean, LlmClassifierConfig, { decisionModel }, or function``ClassifierConfig or async classifier` | `None``undefined``None` | Risk classifier. Use the built-in defaults, a config object with a custom prompt or model, a decision model where supported, or a custom function. |
+| `enable_trust``enableTrust``enable_trust` | `bool``boolean``bool` | `False``false``false` | Remembers trust responses for the session. |
+| `evaluate_trust``evaluateTrust``evaluate_trust` | Function | Accepts `"t"` or `"trust"` | Custom validator for trust responses. Only evaluated when trust is enabled. |
+| `evaluate` | Function | Accepts `True, "y", or "yes"``true, 'y', or 'yes'``true, "y", or "yes"` | Custom validator for approval responses. |
+| `ask` | `Function or "stdio"``Function or 'stdio'``HumanInTheLoopAsk` | `None``undefined``None` | Pass a function for custom UIs, stdio for CLI prompting, or omit for interrupt/resume. |
 
 ### Allowed Tools
 
@@ -479,11 +642,32 @@ await agent.invoke('Read config.json then delete /tmp/old-logs')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::hitl::{
+    HumanInTheLoop,
+    HumanInTheLoopConfig,
+};
+
+fn main() {
+    let hitl = HumanInTheLoop::new(HumanInTheLoopConfig {
+        allowed_tools: vec![
+            "read_file".into(),
+            "search".into(),
+            "!delete_file".into(),
+        ],
+        ..HumanInTheLoopConfig::default()
+    });
+    let _ = hitl;
+}
+```
+(( /tab "Rust" ))
+
 ### Trust Mode
 
 When trust is enabled, a human can respond with `'t'` or `'trust'` to approve the current tool call AND remember that decision for the rest of the session. Subsequent calls to the same tool skip the prompt entirely. Trust works in all modes: interrupt/resume, stdio, and custom callbacks.
 
-Trust state is stored in `agent.state``agent.appState` and persists across turns within a session but resets when the agent is re-created. It is only read while trust is enabled. Negated tools (`"!tool_name"`) cannot be trusted and always prompt.
+Trust state is stored in `agent.state``agent.appState``agent.app_state()` and persists across turns within a session. Recreating an agent resets it unless the application restores that state from a session or snapshot. It is only read while trust is enabled. Negated tools (`"!tool_name"`) cannot be trusted and always prompt.
 
 (( tab "Python" ))
 ```python
@@ -527,9 +711,28 @@ await agent.invoke('Delete all log files in /tmp')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::hitl::{
+    HumanInTheLoop,
+    HumanInTheLoopAsk,
+    HumanInTheLoopConfig,
+};
+
+fn main() {
+    let hitl = HumanInTheLoop::new(HumanInTheLoopConfig {
+        enable_trust: Some(true),
+        ask: Some(HumanInTheLoopAsk::Stdio),
+        ..HumanInTheLoopConfig::default()
+    });
+    let _ = hitl;
+}
+```
+(( /tab "Rust" ))
+
 ### Custom Evaluate
 
-By default, the handler accepts `True, "y", or "yes"``true, 'y', or 'yes'` as approval. Use `evaluate` to define your own approval logic, for example requiring the user to type “confirm”:
+By default, the handler accepts `True, "y", or "yes"``true, 'y', or 'yes'``true, "y", or "yes"` as approval. Use `evaluate` to define your own approval logic, for example requiring the user to type “confirm”:
 
 (( tab "Python" ))
 ```python
@@ -576,6 +779,29 @@ await agent.invoke('Delete the temp files')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::interventions::Evaluate;
+use strands::vended_interventions::hitl::{
+    HumanInTheLoop,
+    HumanInTheLoopConfig,
+};
+
+fn main() {
+    let evaluate = Evaluate::new(|response| {
+        response
+            .as_str()
+            .is_some_and(|value| value.eq_ignore_ascii_case("confirm"))
+    });
+    let hitl = HumanInTheLoop::new(HumanInTheLoopConfig {
+        evaluate: Some(evaluate),
+        ..HumanInTheLoopConfig::default()
+    });
+    let _ = hitl;
+}
+```
+(( /tab "Rust" ))
+
 ## When to Use
 
 Use `HumanInTheLoop` when you want tool-level approval gating with minimal code: it handles allow-lists, trust, and collection mode out of the box. Use [raw interrupts](/docs/user-guide/sdk/interrupts/index.md) when you need full control: custom interrupt shapes, multi-step interactions, or workflows beyond simple approve/deny.
@@ -584,7 +810,7 @@ Use `HumanInTheLoop` when you want tool-level approval gating with minimal code:
 
 -   [Interventions](/docs/user-guide/sdk/agents/interventions/index.md): The intervention handler framework that HITL is built on
 -   [Interrupts](/docs/user-guide/sdk/interrupts/index.md): Low-level interrupt/resume mechanism
--   [Agent State](/docs/user-guide/sdk/agents/state/index.md): How trust decisions persist via `agent.state``agent.appState`
+-   [Agent State](/docs/user-guide/sdk/agents/state/index.md): How trust decisions persist via `agent.state``agent.appState``agent.app_state()`
 -   [Session Management](/docs/user-guide/sdk/agents/session-management/index.md): Persisting interrupt state across sessions
 
 ## Related pages
@@ -618,3 +844,8 @@ Use `HumanInTheLoop` when you want tool-level approval gating with minimal code:
 - [harness-sdk/strands-ts/src/decisions/llm-decision-model.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/decisions/llm-decision-model.ts)
 - [harness-sdk/strands-ts/src/decisions/typesafe-decision-model.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/decisions/typesafe-decision-model.ts)
 - [harness-sdk/strands-ts/src/decisions/decisions-api-decision-model.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/decisions/decisions-api-decision-model.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_interventions/hitl/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_interventions/hitl/mod.rs)
+- [harness-sdk/strands-rs/strands/src/vended_interventions/hitl/classifier.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_interventions/hitl/classifier.rs)

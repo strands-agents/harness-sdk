@@ -16,6 +16,15 @@ npm install @strands-agents/sdk openai
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Enable the optional provider feature:
+
+```bash
+cargo add strands --features openai
+cargo add tokio --features macros,rt-multi-thread
+```
+(( /tab "Rust" ))
+
 ## Usage
 
 After installing dependencies, you can import and initialize the Strands Agents’ OpenAI provider as follows:
@@ -63,6 +72,32 @@ console.log(response)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Use [`OpenAIModel`](/docs/api/rust/reference/strands/models/openai/struct.OpenAIModel.html) and select Chat Completions or Responses with [`OpenAIApi`](/docs/api/rust/reference/strands/models/openai/enum.OpenAIApi.html).
+
+```rust
+use strands::models::openai::{OpenAIApi, OpenAIModel};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = OpenAIModel::builder()
+        .api(OpenAIApi::Chat)
+        .model_id("gpt-5.4-mini")
+        .max_tokens(1000)
+        .temperature(0.7)
+        .build()?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+
+Set `OPENAI_API_KEY` instead of passing `api_key` in application code.
+(( /tab "Rust" ))
+
 To connect to a custom OpenAI-compatible server:
 
 (( tab "Python" ))
@@ -93,6 +128,30 @@ const response = await agent.invoke('Hello!')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::openai::{
+    OpenAIApi,
+    OpenAIClientConfig,
+    OpenAIModel,
+};
+
+fn main() -> strands::Result<()> {
+    let client = OpenAIClientConfig::builder()
+        .base_url("http://localhost:8000/v1")
+        .build();
+    let model = OpenAIModel::builder()
+        .api(OpenAIApi::Chat)
+        .model_id("openai-compatible-model")
+        .api_key("local-key")
+        .client_config(client)
+        .build()?;
+    let _ = model;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Guides for specific OpenAI-compatible services, such as [OpenRouter](/docs/integrations/model-providers/openrouter/index.md) and [Fireworks AI](/docs/integrations/model-providers/fireworksai/index.md), are in the [integrations](/integrations/index.md) section.
 
 ## Configuration
@@ -106,6 +165,10 @@ The `client_args` configure the underlying OpenAI client. For a complete list of
 (( tab "TypeScript" ))
 The `clientConfig` configures the underlying OpenAI client. For a complete list of available options, please refer to the [OpenAI TypeScript documentation](https://github.com/openai/openai-node).
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+`OpenAIClientConfig` configures the base URL, organization, project, default headers, retries, and timeout. Environment variables provide the corresponding defaults.
+(( /tab "Rust" ))
 
 ### Model Configuration
 
@@ -129,6 +192,18 @@ The model configuration sets parameters for inference:
 | `presencePenalty` | Encourages new topics (-2.0 to 2.0) | `0.5` | [reference](https://platform.openai.com/docs/api-reference/chat/create) |
 | `params` | Additional parameters not listed above | `{ stop: ["END"] }` | [reference](https://platform.openai.com/docs/api-reference/chat/create) |
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+| Parameter | Description | Example |
+| --- | --- | --- |
+| `model_id` | Model identifier | `"gpt-5.4-mini"` |
+| `max_tokens` | Maximum output tokens | `1000` |
+| `temperature` | Sampling temperature | `0.7` |
+| `top_p` | Nucleus sampling ratio | `0.9` |
+| `frequency_penalty` | Repetition penalty for Chat Completions | `0.5` |
+| `presence_penalty` | New-topic penalty for Chat Completions | `0.5` |
+| `params` | Additional JSON request fields | `json!({"stop": ["END"]})` |
+(( /tab "Rust" ))
 
 ## Troubleshooting
 
@@ -192,6 +267,12 @@ See the [OpenAI Harmony message format](https://cookbook.openai.com/articles/ope
 
 OpenAI’s Chat Completions API accepts tools for GPT-5.6 and GPT-6 models only with reasoning off, and for some of them (such as `gpt-6-astra` and `gpt-6.1-sol`) not at all. With `api: 'chat'` and a client that targets `api.openai.com` or Amazon Bedrock Mantle, `OpenAIModel` therefore sends `reasoning_effort: 'none'`, with a warning, when an agent with tools runs on the first group and `params` sets no `reasoning_effort`. A `reasoning_effort` you set is sent as it is, so OpenAI rejects any value but `'none'`. For the second group, OpenAI rejects every request with tools, and the error `OpenAIModel` throws says so. To use tools on the second group, or tools with reasoning on the first, use the default `api: 'responses'`. Requests to other OpenAI-compatible endpoints are sent as configured.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Set `OPENAI_API_KEY`, or pass `api_key` to the builder, to resolve authentication errors.
+
+For GPT-OSS on an unmanaged endpoint, pass the endpoint’s required stop tokens through `params`. For GPT-5.6 and GPT-6 tool calling, the provider applies the same Responses versus Chat Completions restrictions described above.
+(( /tab "Rust" ))
 
 ## Advanced Features
 
@@ -264,13 +345,65 @@ console.log(`Job: ${person.occupation}`) // "software engineer"
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Add the schema derives, then request the schema for one invocation:
+
+```bash
+cargo add schemars
+cargo add serde --features derive
+```
+
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use strands::models::openai::{OpenAIApi, OpenAIModel};
+use strands::{Agent, InvokeOptions};
+
+#[derive(Deserialize, JsonSchema)]
+/// Person information extracted from text.
+struct PersonInfo {
+    /// Full name of the person.
+    name: String,
+    /// Age in years.
+    age: u8,
+    /// Job or profession.
+    occupation: String,
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let model = OpenAIModel::builder()
+        .api(OpenAIApi::Chat)
+        .model_id("gpt-5.4-mini")
+        .build()?;
+    let mut agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let options =
+        InvokeOptions::default().structured_output_schema::<PersonInfo>();
+    let result = agent
+        .invoke_with(
+            "John Smith is a 30-year-old software engineer.",
+            options,
+        )
+        .await?;
+    let person = result.structured_output::<PersonInfo>()?;
+    println!("{} is a {}-year-old {}.", person.name, person.age, person.occupation);
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 For schema patterns, error handling, and per-invocation overrides, see [Structured Output](/docs/user-guide/sdk/agents/structured-output/index.md).
 
 ### Custom client
 
-You can pass your own OpenAI client to the OpenAIModel for Strands Agents to use directly. You are responsible for handling the lifecycle (e.g., closing) of the client.
+Configure the provider transport when the standard client options are not enough:
 
 (( tab "Python" ))
+Pass a preconfigured OpenAI client to `OpenAIModel`. The application manages that client’s lifecycle.
+
 ```python
 from strands import Agent
 from strands.models.openai import OpenAIModel
@@ -303,6 +436,8 @@ if __name__ == "__main__":
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+Pass a preconfigured OpenAI client to `OpenAIModel`. The application manages that client’s lifecycle.
+
 ```typescript
 import OpenAI from 'openai'
 import { Agent } from '@strands-agents/sdk'
@@ -323,6 +458,10 @@ const response = await agent.invoke('What is 2+2?')
 console.log(response)
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The HTTP client implementation is internal. Configure its supported behavior through `OpenAIClientConfig`, including the base URL, headers, retries, and timeout.
+(( /tab "Rust" ))
 
 ## References
 
@@ -353,3 +492,7 @@ console.log(response)
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/models/openai/model.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/openai/model.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/openai/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/openai/mod.rs)

@@ -1,4 +1,4 @@
-Every way of consuming a Strands stream yields the same set of events: [async iterators](/docs/user-guide/sdk/streaming/async-iterators/index.md) and, in Python, [callback handlers](/docs/user-guide/sdk/streaming/callback-handlers/index.md). They differ in their execution model, not in what they emit. This page is the reference for every event type the stream produces: lifecycle signals, model output, tool activity, and multi-agent coordination, plus how to serialize events when forwarding them over the wire.
+Every way of consuming a Strands stream yields the same set of events: [async iterators](/docs/user-guide/sdk/streaming/async-iterators/index.md) and, in Python, [callback handlers](/docs/user-guide/sdk/streaming/callback-handlers/index.md). The consumers differ in their execution model, not in what they emit. This page is the reference for every event type the stream produces: lifecycle signals, model output, tool activity, and multi-agent coordination, plus how to serialize events when forwarding them over the wire.
 
 ## Event Types
 
@@ -16,7 +16,7 @@ Every way of consuming a Strands stream yields the same set of events: [async it
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-Each event emitted from the TypeScript agent is a class with a `type` attribute that has a unique value. When determining an event, you can use `instanceof` on the class, or an equality check on the `event.type` value. All events extend `HookableEvent`, making them both streamable and subscribable via hook callbacks.
+Each emitted event is a class with a unique `type` value. Identify an event with `instanceof` or by comparing `event.type`. All events extend `HookableEvent`, so they are both streamable and subscribable through hook callbacks.
 
 -   **`BeforeInvocationEvent`**: Start of agent loop (before any iterations)
     -   **`cancel`**: Set by hook callbacks to cancel the invocation (`boolean | string`)
@@ -35,6 +35,19 @@ Each event emitted from the TypeScript agent is a class with a `type` attribute 
 -   **`AgentResultEvent`**: Final agent result
     -   **`result`**: The `AgentResult` with `stopReason`, `lastMessage`, and optional `structuredOutput`
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The stream yields the `AgentStreamEvent` enum. Match its variants directly:
+
+-   **`BeforeInvocation`** and **`AfterInvocation`**: Invocation boundaries
+-   **`BeforeModelCall`** and **`AfterModelCall`**: Model-call boundaries
+-   **`BeforeTools`** and **`AfterTools`**: Tool-batch boundaries
+-   **`MessageAdded`**: A message was added to the agent history
+-   **`Interrupt`**: The invocation paused for an interrupt
+-   **`AgentResult`**: The final `AgentResult`
+
+Each variant serializes with a camel-cased `type` discriminator such as `beforeInvocationEvent`.
+(( /tab "Rust" ))
 
 ### Model Stream Events
 
@@ -59,6 +72,12 @@ Each event emitted from the TypeScript agent is a class with a `type` attribute 
 -   **`ModelMessageEvent`**: Wraps the complete model message after all blocks are assembled. Access via `.message`
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+-   **`ModelStreamUpdate`**: Wraps one provider stream event. Call `text_delta()` to read a text delta when present.
+-   **`ContentBlock`**: Carries a fully assembled content block.
+-   **`ModelMessage`**: Carries the complete model message and stop reason.
+(( /tab "Rust" ))
+
 ### Tool Events
 
 (( tab "Python" ))
@@ -81,6 +100,13 @@ Each event emitted from the TypeScript agent is a class with a `type` attribute 
     -   **`data`**: The data streamed from the tool
 -   **`ToolResultEvent`**: Wraps a completed tool result. Access via `.result`
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+-   **`BeforeToolCall`**: Carries the `ToolUse` before execution.
+-   **`AfterToolCall`**: Carries the `ToolUse`, result, and optional error.
+-   **`ToolStreamUpdate`**: Carries progress data emitted by a streaming tool.
+-   **`ToolResult`**: Carries the completed `ToolResultBlock`.
+(( /tab "Rust" ))
 
 ### Multi-Agent Events
 
@@ -156,10 +182,14 @@ Multi-agent systems ([Graph](/docs/user-guide/sdk/multi-agent/graph/index.md) an
 See [Graph streaming](/docs/user-guide/sdk/multi-agent/graph/index.md#streaming-events) and [Swarm streaming](/docs/user-guide/sdk/multi-agent/swarm/index.md#streaming-events) for usage examples.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Graph and Swarm orchestrators are not available, so their coordination events are not emitted. An [agent used as a tool](/docs/user-guide/sdk/multi-agent/agents-as-tools/index.md) forwards its stream through the parent agent’s `ToolStreamUpdate` events.
+(( /tab "Rust" ))
+
 ### Event Serialization
 
 (( tab "Python" ))
-Python streaming events are plain dictionaries. The SDK does not include a built-in serialization filter, so you control which events and fields to forward from your processes and servers.
+Streaming events are plain dictionaries. The SDK does not include a built-in serialization filter, so you control which events and fields to forward from your processes and servers.
 
 When serving streamed responses (for example, over SSE or WebSockets), you can filter the yielded events to keep payloads compact:
 
@@ -227,11 +257,41 @@ for await (const event of agent.stream('Hello')) {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`AgentStreamEvent` implements `Serialize`. Add `serde_json` when forwarding events as JSON:
+
+```bash
+cargo add serde_json
+```
+
+Filter variants before serialization when a client only needs part of the stream:
+
+```rust
+fn serialize_for_client(
+    event: &strands::AgentStreamEvent,
+) -> serde_json::Result<Option<String>> {
+    let forward = matches!(
+        event,
+        strands::AgentStreamEvent::ModelStreamUpdate(_)
+            | strands::AgentStreamEvent::BeforeToolCall(_)
+            | strands::AgentStreamEvent::ToolResult(_)
+            | strands::AgentStreamEvent::AgentResult(_)
+    );
+
+    if forward {
+        serde_json::to_string(event).map(Some)
+    } else {
+        Ok(None)
+    }
+}
+```
+(( /tab "Rust" ))
+
 ## Next Steps
 
 -   Consume these events in async frameworks with [Async Iterators](/docs/user-guide/sdk/streaming/async-iterators/index.md).
 -   Intercept them with a function in synchronous Python via [Callback Handlers](/docs/user-guide/sdk/streaming/callback-handlers/index.md).
--   See the Agent API Reference for complete method documentation: [Python](/docs/api/python/strands.agent.agent) | [TypeScript](/docs/api/typescript/Agent/index.md)
+-   See the Agent API Reference for complete method documentation: [Python](/docs/api/python/strands.agent.agent) | [TypeScript](/docs/api/typescript/Agent/index.md).
 
 ## Related pages
 
@@ -250,3 +310,7 @@ for await (const event of agent.stream('Hello')) {
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/models/streaming.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/streaming.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/hooks/stream_events.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/hooks/stream_events.rs)

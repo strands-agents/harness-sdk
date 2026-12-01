@@ -1,12 +1,12 @@
 Strands harness is a state-of-the-art, fully assembled agent harness. You can get started in a few different ways:
 
 -   **[Set up with your coding agent](#set-up-with-your-coding-agent)**: paste a prompt into Codex, Claude Code, or Kiro and let it guide you through the setup.
--   **[Build an agent with the CLI](#build-an-agent-with-the-cli)**: connect a model provider in the terminal and start chatting, then export to Python or TypeScript when you’re ready.
--   **[Use it as a library](#use-it-as-a-library)**: install the Python or TypeScript package and write a few lines yourself.
+-   **[Build an agent with the CLI](#build-an-agent-with-the-cli)**: connect a model provider in the terminal and start chatting, then export to code when you’re ready.
+-   **[Use it as a library](#use-it-as-a-library)**: install the package and write a few lines yourself.
 
 Building with another Strands project? Each one has its own starting point.
 
-[Strands Harness SDK quickstart](../../sdk/quickstart/overview/index.md)Build an agent harness from the ground up in Python or TypeScript.
+[Strands Harness SDK quickstart](../../sdk/quickstart/overview/index.md)Build an agent harness from the ground up.
 
 [Strands Box quickstart](../../box/quickstart/index.md)Put an agent in a sandbox on macOS, watch it refuse a write, and add a permit.
 
@@ -18,7 +18,7 @@ Building with another Strands project? Each one has its own starting point.
 
 ## Set up with your coding agent
 
-**Using a coding agent?** Copy this prompt into Codex, Claude Code, Kiro, or any coding assistant and it will walk you through this page, ask which path, language, and model provider you want, and offer to set up the Strands MCP server.
+**Using a coding agent?** Copy this prompt into Codex, Claude Code, Kiro, or any coding assistant and it will walk you through this page, ask a few setup questions, and offer to set up the Strands MCP server.
 
 Copy prompt
 
@@ -53,11 +53,23 @@ strands --model anthropic/claude-sonnet-5      # use a different model for this 
 
 ### Export it to code
 
-When you’re ready to embed the agent in an application, run `/export` in a chat. The command writes a Python or TypeScript project with your choices set directly on `create_harness(...)``createHarness(...)`. The project exports a ready-to-import `agent`, so the CLI is a fast on-ramp to the library below: build interactively, then drop into code.
+When you’re ready to embed the agent in an application, run `/export` in a chat.
+
+(( tab "Python" ))
+The command writes a project with your choices passed to `create_harness(...)`. The project exports a ready-to-import `agent`, so the CLI is a fast on-ramp to the library below: build interactively, then drop into code.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The command writes a project with your choices passed to `createHarness(...)`. The project exports a ready-to-import `agent`, so the CLI is a fast on-ramp to the library below: build interactively, then drop into code.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The command does not export this project type yet. Start from the library example below.
+(( /tab "Rust" ))
 
 ## Use it as a library
 
-Prefer to write the code yourself? Install the Python or TypeScript package and run your first agent in a few lines. The source lives on GitHub:
+Prefer to write the code yourself? Install the package and run your first agent in a few lines. The source lives on GitHub:
 
 (( tab "Python" ))
 [`harness-py`](https://github.com/strands-agents/harness-sdk/tree/main/harness-py)
@@ -66,6 +78,10 @@ Prefer to write the code yourself? Install the Python or TypeScript package and 
 (( tab "TypeScript" ))
 [`harness-ts`](https://github.com/strands-agents/harness-sdk/tree/main/harness-ts)
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+[`harness-rs`](https://github.com/strands-agents/harness-sdk/tree/main/harness-rs)
+(( /tab "Rust" ))
 
 ### Install
 
@@ -85,9 +101,30 @@ npm install @strands-agents/harness
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Requires Rust 1.96 or newer.
+
+```bash
+cargo add strands-harness strands
+cargo add tokio --features macros,rt-multi-thread
+```
+(( /tab "Rust" ))
+
 ### Run your first agent
 
-Strands harness runs on the model of your choice and supports model providers across Amazon Bedrock, Anthropic, OpenAI, and Google, plus Ollama for running locally. Amazon Bedrock is the default; pass `model="provider/name"` to pick another. See [choose a model](/docs/user-guide/harness/configure/model/index.md) for the full list.
+Strands harness runs on the model of your choice. Amazon Bedrock is the default; use `model="provider/name"``model: 'provider/name'``.model("provider/name")` to pick another. See [choose a model](/docs/user-guide/harness/configure/model/index.md) for provider setup.
+
+(( tab "Python" ))
+Provider aliases cover Amazon Bedrock, Anthropic, OpenAI, Google, Ollama, and LiteLLM.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Provider aliases cover Amazon Bedrock, Anthropic, OpenAI, Google, Ollama, and LiteLLM.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Provider aliases cover Amazon Bedrock, Anthropic, OpenAI, and Amazon Bedrock Mantle.
+(( /tab "Rust" ))
 
 Even a one-line call has a shell, file tools, and web access working out of the box. Strands harness can search the web, compare what it finds, and save the results to a file.
 
@@ -111,6 +148,25 @@ const agent = await createHarness()
 await agent.invoke('Research the three most common strategies for versioning a REST API, compare their tradeoffs, and write a recommendation to api-versioning.md')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = create_harness(HarnessAgentOptions::default()).await?;
+    agent
+        .invoke(
+            "Research the three most common strategies for versioning a \
+             REST API, compare their tradeoffs, and write a recommendation \
+             to api-versioning.md",
+        )
+        .await?;
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
 
 Give Strands harness AWS credentials with permission to invoke the model, using one of:
 
@@ -143,6 +199,28 @@ const agent = await createHarness({ model: 'anthropic/claude-sonnet-5' })
 await agent.invoke('Research the three most common strategies for versioning a REST API, compare their tradeoffs, and write a recommendation to api-versioning.md')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let options = HarnessAgentOptions::builder()
+        .model("anthropic/claude-sonnet-5")
+        .build();
+    let mut agent = create_harness(options).await?;
+    agent
+        .invoke(
+            "Research the three most common strategies for versioning a \
+             REST API, compare their tradeoffs, and write a recommendation \
+             to api-versioning.md",
+        )
+        .await?;
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
 (( /tab "Anthropic" ))
 
 (( tab "OpenAI" ))
@@ -167,6 +245,28 @@ const agent = await createHarness({ model: 'openai/gpt-5.4' })
 await agent.invoke('Research the three most common strategies for versioning a REST API, compare their tradeoffs, and write a recommendation to api-versioning.md')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let options = HarnessAgentOptions::builder()
+        .model("openai/gpt-5.4")
+        .build();
+    let mut agent = create_harness(options).await?;
+    agent
+        .invoke(
+            "Research the three most common strategies for versioning a \
+             REST API, compare their tradeoffs, and write a recommendation \
+             to api-versioning.md",
+        )
+        .await?;
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
 (( /tab "OpenAI" ))
 
 (( tab "Google" ))
@@ -191,6 +291,10 @@ const agent = await createHarness({ model: 'google/gemini-2.5-flash' })
 await agent.invoke('Research the three most common strategies for versioning a REST API, compare their tradeoffs, and write a recommendation to api-versioning.md')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+This provider is not available.
+(( /tab "Rust" ))
 (( /tab "Google" ))
 
 (( tab "Ollama" ))
@@ -218,6 +322,10 @@ const agent = await createHarness({ model: 'ollama/llama3.1' })
 await agent.invoke('Research the three most common strategies for versioning a REST API, compare their tradeoffs, and write a recommendation to api-versioning.md')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+This provider is not available.
+(( /tab "Rust" ))
 (( /tab "Ollama" ))
 
 ### Keep a conversation across runs
@@ -242,6 +350,26 @@ await agent.invoke("Which of those would you pick for an API with external custo
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, SessionConfig, create_harness};
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let session = SessionConfig::builder().id("api-design").build();
+    let options = HarnessAgentOptions::builder().session(session).build();
+    let mut agent = create_harness(options).await?;
+    agent
+        .invoke(
+            "Which versioning strategy would you pick for an API with \
+             external customers, and why?",
+        )
+        .await?;
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
 See [persist sessions](/docs/user-guide/harness/configure/sessions/index.md) for how session storage works and how it differs from long-term memory. The CLI persists sessions the same way: resume one with `strands --session-id api-design`.
 
 ## The agent you get
@@ -263,3 +391,7 @@ However you start it, Strands harness runs on the model of your choice with reas
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)

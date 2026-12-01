@@ -1,10 +1,22 @@
+(( tab "Python" ))
+The context management strategy API is stable and exported from `strands.context_manager`.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The `ContextManager` strategy API is stable.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Context management types are available from `strands::context_manager` as part of the Rust SDK developer preview.
+(( /tab "Rust" ))
+
 The SDK ships two built-in context management modes that work out of the box. Both create a `ContextManager` with tuned `Offload` strategies internally, so you don’t have to assemble strategies, thresholds, and storage by hand.
 
 For full control over the strategy pipeline, see [Custom Strategies](/docs/user-guide/sdk/context-management/custom-strategies/index.md). For named shorthand configurations, see [Strategy Presets](/docs/user-guide/sdk/context-management/presets/index.md).
 
 ## Automatic context management
 
-Pass `context_manager="auto"``contextManager: "auto"` and the SDK manages context in the background with no model involvement:
+Pass `context_manager="auto"``contextManager: "auto"``.context_manager(ContextManagerStrategy::Auto)` and the SDK manages context in the background with no model involvement:
 
 (( tab "Python" ))
 ```python
@@ -24,6 +36,19 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::context_manager::ContextManagerStrategy;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .context_manager(ContextManagerStrategy::Auto)
+        .build()
+}
+```
+(( /tab "Rust" ))
+
 ### What it sets up
 
 Two strategies whose defaults scored highest across [ContextBench](https://arxiv.org/abs/2602.05892) evaluations:
@@ -37,9 +62,9 @@ On Claude models that preserve thinking, the truncation keeps thinking blocks va
 
 Experimental
 
-Agentic context management is experimental in both SDKs and may change in future versions.
+Agentic context management is experimental and may change in future versions.
 
-Auto mode compresses on a fixed threshold the SDK controls. Agentic mode hands that control to the model. Pass `context_manager="agentic"``contextManager: "agentic"` and the model manages its own working memory: it sees how full the context window is and chooses when to compress, what to compress, and what to protect.
+Auto mode compresses on a fixed threshold the SDK controls. Agentic mode hands that control to the model. Pass `context_manager="agentic"``contextManager: "agentic"``.context_manager(ContextManagerStrategy::Agentic)` and the model manages its own working memory: it sees how full the context window is and chooses when to compress, what to compress, and what to protect.
 
 (( tab "Python" ))
 ```python
@@ -58,6 +83,19 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::context_manager::ContextManagerStrategy;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .context_manager(ContextManagerStrategy::Agentic)
+        .build()
+}
+```
+(( /tab "Rust" ))
 
 The model is better positioned than a threshold to know which messages still matter. A coding agent can drop a stale file it already edited while pinning the failing test it is working toward. A threshold cannot tell the difference; it compresses by age. Agentic mode trades tokens for that judgment.
 
@@ -90,11 +128,11 @@ On Claude models that preserve thinking, `summarize_context` and `truncate_conte
 
 ### Choosing between auto and agentic
 
-Use `"auto"` for most agents. It manages context in the background, with no model involvement and no extra tool calls. Reach for `"agentic"` when you want the model itself to decide what stays in context: it judges relevance per message rather than compressing on a fixed threshold. The tradeoff is the tokens the model spends reading telemetry and calling the tools.
+Use automatic mode for most agents. It manages context in the background, with no model involvement and no extra tool calls. Reach for agentic mode when you want the model itself to decide what stays in context: it judges relevance per message rather than compressing on a fixed threshold. The tradeoff is the tokens the model spends reading telemetry and calling the tools.
 
 ## Disabling context management
 
-To turn off all context management (no compression, no offloading), pass `false`:
+To turn off all context management (no compression, no offloading), use the language’s disabled value:
 
 (( tab "Python" ))
 ```python
@@ -113,6 +151,19 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::context_manager::ContextManagerStrategy;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .context_manager(ContextManagerStrategy::Disabled)
+        .build()
+}
+```
+(( /tab "Rust" ))
 
 The agent runs without any context reduction. Overflow errors propagate directly. This is useful for short conversations or when you handle context externally.
 
@@ -140,3 +191,8 @@ The agent runs without any context reduction. Overflow errors propagate directly
 ### Python
 
 - [harness-sdk/strands-py/src/strands/_context_manager/modes/agentic/agentic_context.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/_context_manager/modes/agentic/agentic_context.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/context_manager/context_manager.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/context_manager/context_manager.rs)
+- [harness-sdk/strands-rs/strands/src/context_manager/modes/agentic.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/context_manager/modes/agentic.rs)

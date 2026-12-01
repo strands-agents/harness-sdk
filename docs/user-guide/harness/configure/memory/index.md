@@ -8,7 +8,7 @@ Memory injection runs when the user speaks, not on every tool-result step of a m
 
 ## Move the memory files
 
-Set `memory={"dir": ...}` to store the memory files somewhere other than `./.agent/memory`:
+Configure the memory directory to store the files somewhere other than `./.agent/memory`:
 
 (( tab "Python" ))
 ```python
@@ -26,9 +26,25 @@ const agent = await createHarness({ memory: { dir: '/var/lib/agent/memory' } })
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands_harness::{
+    HarnessAgentOptions, MemoryConfig, create_harness,
+};
+
+let memory = MemoryConfig::builder()
+    .dir("/var/lib/agent/memory")
+    .build();
+let _agent = create_harness(
+    HarnessAgentOptions::builder().memory(memory).build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
+
 ## Swap the memory backend
 
-To keep facts somewhere other than local files, pass your own memory store (or several) as `memory={"stores": [...]}`. Strands harness still owns the manager, so its policy holds: injection on, `search_memory` on, and no write tool. This is the seam for a non-file backend without giving up Strands harness’s defaults:
+To customize where facts are stored, pass your own memory store (or several). Strands harness still owns the manager, so its policy holds: injection on, `search_memory` on, and no write tool. This is the seam for a non-file backend without giving up the harness defaults. Each example supplies a store through the SDK’s `MemoryStore` interface:
 
 (( tab "Python" ))
 ```python
@@ -48,11 +64,39 @@ const agent = await createHarness({ memory: { stores: [new PostgresMemoryStore('
 ```
 (( /tab "TypeScript" ))
 
-The `generalist` delegate shares these stores read-only, so it recalls the same memory but never writes throwaway subtask noise into it. To replace the manager wholesale, pass a full `memory_manager` through to the `Agent` instead; that owns its own stores and Strands harness steps aside.
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+use strands::memory::MemoryStore;
+use strands::storage::LocalFileStorage;
+use strands::vended_memory_stores::file_memory_store::{
+    FileMemoryStore, FileMemoryStoreConfig,
+};
+use strands_harness::{
+    HarnessAgentOptions, MemoryConfig, create_harness,
+};
+
+let store = FileMemoryStore::new(
+    FileMemoryStoreConfig::builder("team")
+        .storage(Arc::new(LocalFileStorage::new("./team-memory")))
+        .build(),
+)?;
+let memory = MemoryConfig {
+    stores: vec![Arc::new(store) as Arc<dyn MemoryStore>],
+    ..MemoryConfig::default()
+};
+let _agent = create_harness(
+    HarnessAgentOptions::builder().memory(memory).build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
+
+The `generalist` delegate shares these stores read-only, so it recalls the same memory but never writes throwaway subtask noise into it. To replace the manager wholesale, pass a full SDK memory manager to the `Agent`; it owns its stores, and Strands harness steps aside.
 
 ## Turn memory off
 
-Pass `False`/`null` (or set `memory` off) to disable memory entirely:
+Disable the memory option to turn memory off entirely:
 
 (( tab "Python" ))
 ```python
@@ -70,9 +114,20 @@ const agent = await createHarness({ memory: false })
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let _agent = create_harness(
+    HarnessAgentOptions::builder().memory(false).build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
+
 ## Flush before a short run exits
 
-Extraction is background and turn-triggered, so a short run can end with its latest turns not yet written. The simplest way to persist what is pending is to scope the agent so its shutdown runs when the block exits — on a normal return and on a thrown error alike:
+Extraction is background and turn-triggered, so a short run can end with its latest turns not yet written. The simplest way to persist what is pending is to scope the agent so its shutdown runs whenever the block exits, whether the code returns normally or throws an error:
 
 (( tab "Python" ))
 ```python
@@ -90,6 +145,10 @@ await agent.invoke(task)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Use an explicit shutdown boundary, as shown below.
+(( /tab "Rust" ))
+
 If you manage the agent’s lifetime yourself, run its shutdown at your shutdown boundary:
 
 (( tab "Python" ))
@@ -104,6 +163,15 @@ await agent.shutdown()
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let mut agent = create_harness(HarnessAgentOptions::default()).await?;
+agent.shutdown().await?;
+```
+(( /tab "Rust" ))
+
 The [Strands harness CLI](/docs/user-guide/harness/quickstart/index.md#build-an-agent-with-the-cli) already flushes at the process boundary; a library consumer should do the same. For the memory manager and stores, see the Strands Harness SDK’s [long-term memory](/docs/user-guide/sdk/memory/overview/index.md) documentation. For the full option list, see the [configuration reference](/docs/user-guide/harness/reference/configuration/index.md).
 
 ## Implementation
@@ -116,3 +184,7 @@ The [Strands harness CLI](/docs/user-guide/harness/quickstart/index.md#build-an-
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/memory.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/memory.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/memory.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/memory.rs)

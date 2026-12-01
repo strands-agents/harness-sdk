@@ -1,12 +1,20 @@
-Two of Strands harness’s built-ins are plugins rather than tools: `environment` and `todos`. Both are selected through `builtin_plugins` and shape how the agent works without being things the model calls the way it calls `shell` or `read`. `environment` is on by default; `todos` is opt-in and deprecated in favor of the SDK plugin.
+The `environment` integration is a plugin rather than a tool. It shapes how the agent works without being something the model calls like `shell` or `read`, and it is on by default. Task tracking comes from the SDK’s `Todos` plugin.
 
 ## todos
 
-Moved to the SDK
+(( tab "Python" ))
+The harness `todos` built-in is deprecated and will be removed in a later harness minor. Construct the SDK plugin and pass it in `plugins`. It is the same plugin, so moving changes how you attach it, not how the agent behaves. Naming `todos` in the harness built-ins still works during the deprecation window and emits a warning.
+(( /tab "Python" ))
 
-The harness `todos` built-in is deprecated and is removed in a later harness minor. The plugin now ships in the SDK as `Todos`: construct it yourself and pass it in `plugins`. [Todos](/docs/user-guide/sdk/plugins/todos/index.md) documents what it does and how to configure it, and [issue #5279](https://github.com/strands-agents/harness-sdk/issues/5279) tracks the move.
+(( tab "TypeScript" ))
+The harness `todos` built-in is deprecated and will be removed in a later harness minor. Construct the SDK plugin and pass it in `plugins`. It is the same plugin, so moving changes how you attach it, not how the agent behaves. Naming `todos` in the harness built-ins still works during the deprecation window and emits a warning.
+(( /tab "TypeScript" ))
 
-Naming `todos` in `builtin_plugins` still adds the `todo_write` tool and still keeps the list in view, but it warns on construction. The SDK plugin is the same plugin, so moving to it changes how you attach it and nothing about how the agent behaves:
+(( tab "Rust" ))
+Task tracking is available through the SDK plugin. Pass it in `plugins`.
+(( /tab "Rust" ))
+
+[Todos](/docs/user-guide/sdk/plugins/todos/index.md) documents what the plugin does and how to configure it. [Issue #5279](https://github.com/strands-agents/harness-sdk/issues/5279) tracks the move from the harness.
 
 (( tab "Python" ))
 ```python
@@ -26,7 +34,26 @@ const agent = new Agent({ plugins: [new Todos()] })
 ```
 (( /tab "TypeScript" ))
 
-Drop `"todos"` from `builtin_plugins` when you do. Both register a `todo_write` tool, so keeping each one leaves them in conflict over that name.
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_plugins::todos::Todos;
+
+let _agent = Agent::builder().plugins([Todos::default()]).build()?;
+```
+(( /tab "Rust" ))
+
+(( tab "Python" ))
+Drop `todos` from the harness built-ins when you add the SDK plugin. Keeping both registers `todo_write` twice and creates a name conflict.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Drop `todos` from the harness built-ins when you add the SDK plugin. Keeping both registers `todo_write` twice and creates a name conflict.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The harness has no `todos` built-in, so the SDK plugin has no duplicate to remove.
+(( /tab "Rust" ))
 
 ## environment
 
@@ -39,15 +66,15 @@ The `environment` plugin injects a small block of working-environment context be
 
 Everything is read through the agent’s [sandbox](/docs/user-guide/sdk/sandbox/index.md), so the platform, directory, and files describe where the agent actually runs. The date is injected each turn (rather than baked into the system prompt) precisely so it does not change the cached prompt prefix; the rest is discovered once and reused.
 
-## Select or disable them
+## Disable environment context
 
-`builtin_plugins` selects these by name, defaulting to `["environment"]`. Name both to add todos, or pass an empty list to turn both off:
+The built-in-plugins option defaults to `environment`. Pass an empty list to turn it off:
 
 (( tab "Python" ))
 ```python
 from strands_harness import create_harness
 
-agent = create_harness(builtin_plugins=["todos", "environment"])
+agent = create_harness(builtin_plugins=[])
 ```
 (( /tab "Python" ))
 
@@ -55,9 +82,22 @@ agent = create_harness(builtin_plugins=["todos", "environment"])
 ```typescript
 import { createHarness } from '@strands-agents/harness'
 
-const agent = await createHarness({ builtinPlugins: ['todos', 'environment'] })
+const agent = await createHarness({ builtinPlugins: [] })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let _agent = create_harness(
+    HarnessAgentOptions::builder()
+        .builtin_plugins([])
+        .build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
 
 For the plugin system these build on, see the Strands Harness SDK’s [plugins](/docs/user-guide/sdk/plugins/index.md) documentation.
 
@@ -71,3 +111,7 @@ For the plugin system these build on, see the Strands Harness SDK’s [plugins](
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/plugins/todos.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/plugins/todos.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/plugins/environment.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/plugins/environment.rs)

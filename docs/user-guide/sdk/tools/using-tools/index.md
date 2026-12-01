@@ -33,6 +33,21 @@ await agent.invoke('Show me the contents of a single file in this directory')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_tools::http_request::http_request;
+use strands::vended_tools::notebook::notebook;
+
+let mut agent = strands::Agent::builder().tools([http_request(), notebook()]).build()?;
+agent
+    .invoke("Create an ideas notebook with three project ideas.")
+    .await?;
+agent
+    .invoke("Fetch https://example.com and summarize the status.")
+    .await?;
+```
+(( /tab "Rust" ))
+
 ## Loading Tools from Files
 
 (( tab "Python" ))
@@ -44,8 +59,12 @@ agent = Agent(tools=["/path/to/my_tool.py"])
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-Loading tools from a file path is available in the Python SDK.
+Import or construct tools as compiled values. Tool source files are not loaded from a path at runtime.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Construct tools as compiled values. Tool source files are not loaded from a path at runtime.
+(( /tab "Rust" ))
 
 ### Auto-loading and reloading tools
 
@@ -59,15 +78,19 @@ from strands import Agent
 
 agent = Agent(load_tools_from_directory=True)
 ```
+
+Tool loading implications
+
+When automatic tool loading is enabled, every `.py` file in `./tools/` is executed by the agent. Under the shared responsibility model, ensure that only safe, trusted code can be written to that directory.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-Automatic loading and reloading from a directory is available in the Python SDK.
+Tools are imported as part of the application. Directory watching and runtime source reloading are not built in.
 (( /tab "TypeScript" ))
 
-Tool Loading Implications
-
-When enabling automatic tool loading, any Python file placed in the `./tools/` directory will be executed by the agent. Under the shared responsibility model, it is your responsibility to ensure that only safe, trusted code is written to the tool loading directory, as the agent will automatically pick up and execute any tools found there.
+(( tab "Rust" ))
+Tools are compiled into the application. Directory watching and runtime source reloading are not built in.
+(( /tab "Rust" ))
 
 ## Accessing Tools
 
@@ -92,7 +115,19 @@ console.log(agent.tools)
 ```
 (( /tab "TypeScript" ))
 
-By default, agents send tool definitions to the model in registration order. To keep identical tool catalogs stable across requests, for example when MCP servers return the same tools in different orders, turn on sorting with `Agent(sort_tools=True)``new Agent({ sortTools: true })`. Tool definitions are then sorted by name on every request the agent makes, including context summaries. This helps avoid prompt-cache misses; it does not enable caching.
+(( tab "Rust" ))
+Use `agent.tools()` to inspect the registered tools:
+
+```rust
+use strands::vended_tools::notebook::notebook;
+
+let agent = strands::Agent::builder().tools([notebook()]).build()?;
+let names: Vec<String> = agent.tools().iter().map(|tool| tool.name().to_owned()).collect();
+println!("{names:?}");
+```
+(( /tab "Rust" ))
+
+By default, agents send tool definitions to the model in registration order. To keep identical tool catalogs stable across requests, for example when MCP servers return the same tools in different orders, turn on sorting with `Agent(sort_tools=True)``new Agent({ sortTools: true })``Agent::builder().sort_tools(true)`. Tool definitions are then sorted by name on every request the agent makes, including context summaries. This helps avoid prompt-cache misses; it does not enable caching.
 
 Sorting happens before middleware runs, so middleware on the model-invocation stage receives the sorted list and can reorder it. The model receives whatever order the middleware passes on.
 
@@ -123,6 +158,15 @@ const agent = new Agent({
 await agent.invoke('Please read the default notebook')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::vended_tools::notebook::notebook;
+
+let mut agent = strands::Agent::builder().tools([notebook()]).build()?;
+agent.invoke("Read the ideas notebook.").await?;
+```
+(( /tab "Rust" ))
 
 ### Direct Method Calls
 
@@ -192,6 +236,32 @@ The accessor resolves names by exact match first, then with underscores substitu
 By default, direct calls are recorded in the agent’s message history. Pass `{ recordDirectToolCall: false }` to skip recording. This is required when calling tools during an active agent invocation (otherwise `ConcurrentInvocationError` is thrown), and useful for side-effect tools whose output should stay out of conversation context.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Use `agent.tool("name").invoke(input)`:
+
+The JSON input in this example uses `serde_json`:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+use strands::vended_tools::notebook::notebook;
+
+let mut agent = strands::Agent::builder().tools([notebook()]).build()?;
+let result = agent
+    .tool("notebook")
+    .invoke(serde_json::json!({
+        "mode": "read",
+        "name": "ideas"
+    }))
+    .await?;
+println!("{:?}", result.content);
+```
+
+Names resolve by exact match, then with underscores substituted for hyphens, then case-insensitively. Direct calls record their tool use and result in message history by default. Use `invoke_with` and `DirectToolCallOptions::builder().record_direct_tool_call(false).build()` to skip recording.
+(( /tab "Rust" ))
+
 When a model returns several tool requests at once, a [tool executor](/docs/user-guide/sdk/tools/executors/index.md) controls whether they run concurrently (the default) or sequentially.
 
 ## Related pages
@@ -219,3 +289,8 @@ When a model returns several tool requests at once, a [tool executor](/docs/user
 - [harness-sdk/strands-ts/src/registry/tool-registry.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/registry/tool-registry.ts)
 - [harness-sdk/strands-ts/src/tools/tool.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/tool.ts)
 - [harness-sdk/strands-ts/src/tools/tool-factory.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/tool-factory.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/tools/registry.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/registry.rs)
+- [harness-sdk/strands-rs/strands/src/agent/tool_caller.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/tool_caller.rs)

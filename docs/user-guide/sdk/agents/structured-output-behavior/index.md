@@ -11,7 +11,7 @@ For each call with a schema:
 1.  Strands adds a structured output tool, built from your schema, to the agent’s tools.
 2.  The model works as usual and can call your other tools along the way.
 3.  The model calls the structured output tool with the field values.
-4.  Strands validates that input. If it passes, the invocation ends and the object is on `result.structured_output``result.structuredOutput`. When you stream the call, it’s on the final result event.
+4.  Strands validates that input. If it passes, the invocation ends and the object is on `result.structured_output``result.structuredOutput``result.structured_output()`. When you stream the call, it’s on the final result event.
 5.  Strands removes the structured output tool when the invocation ends.
 
 ## Schemas
@@ -25,6 +25,17 @@ A schema is a [Pydantic model](https://docs.pydantic.dev/latest/concepts/models/
 (( tab "TypeScript" ))
 A schema is a [Zod](https://zod.dev/) object schema. The tool is named `strands_structured_output`. A `.describe()` on the object becomes the tool description, and a `.describe()` on a field describes that field to the model.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Add the schema derives to your project:
+
+```bash
+cargo add schemars
+cargo add serde --features derive
+```
+
+A schema is a type that derives `schemars::JsonSchema` and `serde::Deserialize`. The tool is named `strands_structured_output`. `schemars` field attributes add constraints and descriptions to the generated JSON Schema.
+(( /tab "Rust" ))
 
 Strands adds an instruction to the tool description telling the model to call the tool last, after any other tools it needs.
 
@@ -104,6 +115,48 @@ Typical output:
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use strands::{Agent, InvokeOptions};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CustomerInfo {
+    name: String,
+    email: String,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct RefundRequest {
+    order_id: String,
+    amount: f64,
+}
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder()
+        .structured_output_schema::<CustomerInfo>()
+        .build()?;
+    let result = agent
+        .invoke("This is Dana Ruiz, dana@example.com.")
+        .await?;
+    let customer: CustomerInfo = result.structured_output()?;
+
+    let result = agent
+        .invoke_with(
+            "Please refund order 4512. It was $49.99.",
+            InvokeOptions::default()
+                .structured_output_schema::<RefundRequest>(),
+        )
+        .await?;
+    let refund: RefundRequest = result.structured_output()?;
+    println!("{customer:?}");
+    println!("{refund:?}");
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 An agent schema applies to every call, including turns that only build up context. If some calls should answer in plain text, pass the schema per call instead.
 
 ## Validation errors
@@ -178,6 +231,40 @@ Typical output:
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Strands validates the generated JSON Schema before deserializing the result into your type. Constraints such as `length` and `range` become actionable validation errors for the model:
+
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use strands::{Agent, InvokeOptions};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+/// A follow-up task for a support ticket.
+struct FollowUp {
+    /// Action to take.
+    #[schemars(length(min = 1))]
+    action: String,
+    /// Due date in ISO 8601 `YYYY-MM-DD` form.
+    due_date: String,
+}
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().build()?;
+    let result = agent
+        .invoke_with(
+            "Schedule a follow-up call next Tuesday.",
+            InvokeOptions::default()
+                .structured_output_schema::<FollowUp>(),
+        )
+        .await?;
+    let follow_up: FollowUp = result.structured_output()?;
+    println!("{follow_up:?}");
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 The model doesn’t know today’s date, so its first guess can fail the check:
 
 ```plaintext
@@ -194,7 +281,7 @@ Put rules like this in the schema, not in your prompt. The model sees the exact 
 
 Sometimes the model ends its turn with a text reply and never calls the structured output tool. Strands then retries once with the structured output tool required, so the model’s only option is to call it.
 
-With the Amazon Bedrock and Anthropic providers, Strands doesn’t force a model that rejects a forced tool call, such as Claude Opus 5.5 or Claude Sonnet 5.5, or a model that skips thinking when forced, such as Claude Haiku 5.5. The [shared model info](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json) lists the models Strands knows not to force. For any other model, Strands tries forcing first. If the provider rejects it, Strands stops forcing that model for the rest of the process. When Strands doesn’t force the model, the retry instead asks the provider to make the model’s reply match your schema (native structured output). If native structured output isn’t available or rejects your schema, the retry offers the structured output tool without requiring it, so the result is best effort. A schema that native structured output can’t represent, such as one with dictrecord, tuple, or untyped fields, goes straight to that best-effort retry, and Strands warns about it.
+With the Amazon Bedrock and Anthropic providers, Strands doesn’t force a model that rejects a forced tool call, such as Claude Opus 5.5 or Claude Sonnet 5.5, or a model that skips thinking when forced, such as Claude Haiku 5.5. The [shared model info](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json) lists the models Strands knows not to force. For any other model, Strands tries forcing first. If the provider rejects it, Strands stops forcing that model for the rest of the process. When Strands doesn’t force the model, the retry instead asks the provider to make the model’s reply match your schema (native structured output). If native structured output isn’t available or rejects your schema, the retry offers the structured output tool without requiring it, so the result is best effort. A schema that native structured output can’t represent, such as one with dictrecorduntyped JSON, tuple, or untyped fields, goes straight to that best-effort retry, and Strands warns about it.
 
 (( tab "Python" ))
 Before the retry, Strands adds a user message to the conversation: `You must format the previous response as structured output.` To replace it, pass `structured_output_prompt` to the agent or to a single call. A value passed to a call takes precedence over the agent’s value.
@@ -228,25 +315,21 @@ name='Dana Ruiz' email='dana@example.com'
 Strands drops the text reply and retries without adding a message, so there’s no prompt to configure.
 (( /tab "TypeScript" ))
 
-If the retry still doesn’t return valid structured output, the call raises `StructuredOutputException``StructuredOutputError`. Catch it where your application can fall back. [Return structured output](/docs/user-guide/sdk/agents/structured-output/index.md#request-structured-output) shows an example. To retry again instead of raising, set an attempt limit.
+(( tab "Rust" ))
+Strands drops the text reply and retries with the `strands_structured_output` tool required when the provider supports forced tool choice. Otherwise, it uses provider-native structured output or offers the tool without requiring it.
+(( /tab "Rust" ))
+
+If the retry still doesn’t return valid structured output, the call raises `StructuredOutputException``StructuredOutputError``StructuredOutputError`. Catch it where your application can fall back. [Return structured output](/docs/user-guide/sdk/agents/structured-output/index.md#request-structured-output) shows an example. To retry again instead of raising, set an attempt limit.
 
 ## Limit attempts
 
-To cap how many times the model can fail to produce structured output, set
+To cap how many times the model can fail to produce structured output, set `limits['structured_output_attempts']``limits.structuredOutputAttempts``InvokeLimits::structured_output_attempts` on the call. Each model response that fails counts as one attempt: a structured output tool call that fails validation, or a forced retry that doesn’t return valid structured output. With a limit set, Strands retries a failed forced retry instead of raising. Calls to your other tools before the forced retry don’t count.
 
-`limits['structured_output_attempts']``limits.structuredOutputAttempts`
-
-on the call. Each model response that fails counts as one attempt: a structured output tool call that fails validation, or a forced retry that doesn’t return valid structured output. With a limit set, Strands retries a failed forced retry instead of raising. Calls to your other tools before the forced retry don’t count.
-
-In TypeScript, a forced retry that a content filter or guardrail stops also counts as a failed attempt and is retried within the limit. In Python, that retry ends the call with its own stop reason, such as `content_filtered``contentFiltered`.
-
-When the limit is reached, the call stops before the next model call. The result has the stop reason
-
-`limit_structured_output_attempts``limitStructuredOutputAttempts`
-
-and no structured output.
+When the limit is reached, the call stops before the next model call. The result has the stop reason `limit_structured_output_attempts``limitStructuredOutputAttempts``StopReason::LimitStructuredOutputAttempts` and no structured output.
 
 (( tab "Python" ))
+If a content filter or guardrail stops a forced retry, the call ends with its own stop reason, such as `content_filtered`.
+
 ```python
 from pydantic import BaseModel
 from strands import Agent
@@ -271,6 +354,8 @@ else:
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+If a content filter or guardrail stops a forced retry, Strands counts it as a failed attempt and retries within the limit.
+
 ```typescript
 import { Agent } from '@strands-agents/sdk'
 import { z } from 'zod'
@@ -293,7 +378,55 @@ if (result.stopReason === 'limitStructuredOutputAttempts') {
 ```
 (( /tab "TypeScript" ))
 
-The limit covers the whole request, like the other [invocation limits](/docs/user-guide/sdk/agents/lifecycle-controls/index.md#cap-the-work-one-call-can-do). Agents that run as tools in the same request count toward it, and passing `result.invocation_context``result.invocationContext` to a later call continues it.
+(( tab "Rust" ))
+If a content filter or guardrail stops a forced retry, Strands counts it as a failed attempt and retries within the limit.
+
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use strands::{
+    Agent,
+    InvokeLimits,
+    InvokeOptions,
+    StopReason,
+};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct Contact {
+    name: String,
+    email: String,
+}
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().build()?;
+    let options = InvokeOptions {
+        limits: Some(InvokeLimits {
+            structured_output_attempts: Some(3),
+            ..InvokeLimits::default()
+        }),
+        ..InvokeOptions::default()
+    }
+    .structured_output_schema::<Contact>();
+    let result = agent
+        .invoke_with(
+            "Find the contact details: call Dana tomorrow.",
+            options,
+        )
+        .await?;
+    if result.stop_reason()
+        == StopReason::LimitStructuredOutputAttempts
+    {
+        println!("No valid contact after 3 attempts");
+    } else {
+        let contact: Contact = result.structured_output()?;
+        println!("{contact:?}");
+    }
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+The limit covers the whole request, like the other [invocation limits](/docs/user-guide/sdk/agents/lifecycle-controls/index.md#cap-the-work-one-call-can-do). Agents that run as tools in the same request count toward it, and passing `result.invocation_context``result.invocationContext``result.invocation_context()` to a later call continues it.
 
 ## Related pages
 
@@ -322,3 +455,8 @@ The limit covers the whole request, like the other [invocation limits](/docs/use
 - [harness-sdk/strands-ts/src/tools/structured-output-tool.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/structured-output-tool.ts)
 - [harness-sdk/strands-ts/src/agent/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts)
 - [harness-sdk/strands-ts/src/models/native-output.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/native-output.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/event_loop.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/event_loop.rs)
+- [harness-sdk/strands-rs/strands/src/tools/structured_output_tool.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/structured_output_tool.rs)

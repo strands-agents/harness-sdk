@@ -26,6 +26,25 @@ const agent = new Agent({ model: new OpenAIModel({ modelId: 'gpt-5.4' }) })
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```bash
+cargo add strands --no-default-features --features openai
+```
+
+```rust
+use strands::Agent;
+use strands::models::openai::{OpenAIApi, OpenAIModel};
+
+fn agent() -> strands::Result<Agent> {
+    let model = OpenAIModel::builder()
+        .api(OpenAIApi::Chat)
+        .model_id("gpt-5.4")
+        .build()?;
+    Agent::builder().model(model).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 Set your `OPENAI_API_KEY` in the environment. For the model id, provider options, and the Responses API, see the [OpenAI](/docs/user-guide/sdk/model-providers/openai/index.md) and [OpenAI Responses](/docs/user-guide/sdk/model-providers/openai-responses/index.md) provider pages.
 
 ## From a hand-written OpenAI loop
@@ -40,8 +59,8 @@ Strands *is* that loop, tested and maintained. You describe the tools and the mo
 
 | Hand-written loop | Strands |
 | --- | --- |
-| `client.chat.completions.create(...)` | the agent loop (`agent(...)``agent.invoke(...)`) |
-| `tools=[...]` JSON schema you hand-write | `@tool``tool()` from a typed function |
+| `client.chat.completions.create(...)` | the agent loop (`agent(...)``agent.invoke(...)``agent.invoke(...)`) |
+| `tools=[...]` JSON schema you hand-write | `@tool``tool()``#[tool]` from a typed function |
 | `while` over `tool_calls`, dispatch by name | run automatically inside the loop |
 | appending tool results to `messages` | managed conversation history |
 | tracking `messages` across requests | a [session manager](/docs/user-guide/sdk/agents/session-management/index.md) |
@@ -140,6 +159,39 @@ async function run(prompt: string): Promise<string> {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The provider uses the Responses API by default, so select `OpenAIApi::Chat` to preserve a Chat Completions route during migration:
+
+```rust
+use strands::models::openai::{OpenAIApi, OpenAIModel};
+use strands::{Agent, ToolError, tool};
+
+#[tool(description = "Get the weather for a city.")]
+async fn get_weather(city: String) -> Result<String, ToolError> {
+    Ok(format!("It's sunny in {city}."))
+}
+
+fn agent() -> strands::Result<Agent> {
+    let model = OpenAIModel::builder()
+        .api(OpenAIApi::Chat)
+        .model_id("gpt-5.4")
+        .build()?;
+    Agent::builder()
+        .model(model)
+        .tools([GetWeather])
+        .printer(false)
+        .build()
+}
+
+async fn run(prompt: &str) -> strands::Result<String> {
+    let mut agent = agent()?;
+    let result = agent.invoke(prompt).await?.to_string();
+    agent.shutdown().await?;
+    Ok(result)
+}
+```
+(( /tab "Rust" ))
+
 Multi-turn conversations no longer mean threading a `messages` array through your code. Attach a [session manager](/docs/user-guide/sdk/agents/session-management/index.md) and reuse a session id to persist and resume history automatically.
 
 ## From the OpenAI Agents SDK
@@ -150,10 +202,10 @@ The OpenAI Agents SDK (`openai-agents`) already gives you agents, a runner, hand
 
 | OpenAI Agents SDK | Strands |
 | --- | --- |
-| `Agent(instructions=...)` | `Agent(system_prompt=...)``new Agent({ systemPrompt })` |
-| `Runner.run(agent, input)` | `agent(input)``await agent.invoke(input)` |
-| `@function_tool` | `@tool``tool()` |
-| `max_turns=` | invocation [limits](/docs/user-guide/sdk/agents/agent-loop/index.md#invocation-limits) (limits={"turns": n}limits: {turns: n}) |
+| `Agent(instructions=...)` | `Agent(system_prompt=...)``new Agent({ systemPrompt })``Agent::builder().system_prompt(...)` |
+| `Runner.run(agent, input)` | `agent(input)``await agent.invoke(input)``agent.invoke(input).await` |
+| `@function_tool` | `@tool``tool()``#[tool]` |
+| `max_turns=` | invocation [limits](/docs/user-guide/sdk/agents/agent-loop/index.md#invocation-limits) (limits={"turns": n}limits: {turns: n}InvokeLimits { turns: Some(n), ..Default::default() }) |
 | `handoffs=[...]` | [agents as tools](/docs/user-guide/sdk/multi-agent/agents-as-tools/index.md) or a [swarm](/docs/user-guide/sdk/multi-agent/swarm/index.md) |
 | `input_guardrails` / `output_guardrails` | [interventions](/docs/user-guide/sdk/agents/interventions/index.md) |
 | `RunHooks` / `AgentHooks` | [hook events](/docs/user-guide/sdk/agents/hooks/index.md) |
@@ -261,14 +313,70 @@ console.log(result.text)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::openai::{OpenAIApi, OpenAIModel};
+use strands::vended_interventions::hitl::{
+    HumanInTheLoop,
+    HumanInTheLoopAsk,
+    HumanInTheLoopConfig,
+};
+use strands::{Agent, InvokeLimits, InvokeOptions, tool};
+
+#[tool(description = "Search the product docs.")]
+async fn search_docs(query: String) -> String {
+    format!("results for {query}")
+}
+
+async fn run() -> strands::Result<()> {
+    let support = Agent::builder()
+        .name("support")
+        .description("Answers product questions using the docs.")
+        .system_prompt("Answer product questions.")
+        .tools([SearchDocs])
+        .printer(false)
+        .build()?;
+    let model = OpenAIModel::builder()
+        .api(OpenAIApi::Chat)
+        .model_id("gpt-5.4")
+        .build()?;
+    let approval = HumanInTheLoop::new(HumanInTheLoopConfig {
+        ask: Some(HumanInTheLoopAsk::Stdio),
+        ..HumanInTheLoopConfig::default()
+    });
+    let mut triage = Agent::builder()
+        .model(model)
+        .system_prompt("Route the user to the right specialist.")
+        .tools([support])
+        .interventions([approval])
+        .printer(false)
+        .build()?;
+    let result = triage
+        .invoke_with(
+            "How do I reset my password?",
+            InvokeOptions {
+                limits: Some(InvokeLimits {
+                    turns: Some(8),
+                    ..InvokeLimits::default()
+                }),
+                ..InvokeOptions::default()
+            },
+        )
+        .await?;
+    println!("{result}");
+    triage.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
 Two mapping notes worth calling out:
 
--   **Handoffs vs. agents as tools.** The Agents SDK transfers control of the conversation to the target agent. Passing a specialist agent in `tools` keeps the router in control and treats the specialist as a callable. For a true transfer of control, use a [swarm](/docs/user-guide/sdk/multi-agent/swarm/index.md); to compose specialists directly on the SDK, see [agents as tools](/docs/user-guide/sdk/multi-agent/agents-as-tools/index.md).
+-   **Handoffs vs. agents as tools.** The Agents SDK transfers control of the conversation to the target agent. Passing a specialist agent in `tools` keeps the router in control and treats the specialist as a callable. For a true transfer of control, use a [swarm](/docs/user-guide/sdk/multi-agent/swarm/index.md) in Python or TypeScript. In Rust, configure the agent tool as a delegate. See [agents as tools](/docs/user-guide/sdk/multi-agent/agents-as-tools/index.md#delegation).
 -   **Guardrails vs. interventions.** An Agents SDK guardrail is a tripwire that aborts the run. A Strands [intervention](/docs/user-guide/sdk/agents/interventions/index.md) is richer: it can deny, guide, transform, or ask a human before a tool runs. Use `HumanInTheLoop` for approval gates, or write a handler for deterministic policy.
 
 ### Pick the OpenAI Agents SDK when
 
-Migration is not always the right call. Stay on the Agents SDK when you are all-in on OpenAI and want the tightest integration with its platform: built-in tracing in the OpenAI dashboard, the hosted tools (web search, file search, computer use), and Realtime voice agents. Strands earns its place when you want model portability across providers, one agent core in both Python and TypeScript, or the broader control surface (interventions, OpenTelemetry, graphs and swarms). The [choosing an agent foundation](/docs/user-guide/migrate/choosing-an-agent-foundation/index.md) guide lays out the tradeoff in full.
+Migration is not always the right call. Stay on the Agents SDK when you are all-in on OpenAI and want the tightest integration with its platform: built-in tracing in the OpenAI dashboard, the hosted tools (web search, file search, computer use), and Realtime voice agents. Strands earns its place when you want model portability across providers, one agent core in Python, TypeScript, or Rust, or the broader control surface (interventions, OpenTelemetry, graphs, and swarms). The [choosing an agent foundation](/docs/user-guide/migrate/choosing-an-agent-foundation/index.md) guide lays out the tradeoff in full.
 
 ## Verify the migration
 
@@ -279,3 +387,17 @@ Before you cut over, confirm the port preserved behavior:
 -   **Tools behave identically.** Each tool receives the same arguments and returns the same results as its hand-written or `@function_tool` version.
 -   **Bounds hold.** Trip a turn limit and confirm the run stops with a typed [stop reason](/docs/user-guide/sdk/agents/agent-loop/index.md#stop-reasons) instead of running away, in place of the loop’s turn counter or `max_turns`.
 -   **Transcripts are equivalent.** Run representative prompts through both systems and compare. Responses are non-deterministic, so check that each tool fires and the answer is on-task rather than expecting identical text.
+
+## Implementation
+
+### Python
+
+- [harness-sdk/strands-py/src/strands/models/openai.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/openai.py)
+
+### TypeScript
+
+- [harness-sdk/strands-ts/src/models/openai/model.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/openai/model.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/openai/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/openai/mod.rs)

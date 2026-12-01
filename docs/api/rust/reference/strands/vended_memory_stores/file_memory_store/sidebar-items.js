@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["FileMemoryExtractionConfig","FileMemoryExtractionConfigBuilder","FileMemoryStore","FileMemoryStoreConfig","FileMemoryStoreConfigBuilder"]};

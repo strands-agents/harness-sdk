@@ -1,6 +1,6 @@
 Not supported in TypeScript
 
-TypeScript does not support callback handlers. For real-time event handling in TypeScript, use the [async iterator pattern](/docs/user-guide/sdk/streaming/async-iterators/index.md) with `agent.stream()` or see [Hooks](/docs/user-guide/sdk/agents/hooks/index.md) for lifecycle event handling.
+TypeScript does not support callback handlers. For real-time event handling, use the [async iterator pattern](/docs/user-guide/sdk/streaming/async-iterators/index.md) with `agent.stream()` or see [Hooks](/docs/user-guide/sdk/agents/hooks/index.md) for lifecycle event handling.
 
 Intercept and process agent events as they happen, synchronously, with a callback function in Python. Callback handlers drive real-time monitoring, custom output formatting, and integration with external systems.
 

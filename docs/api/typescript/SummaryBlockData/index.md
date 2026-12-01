@@ -1,4 +1,4 @@
-Defined in: [src/types/messages.ts:869](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L869)
+Defined in: [src/types/messages.ts:911](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L911)
 
 Data for a summary block.
 
@@ -10,7 +10,7 @@ Data for a summary block.
 provider?: string;
 ```
 
-Defined in: [src/types/messages.ts:873](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L873)
+Defined in: [src/types/messages.ts:915](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L915)
 
 Name of the provider that wrote the summary server-side, for example `'anthropic'`.
 
@@ -22,7 +22,7 @@ Name of the provider that wrote the summary server-side, for example `'anthropic
 signature?: string;
 ```
 
-Defined in: [src/types/messages.ts:878](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L878)
+Defined in: [src/types/messages.ts:920](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L920)
 
 Signature the provider returned with the summary, sent back unchanged.
 
@@ -34,6 +34,6 @@ Signature the provider returned with the summary, sent back unchanged.
 text: string;
 ```
 
-Defined in: [src/types/messages.ts:883](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L883)
+Defined in: [src/types/messages.ts:925](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L925)
 
 The summary text.

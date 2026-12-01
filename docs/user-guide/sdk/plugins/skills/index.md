@@ -37,7 +37,7 @@ The injected system prompt metadata looks like this:
 </available_skills>
 ```
 
-This XML block is refreshed before each invocation, so changes to available skills (through `set_available_skills``setAvailableSkills`) take effect immediately. Activated skills are tracked in [agent state](/docs/user-guide/sdk/agents/state/index.md) for session persistence.
+This XML block is refreshed before each invocation, so changes through `set_available_skills``setAvailableSkills``set_available_skills` take effect immediately. Activated skills are tracked in `agent.state``agent.appState``agent.app_state()` for session persistence.
 
 ## Usage
 
@@ -104,6 +104,27 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Configure skill sources with [`AgentSkills`](/docs/api/rust/reference/strands/vended_plugins/skills/struct.AgentSkills.html).
+
+```rust
+use strands::Agent;
+use strands::vended_plugins::skills::{AgentSkills, AgentSkillsConfig, Skill, SkillConfig, SkillSource};
+
+fn agent() -> strands::Result<Agent> {
+    let custom = Skill::new(SkillConfig {
+        name: "custom-greeting".into(),
+        description: "Generate custom greetings".into(),
+        instructions: Some("Always greet the user by name with enthusiasm.".into()),
+        ..SkillConfig::default()
+    });
+    let sources = vec![SkillSource::from("./skills/"), SkillSource::from(custom)];
+    let plugin = AgentSkills::new(AgentSkillsConfig::builder().skills(sources).build());
+    Agent::builder().plugins([plugin]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 ### Providing tools for resource access
 
 The `AgentSkills` plugin handles only skill discovery and activation. It does not bundle tools for reading files or executing scripts. This is deliberate: it keeps the plugin decoupled from any assumptions about where skills live or how resources are accessed.
@@ -146,6 +167,29 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+For filesystem skills, use the focused `read`, `write`, and `edit` tools with the vended `shell` tool:
+
+```rust
+use strands::Agent;
+use strands::vended_plugins::skills::{AgentSkills, AgentSkillsConfig};
+use strands::vended_tools::edit::edit;
+use strands::vended_tools::read::read;
+use strands::vended_tools::shell::{MakeShellOptions, make_shell};
+use strands::vended_tools::write::write;
+
+fn agent() -> strands::Result<Agent> {
+    let skills = AgentSkills::new(AgentSkillsConfig::builder().skills(["./skills/"]).build());
+    let shell = make_shell(MakeShellOptions::default())?;
+    Agent::builder()
+        .plugins([skills])
+        .tools([read(), write(), edit(), shell])
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
 
 You can also use other tools depending on your environment. For example, an HTTP request tool for skills with remote resources, or a code interpreter tool for executing scripts in a sandboxed environment. Choose tools that match your skill’s resource access patterns and your security requirements.
 
@@ -207,6 +251,30 @@ const loaded = Skill.fromFile('./skills/code-review')
 const skills = Skill.fromDirectory('./skills/')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::vended_plugins::skills::{Skill, SkillConfig, SkillLoadOptions};
+
+fn load() -> strands::Result<Vec<Skill>> {
+    let direct = Skill::new(SkillConfig {
+        name: "code-review".into(),
+        description: "Review code for best practices and bugs".into(),
+        instructions: Some("Review the provided code. Check for...".into()),
+        ..SkillConfig::default()
+    });
+    let parsed = Skill::from_content(
+        "---\nname: code-review\ndescription: Review code for best \
+         practices\n---\nReview the provided code. Check for...\n",
+        SkillLoadOptions::default(),
+    )?;
+    let loaded = Skill::from_file("./skills/code-review", SkillLoadOptions::default())?;
+    let mut skills = Skill::from_directory("./skills/", SkillLoadOptions::default())?;
+    skills.extend([direct, parsed, loaded]);
+    Ok(skills)
+}
+```
+(( /tab "Rust" ))
 
 ### Managing skills at runtime
 
@@ -275,6 +343,30 @@ console.log(`Activated skills: ${activated}`)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_plugins::skills::{AgentSkills, AgentSkillsConfig, Skill, SkillConfig};
+
+async fn update(plugin: &AgentSkills, agent: &Agent) -> strands::Result<Vec<String>> {
+    let summarize = Skill::new(SkillConfig {
+        name: "summarize".into(),
+        description: "Summarize long documents".into(),
+        instructions: Some("Read the document and produce a concise summary...".into()),
+        ..SkillConfig::default()
+    });
+    let mut available = plugin.get_available_skills(Some(agent.local())).await;
+    available.push(summarize);
+    plugin.set_available_skills(available);
+    Ok(plugin.get_activated_skills(agent.local()))
+}
+
+fn plugin() -> AgentSkills {
+    AgentSkills::new(AgentSkillsConfig::builder().skills(["./skills/"]).build())
+}
+```
+(( /tab "Rust" ))
+
 ## SKILL.md format
 
 Skills follow the [Agent Skills specification](https://agentskills.io/specification). A skill is a directory containing a `SKILL.md` file with YAML frontmatter and markdown instructions. See the specification for full details on authoring skills.
@@ -311,7 +403,7 @@ The `allowed-tools` field is currently informational. When a skill is activated,
 
 Name validation
 
-Skill names must match the parent directory name. By default, validation issues produce warnings rather than errors. Pass `strict=True``strict: true` to raise exceptions instead.
+Skill names must match the parent directory name. By default, validation issues produce warnings rather than errors. Pass `strict=True``strict: true``.strict(true)` to use strict validation instead: Python raises exceptions, TypeScript throws errors, and Rust returns errors.
 
 ### Resource directories
 
@@ -351,6 +443,15 @@ The `AgentSkills` constructor accepts the following parameters.
 | `maxResourceFiles` | `number` | `20` | Maximum number of resource files listed in skill activation responses. |
 | `strict` | `boolean` | `false` | If `true`, throw on validation issues instead of logging warnings. |
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+| Parameter | Type | Default | Description |
+| --- | --- | --- | --- |
+| `skills` | `Vec<SkillSource>` | `[]` | Skill instances, paths, or HTTPS URLs. |
+| `state_key` | `String` | `"agent_skills"` | App-state key for plugin state. |
+| `max_resource_files` | `usize` | `20` | Maximum listed resource files. |
+| `strict` | `bool` | `false` | Return errors for validation issues. |
+(( /tab "Rust" ))
 
 Activated skills are tracked in [agent state](/docs/user-guide/sdk/agents/state/index.md) under the configured state key. This means activated skills persist across invocations within the same session and can be serialized for [session management](/docs/user-guide/sdk/agents/session-management/index.md).
 
@@ -400,3 +501,8 @@ Use skills when you want a single agent that can handle a wide range of tasks by
 
 - [harness-sdk/strands-ts/src/vended-plugins/skills/agent-skills.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-plugins/skills/agent-skills.ts)
 - [harness-sdk/strands-ts/src/vended-plugins/skills/skill.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-plugins/skills/skill.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_plugins/skills/agent_skills.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_plugins/skills/agent_skills.rs)
+- [harness-sdk/strands-rs/strands/src/vended_plugins/skills/skill.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_plugins/skills/skill.rs)

@@ -24,9 +24,21 @@ Omitting the `sandbox` parameter when creating agents runs the agent’s command
 
 Both the shell and the file tools reach the filesystem through the same [sandbox](/docs/user-guide/sdk/sandbox/index.md) seam. The implementation of the sandbox interface that is used by default is a pass-through to the local host that *does not provide any security guardrails*, but the same tools work unchanged against a Docker or SSH sandbox, so the platform, working directory, and files the agent sees describe where it actually runs. To isolate what the agent can touch, run it under a [sandbox](/docs/user-guide/sdk/sandbox/index.md) rather than trying to restrict the tools themselves.
 
+(( tab "Python" ))
+The SDK ships Docker and SSH sandbox implementations.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The SDK ships Docker and SSH sandbox implementations.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The SDK exposes `Sandbox` and `PosixShellSandbox` for custom backends. Docker and SSH implementations are not included.
+(( /tab "Rust" ))
+
 ## Select or disable them
 
-These tools are selected by name through `builtin_tools`, alongside the other built-ins. To run without a shell, or with only `read`, narrow the list; see [add tools and instructions](/docs/user-guide/harness/configure/tools-and-instructions/index.md) for how selection works.
+Select these tools by name through the built-in-tools option. To run without a shell, or with only `read`, narrow the list; see [add tools and instructions](/docs/user-guide/harness/configure/tools-and-instructions/index.md) for how selection works.
 
 ## Implementation
 
@@ -38,3 +50,7 @@ These tools are selected by name through `builtin_tools`, alongside the other bu
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/tools/file-tools.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/tools/file-tools.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/tools/file_tools.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/tools/file_tools.rs)

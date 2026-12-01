@@ -16,6 +16,16 @@ npm install @strands-agents/sdk openai
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Enable the optional provider feature:
+
+```bash
+cargo add strands --features openai
+cargo add serde_json
+cargo add tokio --features macros,rt-multi-thread
+```
+(( /tab "Rust" ))
+
 ## Usage
 
 After installing dependencies, you can import and initialize the Responses provider as follows:
@@ -51,8 +61,30 @@ const response = await agent.invoke('Hello!')
 console.log(response)
 ```
 
-In TypeScript, both the Responses API and Chat Completions API are available through a single `OpenAIModel` class. The Responses API is selected by default. Pass `api: 'chat'` to use [Chat Completions](/docs/user-guide/sdk/model-providers/openai/index.md) instead.
+Both the Responses API and Chat Completions API are available through one `OpenAIModel` class. The Responses API is selected by default. Pass `api: 'chat'` to use [Chat Completions](/docs/user-guide/sdk/model-providers/openai/index.md) instead.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::models::openai::OpenAIModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = OpenAIModel::builder()
+        .model_id("gpt-4o")
+        .api_key("<KEY>")
+        .build()?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+
+One `OpenAIModel` type covers both APIs. The Responses API is the default. Pass `OpenAIApi::Chat` to use [Chat Completions](/docs/user-guide/sdk/model-providers/openai/index.md) instead.
+(( /tab "Rust" ))
 
 To run OpenAI models on Amazon Bedrock, see [OpenAI models through the OpenAI-compatible APIs](/docs/user-guide/sdk/model-providers/amazon-bedrock/index.md#openai-models-through-the-openai-compatible-apis) on the Amazon Bedrock page.
 
@@ -69,6 +101,31 @@ To reuse a client you built yourself, such as an `openai.AsyncOpenAI` pointed at
 (( tab "TypeScript" ))
 The `clientConfig` configures the underlying OpenAI client. For a complete list of available options, refer to the [OpenAI TypeScript SDK](https://github.com/openai/openai-node).
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+`OpenAIClientConfig` configures the base URL, organization, project, default headers, retries, and timeout:
+
+```rust
+use std::time::Duration;
+
+use strands::models::openai::{OpenAIClientConfig, OpenAIModel};
+
+fn main() -> strands::Result<()> {
+    let client = OpenAIClientConfig::builder()
+        .base_url("https://api.openai.com/v1")
+        .max_retries(2)
+        .timeout(Duration::from_secs(600))
+        .build();
+    let model = OpenAIModel::builder()
+        .model_id("gpt-4o")
+        .api_key("<KEY>")
+        .client_config(client)
+        .build()?;
+    let _ = model;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 ### Model Configuration
 
@@ -92,6 +149,17 @@ The model configuration sets parameters for inference:
 | `stateful` | Enable server-side conversation state | `true` | `true` / `false` |
 | `params` | Additional parameters (e.g., built-in tools) | `{ tools: [{ type: 'web_search' }] }` | [reference](https://platform.openai.com/docs/api-reference/responses/create) |
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+| Parameter | Description | Example |
+| --- | --- | --- |
+| `model_id` | Model ID | `"gpt-4o"` |
+| `max_tokens` | Maximum tokens to generate | `1000` |
+| `temperature` | Randomness | `0.7` |
+| `top_p` | Nucleus sampling | `0.9` |
+| `stateful` | Server-side conversation state | `true` |
+| `params` | Additional request parameters | `json!({...})` |
+(( /tab "Rust" ))
 
 ## Built-in Tools
 
@@ -126,6 +194,28 @@ const agent = new Agent({ model })
 const response = await agent.invoke('What are the latest developments in AI?')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::models::openai::OpenAIModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = OpenAIModel::builder()
+        .model_id("gpt-4o")
+        .api_key("<KEY>")
+        .params(json!({"tools": [{"type": "web_search"}]}))
+        .build()?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 Web search responses include URL citations that are streamed through the SDK’s citation system.
 
@@ -166,6 +256,33 @@ const response = await agent.invoke('What does the document say about pricing?')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::models::openai::OpenAIModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = OpenAIModel::builder()
+        .model_id("gpt-4o")
+        .api_key("<KEY>")
+        .params(json!({
+            "tools": [{
+                "type": "file_search",
+                "vector_store_ids": ["vs_abc123"]
+            }]
+        }))
+        .build()?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 File search requires a [vector store](https://platform.openai.com/docs/guides/tools-file-search) with uploaded files. Text responses stream correctly; file citation annotations are not yet mapped to the SDK citation schema.
 
 ### Code Interpreter
@@ -204,6 +321,33 @@ const agent = new Agent({ model })
 const response = await agent.invoke("Calculate the SHA-256 hash of 'hello world'")
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::models::openai::OpenAIModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = OpenAIModel::builder()
+        .model_id("gpt-4o")
+        .api_key("<KEY>")
+        .params(json!({
+            "tools": [{
+                "type": "code_interpreter",
+                "container": {"type": "auto"}
+            }]
+        }))
+        .build()?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 The model executes code server-side and includes the results in its text response. The executed code and stdout/stderr are not currently surfaced to the caller.
 
@@ -257,6 +401,35 @@ const response = await agent.invoke(
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::models::openai::OpenAIModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = OpenAIModel::builder()
+        .model_id("gpt-4o")
+        .api_key("<KEY>")
+        .params(json!({
+            "tools": [{
+                "type": "mcp",
+                "server_label": "deepwiki",
+                "server_url": "https://mcp.deepwiki.com/mcp",
+                "require_approval": "never"
+            }]
+        }))
+        .build()?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 The model discovers and calls tools exposed by the remote MCP server. The approval flow is not currently surfaced, so `require_approval` must be set to `"never"`.
 
 ### Shell
@@ -300,6 +473,33 @@ const response = await agent.invoke(
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::models::openai::OpenAIModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = OpenAIModel::builder()
+        .model_id("gpt-4o")
+        .api_key("<KEY>")
+        .params(json!({
+            "tools": [{
+                "type": "shell",
+                "environment": {"type": "container_auto"}
+            }]
+        }))
+        .build()?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 The model executes commands server-side and includes the output in its text response.
 
 ## Server-side Conversation State
@@ -340,6 +540,27 @@ const response = await agent.invoke('What is my name?')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::openai::OpenAIModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = OpenAIModel::builder()
+        .model_id("gpt-4o")
+        .api_key("<KEY>")
+        .stateful(true)
+        .build()?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 When using a stateful model, the agent automatically uses a null conversation manager and throws an error if a conversation manager is also supplied.
 
 ## Prompt caching
@@ -369,6 +590,26 @@ const model = new OpenAIModel({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::models::openai::OpenAIModel;
+use strands::models::CacheConfig;
+
+fn main() -> strands::Result<()> {
+    let cache = CacheConfig::builder()
+        .messages_ttl("12h")
+        .build();
+    let model = OpenAIModel::builder()
+        .model_id("gpt-6-sol")
+        .api_key("<KEY>")
+        .cache_config(cache)
+        .build()?;
+    let _ = model;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 The cache configuration maps onto the request as follows on models that take cache points:
 
@@ -406,6 +647,36 @@ const model = new OpenAIModel({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::openai::OpenAIModel;
+use strands::models::{
+    CacheConfig,
+    ModelCapabilities,
+    ModelInfo,
+    PromptCaching,
+};
+
+fn main() -> strands::Result<()> {
+    let info = ModelInfo {
+        capabilities: ModelCapabilities {
+            prompt_caching: Some(PromptCaching::CachePoints),
+            ..ModelCapabilities::default()
+        },
+        ..ModelInfo::default()
+    };
+    let model = OpenAIModel::builder()
+        .model_id("my-proxy-alias")
+        .api_key("<KEY>")
+        .cache_config(CacheConfig::default())
+        .model_info(info)
+        .build()?;
+    let _ = model;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 GPT-6.2 models append the `instructions` field after the input, so OpenAI never caches it. On models whose model info says so (GPT-6.2 Astra and Sol, on the OpenAI API and Amazon Bedrock Mantle), the provider sends the system prompt as a leading `developer` message instead, with or without a cache configuration, so it is part of the cached prefix. A [stateful](#server-side-conversation-state) model still sends the system prompt as `instructions`, because a message sent again on every call would be stored again each time, so on these models a stateful system prompt is not cached.
 
 Cache points do not change what a [stateful](#server-side-conversation-state) model stores server-side: injected content is still kept in the stored conversation.
@@ -432,8 +703,12 @@ When disabled (or if the API call fails), falls back to estimation with a charac
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-The OpenAI Responses provider does not currently implement native token counting in the TypeScript SDK. It uses estimation with a character-based heuristic (characters ÷ 4 for text, characters ÷ 2 for JSON).
+Native token counting is not implemented. The provider uses a character-based heuristic: characters divided by four for text and by two for JSON.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The provider uses the character-based heuristic: characters divided by four for text and by two for JSON. It does not call OpenAI’s native token counting API.
+(( /tab "Rust" ))
 
 ## References
 
@@ -448,8 +723,8 @@ The OpenAI Responses provider does not currently implement native token counting
 - [Add tools to your agent](/docs/user-guide/sdk/tools/index.md) (1 shared tag)
 - [Connect your agent to MCP tools](/docs/user-guide/sdk/tools/mcp-tools/index.md) (1 shared tag)
 - [MCP Transports](/docs/user-guide/sdk/tools/mcp-transports/index.md) (1 shared tag)
-- [State Management](/docs/user-guide/sdk/agents/state/index.md) (1 shared tag)
 - [Persist state across sessions](/docs/user-guide/sdk/agents/session-management/index.md) (1 shared tag)
+- [State Management](/docs/user-guide/sdk/agents/state/index.md) (1 shared tag)
 
 
 ## Implementation
@@ -461,3 +736,8 @@ The OpenAI Responses provider does not currently implement native token counting
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/models/openai/responses-adapter.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/openai/responses-adapter.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/openai/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/openai/mod.rs)
+- [harness-sdk/strands-rs/strands/src/models/openai/responses.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/openai/responses.rs)

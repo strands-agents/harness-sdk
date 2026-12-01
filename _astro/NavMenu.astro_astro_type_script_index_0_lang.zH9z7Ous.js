@@ -1,0 +1,1 @@
+import{a as e}from"./languages.BNqQOPAN.js";import{t}from"./language-preference.24zY3pkN.js";function n(){let n=localStorage.getItem(`starlight-synced-tabs__jarkqt`)||t,r=e(n)??`typescript`,i=`/`.replace(/\/$/,``);document.querySelectorAll(`[data-lang-href]`).forEach(e=>{e.href=`${i}/docs/api/${r}/`})}n(),window.addEventListener(`lang-change`,n);

@@ -56,6 +56,28 @@ await agentStdio.invoke('What is AWS Lambda?')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Enable the `mcp` Cargo feature:
+
+```bash
+cargo add strands --features mcp
+```
+
+```rust
+use strands::mcp::{McpClient, McpTransport, StdioServerParameters};
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    let transport = McpTransport::stdio(StdioServerParameters::new(
+        "uvx",
+        ["awslabs.aws-documentation-mcp-server@latest"],
+    ));
+    let client = McpClient::with_transport(transport);
+    Agent::builder().tools([client]).build()
+}
+```
+(( /tab "Rust" ))
+
 ## Streamable HTTP
 
 For HTTP-based MCP servers that use the Streamable HTTP transport:
@@ -187,6 +209,35 @@ const githubMcpClient = new McpClient({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Configure the URL, headers, and optional OAuth client credentials:
+
+```rust
+use std::collections::BTreeMap;
+
+use strands::mcp::{McpClient, McpClientConfig, McpClientCredentials};
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    let client = McpClient::new(McpClientConfig {
+        url: Some("https://api.example.com/mcp/".to_owned()),
+        auth: Some(McpClientCredentials {
+            client_id: "<OAUTH_CLIENT_ID>".to_owned(),
+            client_secret: "<OAUTH_CLIENT_SECRET>".to_owned(),
+            scopes: Some(vec!["mcp:tools".to_owned()]),
+            ..McpClientCredentials::default()
+        }),
+        headers: Some(BTreeMap::from([(
+            "X-Client-Name".to_owned(),
+            "support-agent".to_owned(),
+        )])),
+        ..McpClientConfig::default()
+    })?;
+    Agent::builder().tools([client]).build()
+}
+```
+(( /tab "Rust" ))
+
 ## Server-Sent Events (SSE)
 
 For HTTP-based MCP servers that use the older Server-Sent Events transport:
@@ -219,6 +270,19 @@ const agentSse = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::mcp::{McpClient, McpTransport};
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    let transport = McpTransport::sse("http://localhost:8000/sse", None)?;
+    let client = McpClient::with_transport(transport);
+    Agent::builder().tools([client]).build()
+}
+```
+(( /tab "Rust" ))
+
 ## Related pages
 
 - [Add tools to your agent](/docs/user-guide/sdk/tools/index.md) (2 shared tags)
@@ -242,3 +306,8 @@ const agentSse = new Agent({
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/mcp/client.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/mcp/client.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/mcp/transport.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/mcp/transport.rs)
+- [harness-sdk/strands-rs/strands/src/mcp/http.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/mcp/http.rs)

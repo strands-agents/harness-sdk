@@ -1,4 +1,4 @@
-Defined in: [src/models/model-info.ts:79](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts#L79)
+Defined in: [src/models/model-info.ts:84](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts#L84)
 
 Size limits of the model.
 
@@ -10,7 +10,7 @@ Size limits of the model.
 readonly contextWindow?: number;
 ```
 
-Defined in: [src/models/model-info.ts:81](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts#L81)
+Defined in: [src/models/model-info.ts:86](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts#L86)
 
 Context window size in tokens.
 
@@ -22,6 +22,6 @@ Context window size in tokens.
 readonly maxOutputTokens?: number;
 ```
 
-Defined in: [src/models/model-info.ts:83](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts#L83)
+Defined in: [src/models/model-info.ts:88](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts#L88)
 
 Largest `maxTokens` the model accepts. Providers that need a default `maxTokens` use it.

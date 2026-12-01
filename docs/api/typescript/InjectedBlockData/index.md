@@ -1,4 +1,4 @@
-Defined in: [src/types/messages.ts:1295](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1295)
+Defined in: [src/types/messages.ts:1337](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1337)
 
 Data for an injected block.
 
@@ -10,7 +10,7 @@ Data for an injected block.
 text: string;
 ```
 
-Defined in: [src/types/messages.ts:1299](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1299)
+Defined in: [src/types/messages.ts:1341](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1341)
 
 Text the app adds to the user turn.
 
@@ -22,6 +22,6 @@ Text the app adds to the user turn.
 source: string;
 ```
 
-Defined in: [src/types/messages.ts:1304](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1304)
+Defined in: [src/types/messages.ts:1346](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1346)
 
 Name of the component that added the text, such as a `ContextInjector`’s name.

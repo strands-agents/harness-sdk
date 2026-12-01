@@ -9,7 +9,7 @@ This mirrors how a manager coordinates specialists on a team, each bringing focu
 
 ## Implementing the pattern
 
-Strands provides three ways to implement agents as tools: pass agents directly in the `tools` array for the simplest setup, use `.as_tool()``.asTool()` to customize tool name, description, or context behavior, and use the `@tool` decorator or `tool()` function for full control over how the agent is invoked.
+Strands provides three ways to implement agents as tools: pass agents directly in the `tools` array for the simplest setup, use `.as_tool()``.asTool()``.as_tool(AgentAsToolOptions::default())` to customize tool name, description, or context behavior, and use a custom function tool for full control over how the agent is invoked.
 
 > **Diagram:** Agents as tools. A user talks to an orchestrator agent, which calls three specialist agents as tools: research_assistant, product_recommendation_assistant, and trip_planning_assistant. Each specialist's answer returns to the orchestrator as a tool result; the orchestrator may call several specialists before it combines their answers and replies to the user.
 
@@ -102,11 +102,61 @@ Always select the most appropriate tool based on the user's query.`,
 ```
 (( /tab "TypeScript" ))
 
-Each specialist sets `callback_handler=None``printer: false` so that only the orchestrator writes to the console. Without it, the specialist’s default handler prints its own response alongside the orchestrator’s output, and with [delegation](#delegation) the specialist’s text appears twice.
+(( tab "Rust" ))
+```rust
+let specialist = |name: &str, description: &str, prompt: &str| {
+    strands::Agent::builder()
+        .name(name)
+        .description(description)
+        .system_prompt(prompt)
+        .printer(false)
+        .build()
+};
+let researcher = specialist(
+    "research_agent",
+    concat!(
+        "Provides factual, well-sourced information in response to ",
+        "research questions.",
+    ),
+    "You are a specialized research assistant. Focus only on providing\n\
+     factual, well-sourced information in response to research questions.\n\
+     Always cite your sources when possible.",
+)?;
+let product = specialist(
+    "product_agent",
+    "Provides personalized product suggestions based on user preferences.",
+    "You are a specialized product recommendation assistant.\n\
+     Provide personalized product suggestions based on user preferences.",
+)?;
+let travel = specialist(
+    "travel_agent",
+    "Creates detailed travel itineraries based on user preferences.",
+    "You are a specialized travel planning assistant.\n\
+     Create detailed travel itineraries based on user preferences.",
+)?;
+
+strands::Agent::builder()
+    .system_prompt(
+        "You are an assistant that routes queries to specialized agents:\n\
+         - For research questions and factual information → Use the \
+         research_agent tool\n\
+         - For product recommendations and shopping advice → Use the \
+         product_agent tool\n\
+         - For travel planning and itineraries → Use the travel_agent tool\n\
+         - For simple questions not requiring specialized knowledge → \
+         Answer directly\n\n\
+         Always select the most appropriate tool based on the user's query.",
+    )
+    .tools([researcher, product, travel])
+    .build()
+```
+(( /tab "Rust" ))
+
+Each specialist sets `callback_handler=None``printer: false``.printer(false)` so that only the orchestrator writes to the console. Without it, the specialist’s default handler prints its own response alongside the orchestrator’s output, and with [delegation](#delegation) the specialist’s text appears twice.
 
 ### Customizing agent tools
 
-When you need to customize the tool name, description, or context behavior, use `.as_tool()``.asTool()` explicitly:
+When you need to customize the tool name, description, or context behavior, use `.as_tool()``.asTool()``.as_tool(AgentAsToolOptions::default())` explicitly:
 
 (( tab "Python" ))
 ```python
@@ -137,9 +187,41 @@ const orchestrator = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+let researcher = strands::Agent::builder()
+    .name("research_agent")
+    .description(
+        "Provides factual, well-sourced information in response to \
+         research questions.",
+    )
+    .system_prompt(
+        "You are a specialized research assistant. Focus only on providing\n\
+         factual, well-sourced information in response to research questions.\n\
+         Always cite your sources when possible.",
+    )
+    .printer(false)
+    .build()?;
+let research_tool = researcher.as_tool(
+    strands::agent::AgentAsToolOptions::builder()
+        .name("research_assistant")
+        .description(
+            "Process and respond to research-related queries requiring \
+             factual information.",
+        )
+        .build(),
+);
+
+strands::Agent::builder()
+    .system_prompt("You are an assistant that routes queries to specialized agents.")
+    .tools([research_tool])
+    .build()
+```
+(( /tab "Rust" ))
+
 #### Context management
 
-By default, both direct passing and `.as_tool()``.asTool()` reset the agent’s conversation context between invocations, ensuring every call starts from a clean baseline. To preserve the agent’s conversation history across invocations:
+By default, both direct passing and `.as_tool()``.asTool()``.as_tool(AgentAsToolOptions::default())` reset the agent’s conversation context between invocations, ensuring every call starts from a clean baseline. To preserve the agent’s conversation history across invocations:
 
 (( tab "Python" ))
 ```python
@@ -161,7 +243,35 @@ const orchestrator = new Agent({
 ```
 (( /tab "TypeScript" ))
 
-This setting also decides where a sub-agent’s [interrupt](/docs/user-guide/sdk/interrupts/index.md) waits to be resumed. With `preserve_context=False``preserveContext: false` the orchestrator stores the interrupted turn, so it can be resumed after a restart. With `preserve_context=True``preserveContext: true` the sub-agent keeps its own state, so give it its own session manager for that.
+(( tab "Rust" ))
+```rust
+let researcher = strands::Agent::builder()
+    .name("research_agent")
+    .description(
+        "Provides factual, well-sourced information in response to \
+         research questions.",
+    )
+    .system_prompt(
+        "You are a specialized research assistant. Focus only on providing\n\
+         factual, well-sourced information in response to research questions.\n\
+         Always cite your sources when possible.",
+    )
+    .printer(false)
+    .build()?;
+let research_tool = researcher.as_tool(
+    strands::agent::AgentAsToolOptions::builder()
+        .preserve_context(true)
+        .build(),
+);
+
+strands::Agent::builder()
+    .system_prompt("You are an assistant that routes queries to specialized agents.")
+    .tools([research_tool])
+    .build()
+```
+(( /tab "Rust" ))
+
+This setting also decides where a sub-agent’s [interrupt](/docs/user-guide/sdk/interrupts/index.md) waits to be resumed. With `preserve_context=False``preserveContext: false``AgentAsToolOptions::builder().preserve_context(false).build()` the orchestrator stores the interrupted turn, so it can be resumed after a restart. With `preserve_context=True``preserveContext: true``AgentAsToolOptions::builder().preserve_context(true).build()` the sub-agent keeps its own state, so give it its own session manager for that.
 
 ### Creating custom agent tools
 
@@ -227,6 +337,29 @@ Always cite your sources when possible.`,
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+#[strands::tool(description = "Process and respond to research-related queries requiring \
+                   factual information.")]
+async fn research_assistant(
+    /// A research question requiring factual information.
+    query: String,
+) -> Result<String, strands::ToolError> {
+    let mut agent = strands::Agent::builder()
+        .system_prompt(
+            "You are a specialized research assistant. Focus only on providing\n\
+             factual, well-sourced information in response to research questions.\n\
+             Always cite your sources when possible.",
+        )
+        .printer(false)
+        .build()
+        .map_err(strands::ToolError::new)?;
+    let response = agent.invoke(query).await.map_err(strands::ToolError::new)?;
+    Ok(response.to_string())
+}
+```
+(( /tab "Rust" ))
 
 You can create multiple specialized agents following the same pattern:
 
@@ -327,6 +460,45 @@ Create detailed travel itineraries based on user preferences.`,
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+#[strands::tool(description = "Handle product recommendation queries by suggesting \
+                   appropriate products.")]
+async fn product_recommendation_assistant(
+    /// A product inquiry with user preferences.
+    query: String,
+) -> Result<String, strands::ToolError> {
+    let mut agent = strands::Agent::builder()
+        .system_prompt(
+            "You are a specialized product recommendation assistant.\n\
+             Provide personalized product suggestions based on user preferences.",
+        )
+        .printer(false)
+        .build()
+        .map_err(strands::ToolError::new)?;
+    let response = agent.invoke(query).await.map_err(strands::ToolError::new)?;
+    Ok(response.to_string())
+}
+
+#[strands::tool(description = "Create travel itineraries and provide travel advice.")]
+async fn trip_planning_assistant(
+    /// A travel planning request with destination and preferences.
+    query: String,
+) -> Result<String, strands::ToolError> {
+    let mut agent = strands::Agent::builder()
+        .system_prompt(
+            "You are a specialized travel planning assistant.\n\
+             Create detailed travel itineraries based on user preferences.",
+        )
+        .printer(false)
+        .build()
+        .map_err(strands::ToolError::new)?;
+    let response = agent.invoke(query).await.map_err(strands::ToolError::new)?;
+    Ok(response.to_string())
+}
+```
+(( /tab "Rust" ))
+
 #### Creating the orchestrator agent
 
 Create an orchestrator agent that has access to all specialized agents as tools:
@@ -369,6 +541,31 @@ Always select the most appropriate tool based on the user's query.`,
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+strands::Agent::builder()
+    .system_prompt(
+        "You are an assistant that routes queries to specialized agents:\n\
+         - For research questions and factual information → Use the \
+         research_assistant tool\n\
+         - For recommendations and advice → Use the \
+         product_recommendation_assistant tool\n\
+         - For travel planning and itineraries → Use the \
+         trip_planning_assistant tool\n\
+         - For simple questions not requiring specialized knowledge → \
+         Answer directly\n\n\
+         Always select the most appropriate tool based on the user's query.",
+    )
+    .tools(strands::tool_list![
+        ResearchAssistant,
+        ProductRecommendationAssistant,
+        TripPlanningAssistant,
+    ])
+    .printer(false)
+    .build()
+```
+(( /tab "Rust" ))
+
 Here’s how this multi-agent setup might handle a complex user query:
 
 (( tab "Python" ))
@@ -399,6 +596,16 @@ const response = await orchestrator.invoke(
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+let mut agent = orchestrator()?;
+let response = agent
+    .invoke("I'm looking for hiking boots for a trip to Patagonia next month")
+    .await?;
+println!("{response}");
+```
+(( /tab "Rust" ))
+
 The orchestrator routes each aspect of the query to the specialist best suited to it, then combines their responses into a single answer that spans both domains.
 
 ## Delegation
@@ -409,7 +616,7 @@ Sometimes, you do not want a sub-agent’s response to be re-processed by the or
 -   A customer service agent whose compliance-reviewed language must reach the user unchanged
 -   A retrieval agent returning structured data the caller consumes directly
 
-In that case, you can mark a tool agent as a delegate by passing `delegate: true` to `.as_tool()``.asTool()`. When you do so, the orchestrator agent returns the delegate’s response directly to the user, skipping the extra orchestrator model round-trip.
+In that case, enable delegation when you configure the agent tool: `.as_tool(delegate=True)``.asTool({ delegate: true })``.as_tool(AgentAsToolOptions::builder().delegate(true).build())`. The orchestrator then returns the delegate’s response directly to the user, skipping the extra orchestrator model round-trip.
 
 (( tab "Python" ))
 ```python
@@ -467,7 +674,46 @@ Answer general questions yourself.`,
 ```
 (( /tab "TypeScript" ))
 
-On success, the agent loop stops with `stop_reason == 'end_turn'``stopReason === 'endTurn'` and the `AgentResult` contains the delegate’s content without additional model processing. Streaming events from the delegate surface natively in the parent’s stream, so callers see the specialist’s tokens as they arrive.
+(( tab "Rust" ))
+Add the derive crates used by the structured response:
+
+```bash
+cargo add schemars
+cargo add serde --features derive
+```
+
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+
+#[derive(Deserialize, JsonSchema)]
+struct BillingResponse {
+    summary: String,
+    refund_amount: f64,
+}
+
+let billing = strands::Agent::builder()
+    .name("billing_expert")
+    .description("Answers billing questions: charges, refunds, and invoices.")
+    .system_prompt("You handle billing questions with precision.")
+    .structured_output_schema::<BillingResponse>()
+    .printer(false)
+    .build()?;
+let billing_tool = billing.as_tool(strands::agent::AgentAsToolOptions::builder().delegate(true).build());
+let mut orchestrator = strands::Agent::builder()
+    .system_prompt(
+        "Route billing questions to billing_expert.\n\
+         Answer general questions yourself.",
+    )
+    .tools([billing_tool])
+    .printer(false)
+    .build()?;
+let result = orchestrator.invoke("Why was I charged twice?").await?;
+println!("{result}");
+```
+(( /tab "Rust" ))
+
+On success, the agent loop stops with `stop_reason == 'end_turn'``stopReason === 'endTurn'``stop_reason() == StopReason::EndTurn` and the `AgentResult` contains the delegate’s content without additional model processing. Streaming events from the delegate surface natively in the parent’s stream, so callers see the specialist’s tokens as they arrive.
 
 Limitations to be aware of:
 
@@ -497,6 +743,10 @@ The [sample guides](/examples/index.md) include a Teacher’s Assistant example 
 The [Agents as Tools](https://github.com/strands-agents/harness-sdk/tree/main/strands-ts/examples/agents-as-tools) example demonstrates an orchestrator agent that routes student queries to specialized tool agents for math, English, computer science, and general knowledge.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The examples on this page show direct agent tools, customization, context preservation, custom wrappers, and delegation.
+(( /tab "Rust" ))
+
 ## Related pages
 
 - [A2A Server Configuration](/docs/user-guide/sdk/multi-agent/a2a-server-configuration/index.md) (1 shared tag)
@@ -522,3 +772,8 @@ The [Agents as Tools](https://github.com/strands-agents/harness-sdk/tree/main/st
 
 - [harness-sdk/strands-ts/src/agent/agent-as-tool.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent-as-tool.ts)
 - [harness-sdk/strands-ts/src/agent/agent-delegation.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent-delegation.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/agent_as_tool.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent_as_tool.rs)
+- [harness-sdk/strands-rs/strands/src/agent/agent_delegation.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent_delegation.rs)

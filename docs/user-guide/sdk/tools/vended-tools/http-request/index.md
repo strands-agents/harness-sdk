@@ -1,10 +1,20 @@
 Lets your agent call external APIs and fetch web content. Supports all HTTP methods, custom headers, and request bodies. Default timeout is 30 seconds.
 
-*Supported in: Python; Node.js 22+, modern browsers (TypeScript).*
-
 (( tab "Python" ))
-The Python tool delegates all networking to an `httpx.AsyncClient`. Use the `make_http_request` factory to supply a pre-configured client with authentication, timeouts, redirects, proxies, or other transport-level configuration.
+Supported on every platform supported by the SDK.
+
+The tool delegates networking to an `httpx.AsyncClient`. Use the `make_http_request` factory to supply a pre-configured client with authentication, timeouts, redirects, proxies, or other transport-level configuration.
 (( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Supported in Node.js 22 or newer and modern browsers.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Supported on every platform supported by the SDK.
+
+The tool uses its built-in HTTP client. Configure request headers, body, and timeout through each tool call.
+(( /tab "Rust" ))
 
 **Example:**
 
@@ -47,7 +57,31 @@ agent = Agent(tools=[tool])
 ```
 (( /tab "Python" ))
 
-Full API reference: [TypeScript](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/http-request/README.md), [Python](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/http_request/README.md)
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::http_request::http_request;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .tools([http_request()])
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
+
+(( tab "Python" ))
+See the [Python API reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/http_request/README.md).
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+See the [TypeScript API reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/http-request/README.md).
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+See the [Rust API reference](/docs/api/rust/index.md).
+(( /tab "Rust" ))
 
 ## Related pages
 
@@ -72,3 +106,7 @@ Full API reference: [TypeScript](https://github.com/strands-agents/harness-sdk/b
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/http_request/http_request.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/http_request/http_request.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/http_request.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/http_request.rs)

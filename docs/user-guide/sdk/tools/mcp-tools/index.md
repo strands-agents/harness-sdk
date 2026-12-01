@@ -1,4 +1,4 @@
-Connect your agent to tools that live outside your codebase: databases, SaaS APIs, and internal services exposed over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), an open standard for providing context to language models. Strands loads an MCP server’s tools and hands them to the agent like any other tool, in both Python and TypeScript.
+Connect your agent to tools that live outside your codebase: databases, SaaS APIs, and internal services exposed over the [Model Context Protocol (MCP)](https://modelcontextprotocol.io), an open standard for providing context to language models. Strands loads an MCP server’s tools and hands them to the agent like any other tool.
 
 ## Quickstart
 
@@ -40,6 +40,33 @@ const agent = new Agent({
 await agent.invoke('What is AWS Lambda?')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Enable the `mcp` Cargo feature:
+
+```bash
+cargo add strands --features mcp
+cargo add serde_json
+cargo add tokio --features macros,rt-multi-thread
+```
+
+```rust
+use strands::mcp::{McpClient, McpTransport, StdioServerParameters};
+use strands::Agent;
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let transport = McpTransport::stdio(StdioServerParameters::new(
+        "uvx",
+        ["awslabs.aws-documentation-mcp-server@latest"],
+    ));
+    let client = McpClient::with_transport(transport);
+    let mut agent = Agent::builder().tools([client]).build()?;
+    agent.invoke("What is AWS Lambda?").await?;
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
 
 ## Integration Approaches
 
@@ -106,6 +133,24 @@ const tools = await mcpClient.listTools()
 const agentExplicit = new Agent({ tools })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Pass [`McpClient`](/docs/api/rust/reference/strands/mcp/struct.McpClient.html) directly to the agent for managed initialization and shutdown. Configure it with [`McpServerConfig`](/docs/api/rust/reference/strands/mcp/struct.McpServerConfig.html), or list its tools first when you need to inspect them:
+
+```rust
+use strands::mcp::McpClient;
+use strands::Agent;
+
+async fn managed(client: McpClient) -> strands::Result<Agent> {
+    Agent::builder().tools([client]).build()
+}
+
+async fn explicit(client: McpClient) -> strands::Result<Agent> {
+    let tools = client.list_tools().await?;
+    Agent::builder().tools(tools).build()
+}
+```
+(( /tab "Rust" ))
 
 ## Choose a Transport
 
@@ -228,10 +273,56 @@ const agent = new Agent({ tools: clients })
 Set `prefixWithServerName` when servers expose tools with overlapping names. A server-level `prefix` overrides the generated prefix, and `prefix: ''` disables it.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::mcp::{McpClient, McpClientConfig};
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    let documentation = McpClient::new(McpClientConfig {
+        url: Some("https://docs.example.com/mcp".to_owned()),
+        ..McpClientConfig::default()
+    })?;
+    let issues = McpClient::new(McpClientConfig {
+        url: Some("https://issues.example.com/mcp".to_owned()),
+        ..McpClientConfig::default()
+    })?;
+    Agent::builder().tools([documentation, issues]).build()
+}
+```
+
+**Load from configuration**
+
+Use `McpClient::load_servers` to create clients from an `mcp.json` file or a typed server map. Transport types are detected from `command` or `url`:
+
+```rust
+use strands::mcp::{
+    McpClient,
+    McpClientOptions,
+    McpLoadServersOptions,
+};
+use strands::Agent;
+
+async fn agent() -> strands::Result<Agent> {
+    let clients = McpClient::load_servers(
+        "mcp.json",
+        McpClientOptions::default(),
+        McpLoadServersOptions::builder()
+            .prefix_with_server_name(true)
+            .build(),
+    )
+    .await?;
+    Agent::builder().tools(clients).build()
+}
+```
+
+Set `prefix_with_server_name` when servers expose tools with overlapping names. An entry-level `prefix` overrides the generated prefix, and `prefix: ""` disables it.
+(( /tab "Rust" ))
+
 ## Client Configuration
 
 (( tab "Python" ))
-Python’s `MCPClient` supports tool filtering and name prefixing to manage tools from multiple servers.
+`MCPClient` supports tool filtering and name prefixing to manage tools from multiple servers.
 
 **Tool Filtering**
 
@@ -310,7 +401,7 @@ If the server is still restarting and refuses the connection, the client retries
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-TypeScript’s `McpClient` supports tool filtering and name prefixing to manage tools from multiple servers.
+`McpClient` supports tool filtering and name prefixing to manage tools from multiple servers.
 
 **Tool Filtering**
 
@@ -389,6 +480,39 @@ A prefix only renames the tool for the agent: calls still send the original serv
 Constructor defaults can be overridden per listing with `listTools({ prefix, toolFilters })`. Omitted fields inherit the constructor defaults; `prefix: ''` disables a default prefix and `toolFilters: {}` disables default filters. Declarative `McpClient.loadServers()` config accepts `prefix` and `toolFilters` too, where filter strings are regexes.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Use exact names, regular expressions, or callbacks to filter tools. A prefix changes the agent-facing name without changing the server-side name:
+
+```rust
+use strands::mcp::{
+    McpClient, McpClientConfig, McpClientOptions, McpToolFilters, McpTransport,
+    StdioServerParameters,
+};
+
+fn client() -> strands::Result<McpClient> {
+    let transport = McpTransport::stdio(StdioServerParameters::new(
+        "uvx",
+        ["awslabs.aws-documentation-mcp-server@latest"],
+    ));
+    McpClient::new(McpClientConfig {
+        transport: Some(transport),
+        options: McpClientOptions {
+            prefix: Some("aws_docs".to_owned()),
+            tool_filters: Some(McpToolFilters {
+                allowed: Some(vec![
+                    "search_documentation".into(),
+                    "read_documentation".into(),
+                ]),
+                ..McpToolFilters::default()
+            }),
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+}
+```
+(( /tab "Rust" ))
+
 ## Direct Tool Invocation
 
 While tools are typically invoked by the agent based on user requests, MCP tools can also be called directly:
@@ -408,12 +532,35 @@ print(f"Result: {result['content'][0]['text']}")
 ```typescript
 // Get tools and find the target tool
 const tools = await mcpClient.listTools()
-const calcTool = tools.find(t => t.name === 'calculator')
+const calcTool = tools.find((t) => t.name === 'calculator')
 
 // Call directly through the client
 const result = await mcpClient.callTool(calcTool, { x: 10, y: 20 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::mcp::{McpCallToolOptions, McpClient};
+use strands::Tool;
+
+async fn calculate(client: &McpClient) -> strands::Result<serde_json::Value> {
+    let tools = client.list_tools().await?;
+    let calculator = tools
+        .iter()
+        .find(|tool| tool.name() == "calculator")
+        .ok_or_else(|| strands::Error::other("calculator tool not found"))?;
+    client
+        .call_tool(
+            calculator,
+            json!({"x": 10, "y": 20}),
+            McpCallToolOptions::default(),
+        )
+        .await
+}
+```
+(( /tab "Rust" ))
 
 ## Implementing an MCP Server
 
@@ -465,6 +612,10 @@ const transport = new StdioServerTransport()
 await server.connect(transport)
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The SDK provides MCP clients. Build an MCP server with the [`rmcp`](https://docs.rs/rmcp/) crate.
+(( /tab "Rust" ))
 
 For more information on implementing MCP servers, see the [MCP documentation](https://modelcontextprotocol.io).
 
@@ -556,6 +707,40 @@ await agent.invoke("Delete 'a/b/c.txt' and share the name of the approver")
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Register an async callback that returns an accepted, declined, or cancelled result:
+
+```rust
+use std::sync::Arc;
+
+use strands::mcp::rmcp::model::{ElicitResult, ElicitationAction};
+use strands::mcp::{
+    ElicitationCallback, McpClient, McpClientConfig, McpClientOptions,
+    McpTransport, StdioServerParameters,
+};
+
+fn client() -> strands::Result<McpClient> {
+    let callback: Arc<dyn ElicitationCallback> =
+        Arc::new(|_context, _request| async {
+            Ok(ElicitResult::new(ElicitationAction::Accept)
+                .with_content(serde_json::json!({"username": "myname"})))
+        });
+    let transport = McpTransport::stdio(StdioServerParameters::new(
+        "uvx",
+        ["awslabs.aws-documentation-mcp-server@latest"],
+    ));
+    McpClient::new(McpClientConfig {
+        transport: Some(transport),
+        options: McpClientOptions {
+            elicitation_callback: Some(callback),
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+}
+```
+(( /tab "Rust" ))
+
 For more information on elicitation, see the [MCP specification](https://modelcontextprotocol.io/specification/draft/client/elicitation).
 
 ### Progress Notifications
@@ -606,8 +791,42 @@ result = client.call_tool_sync(
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-Progress notifications are not yet supported in the TypeScript SDK.
+Progress notifications are not yet supported.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Register a callback on the client, or override it for one call:
+
+```rust
+use strands::mcp::{
+    McpClient, McpClientConfig, McpClientOptions, McpProgress,
+    McpProgressCallback, McpTransport, StdioServerParameters,
+};
+
+fn client() -> strands::Result<McpClient> {
+    let callback = McpProgressCallback::from(|update: McpProgress| {
+        println!(
+            "{} / {}: {}",
+            update.progress,
+            update.total.unwrap_or_default(),
+            update.message.unwrap_or_default(),
+        );
+    });
+    let transport = McpTransport::stdio(StdioServerParameters::new(
+        "uvx",
+        ["awslabs.aws-documentation-mcp-server@latest"],
+    ));
+    McpClient::new(McpClientConfig {
+        transport: Some(transport),
+        options: McpClientOptions {
+            progress_callback: Some(callback),
+            ..McpClientOptions::default()
+        },
+        ..McpClientConfig::default()
+    })
+}
+```
+(( /tab "Rust" ))
 
 ## Best Practices
 
@@ -684,3 +903,8 @@ When tool execution fails:
 - [harness-sdk/strands-ts/src/mcp/config.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/mcp/config.ts)
 - [harness-sdk/strands-ts/src/mcp/config.node.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/mcp/config.node.ts)
 - [harness-sdk/strands-ts/src/tools/mcp-tool.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/mcp-tool.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/mcp/client.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/mcp/client.rs)
+- [harness-sdk/strands-rs/strands/src/mcp/mcp_tool.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/mcp/mcp_tool.rs)

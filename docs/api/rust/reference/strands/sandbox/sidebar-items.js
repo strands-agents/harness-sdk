@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["ENV_KEY_PATTERN","LANGUAGE_PATTERN"],"enum":["ExecutionStreamItem","StreamType"],"fn":["build_shell_env_prefix","shell_quote","validate_env_keys"],"struct":["ExecuteOptions","ExecutionResult","FileInfo","NotASandboxLocalEnvironment","OutputFile","StreamChunk"],"trait":["IntoSandbox","PosixShellSandbox","Sandbox"],"type":["ExecutionStream"]};

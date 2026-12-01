@@ -1,13 +1,13 @@
-Stream agent events as they happen and handle each one in your own async code. Async iterators are the streaming interface for asynchronous frameworks like FastAPI, aiohttp, and Express, where you control the flow of execution.
+Stream agent events as they happen and handle each one in your own async code. Async streams integrate with frameworks such as FastAPI, Express, and Axum, where you control the flow of execution.
 
 For every event the stream can emit, including text, tool usage, lifecycle, and reasoning events, see the [stream event types](/docs/user-guide/sdk/streaming/events/index.md#event-types) reference.
 
 ## Basic Usage
 
 (( tab "Python" ))
-Python uses the [`stream_async`](/docs/api/python/strands.agent.agent#Agent.stream_async), which is a streaming counterpart to the [`invoke_async`](/docs/api/python/strands.agent.agent#Agent.invoke_async) method, for asynchronous streaming. This is ideal for frameworks like FastAPI, aiohttp, or Django Channels.
+Use [`stream_async`](/docs/api/python/strands.agent.agent#Agent.stream_async), the streaming counterpart to [`invoke_async`](/docs/api/python/strands.agent.agent#Agent.invoke_async). It works well with frameworks such as FastAPI, aiohttp, and Django Channels.
 
-> **Note**: Python also supports synchronous event handling via [callback handlers](/docs/user-guide/sdk/streaming/callback-handlers/index.md).
+> **Note**: For synchronous event handling, use [callback handlers](/docs/user-guide/sdk/streaming/callback-handlers/index.md).
 
 ```python
 import asyncio
@@ -34,7 +34,7 @@ asyncio.run(process_streaming_response())
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-TypeScript uses the [`stream`](/docs/api/typescript/Agent/index.md) method for streaming, which is async by default. This is ideal for frameworks like Express.js or NestJS.
+Use the [`stream`](/docs/api/typescript/Agent/index.md) method, which is asynchronous by default. It works well with frameworks such as Express.js and NestJS.
 
 ```typescript
 // Initialize our agent without a printer
@@ -55,11 +55,43 @@ await processStreamingResponse()
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+[`Agent::stream`](/docs/api/rust/reference/strands/agent/struct.Agent.html#method.stream) returns an [`AgentStream`](/docs/api/rust/reference/strands/agent/struct.AgentStream.html). Add `futures` for the `StreamExt` methods used to consume it and `async-stream` for the owned server response stream shown below:
+
+```bash
+cargo add async-stream futures
+```
+
+```rust
+use futures::StreamExt;
+use strands::{Agent, AgentStreamEvent};
+
+let mut agent = Agent::builder().printer(false).build()?;
+let mut stream = agent.stream("Tell me a short story.");
+
+while let Some(event) = stream.next().await {
+    match event? {
+        AgentStreamEvent::ModelStreamUpdate(update) => {
+            if let Some(text) = update.text_delta() {
+                print!("{text}");
+            }
+        }
+        AgentStreamEvent::AgentResult(result) => {
+            println!("\nStopped: {}", result.stop_reason());
+        }
+        _ => {}
+    }
+}
+```
+(( /tab "Rust" ))
+
 ## Server examples
 
 Here’s how to integrate streaming with web frameworks to create a streaming endpoint:
 
-(( tab "Python - FastAPI" ))
+(( tab "Python" ))
+With FastAPI:
+
 ```python
 from fastapi import FastAPI, HTTPException
 from fastapi.responses import StreamingResponse
@@ -93,10 +125,10 @@ async def stream_response(request: PromptRequest):
         media_type="text/plain"
     )
 ```
-(( /tab "Python - FastAPI" ))
+(( /tab "Python" ))
 
-(( tab "TypeScript - Express.js" ))
-> **Note**: This is a conceptual example. Install Express.js with `npm install express @types/express` to use it in your project.
+(( tab "TypeScript" ))
+With Express.js. Install it with `npm install express @types/express`.
 
 ```typescript
 // Install Express: npm install express @types/express
@@ -136,7 +168,47 @@ You can then curl your local server with:
 ```bash
 curl localhost:3000/stream -d '{"prompt": "Hello"}' -H "Content-Type: application/json"
 ```
-(( /tab "TypeScript - Express.js" ))
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Create an owned agent inside the response stream and map text deltas into the framework’s streaming response body:
+
+```rust
+fn response_stream(
+    prompt: String,
+) -> impl futures::Stream<Item = String> + Send + 'static {
+    use futures::StreamExt;
+    use strands::{Agent, AgentStreamEvent};
+
+    async_stream::stream! {
+        let mut agent = match Agent::builder().printer(false).build() {
+            Ok(agent) => agent,
+            Err(error) => {
+                yield format!("Error: {error}");
+                return;
+            }
+        };
+        let mut events = Box::pin(agent.stream(prompt));
+        while let Some(event) = events.next().await {
+            match event {
+                Ok(AgentStreamEvent::ModelStreamUpdate(update)) => {
+                    if let Some(text) = update.text_delta() {
+                        yield text.to_owned();
+                    }
+                }
+                Ok(_) => {}
+                Err(error) => {
+                    yield format!("Error: {error}");
+                    return;
+                }
+            }
+        }
+    }
+}
+```
+
+Axum and other asynchronous frameworks can adapt this owned, `'static` `Stream<Item = String>` to their response-body type. Dropping the stream cancels the invocation.
+(( /tab "Rust" ))
 
 ### Agentic Loop
 
@@ -249,6 +321,36 @@ The output will show the sequence of events:
 5.  The model may be called again in subsequent cycles
 6.  Finally, the invocation completes (`afterInvocationEvent`)
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use futures::StreamExt;
+use strands::{Agent, AgentStreamEvent};
+
+let mut agent = Agent::builder().printer(false).build()?;
+let mut stream = agent.stream("Explain tool calling.");
+
+while let Some(event) = stream.next().await {
+    match event? {
+        AgentStreamEvent::BeforeInvocation(_) => {
+            println!("Invocation started");
+        }
+        AgentStreamEvent::BeforeModelCall(_) => {
+            println!("Calling the model");
+        }
+        AgentStreamEvent::BeforeToolCall(call) => {
+            println!("Calling {}", call.tool_use.name);
+        }
+        AgentStreamEvent::AgentResult(result) => {
+            println!("Stopped: {}", result.stop_reason());
+        }
+        _ => {}
+    }
+}
+```
+
+The output follows the typed [`AgentStreamEvent`](/docs/api/rust/reference/strands/hooks/enum.AgentStreamEvent.html) variants: invocation start, model calls, optional tool calls, and the final agent result.
+(( /tab "Rust" ))
 
 ## Streaming from sub-agents
 
@@ -371,6 +473,41 @@ console.log('\nDone!')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+An agent wrapped with `as_tool` forwards its events as tool-stream updates from the orchestrator:
+
+```rust
+use futures::StreamExt;
+use strands::agent::AgentAsToolOptions;
+use strands::{Agent, AgentStreamEvent};
+
+let notes_agent = Agent::builder()
+    .name("notes_agent")
+    .description("Organizes notes")
+    .printer(false)
+    .build()?;
+let notes_tool =
+    notes_agent.as_tool(AgentAsToolOptions::default());
+let mut orchestrator = Agent::builder()
+    .tools([notes_tool])
+    .printer(false)
+    .build()?;
+
+let mut stream = orchestrator.stream("Organize my project notes.");
+while let Some(event) = stream.next().await {
+    match event? {
+        AgentStreamEvent::ToolStreamUpdate(update) => {
+            println!("{:?}", update.event.data);
+        }
+        AgentStreamEvent::AgentResult(result) => {
+            println!("{}", result.stop_reason());
+        }
+        _ => {}
+    }
+}
+```
+(( /tab "Rust" ))
+
 ## Related pages
 
 - [Callback Handlers](/docs/user-guide/sdk/streaming/callback-handlers/index.md) (1 shared tag)
@@ -390,3 +527,8 @@ console.log('\nDone!')
 
 - [harness-sdk/strands-ts/src/agent/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts)
 - [harness-sdk/strands-ts/src/models/streaming.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/streaming.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent.rs)
+- [harness-sdk/strands-rs/strands/src/hooks/stream_events.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/hooks/stream_events.rs)

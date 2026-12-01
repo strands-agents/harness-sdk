@@ -1,22 +1,37 @@
 Turn a function you write into a tool the agent can call. Strands gives you a few ways to define one.
 
 (( tab "Python" ))
-Python supports three approaches to defining tools:
+Choose among three approaches:
 
--   **Python functions with the [`@tool`](/docs/api/python/strands.tools.decorator#tool) decorator**: Turn a regular function into a tool by adding a decorator. The decorator uses the function’s docstring and type hints to generate the tool specification.
+-   **Functions with the [`@tool`](/docs/api/python/strands.tools.decorator#tool) decorator**: Turn a regular function into a tool by adding a decorator. The decorator uses the function’s docstring and type hints to generate the tool specification.
     
 -   **Class-based tools with the [`@tool`](/docs/api/python/strands.tools.decorator#tool) decorator**: Create tools within classes to maintain state and use object-oriented patterns.
     
--   **Python modules following a specific format**: Define tools by creating Python modules that contain a tool specification and a matching function. This approach gives you more control over the tool’s definition and is useful for dependency-free implementations of tools.
+-   **Modules following a specific format**: Define tools in modules that contain a tool specification and a matching function. This approach gives you more control over the tool’s definition and is useful for dependency-free implementations.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-TypeScript supports two main approaches:
+Choose between two main approaches:
 
 -   **tool() function with [Zod](https://zod.dev/) or JSON schemas**: Create tools using the `tool()` function with either Zod schemas for type-safe validated input, or plain JSON Schema objects for schema-only definitions without runtime validation.
     
 -   **Class-based tools extending [`FunctionTool`](/docs/api/typescript/FunctionTool/index.md)**: Create tools within classes to maintain shared state and resources.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Choose among three approaches:
+
+-   **Functions marked with [`#[tool]`](/docs/api/rust/reference/strands/attr.tool.html)**: The macro derives the input schema from parameter types and creates a tool value.
+-   **Methods marked with `#[tool]` inside a `#[tools]` implementation**: Group tools that share state.
+-   **`FunctionTool` or the [`Tool`](/docs/api/rust/reference/strands/tools/trait.Tool.html) trait**: Define runtime schemas and callbacks, or implement the complete tool stream directly. Tool failures use [`ToolError`](/docs/api/rust/reference/strands/tools/struct.ToolError.html).
+
+Add the dependencies used by the examples on this page:
+
+```bash
+cargo add strands serde_json futures
+cargo add tokio --features macros,rt-multi-thread
+```
+(( /tab "Rust" ))
 
 ## Tool Creation Examples
 
@@ -83,6 +98,25 @@ const weatherTool = tool({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Mark an async function with `#[tool]`. The macro derives its schema and creates the `WeatherForecast` tool value:
+
+```rust
+#[strands::tool(description = "Get weather forecast for a city.")]
+async fn weather_forecast(
+    /// The name of the city.
+    city: String,
+    /// Number of days for the forecast.
+    days: Option<u32>,
+) -> Result<String, strands::ToolError> {
+    Ok(format!(
+        "Weather forecast for {city} for the next {} days",
+        days.unwrap_or(3)
+    ))
+}
+```
+(( /tab "Rust" ))
+
 ### Overriding Tool Name, Description, and Schema
 
 (( tab "Python" ))
@@ -118,6 +152,23 @@ const weatherTool = tool({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Set the model-facing name and description on the macro:
+
+```rust
+#[strands::tool(
+    name = "get_weather",
+    description = "Retrieves weather forecast for a specified location"
+)]
+async fn forecast(
+    /// The location to forecast.
+    city: String,
+) -> String {
+    format!("Sunny in {city}")
+}
+```
+(( /tab "Rust" ))
 
 Tool names must match `^[a-zA-Z0-9_-]+$` and be 1 to 64 characters long. Names that do not match this format are replaced with `INVALID_TOOL_NAME` on assistant messages before they are sent to the model, so the request still succeeds but the model can no longer reference the original name.
 
@@ -159,6 +210,48 @@ def calculate_area(shape: str, radius: float = None, width: float = None, height
 `inputSchema` is always provided explicitly in the `tool()` configuration, as either a Zod schema or a JSON Schema object. See the [basic example](#basic-example) above for both approaches.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`#[tool]` derives its schema from parameter types. Use `FunctionTool` when you need to provide JSON Schema directly:
+
+```rust
+let area = strands::tools::FunctionTool::builder(
+    "calculate_area",
+    "Calculate a shape's area",
+)
+    .input_schema(serde_json::json!({
+        "type": "object",
+        "properties": {
+            "shape": {"type": "string", "enum": ["circle", "rectangle"]},
+            "radius": {"type": "number"},
+            "width": {"type": "number"},
+            "height": {"type": "number"}
+        },
+        "required": ["shape"]
+    }))
+    .callback(|input, _context| async move {
+        let result = match input["shape"].as_str() {
+            Some("circle") => {
+                input["radius"]
+                    .as_f64()
+                    .unwrap_or_default()
+                    .powi(2)
+                    * std::f64::consts::PI
+            }
+            Some("rectangle") => {
+                input["width"]
+                    .as_f64()
+                    .unwrap_or_default()
+                    * input["height"]
+                        .as_f64()
+                        .unwrap_or_default()
+            }
+            _ => 0.0,
+        };
+        Ok(serde_json::json!(result))
+    });
+```
+(( /tab "Rust" ))
+
 ## Using and Customizing Tools
 
 ### Loading Function-Based Tools
@@ -180,6 +273,20 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+#[strands::tool(description = "Get a weather forecast for a city.")]
+async fn weather_forecast(
+    /// The name of the city.
+    city: String,
+) -> Result<String, strands::ToolError> {
+    Ok(format!("Sunny in {city}"))
+}
+
+strands::Agent::builder().tools([WeatherForecast]).build()
+```
+(( /tab "Rust" ))
 
 ### Custom Return Type
 
@@ -234,11 +341,28 @@ const weatherTool = tool({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Return any serializable value for automatic conversion, a `Vec<ToolResultContent>` for mixed blocks, or a complete `ToolResultBlock`:
+
+```rust
+#[strands::tool(description = "Fetch structured data from a source.")]
+async fn fetch_data(
+    /// Identifier of the source to load.
+    source_id: String,
+) -> Vec<strands::ToolResultContent> {
+    vec![
+        strands::ToolResultContent::text(format!("Loaded {source_id}")),
+        strands::ToolResultContent::json(serde_json::json!({"records": 3})),
+    ]
+}
+```
+(( /tab "Rust" ))
+
 For the full structure, see [Tool result format](/docs/user-guide/sdk/tools/tool-results/index.md).
 
 ### Async Invocation
 
-Function tools can also be async. Strands invokes all async tools concurrently.
+Function tools can also be async. The default executor runs tool calls from the same model turn concurrently.
 
 (( tab "Python" ))
 ```python
@@ -305,12 +429,29 @@ const insertDataTool = tool({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`#[tool]` functions are async. Invoke the agent from an async runtime:
+
+```rust
+#[strands::tool(description = "Get a weather forecast for a city.")]
+async fn weather_forecast(
+    /// The name of the city.
+    city: String,
+) -> Result<String, strands::ToolError> {
+    Ok(format!("Sunny in {city}"))
+}
+
+let mut agent = strands::Agent::builder().tools([WeatherForecast]).build()?;
+agent.invoke("Forecast Seattle for five days.").await?;
+```
+(( /tab "Rust" ))
+
 ### ToolContext
 
-Tools can interact with their invoking agent, current tool use data, and invocation state through [`ToolContext`](/docs/api/python/strands.types.tools#ToolContext):
+Tools can interact with their invoking agent, current tool use data, and invocation state through the SDK’s tool context:
 
 (( tab "Python" ))
-Set `context=True` in the decorator and include a `tool_context` parameter:
+Use [`ToolContext`](/docs/api/python/strands.types.tools#ToolContext). Set `context=True` in the decorator and include a `tool_context` parameter:
 
 ```python
 from strands import tool, Agent, ToolContext
@@ -336,7 +477,7 @@ agent("What is the invocation state?", invocation_state={"custom_data": "You're 
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-The context is passed as an optional second parameter to the callback function:
+[`ToolContext`](/docs/api/typescript/ToolContext/index.md) is passed as an optional second parameter to the callback function:
 
 ```typescript
 const getAgentInfoTool = tool({
@@ -365,6 +506,17 @@ await agent.invoke('What is the tool use id?')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Mark a [`ToolContext`](/docs/api/rust/reference/strands/tools/struct.ToolContext.html) parameter with `#[tool(context)]`:
+
+```rust
+#[strands::tool(description = "Return the invoking agent's name.")]
+async fn get_agent_name(#[tool(context)] context: &strands::ToolContext) -> String {
+    context.agent().name().to_owned()
+}
+```
+(( /tab "Rust" ))
+
 #### Custom ToolContext Parameter Name
 
 (( tab "Python" ))
@@ -388,6 +540,17 @@ agent("What is your name?")
 // Renaming the context parameter is not supported
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The macro identifies the context parameter by its annotation, so you can choose any parameter name:
+
+```rust
+#[strands::tool(description = "Return this tool use's identifier.")]
+async fn get_tool_use_id(#[tool(context)] call: &strands::ToolContext) -> String {
+    call.tool_use().tool_use_id.clone()
+}
+```
+(( /tab "Rust" ))
 
 #### Accessing State in Tools
 
@@ -523,6 +686,26 @@ const result = await agent.invoke('Show my profile')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Use `ToolContext` for request-scoped invocation state and the agent’s `app_state()` store for values that persist across invocations. This example reads a typed application-state value:
+
+```rust
+#[strands::tool(description = "Return the current tenant.")]
+async fn get_tenant(
+    #[tool(context)] context: &strands::ToolContext,
+) -> Result<String, strands::ToolError> {
+    context
+        .agent()
+        .app_state()
+        .get::<String>("tenant")
+        .map(|tenant| tenant.unwrap_or_else(|| "default".to_owned()))
+        .map_err(strands::ToolError::new)
+}
+```
+
+Keep values the model should choose in tool parameters. Use invocation state for request-specific context that should not enter the prompt, and application state or a shared tool object for longer-lived configuration.
+(( /tab "Rust" ))
+
 ### Tool Streaming
 
 (( tab "Python" ))
@@ -599,6 +782,42 @@ for await (const event of agent.stream('Process 50 records')) {
 }
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Use a `FunctionTool` stream callback to emit updates followed by one return value:
+
+```rust
+let process_dataset = strands::tools::FunctionTool::builder(
+    "process_dataset",
+    "Process records with progress updates.",
+)
+    .input_schema(serde_json::json!({
+        "type": "object",
+        "properties": {
+            "records": {
+                "type": "integer",
+                "minimum": 0
+            }
+        },
+        "required": ["records"]
+    }))
+    .stream_callback(|input, _context| {
+        let records =
+            input["records"].as_u64().unwrap_or_default();
+        futures::stream::iter([
+            Ok(strands::tools::FunctionToolItem::Update(
+                serde_json::json!({
+                    "processed": records / 2,
+                    "total": records
+                }),
+            )),
+            Ok(strands::tools::FunctionToolItem::Return(
+                serde_json::json!({"processed": records}),
+            )),
+        ])
+    });
+```
+(( /tab "Rust" ))
 
 ## Class-Based Tools
 
@@ -703,12 +922,48 @@ async function useDatabaseTools() {
 Create tools within a class and store them as properties. The tools access the class’s private state through closures.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Use `#[tools]` on an implementation block to expose multiple methods from one shared object:
+
+```rust
+struct DatabaseTools;
+
+#[strands::tools]
+impl DatabaseTools {
+    #[strands::tool(description = "Run a query against the database.")]
+    async fn query_database(
+        &self,
+        /// SQL query to execute.
+        sql: String,
+    ) -> serde_json::Value {
+        serde_json::json!({"query": sql, "rows": []})
+    }
+
+    #[strands::tool(description = "Insert a record into a table.")]
+    async fn insert_record(
+        &self,
+        /// Table that receives the record.
+        table: String,
+        /// Record to insert.
+        data: serde_json::Value,
+    ) -> String {
+        format!("Inserted {data} into {table}")
+    }
+}
+
+fn database_agent() -> strands::Result<strands::Agent> {
+    let database = std::sync::Arc::new(DatabaseTools);
+    strands::Agent::builder().tools(database.tools()).build()
+}
+```
+(( /tab "Rust" ))
+
 (( tab "Python" ))
 ## Module Based Tools
 
-An alternative approach is to define a tool as a Python module with a specific structure. This enables creating tools that don’t depend on the SDK directly.
+An alternative approach is to define a tool as a module with a specific structure. This enables creating tools that don’t depend on the SDK directly.
 
-A Python module tool requires two key components:
+A module tool requires two key components:
 
 1.  A `TOOL_SPEC` variable that defines the tool’s name, description, and input schema
 2.  A function with the same name as specified in the tool spec that implements the tool’s functionality
@@ -815,6 +1070,14 @@ async def call_api(tool, **kwargs):
     }
 ```
 (( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Import or construct tools as compiled values. Tool source files and module paths are not loaded at runtime.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Construct tools as compiled values. Tool source files and module paths are not loaded at runtime.
+(( /tab "Rust" ))
 
 ## Write effective tool descriptions
 
@@ -933,6 +1196,51 @@ Notes:
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Give the macro a focused description that explains the action and important parameters:
+
+```rust
+#[strands::tool(description = r#"Search the product database for items matching the query string.
+
+Use this tool when you need to find detailed product information based on keywords,
+product names, or categories. The search is case-insensitive and supports fuzzy
+matching to handle typos and variations in search terms.
+
+This tool connects to the enterprise product catalog database and performs a semantic
+search across all product fields, providing comprehensive results with all available
+product metadata.
+
+Example response:
+[
+  {
+    "id": "P12345",
+    "name": "Ultra Comfort Running Shoes",
+    "description": "Lightweight running shoes with...",
+    "price": 89.99,
+    "category": ["Footwear", "Athletic", "Running"]
+  }
+]
+
+Notes:
+- This tool only searches the product catalog and does not provide inventory or availability information
+- Results are cached for 15 minutes to improve performance
+- The search index updates every 6 hours, so very recent products may not appear
+- For real-time inventory status, use a separate inventory check tool"#)]
+async fn search_database(
+    /// Query string used to match products.
+    query: String,
+    /// Maximum number of products to return.
+    max_results: Option<u32>,
+) -> serde_json::Value {
+    serde_json::json!({
+        "query": query,
+        "maxResults": max_results.unwrap_or(10),
+        "products": []
+    })
+}
+```
+(( /tab "Rust" ))
+
 ## Related pages
 
 - [A2A Client](/docs/user-guide/sdk/tools/vended-tools/a2a-client/index.md) (1 shared tag)
@@ -959,3 +1267,8 @@ Notes:
 
 - [harness-sdk/strands-ts/src/tools/function-tool.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/function-tool.ts)
 - [harness-sdk/strands-ts/src/tools/tool-factory.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/tool-factory.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/tools/function_tool.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/function_tool.rs)
+- [harness-sdk/strands-rs/strands-macros/src/lib.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands-macros/src/lib.rs)

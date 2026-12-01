@@ -223,7 +223,7 @@ const result = await swarm.invoke(contentBlocks)
 (( tab "Python" ))
 **Handoff Tool**
 
-When you create a Swarm in Python, each agent is automatically equipped with special tools for coordination. Agents can transfer control to another agent when they need specialized help:
+When you create a Swarm, each agent receives tools for coordination. Agents can transfer control when they need specialized help:
 
 ```python
 # Handoff Tool Description: Transfer control to another agent in the swarm for specialized help.

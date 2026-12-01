@@ -2,7 +2,7 @@
 type GuardQualifier = "grounding_source" | "query" | "guard_content";
 ```
 
-Defined in: [src/types/messages.ts:1149](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1149)
+Defined in: [src/types/messages.ts:1191](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1191)
 
 Qualifier for guard content. Specifies how the content should be evaluated by guardrails.
 

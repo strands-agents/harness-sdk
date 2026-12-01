@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_SUBAGENT_DESCRIPTION","DEFAULT_SUBAGENT_MAX_DEPTH"],"fn":["generalist","make_subagent","subagent"],"struct":["MakeSubagentOptions","MakeSubagentOptionsBuilder","SubagentTool"]};

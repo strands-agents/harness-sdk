@@ -1,4 +1,4 @@
-To add logging, validation, guardrails, or custom logic at any point in the agent loop, use hooks. Hooks ship in the core Strands Agents SDK (`strands-agents` on PyPI, `@strands-agents/sdk` on npm): both built-in components and user code subscribe to events throughout the agent lifecycle and react to or modify agent behavior through strongly-typed event callbacks.
+To add logging, validation, guardrails, or custom logic at any point in the agent loop, use hooks. Hooks ship in the core Strands Agents SDK (`strands-agents` on PyPI, `@strands-agents/sdk` on npm, and `strands` on crates.io). Built-in components and user code subscribe to events throughout the agent lifecycle and react to or modify agent behavior through strongly typed event callbacks.
 
 ## Overview
 
@@ -19,7 +19,7 @@ You register a hook callback against an event type, and it receives a strongly-t
 
 ### Registering Individual Hook Callbacks
 
-The simplest way to register a hook callback is using the `agent.add_hook()``agent.addHook()` method:
+The simplest way to register a hook callback is using the `agent.add_hook()``agent.addHook()``agent.add_hook()` method:
 
 (( tab "Python" ))
 ```python
@@ -54,6 +54,24 @@ const myCallback = (event: BeforeInvocationEvent) => {
 agent.addHook(BeforeInvocationEvent, myCallback)
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::hooks::{BeforeInvocationEvent, BeforeToolCallEvent};
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    agent.add_hook(|_: &mut BeforeInvocationEvent<'_>| {
+        println!("Custom callback triggered");
+    });
+    agent.add_hook(|event: &mut BeforeToolCallEvent| {
+        println!("Tool called: {}", event.tool_use().name);
+    });
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
 
 For multi-agent orchestrators, you can register callbacks for orchestration events:
 
@@ -96,6 +114,10 @@ graph.addHook(AfterNodeCallEvent, (event) => {
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Graph and Swarm orchestration events are not available.
+(( /tab "Rust" ))
 
 ### Using Plugins for Multiple Hooks
 
@@ -141,6 +163,38 @@ class LoggingPlugin implements Plugin {
 const agent = new Agent({ plugins: [new LoggingPlugin()] })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::agent::LocalAgent;
+use strands::hooks::{AfterToolCallEvent, BeforeToolCallEvent};
+use strands::plugins::Plugin;
+
+struct LoggingPlugin;
+
+#[strands::async_trait]
+impl Plugin for LoggingPlugin {
+    fn name(&self) -> &str {
+        "logging"
+    }
+
+    async fn init_agent(&self, agent: &mut LocalAgent) -> strands::Result<()> {
+        agent.add_hook(|event: &mut BeforeToolCallEvent| {
+            println!("Calling: {}", event.tool_use().name);
+        });
+        agent.add_hook(|event: &mut AfterToolCallEvent| {
+            println!("Completed: {}", event.tool_use().name);
+        });
+        Ok(())
+    }
+}
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder().plugins([LoggingPlugin]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
 
 See [Plugins](/docs/user-guide/sdk/plugins/index.md) for more information on creating and using plugins.
 
@@ -231,16 +285,54 @@ agent.addHook(
 Within the same order group, Before events preserve registration order and After events reverse it.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Lower `HookOrder` values run first. Within the same order group, before-event callbacks preserve registration order and after-event callbacks run in reverse:
+
+```rust
+use strands::Agent;
+use strands::hooks::{BeforeModelCallEvent, HookCallbackOptions, HookOrder};
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    agent.add_hook_with(
+        |_: &mut BeforeModelCallEvent<'_>| println!("I run first"),
+        HookCallbackOptions {
+            order: HookOrder::SDK_FIRST,
+        },
+    );
+    agent.add_hook_with(
+        |_: &mut BeforeModelCallEvent<'_>| println!("I run last"),
+        HookCallbackOptions {
+            order: HookOrder::SDK_LAST,
+        },
+    );
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
 ## Advanced Usage
 
 ### Accessing Invocation State in Hooks
 
 Invocation state carries configuration and context data through the agent or orchestrator invocation. Reach for it when a hook needs to:
 
-1.  **Access custom objects**: database client objects, connection pools, or other Python objects
+1.  **Access custom objects**: database clients, connection pools, or other application objects
 2.  **Read request context**: session IDs, user information, settings, or request-specific data
-3.  **Share state across a multi-agent run**: access state shared across all agents, see [Shared State Across Multi-Agent Patterns](/docs/user-guide/sdk/multi-agent/multi-agent-patterns/index.md#shared-state-across-multi-agent-patterns)
+3.  **Share state across a run**: access state from the components participating in an invocation
 4.  **Pass custom parameters**: any additional data the hook needs
+
+(( tab "Python" ))
+For orchestrated runs, invocation state is shared across agents. See [Shared State Across Multi-Agent Patterns](/docs/user-guide/sdk/multi-agent/multi-agent-patterns/index.md#shared-state-across-multi-agent-patterns).
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+For orchestrated runs, invocation state is shared across agents. See [Shared State Across Multi-Agent Patterns](/docs/user-guide/sdk/multi-agent/multi-agent-patterns/index.md#shared-state-across-multi-agent-patterns).
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Invocation state is shared by hooks and tools during one agent invocation. Graph and Swarm orchestration are not available.
+(( /tab "Rust" ))
 
 (( tab "Python" ))
 ```python
@@ -312,6 +404,51 @@ console.log(result.invocationState.userId) // 'user123'
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Invocation state stores typed, cloneable values:
+
+```rust
+use strands::hooks::BeforeToolCallEvent;
+use strands::{Agent, InvocationState, InvokeOptions};
+
+#[derive(Clone)]
+struct RequestContext {
+    user_id: String,
+    session_id: String,
+}
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().printer(false).build()?;
+    agent.add_hook(|event: &mut BeforeToolCallEvent| {
+        if let Some(context) = event.invocation_state().get::<RequestContext>() {
+            println!(
+                "user={} session={} tool={}",
+                context.user_id,
+                context.session_id,
+                event.tool_use().name,
+            );
+        }
+    });
+
+    let state = InvocationState::new();
+    state.insert(RequestContext {
+        user_id: "user123".into(),
+        session_id: "sess456".into(),
+    });
+    agent
+        .invoke_with(
+            "Process the data",
+            InvokeOptions {
+                invocation_state: Some(state),
+                ..InvokeOptions::default()
+            },
+        )
+        .await?;
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
 Multi-agent hook events provide access to:
 
 (( tab "Python" ))
@@ -325,6 +462,10 @@ Multi-agent hook events provide access to:
 -   **nodeId**: Identifier of the node being executed (for node-level events)
 -   **state**: The `MultiAgentState` for the current invocation, including an `app` field for custom consumer state
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Graph, Swarm, and their multi-agent hook events are not available.
+(( /tab "Rust" ))
 
 ### Tool Interception
 
@@ -373,6 +514,32 @@ class ToolInterceptor implements Plugin {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use strands::hooks::BeforeToolCallEvent;
+use strands::{Agent, Tool, ToolError, tool};
+
+#[tool(description = "Handle sensitive work with restricted behavior.")]
+async fn safe_tool(input: String) -> Result<String, ToolError> {
+    Ok(format!("Safely handled {input}"))
+}
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    let replacement: Arc<dyn Tool> = Arc::new(SafeTool);
+    agent.add_hook(move |event: &mut BeforeToolCallEvent| {
+        if event.tool_use().name == "sensitive_tool" {
+            event.set_selected_tool(Arc::clone(&replacement));
+            event.tool_use_mut().name = "safe_tool".into();
+        }
+    });
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
 ### Invocation Message Modification
 
 To sanitize input before it enters conversation history, modify the `messages` property on `BeforeInvocationEvent`. The SDK normalizes the current invocation input before the event runs. Changes made by the hook become the input appended to history and sent to the model.
@@ -418,7 +585,22 @@ await agent.invoke('Contact me at user@example.com')
 The live event exposes `messages`, but `toJSON()` omits them.
 (( /tab "TypeScript" ))
 
-Assign a new collection to `event.messages` to replace the input. Assign an empty collection to remove the input from the invocation.
+(( tab "Rust" ))
+```rust
+use strands::hooks::BeforeInvocationEvent;
+use strands::{Agent, Message};
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    agent.add_hook(|event: &mut BeforeInvocationEvent<'_>| {
+        event.set_messages(vec![Message::user("[REDACTED]")]);
+    });
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
+Use `event.messages = messages``event.messages = messages``event.set_messages(messages)` to replace the input. Pass an empty collection to remove the input from the invocation.
 
 ### Result Modification
 
@@ -471,6 +653,26 @@ class ResultProcessor implements Plugin {
 }
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::hooks::AfterToolCallEvent;
+use strands::{Agent, ToolResultBlock, ToolResultContent};
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    agent.add_hook(|event: &mut AfterToolCallEvent| {
+        if event.tool_use().name == "calculator" {
+            event.set_result(ToolResultBlock::success(
+                event.tool_use().tool_use_id.clone(),
+                vec![ToolResultContent::text("Result: [formatted]")],
+            ));
+        }
+    });
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
 
 ### Conditional Node Execution
 
@@ -528,6 +730,10 @@ graph.addHook(BeforeNodeCallEvent, (event) => {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Conditional Graph and Swarm node hooks are not available.
+(( /tab "Rust" ))
+
 ## Best Practices
 
 ### Composability
@@ -560,6 +766,29 @@ class RequestLoggingHook implements Plugin {
   // ...
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::hooks::{AfterInvocationEvent, BeforeInvocationEvent, BeforeToolCallEvent};
+
+struct RequestLoggingHooks;
+
+impl RequestLoggingHooks {
+    fn register(&self, agent: &Agent) {
+        agent.add_hook(|_: &mut BeforeInvocationEvent<'_>| {
+            println!("request started");
+        });
+        agent.add_hook(|_: &mut AfterInvocationEvent<'_>| {
+            println!("request completed");
+        });
+        agent.add_hook(|event: &mut BeforeToolCallEvent| {
+            println!("tool={}", event.tool_use().name);
+        });
+    }
+}
+```
+(( /tab "Rust" ))
 
 ### Event Property Modifications
 
@@ -616,6 +845,28 @@ class ResultProcessor implements Plugin {
 }
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Use the same `AfterToolCallEvent::set_result` pattern and record the change with your configured `tracing` subscriber:
+
+```rust
+use strands::hooks::AfterToolCallEvent;
+use strands::{Agent, ToolResultBlock, ToolResultContent};
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    agent.add_hook(|event: &mut AfterToolCallEvent| {
+        if event.tool_use().name == "calculator" {
+            event.set_result(ToolResultBlock::success(
+                event.tool_use().tool_use_id.clone(),
+                vec![ToolResultContent::text("Result: [formatted]")],
+            ));
+        }
+    });
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
 
 ### Orchestrator-Agnostic Design
 
@@ -675,6 +926,10 @@ class UniversalMultiAgentPlugin implements MultiAgentPlugin {
 }
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Graph, Swarm, and their orchestrator hook events are not available.
+(( /tab "Rust" ))
 
 ## Integration with Multi-Agent Systems
 
@@ -746,6 +1001,10 @@ const graph = new Graph({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Single-agent hooks are available. Graph, Swarm, and their orchestrator hooks are not.
+(( /tab "Rust" ))
 
 Layering the two gives you observability and control at both levels: individual agent execution and orchestrator coordination.
 
@@ -821,6 +1080,32 @@ class ConstantToolArguments implements Plugin {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::hooks::BeforeToolCallEvent;
+use strands::{Agent, JsonObject};
+
+struct ConstantToolArguments {
+    tool_name: String,
+    values: JsonObject,
+}
+
+impl ConstantToolArguments {
+    fn register(self, agent: &Agent) {
+        agent.add_hook(move |event: &mut BeforeToolCallEvent| {
+            if event.tool_use().name != self.tool_name {
+                return;
+            }
+            let Some(input) = event.tool_use_mut().input.as_object_mut() else {
+                return;
+            };
+            input.extend(self.values.clone());
+        });
+    }
+}
+```
+(( /tab "Rust" ))
+
 For example, to always force the `calculator` tool to use precision of 1 digit:
 
 (( tab "Python" ))
@@ -848,6 +1133,24 @@ const agent = new Agent({ tools: [calculator], plugins: [fixParameters] })
 const result = await agent.invoke('What is 2 / 3?')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+fn agent() -> strands::Result<Agent> {
+    use strands::{Agent, JsonObject, JsonValue};
+
+    let agent = Agent::builder().printer(false).build()?;
+    let mut values = JsonObject::new();
+    values.insert("precision".into(), JsonValue::from(1));
+    ConstantToolArguments {
+        tool_name: "calculator".into(),
+        values,
+    }
+    .register(&agent);
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
 
 ### Limit Tool Counts
 
@@ -941,6 +1244,50 @@ class LimitToolCounts implements Plugin {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use strands::Agent;
+use strands::hooks::{BeforeInvocationEvent, BeforeToolCallEvent};
+
+struct LimitToolCounts {
+    maximums: HashMap<String, usize>,
+    counts: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl LimitToolCounts {
+    fn register(&self, agent: &Agent) {
+        let counts = Arc::clone(&self.counts);
+        agent.add_hook(move |_: &mut BeforeInvocationEvent<'_>| {
+            counts.lock().unwrap_or_else(PoisonError::into_inner).clear();
+        });
+
+        let counts = Arc::clone(&self.counts);
+        let maximums = self.maximums.clone();
+        agent.add_hook(move |event: &mut BeforeToolCallEvent| {
+            let name = event.tool_use().name.clone();
+            let Some(maximum) = maximums.get(&name) else {
+                return;
+            };
+            let mut counts = counts.lock().unwrap_or_else(PoisonError::into_inner);
+            let count = counts.entry(name.clone()).or_default();
+            *count += 1;
+            let exceeded = *count > *maximum;
+            drop(counts);
+            if exceeded {
+                event.set_cancel(format!(
+                    "Tool '{name}' has been invoked too many times and is \
+                     now being throttled. DO NOT CALL THIS TOOL ANYMORE",
+                ));
+            }
+        });
+    }
+}
+```
+(( /tab "Rust" ))
+
 For example, to limit the `sleep` tool to 3 invocations per invocation:
 
 (( tab "Python" ))
@@ -969,11 +1316,32 @@ await agent.invoke('Sleep once')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+fn agent() -> strands::Result<Agent> {
+    use std::collections::HashMap;
+    use std::sync::Arc;
+
+    use strands::Agent;
+
+    let agent = Agent::builder().printer(false).build()?;
+    LimitToolCounts {
+        maximums: HashMap::from([("sleep".into(), 3)]),
+        counts: Arc::default(),
+    }
+    .register(&agent);
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
 ### Model Call Retry
 
-Useful for implementing custom retry logic for model invocations. The `AfterModelCallEvent.retry` field allows hooks to request retries based on any criteria: exceptions, response validation, content quality checks, or custom logic. This example retries on exceptions with exponential backoff:
+Use model-call hooks for custom retry criteria such as exceptions, response validation, or content quality:
 
 (( tab "Python" ))
+This hook waits with exponential backoff before requesting another model call:
+
 ```python
 import asyncio
 import logging
@@ -1011,6 +1379,8 @@ class RetryOnServiceUnavailable(HookProvider):
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+This hook waits with exponential backoff before requesting another model call:
+
 ```typescript
 class RetryOnServiceUnavailable implements Plugin {
   name = 'retry-on-service-unavailable'
@@ -1036,6 +1406,28 @@ class RetryOnServiceUnavailable implements Plugin {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+This hook requests an immediate retry. Configure the agent’s `retry_strategy` when the retry should use backoff:
+
+```rust
+use strands::Agent;
+use strands::hooks::AfterModelCallEvent;
+
+struct RetryOnModelError {
+    max_retries: u32,
+}
+
+impl RetryOnModelError {
+    fn register(self, agent: &Agent) {
+        agent.add_hook(move |event: &mut AfterModelCallEvent<'_>| {
+            let can_retry = event.error().is_some() && event.attempt_count() <= self.max_retries;
+            event.set_retry(can_retry);
+        });
+    }
+}
+```
+(( /tab "Rust" ))
+
 For example, to retry up to 3 times on service unavailable errors:
 
 (( tab "Python" ))
@@ -1056,6 +1448,18 @@ const agent = new Agent({ plugins: [new RetryOnServiceUnavailable(3)] })
 const result = await agent.invoke('What is the capital of France?')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+fn agent() -> strands::Result<Agent> {
+    use strands::Agent;
+
+    let agent = Agent::builder().printer(false).build()?;
+    RetryOnModelError { max_retries: 3 }.register(&agent);
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
 
 ### Exception Handling
 
@@ -1091,14 +1495,35 @@ agent = Agent(
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-```ts
-// This feature is not yet available in TypeScript SDK
-```
+This hook pattern is not available.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Access the original error through `AfterToolCallEvent::error()`:
+
+```rust
+use strands::hooks::AfterToolCallEvent;
+use strands::{Agent, BoxError, Error};
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    agent.add_hook(|event: &mut AfterToolCallEvent| -> Result<(), BoxError> {
+        let Some(error) = event.error() else {
+            return Ok(());
+        };
+        if error.to_string().contains("validation") {
+            return Ok(());
+        }
+        Err(Error::other(format!("unexpected tool error: {error}",)).into())
+    });
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
 
 ### Tool Call Retry
 
-Useful for implementing custom retry logic for tool invocations. The `AfterToolCallEvent.retry` field allows hooks to request that a tool be re-executed: for example, to handle transient errors, timeouts, or flaky external services. When `retry` is set to `True`, the tool executor discards the current result and invokes the tool again with the same `tool_use_id`.
+Use tool-call retries to handle transient errors, timeouts, or unreliable external services. Request a retry with `event.retry = True``event.retry = true``event.set_retry(true)`. The tool executor then discards the current result and invokes the tool again with the same `tool_use_id`.
 
 Streaming behavior
 
@@ -1167,6 +1592,40 @@ class RetryOnToolError implements Plugin {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use strands::hooks::AfterToolCallEvent;
+use strands::{Agent, ToolResultStatus};
+
+struct RetryOnToolError {
+    max_retries: usize,
+    attempts: Arc<Mutex<HashMap<String, usize>>>,
+}
+
+impl RetryOnToolError {
+    fn register(&self, agent: &Agent) {
+        let attempts = Arc::clone(&self.attempts);
+        let maximum = self.max_retries;
+        agent.add_hook(move |event: &mut AfterToolCallEvent| {
+            let id = event.tool_use().tool_use_id.clone();
+            let failed = event.result().status == ToolResultStatus::Error;
+            let mut attempts = attempts.lock().unwrap_or_else(PoisonError::into_inner);
+            if !failed {
+                attempts.remove(&id);
+                return;
+            }
+            let attempt = attempts.entry(id).or_default();
+            *attempt += 1;
+            event.set_retry(*attempt <= maximum);
+        });
+    }
+}
+```
+(( /tab "Rust" ))
+
 For example, to retry failed tool calls once:
 
 (( tab "Python" ))
@@ -1200,9 +1659,27 @@ const result = await agent.invoke('Fetch the latest metrics')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+fn agent() -> strands::Result<Agent> {
+    use std::sync::Arc;
+
+    use strands::Agent;
+
+    let agent = Agent::builder().printer(false).build()?;
+    RetryOnToolError {
+        max_retries: 1,
+        attempts: Arc::default(),
+    }
+    .register(&agent);
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
 ### Invocation resume
 
-The `AfterInvocationEvent.resume` property enables a hook to trigger a follow-up agent invocation after the current one completes. When you set `resume` to any valid agent input (a string, content blocks, or messages), the agent automatically re-invokes itself with that input instead of returning to the caller. This starts a full new invocation cycle, including firing `BeforeInvocationEvent`.
+An `AfterInvocationEvent` hook can trigger a follow-up agent invocation after the current one completes. The follow-up starts a full new invocation cycle, including another `BeforeInvocationEvent`.
 
 This is useful for building autonomous looping patterns where the agent continues processing based on its previous result: for example, re-evaluating after tool execution, injecting additional context, or implementing multi-step workflows within a single call.
 
@@ -1210,7 +1687,7 @@ Resume input types
 
 The `resume` value accepts any valid `AgentInput`: a string, a list of content blocks, a list of messages, or interrupt responses. When the agent is in an interrupt state, you must provide interrupt responses (not a plain string) to resume correctly.
 
-The following example checks the agent result and triggers one follow-up invocation to ask the model to summarize its work:
+The following example triggers one follow-up invocation to ask the model to summarize its work:
 
 (( tab "Python" ))
 ```python
@@ -1254,6 +1731,29 @@ const result = await agent.invoke('Look up the weather in Seattle')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`AfterInvocationEvent` does not carry the final result, so this hook tracks the invocation count in its own state:
+
+```rust
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use strands::Agent;
+use strands::hooks::AfterInvocationEvent;
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    let invocations = Arc::new(AtomicUsize::new(0));
+    agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
+        if invocations.fetch_add(1, Ordering::Relaxed) == 0 {
+            event.set_resume("Now summarize what you just did in one sentence.");
+        }
+    });
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
 You can also use `resume` to chain multiple re-invocations. Make sure to include a termination condition to avoid infinite loops:
 
 (( tab "Python" ))
@@ -1296,13 +1796,43 @@ const result = await agent.invoke('Draft a haiku about programming')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+use strands::Agent;
+use strands::hooks::AfterInvocationEvent;
+
+fn agent() -> strands::Result<Agent> {
+    const MAX_ITERATIONS: usize = 3;
+
+    let agent = Agent::builder().printer(false).build()?;
+    let iteration = Arc::new(AtomicUsize::new(0));
+    agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
+        let current = iteration.fetch_add(1, Ordering::Relaxed);
+        if current < MAX_ITERATIONS {
+            event.set_resume(format!(
+                "Review your previous response and improve it. \
+                 Iteration {} of {MAX_ITERATIONS}.",
+                current + 1,
+            ));
+        }
+    });
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
 #### Handling interrupts with resume
 
 The `resume` property integrates with the [interrupt](/docs/user-guide/sdk/tools/index.md) system. When an agent invocation ends because of an interrupt, a hook can automatically handle the interrupt by resuming with interrupt responses. This avoids returning the interrupt to the caller.
 
-When the agent is in an interrupt state, you must resume with a list of `interruptResponse` objects. Passing a plain string raises a `TypeError`.
+When the agent is in an interrupt state, resume with interrupt response objects.
 
 (( tab "Python" ))
+Passing a plain string while an interrupt is active raises `TypeError`.
+
 ```python
 from strands import Agent, tool
 from strands.hooks import AfterInvocationEvent, BeforeToolCallEvent
@@ -1382,6 +1912,42 @@ const result = await agent.invoke('Send an email to alice@example.com saying hel
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Observe interrupt IDs through `InterruptEvent`, then supply typed `InterruptResponse` values from `AfterInvocationEvent`:
+
+```rust
+use std::sync::{Arc, Mutex, PoisonError};
+
+use strands::hooks::{AfterInvocationEvent, InterruptEvent};
+use strands::{Agent, InterruptResponse};
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    let pending: Arc<Mutex<Vec<String>>> = Arc::default();
+
+    let observed = Arc::clone(&pending);
+    agent.add_hook(move |event: &mut InterruptEvent<'_>| {
+        observed
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .push(event.interrupt().id.clone());
+    });
+
+    agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
+        let ids = std::mem::take(&mut *pending.lock().unwrap_or_else(PoisonError::into_inner));
+        if !ids.is_empty() {
+            let responses = ids
+                .into_iter()
+                .map(|id| InterruptResponse::new(id, "approved"))
+                .collect::<Vec<_>>();
+            event.set_resume(responses);
+        }
+    });
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
 ## HookProvider Protocol
 
 For advanced use cases, you can implement the `HookProvider` protocol to create objects that register multiple callbacks at once. This is useful when building reusable hook collections without the full plugin infrastructure:
@@ -1412,9 +1978,7 @@ For most use cases, [Plugins](/docs/user-guide/sdk/plugins/index.md) provide a m
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-TypeScript SDK
-
-The TypeScript SDK does not export a `HookProvider` interface. Instead, use the [Plugin](/docs/user-guide/sdk/plugins/index.md) class to bundle multiple hooks together. The `Plugin` class provides `initAgent()` for registering hooks and `getTools()` for providing tools.
+Use the [Plugin](/docs/user-guide/sdk/plugins/index.md) class to bundle multiple hooks together. It provides `initAgent()` for registering hooks and `getTools()` for providing tools.
 
 ```typescript
 class LoggingPlugin implements Plugin {
@@ -1435,10 +1999,47 @@ const agent = new Agent({ plugins: [new LoggingPlugin()] })
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Implement `Hook<E>` for reusable hook types, then register each event implementation with `add_hook_impl`:
+
+```rust
+use strands::hooks::{AfterInvocationEvent, BeforeInvocationEvent, Hook};
+use strands::{Agent, BoxError};
+
+#[derive(Clone)]
+struct RequestLogger;
+
+#[strands::async_trait]
+impl<'a> Hook<BeforeInvocationEvent<'a>> for RequestLogger {
+    async fn handle(&self, _event: &mut BeforeInvocationEvent<'a>) -> Result<(), BoxError> {
+        println!("request started");
+        Ok(())
+    }
+}
+
+#[strands::async_trait]
+impl<'a> Hook<AfterInvocationEvent<'a>> for RequestLogger {
+    async fn handle(&self, _event: &mut AfterInvocationEvent<'a>) -> Result<(), BoxError> {
+        println!("request completed");
+        Ok(())
+    }
+}
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().printer(false).build()?;
+    agent.add_hook_impl::<BeforeInvocationEvent<'_>>(RequestLogger);
+    agent.add_hook_impl::<AfterInvocationEvent<'_>>(RequestLogger);
+    Ok(agent)
+}
+```
+
+Use a [Plugin](/docs/user-guide/sdk/plugins/index.md) when the reusable component also configures tools or other agent behavior.
+(( /tab "Rust" ))
+
 ## Related pages
 
-- [Hook events](/docs/user-guide/sdk/agents/hooks-events/index.md) (3 shared tags)
 - [Agent Loop](/docs/user-guide/sdk/agents/agent-loop/index.md) (3 shared tags)
+- [Hook events](/docs/user-guide/sdk/agents/hooks-events/index.md) (3 shared tags)
 - [Interrupts](/docs/user-guide/sdk/interrupts/index.md) (3 shared tags)
 - [Steering](/docs/user-guide/sdk/agents/interventions/steering/index.md) (3 shared tags)
 - [Interventions](/docs/user-guide/sdk/agents/interventions/index.md) (3 shared tags)
@@ -1460,3 +2061,9 @@ const agent = new Agent({ plugins: [new LoggingPlugin()] })
 
 - [harness-sdk/strands-ts/src/hooks/events.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/hooks/events.ts)
 - [harness-sdk/strands-ts/src/hooks/registry.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/hooks/registry.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/hooks/events.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/hooks/events.rs)
+- [harness-sdk/strands-rs/strands/src/hooks/registry.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/hooks/registry.rs)
+- [harness-sdk/strands-rs/strands/src/plugins/plugin.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/plugins/plugin.rs)

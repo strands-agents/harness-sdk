@@ -1,6 +1,6 @@
 A scratchpad the agent can read and write across invocations. The most effective use is giving the agent a notebook at the start of a task and instructing it to plan its work there. It can break the task into steps, check things off as it goes, and always have a clear picture of what’s left. Notebook state is part of the agent’s state, so it persists automatically with [Session Management](/docs/user-guide/sdk/agents/session-management/index.md).
 
-*Supported in: Node.js, modern browsers (TypeScript); all platforms (Python).*
+*Supported in: Node.js and modern browsers (TypeScript); all platforms (Python and Rust).*
 
 **Example - Task Management:**
 
@@ -30,6 +30,20 @@ agent = Agent(tools=[notebook])
 agent('Create a notebook called "tasks" with "# Daily Tasks" and add "- [ ] Review code" to it')
 ```
 (( /tab "Python" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::notebook::notebook;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .tools([notebook()])
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
 
 **Example - State Persistence:**
 
@@ -71,6 +85,18 @@ print(notebooks.get("tasks"))
 ```
 (( /tab "Python" ))
 
+(( tab "Rust" ))
+Read notebook state through the agent’s app state:
+
+```rust
+use strands::{Agent, JsonObject};
+
+fn notebooks(agent: &Agent) -> strands::Result<Option<JsonObject>> {
+    agent.app_state().get("notebooks")
+}
+```
+(( /tab "Rust" ))
+
 **Example - Custom configuration:**
 
 (( tab "TypeScript" ))
@@ -99,6 +125,26 @@ agent = Agent(tools=[notes])
 ```
 (( /tab "Python" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::notebook::{
+    make_notebook,
+    MakeNotebookOptions,
+};
+
+fn agent() -> strands::Result<Agent> {
+    let notes = make_notebook(
+        MakeNotebookOptions::builder()
+            .name("notes")
+            .max_notebook_size_bytes(65_536)
+            .build(),
+    )?;
+    Agent::builder().tools([notes]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 📖 [Full API Reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/notebook/README.md)
 
 ## Related pages
@@ -124,3 +170,7 @@ agent = Agent(tools=[notes])
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/notebook/notebook.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/notebook/notebook.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/notebook.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/notebook.rs)

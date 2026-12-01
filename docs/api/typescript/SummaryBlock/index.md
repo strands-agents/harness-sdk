@@ -1,4 +1,4 @@
-Defined in: [src/types/messages.ts:891](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L891)
+Defined in: [src/types/messages.ts:933](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L933)
 
 A summary of earlier conversation history that takes the summarized messages’ place.
 
@@ -17,7 +17,7 @@ Through an agent, a model without `serverSideSummary`, or one that did not write
 new SummaryBlock(data): SummaryBlock;
 ```
 
-Defined in: [src/types/messages.ts:912](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L912)
+Defined in: [src/types/messages.ts:954](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L954)
 
 #### Parameters
 
@@ -37,7 +37,7 @@ Defined in: [src/types/messages.ts:912](https://github.com/strands-agents/harnes
 readonly type: "summaryBlock";
 ```
 
-Defined in: [src/types/messages.ts:895](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L895)
+Defined in: [src/types/messages.ts:937](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L937)
 
 Discriminator for summary content.
 
@@ -49,7 +49,7 @@ Discriminator for summary content.
 readonly provider?: string;
 ```
 
-Defined in: [src/types/messages.ts:900](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L900)
+Defined in: [src/types/messages.ts:942](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L942)
 
 Name of the provider that wrote the summary server-side, for example `'anthropic'`.
 
@@ -65,7 +65,7 @@ Name of the provider that wrote the summary server-side, for example `'anthropic
 readonly signature?: string;
 ```
 
-Defined in: [src/types/messages.ts:905](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L905)
+Defined in: [src/types/messages.ts:947](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L947)
 
 Signature the provider returned with the summary, sent back unchanged.
 
@@ -81,7 +81,7 @@ Signature the provider returned with the summary, sent back unchanged.
 readonly text: string;
 ```
 
-Defined in: [src/types/messages.ts:910](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L910)
+Defined in: [src/types/messages.ts:952](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L952)
 
 The summary text.
 
@@ -99,7 +99,7 @@ toJSON(): {
 };
 ```
 
-Defined in: [src/types/messages.ts:922](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L922)
+Defined in: [src/types/messages.ts:964](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L964)
 
 Serializes the SummaryBlock to a JSON-compatible ContentBlockData object. Called automatically by JSON.stringify().
 
@@ -113,7 +113,7 @@ Serializes the SummaryBlock to a JSON-compatible ContentBlockData object. Called
 
 | Name | Type | Defined in |
 | --- | --- | --- |
-| `summary` | [`SummaryBlockData`](/docs/api/typescript/SummaryBlockData/index.md) | [src/types/messages.ts:922](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L922) |
+| `summary` | [`SummaryBlockData`](/docs/api/typescript/SummaryBlockData/index.md) | [src/types/messages.ts:964](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L964) |
 
 #### Implementation of
 
@@ -127,7 +127,7 @@ Serializes the SummaryBlock to a JSON-compatible ContentBlockData object. Called
 static fromJSON(data): SummaryBlock;
 ```
 
-Defined in: [src/types/messages.ts:938](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L938)
+Defined in: [src/types/messages.ts:980](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L980)
 
 Creates a SummaryBlock instance from its wrapped data format.
 

@@ -1,6 +1,6 @@
 The SDK powers every Strands agent: the agent loop, model integrations, tool execution, and streaming. When you fix a bug or improve performance here, you help every developer who uses Strands.
 
-This guide covers contributing to the Python and TypeScript SDKs: what we accept, how to set up your development environment, and how to submit changes for review.
+This guide covers contributing to the Python, TypeScript, and Rust SDKs: what we accept, how to set up your development environment, and how to submit changes for review.
 
 ## Find something to work on
 
@@ -34,7 +34,7 @@ If you’re unsure whether your contribution fits, [open a discussion](https://g
 
 ## Set up your development environment
 
-Setup differs between Python and TypeScript.
+Setup differs between Python, TypeScript, and Rust.
 
 (( tab "Python" ))
 Clone the repository and enter the Python SDK directory:
@@ -116,6 +116,31 @@ npm run format              # Format code with Prettier
 -   Check [CONTRIBUTING.md](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md) for the full development workflow
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Clone the repository and install the pinned Rust toolchain:
+
+```bash
+git clone https://github.com/strands-agents/harness-sdk.git
+cd harness-sdk
+rustup show
+```
+
+The Rust SDK and harness share the Cargo workspace at the repository root. Run the formatting, lint, and test gates from there:
+
+```bash
+cargo fmt --all --check
+cargo clippy --workspace --all-targets --all-features -- -D warnings
+cargo test --workspace --all-features
+cargo test --workspace --no-default-features
+```
+
+**Development tips:**
+
+-   Rust 1.96 is the minimum supported version; `rust-toolchain.toml` selects the pinned toolchain automatically
+-   Run `cargo build --workspace --examples --all-features` when you change an example
+-   Check the [Rust agent guide](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/AGENTS.md) and [Rust testing guide](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/docs/TESTING.md) for the full Rust workflow
+(( /tab "Rust" ))
+
 ## Submit your contribution
 
 After making your changes, submit them for review:
@@ -125,6 +150,7 @@ After making your changes, submit them for review:
 3.  **Run quality checks** before committing to ensure everything passes:
     -   Python: `hatch run prepare`
     -   TypeScript: `npm run check`
+    -   Rust: run the formatting, lint, all-features, and no-default-features commands in the Rust setup tab above
 4.  **Use [conventional commits](https://www.conventionalcommits.org/)** like `fix: resolve memory leak in session manager` or `feat: add streaming support to tools`
 5.  **Submit a pull request** referencing the issue number in the description
 6.  **Respond to feedback**: we review within a few days and may request changes

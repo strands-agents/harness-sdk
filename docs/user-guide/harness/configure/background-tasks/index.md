@@ -1,4 +1,4 @@
-[Background tasks](/docs/user-guide/sdk/tools/background-tasks/index.md) let a tool run while the agent keeps working, instead of blocking the agent loop until it finishes. Strands harness enables them by default. Configure them through `background_tasks``backgroundTasks` when you create the harness.
+[Background tasks](/docs/user-guide/sdk/tools/background-tasks/index.md) let a tool run while the agent keeps working, instead of blocking the agent loop until it finishes. Strands harness enables them by default. When you create the harness, configure them through `background_tasks``backgroundTasks``.background_tasks`.
 
 This is a Strands Harness SDK capability. For the full walkthrough, including the execution diagram, configuration options, and examples, see the [SDK guide to background tasks](/docs/user-guide/sdk/tools/background-tasks/index.md#how-it-works).
 
@@ -14,7 +14,7 @@ The default policy is `agentic: ["*"]`, to which the harness adds `subagent` as 
 
 Pass a policy object to choose which tools run in the background. The [full configuration](/docs/user-guide/sdk/tools/background-tasks/index.md#configure-background-tasks) covers `agentic`, `always`, and `never`, plus concurrency, timeouts, and whether invocations wait.
 
-This example keeps other tools in the foreground and lets two delegates run at once:
+These examples narrow background execution with a policy:
 
 (( tab "Python" ))
 ```python
@@ -42,13 +42,33 @@ const agent = await createHarness({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::background_tasks::BackgroundTasksConfig;
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let _no_background = create_harness(
+    HarnessAgentOptions::builder().background_tasks(false).build(),
+)
+.await?;
+let policy = BackgroundTasksConfig {
+    agentic: Some(vec!["long_running_report".into()]),
+    ..BackgroundTasksConfig::default()
+};
+let _scoped = create_harness(
+    HarnessAgentOptions::builder().background_tasks(policy).build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
+
 With any policy, `subagent` still runs in the background. The harness adds it to `always` and removes it from your `agentic` and `never` lists. A wildcard such as `never: ["*"]` stays in place, and the exact `subagent` rule takes precedence over it.
 
 An interrupt raised inside a backgrounded delegate fails that task instead of pausing the agent. That includes an [interventions](/docs/user-guide/harness/configure/interventions/index.md) approval for one of the delegate’s tool calls; approval for the `subagent` call itself still pauses the agent. If your delegates need to ask for approval, disable background tasks.
 
 ## Disable background tasks
 
-Pass `False``false` to run every tool in the foreground, including `subagent`:
+Pass `False``false``false` to run every tool in the foreground, including `subagent`:
 
 (( tab "Python" ))
 ```python
@@ -66,21 +86,46 @@ const agent = await createHarness({ backgroundTasks: false })
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The builder example above uses `.background_tasks(false)` to disable background tasks.
+(( /tab "Rust" ))
+
 ## Cancel background work
 
-`agent.cancel()` stops the current invocation but leaves background tasks running. On an idle agent, it cancels the next invocation in Python and has no effect in TypeScript.
+Cancelling the current invocation leaves background tasks running. To stop them too, enable background-task cancellation on the cancel call:
 
-To stop background tasks too, call `agent.cancel(cancel_background_tasks=True)``agent.cancel({ cancelBackgroundTasks: true })`.
+(( tab "Python" ))
+Call `agent.cancel(cancel_background_tasks=True)`.
+
+On an idle agent, `agent.cancel()` cancels the next invocation.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Call `agent.cancel({ cancelBackgroundTasks: true })`.
+
+On an idle agent, `agent.cancel()` has no effect.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::CancelOptions;
+
+agent.cancel_handle().cancel(CancelOptions {
+    cancel_background_tasks: true,
+    ..CancelOptions::default()
+});
+```
+
+On an idle agent, this still cancels background tasks.
+(( /tab "Rust" ))
 
 If the invocation had already finished its turn and was only waiting for background tasks, it returns that turn’s result, and the cancelled task results are delivered on the next invocation.
 
 ## Choose the management tool name
 
-To keep a stable management tool name across harness upgrades, set
+To keep a stable management tool name across harness upgrades, set `background_tasks.manage_tool_name``backgroundTasks.manageToolName``manage_tool_name` explicitly.
 
-`background_tasks.manage_tool_name``backgroundTasks.manageToolName`
-
-explicitly. For example, set it to `manage_background_task` to use that name for listing, inspecting, and cancelling tasks.
+Set it to `manage_background_task` for listing, inspecting, and cancelling tasks.
 
 The selected name also appears in completion messages and conversation history. Use the same name in hooks and tool-choice settings. When resuming a saved session, keep the name used in its messages: set it to `strands_manage_background_task` for sessions saved under that name.
 
@@ -102,3 +147,7 @@ For the full option list, see the [configuration reference](/docs/user-guide/har
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
 - [harness-sdk/strands-cli/src/agent/background.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-cli/src/agent/background.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)

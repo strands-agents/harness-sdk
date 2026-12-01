@@ -1,8 +1,8 @@
-The `ContextInjector` plugin folds real-time text into the model input before each call. The text is added to that single call’s input only: it is never written to the conversation history, so it is not persisted or replayed on later turns. Use it for context the agent should always have but that does not belong in the stored history: the current time, a sandbox descriptor, environment facts, or a retrieval lookup.
+The `ContextInjector` plugin folds real-time text into the latest user message before a model call. It stores the text as an injected block in the conversation, while model adapters limit how that block is replayed. Use it for the current time, a sandbox descriptor, environment facts, or a retrieval lookup.
 
 ## How It Works
 
-A `ContextInjector` has two parts. The callback function decides **what** text to fold into the next model call’s input. The trigger decides **when** the callback is called. The injected text is **ephemeral by design**: it augments the model input for that one call and never persists into the durable conversation or session.
+A `ContextInjector` has two parts. The callback function decides **what** text to fold into the next model call’s input. The trigger decides **when** the callback is called. The injected block stays attached to the user message. Models with temporary-message support receive it as a system message scoped until the next user message. Other models receive injected blocks from only the latest user message as text.
 
 This is the same injection mechanism that powers [memory context injection](/docs/user-guide/sdk/memory/managing-memory/index.md#context-injection). `ContextInjector` is the generic surface for any consumer.
 
@@ -40,12 +40,38 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```bash
+cargo add jiff
+```
+
+```rust
+use strands::vended_plugins::context_injector::{
+    ContextInjector,
+    ContextInjectorConfig,
+};
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    let injector = ContextInjector::new(ContextInjectorConfig::new(
+        |_context| async {
+            Ok(Some(format!("<now>{}</now>", jiff::Timestamp::now())))
+        },
+    ));
+    Agent::builder()
+        .plugins([injector])
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
+
 ## When to Inject
 
 The trigger controls when the callback runs:
 
--   `'userTurn'` (the default) injects only when the latest message is a fresh user ask, a user message carrying no tool result. This is the common case for chat agents.
--   `'everyTurn'` injects before every model call, including mid-task tool-result turns. Use it for autonomous agents that should consult the injected context at each step.
+-   `'userTurn'``'userTurn'``InjectionTrigger::UserTurn` (the default) injects only when the latest message is a fresh user ask, a user message carrying no tool result. This is the common case for chat agents.
+-   `'everyTurn'``'everyTurn'``InjectionTrigger::EveryTurn` injects before every model call, including mid-task tool-result turns. Use it for autonomous agents that should consult the injected context at each step.
 
 (( tab "Python" ))
 ```python
@@ -73,7 +99,26 @@ const clock = new ContextInjector({
 ```
 (( /tab "TypeScript" ))
 
-For finer control, pass a predicate: a function that receives the injection context and returns whether to inject this call. The context carries the current messages, durable state shared across calls via `context.state``context.appState`, and the agent. A predicate that throws fails open, so the model call still proceeds:
+(( tab "Rust" ))
+```rust
+use strands::vended_plugins::context_injector::{
+    ContextInjector,
+    ContextInjectorConfig,
+    InjectionTrigger,
+};
+
+fn clock() -> ContextInjector {
+    let config = ContextInjectorConfig::new(|_context| async {
+        Ok(Some(format!("<now>{}</now>", jiff::Timestamp::now())))
+    })
+    .with_name("clock")
+    .with_trigger(InjectionTrigger::EveryTurn);
+    ContextInjector::new(config)
+}
+```
+(( /tab "Rust" ))
+
+For finer control, pass a predicate: a function that receives the injection context and returns whether to inject this call. The context carries the current messages, durable state shared across calls via `context.state``context.appState``context.app_state`, and the agent. A predicate that fails is ignored, so the model call proceeds:
 
 (( tab "Python" ))
 ```python
@@ -101,17 +146,44 @@ const injector = new ContextInjector({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_plugins::context_injector::{
+    ContextInjector,
+    ContextInjectorConfig,
+    InjectionTrigger,
+};
+
+fn injector() -> ContextInjector {
+    let trigger = InjectionTrigger::predicate(|context| {
+        Ok(context
+            .app_state
+            .get::<bool>("recall_enabled")?
+            .unwrap_or(false))
+    });
+    let config = ContextInjectorConfig::new(|context| async move {
+        Ok(Some(format!(
+            "<context>{} turns so far</context>",
+            context.messages.len()
+        )))
+    })
+    .with_trigger(trigger);
+    ContextInjector::new(config)
+}
+```
+(( /tab "Rust" ))
+
 ## Configuration
 
 | Field | Purpose |
 | --- | --- |
-| `render_content``renderContent` | Returns the text to inject for this call, or `None / empty string``undefined / empty string` to skip. Required, and the only positional argument. |
-| `trigger` | `'userTurn'` (default), `'everyTurn'`, or a predicate over the injection context. |
+| `render_content``renderContent``render_content` | Returns the text to inject for this call, or `None / empty string``undefined / empty string``None / blank string` to skip. Required, and the only positional argument. |
+| `trigger` | User turn (default), every turn, or a predicate over the injection context. |
 | `name` | Plugin name for logging and duplicate detection. Defaults to `'strands:context-injector'`. Set a distinct name when registering more than one. |
 
 Injected text reaches the model verbatim
 
-The rendered text is a prompt-injection surface. If it interpolates attacker-influenced data (tool output, user-derived state), escape it yourself before returning. A callback that throws fails open: injection is skipped and the model call proceeds.
+The rendered text is a prompt-injection surface. If it interpolates attacker-influenced data, escape it before returning. If the callback fails, injection is skipped and the model call proceeds.
 
 ## Related
 
@@ -140,3 +212,7 @@ The rendered text is a prompt-injection surface. If it interpolates attacker-inf
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/vended-plugins/context-injector/plugin.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-plugins/context-injector/plugin.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_plugins/context_injector/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_plugins/context_injector/mod.rs)

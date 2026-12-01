@@ -1,4 +1,4 @@
-Plugins change the typical behavior of an agent. They let you introduce concepts like [Skills](https://agentskills.io/specification), [steering](/docs/user-guide/sdk/agents/interventions/steering/index.md), or other behavioral modifications into the agent loop by composing on the low-level primitives the Agent class exposes—`model`, `system_prompt``systemPrompt`, `messages`, `tools`, and `hooks`. Attach the built-in plugins the SDK ships, or write your own.
+Plugins change the typical behavior of an agent. They let you introduce concepts like [Skills](https://agentskills.io/specification), [steering](/docs/user-guide/sdk/agents/interventions/steering/index.md), or other behavioral modifications into the agent loop by composing on the low-level primitives the Agent class exposes: `model`, `system_prompt``systemPrompt``system_prompt`, `messages`, `tools`, and `hooks`. Attach the built-in plugins the SDK ships, or write your own.
 
 ## Extend your agent
 
@@ -6,7 +6,7 @@ Plugins change the typical behavior of an agent. They let you introduce concepts
 
 [Context Offloader](context-offloader/index.md)Offload oversized tool results to storage, leaving retrievable previews behind.
 
-[Context Injector](context-injector/index.md)Fold real-time text into the model input before each call, without persisting it to history.
+[Context Injector](context-injector/index.md)Fold real-time text into the latest user message before a model call.
 
 [Todos](todos/index.md)Give the agent a task list it maintains itself and keeps in view across a multi-step run.
 
@@ -53,6 +53,26 @@ await agent.invoke('What time is it right now?')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```bash
+cargo add jiff
+```
+
+```rust
+use strands::Agent;
+use strands::vended_plugins::context_injector::{ContextInjector, ContextInjectorConfig};
+
+async fn run() -> strands::Result<()> {
+    let injector = ContextInjector::new(ContextInjectorConfig::new(|_context| async {
+        Ok(Some(format!("<now>{}</now>", jiff::Timestamp::now())))
+    }));
+    let mut agent = Agent::builder().plugins([injector]).printer(false).build()?;
+    agent.invoke("What time is it right now?").await?;
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
 From here you attach the plugins your application needs, or build your own.
 
 ## Where to go next
@@ -84,3 +104,7 @@ Ready to write your own? [Build a custom plugin](/docs/user-guide/sdk/plugins/cu
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/plugins/plugin.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/plugins/plugin.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/plugins/plugin.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/plugins/plugin.rs)

@@ -1,4 +1,4 @@
-Defined in: [src/types/messages.ts:1166](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1166)
+Defined in: [src/types/messages.ts:1208](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1208)
 
 Text content to be evaluated by guardrails.
 
@@ -10,7 +10,7 @@ Text content to be evaluated by guardrails.
 qualifiers: GuardQualifier[];
 ```
 
-Defined in: [src/types/messages.ts:1170](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1170)
+Defined in: [src/types/messages.ts:1212](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1212)
 
 Qualifiers that specify how this content should be evaluated.
 
@@ -22,6 +22,6 @@ Qualifiers that specify how this content should be evaluated.
 text: string;
 ```
 
-Defined in: [src/types/messages.ts:1175](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1175)
+Defined in: [src/types/messages.ts:1217](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1217)
 
 The text content to be evaluated.

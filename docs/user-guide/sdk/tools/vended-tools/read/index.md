@@ -1,6 +1,6 @@
 Reads a file through the agent’s sandbox. Text files return `cat -n` style numbered lines so the model can cite `path:line`, with `offset` and `limit` for paging through large files. Images (png/jpg/jpeg/gif/webp) and binary documents (pdf/doc/docx/xls/xlsx) return as media content blocks when the model accepts media; otherwise `make_read(media=False)` / `makeRead({ media: false })` returns a short text placeholder describing the file.
 
-*Supported in: Python, TypeScript (Node.js).*
+*Supported in: Python, Rust, and TypeScript (Node.js).*
 
 Security Warning
 
@@ -28,6 +28,17 @@ await agent.invoke('Read /etc/hosts and summarize what it maps.')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::read::read;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder().tools([read()]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 [Full API reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/read/README.md)
 
 ## Related pages
@@ -53,3 +64,7 @@ await agent.invoke('Read /etc/hosts and summarize what it maps.')
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/read/read.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/read/read.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/read.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/read.rs)

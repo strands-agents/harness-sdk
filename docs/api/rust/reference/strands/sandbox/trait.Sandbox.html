@@ -1,0 +1,243 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="An execution environment: where tools run commands and code and read and write files (`Sandbox`)."><title>Sandbox in strands::sandbox - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="strands" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0 (0ef1bc386 2026-11-09)" data-channel="1.100.0" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc trait"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Sandbox</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../strands/index.html">strands</a><span class="version">0.0.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Sandbox</a></h2><h3><a href="#required-methods">Required Methods</a></h3><ul class="block"><li><a href="#tymethod.execute_code_streaming" title="execute_code_streaming">execute_code_streaming</a></li><li><a href="#tymethod.execute_streaming" title="execute_streaming">execute_streaming</a></li><li><a href="#tymethod.list_files" title="list_files">list_files</a></li><li><a href="#tymethod.read_file" title="read_file">read_file</a></li><li><a href="#tymethod.remove_file" title="remove_file">remove_file</a></li><li><a href="#tymethod.write_file" title="write_file">write_file</a></li></ul><h3><a href="#provided-methods">Provided Methods</a></h3><ul class="block"><li><a href="#method.execute" title="execute">execute</a></li><li><a href="#method.execute_code" title="execute_code">execute_code</a></li><li><a href="#method.get_tools" title="get_tools">get_tools</a></li><li><a href="#method.read_text" title="read_text">read_text</a></li><li><a href="#method.write_text" title="write_text">write_text</a></li></ul><h3><a href="#implementors">Implementors</a></h3></section><div id="rustdoc-modnav"><h2><a href="index.html">In strands::<wbr>sandbox</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">strands</a>::<wbr><a href="index.html">sandbox</a></div><h1>Trait <span class="trait">Sandbox</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/strands/sandbox/base.rs.html#107-214">Source</a> </span></div><pre class="rust item-decl"><code>pub trait Sandbox:
+    <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a>
+    + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Sync.html" title="trait core::marker::Sync">Sync</a>
+    + 'static {
+    // Required methods
+    fn <a href="#tymethod.execute_streaming" class="fn">execute_streaming</a>(
+        &amp;self,
+        command: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+        options: <a class="struct" href="struct.ExecuteOptions.html" title="struct strands::sandbox::ExecuteOptions">ExecuteOptions</a>,
+    ) -&gt; <a class="type" href="type.ExecutionStream.html" title="type strands::sandbox::ExecutionStream">ExecutionStream</a>;
+<span class="item-spacer"></span>    fn <a href="#tymethod.execute_code_streaming" class="fn">execute_code_streaming</a>(
+        &amp;self,
+        code: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+        language: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+        options: <a class="struct" href="struct.ExecuteOptions.html" title="struct strands::sandbox::ExecuteOptions">ExecuteOptions</a>,
+    ) -&gt; <a class="type" href="type.ExecutionStream.html" title="type strands::sandbox::ExecutionStream">ExecutionStream</a>;
+<span class="item-spacer"></span>    fn <a href="#tymethod.read_file" class="fn">read_file</a>&lt;'life0, 'life1, 'async_trait&gt;(
+        &amp;'life0 self,
+        path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.u8.html">u8</a>&gt;&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;
+       <span class="where">where Self: 'async_trait,
+             'life0: 'async_trait,
+             'life1: 'async_trait</span>;
+<span class="item-spacer"></span>    fn <a href="#tymethod.write_file" class="fn">write_file</a>&lt;'life0, 'life1, 'life2, 'async_trait&gt;(
+        &amp;'life0 self,
+        path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+        content: &amp;'life2 [<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.u8.html">u8</a>],
+    ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.unit.html">()</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;
+       <span class="where">where Self: 'async_trait,
+             'life0: 'async_trait,
+             'life1: 'async_trait,
+             'life2: 'async_trait</span>;
+<span class="item-spacer"></span>    fn <a href="#tymethod.remove_file" class="fn">remove_file</a>&lt;'life0, 'life1, 'async_trait&gt;(
+        &amp;'life0 self,
+        path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.unit.html">()</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;
+       <span class="where">where Self: 'async_trait,
+             'life0: 'async_trait,
+             'life1: 'async_trait</span>;
+<span class="item-spacer"></span>    fn <a href="#tymethod.list_files" class="fn">list_files</a>&lt;'life0, 'life1, 'async_trait&gt;(
+        &amp;'life0 self,
+        path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="struct" href="struct.FileInfo.html" title="struct strands::sandbox::FileInfo">FileInfo</a>&gt;&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;
+       <span class="where">where Self: 'async_trait,
+             'life0: 'async_trait,
+             'life1: 'async_trait</span>;
+
+    // Provided methods
+    fn <a href="#method.get_tools" class="fn">get_tools</a>(&amp;self) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/sync/struct.Arc.html" title="struct alloc::sync::Arc">Arc</a>&lt;dyn <a class="trait" href="../tools/trait.Tool.html" title="trait strands::tools::Tool">Tool</a>&gt;&gt; { ... }
+<span class="item-spacer"></span>    fn <a href="#method.execute" class="fn">execute</a>&lt;'life0, 'life1, 'async_trait&gt;(
+        &amp;'life0 self,
+        command: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+        options: <a class="struct" href="struct.ExecuteOptions.html" title="struct strands::sandbox::ExecuteOptions">ExecuteOptions</a>,
+    ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="struct.ExecutionResult.html" title="struct strands::sandbox::ExecutionResult">ExecutionResult</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;
+       <span class="where">where Self: 'async_trait,
+             'life0: 'async_trait,
+             'life1: 'async_trait</span> { ... }
+<span class="item-spacer"></span>    fn <a href="#method.execute_code" class="fn">execute_code</a>&lt;'life0, 'life1, 'life2, 'async_trait&gt;(
+        &amp;'life0 self,
+        code: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+        language: &amp;'life2 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+        options: <a class="struct" href="struct.ExecuteOptions.html" title="struct strands::sandbox::ExecuteOptions">ExecuteOptions</a>,
+    ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="struct.ExecutionResult.html" title="struct strands::sandbox::ExecutionResult">ExecutionResult</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;
+       <span class="where">where Self: 'async_trait,
+             'life0: 'async_trait,
+             'life1: 'async_trait,
+             'life2: 'async_trait</span> { ... }
+<span class="item-spacer"></span>    fn <a href="#method.read_text" class="fn">read_text</a>&lt;'life0, 'life1, 'async_trait&gt;(
+        &amp;'life0 self,
+        path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;
+       <span class="where">where Self: 'async_trait,
+             'life0: 'async_trait,
+             'life1: 'async_trait</span> { ... }
+<span class="item-spacer"></span>    fn <a href="#method.write_text" class="fn">write_text</a>&lt;'life0, 'life1, 'life2, 'async_trait&gt;(
+        &amp;'life0 self,
+        path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+        content: &amp;'life2 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    ) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.unit.html">()</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;
+       <span class="where">where Self: 'async_trait,
+             'life0: 'async_trait,
+             'life1: 'async_trait,
+             'life2: 'async_trait</span> { ... }
+}</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>An execution environment: where tools run commands and code and read and write files
+(<code>Sandbox</code>).</p>
+<p>Several tools share one sandbox, so they see the same working directory and filesystem. The
+streaming methods are the primitives; <a href="trait.Sandbox.html#method.execute" title="method strands::sandbox::Sandbox::execute"><code>execute</code></a> and
+<a href="trait.Sandbox.html#method.execute_code" title="method strands::sandbox::Sandbox::execute_code"><code>execute_code</code></a> consume them and return the final result.</p>
+<p>Implement <a href="trait.PosixShellSandbox.html" title="trait strands::sandbox::PosixShellSandbox"><code>PosixShellSandbox</code></a> instead when the
+environment only offers a POSIX shell: it supplies everything except
+<code>execute_streaming</code>.</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>futures::stream;
+<span class="kw">use </span>strands::sandbox::{ExecuteOptions, ExecutionResult, ExecutionStream, FileInfo, Sandbox};
+<span class="kw">use </span>strands::{Error, <span class="prelude-ty">Result</span>, async_trait};
+
+<span class="kw">struct </span>Echo;
+
+<span class="attr">#[async_trait]
+</span><span class="kw">impl </span>Sandbox <span class="kw">for </span>Echo {
+    <span class="kw">fn </span>execute_streaming(<span class="kw-2">&amp;</span><span class="self">self</span>, command: <span class="kw-2">&amp;</span>str, _options: ExecuteOptions) -&gt; ExecutionStream {
+        <span class="kw">let </span>result = ExecutionResult::new(<span class="number">0</span>, <span class="macro">format!</span>(<span class="string">"{command}\n"</span>), <span class="string">""</span>);
+        Box::pin(stream::iter([<span class="prelude-val">Ok</span>(result.into())]))
+    }
+
+    <span class="kw">fn </span>execute_code_streaming(<span class="kw-2">&amp;</span><span class="self">self</span>, code: <span class="kw-2">&amp;</span>str, _language: <span class="kw-2">&amp;</span>str, options: ExecuteOptions) -&gt; ExecutionStream {
+        <span class="self">self</span>.execute_streaming(code, options)
+    }
+
+    <span class="kw">async fn </span>read_file(<span class="kw-2">&amp;</span><span class="self">self</span>, path: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;u8&gt;&gt; {
+        <span class="prelude-val">Err</span>(strands::SandboxPathNotFoundError::new(path).into())
+    }
+
+    <span class="kw">async fn </span>write_file(<span class="kw-2">&amp;</span><span class="self">self</span>, _path: <span class="kw-2">&amp;</span>str, _content: <span class="kw-2">&amp;</span>[u8]) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+        <span class="prelude-val">Err</span>(Error::other(<span class="string">"read-only"</span>))
+    }
+
+    <span class="kw">async fn </span>remove_file(<span class="kw-2">&amp;</span><span class="self">self</span>, _path: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+        <span class="prelude-val">Err</span>(Error::other(<span class="string">"read-only"</span>))
+    }
+
+    <span class="kw">async fn </span>list_files(<span class="kw-2">&amp;</span><span class="self">self</span>, _path: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Result</span>&lt;Vec&lt;FileInfo&gt;&gt; {
+        <span class="prelude-val">Ok</span>(Vec::new())
+    }
+}
+
+<span class="kw">let </span>result = Echo.execute(<span class="string">"hello"</span>, ExecuteOptions::default()).<span class="kw">await</span><span class="question-mark">?</span>;
+<span class="macro">assert_eq!</span>(result.stdout, <span class="string">"hello\n"</span>);</code></pre></div></div></details><h2 id="required-methods" class="section-header">Required Methods<a href="#required-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="tymethod.execute_streaming" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#120">Source</a><h4 class="code-header">fn <a href="#tymethod.execute_streaming" class="fn">execute_streaming</a>(
+    &amp;self,
+    command: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    options: <a class="struct" href="struct.ExecuteOptions.html" title="struct strands::sandbox::ExecuteOptions">ExecuteOptions</a>,
+) -&gt; <a class="type" href="type.ExecutionStream.html" title="type strands::sandbox::ExecutionStream">ExecutionStream</a></h4></section></summary><div class="docblock"><p>Runs a shell command, streaming its output.</p>
+<p>Yields a <a href="struct.StreamChunk.html" title="struct strands::sandbox::StreamChunk"><code>StreamChunk</code></a> for each piece of stdout and
+stderr as it arrives, then one <a href="struct.ExecutionResult.html" title="struct strands::sandbox::ExecutionResult"><code>ExecutionResult</code></a> with the exit code and the complete
+output. A non-zero exit code is a result, not an error.</p>
+<h5 id="errors"><a class="doc-anchor" href="#errors">§</a>Errors</h5>
+<p>The stream ends with <a href="../error/struct.SandboxTimeoutError.html" title="struct strands::error::SandboxTimeoutError"><code>SandboxTimeoutError</code></a> when
+<code>options.timeout</code> elapses, <a href="../error/struct.SandboxAbortError.html" title="struct strands::error::SandboxAbortError"><code>SandboxAbortError</code></a> when
+<code>options.signal</code> fires, and another error when the command cannot be started or an
+environment variable name is invalid.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.execute_code_streaming" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#130">Source</a><h4 class="code-header">fn <a href="#tymethod.execute_code_streaming" class="fn">execute_code_streaming</a>(
+    &amp;self,
+    code: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    language: &amp;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    options: <a class="struct" href="struct.ExecuteOptions.html" title="struct strands::sandbox::ExecuteOptions">ExecuteOptions</a>,
+) -&gt; <a class="type" href="type.ExecutionStream.html" title="type strands::sandbox::ExecutionStream">ExecutionStream</a></h4></section></summary><div class="docblock"><p>Runs source code through a language interpreter such as <code>python3</code> or <code>node</code>, streaming
+its output.</p>
+<h5 id="errors-1"><a class="doc-anchor" href="#errors-1">§</a>Errors</h5>
+<p>As <a href="trait.Sandbox.html#tymethod.execute_streaming" title="method strands::sandbox::Sandbox::execute_streaming"><code>execute_streaming</code></a>; the stream also fails when
+<code>language</code> does not match <a href="constant.LANGUAGE_PATTERN.html" title="constant strands::sandbox::LANGUAGE_PATTERN"><code>LANGUAGE_PATTERN</code></a>. A
+missing interpreter is a result with exit code 127.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.read_file" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#140">Source</a><h4 class="code-header">fn <a href="#tymethod.read_file" class="fn">read_file</a>&lt;'life0, 'life1, 'async_trait&gt;(
+    &amp;'life0 self,
+    path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.u8.html">u8</a>&gt;&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;<div class="where">where
+    Self: 'async_trait,
+    'life0: 'async_trait,
+    'life1: 'async_trait,</div></h4></section></summary><div class="docblock"><p>Reads a file as raw bytes. See <a href="trait.Sandbox.html#method.read_text" title="method strands::sandbox::Sandbox::read_text"><code>read_text</code></a> for text.</p>
+<h5 id="errors-2"><a class="doc-anchor" href="#errors-2">§</a>Errors</h5>
+<p><a href="../error/struct.SandboxPathNotFoundError.html" title="struct strands::error::SandboxPathNotFoundError"><code>SandboxPathNotFoundError</code></a> when the path does not
+exist, <a href="../error/struct.SandboxIsADirectoryError.html" title="struct strands::error::SandboxIsADirectoryError"><code>SandboxIsADirectoryError</code></a> when it is a
+directory, <a href="../error/struct.SandboxPermissionError.html" title="struct strands::error::SandboxPermissionError"><code>SandboxPermissionError</code></a> when it cannot be
+read, and another error for any other failure.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.write_file" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#147">Source</a><h4 class="code-header">fn <a href="#tymethod.write_file" class="fn">write_file</a>&lt;'life0, 'life1, 'life2, 'async_trait&gt;(
+    &amp;'life0 self,
+    path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    content: &amp;'life2 [<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.u8.html">u8</a>],
+) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.unit.html">()</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;<div class="where">where
+    Self: 'async_trait,
+    'life0: 'async_trait,
+    'life1: 'async_trait,
+    'life2: 'async_trait,</div></h4></section></summary><div class="docblock"><p>Writes raw bytes to a file, creating missing parent directories.</p>
+<h5 id="errors-3"><a class="doc-anchor" href="#errors-3">§</a>Errors</h5>
+<p>When the file cannot be written.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.remove_file" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#154">Source</a><h4 class="code-header">fn <a href="#tymethod.remove_file" class="fn">remove_file</a>&lt;'life0, 'life1, 'async_trait&gt;(
+    &amp;'life0 self,
+    path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.unit.html">()</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;<div class="where">where
+    Self: 'async_trait,
+    'life0: 'async_trait,
+    'life1: 'async_trait,</div></h4></section></summary><div class="docblock"><p>Removes a file.</p>
+<h5 id="errors-4"><a class="doc-anchor" href="#errors-4">§</a>Errors</h5>
+<p>When the file does not exist or cannot be removed.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="tymethod.list_files" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#162">Source</a><h4 class="code-header">fn <a href="#tymethod.list_files" class="fn">list_files</a>&lt;'life0, 'life1, 'async_trait&gt;(
+    &amp;'life0 self,
+    path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="struct" href="struct.FileInfo.html" title="struct strands::sandbox::FileInfo">FileInfo</a>&gt;&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;<div class="where">where
+    Self: 'async_trait,
+    'life0: 'async_trait,
+    'life1: 'async_trait,</div></h4></section></summary><div class="docblock"><p>Lists a directory.</p>
+<h5 id="errors-5"><a class="doc-anchor" href="#errors-5">§</a>Errors</h5>
+<p><a href="../error/struct.SandboxPathNotFoundError.html" title="struct strands::error::SandboxPathNotFoundError"><code>SandboxPathNotFoundError</code></a> when the directory does not
+exist or a path component is a file, and another error for any other failure.</p>
+</div></details></div><h2 id="provided-methods" class="section-header">Provided Methods<a href="#provided-methods" class="anchor">§</a></h2><div class="methods"><details class="toggle method-toggle" open><summary><section id="method.get_tools" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#166-168">Source</a><h4 class="code-header">fn <a href="#method.get_tools" class="fn">get_tools</a>(&amp;self) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/vec/struct.Vec.html" title="struct alloc::vec::Vec">Vec</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/sync/struct.Arc.html" title="struct alloc::sync::Arc">Arc</a>&lt;dyn <a class="trait" href="../tools/trait.Tool.html" title="trait strands::tools::Tool">Tool</a>&gt;&gt;</h4></section></summary><div class="docblock"><p>Tools this sandbox vends to an agent. The agent registers them at
+initialization, skipping any whose name the user already registered. None by default.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.execute" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#177-179">Source</a><h4 class="code-header">fn <a href="#method.execute" class="fn">execute</a>&lt;'life0, 'life1, 'async_trait&gt;(
+    &amp;'life0 self,
+    command: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    options: <a class="struct" href="struct.ExecuteOptions.html" title="struct strands::sandbox::ExecuteOptions">ExecuteOptions</a>,
+) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="struct.ExecutionResult.html" title="struct strands::sandbox::ExecutionResult">ExecutionResult</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;<div class="where">where
+    Self: 'async_trait,
+    'life0: 'async_trait,
+    'life1: 'async_trait,</div></h4></section></summary><div class="docblock"><p>Runs a shell command and returns its result (<code>execute</code>), consuming
+<a href="trait.Sandbox.html#tymethod.execute_streaming" title="method strands::sandbox::Sandbox::execute_streaming"><code>execute_streaming</code></a>.</p>
+<h5 id="errors-6"><a class="doc-anchor" href="#errors-6">§</a>Errors</h5>
+<p>As <a href="trait.Sandbox.html#tymethod.execute_streaming" title="method strands::sandbox::Sandbox::execute_streaming"><code>execute_streaming</code></a>, and when the stream ends without a
+result.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.execute_code" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#188-194">Source</a><h4 class="code-header">fn <a href="#method.execute_code" class="fn">execute_code</a>&lt;'life0, 'life1, 'life2, 'async_trait&gt;(
+    &amp;'life0 self,
+    code: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    language: &amp;'life2 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    options: <a class="struct" href="struct.ExecuteOptions.html" title="struct strands::sandbox::ExecuteOptions">ExecuteOptions</a>,
+) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="struct.ExecutionResult.html" title="struct strands::sandbox::ExecutionResult">ExecutionResult</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;<div class="where">where
+    Self: 'async_trait,
+    'life0: 'async_trait,
+    'life1: 'async_trait,
+    'life2: 'async_trait,</div></h4></section></summary><div class="docblock"><p>Runs source code through an interpreter and returns its result,
+consuming <a href="trait.Sandbox.html#tymethod.execute_code_streaming" title="method strands::sandbox::Sandbox::execute_code_streaming"><code>execute_code_streaming</code></a>.</p>
+<h5 id="errors-7"><a class="doc-anchor" href="#errors-7">§</a>Errors</h5>
+<p>As <a href="trait.Sandbox.html#tymethod.execute_code_streaming" title="method strands::sandbox::Sandbox::execute_code_streaming"><code>execute_code_streaming</code></a>, and when the stream ends
+without a result.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.read_text" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#202-204">Source</a><h4 class="code-header">fn <a href="#method.read_text" class="fn">read_text</a>&lt;'life0, 'life1, 'async_trait&gt;(
+    &amp;'life0 self,
+    path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/string/struct.String.html" title="struct alloc::string::String">String</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;<div class="where">where
+    Self: 'async_trait,
+    'life0: 'async_trait,
+    'life1: 'async_trait,</div></h4></section></summary><div class="docblock"><p>Reads a file as UTF-8 text, replacing invalid sequences with U+FFFD and
+dropping a leading byte order mark.</p>
+<h5 id="errors-8"><a class="doc-anchor" href="#errors-8">§</a>Errors</h5>
+<p>As <a href="trait.Sandbox.html#tymethod.read_file" title="method strands::sandbox::Sandbox::read_file"><code>read_file</code></a>.</p>
+</div></details><details class="toggle method-toggle" open><summary><section id="method.write_text" class="method"><a class="src rightside" href="../../src/strands/sandbox/base.rs.html#211-213">Source</a><h4 class="code-header">fn <a href="#method.write_text" class="fn">write_text</a>&lt;'life0, 'life1, 'life2, 'async_trait&gt;(
+    &amp;'life0 self,
+    path: &amp;'life1 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+    content: &amp;'life2 <a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.str.html">str</a>,
+) -&gt; <a class="struct" href="https://doc.rust-lang.org/1.100.0/core/pin/struct.Pin.html" title="struct core::pin::Pin">Pin</a>&lt;<a class="struct" href="https://doc.rust-lang.org/1.100.0/alloc/boxed/struct.Box.html" title="struct alloc::boxed::Box">Box</a>&lt;dyn <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/future/future/trait.Future.html" title="trait core::future::future::Future">Future</a>&lt;Output = <a class="type" href="../error/type.Result.html" title="type strands::error::Result">Result</a>&lt;<a class="primitive" href="https://doc.rust-lang.org/1.100.0/std/primitive.unit.html">()</a>&gt;&gt; + <a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Send.html" title="trait core::marker::Send">Send</a> + 'async_trait&gt;&gt;<div class="where">where
+    Self: 'async_trait,
+    'life0: 'async_trait,
+    'life1: 'async_trait,
+    'life2: 'async_trait,</div></h4></section></summary><div class="docblock"><p>Writes text to a file as UTF-8.</p>
+<h5 id="errors-9"><a class="doc-anchor" href="#errors-9">§</a>Errors</h5>
+<p>As <a href="trait.Sandbox.html#tymethod.write_file" title="method strands::sandbox::Sandbox::write_file"><code>write_file</code></a>.</p>
+</div></details></div><h2 id="dyn-compatibility" class="section-header">Dyn Compatibility<a href="#dyn-compatibility" class="anchor">§</a></h2><div class="dyn-compatibility-info"><p>This trait <b>is</b> <a href="https://doc.rust-lang.org/1.100.0/reference/items/traits.html#dyn-compatibility">dyn compatible</a>.</p><p><i>In older versions of Rust, dyn compatibility was called "object safety".</i></p></div><h2 id="implementors" class="section-header">Implementors<a href="#implementors" class="anchor">§</a></h2><div id="implementors-list"><div class="negative-marker"></div><section id="impl-Sandbox-for-NotASandboxLocalEnvironment" class="impl"><a class="src rightside" href="../../src/strands/sandbox/not_a_sandbox_local_environment.rs.html#53-173">Source</a><a href="#impl-Sandbox-for-NotASandboxLocalEnvironment" class="anchor">§</a><h3 class="code-header">impl <a class="trait" href="trait.Sandbox.html" title="trait strands::sandbox::Sandbox">Sandbox</a> for <a class="struct" href="struct.NotASandboxLocalEnvironment.html" title="struct strands::sandbox::NotASandboxLocalEnvironment">NotASandboxLocalEnvironment</a></h3></section><section id="impl-Sandbox-for-T" class="impl"><a class="src rightside" href="../../src/strands/sandbox/posix_shell.rs.html#213-241">Source</a><a href="#impl-Sandbox-for-T" class="anchor">§</a><h3 class="code-header">impl&lt;T: <a class="trait" href="trait.PosixShellSandbox.html" title="trait strands::sandbox::PosixShellSandbox">PosixShellSandbox</a> + ?<a class="trait" href="https://doc.rust-lang.org/1.100.0/core/marker/trait.Sized.html" title="trait core::marker::Sized">Sized</a>&gt; <a class="trait" href="trait.Sandbox.html" title="trait strands::sandbox::Sandbox">Sandbox</a> for T</h3></section></div><script src="../../trait.impl/strands/sandbox/base/trait.Sandbox.js" async></script></section></div></main></body></html>

@@ -2,8 +2,8 @@ Once a [memory manager is attached to an agent](/docs/user-guide/sdk/memory/over
 
 Writing is opt-in, and comes in two modes:
 
--   **The `add_memory` tool** lets the agent decide what to save. Enable it on the manager with `add_tool_config=True``addToolConfig: true`.
--   **Automatic extraction** captures memories from the conversation without tool call. Enable it on a writable store, where it runs every 5 turns by default using your agent’s model.
+-   **The `add_memory` tool** lets the agent decide what to save. Enable it on the manager with `add_tool_config=True``addToolConfig: true``add_tool_config(true.into())`.
+-   **Automatic extraction** captures memories from the conversation without a tool call. Enable it on a writable store, where it runs every 5 turns by default. It resolves its model in this order: the configured extractor model, the agent’s auxiliary model, then the agent model.
 
 (( tab "Python" ))
 ```python
@@ -48,6 +48,44 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The Rust examples on this page use `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+use std::sync::Arc;
+
+use strands::memory::{MemoryManagerConfig, MemoryStore};
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("preferences")
+            .persist(false)
+            .extraction(true.into())
+            .build(),
+    )?;
+    let memory = MemoryManagerConfig {
+        stores: vec![Arc::new(store) as Arc<dyn MemoryStore>],
+        add_tool_config: Some(true.into()),
+        ..MemoryManagerConfig::default()
+    };
+    let agent = Agent::builder()
+        .memory_manager(memory)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 ## Stores
 
@@ -100,13 +138,51 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use strands::memory::{MemoryManagerConfig, MemoryStore};
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let personal = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("personal")
+            .persist(false)
+            .build(),
+    )?;
+    let team = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("team")
+            .persist(false)
+            .build(),
+    )?;
+    let stores: Vec<Arc<dyn MemoryStore>> = vec![
+        Arc::new(personal),
+        Arc::new(team),
+    ];
+    let agent = Agent::builder()
+        .memory_manager(MemoryManagerConfig {
+            stores,
+            ..MemoryManagerConfig::default()
+        })
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Each store carries its own identity and behavior:
 
 | Field | Purpose |
 | --- | --- |
 | `name` | Unique identifier, used to target the store from tools and the programmatic API. |
 | `description` | Human-readable summary, surfaced in the memory tool descriptions so the model knows what each store holds. |
-| `max_search_results``maxSearchResults` | Default result cap per search when a caller does not pass one. The manager falls back to `3` if neither is set. |
+| `max_search_results``maxSearchResults``max_search_results` | Default result cap per search when a caller does not pass one. The manager falls back to `3` if neither is set. |
 | `writable` | Whether the store accepts writes. |
 
 The manager attaches each store’s `name` to its results, so the model and your code can tell which store produced each entry and target follow-up queries.
@@ -160,9 +236,59 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use strands::memory::{
+    MemoryAddToolConfig,
+    MemoryManagerConfig,
+    MemoryStore,
+    MemoryToolConfig,
+};
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("preferences")
+            .persist(false)
+            .build(),
+    )?;
+    let memory = MemoryManagerConfig {
+        stores: vec![Arc::new(store) as Arc<dyn MemoryStore>],
+        search_tool_config: Some(
+            MemoryToolConfig::builder()
+                .name("recall")
+                .description(
+                    "Look up what you remember about the user.",
+                )
+                .build()
+                .into(),
+        ),
+        add_tool_config: Some(
+            MemoryAddToolConfig::builder()
+                .wait_for_writes(false)
+                .build()
+                .into(),
+        ),
+        ..MemoryManagerConfig::default()
+    };
+    let agent = Agent::builder()
+        .memory_manager(memory)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 `search_memory` lets the agent recall knowledge on demand. Rename or re-describe it through its config, or turn it off. When the manager owns multiple stores, their names and descriptions are folded into the tool description so the model can target a specific store by name or search them all.
 
-`add_memory` lets the agent write new memories. Enable it to allow writes to your writable stores, or pass a config to scope it to specific ones. By default it waits for writes so it can report failures back to the model. The fire-and-forget option returns as soon as writes are dispatched, so a slow backend never blocks the agent loop. This tool can only target stores implementing `add``add`.
+`add_memory` lets the agent write new memories. Enable it to allow writes to your writable stores, or pass a config to scope it to specific ones. By default it waits for writes so it can report failures back to the model. The fire-and-forget option returns as soon as writes are dispatched, so a slow backend never blocks the agent loop. This tool can only target stores implementing `add``add``add`.
 
 ## Context Injection
 
@@ -220,8 +346,57 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
--   `trigger` accepts `'userTurn'` (the default, inject only on a fresh user ask), `'everyTurn'` (inject before every model call, for autonomous agents), or a predicate: a function that receives the injection context and returns whether to inject this call.
--   `max_entries``maxEntries` caps how many entries are retrieved and injected.
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use strands::injection::InjectionTrigger;
+use strands::memory::{
+    MemoryFormat,
+    MemoryInjectionConfig,
+    MemoryManagerConfig,
+    MemoryStore,
+};
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("preferences")
+            .persist(false)
+            .build(),
+    )?;
+    let format = MemoryFormat::new(|entries| {
+        Ok(entries
+            .iter()
+            .map(|entry| format!("- {}", entry.content))
+            .collect::<Vec<_>>()
+            .join("\n"))
+    });
+    let injection = MemoryInjectionConfig {
+        trigger: Some(InjectionTrigger::EveryTurn),
+        max_entries: Some(3),
+        format: Some(format),
+        ..MemoryInjectionConfig::default()
+    };
+    let agent = Agent::builder()
+        .memory_manager(MemoryManagerConfig {
+            stores: vec![Arc::new(store) as Arc<dyn MemoryStore>],
+            injection: Some(injection.into()),
+            ..MemoryManagerConfig::default()
+        })
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+-   `trigger` accepts `'userTurn'``'userTurn'``InjectionTrigger::UserTurn` (the default, inject only on a fresh user ask), `'everyTurn'``'everyTurn'``InjectionTrigger::EveryTurn` (inject before every model call, for autonomous agents), or a predicate over the injection context. The predicate receives that context and returns whether to inject on the current call. Create one with `trigger=predicate``trigger: predicate``InjectionTrigger::predicate(predicate)`.
+-   `max_entries``maxEntries``max_entries` caps how many entries are retrieved and injected.
 -   `query` overrides the adaptive default with your own query logic. Return an empty value to skip injection for this call.
 -   `format` renders the retrieved entries. The default emits an escaped `<memory>` block; a custom formatter that emits markup owns its own escaping.
 
@@ -262,7 +437,27 @@ const store = new BedrockKnowledgeBaseStore({
 ```
 (( /tab "TypeScript" ))
 
-With defaults, extraction runs every 5 turns. For a store that implements only `add``add` (like Bedrock Knowledge Bases), it uses a `ModelExtractor` to distill facts from the conversation; a store that implements `add_messages``addMessages` extracts server-side instead, covered under [Custom Stores](#custom-stores).
+(( tab "Rust" ))
+```rust
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("preferences")
+            .persist(false)
+            .extraction(true.into())
+            .build(),
+    )?;
+    let _ = store;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+With defaults, extraction runs every 5 turns. For a store that implements only `add``add``add` (like Bedrock Knowledge Bases), it uses a `ModelExtractor` to distill facts from the conversation; a store that implements `add_messages``addMessages``add_messages` extracts server-side instead, covered under [Custom Stores](#custom-stores).
 
 ### Triggers and extractors
 
@@ -311,7 +506,57 @@ const store = new BedrockKnowledgeBaseStore({
 ```
 (( /tab "TypeScript" ))
 
-The `ModelExtractor` distills messages into discrete facts with a model call. It uses `agent.aux_model``agent.auxModel` by default. Pass a cheaper model to cut cost, or a system prompt to steer what information you want to save as memories. Some backends extract server-side instead: a store that implements the `add_messages``addMessages` sink receives the raw message batch with no model call, so for those you omit the extractor.
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use strands::memory::{
+    ExtractionConfig,
+    InvocationTrigger,
+    ModelExtractor,
+    ModelExtractorOptions,
+};
+use strands::models::bedrock::BedrockModel;
+use strands::models::Model;
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let model: Arc<dyn Model> = Arc::new(
+        BedrockModel::builder()
+            .model_id(
+                "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            )
+            .build(),
+    );
+    let extractor = ModelExtractor::new(
+        ModelExtractorOptions::builder()
+            .model(model)
+            .system_prompt(
+                "Extract durable user preferences as discrete facts.",
+            )
+            .build(),
+    );
+    let extraction = ExtractionConfig {
+        trigger: Some(vec![Arc::new(InvocationTrigger::new())]),
+        extractor: Some(Arc::new(extractor)),
+        ..ExtractionConfig::default()
+    };
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("preferences")
+            .persist(false)
+            .extraction(extraction.into())
+            .build(),
+    )?;
+    let _ = store;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+The `ModelExtractor` distills messages into discrete facts with a model call. It uses `agent.aux_model``agent.auxModel``agent.aux_model()` by default. Pass a cheaper model to cut cost, or a system prompt to steer what information you want to save as memories. Some backends extract server-side instead: a store that implements the `add_messages``addMessages``add_messages` sink receives the raw message batch with no model call, so for those you omit the extractor.
 
 Two triggers ship with the SDK. `InvocationTrigger` runs after every turn, `IntervalTrigger` runs every N turns. For a custom trigger, extend `ExtractionTrigger`. A trigger registers a hook on the agent and calls `fire()` when extraction should run. Tying it to agent state can let a tool decide the moment, rather than extracting on a turn cadence:
 
@@ -363,6 +608,59 @@ class CustomTrigger extends ExtractionTrigger {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use serde_json::json;
+use strands::hooks::AfterInvocationEvent;
+use strands::memory::{
+    ExtractionConfig,
+    ExtractionTrigger,
+    ExtractionTriggerContext,
+};
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+
+struct CustomTrigger;
+
+impl ExtractionTrigger for CustomTrigger {
+    fn name(&self) -> &str {
+        "custom-trigger"
+    }
+
+    fn attach(&self, context: ExtractionTriggerContext<'_>) {
+        let state = context.agent.app_state().clone();
+        let fire = context.fire;
+        context.agent.add_hook(
+            move |event: &mut AfterInvocationEvent<'_>| {
+                if state.get_value("extract") == Some(json!(true)) {
+                    fire.fire(event.invocation_context().cloned());
+                }
+            },
+        );
+    }
+}
+
+fn main() -> strands::Result<()> {
+    let extraction = ExtractionConfig {
+        trigger: Some(vec![Arc::new(CustomTrigger)]),
+        ..ExtractionConfig::default()
+    };
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("preferences")
+            .persist(false)
+            .extraction(extraction.into())
+            .build(),
+    )?;
+    let _ = store;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 `fire()` runs the save in the background and returns immediately, so a trigger never blocks the agent loop. A trigger that never fires never extracts; for a guaranteed final write regardless of triggers, use the manager’s flush method.
 
 Extraction is at-least-once: a failed batch is retried, so the same entry may be written more than once. A store used with extraction should tolerate duplicate writes (the manager tracks a high-water mark per store, so a successful batch is never re-extracted).
@@ -412,6 +710,20 @@ await agent.invoke('Summarize the conversation so far')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Call `shutdown()` to flush memory through the agent:
+
+```rust
+use strands::Agent;
+
+async fn shutdown(mut agent: Agent) -> strands::Result<()> {
+    agent.shutdown().await
+}
+```
+
+You can also call `memory_manager.flush().await` directly.
+(( /tab "Rust" ))
+
 This protects a graceful shutdown. A process killed without one (crash, `SIGKILL`, hard timeout) can still lose the last unsaved turn, since the flush never runs; a more frequent trigger narrows that window. Do not call `flush()` after every turn alongside a periodic trigger, since that forces a save each time and defeats the trigger’s schedule.
 
 ## Programmatic Access
@@ -453,6 +765,46 @@ await memoryManager.add('Prefers aisle seats', {
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::memory::{
+    MemoryAddOptions,
+    MemoryManager,
+    MemorySearchOptions,
+};
+
+async fn use_memory(
+    memory: &MemoryManager,
+) -> strands::Result<()> {
+    let all_results = memory.search("travel plans").await?;
+    let scoped = memory
+        .search_with(
+            "travel plans",
+            MemorySearchOptions::builder()
+                .stores(vec!["personal".into()])
+                .max_search_results(5)
+                .build(),
+        )
+        .await?;
+    let metadata = json!({"category": "travel"})
+        .as_object()
+        .cloned();
+    memory
+        .add_with(
+            "Prefers aisle seats",
+            MemoryAddOptions::builder()
+                .stores(vec!["personal".into()])
+                .metadata(metadata.unwrap_or_default())
+                .build(),
+        )
+        .await?;
+    let _ = (all_results, scoped);
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 Partial failures are handled per method. `search` logs and skips any store that fails, returning whatever the rest produced. `add` validates the target stores first, then raises an aggregate error if any write fails, so a failed write is never silent.
 
@@ -516,10 +868,74 @@ class InMemoryStore implements MemoryStore {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+A store implements `MemoryStore`, including `search` and the capability methods for any optional write paths:
+
+```rust
+use std::sync::Mutex;
+
+use strands::memory::{
+    MemoryEntry,
+    MemoryStore,
+    SearchOptions,
+};
+use strands::{JsonObject, JsonValue};
+
+#[derive(Default)]
+struct InMemoryStore {
+    entries: Mutex<Vec<String>>,
+}
+
+#[strands::async_trait]
+impl MemoryStore for InMemoryStore {
+    fn name(&self) -> &str {
+        "preferences"
+    }
+
+    fn description(&self) -> Option<&str> {
+        Some("User preferences and stable facts.")
+    }
+
+    fn writable(&self) -> bool {
+        true
+    }
+
+    async fn search(
+        &self,
+        query: &str,
+        options: SearchOptions,
+    ) -> strands::Result<Vec<MemoryEntry>> {
+        let limit = options.max_search_results.unwrap_or(3);
+        let entries = self.entries.lock().unwrap();
+        Ok(entries
+            .iter()
+            .filter(|content| content.contains(query))
+            .take(limit)
+            .cloned()
+            .map(MemoryEntry::new)
+            .collect())
+    }
+
+    fn implements_add(&self) -> bool {
+        true
+    }
+
+    async fn add(
+        &self,
+        content: &str,
+        _metadata: Option<JsonObject>,
+    ) -> strands::Result<JsonValue> {
+        self.entries.lock().unwrap().push(content.into());
+        Ok(JsonValue::Null)
+    }
+}
+```
+(( /tab "Rust" ))
+
 A store exposes two write paths, and which ones it implements decides how it can be written to:
 
 -   `add` takes a single piece of content. It backs the `add_memory` tool, the programmatic `add` method, and extraction that distills facts client-side with a `ModelExtractor`.
--   `add_messages``addMessages` takes a batch of raw conversation messages. It backs **server-side extraction**: the manager hands the filtered message batch straight to this method with no client-side model call, so the backend does the distillation itself. The batch preserves the conversation’s role structure.
+-   `add_messages``addMessages``add_messages` takes a batch of raw conversation messages. It backs **server-side extraction**: the manager hands the filtered message batch straight to this method with no client-side model call, so the backend does the distillation itself. The batch preserves the conversation’s role structure.
 
 A store can implement either path or both. The following store extracts server-side, delegating to `my_backend`, a stand-in for your managed backend’s client:
 
@@ -578,6 +994,56 @@ class ServerSideStore implements MemoryStore {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::memory::{
+    AddMessagesContext,
+    ExtractionConfig,
+    MemoryEntry,
+    MemoryStore,
+    SearchOptions,
+};
+use strands::{JsonValue, Message};
+
+struct ServerSideStore;
+
+#[strands::async_trait]
+impl MemoryStore for ServerSideStore {
+    fn name(&self) -> &str {
+        "preferences"
+    }
+
+    fn writable(&self) -> bool {
+        true
+    }
+
+    fn extraction(&self) -> Option<ExtractionConfig> {
+        Some(ExtractionConfig::default())
+    }
+
+    async fn search(
+        &self,
+        _query: &str,
+        _options: SearchOptions,
+    ) -> strands::Result<Vec<MemoryEntry>> {
+        Ok(Vec::new())
+    }
+
+    fn implements_add_messages(&self) -> bool {
+        true
+    }
+
+    async fn add_messages(
+        &self,
+        messages: &[Message],
+        _context: AddMessagesContext,
+    ) -> strands::Result<JsonValue> {
+        Ok(serde_json::json!({"accepted": messages.len()}))
+    }
+}
+```
+(( /tab "Rust" ))
+
 For a reference implementation backed by a managed service, see the [Bedrock Knowledge Base store](/docs/user-guide/sdk/memory/bedrock-knowledge-base/index.md), which extracts client-side.
 
 ## Best Practices
@@ -623,3 +1089,9 @@ Three SDK features manage different kinds of state; memory is the one that cross
 
 - [harness-sdk/strands-ts/src/memory/memory-manager.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/memory/memory-manager.ts)
 - [harness-sdk/strands-ts/src/memory/types.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/memory/types.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/memory/memory_manager.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/memory/memory_manager.rs)
+- [harness-sdk/strands-rs/strands/src/memory/types.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/memory/types.rs)
+- [harness-sdk/strands-rs/strands/src/memory/extraction/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/memory/extraction/mod.rs)

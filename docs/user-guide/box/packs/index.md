@@ -18,7 +18,7 @@ Every pack has a kind:
 
 There are three places a pack can be defined:
 
-1.  **In Box**, for the packs that ship with it. Each is named `@box/<name>`, such as `@box/claude`, and [the pack list](https://github.com/strands-agents/box/blob/b4e3d3999d0df8d3b916dfc081868c451b7bbfe9/docs/cli/README.md#packs) links each one’s README.
+1.  **In Box**, for the packs that ship with it. Each is named `@box/<name>`, such as `@box/claude`, and [the pack list](https://github.com/strands-agents/box/blob/08105a9613aeb086c76d71dcc65cbaa3c9a7f4c4/docs/cli/README.md#packs) links each one’s README.
     
 2.  **In your Box folder**, for a pack of your own. It’s a folder in `~/.strands/box/packs/`, and the folder’s name is the pack’s name, so `~/.strands/box/packs/team-agent/pack.toml` is the pack `team-agent`.
     

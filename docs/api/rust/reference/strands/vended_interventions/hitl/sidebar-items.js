@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["HUMAN_IN_THE_LOOP_NAME","TRUSTED_TOOLS_KEY"],"enum":["ClassifierConfig","HumanInTheLoopAsk"],"struct":["AskFn","ClassifierResult","HumanInTheLoop","HumanInTheLoopAutoConfig","HumanInTheLoopAutoConfigBuilder","HumanInTheLoopConfig","HumanInTheLoopConfigBuilder","LlmClassifierConfig"],"trait":["HumanInTheLoopClassifier"]};

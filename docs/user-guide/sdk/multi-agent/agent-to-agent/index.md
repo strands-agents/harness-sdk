@@ -127,7 +127,7 @@ asyncio.run(main())
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-In TypeScript, `invoke` is always async:
+`invoke` is always async:
 
 ```typescript
 import { A2AAgent } from '@strands-agents/sdk/a2a'
@@ -403,7 +403,7 @@ Each interrupt has a server-generated id, and an answer is bound to the id of th
       {
         "interruptId": "v1:tool_call:tu-1:a71adb48-e65d-55fa-b155-0359c9cd3b66",
         "name": "approve_campaign",
-        "reason": {"name": "spring-launch"}
+        "reason": { "name": "spring-launch" }
       }
     ]
   }
@@ -418,7 +418,7 @@ To answer, send a new message on the same `taskId` containing a `DataPart` that 
   "data": {
     "interruptResponse": {
       "interruptId": "v1:tool_call:tu-1:a71adb48-e65d-55fa-b155-0359c9cd3b66",
-      "response": {"approved": true}
+      "response": { "approved": true }
     }
   }
 }

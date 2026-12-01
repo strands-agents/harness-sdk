@@ -22,7 +22,7 @@ The [`NullConversationManager`](/docs/api/python/strands.agent.conversation_mana
 
 Note
 
-Omitting `conversation_manager``conversationManager` (or passing `conversation_manager=None``conversationManager: undefined`) selects the default sliding window. It does **not** disable trimming. To keep the full history, pass a `NullConversationManager` instance explicitly.
+Using `conversation_manager=None``conversationManager: undefined``conversation_manager left unset` selects the default sliding window. It does **not** disable trimming. To keep the full history, pass a `NullConversationManager` instance explicitly.
 
 (( tab "Python" ))
 ```python
@@ -45,9 +45,27 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`NullConversationManager` implements the [`ConversationManager`](/docs/api/rust/reference/strands/conversation_manager/trait.ConversationManager.html) trait without changing history.
+
+```rust
+use strands::conversation_manager::NullConversationManager;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let agent = Agent::builder()
+        .conversation_manager(NullConversationManager::new())
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ### SlidingWindowConversationManager
 
-The [`SlidingWindowConversationManager`](/docs/api/python/strands.agent.conversation_manager.sliding_window_conversation_manager#SlidingWindowConversationManager) implements a sliding window strategy that maintains a fixed number of recent messages. This is the default conversation manager used by the Agent class when no `conversation_manager``conversationManager` is specified. To turn it off and keep the full history, pass a [`NullConversationManager`](#nullconversationmanager).
+The [`SlidingWindowConversationManager`](/docs/api/python/strands.agent.conversation_manager.sliding_window_conversation_manager#SlidingWindowConversationManager) maintains a fixed number of recent messages. It is the default when no `conversation_manager``conversationManager``conversation_manager` is specified. To keep the full history, pass `NullConversationManager`.
 
 (( tab "Python" ))
 ```python
@@ -82,6 +100,33 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Configure [`SlidingWindowConversationManager`](/docs/api/rust/reference/strands/conversation_manager/struct.SlidingWindowConversationManager.html) to set the retained window and tool-result truncation behavior.
+
+```rust
+use strands::conversation_manager::{
+    SlidingWindowConversationManager,
+    SlidingWindowConversationManagerConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let manager =
+        SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
+            window_size: Some(20),
+            should_truncate_results: Some(true),
+            ..Default::default()
+        })?;
+    let agent = Agent::builder()
+        .conversation_manager(manager)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Key features of the `SlidingWindowConversationManager`:
 
 -   **Maintains Window Size**: Automatically removes messages from the window if the number of messages exceeds the limit.
@@ -90,26 +135,24 @@ Key features of the `SlidingWindowConversationManager`:
     
 -   **Overflow Trimming**: In the case of a context window overflow, it will trim the oldest messages from history until the request fits in the models context window.
     
--   **Configurable Tool Result Truncation**: Enable or disable truncation of tool results when the message exceeds context window limits. When enabled (the default; `should_truncate_results=True``shouldTruncateResults: true`), the oldest message with tool results is truncated first so recent context is preserved as long as possible. Truncation depends on content type:
+-   **Configurable Tool Result Truncation**: Enable or disable truncation of tool results when a message exceeds context window limits. When enabled (the default; `should_truncate_results=True``shouldTruncateResults: true``should_truncate_results: Some(true)`), the oldest message with tool results is truncated first. Truncation depends on content type:
     
     -   Text payloads keep their head and tail, separated by a `<truncated chars="N"/>` marker.
     -   Images, videos, binary documents, and oversized JSON are replaced by a typed placeholder, for example `[image: png, source: bytes, 12345 bytes]`.
     -   The tool result’s original `status` and `error` fields are preserved.
     
-    When disabled, full results are preserved but more historical messages may be removed. For a proactive alternative that preserves full content externally, see the [Context Offloader](/docs/user-guide/sdk/plugins/context-offloader/index.md) plugin.
-    
--   **Per-Turn Management**: Optionally apply context management proactively during the agent loop execution, not just at the end.
+    When disabled, full results are preserved but more historical messages may be removed. The [Context Offloader](/docs/user-guide/sdk/plugins/context-offloader/index.md) plugin can preserve full content externally when the selected SDK supports it.
     
 -   **Message Pinning**: Protect specific messages from trimming during context reduction. See [Message Pinning](#message-pinning).
     
--   **Proactive Compression**: Pass `proactiveCompression: true` or `proactiveCompression: { compressionThreshold: 0.7 }` to trigger context reduction before the model call when projected input tokens exceed a configurable threshold. See [Proactive Context Compression](#proactive-context-compression).
+-   **Proactive Compression**: Pass `proactive_compression={"compression_threshold": 0.7}``proactiveCompression: { compressionThreshold: 0.7 }``ProactiveCompression::Threshold(0.7)` to reduce context before projected input exceeds a threshold. See [Proactive Context Compression](#proactive-context-compression).
     
 
 **Per-Turn Management**:
 
-By default, the `SlidingWindowConversationManager` applies context management only after the agent loop completes. The `per_turn` parameter allows you to proactively manage context during execution, which is useful for long-running agent loops with many tool calls.
-
 (( tab "Python" ))
+By default, `SlidingWindowConversationManager` applies context management only after the agent loop completes. The `per_turn` parameter can manage context during long-running loops with many tool calls:
+
 ```python
 from strands import Agent
 from strands.agent.conversation_manager import SlidingWindowConversationManager
@@ -128,25 +171,29 @@ agent = Agent(
     conversation_manager=conversation_manager
 )
 ```
+
+`per_turn` accepts:
+
+-   `False` (default): manage context after the agent loop completes
+-   `True`: manage context before every model call
+-   An integer `N` greater than zero: manage context every `N` model calls
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-```ts
-// Not supported in TypeScript
-```
+Per-turn intervals are not configurable. The manager handles context-window overflow and optional proactive compression.
 (( /tab "TypeScript" ))
 
-The `per_turn` parameter accepts:
-
--   `False` (default): Only apply management after the agent loop completes
--   `True`: Apply management before every model call
--   An integer `N` (must be > 0): Apply management every N model calls
+(( tab "Rust" ))
+Per-turn intervals are not configurable. The sliding-window manager trims after every invocation and handles context-window overflow automatically.
+(( /tab "Rust" ))
 
 ### SummarizingConversationManager
 
-The [`SummarizingConversationManager`](/docs/api/python/strands.agent.conversation_manager.summarizing_conversation_manager#SummarizingConversationManager) (Python) / [`SummarizingConversationManager`](/docs/api/typescript/SummarizingConversationManager/index.md) (TypeScript) summarizes older messages instead of discarding them. It keeps the substance of earlier turns in the context while staying within token limits.
+The summarizing conversation manager summarizes older messages instead of discarding them, keeping the substance of earlier turns in context while staying within token limits.
 
 (( tab "Python" ))
+API: [`SummarizingConversationManager`](/docs/api/python/strands.agent.conversation_manager.summarizing_conversation_manager#SummarizingConversationManager)
+
 Configuration parameters:
 
 -   **`summary_ratio`** (float, default: 0.3): Ratio of the oldest messages to summarize and replace when reducing context (clamped between 0.1 and 0.8)
@@ -156,6 +203,8 @@ Configuration parameters:
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+API: [`SummarizingConversationManager`](/docs/api/typescript/SummarizingConversationManager/index.md)
+
 Configuration parameters:
 
 -   **`model`** (Model, optional): Override model to use for generating summaries. When not provided, uses `agent.auxModel`.
@@ -164,6 +213,19 @@ Configuration parameters:
 -   **`summarizationSystemPrompt`** (string, optional): Custom system prompt for summarization. If not provided, uses a default prompt that creates structured bullet-point summaries focusing on key topics, tools used, and technical information in third-person format.
 -   **`proactiveCompression`** (`boolean | { compressionThreshold: number }`, optional): Enable proactive context compression before the model call. Pass `true` for the default 0.7 threshold, or an object with a custom threshold. See [Proactive Context Compression](#proactive-context-compression).
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+API: [`SummarizingConversationManager`](/docs/api/rust/reference/strands/conversation_manager/struct.SummarizingConversationManager.html)
+
+Configuration fields:
+
+-   `model`: optional model override. Resolution order is this model, the agent’s auxiliary model, then the agent’s model.
+-   `summary_ratio`: share of the oldest messages to summarize, default `0.3`.
+-   `preserve_recent_messages`: recent messages to retain, default `10`.
+-   `summarization_system_prompt`: optional replacement summarization prompt.
+-   `proactive_compression`: optional compression threshold.
+-   `pin_first`: number of initial messages to protect.
+(( /tab "Rust" ))
 
 **Basic Usage:**
 
@@ -191,6 +253,29 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The manager uses the agent’s auxiliary model unless its configuration supplies a model:
+
+```rust
+use strands::conversation_manager::{
+    SummarizingConversationManager,
+    SummarizingConversationManagerConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let config = SummarizingConversationManagerConfig::default();
+    let manager = SummarizingConversationManager::new(config)?;
+    let agent = Agent::builder()
+        .conversation_manager(manager)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 You can also customize the behavior by adjusting parameters like summary ratio and number of preserved messages:
 
@@ -231,6 +316,31 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::conversation_manager::{
+    SummarizingConversationManager,
+    SummarizingConversationManagerConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let manager =
+        SummarizingConversationManager::new(SummarizingConversationManagerConfig {
+            summary_ratio: Some(0.3),
+            preserve_recent_messages: Some(10),
+            ..Default::default()
+        })?;
+    let agent = Agent::builder()
+        .conversation_manager(manager)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 **Custom System Prompt for Domain-Specific Summarization:**
 
@@ -288,6 +398,29 @@ Format as bullet points without conversational language.
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::conversation_manager::{
+    SummarizingConversationManager,
+    SummarizingConversationManagerConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let manager =
+        SummarizingConversationManager::new(SummarizingConversationManagerConfig {
+            summarization_system_prompt: Some([
+                "Preserve code changes, file paths,",
+                "and architectural decisions.",
+            ]
+            .join(" ")),
+            ..Default::default()
+        })?;
+    let _ = manager;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 **Advanced Configuration with Custom Summarization Agent:**
 
 (( tab "Python" ))
@@ -318,7 +451,7 @@ agent = Agent(
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-Pass a custom `model` to `SummarizingConversationManager` to override the model used for summarization. This enables using a different model, such as a faster or more cost-effective one, without affecting the agent’s primary model. Injecting a full `Agent` (with its own tools, hooks, or plugins) for summarization is not currently supported in TypeScript.
+Pass a custom `model` to `SummarizingConversationManager` to override the model used for summarization. This enables using a different model, such as a faster or more cost-effective one, without affecting the agent’s primary model. A full `Agent` with its own tools, hooks, or plugins is not supported.
 
 ```typescript
 import { Agent, SummarizingConversationManager } from '@strands-agents/sdk'
@@ -342,6 +475,10 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Pass an `Arc<dyn Model>` through the `model` field of `SummarizingConversationManagerConfig`. It accepts a model override, not a second agent.
+(( /tab "Rust" ))
+
 #### Key Features
 
 -   **Context Window Management**: reduces context automatically when token limits are exceeded
@@ -359,7 +496,7 @@ Messages are pinned by setting `metadata.custom.pinned = true` on the message ob
 
 ### Protecting Initial Messages with `pin_first`
 
-Both `SlidingWindowConversationManager` and `SummarizingConversationManager` accept a `pin_first` (Python) / `pinFirst` (TypeScript) parameter that permanently protects the first N messages from eviction. This is the simplest way to preserve system prompts or initial instructions across all context reductions.
+Both managers accept `pin_first``pinFirst``pin_first` to permanently protect the first N messages from eviction. This is the simplest way to preserve system prompts or initial instructions across all context reductions.
 
 (( tab "Python" ))
 ```python
@@ -401,6 +538,28 @@ const agent = new Agent({
 
 The same parameter works with `SummarizingConversationManager`.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::conversation_manager::{
+    SlidingWindowConversationManager,
+    SlidingWindowConversationManagerConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let manager =
+        SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
+            window_size: Some(40),
+            pin_first: Some(1),
+            ..Default::default()
+        })?;
+    let _ = manager;
+    Ok(())
+}
+```
+
+The same `pin_first` field works with `SummarizingConversationManagerConfig`.
+(( /tab "Rust" ))
 
 The pin metadata is written during the first context reduction and remains set permanently, protecting those messages through all subsequent reductions.
 
@@ -474,16 +633,39 @@ const agent = new Agent({
 Without `proactiveCompression`, only reactive overflow recovery is used.
 (( /tab "TypeScript" ))
 
-### How It Works
+(( tab "Rust" ))
+```rust
+use strands::conversation_manager::{
+    ProactiveCompression,
+    SlidingWindowConversationManager,
+    SlidingWindowConversationManagerConfig,
+};
 
-Before each model call, the agent estimates the projected input token count and attaches it to the `BeforeModelCallEvent`. When proactive compression is configured, the conversation manager compares this estimate against the model’s `contextWindowLimit`:
-
-```plaintext
-if projectedInputTokens / contextWindowLimit >= compressionThreshold:
-    reduce()  // proactively compress context
+fn main() -> strands::Result<()> {
+    let manager =
+        SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
+            window_size: Some(50),
+            proactive_compression: Some(ProactiveCompression::Threshold(0.7)),
+            ..Default::default()
+        })?;
+    let _ = manager;
+    Ok(())
+}
 ```
 
-Each conversation manager uses the same reduction logic for proactive compression as reactive overflow recovery. Proactive compression is best-effort only, so if `reduce()` throws or returns `false`, the error is swallowed and the model call proceeds normally.
+Use `ProactiveCompression::Enabled` for the default threshold.
+(( /tab "Rust" ))
+
+### How It Works
+
+Before each model call, the agent estimates the projected input token count and attaches it to `BeforeModelCallEvent`. When proactive compression is configured, the conversation manager compares this estimate with the model’s context window limit:
+
+```text
+if projectedInputTokens / contextWindowLimit >= compressionThreshold:
+    reduce()
+```
+
+Each conversation manager uses the same reduction logic for proactive compression as reactive overflow recovery. Proactive compression is best effort: if reduction fails or makes no change, the model call proceeds normally.
 
 Because `BeforeModelCallEvent` triggers before every model call including calls within a tool-use cycle, this provides automatic in-loop compression. If an agent makes five tool calls in a single invocation and context grows past the threshold between calls three and four, compression triggers before call four.
 
@@ -573,6 +755,39 @@ class MyManager extends ConversationManager {
 See the [SlidingWindowConversationManager](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/conversation-manager/sliding-window-conversation-manager.ts) implementation as a reference example.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Implement `ConversationManager::reduce` to mutate the agent’s message history and report whether the manager made progress:
+
+```rust
+use strands::async_trait;
+use strands::conversation_manager::{
+    ConversationManager,
+    ConversationManagerReduceOptions,
+};
+
+struct LastTenMessages;
+
+#[async_trait]
+impl ConversationManager for LastTenMessages {
+    fn name(&self) -> &str {
+        "example:last-ten-messages"
+    }
+
+    async fn reduce(
+        &self,
+        options: ConversationManagerReduceOptions<'_>,
+    ) -> strands::Result<bool> {
+        let messages = options.agent.messages_mut();
+        if messages.len() <= 10 {
+            return Ok(false);
+        }
+        messages.drain(..messages.len() - 10);
+        Ok(true)
+    }
+}
+```
+(( /tab "Rust" ))
+
 ## Related pages
 
 - [Built-in Modes](/docs/user-guide/sdk/context-management/built-in-modes/index.md) (2 shared tags)
@@ -600,3 +815,8 @@ See the [SlidingWindowConversationManager](https://github.com/strands-agents/har
 - [harness-sdk/strands-ts/src/conversation-manager/conversation-manager.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/conversation-manager/conversation-manager.ts)
 - [harness-sdk/strands-ts/src/conversation-manager/sliding-window-conversation-manager.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/conversation-manager/sliding-window-conversation-manager.ts)
 - [harness-sdk/strands-ts/src/conversation-manager/summarizing-conversation-manager.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/conversation-manager/summarizing-conversation-manager.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/conversation_manager/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/conversation_manager/mod.rs)
+- [harness-sdk/strands-rs/strands/src/conversation_manager/summarizing_conversation_manager.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/conversation_manager/summarizing_conversation_manager.rs)

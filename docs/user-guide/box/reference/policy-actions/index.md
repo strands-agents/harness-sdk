@@ -168,6 +168,8 @@ when { context.input.server == "demo" && context.input has tool && context.input
 
 It writes `actions.cedarschema`, with every action and its fields, including the actions of each tool grammar, and `events.dwschema`, with what a `when temporal` clause observes. The namespace is the server name with every character other than a letter, a digit, or `_` changed to `_`. A leading digit gets a `_` prefix. Server `demo-mcp` and tool `lookup` give `demo_mcp::Action::"lookup"`.
 
+See [generated argument types](/docs/user-guide/box/guides/write-mcp-policy/index.md#step-3-find-the-tool-and-argument-names) for object fields, free-form arguments, and schema refusals.
+
 A `tools/call` is two decisions: `mcp:call` first, then the tool’s generated action when one exists. A per-tool `forbid` refuses the call. When no per-tool rule matches, the `mcp:call` verdict stands.
 
 A few protocol methods pass with no decision, and the set depends on the transport:

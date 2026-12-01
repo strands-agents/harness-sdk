@@ -1,4 +1,4 @@
-Defined in: [src/types/messages.ts:1214](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1214)
+Defined in: [src/types/messages.ts:1256](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1256)
 
 Guard content block for guardrail evaluation. Marks content that should be evaluated by guardrails for safety, grounding, or other policies. Can be used in both message content and system prompts.
 
@@ -15,7 +15,7 @@ Guard content block for guardrail evaluation. Marks content that should be evalu
 new GuardContentBlock(data): GuardContentBlock;
 ```
 
-Defined in: [src/types/messages.ts:1232](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1232)
+Defined in: [src/types/messages.ts:1274](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1274)
 
 #### Parameters
 
@@ -35,7 +35,7 @@ Defined in: [src/types/messages.ts:1232](https://github.com/strands-agents/harne
 readonly type: "guardContentBlock";
 ```
 
-Defined in: [src/types/messages.ts:1220](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1220)
+Defined in: [src/types/messages.ts:1262](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1262)
 
 Discriminator for guard content.
 
@@ -47,7 +47,7 @@ Discriminator for guard content.
 readonly text?: GuardContentText;
 ```
 
-Defined in: [src/types/messages.ts:1225](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1225)
+Defined in: [src/types/messages.ts:1267](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1267)
 
 Text content with evaluation qualifiers.
 
@@ -63,7 +63,7 @@ Text content with evaluation qualifiers.
 readonly image?: GuardContentImage;
 ```
 
-Defined in: [src/types/messages.ts:1230](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1230)
+Defined in: [src/types/messages.ts:1272](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1272)
 
 Image content with evaluation qualifiers.
 
@@ -92,7 +92,7 @@ toJSON(): {
 };
 ```
 
-Defined in: [src/types/messages.ts:1252](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1252)
+Defined in: [src/types/messages.ts:1294](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1294)
 
 Serializes the GuardContentBlock to a JSON-compatible ContentBlockData object. Called automatically by JSON.stringify(). Uint8Array image bytes are encoded as base64 string.
 
@@ -117,14 +117,14 @@ Serializes the GuardContentBlock to a JSON-compatible ContentBlockData object. C
 
 | Name | Type | Description | Defined in |
 | --- | --- | --- | --- |
-| `guardContent` | { `text?`: { `qualifiers`: [`GuardQualifier`](/docs/api/typescript/GuardQualifier/index.md)\[\]; `text`: `string`; }; `image?`: { `format`: [`GuardImageFormat`](/docs/api/typescript/GuardImageFormat/index.md); `source`: { `bytes`: `string`; }; }; } | \- | [src/types/messages.ts:1252](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1252) |
-| `guardContent.text?` | { `qualifiers`: [`GuardQualifier`](/docs/api/typescript/GuardQualifier/index.md)\[\]; `text`: `string`; } | Text content with evaluation qualifiers. | [src/types/messages.ts:1201](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1201) |
-| `guardContent.text.qualifiers` | [`GuardQualifier`](/docs/api/typescript/GuardQualifier/index.md)\[\] | Qualifiers that specify how this content should be evaluated. | [src/types/messages.ts:1170](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1170) |
-| `guardContent.text.text` | `string` | The text content to be evaluated. | [src/types/messages.ts:1175](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1175) |
-| `guardContent.image?` | { `format`: [`GuardImageFormat`](/docs/api/typescript/GuardImageFormat/index.md); `source`: { `bytes`: `string`; }; } | Image content with evaluation qualifiers. | [src/types/messages.ts:1206](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1206) |
-| `guardContent.image.format` | [`GuardImageFormat`](/docs/api/typescript/GuardImageFormat/index.md) | Image format. | [src/types/messages.ts:1185](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1185) |
-| `guardContent.image.source` | { `bytes`: `string`; } | Image source (bytes only). | [src/types/messages.ts:1190](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1190) |
-| `guardContent.image.source.bytes` | `string` | \- | [src/types/messages.ts:1161](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1161) |
+| `guardContent` | { `text?`: { `qualifiers`: [`GuardQualifier`](/docs/api/typescript/GuardQualifier/index.md)\[\]; `text`: `string`; }; `image?`: { `format`: [`GuardImageFormat`](/docs/api/typescript/GuardImageFormat/index.md); `source`: { `bytes`: `string`; }; }; } | \- | [src/types/messages.ts:1294](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1294) |
+| `guardContent.text?` | { `qualifiers`: [`GuardQualifier`](/docs/api/typescript/GuardQualifier/index.md)\[\]; `text`: `string`; } | Text content with evaluation qualifiers. | [src/types/messages.ts:1243](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1243) |
+| `guardContent.text.qualifiers` | [`GuardQualifier`](/docs/api/typescript/GuardQualifier/index.md)\[\] | Qualifiers that specify how this content should be evaluated. | [src/types/messages.ts:1212](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1212) |
+| `guardContent.text.text` | `string` | The text content to be evaluated. | [src/types/messages.ts:1217](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1217) |
+| `guardContent.image?` | { `format`: [`GuardImageFormat`](/docs/api/typescript/GuardImageFormat/index.md); `source`: { `bytes`: `string`; }; } | Image content with evaluation qualifiers. | [src/types/messages.ts:1248](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1248) |
+| `guardContent.image.format` | [`GuardImageFormat`](/docs/api/typescript/GuardImageFormat/index.md) | Image format. | [src/types/messages.ts:1227](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1227) |
+| `guardContent.image.source` | { `bytes`: `string`; } | Image source (bytes only). | [src/types/messages.ts:1232](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1232) |
+| `guardContent.image.source.bytes` | `string` | \- | [src/types/messages.ts:1203](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1203) |
 
 #### Implementation of
 
@@ -138,7 +138,7 @@ Serializes the GuardContentBlock to a JSON-compatible ContentBlockData object. C
 static fromJSON(data): GuardContentBlock;
 ```
 
-Defined in: [src/types/messages.ts:1273](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1273)
+Defined in: [src/types/messages.ts:1315](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1315)
 
 Creates a GuardContentBlock instance from its wrapped data format. Base64-encoded image bytes are decoded back to Uint8Array.
 

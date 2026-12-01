@@ -71,7 +71,47 @@ await agent.invoke('Clean up the temp directory')
 ```
 (( /tab "TypeScript" ))
 
-Handlers only need to override the lifecycle methods relevant to their concern. All methods default to `Proceed()``proceed()`.
+(( tab "Rust" ))
+```rust
+use strands::hooks::BeforeToolCallEvent;
+use strands::interventions::{
+    InterventionAction,
+    InterventionHandler,
+    InterventionResult,
+};
+use strands::{Agent, async_trait};
+
+struct BlockDelete;
+
+#[async_trait]
+impl InterventionHandler for BlockDelete {
+    fn name(&self) -> &str {
+        "block-delete"
+    }
+
+    async fn before_tool_call(
+        &self,
+        event: &mut BeforeToolCallEvent,
+    ) -> InterventionResult<BeforeToolCallEvent> {
+        if event.tool_use().name == "delete_file" {
+            return Ok(InterventionAction::deny("Deleting files is disabled"));
+        }
+        Ok(InterventionAction::proceed())
+    }
+}
+
+fn main() -> strands::Result<()> {
+    let agent = Agent::builder()
+        .intervention(BlockDelete)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+Handlers only need to override the lifecycle methods relevant to their concern. All methods default to `Proceed()``proceed()``InterventionAction::proceed()`.
 
 ## Action Types
 
@@ -96,6 +136,16 @@ Each lifecycle method returns one of five typed actions:
 | Confirm | `InterventionActions.confirm(prompt)` | Pause for human approval |
 | Transform | `InterventionActions.transform(apply)` | Modify event content in-place before execution continues |
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+| Action | Factory | Description |
+| --- | --- | --- |
+| Proceed | `InterventionAction::proceed()` | Continue unchanged |
+| Deny | `InterventionAction::deny(reason)` | Block and short-circuit |
+| Guide | `InterventionAction::guide(feedback)` | Add feedback and retry |
+| Confirm | `InterventionAction::confirm(prompt)` | Pause for approval |
+| Transform | `InterventionAction::transform(apply)` | Modify the event |
+(( /tab "Rust" ))
 
 The following examples show each action type in a realistic handler:
 
@@ -222,28 +272,56 @@ class PiiRedactor extends InterventionHandler {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::hooks::BeforeToolCallEvent;
+use strands::interventions::InterventionAction;
+use strands::{JsonObject, JsonValue};
+
+fn actions() {
+    let proceed = InterventionAction::<BeforeToolCallEvent>::proceed();
+    let deny = InterventionAction::<BeforeToolCallEvent>::deny("Not authorized");
+    let guide =
+        InterventionAction::<BeforeToolCallEvent>::guide("Use a read-only tool");
+    let confirm =
+        InterventionAction::<BeforeToolCallEvent>::confirm("Approve this tool call?");
+    let transform = InterventionAction::transform(
+        |event: &mut BeforeToolCallEvent| {
+            event.tool_use_mut().input = JsonValue::Object(JsonObject::new());
+        },
+    );
+    let _ = (proceed, deny, guide, confirm, transform);
+}
+```
+(( /tab "Rust" ))
+
 ## Lifecycle Methods
 
 Intervention handlers can override five lifecycle methods. Each method supports a specific subset of actions:
 
-| Method | Valid Actions | When it Runs |
-| --- | --- | --- |
-| `before_invocation``beforeInvocation` | Proceed, Deny, Guide, Transform | Before the agent loop starts |
-| `before_tool_call``beforeToolCall` | Proceed, Deny, Guide, Confirm, Transform | Before each tool execution |
-| `after_tool_call``afterToolCall` | Proceed, Transform | After each tool execution |
-| `before_model_call``beforeModelCall` | Proceed, Deny, Guide, Transform | Before each model API call |
-| `after_model_call``afterModelCall` | Proceed, Guide, Transform | After each model response |
+-   `before_invocation``beforeInvocation``before_invocation` runs before the agent loop starts. It supports Proceed, Deny, Guide, and Transform.
+-   `before_tool_call``beforeToolCall``before_tool_call` runs before each tool execution. It supports Proceed, Deny, Guide, Confirm, and Transform.
+-   `after_tool_call``afterToolCall``after_tool_call` runs after each tool execution. It supports Proceed and Transform.
+-   `before_model_call``beforeModelCall``before_model_call` runs before each model API call. It supports Proceed, Deny, Guide, and Transform.
+-   `after_model_call``afterModelCall``after_model_call` runs after each model response. It supports Proceed, Guide, and Transform.
 
 How actions behave depends on the lifecycle method:
 
-| Action | Before events | After events |
-| --- | --- | --- |
-| **Deny** | Sets `event.cancel`, short-circuits remaining handlers | No effect (warns at runtime) |
-| **Guide** | On `before_tool_call``beforeToolCall`/`before_invocation``beforeInvocation`: cancels with accumulated feedback. On `before_model_call``beforeModelCall`: injects feedback as user message | Injects feedback and retries |
-| **Confirm** | Pauses agent via interrupt/resume for human approval; denied responses set `event.cancel` | Not supported |
-| **Transform** | Calls `action.apply(event)`; later handlers see modified content | Calls `action.apply(event)` |
+-   **Deny**
+    -   Before events: cancels the event and short-circuits remaining handlers.
+    -   After events: has no effect and logs a warning at runtime.
+-   **Guide**
+    -   Before tool calls and invocations: cancels with accumulated feedback.
+    -   Before model calls: injects feedback as a user message.
+    -   After events: injects feedback and retries.
+-   **Confirm**
+    -   Before events: pauses the agent for human approval through interrupt and resume. A denied response cancels the event.
+    -   After events: not supported.
+-   **Transform**
+    -   Before events: calls `action.apply(event)`. Later handlers see the modified content.
+    -   After events: calls `action.apply(event)`.
 
-On `after_model_call``afterModelCall`, `Guide` triggers a model retry. Handlers must ensure convergence (e.g., by tracking retry count and escalating to `Deny` after repeated failures). The framework imposes no retry cap on guide-triggered retries.
+On `after_model_call``afterModelCall``after_model_call`, `Guide` triggers a model retry. Handlers must ensure convergence, such as by tracking retry count and escalating to `Deny` after repeated failures. The framework imposes no retry cap on guide-triggered retries.
 
 ## Evaluation Order and Short-Circuiting
 
@@ -324,17 +402,63 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::hooks::BeforeToolCallEvent;
+use strands::interventions::{
+    InterventionAction,
+    InterventionHandler,
+    InterventionResult,
+};
+use strands::{Agent, async_trait};
+
+struct Authorization;
+struct Audit;
+
+#[async_trait]
+impl InterventionHandler for Authorization {
+    fn name(&self) -> &str {
+        "authorization"
+    }
+
+    async fn before_tool_call(
+        &self,
+        _event: &mut BeforeToolCallEvent,
+    ) -> InterventionResult<BeforeToolCallEvent> {
+        Ok(InterventionAction::deny("Not authorized"))
+    }
+}
+
+#[async_trait]
+impl InterventionHandler for Audit {
+    fn name(&self) -> &str {
+        "audit"
+    }
+}
+
+fn main() -> strands::Result<()> {
+    let agent = Agent::builder()
+        .intervention(Authorization)
+        .intervention(Audit)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 For `Guide` actions, all handlers continue to run and their feedback is accumulated: the model receives combined guidance from all guiding handlers.
 
 ## Error Handling
 
-The `on_error``onError` property controls what happens when a handler throws an exception:
+The `on_error``onError``on_error` setting controls what happens when a handler returns an error:
 
 | Value | Behavior |
 | --- | --- |
-| `'throw'` | Rethrow the error (default). The invocation fails. |
-| `'proceed'` | Skip the handler and continue as if `Proceed()` was returned (fail-open). |
-| `'deny'` | Log the error and treat it as a `Deny` (fail-closed). |
+| `'throw'``'throw'``OnError::Throw` | Rethrow the error (default). The invocation fails. |
+| `'proceed'``'proceed'``OnError::Proceed` | Skip the handler and continue as if `Proceed()` was returned (fail-open). |
+| `'deny'``'deny'``OnError::Deny` | Log the error and treat it as a `Deny` (fail-closed). |
 
 (( tab "Python" ))
 ```python
@@ -431,11 +555,29 @@ class CriticalValidator extends InterventionHandler {
 ```
 (( /tab "TypeScript" ))
 
-Use `'deny'` for security-critical handlers where a failure should block execution. Use `'proceed'` only for non-critical handlers like logging where availability is more important than enforcement. Never use `'proceed'` on an authorization or other security handler: if it throws, the action it guards runs unchecked.
+(( tab "Rust" ))
+```rust
+use strands::interventions::{InterventionHandler, OnError};
+
+struct Authorization;
+
+impl InterventionHandler for Authorization {
+    fn name(&self) -> &str {
+        "authorization"
+    }
+
+    fn on_error(&self) -> OnError {
+        OnError::Deny
+    }
+}
+```
+(( /tab "Rust" ))
+
+Use `'deny'``'deny'``OnError::Deny` for security-critical handlers where a failure should block execution. Use `'proceed'``'proceed'``OnError::Proceed` only for non-critical handlers like logging where availability is more important than enforcement. Never use it on an authorization or other security handler: if the handler errors, the action it guards runs unchecked.
 
 ## Confirm Action
 
-The `Confirm` action is only supported on `before_tool_call``beforeToolCall`. It integrates with the SDK’s interrupt/resume system to pause for human approval before a tool executes.
+The `Confirm` action is only supported on `before_tool_call``beforeToolCall``before_tool_call`. It uses the interrupt/resume system to pause for human approval before a tool runs.
 
 (( tab "Python" ))
 `Confirm` supports two modes depending on whether `response` is provided:
@@ -495,19 +637,53 @@ class DeleteApproval extends InterventionHandler {
 See [Human in the Loop](/docs/user-guide/sdk/agents/interventions/human-in-the-loop/index.md) for ready-to-use approval workflows with configurable modes for CLI, web, and custom UIs.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Without a response, `Confirm` raises an interrupt. With a response, it evaluates the supplied value immediately. The default accepts `true`, `"y"`, or `"yes"`.
+
+```rust
+use strands::hooks::BeforeToolCallEvent;
+use strands::interventions::{
+    Confirm,
+    InterventionAction,
+    InterventionHandler,
+    InterventionResult,
+};
+use strands::async_trait;
+
+struct ApproveWrites;
+
+#[async_trait]
+impl InterventionHandler for ApproveWrites {
+    fn name(&self) -> &str {
+        "approve-writes"
+    }
+
+    async fn before_tool_call(
+        &self,
+        event: &mut BeforeToolCallEvent,
+    ) -> InterventionResult<BeforeToolCallEvent> {
+        if event.tool_use().name != "write_file" {
+            return Ok(InterventionAction::proceed());
+        }
+        Ok(Confirm::new("Approve this file write?").into())
+    }
+}
+```
+(( /tab "Rust" ))
+
 ## Relationship to Hooks and Plugins
 
 Interventions build on the [hooks](/docs/user-guide/sdk/agents/hooks/index.md) system: each lifecycle method registers a hook callback. The difference is in how they communicate with the framework.
 
-[Hooks](/docs/user-guide/sdk/agents/hooks/index.md) and [plugins](/docs/user-guide/sdk/plugins/index.md) mutate event properties directly (e.g., setting `event.cancel = "reason"`). The framework doesn’t know *why* something was cancelled. Was it a hard authorization denial, or soft guidance to retry differently? Multiple plugins modifying the same event can conflict silently with last-write-wins semantics.
+[Hooks](/docs/user-guide/sdk/agents/hooks/index.md) and [plugins](/docs/user-guide/sdk/plugins/index.md) mutate event state directly, such as by setting a cancellation reason. The framework doesn’t know *why* something was cancelled. Was it a hard authorization denial, or soft guidance to retry differently? Multiple plugins modifying the same event can conflict silently with last-write-wins semantics.
 
 Interventions return typed actions that the framework interprets. This enables:
 
--   **Short-circuiting**: a `Deny` from an authorization handler skips all remaining handlers automatically. With hooks, each plugin must independently check `event.cancel` before doing work.
+-   **Short-circuiting**: a `Deny` from an authorization handler skips all remaining handlers automatically. With hooks, each plugin must independently check whether the event was cancelled before doing work.
 -   **Feedback accumulation**: multiple handlers can return `Guide` and their feedback is combined into a single message to the model, rather than overwriting each other.
 -   **Human-in-the-loop**: `Confirm` integrates with the SDK’s interrupt/resume system to pause for approval without the handler needing to manage interrupt lifecycle.
 -   **Ordered evaluation**: handlers always run in registration order with well-defined precedence (deny > confirm > guide > transform > proceed).
--   **Error policies**: each handler declares its own failure mode via `on_error``onError`. A logging handler can use `'proceed'` (skip on failure), while an auth handler can use `'deny'` (fail closed). Hooks have no equivalent: a thrown error always propagates.
+-   **Error policies**: each handler declares its own failure mode via `on_error``onError``on_error`. A logging handler can proceed on failure, while an authorization handler can deny on failure. Hooks have no equivalent: an error always propagates.
 
 ## Related topics
 
@@ -521,9 +697,9 @@ Interventions return typed actions that the framework interprets. This enables:
 
 ## Related pages
 
+- [Agent Loop](/docs/user-guide/sdk/agents/agent-loop/index.md) (3 shared tags)
 - [Hook events](/docs/user-guide/sdk/agents/hooks-events/index.md) (3 shared tags)
 - [Hooks](/docs/user-guide/sdk/agents/hooks/index.md) (3 shared tags)
-- [Agent Loop](/docs/user-guide/sdk/agents/agent-loop/index.md) (3 shared tags)
 - [Interrupts](/docs/user-guide/sdk/interrupts/index.md) (3 shared tags)
 - [Steering](/docs/user-guide/sdk/agents/interventions/steering/index.md) (3 shared tags)
 - [Approve before your agent acts](/docs/user-guide/sdk/agents/approve-before-acting/index.md) (2 shared tags)
@@ -546,3 +722,9 @@ Interventions return typed actions that the framework interprets. This enables:
 - [harness-sdk/strands-ts/src/interventions/handler.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/interventions/handler.ts)
 - [harness-sdk/strands-ts/src/interventions/actions.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/interventions/actions.ts)
 - [harness-sdk/strands-ts/src/interventions/registry.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/interventions/registry.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/interventions/handler.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/interventions/handler.rs)
+- [harness-sdk/strands-rs/strands/src/interventions/actions.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/interventions/actions.rs)
+- [harness-sdk/strands-rs/strands/src/interventions/registry.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/interventions/registry.rs)

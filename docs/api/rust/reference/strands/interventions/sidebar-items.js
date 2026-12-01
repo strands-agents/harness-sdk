@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["InterventionAction","OnError"],"fn":["default_evaluate"],"struct":["Confirm","Deny","Evaluate","Guide","Proceed","Transform"],"trait":["InterventionHandler"],"type":["InterventionResult"]};

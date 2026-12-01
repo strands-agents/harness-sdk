@@ -1,9 +1,9 @@
-Lets your agent run shell commands and act on the output. The two SDKs expose different tools here:
+Lets your agent run shell commands and act on the output:
 
--   **TypeScript `bash`** spawns a persistent `bash` process on the host. Shell state (variables, working directory, exported functions) persists across invocations within the same session, so the agent can build up context incrementally. Sessions can be restarted to clear state.
--   **Python `shell`** (and TypeScript’s `makeShell`) routes each command through the agent’s [Sandbox](/docs/user-guide/sdk/sandbox/index.md) and is stateless: every call runs in a fresh shell, so variables and the working directory do not carry over. The sandbox decides the interpreter (`sh` locally and in Docker, the remote login shell over SSH), so use portable POSIX syntax.
+-   **TypeScript and Rust `bash`** spawn a persistent `bash` process on the host. Shell state (variables, working directory, exported functions) persists across invocations within the same session, so the agent can build up context incrementally. Sessions can be restarted to clear state.
+-   **Python and Rust `shell`** (and TypeScript’s `makeShell`) route each command through the agent’s [Sandbox](/docs/user-guide/sdk/sandbox/index.md) and are stateless: every call runs in a fresh shell, so variables and the working directory do not carry over. The sandbox decides the interpreter (`sh` locally and in Docker, the remote login shell over SSH), so use portable POSIX syntax.
 
-*Supported in: Node.js on Unix/Linux/macOS (TypeScript), all platforms (Python).*
+*Supported in: Node.js on Unix/Linux/macOS (TypeScript), all platforms (Python and Rust).*
 
 Security Warning
 
@@ -36,6 +36,21 @@ agent("List all Python files in the current directory and count them")
 ```
 (( /tab "Python" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::shell::{
+    make_shell,
+    MakeShellOptions,
+};
+
+fn agent() -> strands::Result<Agent> {
+    let shell = make_shell(MakeShellOptions::default())?;
+    Agent::builder().tools([shell]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 **Example - Session Persistence (TypeScript):**
 
 ```typescript
@@ -55,7 +70,7 @@ await agent.invoke('Restart the bash session')
 await agent.invoke('Run: echo $MY_VAR') // Variable will be empty
 ```
 
-Full API reference: [shell](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/shell/README.md), [bash (TypeScript only)](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/bash/README.md)
+Full API reference: [Rust shell](/docs/api/rust/reference/strands/vended_tools/shell/index.html), [Rust bash](/docs/api/rust/reference/strands/vended_tools/bash/index.html), [TypeScript shell](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/shell/README.md), and [TypeScript bash](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/bash/README.md).
 
 ## Related pages
 
@@ -81,3 +96,8 @@ Full API reference: [shell](https://github.com/strands-agents/harness-sdk/blob/m
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/shell/shell.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/shell/shell.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/bash.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/bash.rs)
+- [harness-sdk/strands-rs/strands/src/vended_tools/shell.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/shell.rs)

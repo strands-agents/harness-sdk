@@ -16,6 +16,15 @@ npm install @strands-agents/sdk @anthropic-ai/sdk
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Enable the optional provider feature:
+
+```bash
+cargo add strands --features anthropic
+cargo add tokio --features macros,rt-multi-thread
+```
+(( /tab "Rust" ))
+
 ## Usage
 
 After installing dependencies, you can import and initialize the Strands Agents’ Anthropic provider as follows:
@@ -61,6 +70,30 @@ console.log(response)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Use [`AnthropicModel`](/docs/api/rust/reference/strands/models/anthropic/struct.AnthropicModel.html) to call the Messages API directly.
+
+```rust
+use strands::models::anthropic::AnthropicModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = AnthropicModel::builder()
+        .model_id("claude-sonnet-4-6")
+        .max_tokens(1024)
+        .build()?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+
+Set `ANTHROPIC_API_KEY` instead of passing `api_key` in application code.
+(( /tab "Rust" ))
+
 ## Configuration
 
 ### Client Configuration
@@ -72,6 +105,10 @@ The `client_args` configure the underlying Anthropic client. For a complete list
 (( tab "TypeScript" ))
 The `clientConfig` configures the underlying Anthropic client. You can also pass a pre-configured `client` instance directly (see [Custom Client](#custom-client)). For a complete list of available options, please refer to the [Anthropic TypeScript SDK docs](https://platform.claude.com/docs/en/api/sdks/typescript).
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+[`AnthropicClientConfig`](/docs/api/rust/reference/strands/models/anthropic/struct.AnthropicClientConfig.html) configures the base URL, default headers, retries, and timeout. `ANTHROPIC_BASE_URL` and `ANTHROPIC_CUSTOM_HEADERS` provide defaults.
+(( /tab "Rust" ))
 
 ### Model Configuration
 
@@ -99,6 +136,19 @@ The `model_config` configures the underlying model selected for inference. The s
 | `cacheConfig` | Enables [prompt caching](#prompt-caching) on the tool definitions, the system prompt, and the conversation | `{ ttl: '1h' }` | [reference](https://docs.claude.com/en/docs/build-with-claude/prompt-caching) |
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+| Parameter | Description | Example |
+| --- | --- | --- |
+| `model_id` | Model identifier | `"claude-sonnet-4-6"` |
+| `max_tokens` | Maximum output tokens | `1024` |
+| `stop_sequences` | Sequences that stop generation | `vec!["END".into()]` |
+| `params` | Additional JSON request fields | `json!({"metadata": {}})` |
+| `anthropic_tools` | Anthropic server-side tools | `vec![json!({...})]` |
+| `cache_config` | Prompt caching settings | `CacheConfig::default()` |
+
+The default API version rejects `temperature`, `top_p`, and `top_k`. Pin `anthropic-version: 2023-06-01` only when the selected model still supports sampling parameters.
+(( /tab "Rust" ))
+
 ## Troubleshooting
 
 (( tab "Python" ))
@@ -113,6 +163,10 @@ If you encounter the error `ModuleNotFoundError: No module named 'anthropic'`, t
 If you encounter import errors for `@anthropic-ai/sdk`, ensure the package is installed: `npm install @anthropic-ai/sdk`.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+If `strands::models::anthropic` is unavailable, enable the `anthropic` Cargo feature. Set `ANTHROPIC_API_KEY`, or pass `api_key` to the builder, before constructing the model.
+(( /tab "Rust" ))
+
 ### Anthropic SDK 1.x and 2.x
 
 (( tab "Python" ))
@@ -125,13 +179,17 @@ If you encounter import errors for `@anthropic-ai/sdk`, ensure the package is in
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-`@strands-agents/sdk` works with any `@anthropic-ai/sdk` release from 0.109.1 up to, but not including, 2.0. In TypeScript the new API version arrives with the SDK’s 1.0 release (in Python it’s 2.0): `@anthropic-ai/sdk` 1.x sends `2026-10-21` by default ([migration guide](https://platform.claude.com/docs/en/api/migration-2026-10-21)), which changes behavior that reaches `AnthropicModel`:
+`@strands-agents/sdk` works with any `@anthropic-ai/sdk` release from 0.109.1 up to, but not including, 2.0. The new API version arrives with the SDK’s 1.0 release: `@anthropic-ai/sdk` 1.x sends `2026-10-21` by default ([migration guide](https://platform.claude.com/docs/en/api/migration-2026-10-21)), which changes behavior that reaches `AnthropicModel`:
 
 -   **Sampling parameters.** API version `2026-10-21` rejects `temperature`, `top_p`, and `top_k`, so when one is set (`temperature`, `topP`, or in `params`) the provider throws before sending the request. Remove them, or pin the API version with `clientConfig: { defaultHeaders: { 'anthropic-version': '2023-06-01' } }` or `ANTHROPIC_CUSTOM_HEADERS='anthropic-version: 2023-06-01'`. The pin only helps on models that still honor sampling parameters (Claude 4.6 and earlier); Claude 4.7 and later accept only the defaults.
 -   **Documents in assistant messages.** API version `2026-10-21` rejects a `document` block placed directly in an assistant message, so the provider drops those blocks and logs a warning. Put documents in user messages.
 -   **Injected clients.** With a `client` you pass in, the provider doesn’t know which API version it sends, so neither check above runs and the API’s own error surfaces instead.
 -   **Authentication.** From 1.0 the API key is sent as `Authorization: Bearer`, which matters behind a proxy that reads `X-Api-Key`. A client also holds one credential, so pass either `apiKey` or `authToken` in `clientConfig`, not both.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The provider sends API version `2026-10-21` by default and rejects `temperature`, `top_p`, and `top_k` before sending the request. Remove them, or pin `anthropic-version: 2023-06-01` through `AnthropicClientConfig::default_headers` when the selected model still supports the older sampling behavior.
+(( /tab "Rust" ))
 
 ### Thinking block is bound to a different conversation
 
@@ -150,9 +208,25 @@ Claude models that preserve thinking bind each thinking block to the conversatio
 The retry sets `prefix_mismatch_behavior` to `drop_block` in the `thinking.block_binding` request field, with `"type": "adaptive"` when no thinking is configured, and adds the `thinking-binding-controls-2026-08-01` beta to the `anthropic-beta` header. Claude then skips the stale thinking blocks instead of rejecting the request. The stale blocks stay in the history, so the provider keeps sending `drop_block` for that model ID until the model instance is discarded. Requests before the first rejection are sent unchanged.
 
 -   **Your `block_binding` wins.** If the thinking configuration already contains `block_binding`, the provider sends it as written and does not retry. Set it yourself to choose the behavior up front or to keep the error.
--   **Existing betas are kept.** The beta is added to the betas the model already sends, from `extra_headers``betas` or, when that is not set, from the `anthropic-beta` default header of the client. A pre-configured client does not expose its default headers, so set its betas with `extra_headers``betas`.
+    
+-   **Existing betas are kept.** The binding-control beta is merged with the provider’s configured beta values:
+    
+    (( tab "Python" ))
+    The provider reads `extra_headers`, or the client’s `anthropic-beta` default header when `extra_headers` is not set. A preconfigured client does not expose its default headers to the provider, so set its betas with `extra_headers`.
+    (( /tab "Python" ))
+    
+    (( tab "TypeScript" ))
+    The provider reads `betas`, or the client’s `anthropic-beta` default header when `betas` is not set. A preconfigured client does not expose its default headers to the provider, so set its betas with `betas`.
+    (( /tab "TypeScript" ))
+    
+    (( tab "Rust" ))
+    The provider reads `betas`, or the `anthropic-beta` default header from `AnthropicClientConfig` when `betas` is not set.
+    (( /tab "Rust" ))
+    
 -   **Dropping has a cost.** Claude loses the reasoning in the dropped blocks, the prompt cache restarts at the edited message, and responses can use more output tokens.
+    
 -   **Some models require adaptive thinking.** Claude Sonnet 5.5 and Claude Haiku 5.5 accept `drop_block` only with `"type": "adaptive"`. With any other thinking type, the retry fails and its error is raised.
+    
 
 A message-level summary from [context management](/docs/user-guide/sdk/context-management/index.md) avoids this error when it runs server-side. See [Server-side summarization](#server-side-summarization) for when it does.
 
@@ -160,9 +234,11 @@ A message-level summary from [context management](/docs/user-guide/sdk/context-m
 
 ### Custom Client
 
-You can pass a pre-configured Anthropic client directly to `AnthropicModel`. You are responsible for managing the client’s lifecycle.
+Configure the provider transport when the standard client options are not enough:
 
 (( tab "Python" ))
+Pass a preconfigured Anthropic client to `AnthropicModel`. The application manages that client’s lifecycle.
+
 Use this for clients `client_args` can’t build, such as Claude on Amazon Bedrock:
 
 ```python
@@ -185,6 +261,8 @@ For the `bedrock-mantle` client and the differences from the Anthropic API, see 
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+Pass a preconfigured Anthropic client to `AnthropicModel`. The application manages that client’s lifecycle.
+
 ```typescript
 import Anthropic from '@anthropic-ai/sdk'
 import { Agent } from '@strands-agents/sdk'
@@ -203,6 +281,10 @@ const response = await agent.invoke('What is 2+2')
 console.log(response)
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The HTTP client trait is internal. Configure the provider through `AnthropicClientConfig`. To reach Claude through Amazon Bedrock, use `AnthropicModel::bedrock` instead of injecting a client.
+(( /tab "Rust" ))
 
 ### Structured Output
 
@@ -286,6 +368,72 @@ console.log(`Sentiment: ${review.sentiment}`)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Add the schema derives, then request the schema for one invocation:
+
+```bash
+cargo add schemars
+cargo add serde --features derive
+```
+
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use strands::models::anthropic::AnthropicModel;
+use strands::{Agent, InvokeOptions};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Sentiment {
+    Positive,
+    Negative,
+    Neutral,
+}
+
+#[derive(Deserialize, JsonSchema)]
+/// Analysis of a movie review.
+struct MovieReview {
+    /// Movie title.
+    title: String,
+    /// Rating from 1 through 10.
+    #[schemars(range(min = 1, max = 10))]
+    rating: u8,
+    /// Primary genre.
+    genre: String,
+    /// Overall sentiment.
+    sentiment: Sentiment,
+    /// Brief summary of the review.
+    summary: String,
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let model = AnthropicModel::builder()
+        .model_id("claude-sonnet-4-6")
+        .build()?;
+    let mut agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let options =
+        InvokeOptions::default().structured_output_schema::<MovieReview>();
+    let result = agent
+        .invoke_with("The Matrix is a 9/10 science-fiction classic.", options)
+        .await?;
+    let review = result.structured_output::<MovieReview>()?;
+    println!(
+        "{}: {}/10, {}, {:?} — {}",
+        review.title,
+        review.rating,
+        review.genre,
+        review.sentiment,
+        review.summary,
+    );
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 For schema patterns, error handling, and per-invocation overrides, see [Structured Output](/docs/user-guide/sdk/agents/structured-output/index.md).
 
 ### Built-in Tools
@@ -330,6 +478,32 @@ console.log(response)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Pass Anthropic server-side tools through `anthropic_tools`:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+use serde_json::json;
+use strands::models::anthropic::AnthropicModel;
+
+fn main() -> strands::Result<()> {
+    let model = AnthropicModel::builder()
+        .model_id("claude-sonnet-4-6")
+        .anthropic_tools(vec![json!({
+            "type": "web_search_20260318",
+            "name": "web_search",
+            "max_uses": 5
+        })])
+        .build()?;
+    let _ = model;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Web search results are surfaced as citations on the response text when Claude calls the tool directly (`allowed_callers: ["direct"]`). On `web_search_20260318` the default is dynamic filtering, which runs the search inside code execution and returns no citations. For available built-in tools and their versioned `type` strings, see the [Anthropic tool use documentation](https://platform.claude.com/docs/en/docs/agents-and-tools/tool-use/overview).
 
 Limitations:
@@ -343,7 +517,7 @@ Limitations:
 
 [Prompt caching](https://docs.claude.com/en/docs/build-with-claude/prompt-caching) lets Claude reuse an already-processed prefix of your prompt instead of reprocessing it on every call. The mechanism, the cost model, and the cache metrics match [Amazon Bedrock](/docs/user-guide/sdk/model-providers/amazon-bedrock-prompt-caching/index.md); this section covers what differs here.
 
-Caching is off by default. Set `cache_config``cacheConfig` to cache the system prompt and add a cache point to the last user message, which caches everything before it:
+Caching is off by default. Set `cache_config``cacheConfig``cache_config` to cache the system prompt and add a cache point to the last user message, which caches everything before it:
 
 (( tab "Python" ))
 ```python
@@ -386,6 +560,26 @@ console.log(result.metrics?.accumulatedUsage)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::anthropic::AnthropicModel;
+use strands::models::CacheConfig;
+
+fn main() -> strands::Result<()> {
+    let cache = CacheConfig::builder()
+        .ttl("1h")
+        .tools_ttl("1h")
+        .build();
+    let model = AnthropicModel::builder()
+        .model_id("claude-sonnet-4-6")
+        .cache_config(cache)
+        .build()?;
+    let _ = model;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Cache activity is reported in the usage metrics, in the same fields Bedrock uses: see [cache metrics](/docs/user-guide/sdk/model-providers/amazon-bedrock-prompt-caching/index.md#cache-metrics).
 
 #### Choosing what to cache
@@ -402,6 +596,10 @@ One `cacheConfig` covers the tool definitions, the system prompt, and the conver
 `strategy` is ignored by this provider.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+One `CacheConfig` covers tool definitions, the system prompt, and the conversation. Use `tools_ttl`, `system_prompt_ttl`, and `messages_ttl` to configure each section independently. `strategy` is ignored.
+(( /tab "Rust" ))
+
 #### Placing cache points by hand
 
 Placement works as it does on [Amazon Bedrock](/docs/user-guide/sdk/model-providers/amazon-bedrock-prompt-caching/index.md#messages-caching): a cache point you put in the last user message is kept where you put it, automatic placement is suspended for that message, and points in earlier messages are removed. Place your point *ahead* of content that is rebuilt on every call, otherwise it lands inside the cached prefix and every request writes an entry that none ever reads.
@@ -415,7 +613,7 @@ A prompt below the model’s minimum cacheable length is not cached: if both cac
 
 ### Server-side summarization
 
-The provider supports `server_side_summary``serverSideSummary` for Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5, Claude Fable 5.1, Claude Fable 5.2, and Claude Mythos 5.2. For these models, a message-level summary from [context management](/docs/user-guide/sdk/context-management/index.md) goes through Anthropic’s compaction API instead of a client-side summarization request. The summary replaces the start of the conversation with a single compaction block, so the thinking blocks after it stay valid and the error in [Thinking block is bound to a different conversation](#thinking-block-is-bound-to-a-different-conversation) does not occur.
+The provider supports `server_side_summary``serverSideSummary``ModelCapabilities::server_side_summary` for Claude Opus 5.5, Claude Sonnet 5.5, Claude Haiku 5.5, Claude Fable 5.1, Claude Fable 5.2, and Claude Mythos 5.2. For these models, a message-level summary from [context management](/docs/user-guide/sdk/context-management/index.md) goes through Anthropic’s compaction API instead of a client-side summarization request. The summary replaces the start of the conversation with a single compaction block, so the thinking blocks after it stay valid and the error in [Thinking block is bound to a different conversation](#thinking-block-is-bound-to-a-different-conversation) does not occur.
 
 The provider adds the `compact-2026-09-04` beta to the compaction request and to every later request that carries the compaction block. Those requests send the conversation from the last compaction block onward.
 
@@ -469,6 +667,38 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Configure message-level summarization through context management. When model metadata advertises server-side summaries, the provider uses Anthropic compaction automatically:
+
+```rust
+use strands::context_manager::{
+    ContextManagerConfig,
+    ContextManagerStrategy,
+    StrategyPresetName,
+};
+use strands::models::anthropic::AnthropicModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = AnthropicModel::builder()
+        .model_id("claude-opus-5-5")
+        .build()?;
+    let context = ContextManagerConfig {
+        strategies: Some(vec![
+            StrategyPresetName::ProactiveSummarization.into(),
+        ]),
+        ..ContextManagerConfig::default()
+    };
+    let agent = Agent::builder()
+        .model(model)
+        .context_manager(ContextManagerStrategy::Config(context))
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 The summarizing model, the agent’s own model by default, must also support server-side summary. Otherwise the summary runs client-side and drops thinking. A pinned message inside the summarized range also sends the summary client-side. See [Models that preserve thinking](/docs/user-guide/sdk/context-management/custom-strategies/index.md#models-that-preserve-thinking) for which strategies keep thinking.
 
 ### Token Counting
@@ -505,6 +735,25 @@ const model = new AnthropicModel({
 When disabled (or if the API call fails), falls back to estimation with a character-based heuristic (characters ÷ 4 for text, characters ÷ 2 for JSON).
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Enable the native token-counting API on the model:
+
+```rust
+use strands::models::anthropic::AnthropicModel;
+
+fn main() -> strands::Result<()> {
+    let model = AnthropicModel::builder()
+        .model_id("claude-sonnet-4-6")
+        .use_native_token_count(true)
+        .build()?;
+    let _ = model;
+    Ok(())
+}
+```
+
+The provider falls back to estimation if the API call fails.
+(( /tab "Rust" ))
+
 ## References
 
 -   [Python API](/docs/api/python/strands.models.model)
@@ -532,3 +781,7 @@ When disabled (or if the API call fails), falls back to estimation with a charac
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/models/anthropic.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/anthropic.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/anthropic/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/anthropic/mod.rs)

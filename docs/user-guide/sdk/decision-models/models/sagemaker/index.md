@@ -206,9 +206,7 @@ Beyond the [validation errors](/docs/user-guide/sdk/decision-models/questions/in
 | `botocore.exceptions.BotoCoreError``ModelError` | The call didn’t complete, such as a read timeout, a network failure, or missing credentials. |
 | `StructuredOutputException``ModelError` | The endpoint returned a response the decision model can’t read, such as an answer outside the question’s choices. |
 
-The throttling errors keep the SageMaker error as their cause.
-
-So do the context window errors. Read the error code from the cause's response.So does the generic ModelError. Check for the two specific errors first.
+The throttling errors keep the SageMaker error as their cause. So do the context window errors. Read the error code from the cause's response.So does the generic ModelError. Check for the two specific errors first.
 
 ## Related pages
 

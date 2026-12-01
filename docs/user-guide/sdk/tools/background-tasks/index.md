@@ -1,6 +1,6 @@
 Use background tasks when a tool takes time and the agent has other work it can do. The tool runs in the background, the agent receives a task ID, and its loop continues.
 
-Background tasks are disabled by default in the SDK. Enable them with the `background_tasks``backgroundTasks` option on `Agent`. [Strands harness](/docs/user-guide/harness/configure/background-tasks/index.md) enables them by default and always runs its `subagent` tool in the background.
+Background tasks are disabled by default in the SDK. Enable them with `background_tasks``backgroundTasks``.background_tasks(...)` option on `Agent`. [Strands harness](/docs/user-guide/harness/configure/background-tasks/index.md) enables them by default and always runs its `subagent` tool in the background.
 
 ## How it works
 
@@ -81,19 +81,64 @@ console.log(result.toString())
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Add the dependencies used by the Rust examples on this page:
+
+```bash
+cargo add strands
+cargo add serde_json
+cargo add tokio --features macros,rt-multi-thread,time
+```
+
+```rust
+use std::time::Duration;
+
+use strands::{Agent, ToolError, background_tasks::BackgroundTasksConfig, tool};
+
+#[tool(description = "Build an example sales report for a region.")]
+async fn build_report(region: String) -> Result<String, ToolError> {
+    tokio::time::sleep(Duration::from_secs(1)).await;
+    Ok(format!("Example report for {region}: revenue grew 12%."))
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = Agent::builder()
+        .tools([BuildReport])
+        .background_tasks(BackgroundTasksConfig {
+            always: Some(vec!["build_report".into()]),
+            never: Some(vec!["*".into()]),
+            max_concurrency: Some(2),
+            timeout: Some(Duration::from_secs(30)),
+            ..BackgroundTasksConfig::default()
+        })
+        .printer(false)
+        .build()?;
+    let result = agent
+        .invoke(
+            "Build the north region report. While it runs, outline three \
+             questions to ask about sales growth. Then summarize the report.",
+        )
+        .await?;
+    println!("{result}");
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
 ## Configure background tasks
 
-Set `background_tasks=True``backgroundTasks: true` to let the model choose background execution for all compatible tools. Pass a `BackgroundTasksConfig` object to choose tools, limits, and delivery behavior. Every option is optional; the defaults apply when you pass `True``true` or an empty object.
+Set `background_tasks=True``backgroundTasks: true``.background_tasks(true)` to let the model choose background execution for all compatible tools. Pass a `BackgroundTasksConfig` object to choose tools, limits, and delivery behavior. Every option is optional; the defaults apply when you pass `True``true``true` or an empty object.
 
 | Option | Default | Meaning |
 | --- | --- | --- |
 | `agentic` | `["*"]` (see note below) | The model chooses foreground or background execution for matching tools. |
 | `always` | `[]` | Matching tools run in the background. |
 | `never` | `[]` | Matching tools run in the foreground. |
-| `wait_for_completion``waitForCompletion` | `True``true` | Wait for outstanding tasks before returning. |
-| `max_concurrency``maxConcurrency` | `4` | Maximum simultaneous executions; a positive integer. |
-| `timeout` | No limit | Per-execution limit: seconds in Python, milliseconds in TypeScript. |
-| `manage_tool_name``manageToolName` | `strands_manage_background_task` | [Management tool](#inspect-and-manage-tasks) name. |
+| `wait_for_completion``waitForCompletion``wait_for_completion` | `True``true``true` | Wait for outstanding tasks before returning. |
+| `max_concurrency``maxConcurrency``max_concurrency` | `4` | Maximum simultaneous executions; a positive integer. |
+| `timeout` | No limit | Per-execution limit: seconds in Python, milliseconds in TypeScript and Rust. |
+| `manage_tool_name``manageToolName``manage_tool_name` | `strands_manage_background_task``strands_manage_background_task``manage_background_task` | [Management tool](#inspect-and-manage-tasks) name. |
 
 Omitted and empty lists behave differently
 
@@ -103,7 +148,7 @@ Omitted and empty lists behave differently
 
 `always` and `never` still apply. Tools that no policy matches run in the foreground.
 
-Each policy accepts tool instances, registered tool names, or the wildcard `"*"`. Exact matches take precedence over a wildcard. For example, `always` containing `build_report` plus `never` containing `"*"` backgrounds only the report tool. Putting the same selector in two policies is an error.
+Python and TypeScript policies accept tool instances, registered tool names, or the wildcard `"*"`. Rust policies accept registered tool names or the wildcard. Exact matches take precedence over a wildcard. For example, `always` containing `build_report` plus `never` containing `"*"` backgrounds only the report tool. Putting the same selector in two policies is an error.
 
 ### Tools eligible for model-selected execution
 
@@ -123,7 +168,7 @@ Don’t declare `_background_execution` on your own tools.
 
 Adding the flag requires an object input schema without a top-level `$ref`, `allOf`, `anyOf`, `oneOf`, `not`, `if`, `then`, or `else`. Naming an incompatible tool in `agentic` is an error; a wildcard match leaves it in the foreground.
 
-Some tools always stay in the foreground: the background-task management tool, structured-output tools, context-management tools, and agents configured with `delegate=True``delegate: true`. Don’t name them in `agentic` or `always`. The SDK rejects that configuration, or returns an error result for the call.
+Some tools always stay in the foreground: the background-task management tool, structured-output tools, context-management tools, and agents configured with `delegate=True``delegate: true``delegate: Some(true)`. Don’t name them in `agentic` or `always`. The SDK rejects that configuration, or returns an error result for the call.
 
 ### Concurrency and timeouts
 
@@ -131,9 +176,9 @@ Tasks beyond the concurrency limit wait in submission order. With two execution 
 
 > **Diagram:** Illustrative timeline with two execution slots and a four-second timeout. Tasks A and B start at zero seconds. Task C is queued while both slots are occupied. A completes at two seconds, so C starts then with its own four-second timeout. B times out at four seconds and fails. C completes at five seconds, after three seconds of execution; its two seconds in the queue did not count toward the timeout.
 
-A timeout produces `failed` with a `timeout` error. Python accepts any positive number of seconds; TypeScript requires a whole number of milliseconds no larger than `2_147_483_647`.
+A timeout produces `failed` with a `timeout` error. Python accepts any positive number of seconds. TypeScript and Rust require a positive whole number of milliseconds no larger than `2_147_483_647`; Rust expresses that value as a `Duration`.
 
-These limits apply to one agent’s background work. Tools still share the host process and its resources. Use asynchronous I/O for waiting operations; CPU-bound JavaScript still blocks the event loop.
+These limits apply to one agent’s background work. Tools still share the host process and its resources. Use asynchronous I/O for waiting operations; CPU-bound JavaScript still blocks the event loop, and CPU-bound Rust should use `tokio::task::spawn_blocking`.
 
 ## Task states
 
@@ -145,9 +190,9 @@ A task waits for a slot, runs, and reaches an outcome. An interrupt pauses it wi
 
 ## Inspect and manage tasks
 
-The default management tool, `strands_manage_background_task`, lets the model or your application list, inspect, and cancel tasks.
+The default management tool, `strands_manage_background_task` (`manage_background_task` in Rust), lets the model or your application list, inspect, and cancel tasks.
 
-| `mode` | `task_id``taskId` | Response content |
+| `mode` | `task_id``taskId``taskId` | Response content |
 | --- | --- | --- |
 | `list` | Not required. | A `tasks` array of task IDs, tool names, and statuses. |
 | `get` | Required. | Task metadata followed by available tool output. |
@@ -155,7 +200,7 @@ The default management tool, `strands_manage_background_task`, lets the model or
 
 Use the ID from the dispatch receipt or `list`. A `get` does not consume automatic delivery. After delivery, `get` or `cancel` for that ID returns an error result.
 
-Task metadata includes `task_id``taskId`, `tool_use_id``toolUseId`, `tool_name``toolName`, `status`, and creation and update timestamps. The task ID identifies the background work and differs from the original tool-use ID.
+Task metadata includes `task_id``taskId``taskId`, `tool_use_id``toolUseId``toolUseId`, `tool_name``toolName``toolName`, `status`, and creation and update timestamps. The task ID identifies the background work and differs from the original tool-use ID.
 
 ## Receive and inspect results
 
@@ -175,27 +220,23 @@ Failed tasks include an `error` with a `type` and `message`:
 
 | Error type | Cause |
 | --- | --- |
-| `tool_error``toolError` | A tool error result, including an exception raised by the tool. |
-| `execution_error``executionError` | An exception escaping the tool executor, such as a middleware failure. |
+| `tool_error``toolError``toolError` | A tool error result, including an exception raised by the tool. |
+| `execution_error``executionError``executionError` | An exception escaping the tool executor, such as a middleware failure. |
 | `timeout` | The execution exceeded its time limit. |
 
 Check the task’s `status` and `error`: a successful management-tool `get` can describe a failed task.
 
 ### Return while tasks are still running
 
-Set `wait_for_completion``waitForCompletion` to `False``false` for detached execution. The invocation returns when the agent finishes its turn, even with work outstanding. Ready results are still delivered during the invocation.
+Set `wait_for_completion``waitForCompletion``wait_for_completion` to `False``false``false` for detached execution. The invocation returns when the agent finishes its turn, even with work outstanding. Ready results are still delivered during the invocation.
 
-Task completion does not start another invocation. Invoke the same agent again, either with a new user request or with `await agent.invoke_async([])``await agent.invoke([])`. An empty invocation adds no user message. It delivers any ready results, then calls the model, whether or not a result was ready. Wait for the previous invocation to finish before starting another.
+Task completion does not start another invocation. Invoke the same agent again, either with a new user request or with `await agent.invoke_async([])``await agent.invoke([])``agent.invoke(Vec::<ContentBlock>::new()).await?`. An empty invocation adds no user message. It delivers any ready results, then calls the model, whether or not a result was ready. Wait for the previous invocation to finish before starting another.
 
 Keep the process alive while tasks run. In an asynchronous Python application, also keep the event loop the tool started on: closing that loop cancels the task.
 
 ### List, inspect, and cancel from your application
 
-This example starts a slow tool, inspects the tracked tasks, and cancels unfinished work. Direct management calls do not invoke the model. Setting
-
-`record_direct_tool_call=False``recordDirectToolCall: false`
-
-also keeps those calls out of the conversation.
+This example starts a slow tool, inspects the tracked tasks, and cancels unfinished work. Direct management calls do not invoke the model. Setting `record_direct_tool_call=False``recordDirectToolCall: false``record_direct_tool_call: Some(false)` also keeps those calls out of the conversation.
 
 (( tab "Python" ))
 ```python
@@ -306,7 +347,85 @@ console.log((await agent.invoke([])).toString())
 ```
 (( /tab "TypeScript" ))
 
-The task may finish before inspection, so an empty list is valid. Direct management calls with recording disabled are also allowed while an invocation is running. In Python, they are not allowed while the agent is paused on an interrupt; respond to the interrupt first.
+(( tab "Rust" ))
+```rust
+use std::time::Duration;
+
+use serde_json::json;
+use strands::{
+    Agent, ContentBlock, DirectToolCallOptions, ToolError, ToolResultContent,
+    background_tasks::BackgroundTasksConfig, tool,
+};
+
+#[tool(description = "Build an example sales report for a region.")]
+async fn build_report(region: String) -> Result<String, ToolError> {
+    tokio::time::sleep(Duration::from_secs(10)).await;
+    Ok(format!("Example report for {region}: revenue grew 12%."))
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = Agent::builder()
+        .tools([BuildReport])
+        .system_prompt("Report cancelled tasks without retrying them.")
+        .background_tasks(BackgroundTasksConfig {
+            always: Some(vec!["build_report".into()]),
+            never: Some(vec!["*".into()]),
+            wait_for_completion: Some(false),
+            ..BackgroundTasksConfig::default()
+        })
+        .printer(false)
+        .build()?;
+    agent
+        .invoke("Start the north region report and tell me it has started.")
+        .await?;
+
+    let options = DirectToolCallOptions {
+        record_direct_tool_call: Some(false),
+    };
+    let listing = agent
+        .tool("manage_background_task")
+        .invoke_with(json!({"mode": "list"}), options)
+        .await?;
+    let tasks = listing
+        .content
+        .iter()
+        .find_map(|content| match content {
+            ToolResultContent::Json(block) => block.json["tasks"].as_array(),
+            _ => None,
+        })
+        .cloned()
+        .unwrap_or_default();
+
+    for task in tasks {
+        let Some(task_id) = task["taskId"].as_str() else {
+            continue;
+        };
+        let details = agent
+            .tool("manage_background_task")
+            .invoke_with(json!({"mode": "get", "taskId": task_id}), options)
+            .await?;
+        println!("{details:?}");
+
+        if matches!(
+            task["status"].as_str(),
+            Some("queued" | "working" | "input_required")
+        ) {
+            agent
+                .tool("manage_background_task")
+                .invoke_with(json!({"mode": "cancel", "taskId": task_id}), options)
+                .await?;
+        }
+    }
+
+    let result = agent.invoke(Vec::<ContentBlock>::new()).await?;
+    println!("{result}");
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
+The task may finish before inspection, so an empty list is valid. Direct management calls with recording disabled are also allowed while an invocation is running in Python and TypeScript. In Python, they are not allowed while the agent is paused on an interrupt; respond to the interrupt first.
 
 ## Cancel background work
 
@@ -315,23 +434,23 @@ Choose whether to stop one task, all background work, or just the current invoca
 | Action | What stops |
 | --- | --- |
 | Management tool with `mode: "cancel"` and a task ID | That task. |
-| `agent.cancel()` | The current invocation; background tasks keep running. |
-| `agent.cancel(cancel_background_tasks=True)``agent.cancel({ cancelBackgroundTasks: true })` | The current invocation and all queued, working, or input-required tasks. |
+| `agent.cancel()``agent.cancel()``agent.cancel_handle().cancel(CancelOptions::default())` | The current invocation; background tasks keep running. |
+| `agent.cancel(cancel_background_tasks=True)``agent.cancel({ cancelBackgroundTasks: true })``agent.cancel_handle().cancel(CancelOptions::builder().cancel_background_tasks(true).build())` | The current invocation and all queued, working, or input-required tasks. |
 
-Cancellation records `cancelled` and signals the tool to stop. A blocking function or external operation may still continue. Tools must check `tool_context.cancel_signal``context.cancelSignal` or pass it to libraries that support cancellation. The signal is a `threading.Event``AbortSignal`.
+Cancellation records `cancelled` and signals the tool to stop. A blocking function or external operation may still continue. Tools must check `tool_context.cancel_signal``context.cancelSignal``context.cancel_signal()` or pass it to libraries that support cancellation. The signal is a `threading.Event``AbortSignal``CancelSignal`.
 
-On an idle agent, plain `agent.cancel()` cancels the next invocation in Python and has no effect in TypeScript. Cancelling background tasks leaves the next invocation alone. If an invocation was only waiting for background tasks, cancellation returns its existing turn result; outstanding results arrive on the next invocation. See [cancellation](/docs/user-guide/sdk/agents/agent-loop/index.md#cancellation) for the full contract.
+On an idle agent, plain `agent.cancel()``agent.cancel()``agent.cancel_handle().cancel(CancelOptions::default())` cancels the next invocation in Python and has no effect in TypeScript or Rust. Cancelling background tasks leaves the next invocation alone. If an invocation was only waiting for background tasks, cancellation returns its existing turn result; outstanding results arrive on the next invocation. See [cancellation](/docs/user-guide/sdk/agents/agent-loop/index.md#cancellation) for the full contract.
 
 ## Handle interrupts
 
-A background tool can request input through `tool_context.interrupt()``context.interrupt()`; execution middleware can also interrupt. Follow the [interrupt and resume flow](/docs/user-guide/sdk/interrupts/index.md) to supply a response for each interrupt.
+A background tool can request input through `tool_context.interrupt()``context.interrupt()``context.interrupt("approval")`; execution middleware can also interrupt. Follow the [interrupt and resume flow](/docs/user-guide/sdk/interrupts/index.md) to supply a response for each interrupt.
 
 The [state diagram](#task-states) shows the pause and retry. The tool runs again from the beginning with earlier responses available. Put irreversible side effects after approval, or make them safe to repeat.
 
 | Where the interrupt originates | Behavior |
 | --- | --- |
 | A before-tool hook | Approval happens in the foreground, before the task is submitted. |
-| A child agent wrapped with `Agent.as_tool()``Agent.asTool()`, or the [`subagent`](/docs/user-guide/sdk/tools/vended-tools/subagent/index.md) tool | The interrupt does not reach the parent. The task fails with an `execution_error``executionError` naming the interrupt. Keep the agent tool in the foreground if its child needs approval. |
+| A child agent wrapped with `Agent.as_tool()``Agent.asTool()``agent.as_tool(AgentAsToolOptions::default())`, or the [`subagent`](/docs/user-guide/sdk/tools/vended-tools/subagent/index.md) tool | In Python and TypeScript, the interrupt does not reach the parent: the task fails with an `execution_error``executionError``executionError` naming the interrupt. In Rust, a non-delegating agent tool follows the normal interrupt flow; an agent tool with `delegate: Some(true)` stays in the foreground. |
 
 ## Observe execution
 
@@ -343,7 +462,7 @@ Background tools use tool execution [middleware](/docs/user-guide/sdk/agents/mid
 | Tool completion | The after-tool hook, with the actual result rather than the dispatch receipt. |
 | Task status and finished results | The management tool. It cannot stream progress or send messages to running tasks. |
 
-Progress events are separate from the invocation’s event stream. In Python they go to the agent’s [callback handler](/docs/user-guide/sdk/streaming/callback-handlers/index.md); in TypeScript they fire `ToolStreamUpdateEvent` hooks. These callbacks can overlap, so account for concurrent updates to shared application state.
+Progress events are separate from the invocation’s event stream. In Python they go to the agent’s [callback handler](/docs/user-guide/sdk/streaming/callback-handlers/index.md); in TypeScript and Rust they fire `ToolStreamUpdateEvent` hooks. These callbacks can overlap, so account for concurrent updates to shared application state.
 
 ## Persist state and recover after a restart
 
@@ -385,3 +504,10 @@ Loading a snapshot is rejected while the agent tracks any background tasks, incl
 - [harness-sdk/strands-ts/src/background-tasks/background-tasks.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/background-tasks/background-tasks.ts)
 - [harness-sdk/strands-ts/src/background-tasks/types.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/background-tasks/types.ts)
 - [harness-sdk/strands-ts/src/background-tasks/in-process/manager.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/background-tasks/in-process/manager.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/background_tasks/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/background_tasks/mod.rs)
+- [harness-sdk/strands-rs/strands/src/background_tasks/plugin.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/background_tasks/plugin.rs)
+- [harness-sdk/strands-rs/strands/src/agent/tool_caller.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/tool_caller.rs)
+- [harness-sdk/strands-rs/strands/src/cancel.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/cancel.rs)

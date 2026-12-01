@@ -31,6 +31,17 @@ await agent.invoke("In /tmp/hello.txt, replace 'world' with 'Strands'.")
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::edit::edit;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder().tools([edit()]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 ## Related pages
 
 - [A2A Client](/docs/user-guide/sdk/tools/vended-tools/a2a-client/index.md) (1 shared tag)
@@ -54,3 +65,7 @@ await agent.invoke("In /tmp/hello.txt, replace 'world' with 'Strands'.")
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/edit/edit.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/edit/edit.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/edit.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/edit.rs)

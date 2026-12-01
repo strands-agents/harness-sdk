@@ -1,4 +1,4 @@
-Defined in: [src/types/messages.ts:818](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L818)
+Defined in: [src/types/messages.ts:860](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L860)
 
 Cache point block for prompt caching. Marks a position in a message or system prompt where caching should occur.
 
@@ -15,7 +15,7 @@ Cache point block for prompt caching. Marks a position in a message or system pr
 new CachePointBlock(data): CachePointBlock;
 ```
 
-Defined in: [src/types/messages.ts:835](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L835)
+Defined in: [src/types/messages.ts:877](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L877)
 
 #### Parameters
 
@@ -35,7 +35,7 @@ Defined in: [src/types/messages.ts:835](https://github.com/strands-agents/harnes
 readonly type: "cachePointBlock";
 ```
 
-Defined in: [src/types/messages.ts:822](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L822)
+Defined in: [src/types/messages.ts:864](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L864)
 
 Discriminator for cache point.
 
@@ -47,7 +47,7 @@ Discriminator for cache point.
 readonly cacheType: "default";
 ```
 
-Defined in: [src/types/messages.ts:827](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L827)
+Defined in: [src/types/messages.ts:869](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L869)
 
 The cache type. Currently only ‘default’ is supported.
 
@@ -63,7 +63,7 @@ The cache type. Currently only ‘default’ is supported.
 readonly ttl?: string;
 ```
 
-Defined in: [src/types/messages.ts:833](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L833)
+Defined in: [src/types/messages.ts:875](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L875)
 
 Optional TTL for the cache entry. See [CachePointBlockData.ttl](/docs/api/typescript/CachePointBlockData/index.md#ttl) for the provider-specific value space.
 
@@ -81,7 +81,7 @@ toJSON(): {
 };
 ```
 
-Defined in: [src/types/messages.ts:846](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L846)
+Defined in: [src/types/messages.ts:888](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L888)
 
 Serializes the CachePointBlock to a JSON-compatible ContentBlockData object. Called automatically by JSON.stringify().
 
@@ -95,7 +95,7 @@ Serializes the CachePointBlock to a JSON-compatible ContentBlockData object. Cal
 
 | Name | Type | Defined in |
 | --- | --- | --- |
-| `cachePoint` | [`CachePointBlockData`](/docs/api/typescript/CachePointBlockData/index.md) | [src/types/messages.ts:846](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L846) |
+| `cachePoint` | [`CachePointBlockData`](/docs/api/typescript/CachePointBlockData/index.md) | [src/types/messages.ts:888](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L888) |
 
 #### Implementation of
 
@@ -109,7 +109,7 @@ Serializes the CachePointBlock to a JSON-compatible ContentBlockData object. Cal
 static fromJSON(data): CachePointBlock;
 ```
 
-Defined in: [src/types/messages.ts:861](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L861)
+Defined in: [src/types/messages.ts:903](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L903)
 
 Creates a CachePointBlock instance from its wrapped data format.
 

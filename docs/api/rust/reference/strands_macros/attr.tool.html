@@ -1,0 +1,66 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Turns an `async fn` into a Strands tool."><title>tool in strands_macros - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../" data-static-root-path="../static.files/" data-current-crate="strands_macros" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0 (0ef1bc386 2026-11-09)" data-channel="1.100.0" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../static.files/favicon-044be391.svg"></head><body class="rustdoc attr"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">tool</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../strands_macros/index.html">strands_<wbr>macros</a><span class="version">0.0.0</span></h2></div><div class="sidebar-elems"><div id="rustdoc-modnav"></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="index.html">strands_macros</a></div><h1>Attribute Macro <span class="attr">tool</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../src/strands_macros/lib.rs.html#84-86">Source</a> </span></div><pre class="rust item-decl"><code>#[tool]</code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Turns an <code>async fn</code> into a Strands tool.</p>
+<p>The function stays callable as written. Next to it the macro generates a unit struct named
+after the function in PascalCase (<code>get_weather</code> becomes <code>GetWeather</code>) that implements
+<code>strands::Tool</code> and is <code>Clone</code>, <code>Copy</code>, <code>Default</code> and <code>Debug</code>.</p>
+<ul>
+<li><strong>Name.</strong> The model-facing name is the function name; <code>#[tool(name = "..")]</code> overrides it.
+Names are 1 to 64 ASCII letters, digits, <code>_</code> or <code>-</code>.</li>
+<li><strong>Description.</strong> The function’s doc comment up to its first section heading (<code># Errors</code>,
+<code># Examples</code>, …), trimmed, with paragraphs kept; <code>#[tool(description = "..")]</code> overrides it.
+A tool without either does not compile, since models need the description to pick tools.</li>
+<li><strong>Input.</strong> The parameters form the input schema, in order: each parameter’s doc comment is
+its <code>description</code>, <code>Option&lt;T&gt;</code> parameters are optional, and <code>#[serde(..)]</code> and
+<code>#[schemars(..)]</code> attributes on a parameter apply to its property. Parameter types implement
+<code>serde::Deserialize</code> and <code>schemars::JsonSchema</code>. The schema is normalized as
+<code>strands::tools::schema_for</code> does, computed once, and declares <code>additionalProperties: false</code>.
+The input is validated against it before the call; invalid input becomes an error result
+listing the violations, and unknown keys are ignored. A tool without parameters has the
+empty object schema and takes its input as given.</li>
+<li><strong>Context.</strong> One parameter of type <code>&amp;ToolContext</code> marked <code>#[tool(context)]</code> receives the
+call’s context; it is not part of the schema.</li>
+<li><strong>Return value.</strong> <code>Result&lt;T, E&gt;</code> with <code>E: Into&lt;ToolError&gt;</code> (any <code>std::error::Error</code>) or
+<code>E: Into&lt;BoxError&gt;</code> (<code>BoxError</code>, <code>String</code>, <code>&amp;str</code>, <code>anyhow::Error</code>), or a plain <code>T</code>. A
+<code>ToolResultBlock</code> is the result (answering this call’s tool use), a <code>Vec&lt;ToolResultContent&gt;</code>
+is the content of a successful result, and any other <code>T: Serialize</code> is shaped as
+<code>FunctionTool</code> shapes a callback’s value: a string becomes text, an object JSON content, and
+so on. An <code>Err</code> becomes an error result with the text <code>Error: &lt;message&gt;</code>, except an
+interrupt from <code>ctx.interrupt(..)?</code>, which pauses the agent.</li>
+<li><strong>Dependencies.</strong> The generated input struct uses the <code>serde</code> and <code>schemars</code> that strands
+re-exports. A parameter of a type of your own derives <code>serde::Deserialize</code> and
+<code>schemars::JsonSchema</code> itself, so add <code>serde</code> and <code>schemars = "1"</code> (the major version
+strands uses) to your <code>Cargo.toml</code>.</li>
+<li><strong>Paths.</strong> Generated code names <code>::strands</code>; a crate that re-exports strands sets
+<code>#[tool(crate = "path::to::strands")]</code>.</li>
+</ul>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>serde_json::json;
+<span class="kw">use </span>strands::{Tool, ToolContext, ToolError, tool};
+
+<span class="doccomment">/// Get the current weather for a city.
+</span><span class="attr">#[tool]
+</span><span class="kw">async fn </span>get_weather(
+    <span class="doccomment">/// City name, for example "Seattle".
+    </span>city: String,
+    <span class="doccomment">/// Days to forecast.
+    </span>days: <span class="prelude-ty">Option</span>&lt;u32&gt;,
+    <span class="attr">#[tool(context)] </span>ctx: <span class="kw-2">&amp;</span>ToolContext,
+) -&gt; <span class="prelude-ty">Result</span>&lt;String, ToolError&gt; {
+    <span class="kw">let _ </span>= ctx.tool_use();
+    <span class="prelude-val">Ok</span>(<span class="macro">format!</span>(<span class="string">"Sunny in {city} for {} days"</span>, days.unwrap_or(<span class="number">1</span>)))
+}
+
+<span class="kw">let </span>spec = GetWeather.tool_spec();
+<span class="macro">assert_eq!</span>(spec.name, <span class="string">"get_weather"</span>);
+<span class="macro">assert_eq!</span>(spec.description, <span class="string">"Get the current weather for a city."</span>);
+<span class="macro">assert_eq!</span>(
+    spec.input_schema,
+    <span class="prelude-val">Some</span>(<span class="macro">json!</span>({
+        <span class="string">"type"</span>: <span class="string">"object"</span>,
+        <span class="string">"properties"</span>: {
+            <span class="string">"city"</span>: {<span class="string">"type"</span>: <span class="string">"string"</span>, <span class="string">"description"</span>: <span class="string">"City name, for example \"Seattle\"."</span>},
+            <span class="string">"days"</span>: {<span class="string">"type"</span>: [<span class="string">"integer"</span>, <span class="string">"null"</span>], <span class="string">"description"</span>: <span class="string">"Days to forecast."</span>, <span class="string">"minimum"</span>: <span class="number">0</span>}
+        },
+        <span class="string">"required"</span>: [<span class="string">"city"</span>],
+        <span class="string">"additionalProperties"</span>: <span class="bool-val">false
+    </span>}))
+);</code></pre></div></div></details></section></div></main></body></html>

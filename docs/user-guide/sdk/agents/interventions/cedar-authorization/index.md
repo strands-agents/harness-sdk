@@ -1,4 +1,4 @@
-Cedar Authorization evaluates [Cedar](https://cedarpolicy.com) policies before each tool call, giving you declarative, identity-aware access control over agent behavior. It ships as a vended intervention handler in both the Python and TypeScript SDKs.
+Cedar Authorization evaluates [Cedar](https://cedarpolicy.com) policies before each tool call, giving you declarative, identity-aware access control over agent behavior. It ships as a vended intervention handler.
 
 ## How it works
 
@@ -19,6 +19,8 @@ The design is fail-closed: if principal identity cannot be resolved, all tool ca
 Permit specific tools and deny everything else:
 
 (( tab "Python" ))
+Schema generation uses `cedar-for-agents`:
+
 ```python
 from strands import Agent, tool
 from strands.vended_interventions.cedar import (
@@ -56,6 +58,8 @@ agent(
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+Schema generation uses `cedar-for-agents`:
+
 ```typescript
 import { Agent, tool } from '@strands-agents/sdk'
 import { CedarAuthorization } from '@strands-agents/sdk/vended-interventions/cedar'
@@ -91,11 +95,43 @@ await agent.invoke('Search for quarterly reports then delete record 42')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Create [`CedarAuthorization`](/docs/api/rust/reference/strands/vended_interventions/cedar/struct.CedarAuthorization.html) with a [`CedarAuthorizationConfig`](/docs/api/rust/reference/strands/vended_interventions/cedar/struct.CedarAuthorizationConfig.html).
+
+```rust
+use strands::vended_interventions::cedar::{
+    CedarAuthorization,
+    CedarAuthorizationConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let cedar = CedarAuthorization::new(CedarAuthorizationConfig {
+        policies: r#"
+            permit(
+                principal,
+                action == Action::"search",
+                resource
+            );
+        "#
+        .into(),
+        ..CedarAuthorizationConfig::default()
+    })?;
+    let agent = Agent::builder()
+        .interventions([cedar])
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Cedar uses default-deny semantics. Tools without a matching `permit` statement are automatically blocked.
 
 ## Role-based access control
 
-For multi-tenant agents where each request carries user identity, use `principal_resolver``principalResolver` to extract the principal from `invocation_state``invocationState` and `context_enricher``contextEnricher` to forward role information into Cedar context:
+For multi-tenant agents where each request carries user identity, use `principal_resolver``principalResolver``principal_resolver` to extract the principal from `invocation_state``invocationState``InvocationState` and `context_enricher``contextEnricher``context_enricher` to forward role information into Cedar context:
 
 (( tab "Python" ))
 ```python
@@ -219,7 +255,69 @@ await agent.invoke('Delete record 42', {
 ```
 (( /tab "TypeScript" ))
 
-When `principal_resolver``principalResolver` returns `None``undefined` (no identity found), the handler denies all tool calls for that request.
+(( tab "Rust" ))
+```rust
+use strands::agent::InvocationState;
+use strands::types::JsonObject;
+use strands::vended_interventions::cedar::{
+    CedarAuthorization,
+    CedarAuthorizationConfig,
+    ContextEnricher,
+    ContextEnricherInput,
+    PrincipalResolver,
+    TypeAndId,
+};
+
+#[derive(Clone)]
+struct UserId(String);
+
+#[derive(Clone)]
+struct UserRole(String);
+
+fn main() -> strands::Result<()> {
+    let resolver = PrincipalResolver::new(
+        |state: &InvocationState| {
+            Ok(
+                state
+                    .get::<UserId>()
+                    .map(|user| TypeAndId::new("User", user.0)),
+            )
+        },
+    );
+    let enricher = ContextEnricher::new(
+        |input: &ContextEnricherInput<'_>| {
+            let role = input
+                .invocation_state
+                .get::<UserRole>()
+                .map_or_else(|| "none".to_owned(), |role| role.0);
+            let mut session = JsonObject::new();
+            session.insert("role".into(), role.into());
+            Ok(session)
+        },
+    );
+    let cedar = CedarAuthorization::new(CedarAuthorizationConfig {
+        policies: r#"
+            permit(principal, action, resource)
+            when { context.session.role == "admin" };
+
+            permit(
+                principal,
+                action == Action::"search",
+                resource
+            ) when { context.session.role == "analyst" };
+        "#
+        .into(),
+        principal_resolver: Some(resolver),
+        context_enricher: Some(enricher),
+        ..CedarAuthorizationConfig::default()
+    })?;
+    let _ = cedar;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+When `principal_resolver``principalResolver``principal_resolver` returns `None``undefined``None` (no identity found), the handler denies all tool calls for that request.
 
 ## Rate limiting
 
@@ -308,7 +406,34 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
-Call counts persist with the agent’s state and survive session reloads. Only successful tool calls increment the counter. Counts are tracked per agent, so when several agents share one handler, each has its own budget. By default, the agents that the `subagent`, `swarm`, and `graph` tools create share the intervention handlers of the agent that calls the tool. A `call_count` limit therefore caps each agent rather than the whole delegation tree. To bound the total, also limit calls to these tools with `call_count`.
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::cedar::{
+    CedarAuthorization,
+    CedarAuthorizationConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let policy = r#"
+        permit(
+            principal,
+            action == Action::"search",
+            resource
+        ) when {
+            context.session.call_count <= 3
+        };
+    "#;
+    let cedar = CedarAuthorization::new(CedarAuthorizationConfig {
+        policies: policy.into(),
+        ..CedarAuthorizationConfig::default()
+    })?;
+    let _ = cedar;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+Call counts persist with the agent’s state and survive session reloads. Only successful tool calls increment the counter. Counts are tracked per agent, so when several agents share one handler, each has its own budget. By default, agents created through delegation tools share the intervention handlers of the agent that calls the tool. This includes `subagent` in every SDK and `swarm` or `graph` where those tools are available. A `call_count` limit therefore caps each agent rather than the whole delegation tree. To bound the total, also limit calls to the delegation tools you enable.
 
 ## Schema validation
 
@@ -416,11 +541,57 @@ const cedar = new CedarAuthorization({
 ```
 (( /tab "TypeScript" ))
 
-Schema validation integrates with the [`cedar-for-agents`](https://github.com/cedar-policy/cedar-for-agents) ecosystem via `@cedar-policy/mcp-schema-generator-wasm` (TypeScript) and `cedar-policy-mcp-schema-generator` (Python).
+(( tab "Rust" ))
+The handler generates the validation schema directly from `ToolDefinition` values. The tool schema is a JSON value:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+use serde_json::json;
+use strands::vended_interventions::cedar::{
+    CedarAuthorization,
+    CedarAuthorizationConfig,
+    ToolDefinition,
+};
+
+fn main() -> strands::Result<()> {
+    let search = ToolDefinition::new(
+        "search",
+        json!({
+            "type": "object",
+            "properties": {
+                "query": {"type": "string"}
+            },
+            "required": ["query"]
+        }),
+    );
+    let cedar = CedarAuthorization::new(CedarAuthorizationConfig {
+        policies: r#"
+            permit(
+                principal,
+                action == Action::"search",
+                resource
+            );
+        "#
+        .into(),
+        tools: Some(vec![search]),
+        ..CedarAuthorizationConfig::default()
+    })?;
+    let _ = cedar;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 ## Namespaced policies
 
 When using policy generators like [`cedar-agent-policy-builder`](https://github.com/cedar-policy/cedar-for-agents) that produce namespaced Cedar policies (e.g. `Agent::Action::"search"` instead of `Action::"search"`), set the `namespace` option to match:
+
+(( tab "Python" ))
+The `namespace` option is not available.
+(( /tab "Python" ))
 
 (( tab "TypeScript" ))
 ```typescript
@@ -461,6 +632,32 @@ await agent.invoke('Search for reports', {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::cedar::{
+    CedarAuthorization,
+    CedarAuthorizationConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let cedar = CedarAuthorization::new(CedarAuthorizationConfig {
+        policies: r#"
+            permit(
+                principal,
+                action == Agent::Action::"search",
+                resource
+            );
+        "#
+        .into(),
+        namespace: Some("Agent".into()),
+        ..CedarAuthorizationConfig::default()
+    })?;
+    let _ = cedar;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 When `namespace` is set:
 
 | Cedar concept | Unnamespaced (default) | Namespaced (`namespace: 'Agent'`) |
@@ -471,13 +668,9 @@ When `namespace` is set:
 
 Schema generation also uses the configured namespace, so `tools` and `namespace` work together correctly.
 
-Note
-
-The `namespace` option is currently available in the TypeScript SDK only. Python support is planned.
-
 ## Environment gating
 
-Block tools based on deployment context by forwarding environment metadata through `context_enricher``contextEnricher`:
+Block tools based on deployment context by forwarding environment metadata through `context_enricher``contextEnricher``context_enricher`:
 
 (( tab "Python" ))
 ```python
@@ -580,7 +773,50 @@ await agent.invoke('Deploy the service')
 ```
 (( /tab "TypeScript" ))
 
-Permit an allowlist of environments rather than denying `"production"`. An allowlist stays fail-closed: when `environment` is missing from `invocation_state``invocationState`, the enricher’s fallback value falls outside the permitted set and the call is denied. A rule that denies `"production"` instead would permit that call, along with any spelling the rule doesn’t match exactly: `"Production"`, `"prod"`, `"prod-us-east-1"`.
+(( tab "Rust" ))
+```rust
+use strands::types::JsonObject;
+use strands::vended_interventions::cedar::{
+    CedarAuthorization,
+    CedarAuthorizationConfig,
+    ContextEnricher,
+    ContextEnricherInput,
+};
+
+#[derive(Clone)]
+struct Environment(String);
+
+fn main() -> strands::Result<()> {
+    let enricher = ContextEnricher::new(
+        |input: &ContextEnricherInput<'_>| {
+            let environment = input
+                .invocation_state
+                .get::<Environment>()
+                .map_or_else(|| "missing".to_owned(), |value| value.0);
+            let mut session = JsonObject::new();
+            session.insert("environment".into(), environment.into());
+            Ok(session)
+        },
+    );
+    let cedar = CedarAuthorization::new(CedarAuthorizationConfig {
+        policies: r#"
+            permit(principal, action, resource) when {
+                ["dev", "staging"].contains(
+                    context.session.environment
+                )
+            };
+        "#
+        .into(),
+        context_enricher: Some(enricher),
+        ..CedarAuthorizationConfig::default()
+    })?;
+    let _ = cedar;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+Permit an allowlist of environments rather than denying `"production"`. An allowlist stays fail-closed: when `environment` is missing from `invocation_state``invocationState``InvocationState`, the enricher’s fallback value falls outside the permitted set and the call is denied. A rule that denies `"production"` instead would permit that call, along with any spelling the rule doesn’t match exactly.
 
 ## File-based policies
 
@@ -609,6 +845,25 @@ const cedar = new CedarAuthorization({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::cedar::{
+    CedarAuthorization,
+    CedarAuthorizationConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let cedar = CedarAuthorization::new(CedarAuthorizationConfig {
+        policies: "policies/agent.cedar".into(),
+        schema: Some("policies/agent.cedarschema".into()),
+        ..CedarAuthorizationConfig::default()
+    })?;
+    let _ = cedar;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 The handler reads and parses files at construction time. Invalid syntax throws immediately.
 
@@ -672,6 +927,24 @@ cedar.reload()
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_interventions::cedar::{
+    CedarAuthorization,
+    CedarAuthorizationConfig,
+};
+
+fn reload() -> strands::Result<()> {
+    let cedar = CedarAuthorization::new(CedarAuthorizationConfig {
+        policies: "policies/agent.cedar".into(),
+        ..CedarAuthorizationConfig::default()
+    })?;
+    cedar.reload()?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 `reload()` reads fresh policy, entity, and schema files, validates them, and atomically swaps the active policy set. If validation fails, the previous policies remain in effect and the method throws.
 
 ## Context structure
@@ -692,21 +965,21 @@ Every authorization request includes a structured context object:
 -   `context.input` contains the tool’s input arguments, accessible in policies via `context.input.fieldName`
 -   `context.session.hour_utc` is auto-populated with the current UTC hour (0-23)
 -   `context.session.call_count` tracks per-tool invocation count
--   Additional `context.session` fields come from your `context_enricher``contextEnricher`
+-   Additional `context.session` fields come from your `context_enricher``contextEnricher``context_enricher`
 
 ## Error handling
 
 Cedar engine failures (malformed policies, evaluation errors) are always fail-closed: the tool call is denied regardless of configuration.
 
-The `on_error``onError` option controls what happens when your user-supplied callbacks (`principal_resolver``principalResolver` or `context_enricher``contextEnricher`) raise an exception:
+The `on_error``onError``on_error` option controls what happens when your user-supplied callbacks (`principal_resolver``principalResolver``principal_resolver` or `context_enricher``contextEnricher``context_enricher`) raise an exception:
 
--   `'throw'` (default): re-raises the exception to the caller
--   `'deny'`: treats the callback failure as a denial (fail-closed)
--   `'proceed'`: allows the tool call despite the callback error (fail-open)
+-   `'throw'``'throw'``OnError::Throw` (default): re-raises the exception to the caller
+-   `'deny'``'deny'``OnError::Deny`: treats the callback failure as a denial (fail-closed)
+-   `'proceed'``'proceed'``OnError::Proceed`: allows the tool call despite the callback error (fail-open)
 
 Fail-open on callback errors
 
-With `'proceed'`, any exception from `principal_resolver``principalResolver` or `context_enricher``contextEnricher` lets the tool call run without a Cedar authorization check. Don’t use it when your agent relies on Cedar to enforce access. To block the tool call instead of failing the invocation, use `'deny'`.
+With `'proceed'``'proceed'``OnError::Proceed`, any exception from `principal_resolver``principalResolver``principal_resolver` or `context_enricher``contextEnricher``context_enricher` lets the tool call run without a Cedar authorization check. Don’t use it when your agent relies on Cedar to enforce access. To block the tool call instead of failing the invocation, use `'deny'``'deny'``OnError::Deny`.
 
 ## Installation
 
@@ -725,6 +998,12 @@ npm install @strands-agents/sdk
 
 Cedar support is included in the core package via `@cedar-policy/mcp-schema-generator-wasm`.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```bash
+cargo add strands --features cedar
+```
+(( /tab "Rust" ))
 
 ## Cedar policy syntax
 
@@ -753,3 +1032,7 @@ For the full policy language grammar, operators, and built-in functions, see the
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/vended-interventions/cedar/cedar.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-interventions/cedar/cedar.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_interventions/cedar/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_interventions/cedar/mod.rs)

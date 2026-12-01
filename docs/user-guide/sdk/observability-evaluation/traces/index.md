@@ -10,7 +10,7 @@ Traces in Strands provide a hierarchical view of your agent’s execution, allow
 4.  **Measure performance**: Identify bottlenecks and optimization opportunities
 5.  **Debug complex workflows**: Follow the exact path of execution through multiple cycles
 
-Each trace consists of multiple spans that represent different operations in your agent’s execution flow:
+Each trace consists of multiple spans that represent different operations in your agent’s execution flow. The following diagram shows the common hierarchy and attributes:
 
 ```plaintext
 +-------------------------------------------------------------------------------------+
@@ -35,7 +35,7 @@ Each trace consists of multiple spans that represent different operations in you
 |  | Cycle <cycle-id>                                                              |  |
 |  | - gen_ai.user.message: <formatted prompt>                                     |  |
 |  | - gen_ai.assistant.message: <formatted prompt>                                |  |
-|  | - event_loop.cycle_id: <cycle identifier>                                     |  |
+|  | - cycle identifier attribute (SDK-specific): <cycle identifier>               |  |
 |  | - gen_ai.event.end_time: <timestamp>                                          |  |
 |  | - gen_ai.choice                                                               |  |
 |  |   - tool.result: <tool result data>                                           |  |
@@ -68,11 +68,39 @@ Each trace consists of multiple spans that represent different operations in you
 |  |  | - gen_ai.tool.call.id: <tool use identifier>                          |    |  |
 |  |  | - gen_ai.event.end_time: <timestamp>                                  |    |  |
 |  |  | - gen_ai.choice: <tool execution result>                              |    |  |
-|  |  | - tool.status: <execution status>                                     |    |  |
+|  |  | - gen_ai.tool.status: <execution status>                              |    |  |
 |  |  +-----------------------------------------------------------------------+    |  |
 |  +-------------------------------------------------------------------------------+  |
 +-------------------------------------------------------------------------------------+
 ```
+
+(( tab "Python" ))
+The [captured attributes](#captured-attributes) tables list the exact exporter fields.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The [captured attributes](#captured-attributes) tables list the exact exporter fields.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The exporter uses these span names and attributes:
+
+```text
+invoke_agent <name>
+  gen_ai.operation.name = invoke_agent
+  gen_ai.agent.name, gen_ai.agent.id, gen_ai.request.model
+  execute_agent_loop_cycle
+    agent_loop.cycle_id
+    chat
+      gen_ai.operation.name = chat
+      gen_ai.request.model and token-usage attributes
+    execute_tool <tool>
+      gen_ai.operation.name = execute_tool
+      gen_ai.tool.name, gen_ai.tool.call.id, gen_ai.tool.status
+```
+
+`chat` spans do not include `gen_ai.agent.name`, and loop spans do not include `gen_ai.choice.*` fields. Prompt, message, and result content is recorded as OpenTelemetry events or operation-detail attributes on the corresponding agent, model, and tool spans, depending on the selected semantic conventions.
+(( /tab "Rust" ))
 
 ## OpenTelemetry Integration
 
@@ -104,6 +132,14 @@ To enable OTEL exporting, install the OpenTelemetry peer dependencies:
 npm install @opentelemetry/api @opentelemetry/sdk-trace-node @opentelemetry/sdk-trace-base @opentelemetry/resources @opentelemetry/exporter-trace-otlp-http
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Enable the `otel` feature, which includes the SDK’s OpenTelemetry providers and exporters:
+
+```shell
+cargo add strands --features otel
+```
+(( /tab "Rust" ))
 
 ### Environment Variables
 
@@ -208,6 +244,33 @@ const result = await agent.invoke('What can you help me with?')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Create tracer and meter providers, then install the tracer’s `tracing` layer:
+
+```rust
+use strands::telemetry::{
+    MeterConfig, TelemetryExporters, TracerConfig, setup_meter,
+    setup_tracer,
+};
+
+let exporters = TelemetryExporters {
+    otlp: true,
+    console: false,
+};
+let tracer = setup_tracer(TracerConfig {
+    exporters,
+    ..Default::default()
+})?;
+let meter = setup_meter(MeterConfig {
+    exporters,
+    ..Default::default()
+})?;
+tracer.try_init_subscriber()?;
+```
+
+Keep both guards for the lifetime of the program. They flush their providers when dropped.
+(( /tab "Rust" ))
+
 ## Trace Structure
 
 Strands creates a hierarchical trace structure that mirrors the execution of your agent:
@@ -231,7 +294,19 @@ Strands creates a hierarchical trace structure that mirrors the execution of you
 
 ## Captured Attributes
 
-Strands traces include rich attributes that provide context for each operation:
+Strands traces include rich attributes that provide context for each operation.
+
+(( tab "Python" ))
+The tables below list the exported attributes. Python uses `event_loop.cycle_id` for loop spans and `gen_ai.tool.status` for tool spans.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The tables below list the exported attributes. TypeScript uses `agent_loop.cycle_id` for loop spans and `gen_ai.tool.status` for tool spans.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Use the span and attribute summary above. In particular, the cycle key is `agent_loop.cycle_id` and the tool status key is `gen_ai.tool.status`.
+(( /tab "Rust" ))
 
 Cache-token attribute names
 
@@ -267,7 +342,7 @@ By default the agent span carries the total `gen_ai.usage.*` of the model calls 
 
 | Attribute | Description |
 | --- | --- |
-| `event_loop.cycle_id` | Unique identifier for the event loop cycle |
+| `event_loop.cycle_id``agent_loop.cycle_id``agent_loop.cycle_id` | Unique identifier for the event loop cycle |
 | `gen_ai.user.message` | The user’s initial prompt |
 | `gen_ai.assistant.message` | Formatted prompt for this event loop cycle |
 | `gen_ai.event.end_time` | When the cycle completed |
@@ -301,7 +376,7 @@ By default the agent span carries the total `gen_ai.usage.*` of the model calls 
 
 | Attribute | Description |
 | --- | --- |
-| `tool.status` | Execution status (success/error) |
+| `gen_ai.tool.status` | Execution status (success/error) |
 | `gen_ai.tool.name` | Name of the tool called |
 | `gen_ai.tool.call.id` | Unique identifier for the tool call |
 | `gen_ai.operation.name` | Gen-AI operation name |
@@ -368,6 +443,25 @@ setupTracer({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Enable the console exporter while developing:
+
+```rust
+use strands::telemetry::{
+    TelemetryExporters, TracerConfig, setup_tracer,
+};
+
+let tracer = setup_tracer(TracerConfig {
+    exporters: TelemetryExporters {
+        otlp: false,
+        console: true,
+    },
+    ..Default::default()
+})?;
+tracer.try_init_subscriber()?;
+```
+(( /tab "Rust" ))
+
 ## Advanced Configuration
 
 ### Sampling Control
@@ -417,6 +511,19 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Pass custom attributes through the agent builder:
+
+```rust
+let agent = strands::Agent::builder()
+    .trace_attributes([
+        ("session.id", "abc-1234"),
+        ("deployment.environment", "production"),
+    ])
+    .build()?;
+```
+(( /tab "Rust" ))
+
 ### Baggage Propagation
 
 Baggage attributes propagate key-value pairs across process boundaries via the W3C `baggage` header. Unlike trace attributes, baggage is not stamped onto spans by default. It travels through the OTel context and is available to downstream services.
@@ -451,6 +558,19 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Pass baggage values through the agent builder:
+
+```rust
+let agent = strands::Agent::builder()
+    .baggage_attributes([
+        ("tenant.id", "acme"),
+        ("deployment.environment", "production"),
+    ])
+    .build()?;
+```
+(( /tab "Rust" ))
+
 If you also want baggage recorded on spans, enable the baggage span processor. Pass a predicate (or a list of predicates) that takes a baggage key and returns true to record only matching entries.
 
 (( tab "Python" ))
@@ -481,6 +601,31 @@ setupTracer({
 
 Requires `npm install @opentelemetry/baggage-span-processor`. `baggageProcessor` is ignored when you pass your own `provider`.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Set a `BaggageProcessor` on `TracerConfig` and select the keys to copy:
+
+```rust
+use strands::telemetry::{
+    BaggageProcessor, TelemetryExporters, TracerConfig,
+    setup_tracer,
+};
+
+let tracer = setup_tracer(TracerConfig {
+    exporters: TelemetryExporters {
+        otlp: true,
+        console: false,
+    },
+    baggage_processor: Some(BaggageProcessor::predicate(|key| {
+        matches!(key, "tenant.id" | "deployment.environment")
+    })),
+    ..Default::default()
+})?;
+tracer.try_init_subscriber()?;
+```
+
+The processor is ignored when you provide your own tracer provider.
+(( /tab "Rust" ))
 
 Caution
 
@@ -518,14 +663,30 @@ span.end()
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Use the OpenTelemetry types re-exported by `strands` so their versions match the SDK:
+
+```rust
+use strands::telemetry::opentelemetry::KeyValue;
+use strands::telemetry::opentelemetry::trace::{
+    Span, Tracer,
+};
+
+let tracer = strands::telemetry::get_tracer();
+let mut span = tracer.start("my-custom-operation");
+span.set_attribute(KeyValue::new("custom.key", "value"));
+span.end();
+```
+(( /tab "Rust" ))
+
 Tip
 
-`trace.get_tracer()``getTracer()` uses the global tracer provider. When you use `StrandsTelemetry()``setupTracer()` without a custom provider, it’s automatically registered as global, so your custom spans use the same provider as the agent’s auto-instrumented spans.
+The `trace.get_tracer()``getTracer()``get_tracer()` helper uses the global tracer provider. When you use `StrandsTelemetry()``setupTracer()``setup_tracer()` without a custom provider, it is registered globally, so custom spans use the same provider as the agent’s auto-instrumented spans.
 
 ### Configuring the exporters from source code
 
 (( tab "Python" ))
-The `StrandsTelemetry().setup_console_exporter()` and `StrandsTelemetry().setup_otlp_exporter()` methods accept keyword arguments that are passed to OpenTelemetry’s [`ConsoleSpanExporter`](https://opentelemetry-python.readthedocs.io/en/latest/sdk/trace.export.html#opentelemetry.sdk.trace.export.ConsoleSpanExporter) and [`OTLPSpanExporter`](https://opentelemetry-python.readthedocs.io/en/latest/exporter/otlp/otlp.html#opentelemetry.exporter.otlp.proto.http.trace_exporter.OTLPSpanExporter) initializers, respectively. This allows you to save the log lines to a file or set up the OTLP endpoints from Python code:
+The `StrandsTelemetry().setup_console_exporter()` and `StrandsTelemetry().setup_otlp_exporter()` methods pass keyword arguments to OpenTelemetry’s [`ConsoleSpanExporter`](https://opentelemetry-python.readthedocs.io/en/latest/sdk/trace.export.html#opentelemetry.sdk.trace.export.ConsoleSpanExporter) and [`OTLPSpanExporter`](https://opentelemetry-python.readthedocs.io/en/latest/exporter/otlp/otlp.html#opentelemetry.exporter.otlp.proto.http.trace_exporter.OTLPSpanExporter) initializers. Use them to save log lines to a file or configure OTLP endpoints:
 
 ```python
 from os import linesep
@@ -585,6 +746,27 @@ setupTracer({ provider })
 
 For more information about the accepted arguments, refer to the [OpenTelemetry JS documentation](https://opentelemetry.io/docs/languages/js/).
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+`setup_tracer` reads the standard `OTEL_EXPORTER_OTLP_*` environment variables. Choose OTLP, console, or both in `TelemetryExporters`:
+
+```rust
+use strands::telemetry::{
+    TelemetryExporters, TracerConfig, setup_tracer,
+};
+
+let tracer = setup_tracer(TracerConfig {
+    exporters: TelemetryExporters {
+        otlp: true,
+        console: true,
+    },
+    ..Default::default()
+})?;
+tracer.try_init_subscriber()?;
+```
+
+For a custom exporter or endpoint configured entirely in code, build an OpenTelemetry `SdkTracerProvider` and pass it in `TracerConfig::provider`.
+(( /tab "Rust" ))
 
 ## Best Practices
 
@@ -666,6 +848,42 @@ console.log(response)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+This example exports spans to both OTLP and the console, records metrics, and keeps the guards alive until the agent shuts down:
+
+```rust
+use strands::telemetry::{
+    MeterConfig, TelemetryExporters, TracerConfig, setup_meter,
+    setup_tracer,
+};
+
+let exporters = TelemetryExporters {
+    otlp: true,
+    console: true,
+};
+let tracer = setup_tracer(TracerConfig {
+    exporters,
+    ..Default::default()
+})?;
+let _meter = setup_meter(MeterConfig {
+    exporters,
+    ..Default::default()
+})?;
+tracer.try_init_subscriber()?;
+
+let mut agent = strands::Agent::builder()
+    .name("researcher")
+    .trace_attributes([("application", "mars-research")])
+    .printer(false)
+    .build()?;
+let result = agent
+    .invoke("What is the atmosphere of Mars like?")
+    .await?;
+println!("{result}");
+agent.shutdown().await?;
+```
+(( /tab "Rust" ))
+
 ## Sending traces to CloudWatch X-ray
 
 There are several ways to send traces, metrics, and logs to CloudWatch. Please visit the following pages for more details and configurations:
@@ -695,3 +913,20 @@ Any OpenTelemetry-compatible backend works the same way: Strands does not requir
 - [Logging](/docs/user-guide/sdk/observability-evaluation/logs/index.md) (1 shared tag)
 - [Operating Agents in Production](/docs/user-guide/sdk/deploy/operating-agents-in-production/index.md) (1 shared tag)
 - [Root cause analysis](/docs/user-guide/evals-sdk/detectors/root_cause_analysis/index.md) (1 shared tag)
+
+
+## Implementation
+
+### Python
+
+- [harness-sdk/strands-py/src/strands/telemetry/tracer.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/telemetry/tracer.py)
+
+### TypeScript
+
+- [harness-sdk/strands-ts/src/telemetry/tracer.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/telemetry/tracer.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/telemetry/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/telemetry/mod.rs)
+- [harness-sdk/strands-rs/strands/src/telemetry/config.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/telemetry/config.rs)
+- [harness-sdk/strands-rs/strands/src/telemetry/tracer.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/telemetry/tracer.rs)

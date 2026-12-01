@@ -1,6 +1,28 @@
 An agent answers in text, which works when a person reads it. When your code needs to act on the answer, text is hard to parse. Structured output returns an object instead. You describe the fields you need in a schema, and the agent returns an object with those fields, validated against the schema.
 
-A schema lists each field’s name, type, and description. In Python, write it as a [Pydantic model](https://docs.pydantic.dev/latest/concepts/models/), which installs with `strands-agents`. In TypeScript, write it as a [Zod schema](https://zod.dev/) and install Zod with `npm install zod`.
+A schema lists each field’s name, type, and description:
+
+(( tab "Python" ))
+Write the schema as a [Pydantic model](https://docs.pydantic.dev/latest/concepts/models/). Pydantic installs with `strands-agents`.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Write the schema with [Zod](https://zod.dev/) and install it:
+
+```bash
+npm install zod
+```
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Derive `JsonSchema` and `Deserialize`:
+
+```bash
+cargo add schemars
+cargo add serde --features derive
+cargo add tokio --features macros,rt-multi-thread
+```
+(( /tab "Rust" ))
 
 ## Request structured output
 
@@ -88,6 +110,58 @@ console.log(`${ticket.priority} | ${ticket.category} | ${ticket.summary}`)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use strands::{Agent, InvokeOptions};
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Category {
+    Billing,
+    Bug,
+    Account,
+    Other,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Priority {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+/// Routing decision for one customer support message.
+struct TicketTriage {
+    /// The team that should handle the message
+    category: Category,
+    /// high when the customer is blocked or losing money
+    priority: Priority,
+    /// One sentence describing the problem
+    summary: String,
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = Agent::builder().printer(false).build()?;
+    let result = agent
+        .invoke_with(
+            "I was charged twice this month and need one of the charges refunded.",
+            InvokeOptions::default().structured_output_schema::<TicketTriage>(),
+        )
+        .await?;
+    let ticket: TicketTriage = result.structured_output()?;
+    let priority = format!("{:?}", ticket.priority).to_ascii_lowercase();
+    let category = format!("{:?}", ticket.category).to_ascii_lowercase();
+    println!("{priority} | {category} | {}", ticket.summary);
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
 Typical output:
 
 ```plaintext
@@ -96,9 +170,21 @@ high | billing | Customer was charged twice this month and is requesting a refun
 
 `TicketTriage` lists the fields the routing code needs. `category` and `priority` accept only fixed values, so the agent can only pick a team and a priority you’ve defined. The model reads each field description, so describe what a field means, not only its type.
 
-Pass the schema as `structured_output_model``structuredOutputSchema` and read the object from `result.structured_output``result.structuredOutput`. In Python, the object is an instance of your model. In TypeScript, cast it to the `z.infer` type.
+Pass the schema as `structured_output_model``structuredOutputSchema``InvokeOptions::structured_output_schema` and read the object from `result.structured_output``result.structuredOutput``result.structured_output()`.
 
-If the agent doesn’t return an object, the call raises `StructuredOutputException``StructuredOutputError`. `triage` catches it and returns a ticket in the `other` category for a person to review.
+(( tab "Python" ))
+The result is an instance of the Pydantic model.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Cast the result to the schema’s `z.infer` type.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The method deserializes the result into your target type.
+(( /tab "Rust" ))
+
+If the agent doesn’t return an object, the call raises `StructuredOutputException``StructuredOutputError``StructuredOutputError`. Handle it where your application can route the request to a fallback.
 
 Invalid field values don’t raise. Strands sends the validation errors back to the agent, and the agent corrects them.
 
@@ -179,6 +265,65 @@ Typical output:
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+This tool returns JSON, so add `serde_json`:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use serde_json::json;
+use strands::{Agent, InvokeOptions, ToolError, tool};
+
+#[tool(description = "Look up a customer's name and plan by email address.")]
+async fn lookup_customer(email: String) -> Result<serde_json::Value, ToolError> {
+    Ok(match email.as_str() {
+        "dana@example.com" => json!({"name": "Dana Ruiz", "plan": "enterprise"}),
+        _ => json!({"name": "unknown", "plan": "free"}),
+    })
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Plan {
+    Free,
+    Pro,
+    Enterprise,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+#[serde(rename_all = "lowercase")]
+enum Priority {
+    Low,
+    Medium,
+    High,
+}
+
+#[derive(Debug, Deserialize, JsonSchema)]
+struct CustomerTicket {
+    customer_name: String,
+    plan: Plan,
+    priority: Priority,
+}
+
+async fn classify() -> strands::Result<CustomerTicket> {
+    let mut agent = Agent::builder().tools([LookupCustomer]).printer(false).build()?;
+    let result = agent
+        .invoke_with(
+            "From dana@example.com: our dashboard has been down for an hour.",
+            InvokeOptions::default().structured_output_schema::<CustomerTicket>(),
+        )
+        .await?;
+    let ticket = result.structured_output()?;
+    agent.shutdown().await?;
+    Ok(ticket)
+}
+```
+(( /tab "Rust" ))
+
 ## Extract from a conversation
 
 A schema applies only to the call that passes it, so earlier turns return text as usual. The agent fills the fields from the whole conversation:
@@ -235,6 +380,37 @@ for (const step of escalation.stepsTried) {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use strands::{Agent, InvokeOptions};
+
+#[derive(Deserialize, JsonSchema)]
+struct Escalation {
+    problem: String,
+    steps_tried: Vec<String>,
+}
+
+async fn summarize() -> strands::Result<Escalation> {
+    let mut agent = Agent::builder().printer(false).build()?;
+    agent.invoke("Hi, I can't log in to my account.").await?;
+    agent
+        .invoke("I reset my password twice, and the reset email never arrives.")
+        .await?;
+    let result = agent
+        .invoke_with(
+            "Summarize this conversation for the escalation team.",
+            InvokeOptions::default().structured_output_schema::<Escalation>(),
+        )
+        .await?;
+    let escalation = result.structured_output()?;
+    agent.shutdown().await?;
+    Ok(escalation)
+}
+```
+(( /tab "Rust" ))
+
 Typical output:
 
 ```plaintext
@@ -245,9 +421,11 @@ The user is unable to log in and is not receiving password reset emails.
 
 ## Stream the response
 
-Pass the schema to a stream the same way. Text arrives in chunks as the model writes it, and the object arrives once, on the final result:
+Pass the schema to a stream the same way. The object arrives once, on the final result:
 
 (( tab "Python" ))
+This example prints text chunks as they arrive, then reads the object from the final result:
+
 ```python
 import asyncio
 
@@ -275,9 +453,18 @@ async def main():
 
 asyncio.run(main())
 ```
+
+Typical output:
+
+```text
+I'd be happy to help draft a reply apologizing for a delayed refund!
+Subject: Apology for Your Delayed Refund
+```
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+This example prints text chunks as they arrive, then reads the object from the final result:
+
 ```typescript
 import { Agent } from '@strands-agents/sdk'
 import { z } from 'zod'
@@ -307,14 +494,61 @@ for await (const event of stream) {
   }
 }
 ```
-(( /tab "TypeScript" ))
 
 Typical output:
 
-```plaintext
+```text
 I'd be happy to help draft a reply apologizing for a delayed refund!
 Subject: Apology for Your Delayed Refund
 ```
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+This example reads the completed object from the final `AgentResult` event. The stream extension trait comes from `futures`:
+
+```bash
+cargo add futures
+```
+
+```rust
+use futures::StreamExt;
+use schemars::JsonSchema;
+use serde::Deserialize;
+use strands::{Agent, AgentStreamEvent, InvokeOptions};
+
+#[derive(Deserialize, JsonSchema)]
+struct ReplyDraft {
+    subject: String,
+    body: String,
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = Agent::builder().printer(false).build()?;
+    {
+        let options =
+            InvokeOptions::default().structured_output_schema::<ReplyDraft>();
+        let prompt = "Draft a reply apologizing for a delayed refund.";
+        let mut stream = agent.stream_with(prompt, options);
+        while let Some(event) = stream.next().await {
+            if let AgentStreamEvent::AgentResult(result) = event? {
+                let draft: ReplyDraft = result.structured_output()?;
+                println!("Subject: {}", draft.subject);
+                println!("{}", draft.body);
+            }
+        }
+    }
+    agent.shutdown().await
+}
+```
+
+Typical output:
+
+```text
+Subject: Apology for Your Delayed Refund
+We're sorry your refund was delayed and appreciate your patience.
+```
+(( /tab "Rust" ))
 
 ## Next steps
 
@@ -341,3 +575,8 @@ Subject: Apology for Your Delayed Refund
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/agent/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent.rs)
+- [harness-sdk/strands-rs/strands/src/tools/structured_output_tool.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/structured_output_tool.rs)

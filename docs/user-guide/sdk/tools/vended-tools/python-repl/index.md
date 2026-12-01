@@ -1,6 +1,6 @@
 Runs model-generated Python through the agent’s [sandbox](/docs/user-guide/sdk/sandbox/index.md) by calling `sandbox.execute_code(code, "python3")` (`sandbox.executeCode(code, 'python3')` in TypeScript). It returns `output` (stdout), `error` (stderr, including tracebacks), and `exit_code`. Each call runs in a fresh interpreter, so variables, imports, and definitions do not persist across calls. Files written to the sandbox filesystem do persist, so the model can checkpoint intermediate results to disk and load them in a later call.
 
-*Supported in: Node.js on Unix/Linux/macOS (TypeScript), Python.*
+*Supported in: Node.js on Unix/Linux/macOS (TypeScript), Python, and Rust.*
 
 Security Warning
 
@@ -27,6 +27,20 @@ agent = Agent(tools=[python_repl])
 agent("Use python_repl to compute the first 10 Fibonacci numbers and print them.")
 ```
 (( /tab "Python" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::python_repl::python_repl;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .tools([python_repl()])
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
 
 **Bound sandbox or custom interpreter:**
 
@@ -57,6 +71,25 @@ agent = Agent(tools=[python_repl])
 ```
 (( /tab "Python" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::python_repl::{
+    make_python_repl,
+    MakePythonReplOptions,
+};
+
+fn agent() -> strands::Result<Agent> {
+    let python = make_python_repl(
+        MakePythonReplOptions::builder()
+            .language("python3.12")
+            .build(),
+    )?;
+    Agent::builder().tools([python]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 [Full API reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/python-repl/README.md)
 
 ## Related pages
@@ -82,3 +115,7 @@ agent = Agent(tools=[python_repl])
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/python_repl/python_repl.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/python_repl/python_repl.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/python_repl.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/python_repl.rs)

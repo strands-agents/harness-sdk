@@ -1,4 +1,4 @@
-Defined in: [src/types/messages.ts:1328](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1328)
+Defined in: [src/types/messages.ts:1370](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1370)
 
 Text the app adds to a user turn, such as a reminder, kept apart from the user’s own words so readers of `agent.messages` can skip it. `ContextInjector` writes its text as injected blocks. It belongs in a user message, after the existing content; in any other message it is left out.
 
@@ -27,7 +27,7 @@ const message = new Message({
 new InjectedBlock(data): InjectedBlock;
 ```
 
-Defined in: [src/types/messages.ts:1339](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1339)
+Defined in: [src/types/messages.ts:1381](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1381)
 
 #### Parameters
 
@@ -47,7 +47,7 @@ Defined in: [src/types/messages.ts:1339](https://github.com/strands-agents/harne
 readonly type: "injectedBlock";
 ```
 
-Defined in: [src/types/messages.ts:1332](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1332)
+Defined in: [src/types/messages.ts:1374](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1374)
 
 Discriminator for injected content.
 
@@ -59,7 +59,7 @@ Discriminator for injected content.
 readonly injected: InjectedBlockData;
 ```
 
-Defined in: [src/types/messages.ts:1337](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1337)
+Defined in: [src/types/messages.ts:1379](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1379)
 
 The injected data: the text the app adds to the user turn and the component that added it.
 
@@ -73,7 +73,7 @@ toJSON(): {
 };
 ```
 
-Defined in: [src/types/messages.ts:1347](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1347)
+Defined in: [src/types/messages.ts:1389](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1389)
 
 Serializes the InjectedBlock to a JSON-compatible ContentBlockData object. Called automatically by JSON.stringify().
 
@@ -87,7 +87,7 @@ Serializes the InjectedBlock to a JSON-compatible ContentBlockData object. Calle
 
 | Name | Type | Defined in |
 | --- | --- | --- |
-| `injected` | [`InjectedBlockData`](/docs/api/typescript/InjectedBlockData/index.md) | [src/types/messages.ts:1347](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1347) |
+| `injected` | [`InjectedBlockData`](/docs/api/typescript/InjectedBlockData/index.md) | [src/types/messages.ts:1389](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1389) |
 
 #### Implementation of
 
@@ -101,7 +101,7 @@ Serializes the InjectedBlock to a JSON-compatible ContentBlockData object. Calle
 static fromJSON(data): InjectedBlock;
 ```
 
-Defined in: [src/types/messages.ts:1357](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1357)
+Defined in: [src/types/messages.ts:1399](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1399)
 
 Creates an InjectedBlock instance from its wrapped data format.
 

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["DEFAULT_WRITE_DESCRIPTION"],"fn":["make_write","write"],"struct":["MakeWriteOptions","MakeWriteOptionsBuilder"]};

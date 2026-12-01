@@ -38,7 +38,24 @@ console.log(agent.messages) // Shows all messages exchanged so far
 ```
 (( /tab "TypeScript" ))
 
-`agent.messages` contains every user and assistant message, including tool calls and tool results. It’s the primary way to inspect what happened in a conversation.
+(( tab "Rust" ))
+The Rust examples on this page use `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+async fn run() -> strands::Result<()> {
+    let mut agent = strands::Agent::builder().build()?;
+    agent.invoke("Hello!").await?;
+    println!("{:?}", agent.messages());
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+The `agent.messages``agent.messages``agent.messages()` collection contains every user and assistant message, including tool calls and tool results. It is the primary way to inspect what happened in a conversation.
 
 Initialize an agent with existing messages to continue a prior conversation or pre-fill its context:
 
@@ -71,6 +88,22 @@ const agent = new Agent({
 await agent.invoke("What's my name?")
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::{Agent, Message};
+
+async fn continue_conversation() -> strands::Result<()> {
+    let messages = vec![
+        Message::user("Hello, my name is Strands!"),
+        Message::assistant("Hi there! How can I help you today?"),
+    ];
+    let mut agent = Agent::builder().messages(messages).build()?;
+    agent.invoke("What's my name?").await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 Strands manages conversation history for you. It:
 
@@ -122,6 +155,38 @@ console.log(agent.messages.length === recordedMessageCount) // true
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_tools::notebook::notebook;
+use strands::{Agent, DirectToolCallOptions};
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().tools([notebook()]).build()?;
+    agent
+        .tool("notebook")
+        .invoke(serde_json::json!({
+            "mode": "create",
+            "name": "ideas",
+            "new_str": "# Project ideas"
+        }))
+        .await?;
+    agent
+        .tool("notebook")
+        .invoke_with(
+            serde_json::json!({"mode": "list"}),
+            DirectToolCallOptions {
+                record_direct_tool_call: Some(false),
+            },
+        )
+        .await?;
+    println!("{:?}", agent.messages());
+    Ok(())
+}
+```
+
+The first direct call is recorded. The second passes `record_direct_tool_call: Some(false)`, so it is not.
+(( /tab "Rust" ))
+
 ### Conversation Manager
 
 A conversation manager keeps the history within the model’s context window. The default, [`SlidingWindowConversationManager`](/docs/api/python/strands.agent.conversation_manager.sliding_window_conversation_manager#SlidingWindowConversationManager), keeps recent messages and drops older ones when the window fills:
@@ -156,6 +221,21 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::conversation_manager::{SlidingWindowConversationManager, SlidingWindowConversationManagerConfig};
+
+fn agent() -> strands::Result<Agent> {
+    let manager = SlidingWindowConversationManager::new(SlidingWindowConversationManagerConfig {
+        window_size: Some(10),
+        ..Default::default()
+    })?;
+    Agent::builder().conversation_manager(manager).build()
+}
+```
+(( /tab "Rust" ))
 
 The sliding window conversation manager:
 
@@ -221,6 +301,28 @@ agent.appState.delete('last_action')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{Agent, JsonObject};
+
+fn agent_state() -> strands::Result<()> {
+    let initial: JsonObject = serde_json::from_value(serde_json::json!({
+        "user_preferences": {"theme": "dark"},
+        "session_count": 0
+    }))?;
+    let agent = Agent::builder().app_state(initial).build()?;
+
+    let preferences = agent.app_state().get_value("user_preferences");
+    println!("{preferences:?}");
+    agent.app_state().set("last_action", "login")?;
+    agent.app_state().set("session_count", 1)?;
+    println!("{:?}", agent.app_state().get_all());
+    agent.app_state().delete("last_action");
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ### State Validation and Safety
 
 Agent state enforces JSON serialization validation to ensure data can be persisted and restored:
@@ -267,6 +369,24 @@ try {
 }
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+fn validated(agent: &strands::Agent) -> strands::Result<()> {
+    agent.app_state().set("string_value", "hello")?;
+    agent.app_state().set("number_value", 42)?;
+    agent.app_state().set("boolean_value", true)?;
+    agent.app_state().set("list_value", [1, 2, 3])?;
+    agent
+        .app_state()
+        .set("dict_value", serde_json::json!({"nested": "data"}))?;
+    agent.app_state().set("null_value", serde_json::Value::Null)?;
+    Ok(())
+}
+```
+
+`StateStore::set()` accepts values that implement `Serialize`. Types that do not implement it are rejected by the compiler; serialization failures return an error without changing the stored value.
+(( /tab "Rust" ))
 
 ### Using State in Tools
 
@@ -368,9 +488,41 @@ console.log(`Last action: ${agent.appState.get('last_action')}`)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{Agent, ToolContext, tool, tool_list};
+
+#[tool(description = "Track user actions in agent state")]
+async fn track_user_action(
+    #[tool(context)] context: &ToolContext,
+    action: String,
+) -> Result<String, strands::ToolError> {
+    let state = context.agent().app_state();
+    state.update("action_count", |count: Option<u32>| count.unwrap_or_default() + 1)?;
+    state.set("last_action", &action)?;
+    let count = state.get::<u32>("action_count")?.unwrap_or_default();
+    Ok(format!("Action '{action}' recorded. Total actions: {count}",))
+}
+
+#[tool(description = "Get user statistics from agent state")]
+async fn get_user_stats(#[tool(context)] context: &ToolContext) -> Result<String, strands::ToolError> {
+    let state = context.agent().app_state();
+    let count = state.get::<u32>("action_count")?.unwrap_or_default();
+    let last = state.get::<String>("last_action")?.unwrap_or_else(|| "none".into());
+    Ok(format!("Actions performed: {count}, Last action: {last}",))
+}
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .tools(tool_list![TrackUserAction, GetUserStats])
+        .build()
+}
+```
+(( /tab "Rust" ))
+
 ## Invocation State
 
-Each agent interaction maintains an invocation state dictionary that persists across the agent loop cycles and is **not** included in the agent’s context:
+Each agent interaction maintains invocation state that persists across the agent loop cycles and is **not** included in the agent’s context:
 
 (( tab "Python" ))
 ```python
@@ -406,13 +558,65 @@ console.log(result.invocationState)
 ```
 (( /tab "TypeScript" ))
 
-Invocation state (`invocation_state``invocationState`):
+(( tab "Rust" ))
+Invocation state is a typed map. Store one cloneable, thread-safe value per type and read it from hooks or tools:
 
--   Comes from the `invocation_state``invocationState` argument you pass to the invocation, and defaults to `{}` when omitted
+```rust
+use strands::{Agent, InvocationState, InvokeOptions, ToolContext, tool};
+
+#[derive(Clone)]
+struct RequestContext {
+    request_id: String,
+    user_id: String,
+}
+
+#[tool(description = "Return the user ID carried in the invocation state.")]
+async fn whoami(#[tool(context)] context: &ToolContext) -> String {
+    context.invocation_state().get::<RequestContext>().map_or_else(
+        || "Current user: unknown".into(),
+        |request| format!("Current user: {}, request: {}", request.user_id, request.request_id,),
+    )
+}
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().tools([Whoami]).build()?;
+    let state = InvocationState::new();
+    state.insert(RequestContext {
+        request_id: "r-42".into(),
+        user_id: "u-1".into(),
+    });
+    agent
+        .invoke_with(
+            "Who am I?",
+            InvokeOptions {
+                invocation_state: Some(state),
+                ..Default::default()
+            },
+        )
+        .await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+Invocation state (`invocation_state``invocationState``InvocationState`):
+
+-   Comes from the `invocation_state``invocationState``InvokeOptions::invocation_state` option you pass to the invocation and is empty when omitted
 -   Persists through the recursive agent loop cycles within a single invocation
 -   Is shared by reference across all hook events and tools, so mutations are visible to later hooks and tools in the same invocation
--   Surfaces on the result: TypeScript returns the full invocation state as `result.invocationState`; Python returns its `request_state` slot as `result.state`
 -   Is **not** included in the agent’s model context
+
+(( tab "Python" ))
+If invocation state contains a `request_state` entry, that entry surfaces as `result.state`.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The full invocation state surfaces as `result.invocationState`.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The full invocation state is available from `result.invocation_state()`.
+(( /tab "Rust" ))
 
 ## Persisting State Across Sessions
 
@@ -438,3 +642,8 @@ For automatic persistence of agent state and conversation history across applica
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/agent/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/state_store.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/state_store.rs)
+- [harness-sdk/strands-rs/strands/src/agent/invocation_state.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/invocation_state.rs)

@@ -226,6 +226,95 @@ agent.addHook(BeforeToolsEvent, (event) => {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The Rust examples on this page use `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+Both `BeforeToolCallEvent` and `BeforeToolsEvent` expose `interrupt()`. The first scopes approval to one tool call; the second pauses the whole batch.
+
+```rust
+use serde_json::json;
+use strands::hooks::{BeforeToolCallEvent, BeforeToolsEvent};
+use strands::{Agent, ContentBlock, InterruptParams, InterruptResponse, StopReason, tool};
+
+#[tool(description = "Delete files at the given paths")]
+async fn delete_files(paths: Vec<String>) -> bool {
+    !paths.is_empty()
+}
+
+#[tool(description = "Inspect files at the given paths")]
+async fn inspect_files(paths: Vec<String>) -> Vec<String> {
+    paths
+}
+
+fn with_per_tool_approval() -> strands::Result<Agent> {
+    let agent = Agent::builder()
+        .system_prompt("You delete files older than 5 days")
+        .tools(strands::tool_list![DeleteFiles, InspectFiles,])
+        .build()?;
+    agent.add_hook(|event: &mut BeforeToolCallEvent| {
+        if event.tool_use().name != "delete_files" {
+            return;
+        }
+        let paths = event.tool_use().input["paths"].clone();
+        let params = InterruptParams::new("myapp-approval").with_reason(json!({"paths": paths}));
+        if let Ok(answer) = event.interrupt(params)
+            && answer != json!("y")
+        {
+            event.set_cancel("User denied permission to delete files");
+        }
+    });
+    Ok(agent)
+}
+
+fn with_batch_approval() -> strands::Result<Agent> {
+    let agent = Agent::builder()
+        .system_prompt("You delete files older than 5 days")
+        .tools([DeleteFiles])
+        .build()?;
+    agent.add_hook(|event: &mut BeforeToolsEvent<'_>| {
+        let tools: Vec<String> = event
+            .message()
+            .content
+            .iter()
+            .filter_map(|block| match block {
+                ContentBlock::ToolUse(tool) if tool.name == "delete_files" => Some(tool.name.clone()),
+                _ => None,
+            })
+            .collect();
+        if tools.is_empty() {
+            return;
+        }
+        let params = InterruptParams::new("myapp-batch-approval").with_reason(json!({"tools": tools}));
+        if let Ok(answer) = event.interrupt(params)
+            && answer != json!("y")
+        {
+            event.set_cancel("Batch cancelled by user");
+        }
+    });
+    Ok(agent)
+}
+
+async fn run() -> strands::Result<()> {
+    let mut agent = with_per_tool_approval()?;
+    let mut result = agent.invoke(r#"paths=<["a/b/c.txt","d/e/f.txt"]>"#).await?;
+    while result.stop_reason() == StopReason::Interrupt {
+        let responses = result
+            .interrupts()
+            .iter()
+            .map(|interrupt| InterruptResponse::new(interrupt.id.clone(), "y"))
+            .collect::<Vec<_>>();
+        result = agent.invoke(responses).await?;
+    }
+    println!("{result}");
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ### Components
 
 Interrupts in Strands are comprised of the following components:
@@ -259,6 +348,13 @@ For additional details on each of these components, refer to the [Python API Ref
     -   Pass an array of these to `agent.invoke()` to resume. Each response is keyed by the interrupt’s `id` and will be returned from the associated `interrupt()` call when the tool/hook re-executes. The `response` must be JSON-serializable.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+-   `BeforeToolCallEvent::interrupt()` and `BeforeToolsEvent::interrupt()` raise named interrupts with optional JSON reasons.
+-   `AgentResult::stop_reason()` returns `StopReason::Interrupt`, and `AgentResult::interrupts()` returns the pending interrupts.
+-   Resume with a `Vec<InterruptResponse>`. Each response is keyed by interrupt id and returned from the matching `interrupt()` call when the hook runs again.
+-   `set_cancel()` rejects one tool call or the whole batch after a response.
+(( /tab "Rust" ))
+
 ### Rules
 
 Strands enforces the following rules for interrupts:
@@ -285,6 +381,14 @@ Strands enforces the following rules for interrupts:
 -   When an interrupt fires mid-batch, completed tool results are preserved so the agent skips the model call on resume and only executes remaining tools
 -   Both assistant and tool result messages are appended only after tool execution completes, preventing dangling `toolUse` blocks without matching results
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+-   Every callback on the interrupted event still runs and may raise an interrupt.
+-   A callback may raise several uniquely named interrupts. The result returns all pending interrupts together.
+-   A per-tool interrupt prevents that tool’s `AfterToolCallEvent`, while `AfterToolsEvent` still fires for the cycle.
+-   Completed tool results are preserved. On resume, the loop runs only the remaining tools before returning to the model.
+-   A batch interrupt runs before any tool or per-tool callback in that batch.
+(( /tab "Rust" ))
 
 ## Tools
 
@@ -374,6 +478,31 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The tool receives a `ToolContext`. Propagate the `InterruptError` with `?` so the agent loop can pause and resume the tool:
+
+```rust
+use serde_json::json;
+use strands::{Agent, InterruptParams, ToolContext, ToolError, tool};
+
+#[tool(description = "Delete files at the given paths")]
+async fn delete_files(#[tool(context)] context: &ToolContext, paths: Vec<String>) -> Result<bool, ToolError> {
+    let approval =
+        context.interrupt(InterruptParams::new("myapp-approval").with_reason(json!({"paths": paths})))?;
+    Ok(approval == json!("y"))
+}
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .system_prompt("You delete files older than 5 days")
+        .tools([DeleteFiles])
+        .build()
+}
+```
+
+Direct tool calls return an error result when a tool tries to interrupt.
+(( /tab "Rust" ))
+
 ### Components
 
 Tool interrupts work like hook interrupts, with two differences: tools receive `context` instead of `event`, and interrupt names need only be unique within a tool definition rather than across all hooks on an event. For more on tool context, see [ToolContext](/docs/user-guide/sdk/tools/custom-tools/index.md#toolcontext).
@@ -389,6 +518,12 @@ Tool interrupts work like hook interrupts, with two differences: tools receive `
     -   `context.interrupt({ name, reason? })`: halts the agent loop. `name` is a string identifier and `reason` is an optional JSON-serializable value.
     -   The `name` must be unique only among interrupt calls configured in the same tool definition. It is still advisable however to namespace your interrupts so as to more easily distinguish the calls when constructing responses outside the agent.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+-   `ToolContext` provides `interrupt(InterruptParams)`.
+-   Names must be unique within that tool execution. Prefix names when the application combines interrupts from several tools.
+-   Reasons and responses are `JsonValue`s.
+(( /tab "Rust" ))
 
 ### Rules
 
@@ -435,6 +570,12 @@ const deleteFiles = tool({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+-   A tool may raise several interrupts in sequence, one at a time.
+-   Concurrent tools that finish before the pause keep their results; the interrupted tool runs again from the start after resume.
+-   `ToolContext::interrupt()` returns `InterruptError` until a response exists. Propagate it with `?`; if surrounding code catches errors, preserve the interrupt rather than turning it into a normal tool failure.
+(( /tab "Rust" ))
 
 ## Session Management
 
@@ -619,6 +760,75 @@ console.log('MESSAGE:', JSON.stringify(result.lastMessage))
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::hooks::BeforeToolCallEvent;
+use strands::storage::LocalFileStorage;
+use strands::{
+    Agent, AgentResult, InterruptParams, InterruptResponse, InvokeArgs, SessionManager, StopReason, tool,
+};
+
+#[tool(description = "Delete files at the given paths")]
+async fn delete_files(paths: Vec<String>) -> bool {
+    !paths.is_empty()
+}
+
+#[tool(description = "Inspect files at the given paths")]
+async fn inspect_files(paths: Vec<String>) -> Vec<String> {
+    paths
+}
+
+fn register_approval(agent: &Agent) {
+    agent.add_hook(|event: &mut BeforeToolCallEvent| {
+        if event.tool_use().name != "delete_files" {
+            return;
+        }
+        let trusted = event.agent().app_state().get::<String>("myapp-approval").ok().flatten();
+        if trusted.as_deref() == Some("t") {
+            return;
+        }
+        let paths = event.tool_use().input["paths"].clone();
+        let params = InterruptParams::new("myapp-approval").with_reason(json!({"paths": paths}));
+        if let Ok(answer) = event.interrupt(params) {
+            let answer = answer.as_str().unwrap_or_default().to_lowercase();
+            if answer != "y" && answer != "t" {
+                event.set_cancel("User denied permission to delete files");
+            }
+            let _ = event.agent().app_state().set("myapp-approval", answer);
+        }
+    });
+}
+
+async fn server(input: InvokeArgs) -> strands::Result<AgentResult> {
+    let session = SessionManager::builder()
+        .session_id("myapp")
+        .storage(LocalFileStorage::new("./sessions"))
+        .build()?;
+    let mut agent = Agent::builder()
+        .session_manager(session)
+        .system_prompt("You delete files older than 5 days")
+        .tools(strands::tool_list![DeleteFiles, InspectFiles,])
+        .build()?;
+    register_approval(&agent);
+    agent.invoke(input).await
+}
+
+async fn client() -> strands::Result<AgentResult> {
+    let mut result = server("Delete a/b/c.txt and d/e/f.txt.".into()).await?;
+    while result.stop_reason() == StopReason::Interrupt {
+        let responses = result
+            .interrupts()
+            .iter()
+            .map(|interrupt| InterruptResponse::new(interrupt.id.clone(), "t"))
+            .collect::<Vec<_>>();
+        result = server(responses.into()).await?;
+    }
+    Ok(result)
+}
+```
+(( /tab "Rust" ))
+
 ### Components
 
 Session managing interrupts involves the following key components:
@@ -637,19 +847,34 @@ Session managing interrupts involves the following key components:
     -   On subsequent tool calls, you can reference the responses stored in `appState` to decide whether another interrupt is necessary. See [Agent State](/docs/user-guide/sdk/agents/state/index.md#agent-state) for more.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+-   `SessionManager` persists the snapshot containing interrupt state.
+-   `agent.app_state()` can persist a trusted response such as a session-wide approval. See [Agent State](/docs/user-guide/sdk/agents/state/index.md#agent-state).
+(( /tab "Rust" ))
+
 ## MCP Elicitation
 
 To collect additional information from a user during an MCP tool call, use elicitation. An MCP server sends an elicitation request to the connecting client, which is handled by an elicitation callback. See [MCP Elicitation](/docs/user-guide/sdk/tools/mcp-tools/index.md#elicitation) for details.
 
 ## Multi-Agent Systems
 
-Interrupts work across swarm and graph orchestration too, using the same interfaces shown here. You raise them from a `BeforeNodeCallEvent` hook or from within a node. See [Interrupts in multi-agent systems](/docs/user-guide/sdk/interrupts-multi-agent/index.md) for the swarm and graph examples.
+(( tab "Python" ))
+Use `BeforeNodeCallEvent` to interrupt Graph or Swarm orchestration. See [Interrupts in multi-agent systems](/docs/user-guide/sdk/interrupts-multi-agent/index.md).
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Use `BeforeNodeCallEvent` to interrupt Graph or Swarm orchestration. See [Interrupts in multi-agent systems](/docs/user-guide/sdk/interrupts-multi-agent/index.md).
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Interrupts propagate through agents used as tools. Graph and Swarm are not available.
+(( /tab "Rust" ))
 
 ## Related pages
 
+- [Agent Loop](/docs/user-guide/sdk/agents/agent-loop/index.md) (3 shared tags)
 - [Hook events](/docs/user-guide/sdk/agents/hooks-events/index.md) (3 shared tags)
 - [Hooks](/docs/user-guide/sdk/agents/hooks/index.md) (3 shared tags)
-- [Agent Loop](/docs/user-guide/sdk/agents/agent-loop/index.md) (3 shared tags)
 - [Interrupts in Multi-Agent Systems](/docs/user-guide/sdk/interrupts-multi-agent/index.md) (3 shared tags)
 - [Steering](/docs/user-guide/sdk/agents/interventions/steering/index.md) (3 shared tags)
 - [Interventions](/docs/user-guide/sdk/agents/interventions/index.md) (3 shared tags)
@@ -670,3 +895,9 @@ Interrupts work across swarm and graph orchestration too, using the same interfa
 
 - [harness-sdk/strands-ts/src/interrupt.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/interrupt.ts)
 - [harness-sdk/strands-ts/src/types/interrupt.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/interrupt.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/interrupt.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/interrupt.rs)
+- [harness-sdk/strands-rs/strands/src/hooks/events.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/hooks/events.rs)
+- [harness-sdk/strands-rs/strands/src/tools/tool.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/tool.rs)

@@ -24,6 +24,21 @@ const agent = await createHarness({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let _agent = create_harness(
+    HarnessAgentOptions::builder()
+        .instructions(
+            "You are a support assistant. Link every ticket you change.",
+        )
+        .build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
 (( /tab "Strands harness" ))
 
 (( tab "SDK" ))
@@ -48,9 +63,19 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+
+let _agent = Agent::builder()
+    .system_prompt("You are a support assistant. Link every ticket.")
+    .build()?;
+```
+(( /tab "Rust" ))
 (( /tab "SDK" ))
 
-If you pass a full `system_prompt` through to the `Agent` instead, `instructions` is ignored: the prompt you supply replaces the contract entirely. To build on the contract programmatically, see [compose with the Strands Harness SDK](/docs/user-guide/harness/composing-with-sdk/index.md).
+If you supply a full system prompt to the `Agent`, the harness ignores `instructions`: the prompt you supply replaces the contract entirely. To build on the contract programmatically, see [compose with the Strands Harness SDK](/docs/user-guide/harness/composing-with-sdk/index.md).
 
 ## Register your own tools
 
@@ -93,11 +118,31 @@ const agent = await createHarness({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{ToolError, tool};
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+#[tool(description = "Fetch a support ticket by id.")]
+async fn get_ticket(ticket_id: String) -> Result<String, ToolError> {
+    Ok(format!("Ticket {ticket_id}: open, assigned to support."))
+}
+
+async fn support_agent() -> strands::Result<()> {
+    let _agent = create_harness(
+        HarnessAgentOptions::builder().tools([GetTicket]).build(),
+    )
+    .await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 A tool name must be unique across every source (built-in tools, `tools`, and plugin-vended tools). A collision fails at construction and names the two sources, so nothing silently disappears. To reuse a built-in’s name, drop the built-in first.
 
 ## Select or disable built-in tools
 
-The built-in tools are `shell`, `read`, `write`, `edit`, `web_fetch`, `web_search`, `programmatic_tool_caller`, and `subagent`, all on by default. Pass `builtin_tools` a subset to narrow the set, or an empty list to turn them all off and bring your own:
+The built-in tools are `shell`, `read`, `write`, `edit`, `web_fetch`, `web_search`, `programmatic_tool_caller`, and `subagent`, all on by default. Pass a subset with the built-in-tools option to narrow the set, or an empty list to disable all built-ins and bring your own:
 
 (( tab "Strands harness" ))
 (( tab "Python" ))
@@ -115,6 +160,21 @@ import { createHarness } from '@strands-agents/harness'
 const agent = await createHarness({ builtinTools: ['read', 'shell'] }) // [] for none
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{
+    BuiltinToolName, HarnessAgentOptions, create_harness,
+};
+
+let _agent = create_harness(
+    HarnessAgentOptions::builder()
+        .builtin_tools([BuiltinToolName::Read, BuiltinToolName::Shell])
+        .build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
 (( /tab "Strands harness" ))
 
 (( tab "SDK" ))
@@ -140,13 +200,17 @@ import { fileEditor } from '@strands-agents/sdk/vended-tools/file-editor'
 const agent = new Agent({ tools: [fileEditor, bash] })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The raw SDK has no harness built-in toggle. Pass exactly the tools you want to `Agent::builder().tools(...)`.
+(( /tab "Rust" ))
 (( /tab "SDK" ))
 
 An unknown name fails at construction with the list of valid names. For what each tool does, see [shell and file tools](/docs/user-guide/harness/tools/shell-and-files/index.md), [web access](/docs/user-guide/harness/tools/web-access/index.md), and [programmatic tool calling](/docs/user-guide/harness/tools/programmatic-tool-calling/index.md).
 
 ## Change the web\_fetch summarizer
 
-`web_fetch` answers over a fetched page using a small, fast summarizer model chosen for your main provider so credentials line up. Override it with `{"web_fetch": {"model": ...}}` in `builtin_tools`, which takes the same forms as `model`. This is covered on the [web access](/docs/user-guide/harness/tools/web-access/index.md) page.
+`web_fetch` answers over a fetched page using a small, fast summarizer model chosen for your main provider so credentials line up. Configure the `web_fetch` built-in with a model override, which accepts the same model forms as the main agent. See [web access](/docs/user-guide/harness/tools/web-access/index.md) for details.
 
 For the full option list, see the [configuration reference](/docs/user-guide/harness/reference/configuration/index.md).
 
@@ -160,3 +224,7 @@ For the full option list, see the [configuration reference](/docs/user-guide/har
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)

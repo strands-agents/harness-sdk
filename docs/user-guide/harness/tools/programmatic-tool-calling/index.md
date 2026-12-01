@@ -12,7 +12,7 @@ The tool calls the code makes run through the agent’s normal executor, so an a
 
 ## Isolated code execution
 
-The code runs in [Monty](https://github.com/pydantic/monty), a Python interpreter that isolates the code it runs. Filesystem, environment, network, and process access do not exist in it, so the only thing model-authored code can reach is the set of tool functions handed in. Monty runs in a separate worker process with memory, time, and recursion limits.
+The code runs in [Monty](https://github.com/pydantic/monty), a Python interpreter that isolates the code it runs. Filesystem, environment, network, and process access do not exist in it, so the only thing model-authored code can reach is the set of tool functions handed in.
 
 Isolation for the code, not the tools
 
@@ -20,9 +20,71 @@ Monty bounds the code, not the tools it calls: `shell` still runs commands on th
 
 Output is capped (a runaway print cannot blow up the context window), and awaited code is bounded by a default timeout.
 
+## Runtime isolation
+
+(( tab "Python" ))
+Monty runs each program in a worker process. The VM limits memory, interpreter time, and recursion, and an interpreter crash ends the worker instead of the agent process.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The native Monty runtime provides worker-process isolation. If the native add-on cannot load, the harness logs a warning and uses the bundled WebAssembly runtime in process. The fallback keeps the language-level sandbox and VM limits, but it cannot isolate an interpreter crash.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+To isolate interpreter crashes and apply a hard memory cap, install the worker version that matches the crate:
+
+```bash
+cargo install monty-runtime --version 1.5.0 --locked
+```
+
+The harness finds it through `MONTY_BIN`, `PATH`, or the running application’s Cargo workspace. Set `MONTY_BIN` when you want to pin the exact binary:
+
+```bash
+export MONTY_BIN="$(command -v monty)"
+```
+
+Worker execution needs the `monty-pool` Cargo feature, which default features include. If you disable default features, include `monty-pool` with the model provider and every other optional capability your application uses:
+
+```bash
+cargo add strands-harness --no-default-features \
+  --features openai,mcp,cedar,monty-pool
+```
+
+To choose a worker path in code, replace the built-in caller with one configured for that binary. Use [`make_programmatic_tool_caller`](/docs/api/rust/reference/strands_harness/tools/programmatic_tool_caller/fn.make_programmatic_tool_caller.html) with [`MakeProgrammaticToolCallerOptions`](/docs/api/rust/reference/strands_harness/tools/programmatic_tool_caller/struct.MakeProgrammaticToolCallerOptions.html) and [`Isolation`](/docs/api/rust/reference/strands_harness/tools/programmatic_tool_caller/enum.Isolation.html):
+
+```rust
+use std::path::PathBuf;
+use strands_harness::{
+    BuiltinToolsConfig, HarnessAgentOptions, Isolation,
+    MakeProgrammaticToolCallerOptions, create_harness,
+    make_programmatic_tool_caller,
+};
+
+let caller = make_programmatic_tool_caller(
+    MakeProgrammaticToolCallerOptions::builder()
+        .isolation(Isolation::Subprocess(PathBuf::from(
+            "/usr/local/bin/monty",
+        )))
+        .build(),
+);
+let builtins = BuiltinToolsConfig::builder()
+    .programmatic_tool_caller(false)
+    .build();
+let _agent = create_harness(
+    HarnessAgentOptions::builder()
+        .builtin_tools(builtins)
+        .tools([caller])
+        .build(),
+)
+.await?;
+```
+
+Without `monty-pool` or a worker binary, the interpreter runs in process. That mode keeps the Python subset and per-step limits, but it cannot enforce a hard total-memory cap or isolate an interpreter crash from the agent process.
+(( /tab "Rust" ))
+
 ## Selecting it
 
-The tool is selected by name through `builtin_tools`. Drop `programmatic_tool_caller` from the list to turn it off; see [add tools and instructions](/docs/user-guide/harness/configure/tools-and-instructions/index.md) for how selection works.
+The built-in-tools option selects this tool by name. Remove `programmatic_tool_caller` from the list to turn it off; see [add tools and instructions](/docs/user-guide/harness/configure/tools-and-instructions/index.md) for how selection works.
 
 ## Implementation
 
@@ -33,3 +95,7 @@ The tool is selected by name through `builtin_tools`. Drop `programmatic_tool_ca
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/tools/programmatic-tool-caller.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/tools/programmatic-tool-caller.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/tools/programmatic_tool_caller.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/tools/programmatic_tool_caller.rs)

@@ -2,21 +2,21 @@ Cache the static parts of your requests to Amazon Bedrock, such as a fixed syste
 
 When you enable prompt caching, Amazon Bedrock builds a cache from **cache points**: markers that define the contiguous section of your prompt to cache. Cached content must stay unchanged between requests, since any alteration invalidates the cache.
 
-Prompt caching is supported for Anthropic Claude and Amazon Nova models on Bedrock. Each model has a minimum token requirement (e.g., 1,024 tokens for Claude Sonnet, 4,096 tokens for Claude Haiku), and cached content expires after 5 minutes of inactivity. Cache writes cost more than regular input tokens, but cache reads cost significantly less - see [Amazon Bedrock pricing](https://aws.amazon.com/bedrock/pricing/) for model-specific rates.
+Prompt caching is supported for Anthropic Claude and Amazon Nova models on Bedrock, and for OpenAI GPT-5.6 and later. Each model has a minimum token requirement (e.g., 1,024 tokens for Claude Sonnet, 4,096 tokens for Claude Haiku), and cached content expires after 5 minutes of inactivity. Cache writes cost more than regular input tokens, but cache reads cost significantly less - see [Amazon Bedrock pricing](https://aws.amazon.com/bedrock/pricing/) for model-specific rates.
 
 For complete details on supported models, token requirements, and cache field support, see the [Amazon Bedrock prompt caching documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/prompt-caching.html#prompt-caching-models).
 
-For OpenAI models on Amazon Bedrock, which don’t take cache points through Converse, and other known caching gaps, see [Prompt caching](/docs/user-guide/sdk/model-providers/prompt-caching/index.md).
+For OpenAI models on Amazon Bedrock, which Strands caches with cache points through Converse only on GPT-5.6 and later, and for other known caching gaps, see [Prompt caching](/docs/user-guide/sdk/model-providers/prompt-caching/index.md).
 
 ## System Prompt Caching
 
 Cache system prompts that remain static across multiple requests. This is useful when your system prompt contains no variables, timestamps, or dynamic content, exceeds the minimum cacheable token threshold for your model, and you make multiple requests with the same system prompt.
 
-With `cache_config``cacheConfig` set to the `auto` (or `anthropic`) strategy, Strands caches the system prompt **by default**: it appends a cache point at the end of the system prompt on every request, so repeated calls with the same static system prefix (including fresh agents that share a system prompt) read it from cache. A system prompt that changes on every request never produces a cache read, so the added cache write is a small extra cost with no offsetting saving; opt out by setting `system_prompt_ttl=False``systemPromptTTL: false` when the system prompt is dynamic. This disables only the auto-injected system point, and tool and message caching are unaffected. A cache point you place by hand anywhere in the system prompt is honored as-is, and no second point is added.
+With `cache_config``cacheConfig``cache_config` set to the `auto` (or `anthropic`) strategy, Strands caches the system prompt by default: it appends a cache point at the end of the system prompt on every request. Repeated calls with the same static system prefix, including fresh agents that share a system prompt, can then read it from cache. A system prompt that changes on every request never produces a cache read, so the added cache write is a small extra cost with no offsetting saving. Opt out for a dynamic system prompt with `system_prompt_ttl=False``systemPromptTTL: false``system_prompt_ttl(false)`. This disables only the auto-injected system point; tool and message caching are unaffected. A cache point you place by hand anywhere in the system prompt is honored as-is, and Strands does not add a second point.
 
 The auto-injected system cache point inherits the TTL you configured, so setting one `ttl` gives every cache point in the request the same duration. Bedrock requires TTLs to be non-increasing across the tool definitions, the system prompt, and the messages, and rejects a request where a longer TTL follows a shorter one.
 
-The example below places the cache point by hand for fine-grained control. With `cache_config``cacheConfig` you do not need to: the point is added for you.
+The example below places the cache point by hand for fine-grained control. With `cache_config``cacheConfig``cache_config` you do not need to: the point is added for you.
 
 (( tab "Python" ))
 ```python
@@ -81,12 +81,36 @@ console.log(`Cache read tokens: ${cacheReadTokens}`)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{
+    Agent,
+    CachePointBlock,
+    SystemContentBlock,
+};
+
+fn main() -> strands::Result<()> {
+    let system_prompt = vec![
+        SystemContentBlock::text(
+            "You are a helpful assistant...".repeat(1600),
+        ),
+        CachePointBlock::new().into(),
+    ];
+    let agent = Agent::builder()
+        .system_prompt(system_prompt)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ## Tool Caching
 
 Tool caching allows you to reuse a cached tool definition across multiple requests:
 
 (( tab "Python" ))
-In Python, cache the tool definitions with `CacheConfig(tools_ttl=...)`: pass `True` to cache them with the provider default TTL, or a TTL string such as `"1h"` to set the duration. The model-level `cache_tools` parameter is deprecated in favor of `tools_ttl` and still works for existing configurations.
+Cache the tool definitions with `CacheConfig(tools_ttl=...)`: pass `True` to use the provider default TTL, or a string such as `"1h"` to set the duration. The model-level `cache_tools` parameter is deprecated in favor of `tools_ttl` and still works for existing configurations.
 
 ```python
 from strands import Agent, tool
@@ -166,6 +190,26 @@ console.log(`Cache read tokens: ${cacheReadTokens}`)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`CacheConfig` controls tool, system prompt, and message caching independently. Pass `false` to disable a section or a TTL such as `"1h"` to override it.
+
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::models::CacheConfig;
+
+fn main() {
+    let cache = CacheConfig::builder()
+        .tools_ttl(true)
+        .build();
+    let model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-sonnet-5")
+        .cache_config(cache)
+        .build();
+    let _ = model;
+}
+```
+(( /tab "Rust" ))
+
 ## Messages Caching
 
 Messages caching allows you to reuse cached conversation context across multiple requests. By default, message caching is not enabled. To enable it, choose Option A for automatic cache management in agent workflows, or Option B for manual control over cache placement.
@@ -176,7 +220,7 @@ Place your cache point *ahead* of content that changes on every call, such as re
 
 **Option A: Automatic Cache Strategy (Claude and Amazon Nova models)**
 
-Enable automatic cache point management for agent workflows with multi-turn conversations. On Claude, the SDK automatically places a cache point at the end of the last user message to maximize cache hits without requiring manual management (Amazon Nova differs, see below). The same `cache_config``cacheConfig` also caches the system prompt by default (see [System Prompt Caching](#system-prompt-caching)), so a multi-turn conversation reuses both the static system prefix and the accumulated conversation context.
+Enable automatic cache point management for agent workflows with multi-turn conversations. On Claude, Strands places a cache point at the end of the last user message to maximize cache hits without manual management. Amazon Nova uses the placement rules below. The same `cache_config``cacheConfig``cache_config` also caches the system prompt by default. See [System Prompt Caching](#system-prompt-caching). A multi-turn conversation therefore reuses both the static system prefix and the accumulated conversation context.
 
 (( tab "Python" ))
 ```python
@@ -247,16 +291,41 @@ console.log(`Cache read tokens: ${cacheReadTokens}`)
 ```
 (( /tab "TypeScript" ))
 
-`messages_ttl``messagesTTL` controls this cache point: set it to `False` (`false`) to turn it off, or to a TTL string such as `"5m"` to set its duration. Left unset, it takes the duration from `ttl`.
+(( tab "Rust" ))
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::models::{CacheConfig, CacheStrategy};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let cache = CacheConfig::builder()
+        .strategy(CacheStrategy::Auto)
+        .build();
+    let model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-sonnet-5")
+        .cache_config(cache)
+        .build();
+    let agent = Agent::builder()
+        .model(model)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+The `messages_ttl``messagesTTL``messages_ttl` option controls this cache point: set it to `False` (`false`) to turn it off, or to a TTL string such as `"5m"` to set its duration. Left unset, it takes the duration from `ttl`.
 
 > **Note**: Cache misses occur if you intentionally modify past conversation context (e.g., summarization or editing previous messages).
 
-**Amazon Nova**: Nova takes a cache point only directly after text, takes none on tool definitions, and takes no TTL, so `tools_ttl``toolsTTL` has no effect and a TTL duration is ignored. Setting `system_prompt_ttl``systemPromptTTL` or `messages_ttl``messagesTTL` to `False` (`false`) still turns that part off. It also reads a cache entry only at a position an earlier request marked too. The SDK therefore places Nova’s conversation cache points differently:
+**Amazon Nova**: Nova reads a cache entry only at a position that an earlier request marked. It also takes a cache point only directly after text, takes none on tool definitions, and takes no TTL, so `tools_ttl``toolsTTL``tools_ttl` has no effect and a TTL duration is ignored. Setting `system_prompt_ttl``systemPromptTTL``system_prompt_ttl` or `messages_ttl``messagesTTL``messages_ttl` to `False` (`false`) still turns that part off. Strands therefore places Nova’s conversation cache points differently:
 
 -   A cache point goes after the last text block of each of the last three user messages that have text, so a new turn repeats the positions the previous turn wrote. During a tool loop the points stay where they are.
 -   A cache point you place in the last user message counts as one of the three. Nova takes it only directly after text, so it moves back to the nearest text block ahead of it, or is replaced by automatic placement when no text is ahead of it.
 -   Bedrock accepts four cache points per request and the system prompt’s count against them. With more than one cache point in the system prompt, the conversation gets fewer; with four, it gets none and a cache point you placed in the last user message is dropped.
 -   On a cross-region inference profile (for example `us.amazon.nova-pro-v1:0`), a request only reads entries written in the region that serves it, so some follow-up turns miss the cache. An in-region model ID reads on every turn.
+
+**OpenAI GPT-5.6 and later**: the SDK places cache points for these models with the same rules as Nova. See [OpenAI models on the Converse API](/docs/user-guide/sdk/model-providers/prompt-caching/index.md#openai-models-on-the-converse-api).
 
 **Option B: Manual Cache Points**
 
@@ -344,6 +413,35 @@ console.log(`Cache read tokens: ${cacheReadTokens}`)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{
+    Agent,
+    CachePointBlock,
+    ContentBlock,
+    Message,
+    Role,
+};
+
+fn main() -> strands::Result<()> {
+    let messages = vec![Message::new(
+        Role::User,
+        vec![
+            ContentBlock::text(
+                "Here is a long technical document...",
+            ),
+            CachePointBlock::new().into(),
+        ],
+    )];
+    let agent = Agent::builder()
+        .messages(messages)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ## Cache Metrics
 
 When using prompt caching, Amazon Bedrock provides cache statistics to help you monitor cache performance:
@@ -390,6 +488,28 @@ for await (const event of agent.stream('Hello!')) {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Cache statistics are available on the result’s accumulated usage:
+
+```rust
+use strands::AgentResult;
+
+fn print_cache_metrics(result: &AgentResult) {
+    let usage = result
+        .metrics()
+        .map(|metrics| &metrics.accumulated_usage);
+    let cache_write = usage
+        .and_then(|usage| usage.cache_write_input_tokens)
+        .unwrap_or_default();
+    let cache_read = usage
+        .and_then(|usage| usage.cache_read_input_tokens)
+        .unwrap_or_default();
+    println!("Cache write tokens: {cache_write}");
+    println!("Cache read tokens: {cache_read}");
+}
+```
+(( /tab "Rust" ))
+
 ## Implementation
 
 ### Python
@@ -399,3 +519,8 @@ for await (const event of agent.stream('Hello!')) {
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/models/bedrock.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/bedrock/format.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/bedrock/format.rs)
+- [harness-sdk/strands-rs/strands/src/models/model.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/model.rs)

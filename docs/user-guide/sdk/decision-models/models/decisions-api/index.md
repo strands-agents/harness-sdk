@@ -207,9 +207,7 @@ Beyond the [validation errors](/docs/user-guide/sdk/decision-models/questions/in
 
 Decisions API can report a failure inside an HTTP 200 response, as a non-zero error `code` with a message. The decision model raises it with both, rather than returning a result with no answers.
 
-The throttling and context window errors keep the HTTP failure as their cause.
-
-Read its status code from the cause's response.Both extend ModelError, so check for them before you check for ModelError.
+The throttling and context window errors keep the HTTP failure as their cause. Read its status code from the cause's response.Both extend ModelError, so check for them before you check for ModelError.
 
 ## Related pages
 

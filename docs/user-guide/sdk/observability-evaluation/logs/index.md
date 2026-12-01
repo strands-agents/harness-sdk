@@ -1,9 +1,9 @@
 To see what the SDK is doing internally, turn on its logging. Strands ships logging infrastructure that plugs into your application’s existing setup.
 
 (( tab "Python" ))
-Strands Harness SDK uses Python’s standard [`logging`](https://docs.python.org/3/library/logging.html) module. The SDK implements a straightforward logging approach:
+The SDK uses the standard [`logging`](https://docs.python.org/3/library/logging.html) module:
 
-1.  **Module-level Loggers**: Each module creates its own logger using `logging.getLogger(__name__)`, following Python best practices for hierarchical logging.
+1.  **Module-level Loggers**: Each module creates its own logger with `logging.getLogger(__name__)`, following standard hierarchical logging practices.
     
 2.  **Root Logger**: All loggers are children of the “strands” root logger, making it easy to configure logging for the entire SDK.
     
@@ -19,6 +19,14 @@ Strands Harness SDK provides a simple logging infrastructure with a global logge
     
 3.  **Default Behavior**: By default, the SDK only logs warnings and errors to the console. Debug and info logs are no-ops unless you configure a custom logger.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The SDK emits structured events through the [`tracing`](https://docs.rs/tracing/) ecosystem.
+
+1.  **Structured fields**: Events carry fields such as tool names, IDs, and error details separately from the message.
+2.  **Subscriber integration**: Your application chooses a subscriber for filtering and output formatting.
+3.  **Default behavior**: Without a subscriber, emitted events are not written anywhere.
+(( /tab "Rust" ))
 
 ## Configuring Logging
 
@@ -74,29 +82,55 @@ configureLogging(pinoLogger)
 -   Configure a custom logger with appropriate log levels to enable debug/info logging
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Install and initialize a tracing subscriber before you create the agent:
+
+```bash
+cargo add tracing-subscriber
+```
+
+```rust
+fn configure_logging() {
+    tracing_subscriber::fmt()
+        .with_max_level(
+            tracing_subscriber::filter::LevelFilter::DEBUG,
+        )
+        .init();
+}
+```
+(( /tab "Rust" ))
+
 ### Log Levels
 
-The Strands Agents SDK uses standard log levels:
-
+(( tab "Python" ))
 -   **DEBUG**: Detailed operational information for troubleshooting. Extensively used for tool registration, discovery, configuration, and execution flows.
-    
--   **INFO**: General informational messages. Currently not used.
-    
+-   **INFO**: General informational messages.
 -   **WARNING**: Potential issues that don’t prevent operation, such as validation failures, specification errors, and compatibility warnings.
-    
 -   **ERROR**: Significant problems that prevent specific operations from completing successfully, such as execution failures and handler errors.
-    
 -   **CRITICAL**: Reserved for catastrophic failures.
-    
 
-In the Python SDK, notices about *how the SDK is being used* (an unset `context_window_limit`, an unknown cache strategy, a graph built without execution limits) are emitted through Python’s [`warnings`](https://docs.python.org/3/library/warnings.html) module instead of the logger. The standard library deduplicates repeats, so each warning surfaces once rather than on every call. The TypeScript SDK reports these through its logger.
+Notices about *how the SDK is being used*—such as an unset `context_window_limit`, an unknown cache strategy, or a graph built without execution limits—use the standard library [`warnings`](https://docs.python.org/3/library/warnings.html) module. The standard library deduplicates repeats, so each warning surfaces once rather than on every call.
 
-Control them with `-W` or `PYTHONWARNINGS`, like any other warning:
+Control warnings with `-W` or `PYTHONWARNINGS`:
 
 ```bash
 # Promote all UserWarnings, including SDK usage warnings, to errors (useful in CI)
 python -W error::UserWarning my_agent.py
 ```
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+-   **debug**: Detailed operational information for troubleshooting.
+-   **info**: General informational messages.
+-   **warn**: Potential issues that do not prevent operation.
+-   **error**: Problems that prevent an operation from completing.
+
+SDK usage notices are emitted through the configured logger.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The `tracing` subscriber filters the standard `TRACE`, `DEBUG`, `INFO`, `WARN`, and `ERROR` levels. There is no separate `CRITICAL` level.
+(( /tab "Rust" ))
 
 ## Key Logging Areas
 
@@ -164,7 +198,7 @@ DEBUG | strands.models.bedrock | Found blocked output guardrail. Redacting outpu
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-The TypeScript SDK currently has minimal logging, primarily focused on model interactions. Logs are generated for:
+Logging currently focuses on model interactions. Logs are generated for:
 
 -   **Model configuration warnings**: Unsupported features (e.g., cache points in OpenAI, guard content)
 -   **Model response warnings**: Invalid formats, unexpected data structures
@@ -189,6 +223,17 @@ WARN event_type=<unknown_type> | unsupported bedrock event type
 
 Future versions will include more detailed logging for tool operations and event loop processing.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Structured events cover model calls, tool execution, retries, session work, and agent lifecycle operations. Fields use snake case and messages use the shared structured format:
+
+```text
+tool_name=<sandbox_shell> | sandbox-vended tool skipped, user already registered a tool with this name
+retry_delay_ms=<4000> attempt_count=<1> max_attempts=<6> | retryable model error, delaying before retry
+```
+
+Set the subscriber to `DEBUG` for operational details. Use `INFO` for routine production operation.
+(( /tab "Rust" ))
 
 ## Advanced Configuration
 
@@ -265,6 +310,26 @@ configureLogging(customLogger)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Configure targets, thread metadata, formatting, and filters through the subscriber:
+
+```rust
+fn configure_detailed_logging(
+) -> Result<(), Box<dyn std::error::Error + Send + Sync>> {
+    tracing_subscriber::fmt()
+        .with_max_level(
+            tracing_subscriber::filter::LevelFilter::TRACE,
+        )
+        .with_target(true)
+        .with_thread_ids(true)
+        .try_init()?;
+    Ok(())
+}
+```
+
+For production, compose `tracing` with a subscriber or exporter that matches your application’s logging pipeline.
+(( /tab "Rust" ))
+
 ## Best Practices
 
 (( tab "Python" ))
@@ -283,6 +348,14 @@ configureLogging(customLogger)
 5.  **Consistent Format**: Ensure your custom logger maintains consistent formatting across log levels
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+1.  **Configure early**: Install one global subscriber before creating agents.
+2.  **Use filters**: Keep production levels focused and enable `DEBUG` or `TRACE` temporarily when troubleshooting.
+3.  **Preserve fields**: Choose an output layer that retains structured fields.
+4.  **Redact sensitive values**: Treat prompts, tool inputs, and provider errors as potentially sensitive.
+5.  **Flush exporters**: Shut down telemetry providers cleanly before process exit.
+(( /tab "Rust" ))
+
 ## Related pages
 
 - [PII Redaction](/docs/user-guide/sdk/safety-security/pii-redaction/index.md) (2 shared tags)
@@ -295,3 +368,20 @@ configureLogging(customLogger)
 - [Bidirectional Streaming Observability](/docs/user-guide/sdk/bidi/observability/index.md) (1 shared tag)
 - [Decision model observability](/docs/user-guide/sdk/decision-models/observability/index.md) (1 shared tag)
 - [Operating Agents in Production](/docs/user-guide/sdk/deploy/operating-agents-in-production/index.md) (1 shared tag)
+
+
+## Implementation
+
+### Python
+
+- [harness-sdk/strands-py/src/strands/agent/agent.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/agent/agent.py)
+- [harness-sdk/strands-py/src/strands/tools/registry.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/tools/registry.py)
+
+### TypeScript
+
+- [harness-sdk/strands-ts/src/logging/logger.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/logging/logger.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent.rs)
+- [harness-sdk/strands-rs/strands/src/tools/registry.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/registry.rs)

@@ -6,16 +6,16 @@ Out of the box Strands harness keeps **sessions on** and **memory on**, so a fre
 
 | You want to… | Use | How |
 | --- | --- | --- |
-| Resume a specific task where it left off after a restart | A **session** | Pass `session={"id": ...}` |
+| Resume a task after a restart | A **session** | Set a session id |
 | Carry facts, preferences, or decisions across unrelated runs | **Long-term memory** | On by default |
-| Both — a resumable task *and* accumulated knowledge | **Both** | Set `session={"id": ...}`, leave memory on |
-| A one-shot task that should leave no trace | Neither | Set `session=False`, `memory=False` |
+| Resume a task and retain knowledge | **Both** | Set an id; leave memory on |
+| A one-shot task that should leave no trace | Neither | Disable sessions and memory |
 
 The rest of this page is the detail behind that table, and the honest operational answers (concurrency, isolation, deletion) for running either in production.
 
 ## Checkpoints: resume one conversation
 
-A session persists a single conversation and replays it only when you resume that id. Give the agent `session={"id": ...}` and Strands harness writes its state to disk, then rehydrates it next time you build an agent with the same id:
+A session persists a single conversation and replays it only when you resume that id. Set a session id and Strands harness writes its state to disk, then rehydrates it next time you build an agent with the same id:
 
 (( tab "Python" ))
 ```python
@@ -35,15 +35,58 @@ await agent.invoke("Let's refactor the parser. Where should we start?")
 ```
 (( /tab "TypeScript" ))
 
-State is written under `./.agent/sessions` (override with `session={"dir": ...}` / `session: { dir }`), and offloaded tool results from context management are kept there too, so a long task survives restarts intact. Under the hood the Python SDK uses a `SnapshotSessionManager` backed by `LocalFileStorage`; the TypeScript SDK uses a `SessionManager` over file storage. Both restore the latest checkpoint during construction. To use a different backend (for example S3), pass your own session manager through to the agent — your explicit manager wins over the one Strands harness builds from `session`.
+(( tab "Rust" ))
+```rust
+use strands_harness::{
+    HarnessAgentOptions, SessionConfig, create_harness,
+};
+
+let session = SessionConfig::builder().id("refactor-parser").build();
+let mut agent = create_harness(
+    HarnessAgentOptions::builder().session(session).build(),
+)
+.await?;
+agent.invoke("Where should we start?").await?;
+```
+(( /tab "Rust" ))
+
+State is written under `./.agent/sessions`. Override it with `session={"dir": ...}``session: { dir }``SessionConfig::builder().dir(...)`. Offloaded tool results from context management are kept there too, so a long task survives restarts intact. To use a different backend, pass your own session manager through to the agent. Your explicit manager wins over the one Strands harness builds from `session`.
+
+(( tab "Python" ))
+The harness uses a `SnapshotSessionManager` backed by `LocalFileStorage` and restores the latest checkpoint during construction. The SDK also ships S3 storage.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The harness uses a `SessionManager` over file storage and restores the latest checkpoint during construction. The SDK also ships S3 storage.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The harness uses a `SessionManager` over file storage. The latest checkpoint is restored when the agent initializes on its first invocation. Supply another `Storage` implementation for a different backend.
+(( /tab "Rust" ))
 
 For the full option set see [persist sessions](/docs/user-guide/harness/configure/sessions/index.md). The Strands Harness SDK-level [session management](/docs/user-guide/sdk/agents/session-management/index.md) and [snapshots](/docs/user-guide/sdk/agents/snapshots/index.md) pages cover immutable, time-travel checkpoints and manual save/restore.
 
 ## Long-term memory: carry facts across conversations
 
-Memory is on by default. Strands harness distills durable facts into files under `./.agent/memory`, searches them before each user turn, and folds the top matches into context — so knowledge survives across sessions and works with sessions off. The agent also gets a `search_memory` tool for on-demand recall, and extraction runs in the background every few turns on a small model, so keeping memory costs little.
+Memory is on by default. Strands harness distills durable facts into files under `./.agent/memory`, searches them before each user turn, and folds the top matches into context, so knowledge survives across sessions and works with sessions off. The agent also gets a `search_memory` tool for on-demand recall, and extraction runs in the background every few turns on a small model, so keeping memory costs little.
 
-Because memory persistence is plain files, independent of any session, it is the right tool for preferences, project facts, and decisions that should outlive a single task. Turn it off for a stateless run with `memory=False` (`memory: false`), point it at a different directory with `memory={"dir": ...}` / `memory: { dir }`, or swap the backing store with `memory={"stores": [...]}`. See [give long-term memory](/docs/user-guide/harness/configure/memory/index.md) and the Strands Harness SDK’s [memory overview](/docs/user-guide/sdk/memory/overview/index.md).
+Because memory persistence is plain files, independent of any session, it is the right tool for preferences, project facts, and decisions that should outlive a single task. For a stateless run, use `memory=False``memory: false``.memory(false)`.
+
+To move the file store or replace it with custom stores:
+
+(( tab "Python" ))
+Use `memory={"dir": ...}` to move the default file store, or `memory={"stores": [...]}` to replace it.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Use `memory: { dir }` to move the default file store, or `memory: { stores }` to replace it.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Use `MemoryConfig::builder().dir(...).build()` to move the default file store. To replace it, construct `MemoryConfig` with the `stores` field set.
+(( /tab "Rust" ))
+
+See [give long-term memory](/docs/user-guide/harness/configure/memory/index.md) and the Strands Harness SDK’s [memory overview](/docs/user-guide/sdk/memory/overview/index.md).
 
 They are not the same thing
 
@@ -51,36 +94,62 @@ A session persists *one conversation*, replayed only when you resume its id. Mem
 
 ## Backends: what ships, and what doesn’t
 
-Both sessions and memory sit on the Strands Harness SDK’s `Storage` abstraction. Three backends ship first-party:
+Both sessions and memory sit on the Strands Harness SDK’s `Storage` abstraction. Each SDK ships:
 
--   `LocalFileStorage` — the default; atomic writes (temp file + rename).
--   `S3Storage` — for production and multi-instance deployments.
--   `InMemoryStorage` — process memory, for tests and short-lived agents.
+-   `LocalFileStorage`: the default, with atomic writes (temp file + rename).
+-   `InMemoryStorage`: process memory for tests and short-lived agents.
 
-A custom backend implements four async methods (`write`, `read`, `delete`, `list`), so you can put sessions or memory on any store you operate.
+A custom backend implements `write`, `read`, `delete`, and `list`, so sessions or memory can use any store you operate.
 
-Some backends people expect are **not** first-party yet, and the docs are honest about it:
+(( tab "Python" ))
+`S3Storage` supports production and multi-instance deployments. SQLite and PostgreSQL do not have first-party backends. Community integrations include [`strands-valkey-session-manager`](/docs/integrations/session-managers/strands-valkey-session-manager/index.md) and [`AgentCoreMemorySessionManager`](/docs/integrations/session-managers/agentcore-memory/index.md).
+(( /tab "Python" ))
 
--   **SQLite and PostgreSQL** — no first-party session manager or storage backend. A Postgres-backed store is straightforward to write against the `Storage` or `MemoryStore` interface, but you own it.
--   **Redis / Valkey** — available only through the community [`strands-valkey-session-manager`](/docs/integrations/session-managers/strands-valkey-session-manager/index.md) (Python), not a first-party package.
--   **Amazon Bedrock AgentCore Memory** — a third-party session manager, [`AgentCoreMemorySessionManager`](/docs/integrations/session-managers/agentcore-memory/index.md), when you want managed short- and long-term memory.
+(( tab "TypeScript" ))
+`S3Storage` supports production and multi-instance deployments. SQLite, PostgreSQL, Redis, and Valkey do not have first-party backends.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+An S3 backend is not included. Supply a custom backend for remote or shared storage.
+(( /tab "Rust" ))
 
 ## Concurrency, isolation, and deletion
 
-**Concurrency is single-writer.** Session management is designed around one live writer per conversation. The built-in managers take no distributed lock, and the in-process guard cannot see a writer running elsewhere, so overlapping invocations on the same session id overwrite each other’s turns and neither call errors. Session creation is a check followed by a write, not an atomic operation, so two simultaneous cold starts on a new id can both succeed with the later write winning — effectively **last-write-wins**. Run one writer per session id; if you fan out, add your own lock or route each id to a single worker.
+**Concurrency is single-writer.** Session management is designed around one live writer per conversation. The built-in managers take no distributed lock, and the in-process guard cannot see a writer running elsewhere, so overlapping invocations on the same session id overwrite each other’s turns and neither call errors. Session creation is a check followed by a write, not an atomic operation, so two simultaneous cold starts on a new id can both succeed. The later write wins, making this effectively **last-write-wins**. Run one writer per session id; if you fan out, add your own lock or route each id to a single worker.
 
 **Isolation is by namespace and scoped stores.** Each subsystem keeps its data under its own namespace (the context manager’s archive under `context/`, for example) so data never collides, and long-term memory supports a scoped store per tenant rather than one shared store. The session directory is a trusted data store: restrict filesystem permissions to the agent process, and note the Strands Harness SDK does not block symlinks inside it.
 
-**Deletion.** Deleting a session removes its entire root directory (filesystem) or every object under its prefix (S3, which needs `s3:DeleteObject`). Memory is plain files under the memory directory, so removing a tenant’s memory is deleting its directory or store.
+**Deletion.** Deleting a session removes its stored objects. Memory is plain files under the memory directory, so removing a tenant’s memory means deleting its directory or store.
+
+(( tab "Python" ))
+File-backed deletion removes the session directory. S3-backed deletion removes every object under the session prefix and requires `s3:DeleteObject`.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+File-backed deletion removes the session directory. S3-backed deletion removes every object under the session prefix and requires `s3:DeleteObject`.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+File-backed deletion removes every object under the session storage prefix. A custom backend defines how that prefix is deleted.
+(( /tab "Rust" ))
 
 ## Where to go next
 
--   [Persist sessions](/docs/user-guide/harness/configure/sessions/index.md) — every session option.
--   [Give long-term memory](/docs/user-guide/harness/configure/memory/index.md) — tune, scope, or disable memory.
--   [Manage context and caching](/docs/user-guide/harness/configure/context-and-caching/index.md) — the third kind of state: keeping one conversation inside the model’s window.
+-   [Persist sessions](/docs/user-guide/harness/configure/sessions/index.md): every session option.
+-   [Give long-term memory](/docs/user-guide/harness/configure/memory/index.md): tune, scope, or disable memory.
+-   [Manage context and caching](/docs/user-guide/harness/configure/context-and-caching/index.md): the third kind of state: keeping one conversation inside the model’s window.
 
 ## Implementation
 
 ### Python
 
 - [harness-sdk/harness-py/src/strands_harness/agent.py](https://github.com/strands-agents/harness-sdk/blob/main/harness-py/src/strands_harness/agent.py)
+
+### TypeScript
+
+- [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)
+- [harness-sdk/strands-rs/strands/src/storage/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/storage/mod.rs)

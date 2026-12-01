@@ -1,4 +1,4 @@
-Defined in: [src/models/model.ts:395](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L395)
+Defined in: [src/models/model.ts:396](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L396)
 
 Base abstract class for model providers. Defines the contract that all model provider implementations must follow.
 
@@ -36,7 +36,7 @@ new Model<T>(): Model<T>;
 get modelId(): string;
 ```
 
-Defined in: [src/models/model.ts:414](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L414)
+Defined in: [src/models/model.ts:415](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L415)
 
 The model ID from the current configuration, if configured.
 
@@ -54,7 +54,7 @@ The model ID from the current configuration, if configured.
 get stateful(): boolean;
 ```
 
-Defined in: [src/models/model.ts:430](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L430)
+Defined in: [src/models/model.ts:431](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L431)
 
 Whether this model manages conversation state server-side.
 
@@ -78,7 +78,7 @@ Reads `modelInfo.capabilities.stateful`, so a provider that keeps state server-s
 get modelInfo(): ModelInfo;
 ```
 
-Defined in: [src/models/model.ts:446](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L446)
+Defined in: [src/models/model.ts:447](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L447)
 
 Everything the SDK knows about the configured model, resolved on each read. Layers, later ones winning: the shared model info for `modelId`, `temporaryMessages` off (a provider that sends them turns them back on), `deferredToolLoading` as `'stubs'` unless the shared info says `'unsupported'` (a provider that defers natively says `'native'`), the `contextWindowLimit` config value, and the `modelInfo` config override. Each read returns a new record, so do not compare reads by reference.
 
@@ -96,7 +96,7 @@ A provider that knows better than the shared model info overrides this getter: p
 abstract updateConfig(modelConfig): void;
 ```
 
-Defined in: [src/models/model.ts:402](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L402)
+Defined in: [src/models/model.ts:403](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L403)
 
 Updates the model configuration. Merges the provided configuration with existing settings.
 
@@ -118,7 +118,7 @@ Updates the model configuration. Merges the provided configuration with existing
 abstract getConfig(): T;
 ```
 
-Defined in: [src/models/model.ts:409](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L409)
+Defined in: [src/models/model.ts:410](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L410)
 
 Retrieves the current model configuration.
 
@@ -136,7 +136,7 @@ The current configuration object
 abstract stream(messages, options?): AsyncIterable<ModelStreamEvent>;
 ```
 
-Defined in: [src/models/model.ts:468](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L468)
+Defined in: [src/models/model.ts:469](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L469)
 
 Streams a conversation with the model. Returns an async iterable that yields streaming events as they occur.
 
@@ -161,7 +161,7 @@ Async iterable of streaming events
 countTokens(messages, options?): Promise<number>;
 ```
 
-Defined in: [src/models/model.ts:485](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L485)
+Defined in: [src/models/model.ts:486](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L486)
 
 Count tokens for the given input before sending to the model.
 
@@ -190,7 +190,7 @@ Total input token count
 summarize(messages, options?): Promise<SummarizeResult>;
 ```
 
-Defined in: [src/models/model.ts:510](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L510)
+Defined in: [src/models/model.ts:511](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L511)
 
 Summarizes `messages`.
 
@@ -219,7 +219,7 @@ The summary and the token usage of the calls made for it
 estimateUtilization(inputTokens): number;
 ```
 
-Defined in: [src/models/model.ts:523](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L523)
+Defined in: [src/models/model.ts:524](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L524)
 
 Estimate the fraction of the model’s context window consumed by the given input token count.
 
@@ -247,7 +247,7 @@ streamAggregated(messages, options?): AsyncGenerator<
 | ModelStreamEvent, StreamAggregatedResult, undefined>;
 ```
 
-Defined in: [src/models/model.ts:590](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L590)
+Defined in: [src/models/model.ts:591](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts#L591)
 
 Streams a conversation with aggregated content blocks and messages. Returns an async generator that yields streaming events and content blocks, and returns the final message with stop reason and optional metadata.
 

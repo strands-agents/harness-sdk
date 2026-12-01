@@ -2,27 +2,27 @@ Strands harness is a thin composition layer, not a framework of its own. The sub
 
 ## The composition model
 
-The factory does three things in order: it resolves your options into concrete Strands Harness SDK objects (a `Model` from a `provider/name` string, a memory manager, intervention handlers), it assembles the built-in tools, plugins, subagents, and behaviors, and it constructs a plain `Agent` from the result. Nothing wraps that agent afterward. The built-in tools are ordinary registered tools, `todos` and `environment` are ordinary plugins, and sessions and memory use the Strands Harness SDK’s own managers.
+The factory does three things in order: it resolves your options into concrete Strands Harness SDK objects (a `Model` from a `provider/name` string, a memory manager, intervention handlers), it assembles the built-in tools, plugins, subagents, and behaviors, and it constructs a plain `Agent` from the result. Nothing wraps that agent afterward. The built-in tools are ordinary registered tools, its plugins are ordinary SDK plugins, and sessions and memory use the Strands Harness SDK’s own managers.
 
 ## The return value is a plain Agent
 
-`create_harness()` returns a plain Strands `Agent`, the same class you get from the Strands Harness SDK directly. There is no Strands harness type around it. Because you hold a normal `Agent`, the full Strands Harness SDK is available and nothing about Strands harness blocks a feature the Strands Harness SDK offers.
+The harness factory returns a plain Strands `Agent`, the same type you get from the Strands Harness SDK directly. There is no Strands harness type around it. Because you hold a normal `Agent`, the full Strands Harness SDK is available, and nothing about Strands harness blocks a feature the Strands Harness SDK offers.
 
 ## Compose Strands Harness SDK features alongside Strands harness’s defaults
 
-Any argument the factory does not name is passed straight through to the `Agent` constructor, and your explicit value wins over the default it corresponds to. This is the seam for Strands Harness SDK-native features. Pass your own `plugins` or `interventions` alongside Strands harness’s and they compose:
+SDK configuration fields pass through the harness factory, and an explicit value wins over the harness default it replaces. Pass your own `plugins` or `interventions` alongside Strands harness’s and they compose:
 
 (( tab "Python" ))
 ```python
 from strands_harness import create_harness
 from strands.vended_interventions.hitl import HumanInTheLoop
 
-from my_plugins import MyMetricsPlugin  # your own Plugin subclass
+from my_plugins import MyMetricsPlugin
 
 agent = create_harness(
     context_manager="agentic",
-    plugins=[MyMetricsPlugin()],       # runs next to Strands harness's built-in plugins
-    interventions=[HumanInTheLoop()],  # a Strands Harness SDK feature, wired straight through
+    plugins=[MyMetricsPlugin()],
+    interventions=[HumanInTheLoop()],
 )
 ```
 (( /tab "Python" ))
@@ -32,15 +32,33 @@ agent = create_harness(
 import { createHarness } from '@strands-agents/harness'
 import { HumanInTheLoop } from '@strands-agents/sdk/vended-interventions/hitl'
 
-import { MyMetricsPlugin } from './my-plugins' // your own Plugin implementation
+import { MyMetricsPlugin } from './my-plugins'
 
 const agent = await createHarness({
   contextManager: 'agentic',
-  plugins: [new MyMetricsPlugin()], // runs next to Strands harness's built-in plugins
-  interventions: [new HumanInTheLoop()], // a Strands Harness SDK feature, wired through
+  plugins: [new MyMetricsPlugin()],
+  interventions: [new HumanInTheLoop()],
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::context_manager::ContextManagerStrategy;
+use strands::vended_interventions::hitl::HumanInTheLoop;
+use strands::vended_plugins::todos::Todos;
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let _agent = create_harness(
+    HarnessAgentOptions::builder()
+        .context_manager(ContextManagerStrategy::Agentic)
+        .plugins([Todos::default()])
+        .interventions(HumanInTheLoop::default())
+        .build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
 
 ## Modify the agent after construction
 
@@ -64,14 +82,37 @@ agent.systemPrompt += '\n\nAlways cite file paths as file:line.'
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::SystemPrompt;
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let mut agent = create_harness(HarnessAgentOptions::default()).await?;
+let prompt = match agent.system_prompt() {
+    Some(SystemPrompt::Text(text)) => text.as_str(),
+    _ => "",
+};
+agent.set_system_prompt(Some(format!(
+    "{prompt}\n\nAlways cite file paths as file:line."
+).into()));
+```
+(( /tab "Rust" ))
+
 ## The building blocks are exported too
 
 Strands harness exports the pieces its factory composes, so you can reuse them without building the whole agent:
 
--   `HARNESS_CONTRACT`: the model-neutral behavioral contract, as a string.
--   `build_system_prompt` / `buildSystemPrompt`: concatenates the contract, your instructions, and any request-scoped context.
--   `resolve_memory` (Python only): Strands harness’s memory manager over a store.
--   `resolve_interventions` (Python only): the intervention sugar coerced into Strands Harness SDK handlers.
+(( tab "Python" ))
+`HARNESS_CONTRACT` contains the model-neutral behavioral contract. `build_system_prompt` combines it with your instructions and request-scoped context. `resolve_memory` and `resolve_interventions` expose the harness’s memory and intervention builders.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+`HARNESS_CONTRACT` contains the model-neutral behavioral contract. `buildSystemPrompt` combines it with your instructions and request-scoped context.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+`HARNESS_CONTRACT` contains the model-neutral behavioral contract. `build_system_prompt` combines it with your instructions and request-scoped context.
+(( /tab "Rust" ))
 
 If you build an agent from Strands Harness SDK building blocks directly, you can still borrow Strands harness’s tuned prompt:
 
@@ -92,6 +133,20 @@ import { buildSystemPrompt } from '@strands-agents/harness'
 const agent = new Agent({ systemPrompt: buildSystemPrompt('You are a migration assistant.') })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands_harness::build_system_prompt;
+
+let _agent = Agent::builder()
+    .system_prompt(build_system_prompt(
+        Some("You are a migration assistant."),
+        &[],
+    ))
+    .build()?;
+```
+(( /tab "Rust" ))
 
 ## When to reach for which
 
@@ -116,3 +171,7 @@ When a behavior looks wrong, it helps to confirm whether it originates in Strand
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
 - [harness-sdk/harness-ts/src/index.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/index.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/lib.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/lib.rs)

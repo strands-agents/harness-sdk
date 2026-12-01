@@ -1,0 +1,1 @@
+var e=[`python`,`typescript`,`rust`],t={python:`Python`,typescript:`TypeScript`,rust:`Rust`},n=e.map(e=>t[e]);function r(t){return e.includes(t)}function i(e){return t[e]}function a(n){let r=n.trim().toLowerCase();return e.find(e=>t[e].toLowerCase()===r)}export{a,r as i,t as n,i as o,n as r,e as t};

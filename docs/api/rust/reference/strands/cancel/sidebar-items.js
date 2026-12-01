@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"struct":["CancelHandle","CancelOptions","CancelOptionsBuilder","CancelSignal"]};

@@ -30,14 +30,57 @@ The `ToolResultBlock` schema:
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`ToolResultBlock` carries the tool-use ID, status, content, and an optional in-memory error:
+
+The JSON examples on this page use `serde_json`:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+let result = strands::ToolResultBlock::new(
+    "tool-123",
+    strands::ToolResultStatus::Success,
+    vec![strands::ToolResultContent::text("Operation completed")],
+);
+```
+(( /tab "Rust" ))
+
 ## Content Types
 
 The `content` field is a list of content blocks. Each block carries one type of output:
 
+(( tab "Python" ))
 -   `text`: a string of text output
 -   `json`: any JSON-serializable data structure
+-   `image`: image content
+-   `document`: document content
 
-Both SDKs also accept `image` and `document` blocks; TypeScript additionally accepts `video`. A single result can mix block types, for example a text summary alongside a JSON payload.
+A result can mix block types, for example a text summary alongside a JSON payload.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+-   `text`: a string of text output
+-   `json`: any JSON-serializable data structure
+-   `image`: image content
+-   `document`: document content
+-   `video`: video content
+
+A result can mix block types, for example a text summary alongside a JSON payload.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+-   `text`: a string of text output
+-   `json`: any JSON-serializable data structure
+-   `image`: image content
+-   `document`: document content
+-   `video`: video content
+-   tool-reference content for deferred tool loading
+
+A result can mix block types, for example a text summary alongside a JSON payload.
+(( /tab "Rust" ))
 
 ## Response Examples
 
@@ -105,6 +148,28 @@ An error response carries an `'error'` status and an optional [`Error`](https://
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Use the `success` and `error` constructors:
+
+```rust
+let success = strands::ToolResultBlock::success(
+    "tool-123",
+    vec![
+        strands::ToolResultContent::text("Operation completed"),
+        strands::ToolResultContent::json(
+            serde_json::json!({"results": [1, 2, 3]}),
+        ),
+    ],
+);
+let error = strands::ToolResultBlock::error(
+    "tool-124",
+    vec![strands::ToolResultContent::text(
+        "Invalid parameters",
+    )],
+);
+```
+(( /tab "Rust" ))
+
 ## How Return Values Become Tool Results
 
 (( tab "Python" ))
@@ -121,6 +186,27 @@ The `tool()` function converts a callback’s return value into a `ToolResultBlo
 1.  A value of type `string | number | boolean | null | { [key: string]: JSONValue } | JSONValue[]` is converted to a `ToolResultBlock`.
 2.  A thrown exception is caught and converted to an error response.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The `#[tool]` macro converts a function’s return value into a `ToolResultBlock`:
+
+1.  A serializable scalar becomes text. A serializable object normally becomes JSON; a one-key object shaped like a supported content block becomes that `ToolResultContent` variant.
+2.  A `Vec<ToolResultContent>` becomes the content of a successful result.
+3.  A returned `ToolResultBlock` is used directly after the macro assigns the current tool-use ID.
+4.  An `Err` normally becomes an error result. `InterruptError` instead becomes `ToolOutcome::Interrupt`, which pauses the invocation.
+
+```rust
+#[strands::tool(description = "Load records from a source.")]
+async fn fetch_records(
+    source_id: String,
+) -> Result<Vec<strands::ToolResultContent>, strands::ToolError> {
+    Ok(vec![
+        strands::ToolResultContent::text(format!("Loaded {source_id}")),
+        strands::ToolResultContent::json(serde_json::json!({"count": 3})),
+    ])
+}
+```
+(( /tab "Rust" ))
 
 ## Related pages
 
@@ -147,3 +233,8 @@ The `tool()` function converts a callback’s return value into a `ToolResultBlo
 
 - [harness-sdk/strands-ts/src/types/messages.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts)
 - [harness-sdk/strands-ts/src/tools/tool-factory.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/tool-factory.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/types/messages.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/types/messages.rs)
+- [harness-sdk/strands-rs/strands/src/tools/function_tool.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/function_tool.rs)

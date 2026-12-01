@@ -16,15 +16,15 @@ You can keep the model when its provider supports the capabilities your agent ne
 
 You still need to adapt tool definitions, state handling, and multi-agent behavior to the Strands APIs. The [OpenAI migration guide](https://strandsagents.com/docs/user-guide/migrate/openai/index.md) maps those concepts and explains where the behavior does not translate directly.
 
-### Should I use Python or TypeScript?
+### Which Strands SDK should I use?
 
-Use the SDK that matches your application's runtime. Both implement the core agent loop and support tools, MCP tools, streaming, structured output, sessions, and the main multi-agent patterns.
+Use the SDK that matches your application's runtime and ecosystem. Python, TypeScript, and Rust share the same core concepts and aim for API parity while keeping language-idiomatic APIs.
 
-Support for features and providers varies between the SDKs. Bidirectional agents are currently Python-only, for example. Start with the [Python quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/python/index.md) or [TypeScript quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/typescript/index.md), then check the language tabs and provider pages for the feature you need.
+Start with the [Python quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/python/index.md), [TypeScript quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/typescript/index.md), or [Rust quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/rust/index.md). Feature pages identify any SDK that does not implement the documented feature.
 
 ### When should I use bidirectional streaming instead of standard streaming?
 
-Standard [streaming](https://strandsagents.com/docs/user-guide/sdk/streaming/async-iterators/index.md) emits events as one agent invocation produces its response. Both SDKs support async iteration, and Python also supports callback handlers.
+Standard [streaming](https://strandsagents.com/docs/user-guide/sdk/streaming/async-iterators/index.md) emits events as one agent invocation produces its response. Consume the async iterator when you need incremental output from a single request.
 
 [Bidirectional agents](https://strandsagents.com/docs/user-guide/sdk/bidi/index.md) keep a live, full-duplex session open. They can accept new text or audio while the model is still responding. Use them for interruptible voice and other real-time interactions. The [Bidi model adapters](https://strandsagents.com/docs/user-guide/sdk/bidi/models/index.md) list the current provider support.
 
@@ -165,4 +165,4 @@ Telemetry can contain prompts, messages, and tool input or output. Handle it as 
 
 No single SDK setting secures an agent. System prompts can steer behavior, but they do not enforce policy. Give tools the least privilege they need, enforce deterministic authorization, and add interventions, validation, guardrails, trusted history, and telemetry controls. See [Secure for production](https://strandsagents.com/docs/user-guide/sdk/safety-security/index.md).
 
-In Python and TypeScript on Node.js, omitting the `sandbox` setting makes command and file tools use the host process permissions. Configure a [Docker or SSH sandbox](https://strandsagents.com/docs/user-guide/sdk/sandbox/index.md), or a custom backend with the guarantees you need. The sandbox interface routes operations, while the backend and its environment determine the actual isolation boundary.
+Without an explicitly isolated `sandbox` backend, sandbox operations use the host process permissions. Configure a [Docker or SSH sandbox](https://strandsagents.com/docs/user-guide/sdk/sandbox/index.md), or a custom backend with the guarantees you need. The sandbox interface routes operations, while the backend and its environment determine the actual isolation boundary.

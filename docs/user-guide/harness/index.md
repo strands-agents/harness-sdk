@@ -24,17 +24,58 @@ await agent.invoke("Research the top three vector databases, compare pricing and
 ```
 (( /tab "TypeScript" ))
 
-Amazon Bedrock is the default. See [choose a model](/docs/user-guide/harness/configure/model/index.md) to run on Anthropic, OpenAI, Google, or Ollama.
+(( tab "Rust" ))
+Build the default with [`create_harness`](/docs/api/rust/reference/strands_harness/fn.create_harness.html) and customize it through [`HarnessAgentOptions`](/docs/api/rust/reference/strands_harness/struct.HarnessAgentOptions.html).
 
-Strands harness is open source — browse the source on GitHub:
+```bash
+cargo add strands-harness strands
+cargo add tokio --features macros,rt-multi-thread
+```
+
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = create_harness(HarnessAgentOptions::default()).await?;
+    agent
+        .invoke(
+            "Research the top three vector databases, compare pricing and limits, \
+             and write it up in comparison.md",
+        )
+        .await?;
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
+Amazon Bedrock is the default. See [choose a model](/docs/user-guide/harness/configure/model/index.md) to select another provider.
 
 (( tab "Python" ))
-[`harness-py`](https://github.com/strands-agents/harness-sdk/tree/main/harness-py) — the Python package.
+The harness also supports Anthropic, OpenAI, Google, Ollama, and LiteLLM.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-[`harness-ts`](https://github.com/strands-agents/harness-sdk/tree/main/harness-ts) — the TypeScript package.
+The harness also supports Anthropic, OpenAI, Google, Ollama, and LiteLLM.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The harness also supports Anthropic, OpenAI, and Amazon Bedrock Mantle.
+(( /tab "Rust" ))
+
+Strands harness is open source. Browse the source on GitHub:
+
+(( tab "Python" ))
+[`harness-py`](https://github.com/strands-agents/harness-sdk/tree/main/harness-py)
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+[`harness-ts`](https://github.com/strands-agents/harness-sdk/tree/main/harness-ts)
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+[`harness-rs`](https://github.com/strands-agents/harness-sdk/tree/main/harness-rs)
+(( /tab "Rust" ))
 
 ## Make it yours
 
@@ -46,7 +87,7 @@ Strands harness is built on the [Strands Harness SDK](/docs/user-guide/sdk/index
 
 Without any customization, Strands harness hands you back a fully functional agent. Every default below can be narrowed, swapped, or turned off; the linked page shows how:
 
--   Runs on the [model of your choice](/docs/user-guide/harness/configure/model/index.md), with providers across Amazon Bedrock, Anthropic, OpenAI, and Google, plus Ollama for running locally, and reasoning turned on.
+-   Runs on the [model of your choice](/docs/user-guide/harness/configure/model/index.md), with reasoning turned on.
 -   Follows a [tuned system prompt](/docs/user-guide/harness/configure/tools-and-instructions/index.md): explore first, then act, confirm before anything irreversible, and verify before finishing.
 -   Has a [shell and file tools](/docs/user-guide/harness/tools/shell-and-files/index.md) (`read`, `write`, `edit`) and [web access](/docs/user-guide/harness/tools/web-access/index.md).
 -   [Manages its own context window](/docs/user-guide/harness/configure/context-and-caching/index.md) (the limited span of text the model reads at once), setting bulky tool results aside as a task grows, and caches the reused parts of each request to save time and cost.
@@ -88,3 +129,8 @@ New to Strands harness? Start with the [quickstart](/docs/user-guide/harness/qui
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)
+- [harness-sdk/harness-rs/strands-harness/src/prompt.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/prompt.rs)

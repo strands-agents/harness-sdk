@@ -8,7 +8,7 @@ The agent loop consumes those events to assemble the response and run requested 
 
 ## Implementation Overview
 
-The interface is the same in both SDKs:
+The interface follows the same contract across SDKs:
 
 (( tab "Python" ))
 Extend the `Model` class from `strands.models` and implement its abstract methods:
@@ -38,6 +38,16 @@ The base class also provides optional methods you can override:
 -   `estimateUtilization()`: Compute the ratio of input tokens to `contextWindowLimit` (defaults to 200,000 when not configured). See [Utilization Estimation](/docs/user-guide/sdk/agents/conversation-management/index.md#utilization-estimation).
 -   `modelInfo`: Report what your service supports, such as turning off server-side summary. See [Model info](#model-info).
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Implement the `Model` trait:
+
+-   `stream()`: Return a `Send` stream of `ModelStreamEvent` values.
+-   `update_config()`: Merge configuration changes.
+-   `get_config()`: Return the current `BaseModelConfig`.
+
+The trait also provides `count_tokens()`, `estimate_utilization()`, `summarize()`, and `model_info()` defaults that you can override.
+(( /tab "Rust" ))
 
 ## Implementing a Custom Model Provider
 
@@ -122,7 +132,7 @@ class CustomModel(Model):
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-Create a TypeScript module that extends the `Model` class. Define an interface for your model configuration to ensure type safety.
+Create a module that extends the `Model` class. Define an interface for your model configuration to ensure type safety.
 
 src/models/custom-model.ts
 
@@ -188,6 +198,55 @@ export class CustomModel {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The Rust examples on this page use the `futures` crate:
+
+```bash
+cargo add futures
+```
+
+Store mutable configuration behind synchronization because agents share models through `Arc<dyn Model>`:
+
+```rust
+use std::sync::RwLock;
+
+use strands::models::{
+    BaseModelConfig,
+    BoxStream,
+    Model,
+    ModelRequest,
+};
+use strands::models::streaming::ModelStreamEvent;
+
+#[derive(Default)]
+struct CustomModel {
+    config: RwLock<BaseModelConfig>,
+}
+
+#[strands::async_trait]
+impl Model for CustomModel {
+    fn stream(
+        &self,
+        _request: ModelRequest,
+    ) -> BoxStream<'static, strands::Result<ModelStreamEvent>> {
+        Box::pin(futures::stream::empty())
+    }
+
+    fn get_config(&self) -> BaseModelConfig {
+        self.config.read().unwrap().clone()
+    }
+
+    fn update_config(
+        &self,
+        config: BaseModelConfig,
+    ) -> strands::Result<()> {
+        self.config.write().unwrap().merge(config);
+        Ok(())
+    }
+}
+```
+(( /tab "Rust" ))
+
 ### 2\. Implement the `stream` Method
 
 `stream()` is the single entry point for every model interaction: it formats the request, invokes the model, and yields the response as it streams back.
@@ -198,6 +257,19 @@ The `stream` method accepts three parameters:
 -   [`Messages`](/docs/api/python/strands.types.content#Messages): A list of Strands Agents messages, containing a [Role](/docs/api/python/strands.types.content#Role) and a list of [ContentBlocks](/docs/api/python/strands.types.content#ContentBlock).
 -   [`list[ToolSpec]`](/docs/api/python/strands.types.tools#ToolSpec): List of tool specifications that the model can decide to use.
 -   `SystemPrompt`: A system prompt string given to the Model to prompt it how to answer the user.
+
+Beyond those, the SDK passes keyword arguments that a provider can either declare by name or leave to `**kwargs`:
+
+-   `tool_choice`: Selection strategy for tool invocation.
+-   `system_prompt_content`: System prompt content blocks for advanced features like caching.
+-   `invocation_state`: Caller-provided state/context that was passed to the agent when it was invoked.
+-   `model_state`: Runtime state for model providers (e.g., server-side response ids).
+-   `dynamic_trailing_blocks`: How many content blocks at the end of the final user message may change between calls. A provider that inserts prompt cache points should place them before that boundary so the cached prefix stays stable; `0` means no such tail.
+-   `cancel_signal`: Event a provider can observe to abort an in-flight request.
+-   `agent_metadata`: Stable identity of the invoking agent, such as its session ID.
+-   `structured_output_model`: Output model the call must produce when the provider enforces structured output itself.
+
+Keep `**kwargs` in your signature so a later addition to this list does not break your provider.
 
 ```python
     @override
@@ -449,6 +521,77 @@ export class CustomModelStreamExample {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`stream()` receives a `ModelRequest` and returns a boxed event stream:
+
+```rust
+use std::sync::RwLock;
+
+use strands::models::streaming::{
+    ModelContentBlockDeltaEvent,
+    ModelContentBlockStartEvent,
+    ModelContentBlockStopEvent,
+    ModelMessageStartEvent,
+    ModelMessageStopEvent,
+    ModelStreamEvent,
+    TextDelta,
+};
+use strands::models::{
+    BaseModelConfig,
+    BoxStream,
+    Model,
+    ModelRequest,
+};
+use strands::{Message, Role, StopReason};
+
+struct CustomModel {
+    config: RwLock<BaseModelConfig>,
+}
+
+#[strands::async_trait]
+impl Model for CustomModel {
+    fn stream(
+        &self,
+        request: ModelRequest,
+    ) -> BoxStream<'static, strands::Result<ModelStreamEvent>> {
+        let text = request
+            .messages
+            .last()
+            .map(Message::text)
+            .unwrap_or_default();
+        let events: Vec<ModelStreamEvent> = vec![
+            ModelMessageStartEvent::new(Role::Assistant).into(),
+            ModelContentBlockStartEvent::new().into(),
+            ModelContentBlockDeltaEvent::new(
+                TextDelta::new(text),
+            )
+            .into(),
+            ModelContentBlockStopEvent::new().into(),
+            ModelMessageStopEvent::new(
+                StopReason::EndTurn,
+            )
+            .into(),
+        ];
+        Box::pin(futures::stream::iter(
+            events.into_iter().map(Ok),
+        ))
+    }
+
+    fn get_config(&self) -> BaseModelConfig {
+        self.config.read().unwrap().clone()
+    }
+
+    fn update_config(
+        &self,
+        config: BaseModelConfig,
+    ) -> strands::Result<()> {
+        self.config.write().unwrap().merge(config);
+        Ok(())
+    }
+}
+```
+(( /tab "Rust" ))
+
 ### 3\. Understanding StreamEvent Types
 
 Your custom model provider needs to convert your model’s response events to Strands Agents streaming event format.
@@ -656,6 +799,47 @@ const metadata: ModelMetadataEventData = {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Construct typed events from the `strands::models::streaming` module:
+
+```rust
+use strands::models::streaming::{
+    ModelContentBlockDeltaEvent,
+    ModelContentBlockStartEvent,
+    ModelContentBlockStopEvent,
+    ModelMessageStartEvent,
+    ModelMessageStopEvent,
+    ModelMetadataEvent,
+    ModelStreamEvent,
+    TextDelta,
+    Usage,
+};
+use strands::{Role, StopReason};
+
+fn events() -> Vec<ModelStreamEvent> {
+    vec![
+        ModelMessageStartEvent::new(Role::Assistant).into(),
+        ModelContentBlockStartEvent::new().into(),
+        ModelContentBlockDeltaEvent::new(
+            TextDelta::new("Hello"),
+        )
+        .into(),
+        ModelContentBlockStopEvent::new().into(),
+        ModelMessageStopEvent::new(
+            StopReason::EndTurn,
+        )
+        .into(),
+        ModelMetadataEvent::new()
+            .with_usage(
+                Usage::new(234, 234, 468)
+                    .with_cache_read_input_tokens(200),
+            )
+            .into(),
+    ]
+}
+```
+(( /tab "Rust" ))
+
 ### 4\. Use Your Custom Model Provider
 
 Once implemented, you can use your custom model provider in your applications for regular agent invocation:
@@ -701,6 +885,77 @@ async function usageExample() {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::sync::RwLock;
+
+use strands::models::streaming::{
+    ModelMessageStartEvent,
+    ModelMessageStopEvent,
+    ModelStreamEvent,
+};
+use strands::models::{
+    BaseModelConfig,
+    BoxStream,
+    Model,
+    ModelRequest,
+};
+use strands::{Role, StopReason};
+
+struct CustomModel {
+    config: RwLock<BaseModelConfig>,
+}
+
+#[strands::async_trait]
+impl Model for CustomModel {
+    fn stream(
+        &self,
+        _request: ModelRequest,
+    ) -> BoxStream<'static, strands::Result<ModelStreamEvent>> {
+        let events: Vec<ModelStreamEvent> = vec![
+            ModelMessageStartEvent::new(Role::Assistant).into(),
+            ModelMessageStopEvent::new(
+                StopReason::EndTurn,
+            )
+            .into(),
+        ];
+        Box::pin(futures::stream::iter(
+            events.into_iter().map(Ok),
+        ))
+    }
+
+    fn get_config(&self) -> BaseModelConfig {
+        self.config.read().unwrap().clone()
+    }
+
+    fn update_config(
+        &self,
+        config: BaseModelConfig,
+    ) -> strands::Result<()> {
+        self.config.write().unwrap().merge(config);
+        Ok(())
+    }
+}
+
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    let model = CustomModel {
+        config: RwLock::new(
+            BaseModelConfig::builder()
+                .model_id("your-model-id")
+                .max_tokens(2000)
+                .temperature(0.7)
+                .build(),
+        ),
+    };
+    Agent::builder()
+        .model(model)
+        .build()
+}
+```
+(( /tab "Rust" ))
+
 ## Key Implementation Considerations
 
 ### Message Formatting
@@ -717,9 +972,9 @@ Map your API’s failures onto the SDK’s exceptions so the agent loop can reac
 
 ### Model Info
 
-To tell the agent what your service supports, report it through `model_info``modelInfo`. The base `Model` class fills in what the SDK already knows about your configured model, such as its context window, by looking up the model ID in [`shared/model-info.json`](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json). Python reads the ID from `get_config()["model_id"]`; TypeScript reads the `modelId` getter. Store your default model ID in the config so an unconfigured provider still gets those facts.
+To tell the agent what your service supports, report it through `model_info``modelInfo``model_info`. The base `Model` class fills in what the SDK already knows about your configured model, such as its context window, by looking up the model ID in [`shared/model-info.json`](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json). Python reads the ID from `get_config()["model_id"]`; TypeScript reads the `modelId` getter. Store your default model ID in the config so an unconfigured provider still gets those facts.
 
-Override `model_info``modelInfo` for what your service does differently. Put your facts over the base result and the user’s `model_info``modelInfo` config over yours, so their override still wins. Most providers need at least this one: turn off `server_side_summary``serverSideSummary` unless your service summarizes server-side and you override `summarize``summarize` to use it. Every built-in provider except Anthropic turns it off.
+Override `model_info``modelInfo``model_info` for what your service does differently. Put your facts over the base result and the user’s `model_info``modelInfo``model_info` config over yours, so their override still wins. Most providers need at least this one: turn off `server_side_summary``serverSideSummary``server_side_summary` unless your service summarizes server-side and you override `summarize``summarize``summarize` to use it. Every built-in provider except Anthropic turns it off.
 
 (( tab "Python" ))
 ```python
@@ -752,7 +1007,70 @@ override get modelInfo(): ModelInfo {
 ```
 (( /tab "TypeScript" ))
 
-Report `stateful``stateful` as `true` only if your service keeps conversation state: the agent then sends only the latest message and rejects a conversation or context manager. Don’t read `self.stateful``this.stateful` inside the override, because it reads `model_info``modelInfo`. Limits you report win over the user’s `context_window_limit``contextWindowLimit`. If they don’t depend on your service, contribute the model to [`shared/model-info.json`](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json) so every provider and the user’s setting can use them; until that ships, reporting them in the override works.
+(( tab "Rust" ))
+```rust
+use std::sync::RwLock;
+
+use strands::models::streaming::ModelStreamEvent;
+use strands::models::{
+    BaseModelConfig,
+    BoxStream,
+    Model,
+    ModelRequest,
+};
+
+struct CustomModel {
+    config: RwLock<BaseModelConfig>,
+}
+
+#[strands::async_trait]
+impl Model for CustomModel {
+    fn stream(
+        &self,
+        _request: ModelRequest,
+    ) -> BoxStream<'static, strands::Result<ModelStreamEvent>> {
+        Box::pin(futures::stream::empty())
+    }
+
+    fn get_config(&self) -> BaseModelConfig {
+        self.config.read().unwrap().clone()
+    }
+
+    fn update_config(
+        &self,
+        config: BaseModelConfig,
+    ) -> strands::Result<()> {
+        self.config.write().unwrap().merge(config);
+        Ok(())
+    }
+
+    fn model_info(&self) -> strands::models::ModelInfo {
+        use strands::models::{
+            ModelCapabilities,
+            ModelInfo,
+            base_model_info,
+        };
+
+        let config = self.get_config();
+        let base = base_model_info(&config);
+        let facts = ModelInfo {
+            capabilities: ModelCapabilities {
+                server_side_summary: Some(false),
+                ..ModelCapabilities::default()
+            },
+            ..ModelInfo::default()
+        };
+        ModelInfo::merge([
+            Some(&base),
+            Some(&facts),
+            config.model_info.as_ref(),
+        ])
+    }
+}
+```
+(( /tab "Rust" ))
+
+Report `stateful``stateful``stateful` as `true` only if your service keeps conversation state: the agent then sends only the latest message and rejects a conversation or context manager. Don’t read `self.stateful``this.stateful``self.stateful()` inside the override, because it reads `model_info``modelInfo``model_info`. Limits you report win over the user’s `context_window_limit``contextWindowLimit``context_window_limit`. If they don’t depend on your service, contribute the model to [`shared/model-info.json`](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json) so every provider and the user’s setting can use them; until that ships, reporting them in the override works.
 
 ## Related pages
 
@@ -779,3 +1097,8 @@ Report `stateful``stateful` as `true` only if your service keeps conversation st
 
 - [harness-sdk/strands-ts/src/models/model.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts)
 - [harness-sdk/strands-ts/src/models/model-info.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/model.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/model.rs)
+- [harness-sdk/strands-rs/strands/src/models/model_info.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/model_info.rs)

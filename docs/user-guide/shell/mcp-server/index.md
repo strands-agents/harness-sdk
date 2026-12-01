@@ -1,4 +1,4 @@
-The built-in MCP server exposes a sandboxed shell over JSON-RPC on stdio, so any framework that speaks the [Model Context Protocol](https://modelcontextprotocol.io/) can use it without a line of binding code. This is the integration path when you aren’t embedding the Python or Node.js API directly.
+The built-in MCP server exposes a sandboxed shell over JSON-RPC on stdio, so any framework that speaks the [Model Context Protocol](https://modelcontextprotocol.io/) can use it without binding code. Use this path when you aren’t embedding the programmatic API directly.
 
 ## Start the server
 
@@ -8,7 +8,7 @@ Run the server with the `--mcp` flag. With no config, it starts a bare in-memory
 uvx strands-shell --mcp
 ```
 
-To grant access, pass a [TOML config file](/docs/user-guide/shell/configuration/index.md#toml-configuration) before the flag. The server applies the same binds, credentials, allowlist, and limits you’d set in code.
+To grant access, pass a [TOML config file](/docs/user-guide/shell/configuration/index.md#toml-configuration) before the flag. The server loads its binds, credentials, allowlist, limits, and nested MCP servers from the file.
 
 ```bash
 uvx strands-shell --config sandbox.toml --mcp
@@ -92,7 +92,7 @@ Nested MCP servers are a native-target feature. They aren’t available under th
 
 ## When to use the MCP server
 
-Reach for the MCP server when your agent already speaks MCP and you want isolation without writing binding code: the agent gets a shell plus file tools, all mediated by the Kernel, configured from one TOML file. When you’re writing the agent host yourself in Python or Node.js, embed the [Python](/docs/user-guide/shell/quickstart/index.md#python) or [Node.js](/docs/user-guide/shell/quickstart/index.md#nodejs) API directly instead, which gives you the typed `Output`, file operations, and per-session control without a subprocess.
+Reach for the MCP server when your agent already speaks MCP and you want isolation without writing binding code: the agent gets a shell plus file tools, all mediated by the Kernel, configured from one TOML file. When you’re writing the agent host yourself, embed the [programmatic API](/docs/user-guide/shell/quickstart/index.md#programmatic-api) instead. It gives you the typed `Output`, file operations, and per-session control without a subprocess.
 
 ## Next steps
 

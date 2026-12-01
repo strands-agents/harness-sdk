@@ -36,11 +36,35 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
-The agent can recall from the store right away, but nothing writes to it until you turn on a way to add memories. Pass
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
 
-`add_tool_config=True``addToolConfig: true`
+use strands::memory::{MemoryManagerConfig, MemoryStore};
+use strands::vended_memory_stores::file_memory_store::{
+    FileMemoryStore,
+    FileMemoryStoreConfig,
+};
+use strands::Agent;
 
-to the `MemoryManager` to give the agent the [`add_memory` tool](/docs/user-guide/sdk/memory/managing-memory/index.md#memory-tools), or set `extraction` on the store to turn on [automatic extraction](#extraction). You don’t need to set `writable`: it defaults to `true`, so the store accepts writes as soon as either is on.
+fn main() -> strands::Result<()> {
+    let store = FileMemoryStore::new(
+        FileMemoryStoreConfig::new("agent-memory"),
+    )?;
+    let memory = MemoryManagerConfig {
+        stores: vec![Arc::new(store) as Arc<dyn MemoryStore>],
+        ..MemoryManagerConfig::default()
+    };
+    let agent = Agent::builder()
+        .memory_manager(memory)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+The agent can recall from the store right away, but nothing writes to it until you turn on a way to add memories. Pass `add_tool_config=True``addToolConfig: true``add_tool_config(true.into())` to the `MemoryManager` to give the agent the [`add_memory` tool](/docs/user-guide/sdk/memory/managing-memory/index.md#memory-tools), or set `extraction` on the store to turn on [automatic extraction](#extraction). You don’t need to set `writable`: it defaults to `true`, so the store accepts writes as soon as either is on.
 
 ## How It Works
 
@@ -54,7 +78,7 @@ When the slug has no usable characters (all punctuation, for example), the store
 
 Most stores need only a `name`. To control where the files live, pass `storage`, the `Storage` backend for file operations. It defaults to `LocalFileStorage` at `./.strands/` (see [Storage Backend](#storage-backend)).
 
-The store also accepts the [shared `MemoryStore` fields](/docs/user-guide/sdk/memory/managing-memory/index.md#stores) (`name`, `description`, `max_search_results``maxSearchResults`, `writable`, `extraction`). `extraction` is off until you set it (see [Extraction](#extraction)).
+The store also accepts the [shared `MemoryStore` fields](/docs/user-guide/sdk/memory/managing-memory/index.md#stores) (`name`, `description`, `max_search_results``maxSearchResults``max_search_results`, `writable`, `extraction`). `extraction` is off until you set it (see [Extraction](#extraction)).
 
 ## Storage Backend
 
@@ -87,6 +111,30 @@ const store = new FileMemoryStore({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Use `InMemoryStorage` for an ephemeral store, or implement `Storage` for another backend:
+
+```rust
+use std::sync::Arc;
+
+use strands::storage::InMemoryStorage;
+use strands::vended_memory_stores::file_memory_store::{
+    FileMemoryStore,
+    FileMemoryStoreConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let store = FileMemoryStore::new(
+        FileMemoryStoreConfig::builder("agent-memory")
+            .storage(Arc::new(InMemoryStorage::new()))
+            .build(),
+    )?;
+    let _ = store;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 The store scopes everything it reads and writes to the `memory/<name>/` path prefix on the backend you pass. The prefix, not the name, is what keeps stores apart: the store lists and searches every file under it, subfolders included.
 
@@ -138,6 +186,37 @@ for (const entry of results) {
 }
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::memory::SearchOptions;
+use strands::vended_memory_stores::file_memory_store::{
+    FileMemoryStore,
+    FileMemoryStoreConfig,
+};
+
+async fn run() -> strands::Result<()> {
+    let store = FileMemoryStore::new(
+        FileMemoryStoreConfig::new("agent-memory"),
+    )?;
+    let key = store
+        .add(
+            "# Travel preferences\n- Prefers aisle seats",
+            None,
+        )
+        .await?;
+    println!("{key}");
+
+    let entries = store
+        .search("aisle seats", SearchOptions::default())
+        .await?;
+    for entry in entries {
+        println!("{}", entry.content);
+    }
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 The store serializes concurrent writes through one instance so they don’t clobber each other.
 
@@ -195,6 +274,10 @@ await strategy.close()
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`KeywordSearchStrategy` is the default. Implement the `SearchStrategy` trait and pass it through `LocalFileStorageConfig::search_strategy` to supply another ranking strategy. Custom `Storage` backends can also implement their own search behavior.
+(( /tab "Rust" ))
+
 See [BM25 search](/docs/user-guide/sdk/storage/search-strategies/index.md#bm25-search) for setup details, or [write a custom strategy](/docs/user-guide/sdk/storage/search-strategies/index.md#writing-a-custom-strategy) by implementing the `SearchStrategy` interface for your own ranking. Keep a reference to the strategy so you can call `close()` on it: the store does not close it for you.
 
 ## Extraction
@@ -225,7 +308,26 @@ const store = new FileMemoryStore({
 ```
 (( /tab "TypeScript" ))
 
-With `extraction=True``extraction: true`, the store creates a **key-aware extractor** that reads the existing topic filenames from storage and injects them into the extraction prompt. The model then reuses those headings when new facts belong to an existing topic, keeping related memories grouped instead of fragmenting across files.
+(( tab "Rust" ))
+```rust
+use strands::vended_memory_stores::file_memory_store::{
+    FileMemoryStore,
+    FileMemoryStoreConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let store = FileMemoryStore::new(
+        FileMemoryStoreConfig::builder("agent-memory")
+            .extraction(true.into())
+            .build(),
+    )?;
+    let _ = store;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+With `extraction=True``extraction: true``extraction(true.into())`, the store creates a **key-aware extractor** that reads the existing topic filenames from storage and injects them into the extraction prompt. The model then reuses those headings when new facts belong to an existing topic, keeping related memories grouped instead of fragmenting across files.
 
 (( tab "Python" ))
 To change only the cadence or filter, pass an `ExtractionConfig` with `trigger` or `filter` and no `extractor`; the store keeps the key-aware extractor.
@@ -283,7 +385,47 @@ const store = new FileMemoryStore({
 ```
 (( /tab "TypeScript" ))
 
-The store implements `add` but not `add_messages``addMessages`, so extraction runs client-side: a `ModelExtractor` distills facts from the conversation and writes each through `add`.
+(( tab "Rust" ))
+Set the key-aware extractor’s model and system prompt without replacing it:
+
+```rust
+use std::sync::Arc;
+
+use strands::models::bedrock::BedrockModel;
+use strands::models::Model;
+use strands::vended_memory_stores::file_memory_store::{
+    FileMemoryExtractionConfig,
+    FileMemoryStore,
+    FileMemoryStoreConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let model: Arc<dyn Model> = Arc::new(
+        BedrockModel::builder()
+            .model_id(
+                "us.anthropic.claude-haiku-4-5-20251001-v1:0",
+            )
+            .build(),
+    );
+    let extraction = FileMemoryExtractionConfig::builder()
+        .model(model)
+        .system_prompt(
+            "Extract durable user preferences. Start each entry \
+             with a markdown heading naming its topic.",
+        )
+        .build();
+    let store = FileMemoryStore::new(
+        FileMemoryStoreConfig::builder("agent-memory")
+            .extraction(extraction.into())
+            .build(),
+    )?;
+    let _ = store;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+The store implements `add` but not `add_messages``addMessages``add_messages`, so extraction runs client-side: a `ModelExtractor` distills facts from the conversation and writes each through `add`.
 
 ## Scale and Limitations
 
@@ -314,3 +456,7 @@ Write locking is per store instance. Separate instances writing the same files, 
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/vended-memory-stores/file-memory-store/store.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-memory-stores/file-memory-store/store.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_memory_stores/file_memory_store/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_memory_stores/file_memory_store/mod.rs)

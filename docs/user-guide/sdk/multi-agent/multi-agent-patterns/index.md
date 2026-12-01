@@ -59,6 +59,30 @@ await orchestrator.invoke('What should I pack for Seattle this weekend?')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+let weather = strands::Agent::builder()
+    .name("weather_agent")
+    .description("Answers questions about the weather.")
+    .system_prompt("You are a weather specialist.")
+    .printer(false)
+    .build()?;
+
+let mut orchestrator = strands::Agent::builder()
+    .system_prompt(
+        "Route weather questions to weather_agent; \
+         answer the rest yourself.",
+    )
+    .tools([weather])
+    .build()?;
+
+orchestrator
+    .invoke("What should I pack for Seattle this weekend?")
+    .await?;
+orchestrator.shutdown().await
+```
+(( /tab "Rust" ))
+
 When one orchestrator calling specialists on demand is no longer enough (when the *order* of the work matters, or the agents need to hand off among themselves), reach for an orchestrator.
 
 ## Map the work to a pattern
@@ -69,8 +93,8 @@ The patterns differ in one thing above all: **how the path of execution is deter
 | --- | --- | --- |
 | **[Agents as tools](/docs/user-guide/sdk/multi-agent/agents-as-tools/index.md)** | The orchestrator LLM picks a specialist per query. | One agent delegates a research or analysis sub-question to an expert, then folds the answer back in. |
 | **[Workflow in your code](/docs/user-guide/sdk/multi-agent/workflow/index.md)** | Your application calls agents in a defined order and passes results between them. | Research, analysis, and review always run in the same sequence. Your code handles failures and decides whether to continue. |
-| **[Graph](/docs/user-guide/sdk/multi-agent/graph/index.md)** | Developer-defined edges. Unconditional edges are always followed; a conditional edge is followed only when your predicate, which can inspect model output or app state, returns true. Fixed, parallel, and cyclic flows. | Research feeds analysis feeds review as a fixed chain, or a conditional edge loops the work back for another pass when the review’s verdict is a rejection (Python and TypeScript resolve nodes with several incoming edges differently; see [Graph](/docs/user-guide/sdk/multi-agent/graph/index.md#sdk-differences)). |
-| **[Swarm](/docs/user-guide/sdk/multi-agent/swarm/index.md)** | Emergent. Agents hand off autonomously through shared context, with no fixed path. | A research, analysis, and review team that reorders itself; review can hand straight back to research. |
+| **[Graph](/docs/user-guide/sdk/multi-agent/graph/index.md)** | Fixed edges. | Parallel or cyclic flows. |
+| **[Swarm](/docs/user-guide/sdk/multi-agent/swarm/index.md)** | Handoffs. | Self-routing teams. |
 
 [Agents as tools](../agents-as-tools/index.md)One orchestrator delegates to specialist agents it calls like any other tool. Start here.
 
@@ -95,7 +119,7 @@ To let an agent design and execute a task graph through a tool call, give it the
 | Execution flow | Follows the edges: fixed chains, parallel branches, or conditional routes. | Sequential and autonomous. | Follows your application logic; you schedule any parallel work. |
 | Cycles | Yes. | Yes. | Use loops in your application code. |
 | State sharing | Shared state object all nodes read and write. | Shared context and working memory. | Your code passes results between agents. |
-| Error handling | A conditional edge can route on a result a node returns, such as a validator’s verdict. Execution errors are not routed to another node. In Python, a node exception raises from the graph call and ends the run. In TypeScript, the failed node records `FAILED`, its downstream nodes do not run, and parallel branches continue. Timeouts end the run in both (see [Graph](/docs/user-guide/sdk/multi-agent/graph/index.md)). | Agents can hand off to an error specialist; handoff limits and timeouts stop runaway loops by ending the run. | Your code catches errors and decides whether to retry, stop, or continue. There is no separate orchestrator status to inspect. |
+| Error handling | A conditional edge can route on a result a node returns, such as a validator’s verdict. Execution errors are not routed to another node, and timeouts end the run (see [Graph](/docs/user-guide/sdk/multi-agent/graph/index.md)). | Agents can hand off to an error specialist; handoff limits and timeouts stop runaway loops by ending the run. | Your code catches errors and decides whether to retry, stop, or continue. There is no separate orchestrator status to inspect. |
 
 The sections below give one or two concrete triggers for each.
 
@@ -104,7 +128,19 @@ The sections below give one or two concrete triggers for each.
 When you want to own the execution path in code: a fixed sequence, parallel branches, or conditional routes and loops. Unconditional edges run every time; conditional edges let the next step depend on what the current one returned.
 
 -   **Interactive support routing**: branch a conversation on user intent (“order question” vs. “address change” vs. “needs a human”).
--   **Validation with a rejection path**: an agent validates data, and conditional edges that read its verdict route the data to a processing node or a rejection-handling node. This routes on a returned result. An exception raised while a node runs is never routed: in Python it ends the run, and in TypeScript the node records `FAILED` and its downstream nodes do not run.
+-   **Validation with a rejection path**: an agent validates data, and conditional edges that read its verdict route the data to a processing node or a rejection-handling node. This routes on a returned result. An exception raised while a node runs is never routed.
+
+(( tab "Python" ))
+A node exception raises from the graph call and ends the run.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+A failed node records `FAILED`, its downstream nodes do not run, and parallel branches continue.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Graph is not available.
+(( /tab "Rust" ))
 
 #### Reach for a Swarm
 
@@ -327,20 +363,41 @@ console.log('Status:', result.status)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Agents as tools and workflows in application code are available. The Graph and Swarm orchestrators used by this supervisor are not.
+(( /tab "Rust" ))
+
 ### How each guardrail works
 
--   **Deadlines**: `builder.set_node_timeout(seconds)``nodeTimeout` bounds any single node and `builder.set_execution_timeout(seconds)``timeout` bounds the whole run. A timeout fails the run; it is not routed to another node. In Python, a node timeout raises from the graph call, while the execution timeout is checked before each batch of nodes and returns a `FAILED` result, so it does not stop a node that is already running. In TypeScript, either deadline makes `invoke()` throw once the in-flight node settles, and the timeouts are cooperative: a tool or model call that ignores its cancel signal can still run past the deadline.
--   **Cancellation with a recorded reason**: setting `event.cancel_node``event.cancel` to a message skips the node and records that message. In Python, the graph call raises a `RuntimeError` carrying the message and the run ends `FAILED`. In TypeScript, the node and the run end `CANCELLED` and a `NodeCancelEvent` carries the message.
--   **Approval gate**: `event.interrupt(name, reason=...)``event.interrupt({ name, reason })` on `BeforeNodeCallEvent` halts the orchestrator before the gated node. The run returns with `Status.INTERRUPTED`; you answer each interrupt by id and resume by invoking the graph again. See [Interrupts in multi-agent systems](/docs/user-guide/sdk/interrupts-multi-agent/index.md) for the full interrupt/resume contract.
--   **Handoff logging**: because `BeforeNodeCallEvent` fires before every node, a single callback records each transition. If you prefer to consume handoffs from the event stream instead, watch for the `multiagent_handoff``multiAgentHandoffEvent` event in `stream_async``stream` (see [Graph](/docs/user-guide/sdk/multi-agent/graph/index.md#streaming-events)).
+(( tab "Python" ))
+-   **Deadlines**: `builder.set_node_timeout(seconds)` bounds one node, and `builder.set_execution_timeout(seconds)` bounds the whole run. A node timeout raises from the graph call. The execution timeout is checked before each batch of nodes and returns a `FAILED` result, so it does not stop a node that is already running.
+-   **Cancellation with a recorded reason**: set `event.cancel_node` to a message to skip the node and record that message. The graph call raises a `RuntimeError` carrying the message, and the run ends `FAILED`.
+-   **Approval gate**: call `event.interrupt(name, reason=...)` on `BeforeNodeCallEvent` to halt before the gated node. The run returns with `Status.INTERRUPTED`; answer each interrupt by ID and invoke the graph again to resume.
+-   **Handoff logging**: `BeforeNodeCallEvent` fires before every node, so one callback can record each transition. To consume handoffs from the event stream instead, watch for `multiagent_handoff` in `stream_async` (see [Graph](/docs/user-guide/sdk/multi-agent/graph/index.md#streaming-events)).
 
-A [Swarm](/docs/user-guide/sdk/multi-agent/swarm/index.md) supports the same `BeforeNodeCallEvent` hook and interrupts, and takes its own node and execution timeouts, so you can apply this supervision to autonomous handoffs as well.
+A [Swarm](/docs/user-guide/sdk/multi-agent/swarm/index.md) supports the same `BeforeNodeCallEvent` hook and interrupts, plus its own node and execution timeouts.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+-   **Deadlines**: `nodeTimeout` bounds one node, and `timeout` bounds the whole run. Either deadline makes `invoke()` throw once the in-flight node settles. Timeouts are cooperative, so a tool or model call that ignores its cancel signal can run past the deadline.
+-   **Cancellation with a recorded reason**: set `event.cancel` to a message to skip the node and record that message. The node and run end `CANCELLED`, and a `NodeCancelEvent` carries the message.
+-   **Approval gate**: call `event.interrupt({ name, reason })` on `BeforeNodeCallEvent` to halt before the gated node. The run returns with `Status.INTERRUPTED`; answer each interrupt by ID and invoke the graph again to resume.
+-   **Handoff logging**: `BeforeNodeCallEvent` fires before every node, so one callback can record each transition. To consume handoffs from the event stream instead, watch for `multiAgentHandoffEvent` in `stream` (see [Graph](/docs/user-guide/sdk/multi-agent/graph/index.md#streaming-events)).
+
+A [Swarm](/docs/user-guide/sdk/multi-agent/swarm/index.md) supports the same `BeforeNodeCallEvent` hook and interrupts, plus its own node and execution timeouts.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Graph and Swarm are not available, so their orchestrator deadlines, node cancellation, approval gates, and handoff events are not available.
+(( /tab "Rust" ))
+
+See [Interrupts in multi-agent systems](/docs/user-guide/sdk/interrupts-multi-agent/index.md) for the full interrupt and resume contract.
 
 ## Shared state across multi-agent patterns
 
-Both Graph and Swarm support passing shared state to every agent through `invocation_state``invocationState`. This shares context and configuration across agents without exposing it to the LLM. Use it for things like user ids, feature flags, or a database handle, kept separate from the data the model should reason about.
-
 (( tab "Python" ))
+Both Graph and Swarm pass shared state to every agent through `invocation_state`. This shares context and configuration without exposing it to the model.
+
 The `invocation_state` is automatically propagated to:
 
 -   All agents in the pattern via their `**kwargs`
@@ -385,6 +442,8 @@ def query_data(query: str, tool_context: ToolContext) -> str:
     # Use context for personalized queries...
     return f"Results for {user_id}"
 ```
+
+Use shared state for context and configuration that should not appear in prompts. Use each pattern’s own data flow for data the model should reason about.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
@@ -470,9 +529,13 @@ graph.addHook(BeforeNodeCallEvent, (event) => {
 
 await graph.invoke('Write a short report on customer churn')
 ```
+
+Use shared state for context and configuration that should not appear in prompts. Use each pattern’s own data flow for data the model should reason about.
 (( /tab "TypeScript" ))
 
-Use shared state for context and configuration that should not appear in prompts; use each pattern’s own data flow (shared context for swarms, node inputs for graphs) for data the LLM should reason about.
+(( tab "Rust" ))
+Graph and Swarm shared state is not available. For agents used as tools, pass per-invocation application data through `InvokeOptions` and read it from `ToolContext`.
+(( /tab "Rust" ))
 
 ## Where to go next
 
@@ -502,3 +565,7 @@ Start with [Agents as tools](/docs/user-guide/sdk/multi-agent/agents-as-tools/in
 
 - [harness-sdk/strands-ts/src/multiagent/graph.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/multiagent/graph.ts)
 - [harness-sdk/strands-ts/src/multiagent/swarm.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/multiagent/swarm.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/agent_as_tool.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent_as_tool.rs)

@@ -1,0 +1,101 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="The agent: `Agent` and its configuration, the invocation API and its result, the per-invocation state, the request context, direct tool calls, agents as tools, and the agent views: `LocalAgent` for sequential hooks and plugins, `ToolAgent` for tools and per-tool hooks."><title>strands::agent - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="strands" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0 (0ef1bc386 2026-11-09)" data-channel="1.100.0" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module agent</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../strands/index.html">strands</a><span class="version">0.0.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module agent</a></h2><h3><a href="#">Sections</a></h3><ul class="block top-toc"><li><a href="#agent-tool-and-streaming" title="Agent, tool and streaming">Agent, tool and streaming</a></li><li><a href="#config-struct" title="Config struct">Config struct</a></li><li><a href="#tools-with-state" title="Tools with state">Tools with state</a></li><li><a href="#hooks-structured-output-and-cancellation" title="Hooks, structured output and cancellation">Hooks, structured output and cancellation</a></li></ul><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li><li><a href="#constants" title="Constants">Constants</a></li></ul></section><div id="rustdoc-modnav"><h2 class="in-crate"><a href="../index.html">In crate strands</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">strands</a></div><h1>Module <span>agent</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/strands/agent/mod.rs.html#1-183">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>The agent: <a href="struct.Agent.html" title="struct strands::agent::Agent"><code>Agent</code></a> and its configuration, the invocation API and its result, the
+per-invocation state, the request context, direct tool calls, agents as tools, and the agent
+views: <a href="struct.LocalAgent.html" title="struct strands::agent::LocalAgent"><code>LocalAgent</code></a> for sequential hooks and plugins, <a href="struct.ToolAgent.html" title="struct strands::agent::ToolAgent"><code>ToolAgent</code></a> for tools and per-tool
+hooks.</p>
+<h2 id="agent-tool-and-streaming"><a class="doc-anchor" href="#agent-tool-and-streaming">§</a>Agent, tool and streaming</h2>
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>futures::StreamExt;
+<span class="kw">use </span>strands::{tool, Agent, AgentStreamEvent};
+
+<span class="doccomment">/// Get the current weather for a city.
+</span><span class="attr">#[tool]
+</span><span class="kw">async fn </span>get_weather(
+    <span class="doccomment">/// City name, for example "Seattle".
+    </span>city: String,
+) -&gt; <span class="prelude-ty">Result</span>&lt;String, strands::ToolError&gt; {
+    <span class="prelude-val">Ok</span>(<span class="macro">format!</span>(<span class="string">"Sunny in {city}"</span>))
+}
+
+<span class="attr">#[tokio::main]
+</span><span class="kw">async fn </span>main() -&gt; <span class="prelude-ty">Result</span>&lt;(), strands::Error&gt; {
+    <span class="kw">let </span><span class="kw-2">mut </span>agent = Agent::builder()            <span class="comment">// default model: Bedrock
+        </span>.system_prompt(<span class="string">"You are a concise assistant."</span>)
+        .tools([GetWeather])
+        .build()<span class="question-mark">?</span>;
+
+    <span class="kw">let </span>result = agent.invoke(<span class="string">"What's the weather in Seattle?"</span>).<span class="kw">await</span><span class="question-mark">?</span>;
+    <span class="macro">println!</span>(<span class="string">"{result}"</span>);
+
+    {
+        <span class="kw">let </span><span class="kw-2">mut </span>stream = agent.stream(<span class="string">"And in Lisbon?"</span>);
+        <span class="kw">while let </span><span class="prelude-val">Some</span>(event) = stream.next().<span class="kw">await </span>{
+            <span class="kw">if let </span>AgentStreamEvent::ModelStreamUpdate(update) = event<span class="question-mark">? </span>{
+                <span class="kw">if let </span><span class="prelude-val">Some</span>(text) = update.text_delta() {
+                    <span class="macro">print!</span>(<span class="string">"{text}"</span>);
+                }
+            }
+        }
+    }
+    agent.shutdown().<span class="kw">await
+</span>}</code></pre></div><h2 id="config-struct"><a class="doc-anchor" href="#config-struct">§</a>Config struct</h2>
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>strands::{Agent, AgentConfig};
+
+<span class="kw">let </span>agent = Agent::new(AgentConfig {
+    model: <span class="prelude-val">Some</span>(MockModel::new().into()), <span class="comment">// any provider, such as an `AnthropicModel`
+    </span>system_prompt: <span class="prelude-val">Some</span>(<span class="string">"You are a concise assistant."</span>.into()),
+    ..Default::default()
+})<span class="question-mark">?</span>;</code></pre></div><h2 id="tools-with-state"><a class="doc-anchor" href="#tools-with-state">§</a>Tools with state</h2>
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>std::sync::Arc;
+<span class="kw">use </span>strands::{tools, Agent, ToolContext};
+
+<span class="kw">struct </span>Inventory { db: Pool }
+
+<span class="attr">#[tools]
+</span><span class="kw">impl </span>Inventory {
+    <span class="doccomment">/// Look up stock for a product.
+    </span><span class="attr">#[tool]
+    </span><span class="kw">async fn </span>check_stock(<span class="kw-2">&amp;</span><span class="self">self</span>, <span class="attr">#[tool(context)] </span>ctx: <span class="kw-2">&amp;</span>ToolContext, sku: String) -&gt; <span class="prelude-ty">Result</span>&lt;u32, strands::ToolError&gt; {
+        <span class="kw">let _ </span>= ctx.agent().app_state().get::&lt;String&gt;(<span class="string">"region"</span>);
+        <span class="prelude-val">Ok</span>(<span class="self">self</span>.db.stock(<span class="kw-2">&amp;</span>sku).<span class="kw">await</span><span class="question-mark">?</span>)
+    }
+}
+
+<span class="kw">let </span>inventory = Arc::new(Inventory { db });
+<span class="kw">let </span>agent = Agent::builder()
+    .tools(inventory.tools())
+    .build()<span class="question-mark">?</span>;</code></pre></div><h2 id="hooks-structured-output-and-cancellation"><a class="doc-anchor" href="#hooks-structured-output-and-cancellation">§</a>Hooks, structured output and cancellation</h2>
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>strands::hooks::BeforeToolCallEvent;
+<span class="kw">use </span>strands::{Agent, CancelOptions, InvokeOptions};
+
+<span class="kw">let </span><span class="kw-2">mut </span>agent = Agent::builder()
+    .build()<span class="question-mark">?</span>;
+
+agent.add_hook(|event: <span class="kw-2">&amp;mut </span>BeforeToolCallEvent| {
+    <span class="kw">if </span>event.tool_use().name == <span class="string">"shell" </span>{
+        event.set_cancel(<span class="string">"shell is disabled"</span>);
+    }
+});
+
+agent.add_async_hook::&lt;BeforeToolCallEvent&gt;(|event| Box::pin(<span class="kw">async move </span>{
+    audit_log(event.tool_use()).<span class="kw">await</span>;
+}));
+
+<span class="attr">#[derive(serde::Deserialize, schemars::JsonSchema)]
+</span><span class="kw">struct </span>Summary { title: String, points: Vec&lt;String&gt; }
+
+<span class="kw">let </span>summary: Summary = agent
+    .invoke_with(<span class="string">"Summarize this thread"</span>, InvokeOptions::default().structured_output_schema::&lt;Summary&gt;())
+    .<span class="kw">await</span><span class="question-mark">?
+    </span>.structured_output()<span class="question-mark">?</span>;
+
+<span class="kw">let </span>cancel = agent.cancel_handle();
+tokio::spawn(<span class="kw">async move </span>{
+    tokio::time::sleep(std::time::Duration::from_secs(<span class="number">30</span>)).<span class="kw">await</span>;
+    cancel.cancel(CancelOptions::default());
+});</code></pre></div></div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.Agent.html" title="struct strands::agent::Agent">Agent</a></dt><dd>An agent: a model, tools and a conversation, run by the agent loop (<code>Agent</code>).</dd><dt><a class="struct" href="struct.AgentAsTool.html" title="struct strands::agent::AgentAsTool">Agent<wbr>AsTool</a></dt><dd>An agent wrapped as a tool (<code>AgentAsTool</code>): the tool takes an <code>input</code> string, invokes the
+agent with it and returns the agent’s answer.</dd><dt><a class="struct" href="struct.AgentAsToolOptions.html" title="struct strands::agent::AgentAsToolOptions">Agent<wbr>AsTool<wbr>Options</a></dt><dd>Options for <a href="struct.Agent.html#method.as_tool" title="method strands::agent::Agent::as_tool"><code>Agent::as_tool</code></a> (<code>AgentAsToolOptions</code>).</dd><dt><a class="struct" href="struct.AgentBuilder.html" title="struct strands::agent::AgentBuilder">Agent<wbr>Builder</a></dt><dd>Builds an <a href="struct.Agent.html" title="struct strands::agent::Agent"><code>Agent</code></a>; the setters are the <a href="struct.AgentConfig.html" title="struct strands::agent::AgentConfig"><code>AgentConfig</code></a> keys.</dd><dt><a class="struct" href="struct.AgentConfig.html" title="struct strands::agent::AgentConfig">Agent<wbr>Config</a></dt><dd>Configuration for an <a href="struct.Agent.html" title="struct strands::agent::Agent"><code>Agent</code></a> (<code>AgentConfig</code>).</dd><dt><a class="struct" href="struct.AgentResult.html" title="struct strands::agent::AgentResult">Agent<wbr>Result</a></dt><dd>The result of an agent invocation (<code>AgentResult</code>).</dd><dt><a class="struct" href="struct.AgentStream.html" title="struct strands::agent::AgentStream">Agent<wbr>Stream</a></dt><dd>The stream of an agent invocation (<code>agent.stream()</code>): event records, ending with
+<a href="../hooks/enum.AgentStreamEvent.html#variant.AgentResult" title="variant strands::hooks::AgentStreamEvent::AgentResult"><code>AgentStreamEvent::AgentResult</code></a>. An invocation a <code>BeforeInvocationEvent</code> hook cancelled ends
+without that record; <a href="struct.AgentStream.html#method.into_result" title="method strands::agent::AgentStream::into_result"><code>into_result</code></a> returns the result either way.</dd><dt><a class="struct" href="struct.DirectToolCallOptions.html" title="struct strands::agent::DirectToolCallOptions">Direct<wbr>Tool<wbr>Call<wbr>Options</a></dt><dd>Options for a direct tool call (<code>DirectToolCallOptions</code>).</dd><dt><a class="struct" href="struct.InvocationContext.html" title="struct strands::agent::InvocationContext">Invocation<wbr>Context</a></dt><dd>Handle to the request an object belongs to (<code>InvocationContext</code>).</dd><dt><a class="struct" href="struct.InvocationContextUsage.html" title="struct strands::agent::InvocationContextUsage">Invocation<wbr>Context<wbr>Usage</a></dt><dd>What the work in an <a href="struct.InvocationContext.html" title="struct strands::agent::InvocationContext"><code>InvocationContext</code></a> has used (<code>InvocationContextUsage</code>): its turns and the
+token usage of every model call, nested and auxiliary calls included.</dd><dt><a class="struct" href="struct.InvocationState.html" title="struct strands::agent::InvocationState">Invocation<wbr>State</a></dt><dd>Per-invocation state threaded through hooks and tools for one agent invocation
+(<code>InvocationState</code>).</dd><dt><a class="struct" href="struct.InvokeLimits.html" title="struct strands::agent::InvokeLimits">Invoke<wbr>Limits</a></dt><dd>Limits for the request a top-level <code>invoke</code> or <code>stream</code> call starts (<code>InvokeLimits</code>).</dd><dt><a class="struct" href="struct.InvokeOptions.html" title="struct strands::agent::InvokeOptions">Invoke<wbr>Options</a></dt><dd>Options for one invocation (<code>InvokeOptions</code>).</dd><dt><a class="struct" href="struct.LocalAgent.html" title="struct strands::agent::LocalAgent">Local<wbr>Agent</a></dt><dd>The agent as sequential hook events and plugins see it (<code>LocalAgent</code>).</dd><dt><a class="struct" href="struct.RefusedCall.html" title="struct strands::agent::RefusedCall">Refused<wbr>Call</a></dt><dd>An inner call that stopped for human input, from
+<a href="struct.ToolAgent.html#method.call_tool_without_interrupts" title="method strands::agent::ToolAgent::call_tool_without_interrupts"><code>ToolAgent::call_tool_without_interrupts</code></a>. Nothing records or registers its interrupts.</dd><dt><a class="struct" href="struct.TakeSnapshotOptions.html" title="struct strands::agent::TakeSnapshotOptions">Take<wbr>Snapshot<wbr>Options</a></dt><dd>Which fields <a href="struct.Agent.html#method.take_snapshot" title="method strands::agent::Agent::take_snapshot"><code>Agent::take_snapshot</code></a> captures
+(<code>TakeSnapshotOptions</code>): the preset’s fields, plus <code>include</code>, minus <code>exclude</code>.</dd><dt><a class="struct" href="struct.ToolAgent.html" title="struct strands::agent::ToolAgent">Tool<wbr>Agent</a></dt><dd>The view of the agent that tools and per-tool hook events get.</dd><dt><a class="struct" href="struct.ToolHandle.html" title="struct strands::agent::ToolHandle">Tool<wbr>Handle</a></dt><dd>A registered tool, called directly rather than by the model (<code>ToolHandle</code>).</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.InvokeArgs.html" title="enum strands::agent::InvokeArgs">Invoke<wbr>Args</a></dt><dd>The input of an agent invocation (<code>InvokeArgs</code>).</dd><dt><a class="enum" href="enum.LimitKey.html" title="enum strands::agent::LimitKey">Limit<wbr>Key</a></dt><dd>One of the <a href="struct.InvokeLimits.html" title="struct strands::agent::InvokeLimits"><code>InvokeLimits</code></a> (<code>keyof InvokeLimits</code>).</dd><dt><a class="enum" href="enum.ModelSource.html" title="enum strands::agent::ModelSource">Model<wbr>Source</a></dt><dd>The model an agent calls: a model instance, a router or a Bedrock model id.</dd><dt><a class="enum" href="enum.SnapshotField.html" title="enum strands::agent::SnapshotField">Snapshot<wbr>Field</a></dt><dd>A field an agent snapshot can capture (<code>SnapshotField</code>).</dd><dt><a class="enum" href="enum.SnapshotPreset.html" title="enum strands::agent::SnapshotPreset">Snapshot<wbr>Preset</a></dt><dd>A named set of snapshot fields (<code>SnapshotPreset</code>).</dd></dl><h2 id="constants" class="section-header">Constants<a href="#constants" class="anchor">§</a></h2><dl class="item-table"><dt><a class="constant" href="constant.DELEGATION_DESCRIPTION_SUFFIX.html" title="constant strands::agent::DELEGATION_DESCRIPTION_SUFFIX">DELEGATION_<wbr>DESCRIPTION_<wbr>SUFFIX</a></dt><dd>Appended to a delegating tool’s description (<code>DELEGATION_DESCRIPTION_SUFFIX</code>).</dd></dl></section></div></main></body></html>

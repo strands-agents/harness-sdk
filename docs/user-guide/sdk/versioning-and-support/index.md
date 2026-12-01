@@ -1,6 +1,6 @@
 ## Overview
 
-The Strands Harness SDK is an open-source project that follows semantic versioning to give predictable, stable releases. This page explains the versioning approach, experimental features, and deprecation policies that guide SDK development.
+The Strands Harness SDK is an open-source project that follows semantic versioning. This page explains the versioning approach, experimental features, and deprecation policies that guide SDK development.
 
 ## Semantic Versioning
 
@@ -12,7 +12,9 @@ The SDK adheres to [Semantic Versioning 2.0.0](https://semver.org/) with the fol
 
 ### Stability Guarantee
 
-When upgrading to a new minor or patch version, existing code should continue to work without modification. Breaking changes are reserved for major version releases and are always accompanied by clear migration guides.
+For SDKs at version 1.0 or later, existing code should continue to work without modification after a minor or patch upgrade. Breaking changes are reserved for major releases and are accompanied by migration guidance.
+
+The Rust SDK is a developer preview. Before 1.0, breaking changes land in a `0.MINOR.0` release. A `0.x.PATCH` release remains backward compatible within its minor line. Pin the minor version you have tested until the crate reaches 1.0.
 
 ## Exceptions to Strict Versioning
 
@@ -45,7 +47,7 @@ See also: [Raymond Chen on “pay for play” in API design](https://devblogs.mi
 
 ### What Are Experimental Features?
 
-Experimental features are new capabilities released in the `strands.experimental` module (Python) or under experimental namespaces (TypeScript). These features enable:
+Experimental features are new capabilities released in the `strands.experimental` module (Python) or under experimental namespaces (TypeScript). The Rust SDK’s entire public API remains in developer preview while its version is below 1.0. These features enable:
 
 -   Testing innovative ideas with real-world feedback
 -   Rapid iteration based on community input
@@ -86,7 +88,7 @@ Features are deprecated responsibly to provide adequate time for migration to ne
 
 1.  **Introduce Alternative**: A new, improved way to accomplish the same goal is released
 2.  **Deprecate Old Way**: The old feature emits deprecation warnings with clear migration guidance
-3.  **Remove in Major Version**: The deprecated feature is removed in the next major version
+3.  **Remove in Major Version**: In stable SDKs, the deprecated feature is removed in the next major version. Before Rust reaches 1.0, a removal lands in a `0.MINOR.0` release, not a patch.
 
 ### Timeline Example
 
@@ -121,12 +123,22 @@ export const deprecated_function = () => {}
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+#[deprecated(
+    since = "1.8.0",
+    note = "Use new_function(); this function will be removed in 2.0.0."
+)]
+fn deprecated_function() {}
+```
+(( /tab "Rust" ))
+
 ## Guiding Principles
 
 ### Predictability
 
 -   Clear version transitions between deprecation and removal
--   Features are never removed in minor or patch versions
+-   Stable features are never removed in minor or patch versions after the SDK reaches 1.0
 -   Migration tools and clear error messages when feasible
 
 ### Transparency
@@ -137,7 +149,7 @@ export const deprecated_function = () => {}
 
 ### Stability
 
--   Backward compatibility within major versions
+-   Backward compatibility within major versions for stable SDK releases
 -   Advance notice for breaking changes
 -   Multiple minor versions between deprecation and removal
 
@@ -170,3 +182,17 @@ The Strands Harness SDK is an open-source project that welcomes community contri
 -   **Report Issues**: Submit bug reports or feature requests via [GitHub Issues](https://github.com/strands-agents/harness-sdk/issues)
 -   **Contribute Code**: Review the [Contributing Guide](/docs/contribute/contributing/core-sdk/index.md) to get started
 -   **Share Feedback**: Your input on versioning and support policies helps shape the SDK’s future
+
+## Implementation
+
+### Python
+
+- [harness-sdk/strands-py/src/strands/__init__.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/__init__.py)
+
+### TypeScript
+
+- [harness-sdk/strands-ts/src/index.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/index.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/lib.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/lib.rs)

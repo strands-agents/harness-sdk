@@ -1,4 +1,4 @@
-Once an agent leaves your laptop, the loop you watched in the terminal runs where you cannot see it. Observability is how you get that view back: the SDK emits traces of every model and tool call, performance metrics for each run, and logs from its own operation, all through OpenTelemetry so the data lands in the tools you already run. You reach for it to debug why a run went wrong, measure how fast and how expensive it is, and watch for regressions as you ship changes.
+Once an agent leaves your laptop, the loop you watched in the terminal runs where you cannot see it. Observability is how you get that view back: the SDK emits traces of model and tool calls, performance metrics for each run, and logs from its own operation. The exact setup varies by SDK. You reach for these signals to debug why a run went wrong, measure how fast and how expensive it is, and watch for regressions as you ship changes.
 
 ## Instrument your agent
 
@@ -40,7 +40,41 @@ await agent.invoke('What is agent observability?')
 ```
 (( /tab "TypeScript" ))
 
-Swap the console exporter for an OTLP exporter to send the same spans to Jaeger, Grafana Tempo, AWS X-Ray, Datadog, or any OpenTelemetry backend.
+(( tab "Rust" ))
+This example uses the default Amazon Bedrock model. Complete the [Rust quickstart](/docs/user-guide/sdk/quickstart/rust/index.md) first, or configure another model.
+
+```bash
+cargo add strands --features otel
+cargo add tokio --features macros,rt-multi-thread
+```
+
+```rust
+use strands::Agent;
+use strands::telemetry::{TelemetryExporters, TracerConfig, setup_tracer};
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let tracer = setup_tracer(TracerConfig {
+        exporters: TelemetryExporters {
+            otlp: false,
+            console: true,
+        },
+        ..TracerConfig::default()
+    })?;
+    tracer.try_init_subscriber()?;
+
+    let mut agent = Agent::builder().build()?;
+    agent.invoke("What is agent observability?").await?;
+    agent.shutdown().await
+}
+```
+
+The standalone example installs a `tracing` subscriber. If your application already owns the subscriber, add the guard’s layer to it instead of calling `try_init_subscriber()`.
+
+Tracing and metrics use separate OpenTelemetry configuration. SDK logs use `tracing`.
+(( /tab "Rust" ))
+
+Swap the console exporter for an OTLP exporter to send the same spans to an OpenTelemetry collector, which can forward them to Jaeger, Grafana Tempo, AWS X-Ray, Datadog, or any OpenTelemetry backend.
 
 ## Where to go next
 
@@ -60,3 +94,18 @@ Watching an agent tells you what it did; measuring quality tells you whether it 
 - [Logging](/docs/user-guide/sdk/observability-evaluation/logs/index.md) (1 shared tag)
 - [Operating Agents in Production](/docs/user-guide/sdk/deploy/operating-agents-in-production/index.md) (1 shared tag)
 - [Root cause analysis](/docs/user-guide/evals-sdk/detectors/root_cause_analysis/index.md) (1 shared tag)
+
+
+## Implementation
+
+### Python
+
+- [harness-sdk/strands-py/src/strands/telemetry/tracer.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/telemetry/tracer.py)
+
+### TypeScript
+
+- [harness-sdk/strands-ts/src/telemetry/tracer.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/telemetry/tracer.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/telemetry/tracer.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/telemetry/tracer.rs)

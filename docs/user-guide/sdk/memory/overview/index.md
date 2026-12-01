@@ -22,7 +22,7 @@ Recall and injection are enabled by default when you attach a store; writing mem
 
 ## A running agent with memory
 
-Attach a memory manager to an agent through the `memory_manager``memoryManager` parameter. The [test store](/docs/user-guide/sdk/memory/test-memory-store/index.md) needs no cloud account and persists to disk by default, so this agent remembers across restarts with no setup:
+Attach a memory manager to an agent through the `memory_manager``memoryManager``memory_manager` parameter. The [test store](/docs/user-guide/sdk/memory/test-memory-store/index.md) needs no cloud account and persists to disk by default, so this agent remembers across restarts with no setup:
 
 (( tab "Python" ))
 ```python
@@ -52,6 +52,34 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use strands::memory::{MemoryManagerConfig, MemoryStore};
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::new("notes"),
+    )?;
+    let memory = MemoryManagerConfig {
+        stores: vec![Arc::new(store) as Arc<dyn MemoryStore>],
+        ..MemoryManagerConfig::default()
+    };
+    let agent = Agent::builder()
+        .memory_manager(memory)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 With no further configuration, recall and injection are on. From here you choose a backend and control what the agent reads and writes.
 
 ## Where to go next
@@ -79,3 +107,8 @@ Memory is one of three ways an agent carries state. [Session management](/docs/u
 
 - [harness-sdk/strands-ts/src/memory/memory-manager.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/memory/memory-manager.ts)
 - [harness-sdk/strands-ts/src/memory/types.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/memory/types.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/memory/memory_manager.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/memory/memory_manager.rs)
+- [harness-sdk/strands-rs/strands/src/memory/types.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/memory/types.rs)

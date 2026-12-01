@@ -23,9 +23,9 @@ You get the same core behavior from every first-party provider, because each one
 | Writer | ✓ | ✓ | ✓ |  |
 | Custom provider | ✓ |  |  |  |
 
-Streaming uses an async interface in both SDKs, so an async event stream is available wherever streaming is. The Python SDK implements structured output on each provider; the TypeScript SDK provides it at the agent layer for every provider. A custom provider implements the `Model` interface, where the streaming method is required and the other capabilities depend on your implementation.
+Streaming uses an async interface in every SDK, so an async event stream is available wherever streaming is. The Python SDK implements structured output on each provider. The TypeScript and Rust SDKs provide structured output at the agent layer. A custom provider implements the SDK’s model interface; its additional capabilities depend on the implementation.
 
-Prompt caching is marked only where the provider writes cache points or cache control into the request: Amazon Bedrock, Anthropic, LiteLLM, llama.cpp (server-side prompt reuse), and Vercel (through the underlying provider). These rows were checked against each provider’s page in this section and the SDK model sources under `strands-py/src/strands/models/` and `strands-ts/src/models/`.
+Prompt caching is marked only where the provider writes cache points or cache control into the request: Amazon Bedrock, Anthropic, LiteLLM, llama.cpp (server-side prompt reuse), and Vercel (through the underlying provider).
 
 ## How this compares to other frameworks
 
@@ -33,45 +33,45 @@ Provider-agnostic access can live at different layers of the stack. LiteLLM prov
 
 ## Supported Providers
 
-The following table shows all model providers supported by Strands Agents SDK and their availability in Python and TypeScript:
+The following table shows model provider availability by SDK:
 
-| Provider | Python Supported | TypeScript Supported |
-| --- | --- | --- |
-| [Amazon Bedrock](/docs/user-guide/sdk/model-providers/amazon-bedrock/index.md) | ✅ | ✅ |
-| [Amazon Nova](/docs/user-guide/sdk/model-providers/amazon-nova/index.md) | ✅ | ❌ |
-| [Anthropic](/docs/user-guide/sdk/model-providers/anthropic/index.md) | ✅ | ✅ |
-| [Cohere](/docs/integrations/model-providers/cohere/index.md) | ✅ | ❌ |
-| [Crusoe](/docs/integrations/model-providers/crusoe/index.md) | ✅ | ✅ |
-| [Custom Providers](/docs/user-guide/sdk/model-providers/custom_model_provider/index.md) | ✅ | ✅ |
-| [Fireworks AI](/docs/integrations/model-providers/fireworksai/index.md) | ✅ | ✅ |
-| [Google](/docs/user-guide/sdk/model-providers/google/index.md) | ✅ | ✅ |
-| [LiteLLM](/docs/user-guide/sdk/model-providers/litellm/index.md) | ✅ | ❌ |
-| [llama.cpp](/docs/user-guide/sdk/model-providers/llamacpp/index.md) | ✅ | ❌ |
-| [LlamaAPI](/docs/user-guide/sdk/model-providers/llamaapi/index.md) | ✅ | ❌ |
-| [MistralAI](/docs/user-guide/sdk/model-providers/mistral/index.md) | ✅ | ❌ |
-| [Nebius Token Factory](/docs/integrations/model-providers/nebius-token-factory/index.md) | ✅ | ✅ |
-| [Ollama](/docs/user-guide/sdk/model-providers/ollama/index.md) | ✅ | ❌ |
-| [OpenAI](/docs/user-guide/sdk/model-providers/openai/index.md) | ✅ | ✅ |
-| [OpenAI Responses API](/docs/user-guide/sdk/model-providers/openai-responses/index.md) | ✅ | ✅ |
-| [OpenRouter](/docs/integrations/model-providers/openrouter/index.md) | ✅ | ✅ |
-| [OrcaRouter](/docs/integrations/model-providers/orcarouter/index.md) | ✅ | ✅ |
-| [OVHcloud AI Endpoints](/docs/integrations/model-providers/ovhcloud-ai-endpoints/index.md) | ✅ | ✅ |
-| [SageMaker](/docs/user-guide/sdk/model-providers/sagemaker/index.md) | ✅ | ❌ |
-| [Vercel](/docs/user-guide/sdk/model-providers/vercel/index.md) | ❌ | ✅ |
-| [Writer](/docs/user-guide/sdk/model-providers/writer/index.md) | ✅ | ❌ |
+| Provider | Python Supported | TypeScript Supported | Rust Supported |
+| --- | --- | --- | --- |
+| [Amazon Bedrock](/docs/user-guide/sdk/model-providers/amazon-bedrock/index.md) | ✅ | ✅ | ✅ |
+| [Amazon Nova](/docs/user-guide/sdk/model-providers/amazon-nova/index.md) | ✅ | ❌ | ❌ |
+| [Anthropic](/docs/user-guide/sdk/model-providers/anthropic/index.md) | ✅ | ✅ | ✅ |
+| [Cohere](/docs/integrations/model-providers/cohere/index.md) | ✅ | ✅ | ✅ |
+| [Crusoe](/docs/integrations/model-providers/crusoe/index.md) | ✅ | ✅ | ✅ |
+| [Custom Providers](/docs/user-guide/sdk/model-providers/custom_model_provider/index.md) | ✅ | ✅ | ✅ |
+| [Fireworks AI](/docs/integrations/model-providers/fireworksai/index.md) | ✅ | ✅ | ✅ |
+| [Google](/docs/user-guide/sdk/model-providers/google/index.md) | ✅ | ✅ | ❌ |
+| [LiteLLM](/docs/user-guide/sdk/model-providers/litellm/index.md) | ✅ | ❌ | ❌ |
+| [llama.cpp](/docs/user-guide/sdk/model-providers/llamacpp/index.md) | ✅ | ❌ | ❌ |
+| [LlamaAPI](/docs/user-guide/sdk/model-providers/llamaapi/index.md) | ✅ | ❌ | ❌ |
+| [MistralAI](/docs/user-guide/sdk/model-providers/mistral/index.md) | ✅ | ❌ | ❌ |
+| [Nebius Token Factory](/docs/integrations/model-providers/nebius-token-factory/index.md) | ✅ | ✅ | ✅ |
+| [Ollama](/docs/user-guide/sdk/model-providers/ollama/index.md) | ✅ | ❌ | ❌ |
+| [OpenAI](/docs/user-guide/sdk/model-providers/openai/index.md) | ✅ | ✅ | ✅ |
+| [OpenAI Responses API](/docs/user-guide/sdk/model-providers/openai-responses/index.md) | ✅ | ✅ | ✅ |
+| [OpenRouter](/docs/integrations/model-providers/openrouter/index.md) | ✅ | ✅ | ✅ |
+| [OrcaRouter](/docs/integrations/model-providers/orcarouter/index.md) | ✅ | ✅ | ✅ |
+| [OVHcloud AI Endpoints](/docs/integrations/model-providers/ovhcloud-ai-endpoints/index.md) | ✅ | ✅ | ✅ |
+| [SageMaker](/docs/user-guide/sdk/model-providers/sagemaker/index.md) | ✅ | ❌ | ❌ |
+| [Vercel](/docs/user-guide/sdk/model-providers/vercel/index.md) | ❌ | ✅ | ❌ |
+| [Writer](/docs/user-guide/sdk/model-providers/writer/index.md) | ✅ | ❌ | ❌ |
 
 ### Community providers
 
 The following providers are built and maintained by the Strands community. Browse the [integrations page](/integrations/index.md) to explore additional community packages.
 
-| Provider | Python Supported | TypeScript Supported |
-| --- | --- | --- |
-| [CLOVA Studio](/docs/integrations/model-providers/clova-studio/index.md) | ✅ | ❌ |
-| [MLX](/docs/integrations/model-providers/mlx/index.md) | ✅ | ❌ |
-| [NVIDIA NIM](/docs/integrations/model-providers/nvidia-nim/index.md) | ✅ | ❌ |
-| [SGLang](/docs/integrations/model-providers/sglang/index.md) | ✅ | ❌ |
-| [vLLM](/docs/integrations/model-providers/vllm/index.md) | ✅ | ❌ |
-| [xAI](/docs/integrations/model-providers/xai/index.md) | ✅ | ❌ |
+| Provider | Python Supported | TypeScript Supported | Rust Supported |
+| --- | --- | --- | --- |
+| [CLOVA Studio](/docs/integrations/model-providers/clova-studio/index.md) | ✅ | ❌ | ❌ |
+| [MLX](/docs/integrations/model-providers/mlx/index.md) | ✅ | ❌ | ❌ |
+| [NVIDIA NIM](/docs/integrations/model-providers/nvidia-nim/index.md) | ✅ | ❌ | ❌ |
+| [SGLang](/docs/integrations/model-providers/sglang/index.md) | ✅ | ❌ | ❌ |
+| [vLLM](/docs/integrations/model-providers/vllm/index.md) | ✅ | ❌ | ❌ |
+| [xAI](/docs/integrations/model-providers/xai/index.md) | ✅ | ❌ | ❌ |
 
 ## Getting Started
 
@@ -102,6 +102,17 @@ npm install openai
 
 > **Note:** All model providers except Bedrock are listed as optional dependencies in the SDK. This means npm will attempt to install them automatically, but won’t fail if they’re unavailable. You can explicitly install them when needed.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```bash
+cargo add strands
+cargo add strands --features anthropic
+cargo add strands --features openai
+cargo add tokio --features macros,rt-multi-thread
+```
+
+Amazon Bedrock is enabled by default. Add only the features for the other providers you use.
+(( /tab "Rust" ))
 
 ### Basic Usage
 
@@ -150,9 +161,35 @@ response = await agent.invoke('What can you help me with?')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::models::bedrock::BedrockModel;
+use strands::models::openai::OpenAIModel;
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let bedrock = BedrockModel::builder()
+        .model_id("global.anthropic.claude-sonnet-5-5")
+        .build();
+    let mut agent = Agent::builder().model(bedrock).printer(false).build()?;
+    println!("{}", agent.invoke("What can you help me with?").await?);
+    agent.shutdown().await?;
+
+    let openai = OpenAIModel::builder()
+        .api_key("<KEY>")
+        .model_id("gpt-5.4")
+        .build()?;
+    let mut agent = Agent::builder().model(openai).printer(false).build()?;
+    println!("{}", agent.invoke("What can you help me with?").await?);
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
 ### Auxiliary model
 
-Besides the main loop, the SDK makes side calls on your behalf: conversation-manager summarization, memory extraction, the human-in-the-loop risk classifier, LLM steering, the goal-loop judge, and the `web_fetch` analyst. By default they all run on the agent’s main model. Set `aux_model``auxModel` to route every one of them to a smaller, cheaper model at once:
+Besides the main loop, the SDK makes side calls on your behalf: conversation-manager summarization, memory extraction, the human-in-the-loop risk classifier, LLM steering, the goal-loop judge, and the `web_fetch` analyst. By default they all run on the agent’s main model. Set `aux_model``auxModel``aux_model` to route every one of them to a smaller, cheaper model at once:
 
 (( tab "Python" ))
 ```python
@@ -188,13 +225,36 @@ agent.auxModel = 'global.anthropic.claude-haiku-4-5-20251001-v1:0'
 ```
 (( /tab "TypeScript" ))
 
-Each side call resolves its model in this order: the component’s own `model` option (for example the summarizer’s or the classifier’s) > `agent.aux_model``agent.auxModel` > `agent.model`. Leaving `aux_model``auxModel` unset changes nothing. A `ModelRouter` is not accepted here: side calls run outside the agent loop the router attaches to.
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::context_manager::ContextManagerStrategy;
+use strands::models::bedrock::BedrockModel;
+
+fn agent() -> strands::Result<Agent> {
+    let main_model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-opus-5-20260301-v1:0")
+        .build();
+    let auxiliary_model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-haiku-4-5-20251001-v1:0")
+        .build();
+
+    Agent::builder()
+        .model(main_model)
+        .aux_model(auxiliary_model)
+        .context_manager(ContextManagerStrategy::Auto)
+        .build()
+}
+```
+(( /tab "Rust" ))
+
+Each side call resolves its model in this order: the component’s own `model` option (for example the summarizer’s or the classifier’s) > `agent.aux_model``agent.auxModel``agent.aux_model()` > `agent.model`. Leaving `aux_model``auxModel``aux_model` unset changes nothing. A `ModelRouter` is not accepted here: side calls run outside the agent loop the router attaches to.
 
 The context manager’s [summarize strategy](/docs/user-guide/sdk/context-management/custom-strategies/index.md#summarize) is the exception: its summaries replay the agent’s conversation, so it runs on `agent.model` unless you pass it its own `model`.
 
 ### Model info
 
-When the SDK can’t recognize your model ID, tell it the model’s limits and capabilities with `model_info``modelInfo`. Each provider reports what the SDK knows about its model as `model.model_info``model.modelInfo`: the context window, the output limit, and capabilities such as prompt caching. The SDK looks up the model ID in the [shared model info](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json). For an ID it can’t map, such as an application inference profile ARN or a proxy alias, the lookup finds nothing. The SDK then falls back to defaults such as a 200,000-token context window. Your `model_info``modelInfo` wins over everything else:
+When the SDK can’t recognize your model ID, tell it the model’s limits and capabilities with `model_info``modelInfo``model_info`. Each provider reports what the SDK knows about its model as `model.model_info``model.modelInfo``model.model_info()`: the context window, the output limit, and capabilities such as prompt caching. The SDK looks up the model ID in the [shared model info](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json). For an ID it can’t map, such as an application inference profile ARN or a proxy alias, the lookup finds nothing. The SDK then falls back to defaults such as a 200,000-token context window. Your `model_info``modelInfo``model_info` wins over everything else:
 
 (( tab "Python" ))
 ```python
@@ -225,14 +285,53 @@ const model = new BedrockModel({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::{ModelInfo, ModelLimits};
+
+fn model() -> BedrockModel {
+    BedrockModel::builder()
+        .model_id(
+            concat!(
+                "arn:aws:bedrock:us-east-1:123456789012:",
+                "application-inference-profile/a1b2c3",
+            ),
+        )
+        .model_info(ModelInfo {
+            limits: ModelLimits {
+                context_window: Some(1_000_000),
+                max_output_tokens: Some(64_000),
+            },
+            ..ModelInfo::default()
+        })
+        .build()
+}
+```
+(( /tab "Rust" ))
+
 Fields you leave unset keep their looked-up values.
 
 ## Next Steps
 
 ### Explore Model Providers
 
--   **[Amazon Bedrock](/docs/user-guide/sdk/model-providers/amazon-bedrock/index.md)** - Wide model selection, enterprise features, and full Python and TypeScript support
+-   **[Amazon Bedrock](/docs/user-guide/sdk/model-providers/amazon-bedrock/index.md)** - Wide model selection and enterprise features
 -   **[OpenAI](/docs/user-guide/sdk/model-providers/openai/index.md)** - GPT models with streaming support
 -   **[Google](/docs/user-guide/sdk/model-providers/google/index.md)** - Google’s Gemini models with tool calling support
 -   **[Custom Providers](/docs/user-guide/sdk/model-providers/custom_model_provider/index.md)** - Build your own model integration
 -   **[Anthropic](/docs/user-guide/sdk/model-providers/anthropic/index.md)** - Direct Claude API access
+
+## Implementation
+
+### Python
+
+- [harness-sdk/strands-py/src/strands/models/__init__.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/__init__.py)
+
+### TypeScript
+
+- [harness-sdk/strands-ts/src/models/model.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/mod.rs)

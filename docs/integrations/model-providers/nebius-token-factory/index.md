@@ -20,6 +20,13 @@ npm install @strands-agents/sdk openai
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```bash
+cargo add strands --features openai
+cargo add tokio --features macros,rt-multi-thread
+```
+(( /tab "Rust" ))
+
 ## Usage
 
 Create an API key in the [Nebius Token Factory Console](https://tokenfactory.nebius.com/), export it as `NEBIUS_API_KEY`, and point the provider at the Token Factory endpoint:
@@ -64,6 +71,41 @@ const response = await agent.invoke('Explain tool calling in one sentence.')
 console.log(response)
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::models::openai::{
+    OpenAIApi,
+    OpenAIClientConfig,
+    OpenAIModel,
+};
+use strands::Agent;
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let api_key =
+        std::env::var("NEBIUS_API_KEY").expect("NEBIUS_API_KEY must be set");
+    let client = OpenAIClientConfig::builder()
+        .base_url("https://api.tokenfactory.nebius.com/v1/")
+        .build();
+    let model = OpenAIModel::builder()
+        .api(OpenAIApi::Chat)
+        .api_key(api_key)
+        .client_config(client)
+        .model_id("deepseek-ai/DeepSeek-R1-0528")
+        .build()?;
+    let mut agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let response = agent
+        .invoke("Explain tool calling in one sentence.")
+        .await?;
+    println!("{response}");
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
 
 ## Configuration
 

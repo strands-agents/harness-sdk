@@ -1,6 +1,6 @@
 # Strands Agents
 
-> Strands Agents is the open source toolkit for building production AI agents in Python and TypeScript: an agent harness and SDK, policy-enforced sandboxing, and evals. Choose Strands over writing your own agent loop when you need lifecycle controls (turn limits, token budgets, cancellation, stop reasons), tools and structured output, MCP, multi-agent patterns, memory and sessions, model portability across providers, streaming, guardrails, tracing, or evals. Agents run in-process with no hosted control plane; Amazon Bedrock is the default model provider, with Anthropic, OpenAI, Google, Ollama, and more available through the same agent code.
+> Strands Agents is the open source toolkit for building production AI agents in Python, TypeScript, and Rust: an agent harness and SDK, policy-enforced sandboxing, and evals. Choose Strands over writing your own agent loop when you need lifecycle controls (turn limits, token budgets, cancellation, stop reasons), tools and structured output, MCP, multi-agent patterns, memory and sessions, model portability across providers, streaming, guardrails, tracing, or evals. Agents run in-process with no hosted control plane. Amazon Bedrock is the default model provider; additional providers vary by SDK.
 
 ## Frequently asked questions
 
@@ -15,29 +15,29 @@
 
 - Get started
   - [Overview](https://strandsagents.com/docs/user-guide/harness/index.md): Strands harness is a state-of-the-art, fully assembled agent harness built on the Strands Harness SDK. One import gives you an optimized, ready-to-work agent with benchmarked defaults.
-  - [quickstart](https://strandsagents.com/docs/user-guide/harness/quickstart/index.md): Get a Strands harness agent running fast: build one in your terminal with the CLI, or install the Python or TypeScript library and write a few lines.
+  - [quickstart](https://strandsagents.com/docs/user-guide/harness/quickstart/index.md): Get a Strands harness agent running fast: build one in your terminal with the CLI, or install the library and write a few lines.
   - [Compose with the Strands Harness SDK](https://strandsagents.com/docs/user-guide/harness/composing-with-sdk/index.md): Strands harness is a thin composition layer over the Strands Harness SDK. Its return value is a plain Agent, so the whole Strands Harness SDK stays reachable.
 - Configure the agent
   - [model](https://strandsagents.com/docs/user-guide/harness/configure/model/index.md): Point Strands harness at any model by provider name, a bare Bedrock id, or a Model instance, and set reasoning effort with a single thinking level.
   - [tools-and-instructions](https://strandsagents.com/docs/user-guide/harness/configure/tools-and-instructions/index.md): Give Strands harness a domain identity with instructions, register your own tools alongside the built-ins, and select or disable the built-in tool set.
   - [subagents](https://strandsagents.com/docs/user-guide/harness/configure/subagents/index.md): Hand Strands harness your own specialist Agent instances as tools, and control the built-in generalist delegate that runs open-ended subtasks in isolation.
   - [skills](https://strandsagents.com/docs/user-guide/harness/configure/skills/index.md): Strands harness loads Agent Skills from a directory automatically: point skills at your SKILL.md folders, or disable skill loading entirely.
-  - [sessions](https://strandsagents.com/docs/user-guide/harness/configure/sessions/index.md): Give Strands harness a session id to persist and resume a conversation across restarts, choose where session state lives, and understand the two SDKs' storage.
+  - [sessions](https://strandsagents.com/docs/user-guide/harness/configure/sessions/index.md): Give Strands harness a session id to persist and resume a conversation across restarts, choose where session state lives, and configure its storage.
   - [memory](https://strandsagents.com/docs/user-guide/harness/configure/memory/index.md): Strands harness keeps long-term memory on by default: distilled facts recalled across sessions. Move the store, swap the backend, or turn memory off.
   - [checkpoints-and-memory](https://strandsagents.com/docs/user-guide/harness/configure/checkpoints-and-memory/index.md): Do you need session checkpoints, long-term memory, or both? How Strands harness persists a conversation to resume it versus carrying durable facts across every run, the backends behind each, and how they behave under concurrency.
   - [context-and-caching](https://strandsagents.com/docs/user-guide/harness/configure/context-and-caching/index.md): Strands harness manages the context window and offloads bulky tool results as tasks grow, and caches the reused parts of each request where the provider allows.
   - [interventions](https://strandsagents.com/docs/user-guide/harness/configure/interventions/index.md): Gate Strands harness's tool calls behind human approval or a policy: an ask/smart preset, a natural-language rule, a Cedar policy, or a Strands Harness SDK handler.
-  - [mcp-servers](https://strandsagents.com/docs/user-guide/harness/configure/mcp-servers/index.md): Give Strands harness MCP tools by passing a standard mcpServers config, as a path to a JSON file or an inline mapping. A failed server yields no tools, not a crash.
+  - [mcp-servers](https://strandsagents.com/docs/user-guide/harness/configure/mcp-servers/index.md): Give Strands harness MCP tools from a JSON file or inline portable configuration. A failed server yields no tools instead of stopping construction.
   - [background-tasks](https://strandsagents.com/docs/user-guide/harness/configure/background-tasks/index.md): Strands harness runs its subagent tool in the background and lets the model run other tools there too. Tune or disable that with a background tasks policy.
 - Built-in tools
   - [shell-and-files](https://strandsagents.com/docs/user-guide/harness/tools/shell-and-files/index.md): Strands harness's default shell and read, write, and edit tools let the agent run commands and change files, all routed through the agent's sandbox.
   - [web-access](https://strandsagents.com/docs/user-guide/harness/tools/web-access/index.md): Strands harness's default web tools: web_fetch reads a URL and answers over it with a small summarizer, and web_search turns on the provider's native search, or AgentCore web search on Bedrock.
   - [programmatic-tool-calling](https://strandsagents.com/docs/user-guide/harness/tools/programmatic-tool-calling/index.md): Strands harness's programmatic_tool_caller lets the model orchestrate its other tools by writing code, returning only what the code prints. The code runs in Monty, isolated from the host.
-  - [todos-and-environment](https://strandsagents.com/docs/user-guide/harness/tools/todos-and-environment/index.md): Strands harness's two built-in plugins: environment injects the platform, date, working directory, and AGENTS.md, and the deprecated todos has moved to the SDK.
+  - [todos-and-environment](https://strandsagents.com/docs/user-guide/harness/tools/todos-and-environment/index.md): Use the environment plugin for runtime context and the SDK Todos plugin for task tracking.
 - [Take Strands harness to production](https://strandsagents.com/docs/user-guide/harness/production/index.md): Strands harness returns a plain Agent, so deploying, observing, and securing it are the Strands Harness SDK's run guides. This page maps them with the Strands harness-specific notes that matter.
 - Reference
-  - [configuration](https://strandsagents.com/docs/user-guide/harness/reference/configuration/index.md): Every option the Strands harness factory accepts, in one table: the Python name, the TypeScript name, its default, and what it does.
-  - [versioning](https://strandsagents.com/docs/user-guide/harness/versioning/index.md): How Strands harness (strands-harness on PyPI, @strands-agents/harness on npm) is versioned while pre-1.0: what patch and minor mean, what counts as breaking, and how it relates to the Strands Harness SDK.
+  - [configuration](https://strandsagents.com/docs/user-guide/harness/reference/configuration/index.md): Every option the Strands harness factory accepts, with its default and purpose.
+  - [versioning](https://strandsagents.com/docs/user-guide/harness/versioning/index.md): How Strands harness packages are versioned before 1.0, including breaking changes and SDK compatibility.
 
 ## Harness SDK
 
@@ -45,6 +45,7 @@
   - [Overview](https://strandsagents.com/docs/user-guide/sdk/index.md): Build a production agent harness with the Strands Harness SDK and control it end to end: the loop, the tools, the model, the memory, and the context management.
   - [Quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/python/index.md): Get an AI agent running in Python in under 5 minutes. Install the SDK, pick a model provider, run the agent, then give it a tool.
   - [Quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/typescript/index.md): Get an AI agent running in TypeScript in under 5 minutes. Install the SDK, pick a model provider, run the agent, then give it a tool.
+  - [Quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/rust/index.md): Build your first Rust agent with the Strands Agents SDK: create a project, invoke Amazon Bedrock, add a typed custom tool, and choose a model provider.
   - [build-with-ai](https://strandsagents.com/docs/user-guide/build-with-ai/index.md): Install the Strands plugin in Claude Code, Codex, or Cursor so your coding agent can choose Strands, use current APIs, and add agents to your project.
 - Migrate
   - [Choosing an agent foundation](https://strandsagents.com/docs/user-guide/migrate/choosing-an-agent-foundation/index.md): Choose between a direct model call, a custom agent loop, or another framework, and follow a practical migration path to Strands Agents without breaking callers.
@@ -53,7 +54,7 @@
   - [Migrate from strands-agents-tools](https://strandsagents.com/docs/user-guide/migrate/strands-agents-tools/index.md): Migrate off the deprecated strands-agents-tools package: the replacement for each tool and the behavior changes to expect before you ship the swap.
 - Build guides
   - Tools
-    - [Overview](https://strandsagents.com/docs/user-guide/sdk/tools/index.md): Give AI agents the ability to take real-world actions. Strands supports built-in tools, custom Python functions, MCP servers, and community packages.
+    - [Overview](https://strandsagents.com/docs/user-guide/sdk/tools/index.md): Give Strands agents tools that call APIs, read files, run code, and query databases. Learn to create and use custom, vended, MCP, and community tools.
     - [Attach and invoke tools](https://strandsagents.com/docs/user-guide/sdk/tools/using-tools/index.md): Pass tools to a Strands agent at init or runtime, inspect what is loaded, and invoke them either through natural language or as direct method calls.
     - [Use MCP tools](https://strandsagents.com/docs/user-guide/sdk/tools/mcp-tools/index.md): Connect AI agents to any MCP server for tool access. Strands agents integrate and invoke MCP tools without custom integration code.
     - [Create custom tools](https://strandsagents.com/docs/user-guide/sdk/tools/custom-tools/index.md): Turn functions you write into tools your agent can call: define them with the @tool decorator or the tool() function, then control their inputs, results, and context.
@@ -66,7 +67,7 @@
   - Responses
     - [Return structured output](https://strandsagents.com/docs/user-guide/sdk/agents/structured-output/index.md): Return a typed, validated object from a Strands agent instead of text, so your code can act on the answer.
     - [Stream responses](https://strandsagents.com/docs/user-guide/sdk/streaming/index.md): Stream AI agent responses in real time. Handle partial results, tool invocations, and token-by-token output as the agent works.
-    - [Stream to the browser](https://strandsagents.com/docs/user-guide/sdk/streaming/streaming-to-the-browser-guide/index.md): Stream a Strands agent to the browser from Express or Next.js with server-sent events, a versioned event schema, and event IDs that survive reconnects.
+    - [Stream to the browser](https://strandsagents.com/docs/user-guide/sdk/streaming/streaming-to-the-browser-guide/index.md): Stream a Strands agent to the browser with server-sent events, a versioned public schema, and event IDs designed for reconnects.
   - [Manage the context window](https://strandsagents.com/docs/user-guide/sdk/context-management/index.md): How the ContextManager keeps your agent's context window in bounds as conversations grow and tool results accumulate.
   - [Approve before your agent acts](https://strandsagents.com/docs/user-guide/sdk/agents/approve-before-acting/index.md): Let a model flag risky tool calls and pause the agent until a person approves them, while safe calls such as reads run on their own.
   - [Choose a multi-agent pattern](https://strandsagents.com/docs/user-guide/sdk/multi-agent/multi-agent-patterns/index.md): Choose how to coordinate agents: delegate through tools, write a workflow, define a Graph, or use a Swarm. Let an agent build a Graph with the vended tool.
@@ -93,7 +94,7 @@
     - [observability](https://strandsagents.com/docs/user-guide/sdk/observability-evaluation/observability/index.md): Monitor AI agents with OpenTelemetry traces, metrics, and logs. Debug agent behavior and measure performance in production.
     - [metrics](https://strandsagents.com/docs/user-guide/sdk/observability-evaluation/metrics/index.md): Track agent performance metrics in Strands: token usage, latency, tool call counts, and event loop cycles, all available through AgentResult.
     - [traces](https://strandsagents.com/docs/user-guide/sdk/observability-evaluation/traces/index.md): Trace agent execution end to end with OpenTelemetry in Strands: capture model interactions, tool calls, token usage, and event loop cycles.
-    - [logs](https://strandsagents.com/docs/user-guide/sdk/observability-evaluation/logs/index.md): Configure logging for Strands agents in Python and TypeScript: set log levels, add handlers, and capture debug output from SDK operations.
+    - [logs](https://strandsagents.com/docs/user-guide/sdk/observability-evaluation/logs/index.md): Configure logging for Strands agents: set log levels, add handlers, and capture debug output from SDK operations.
   - Secure for production
     - [responsible-ai](https://strandsagents.com/docs/user-guide/sdk/safety-security/responsible-ai/index.md): Build AI agents responsibly with Strands: least-privilege tool design, input validation, audit logging, and ethical deployment practices.
     - [guardrails](https://strandsagents.com/docs/user-guide/sdk/safety-security/guardrails/index.md): Add safety guardrails to AI agents. Control tool permissions, validate outputs, and enforce responsible AI policies in production.
@@ -168,7 +169,7 @@
       - [write](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/write/index.md): Use the write vended tool to let a Strands agent create a new text file or overwrite an existing one with the full provided content in a single tool call.
       - [http-request](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/http-request/index.md): Use the HTTP request vended tool to let a Strands agent call external APIs and fetch web content, with any HTTP method, custom headers, and request bodies.
       - [notebook](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/notebook/index.md): Give a Strands agent persistent notebooks to plan multi-step tasks and track progress. Notebook state lives in agent state and persists with session management.
-      - [shell](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/shell/index.md): Let a Strands agent run shell commands: TypeScript's bash keeps a persistent host session, while shell runs each stateless command through the agent's sandbox.
+      - [shell](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/shell/index.md): Let a Strands agent run shell commands: bash keeps a persistent host session, while shell runs each stateless command through the agent's sandbox.
       - [mcp-router](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/mcp-router/index.md): Let a Strands agent connect to MCP servers at runtime, list and call their tools, and disconnect, limited to a developer-configured allowlist of servers.
       - [sleep](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/sleep/index.md): Pause a Strands agent for a bounded number of seconds. Cancelling the invocation aborts the sleep, and the developer, not the model, sets the maximum duration.
       - [handoff-to-user](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/handoff-to-user/index.md): Let a Strands agent pause its loop and hand a message to the user for confirmation or input, then resume with the reply via the interrupt and resume mechanism.
@@ -187,7 +188,7 @@
     - [Overview](https://strandsagents.com/docs/user-guide/sdk/plugins/index.md): Extend agent behavior with plugins. Add steering, guardrails, and custom capabilities that hook into the agent lifecycle.
     - [skills](https://strandsagents.com/docs/user-guide/sdk/plugins/skills/index.md): Give Strands agents on-demand access to specialized instructions with the AgentSkills plugin. Progressive disclosure keeps the system prompt lean.
     - [context-offloader](https://strandsagents.com/docs/user-guide/sdk/plugins/context-offloader/index.md): Prevent large tool results from consuming the context window. ContextOffloader stores oversized results externally and leaves retrievable references.
-    - [context-injector](https://strandsagents.com/docs/user-guide/sdk/plugins/context-injector/index.md): Fold real-time text into the model input before each call with the ContextInjector plugin: a clock, environment facts, or a lookup, not stored in history.
+    - [context-injector](https://strandsagents.com/docs/user-guide/sdk/plugins/context-injector/index.md): Fold real-time text into the latest user message before a model call with ContextInjector: a clock, environment facts, or a lookup.
     - [todos](https://strandsagents.com/docs/user-guide/sdk/plugins/todos/index.md): Give the agent a task list it maintains with todo_write and keeps in view: the Todos plugin re-surfaces the current plan at intervals during a long run.
     - [goal-loop](https://strandsagents.com/docs/user-guide/sdk/plugins/goal-loop/index.md): Iterative refinement plugin that validates agent responses against a goal, looping with feedback until satisfied.
     - [genai-prices-estimator](https://strandsagents.com/docs/user-guide/sdk/plugins/genai-prices-estimator/index.md): Estimate what a request cost in USD: the GenAIPricesEstimator plugin prices each model's token usage with the genai-prices package and streams the estimate after every model call.
@@ -239,6 +240,7 @@
   - [versioning-and-support](https://strandsagents.com/docs/user-guide/sdk/versioning-and-support/index.md): How the Strands Harness SDK versions releases: semantic versioning guarantees, experimental feature policies, and deprecation timelines explained.
   - [API reference](https://strandsagents.com/docs/api/python/index.md): The full API reference for the Strands Agents Python SDK: every class, method, tool, model provider, and hook with complete signatures.
   - [API reference](https://strandsagents.com/docs/api/typescript/index.md): The full API reference for the Strands Agents TypeScript SDK: every class, interface, function, and type across the SDK packages.
+  - [API reference](https://strandsagents.com/docs/api/rust/index.md): Browse Rust API references for the Strands Agents SDK, attribute macros, and preconfigured harness, including models, tools, sessions, and observability.
 
 ## Shell
 
@@ -407,7 +409,7 @@
 
 - [contribute](https://strandsagents.com/docs/contribute/index.md): Ways to contribute to the Strands Agents ecosystem: fix bugs in the core SDK, improve the documentation, or build and publish extensions.
 - Contribution Types
-  - [core-sdk](https://strandsagents.com/docs/contribute/contributing/core-sdk/index.md): Contribute to the Strands core SDK for Python and TypeScript: find open issues, set up your development environment, and submit changes for review.
+  - [core-sdk](https://strandsagents.com/docs/contribute/contributing/core-sdk/index.md): Contribute to the Strands core SDK for Python, TypeScript, and Rust: find open issues, set up your development environment, and submit changes for review.
   - [documentation](https://strandsagents.com/docs/contribute/contributing/documentation/index.md): Contribute to Strands Agents documentation: run the Astro site locally, use the docs agent skills, and submit anything from typo fixes to new guides.
   - [feature-proposals](https://strandsagents.com/docs/contribute/contributing/feature-proposals/index.md): Propose significant features for the Strands Harness SDK: when to write a design document, what to include, and how the review process works.
   - [extensions](https://strandsagents.com/docs/contribute/contributing/extensions/index.md): Package and publish your own Strands components: share tools, model providers, and session managers so other developers can install them.
@@ -596,6 +598,7 @@
 - [strands.types.streaming](https://strandsagents.com/docs/api/python/strands.types.streaming/index.md)
 - [strands.types.tools](https://strandsagents.com/docs/api/python/strands.types.tools/index.md)
 - [strands.vended_interventions.cedar.cedar_authorization](https://strandsagents.com/docs/api/python/strands.vended_interventions.cedar.cedar_authorization/index.md)
+- [strands.vended_interventions.dogwood.dogwood](https://strandsagents.com/docs/api/python/strands.vended_interventions.dogwood.dogwood/index.md)
 - [strands.vended_interventions.hitl.classifier](https://strandsagents.com/docs/api/python/strands.vended_interventions.hitl.classifier/index.md)
 - [strands.vended_interventions.hitl.hitl](https://strandsagents.com/docs/api/python/strands.vended_interventions.hitl.hitl/index.md)
 - [strands.vended_memory_stores](https://strandsagents.com/docs/api/python/strands.vended_memory_stores/index.md)
@@ -937,6 +940,7 @@
 - [ReasoningBlock](https://strandsagents.com/docs/api/typescript/ReasoningBlock/index.md)
 - [ReasoningBlockData](https://strandsagents.com/docs/api/typescript/ReasoningBlockData/index.md)
 - [ReasoningContentDelta](https://strandsagents.com/docs/api/typescript/ReasoningContentDelta/index.md)
+- [ReasoningProviderData](https://strandsagents.com/docs/api/typescript/ReasoningProviderData/index.md)
 - [RedactInputContent](https://strandsagents.com/docs/api/typescript/RedactInputContent/index.md)
 - [Redaction](https://strandsagents.com/docs/api/typescript/Redaction/index.md)
 - [RedactOutputContent](https://strandsagents.com/docs/api/typescript/RedactOutputContent/index.md)
@@ -1110,6 +1114,9 @@
 
 ## Blog
 
+- [The Strands Harness and Harness SDK now support Rust](https://strandsagents.com/blog/strands-agents-rust-harness-sdk/index.md): The Strands Harness and Harness SDK are now available in Rust as a v0.1.0 developer preview. We built them with Strands Factory, which we're also open sourcing this week.
+- [Strands Factory: how we build software with autonomous agents](https://strandsagents.com/blog/introducing-strands-factory/index.md): Strands Factory is an open source software factory built on Strands. It triages and reproduces issues, turns them into tested pull requests, reviews changes and keeps a codebase healthy on a schedule, working on its own for hours at a time. You can reach it from GitHub, Slack, its web app on desktop or phone, your terminal and your editor. The Strands team uses it for much of its day-to-day engineering. It built the Strands Harness and Harness SDK in Rust.
+- [From 60% to 99% task success: Introducing harness optimization in Strands Evals](https://strandsagents.com/blog/introducing-harness-optimization-strands-evals/index.md): Harness optimization tunes your agent's prompts, tool descriptions, skills and settings against your own tasks. On τ²-bench telecom it raised Claude Haiku 5.5's task success rate from 60% to 99% and cut its token cost per task by 16%.
 - [Introducing Strands Decider v2: open, calibrated system one models](https://strandsagents.com/blog/introducing-strands-decider-v2/index.md): Strands Decider v2 launches with higher accuracy and better-calibrated confidence for making judgements with agents.
 - [Strands Box adds native support for Claude Code, Codex, and Kiro CLI](https://strandsagents.com/blog/strands-box-cli/index.md): Run Claude Code, Codex, or Kiro CLI in YOLO mode inside Strands Box with one command. Profiles and packs set up the agent, credentials stay outside the box, and Dogwood rules decide what it can reach.
 - [Introducing MongoDB memory for Strands Agents](https://strandsagents.com/blog/mongodb-memory-for-strands-agents/index.md): Use MongoDB with Strands to resume agent sessions, retain useful facts across conversations, and retrieve long-term memories with semantic search.

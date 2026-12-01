@@ -10,9 +10,9 @@ Strands harness returns a plain Strands `Agent`, so taking it to production is n
 
 ## Deploy
 
-Because Strands harness returns an ordinary `Agent`, every deployment target in the [deploy guides](/docs/user-guide/sdk/deploy/index.md) works with it unchanged: build the agent with `create_harness()` where the guide builds one with `Agent()`.
+Because Strands harness returns an ordinary `Agent`, every deployment target in the [deploy guides](/docs/user-guide/sdk/deploy/index.md) works with it unchanged: build the agent with the language’s harness factory where the guide builds an SDK `Agent`.
 
-Two of Strands harness’s defaults write to the local filesystem, which matters when the deployment target has ephemeral storage. [Sessions](/docs/user-guide/harness/configure/sessions/index.md) and [long-term memory](/docs/user-guide/harness/configure/memory/index.md) default to directories under `./.agent`. On a container or serverless target, point `session={"dir": ...}` and `memory={"dir": ...}` at durable storage (a mounted volume, or a backend you supply through `memory={"stores": [...]}` or a session manager) so state survives past a single instance.
+Two of Strands harness’s defaults write to the local filesystem, which matters when the deployment target has ephemeral storage. [Sessions](/docs/user-guide/harness/configure/sessions/index.md) and [long-term memory](/docs/user-guide/harness/configure/memory/index.md) default to directories under `./.agent`. On a container or serverless target, configure their directories to use durable storage, or supply a custom memory store or session manager, so state survives past a single instance.
 
 ## Observe
 
@@ -38,3 +38,7 @@ Two Strands harness defaults deserve a security decision before you ship. First,
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)

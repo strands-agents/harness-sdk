@@ -2,7 +2,7 @@ When you embed Strands Shell as a sandbox inside a larger framework, you often h
 
 ## Read the snapshot
 
-In Python the snapshot is a property; in Node.js it is an async method. Both return a frozen view of the shell’s configuration.
+Read the configuration from the constructed shell. The selected API returns a frozen view of the shell’s configuration.
 
 (( tab "Python" ))
 ```python
@@ -53,8 +53,8 @@ Each field reflects the effective configuration after any TOML config file and c
 | `allowed_urls``allowedUrls` | The SSRF allowlist: the URL prefixes `curl` may reach. |
 | `env``env` | Environment variables seeded into the shell. |
 | `umask``umask` | The file-creation mask. |
-| `timeout``timeout` | The per-command timeout in seconds, or `None`/`null` when the shell has no timeout. |
-| `limits``limits` | The active resource caps: `max_depth`, `max_output`, `max_fds`, `max_bg_jobs`, `max_pipeline`, `max_input`, `max_file_size`, and `max_inodes`. |
+| `timeout``timeout` | Per-command timeout; unset when disabled. |
+| `limits``limits` | The active resource caps. |
 
 Each credential entry reports its source without ever exposing the secret itself:
 
@@ -64,7 +64,7 @@ Each credential entry reports its source without ever exposing the secret itself
 | `kind``kind` | `"bearer"` or `"query"`. |
 | `methods``methods` | HTTP methods the credential is scoped to (empty means all methods). |
 | `param``param` | The query-parameter name, set only for a `"query"` credential. |
-| `env_var``envVar` | The name of the environment variable the secret is read from, or `None`/`null` when a literal token was supplied. |
+| `env_var``envVar` | Secret source environment variable, if used. |
 | `from_literal``fromLiteral` | `True`/`true` when a literal token was supplied directly. The token value itself is never included. |
 
 The snapshot is a grant-time record, so reading it is safe to expose to the tooling that builds an agent’s context: it describes what the shell can reach without revealing any secret it was given. For the settings themselves, see [Configure the sandbox](/docs/user-guide/shell/configuration/index.md).

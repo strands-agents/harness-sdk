@@ -1,4 +1,4 @@
-Defined in: [src/types/messages.ts:957](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L957)
+Defined in: [src/types/messages.ts:999](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L999)
 
 JSON content block within a message. Used for structured data returned from tools or model responses.
 
@@ -15,7 +15,7 @@ JSON content block within a message. Used for structured data returned from tool
 new JsonBlock(data): JsonBlock;
 ```
 
-Defined in: [src/types/messages.ts:968](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L968)
+Defined in: [src/types/messages.ts:1010](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1010)
 
 #### Parameters
 
@@ -35,7 +35,7 @@ Defined in: [src/types/messages.ts:968](https://github.com/strands-agents/harnes
 readonly type: "jsonBlock";
 ```
 
-Defined in: [src/types/messages.ts:961](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L961)
+Defined in: [src/types/messages.ts:1003](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1003)
 
 Discriminator for JSON content.
 
@@ -47,7 +47,7 @@ Discriminator for JSON content.
 readonly json: JSONValue;
 ```
 
-Defined in: [src/types/messages.ts:966](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L966)
+Defined in: [src/types/messages.ts:1008](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1008)
 
 Structured JSON data.
 
@@ -63,7 +63,7 @@ Structured JSON data.
 toJSON(): JsonBlockData;
 ```
 
-Defined in: [src/types/messages.ts:976](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L976)
+Defined in: [src/types/messages.ts:1018](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1018)
 
 Serializes the JsonBlock to a JSON-compatible JsonBlockData object. Called automatically by JSON.stringify().
 
@@ -83,7 +83,7 @@ Serializes the JsonBlock to a JSON-compatible JsonBlockData object. Called autom
 static fromJSON(data): JsonBlock;
 ```
 
-Defined in: [src/types/messages.ts:986](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L986)
+Defined in: [src/types/messages.ts:1028](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1028)
 
 Creates a JsonBlock instance from JsonBlockData.
 

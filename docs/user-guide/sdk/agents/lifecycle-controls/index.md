@@ -54,25 +54,66 @@ if (result.stopReason === 'limitTurns') {
 The same option works with `stream`. Each cap must be a positive finite number.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The Rust examples on this page use Tokio’s task and timer APIs:
+
+```bash
+cargo add tokio --features rt,time
+```
+
+```rust
+use strands::{Agent, InvokeLimits, InvokeOptions, StopReason};
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().build()?;
+    let result = agent
+        .invoke_with(
+            "Summarize this document",
+            InvokeOptions {
+                limits: Some(InvokeLimits {
+                    turns: Some(5),
+                    output_tokens: Some(2_000),
+                    total_tokens: Some(10_000),
+                    ..InvokeLimits::default()
+                }),
+                ..InvokeOptions::default()
+            },
+        )
+        .await?;
+
+    match result.stop_reason() {
+        StopReason::LimitTurns => println!("Hit turn budget"),
+        StopReason::LimitTotalTokens => {
+            println!("Hit token budget");
+        }
+        _ => {}
+    }
+    Ok(())
+}
+```
+
+Each limit must be a positive integer. The same options work with `stream_with`.
+(( /tab "Rust" ))
+
 Limits are checked at the top of each loop iteration, not mid-call. A single turn can overshoot its token budget, but the check fires before the next turn starts, and tools requested by the previous turn always finish first. When several caps trip at once, the reported stop reason follows priority order: turns, then total tokens, then output tokens, then structured output attempts.
 
 Limits apply to the current invocation only. A reused agent starts each call with fresh counters, and the message history stays in a valid, reinvokable state, so you can retry with a higher budget.
 
 ## Know why the loop stopped
 
-Most invocations return a result with a stop reason that tells your application what to do next. Read it from `result.stop_reason``result.stopReason`.
+Most invocations return a result with a stop reason that tells your application what to do next. Read it from `result.stop_reason``result.stopReason``result.stop_reason()`.
 
--   `end_turn``endTurn` or `stop_sequence``stopSequence`: return the completed result.
--   `limit_turns``limitTurns`, `limit_total_tokens``limitTotalTokens`, `limit_output_tokens``limitOutputTokens`, or `limit_structured_output_attempts``limitStructuredOutputAttempts`: report budget exhaustion or reinvoke with a higher limit.
--   `cancelled`: treat the result as a caller- or application-initiated stop. The incomplete assembled model message is omitted from the result and history. Streamed deltas already delivered to your consumer remain visible.
--   `content_filtered``contentFiltered` or `guardrail_intervened``guardrailIntervened`: apply your application’s policy rather than retrying blindly.
--   `interrupt`: collect the requested human input and resume the agent. See [Interrupts](/docs/user-guide/sdk/interrupts/index.md).
+-   `end_turn``endTurn``StopReason::EndTurn` or `stop_sequence``stopSequence``StopReason::StopSequence`: return the completed result.
+-   `limit_turns``limitTurns``StopReason::LimitTurns`, `limit_total_tokens``limitTotalTokens``StopReason::LimitTotalTokens`, `limit_output_tokens``limitOutputTokens``StopReason::LimitOutputTokens`, or `limit_structured_output_attempts``limitStructuredOutputAttempts``StopReason::LimitStructuredOutputAttempts` : report budget exhaustion or reinvoke with a higher limit.
+-   `cancelled``cancelled``StopReason::Cancelled`: treat the result as a caller- or application-initiated stop. The incomplete assembled model message is omitted from the result and history. Streamed deltas already delivered to your consumer remain visible.
+-   `content_filtered``contentFiltered``StopReason::ContentFiltered` or `guardrail_intervened``guardrailIntervened``StopReason::GuardrailIntervened`: apply your application’s policy rather than retrying blindly.
+-   `interrupt``interrupt``StopReason::Interrupt`: collect the requested human input and resume the agent. See [Interrupts](/docs/user-guide/sdk/interrupts/index.md).
 
 The limit reasons signal graceful budget exhaustion, not failure. Content filtering and guardrail intervention both terminate the loop and should be handled deliberately rather than retried blindly.
 
 ## Stop a running agent
 
-To stop a call from outside the loop, on a client disconnect, a timeout, or a “Stop” button, cancel it. The agent checks for cancellation at fixed checkpoints and returns a result with a `cancelled` stop reason. Use a per-invocation signal when the stop belongs to one request. Use `agent.cancel()``agent.cancel()` when another component owns the running agent but not its signal.
+To stop a call from outside the loop, on a client disconnect, a timeout, or a “Stop” button, cancel it. The agent checks for cancellation at fixed checkpoints and returns a result with a `cancelled` stop reason. Use a per-invocation signal when the stop belongs to one request. Use `agent.cancel()``agent.cancel()``agent.cancel_handle().cancel(CancelOptions::default())` when another component owns the running agent but not its signal.
 
 (( tab "Python" ))
 ```python
@@ -95,7 +136,7 @@ finally:
     deadline.cancel()
 ```
 
-Pass the same event to a request-disconnect or “Stop” button handler when cancellation is user-driven. The agent never sets or clears the caller-owned event. `agent.cancel()``agent.cancel()` is thread-safe and idempotent, but only call it for a known-running invocation. Calling it while the agent is idle cancels the next invocation.
+Pass the same event to a request-disconnect or “Stop” button handler when cancellation is user-driven. The agent never sets or clears the caller-owned event. `agent.cancel()` is thread-safe and idempotent, but only call it for a known-running invocation. Calling it while the agent is idle cancels the next invocation.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
@@ -135,6 +176,39 @@ if (result.stopReason === 'cancelled') {
 }
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use std::time::Duration;
+
+use strands::{Agent, CancelHandle, CancelOptions, InvokeOptions};
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().build()?;
+    let cancel = CancelHandle::new();
+    let signal = cancel.signal();
+    let deadline = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        cancel.cancel(CancelOptions::default());
+    });
+
+    let result = agent
+        .invoke_with(
+            "Analyze this large dataset",
+            InvokeOptions {
+                cancel_signal: Some(signal),
+                ..InvokeOptions::default()
+            },
+        )
+        .await?;
+    deadline.abort();
+    println!("{}", result.stop_reason());
+    Ok(())
+}
+```
+
+Pass a caller-owned [`CancelSignal`](/docs/api/rust/reference/strands/cancel/struct.CancelSignal.html) through [`InvokeOptions`](/docs/api/rust/reference/strands/agent/struct.InvokeOptions.html). To cancel the current invocation through the agent, clone `agent.cancel_handle()` before invoking and call `cancel()` with [`CancelOptions`](/docs/api/rust/reference/strands/cancel/struct.CancelOptions.html) from another task. Cancelling an idle agent handle is a no-op.
+(( /tab "Rust" ))
 
 The agent checks for cancellation before tool execution and at safe loop boundaries. With sequential tool execution, it can skip tools that have not started. With the default concurrent executor, sibling tools may already be running. Once a tool starts, cancellation is cooperative: the tool decides whether to stop early. Long-running tools should poll the cancel signal between steps or forward it to an API that accepts one.
 
@@ -177,6 +251,27 @@ const fetchResource = tool({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{ToolContext, ToolError, tool};
+
+#[tool(description = "Normalize a list of records.")]
+async fn normalize_records(
+    #[tool(context)] context: &ToolContext,
+    records: Vec<String>,
+) -> Result<String, ToolError> {
+    let mut normalized = Vec::new();
+    for record in records {
+        if context.cancel_signal().is_cancelled() {
+            return Ok(format!("cancelled after {} records", normalized.len(),));
+        }
+        normalized.push(record.trim().to_uppercase());
+    }
+    Ok(normalized.join("\n"))
+}
+```
+(( /tab "Rust" ))
+
 For the full checkpoint tables and provider-level abort behavior, see [Cancellation](/docs/user-guide/sdk/agents/agent-loop/index.md#cancellation) in the agent loop reference. Cancellation stops the agent entirely; it differs from an [interrupt](/docs/user-guide/sdk/interrupts/index.md), which pauses for human input and can resume.
 
 ## Recover from tool and model errors
@@ -190,7 +285,7 @@ Two mechanisms give you more control:
 
 ### Handle a truncated model response
 
-When a single model response exceeds the provider’s per-call output cap, the loop cannot continue from a partial message. This is distinct from the graceful `limit_*` stop reasons: the loop raises `MaxTokensReachedException``MaxTokensError` rather than returning a result.
+When a single model response exceeds the provider’s per-call output cap, the loop cannot continue from a partial message. This is distinct from the graceful `limit_*` stop reasons: the loop raises `MaxTokensReachedException``MaxTokensError``MaxTokensError` rather than returning a result.
 
 (( tab "Python" ))
 The SDK adds the recovered partial message to conversation history before raising `MaxTokensReachedException`. Reduce the next request, raise the provider’s output cap, or split the task into smaller steps, then invoke the same agent again to continue from that history.
@@ -199,6 +294,10 @@ The SDK adds the recovered partial message to conversation history before raisin
 (( tab "TypeScript" ))
 The raised `MaxTokensError` exposes the incomplete message through `partialMessage`, but the SDK does not add it to conversation history. Inspect it for diagnostics, then reduce the input, raise the provider’s output cap, or start a smaller follow-up task.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The returned `Error::MaxTokens` contains a `MaxTokensError` with the partial assistant message in `partial_message`. The agent does not append that partial message to conversation history.
+(( /tab "Rust" ))
 
 ## Run one agent across many requests
 
@@ -230,8 +329,12 @@ result = agent("Process order 1234", idempotency_token="order-1234")
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-Invoking an agent that is already running throws `ConcurrentInvocationError`. This SDK does not offer a configurable concurrency mode or idempotency-token deduplication of retries; both are available only in the Python SDK. To run independent work in parallel, use a separate agent per task.
+Invoking an agent that is already running throws `ConcurrentInvocationError`. Use a separate agent per task for independent parallel work, and handle retry deduplication in the application.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+A mutable borrow is required for `invoke()` and `stream()`, so the compiler prevents overlapping calls on one agent value. Run independent work with a separate agent per task. If an agent must move between tasks, protect it with synchronization that serializes access rather than interleaving history.
+(( /tab "Rust" ))
 
 ## Worked example: a high-concurrency service
 
@@ -349,6 +452,69 @@ async function handleRequest(prompt: string, deadlineMs = 20_000) {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::time::Duration;
+
+use strands::{Agent, CancelHandle, CancelOptions, InvokeLimits, InvokeOptions, StopReason};
+
+enum Outcome {
+    Completed,
+    BudgetExceeded,
+    Cancelled,
+    Blocked,
+    Stopped,
+}
+
+struct Reply {
+    outcome: Outcome,
+    text: Option<String>,
+}
+
+fn classify(reason: StopReason) -> Outcome {
+    match reason {
+        StopReason::EndTurn | StopReason::StopSequence => Outcome::Completed,
+        StopReason::Cancelled => Outcome::Cancelled,
+        StopReason::LimitTurns
+        | StopReason::LimitTotalTokens
+        | StopReason::LimitOutputTokens
+        | StopReason::LimitStructuredOutputAttempts => Outcome::BudgetExceeded,
+        StopReason::ContentFiltered | StopReason::GuardrailIntervened => Outcome::Blocked,
+        _ => Outcome::Stopped,
+    }
+}
+
+async fn handle_request(prompt: &str, deadline: Duration) -> strands::Result<Reply> {
+    let mut agent = Agent::builder().printer(false).build()?;
+    let cancel = CancelHandle::new();
+    let signal = cancel.signal();
+    let timer = tokio::spawn(async move {
+        tokio::time::sleep(deadline).await;
+        cancel.cancel(CancelOptions::default());
+    });
+    let result = agent
+        .invoke_with(
+            prompt,
+            InvokeOptions {
+                limits: Some(InvokeLimits {
+                    turns: Some(6),
+                    total_tokens: Some(20_000),
+                    ..InvokeLimits::default()
+                }),
+                cancel_signal: Some(signal),
+                ..InvokeOptions::default()
+            },
+        )
+        .await?;
+    timer.abort();
+
+    let outcome = classify(result.stop_reason());
+    let text = matches!(outcome, Outcome::Completed).then(|| result.to_string());
+    Ok(Reply { outcome, text })
+}
+```
+(( /tab "Rust" ))
+
 The handler does not raise when a budget or cancellation signal stops the agent. It returns a typed outcome and exposes response text only after normal completion. Errors that the SDK cannot recover from, such as a truncated model response, still propagate to the request boundary. This stateless pattern does not resume interrupts; applications that need human input must preserve the agent or session state and the returned interrupt IDs as described in [Interrupts](/docs/user-guide/sdk/interrupts/index.md).
 
 ## Related pages
@@ -376,3 +542,9 @@ The handler does not raise when a budget or cancellation signal stops the agent.
 
 - [harness-sdk/strands-ts/src/agent/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts)
 - [harness-sdk/strands-ts/src/types/messages.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/event_loop.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/event_loop.rs)
+- [harness-sdk/strands-rs/strands/src/agent/invocation_context.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/invocation_context.rs)
+- [harness-sdk/strands-rs/strands/src/cancel.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/cancel.rs)

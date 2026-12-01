@@ -1,14 +1,31 @@
 To persist agent state between restarts, pass a Storage backend to the plugins that need it. You pick the backend once, and consumers like [Context Offloader](/docs/user-guide/sdk/plugins/context-offloader/index.md) and [Memory](/docs/user-guide/sdk/memory/overview/index.md) handle the rest. This is the single place persistence backends are documented.
 
-[Session Management](/docs/user-guide/sdk/agents/session-management/index.md) composes a Storage backend the same way in both SDKs: TypeScript’s `SessionManager` and Python’s recommended `SnapshotSessionManager` both persist snapshots through a Storage backend you pass them. Python’s repository-based managers (`FileSessionManager`, `S3SessionManager`) are the exception: they configure storage directly rather than through a Storage backend, a difference the session management page documents.
+[Session Management](/docs/user-guide/sdk/agents/session-management/index.md) also composes a Storage backend. Its page documents how the selected SDK resolves storage and which compatibility managers configure persistence directly.
 
-The SDK ships three backends. Pick one based on where you need your data to live:
-
+(( tab "Python" ))
 | Backend | Where data lives | Best for |
 | --- | --- | --- |
 | `InMemoryStorage` | Process memory | Tests, short-lived agents |
 | `LocalFileStorage` | Local filesystem | Development, single-machine |
 | `S3Storage` | Amazon S3 | Production, multi-instance |
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+| Backend | Where data lives | Best for |
+| --- | --- | --- |
+| `InMemoryStorage` | Process memory | Tests, short-lived agents |
+| `LocalFileStorage` | Local filesystem | Development, single-machine |
+| `S3Storage` | Amazon S3 | Production, multi-instance |
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+| Storage implementation | Persistence | Best for |
+| --- | --- | --- |
+| [`InMemoryStorage`](/docs/api/rust/reference/strands/storage/struct.InMemoryStorage.html) | Process memory | Tests, short-lived agents |
+| [`LocalFileStorage`](/docs/api/rust/reference/strands/storage/struct.LocalFileStorage.html) | Local filesystem | Development, single-machine |
+
+Implement [`Storage`](/docs/api/rust/reference/strands/storage/trait.Storage.html) for another durable backend.
+(( /tab "Rust" ))
 
 ## Agent-level storage
 
@@ -48,6 +65,20 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::storage::LocalFileStorage;
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .storage(LocalFileStorage::new("./.strands"))
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
 
 Both the session manager and context offloader read from the same backend without extra wiring. Each subsystem auto-namespaces its keys (`session/` for sessions, `offloader/` for offloaded content), so data never collides.
 
@@ -91,17 +122,45 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::session::SessionManager;
+use strands::storage::{InMemoryStorage, LocalFileStorage};
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    let sessions = SessionManager::builder()
+        .session_id("my-session")
+        .storage(LocalFileStorage::new("./sessions"))
+        .build()?;
+    Agent::builder()
+        .storage(InMemoryStorage::new())
+        .session_manager(sessions)
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
+
 ## Precedence
 
 Storage resolves in this order for each subsystem:
 
 1.  **Explicit**: storage passed directly to the plugin
-2.  **Agent-level**: the agent’s `storage``storage` parameter (namespaced automatically)
-3.  **Fallback**: `InMemoryStorage` for Context Offloader; `LocalFileStorage` for Session Manager in Python, or an error in TypeScript
+2.  **Agent-level**: the agent’s `storage``storage``storage` parameter (namespaced automatically)
+3.  **Fallback**: `InMemoryStorage` for Context Offloader. Session storage uses `LocalFileStorage``an explicit-storage requirement``an explicit-storage requirement`.
 
-Note
+(( tab "Python" ))
+`SessionManager` is deprecated and does not use the provided `Storage` parameter. Use `SnapshotSessionManager` for agent-level storage.
+(( /tab "Python" ))
 
-Python `SessionManager` is deprecated, and does not use the provided `Storage` parameter. Use `SnapshotSessionManager` in Python or `SessionManager` in TypeScript to take advantage of agent-level storage.
+(( tab "TypeScript" ))
+Use `SessionManager` with an explicit or agent-level backend.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Use `SessionManager` with an explicit or agent-level backend.
+(( /tab "Rust" ))
 
 ## Built-in backends
 
@@ -125,14 +184,27 @@ const storage = new InMemoryStorage()
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::storage::{InMemoryStorage, Storage};
+
+async fn store() -> strands::Result<()> {
+    let storage = InMemoryStorage::new();
+    storage.write("notes/today.md", b"Ship the feature").await?;
+    let _note = storage.read("notes/today.md").await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ### LocalFileStorage
 
 Each key becomes a file under a base directory. Writes are atomic (temp file + rename).
 
 | Parameter | Default | Description |
 | --- | --- | --- |
-| `base_dir``baseDir` | `"./.strands/"` | Root directory |
-| `sandbox``sandbox` | `None`/`undefined` | Optional [Sandbox](/docs/user-guide/sdk/sandbox/index.md) |
+| `base_dir``baseDir``base_dir` | `"./.strands/"``"./.strands/"``required` | Root directory |
+| `sandbox``sandbox``sandbox` | `None` / `undefined` / `None` | Optional [Sandbox](/docs/user-guide/sdk/sandbox/index.md) |
 
 (( tab "Python" ))
 ```python
@@ -150,20 +222,33 @@ const storage = new LocalFileStorage('./my-data/')
 ```
 (( /tab "TypeScript" ))
 
-You can also bind a sandbox after construction with `for_sandbox(sandbox)``forSandbox(sandbox)`, which returns a new instance routed through the sandbox.
+(( tab "Rust" ))
+```rust
+use strands::storage::{LocalFileStorage, Storage};
+
+async fn store() -> strands::Result<()> {
+    let storage = LocalFileStorage::new("./.strands");
+    storage.write("notes/today.md", b"Ship the feature").await?;
+    let _note = storage.read("notes/today.md").await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+You can also bind a sandbox after construction with `for_sandbox(sandbox)``forSandbox(sandbox)``for_sandbox(sandbox)`, which returns a new instance routed through the sandbox.
 
 ### S3Storage
 
+(( tab "Python" ))
 Stores data as objects in an S3 bucket. The AWS SDK loads lazily, so applications that never construct an `S3Storage` pay nothing.
 
 | Parameter | Default | Description |
 | --- | --- | --- |
 | `bucket` | *(required)* | S3 bucket name |
-| `prefix` | `""` | Key prefix (namespace within the bucket) |
-| `region_name``region` | `None`/`undefined` | AWS region override |
-| `boto_session``s3Client` | `None`/`undefined` | Pre-configured client |
+| `prefix` | `""` | Key prefix within the bucket |
+| `region_name` | `None` | AWS region override |
+| `boto_session` | `None` | Preconfigured client |
 
-(( tab "Python" ))
 ```python
 from strands.storage import S3Storage
 
@@ -172,6 +257,15 @@ storage = S3Storage("my-bucket", prefix="agents/prod/")
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+Stores data as objects in an S3 bucket. The AWS SDK loads lazily, so applications that never construct an `S3Storage` pay nothing.
+
+| Parameter | Default | Description |
+| --- | --- | --- |
+| `bucket` | *(required)* | S3 bucket name |
+| `prefix` | `""` | Key prefix within the bucket |
+| `region` | `undefined` | AWS region override |
+| `s3Client` | `undefined` | Preconfigured client |
+
 ```typescript
 import { S3Storage } from '@strands-agents/sdk/storage'
 
@@ -180,6 +274,10 @@ const storage = new S3Storage('my-bucket', {
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+`S3Storage` is not available. Implement `Storage` around your preferred S3 client, or use `LocalFileStorage` when local persistence fits.
+(( /tab "Rust" ))
 
 #### Required S3 permissions
 
@@ -214,15 +312,57 @@ You cannot pass both a region and a pre-configured client; pick one or the other
 
 ## Custom backends
 
-Implement four async methods (`write, read, delete, list``write, read, delete, list`) and pass your class anywhere a `Storage` is accepted. In Python, `Storage` is a [protocol](/docs/api/python/strands.storage.storage#Storage); in TypeScript, implement the [interface](/docs/api/typescript/Storage/index.md).
+Implement four async methods (`write, read, delete, list``write, read, delete, list``write, read, delete, list`) and pass your class anywhere a `Storage` is accepted. In Python, `Storage` is a [protocol](/docs/api/python/strands.storage.storage#Storage); in TypeScript, implement the [interface](/docs/api/typescript/Storage/index.md).
 
 Community backends can add methods beyond the core four (e.g. `search` for vector similarity, or structured queries for databases like DynamoDB). Plugins that only need basic persistence use the four standard methods; plugins that need richer access can check for and use the extra surface your backend provides.
 
-When using agent-level storage, each subsystem scopes its keys under its own prefix automatically (`session/`, `offloader/`), so you never need to worry about collisions. If you write a custom plugin that consumes agent-level storage, call
+When using agent-level storage, each subsystem scopes its keys under its own prefix automatically (`session/`, `offloader/`), so you never need to worry about collisions. If you write a custom plugin that consumes agent-level storage, call `storage.namespace('my-prefix/')``storage.namespace('my-prefix/')``strands::storage::namespace(storage, "my-prefix/")?` to claim your own prefix and avoid overlapping with other subsystems.
 
-`storage.namespace('my-prefix/')``storage.namespace('my-prefix/')`
+```rust
+use std::collections::BTreeMap;
+use std::sync::Mutex;
 
-to claim your own prefix and avoid overlapping with other subsystems.
+use strands::storage::Storage;
+
+#[derive(Default)]
+struct MapStorage(Mutex<BTreeMap<String, Vec<u8>>>);
+
+#[strands::async_trait]
+impl Storage for MapStorage {
+    async fn write(&self, key: &str, data: &[u8]) -> strands::Result<()> {
+        self.0
+            .lock()
+            .expect("storage lock")
+            .insert(key.to_owned(), data.to_vec());
+        Ok(())
+    }
+
+    async fn read(&self, key: &str) -> strands::Result<Option<Vec<u8>>> {
+        Ok(self
+            .0
+            .lock()
+            .expect("storage lock")
+            .get(key)
+            .cloned())
+    }
+
+    async fn delete(&self, key: &str) -> strands::Result<()> {
+        self.0.lock().expect("storage lock").remove(key);
+        Ok(())
+    }
+
+    async fn list(&self, prefix: &str) -> strands::Result<Vec<String>> {
+        Ok(self
+            .0
+            .lock()
+            .expect("storage lock")
+            .keys()
+            .filter(|key| key.starts_with(prefix))
+            .cloned()
+            .collect())
+    }
+}
+```
 
 ## Next steps
 
@@ -255,3 +395,9 @@ to claim your own prefix and avoid overlapping with other subsystems.
 - [harness-sdk/strands-ts/src/storage/in-memory-storage.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/storage/in-memory-storage.ts)
 - [harness-sdk/strands-ts/src/storage/local-file-storage.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/storage/local-file-storage.ts)
 - [harness-sdk/strands-ts/src/storage/s3-storage.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/storage/s3-storage.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/storage/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/storage/mod.rs)
+- [harness-sdk/strands-rs/strands/src/storage/in_memory_storage.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/storage/in_memory_storage.rs)
+- [harness-sdk/strands-rs/strands/src/storage/local_file_storage.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/storage/local_file_storage.rs)

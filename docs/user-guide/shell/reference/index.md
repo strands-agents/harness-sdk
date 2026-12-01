@@ -40,7 +40,7 @@ A command’s exit status surfaces three ways: the `status` field of the `Output
 | Status | Meaning |
 | --- | --- |
 | `0` | The command succeeded. |
-| `1` | General failure: a command returned an error, a parse error, input larger than `max_input`, or an execution limit reached (the per-command timeout or the maximum recursion depth). |
+| `1` | General failure, including parse errors and limit violations. |
 | `126` | A script invoked as a program could not be opened or read. |
 | `127` | Command not found. |
 | *n* | The status a script sets explicitly with `exit n` or `return n`. |
@@ -49,14 +49,14 @@ The `strands-shell` process itself exits `1` when `--config` fails to load or th
 
 ## Programmatic API
 
-Embed the shell directly in Python or Node.js. Both surfaces take the same options; Python uses `snake_case` and Node.js uses `camelCase` (`allowed_urls` becomes `allowedUrls`, `config_file` becomes `configFile`).
+Embed the shell directly in your application. The selected binding covers the common policy options below; TOML also configures nested MCP servers.
 
 | Construct | Purpose |
 | --- | --- |
-| `Shell(...)``Shell.create({ ... })` | Create a shell from `binds`, `credentials`, `allowed_urls`, `env`, `timeout`, `umask`, `limits`, and `config_file`. |
-| `Bind(source, destination, mode, readonly)` | Map a host directory into the VFS in `copy` or `direct` mode. |
-| `Cred(url, ...)` | Attach a secret to a URL prefix via an inline `token` or an `env_var`. |
-| `Limits(...)` | Cap `max_output`, `max_file_size`, `max_fds`, `max_bg_jobs`, `max_pipeline`, `max_input`, `max_inodes`, and `max_depth`. |
+| `Shell(...)``Shell.create({ ... })` | Create a configured shell. |
+| `Bind(...)``BindConfig` | Map a host directory into the VFS. |
+| `Cred(...)``CredConfig` | Attach a secret to a URL prefix. |
+| `Limits(...)``ShellLimits` | Set resource caps. |
 | `Output` | The result of `run`: `stdout`, `stderr`, and `status` (the exit code). |
 
 A constructed shell exposes these methods:
@@ -65,7 +65,7 @@ A constructed shell exposes these methods:
 | --- | --- |
 | `run(command)``run(command)` | Run a command; returns an `Output`. |
 | `set_env(key, value)``setEnv(key, value)` | Set an environment variable in the shell’s persistent state. |
-| `get_env(key)``getEnv(key)` | Read an environment variable; returns the value or `None`/`null`. |
+| `get_env(key)``getEnv(key)` | Read an environment variable. |
 | `read_file(path)``readFile(path)` | Read a file from the VFS as bytes. |
 | `write_file(path, content)``writeFile(path, content)` | Create or overwrite a file in the VFS. |
 | `remove_file(path)``removeFile(path)` | Remove a file from the VFS. |
@@ -80,7 +80,7 @@ The [command inventory](/docs/user-guide/shell/commands/index.md) is the referen
 
 ## Configuration and TOML schema
 
-[Configuration](/docs/user-guide/shell/configuration/index.md) documents the full policy surface: [binds](/docs/user-guide/shell/configuration/index.md#binds), [credential injection](/docs/user-guide/shell/configuration/index.md#credentials), the [network allowlist](/docs/user-guide/shell/configuration/index.md#network-access), the behavioral settings (`env`, `timeout`, `umask`), and the [resource limits](/docs/user-guide/shell/configuration/index.md#resource-limits). Every option is available both as a constructor argument and as a [TOML key](/docs/user-guide/shell/configuration/index.md#toml-configuration). The TOML schema uses `[[bind]]`, `[[cred]]`, `[env]`, `[limits]`, and `[[mcp]]` tables alongside top-level `allowed_urls` and `umask` keys, with `timeout` and the resource caps under `[limits]`. The same file is read by the constructors and the MCP server’s `--config` flag.
+[Configuration](/docs/user-guide/shell/configuration/index.md) documents the full policy surface: [binds](/docs/user-guide/shell/configuration/index.md#binds), [credential injection](/docs/user-guide/shell/configuration/index.md#credentials), the [network allowlist](/docs/user-guide/shell/configuration/index.md#network-access), the behavioral settings (`env`, `timeout`, `umask`), and the [resource limits](/docs/user-guide/shell/configuration/index.md#resource-limits). The code bindings and TOML both configure binds, bearer credentials, the allowlist, environment, behavior, and resource limits. TOML also supports method- and query-scoped credentials and `[[mcp]]` tables for nested MCP servers. The same file is read by the constructors and the MCP server’s `--config` flag.
 
 ## MCP server tools
 

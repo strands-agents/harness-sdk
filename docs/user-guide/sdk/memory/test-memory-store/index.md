@@ -30,6 +30,40 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The Rust examples on this page use `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+use std::sync::Arc;
+
+use strands::memory::{MemoryManagerConfig, MemoryStore};
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::new("notes"),
+    )?;
+    let memory = MemoryManagerConfig {
+        stores: vec![Arc::new(store) as Arc<dyn MemoryStore>],
+        ..MemoryManagerConfig::default()
+    };
+    let agent = Agent::builder()
+        .memory_manager(memory)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 The store is writable by default, unlike a read-only managed store. So the [`add_memory` tool](/docs/user-guide/sdk/memory/managing-memory/index.md#memory-tools) and [automatic extraction](/docs/user-guide/sdk/memory/managing-memory/index.md#automatic-extraction) work as soon as you enable them, with no data source to set up first.
 
 It suits prototyping and tests, not a production corpus: each write rewrites the whole file and recall is keyword matching rather than semantic. For a production backend, use the [Bedrock Knowledge Base store](/docs/user-guide/sdk/memory/bedrock-knowledge-base/index.md).
@@ -62,22 +96,46 @@ const project = new TestMemoryStore({ name: 'notes', path: './notes.json' })
 ```
 (( /tab "TypeScript" ))
 
-Reach for `persist=False``persist: false` in tests and throwaway runs where you want recall and ranking without leaving a file behind. The default (persist to disk) is what demonstrates the feature: memory that survives a restart.
+(( tab "Rust" ))
+```rust
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
 
-Persistence runs on the SDK’s `Storage` interface: `persist=False``persist: false` uses an in-memory backend, and persisting to disk uses a local-file backend. The config above is all you configure; the store selects the backend for you.
+fn main() -> strands::Result<()> {
+    let scratch = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("notes")
+            .persist(false)
+            .build(),
+    )?;
+    let project = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("notes")
+            .path("./notes.json")
+            .build(),
+    )?;
+    let _ = (scratch, project);
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
-The on-disk format is shared between the Python and TypeScript SDKs. Records use the same keys and timestamp shape, so a file written by one SDK reads in the other.
+Reach for `persist=False``persist: false``persist(false)` in tests and throwaway runs where you want recall and ranking without leaving a file behind. The default (persist to disk) is what demonstrates the feature: memory that survives a restart.
+
+Persistence runs on the SDK’s `Storage` interface: `persist=False``persist: false``persist(false)` uses an in-memory backend, and persisting to disk uses a local-file backend. The config above is all you configure; the store selects the backend for you.
+
+The on-disk format is shared across the SDKs. Records use the same keys and timestamp shape, so a file written by one SDK reads in the others.
 
 ## Configuration
 
-`TestMemoryStore` takes the [shared `MemoryStore` fields](/docs/user-guide/sdk/memory/managing-memory/index.md#stores) (`name`, `description`, `max_search_results``maxSearchResults`, `writable`, `extraction`) plus two of its own:
+`TestMemoryStore` takes the [shared `MemoryStore` fields](/docs/user-guide/sdk/memory/managing-memory/index.md#stores) (`name`, `description`, `max_search_results``maxSearchResults``max_search_results`, `writable`, `extraction`) plus two of its own:
 
 | Field | Purpose |
 | --- | --- |
 | `persist` | Whether to write entries to disk. On by default: flushes to `path`. When off, entries stay in memory only and are lost when the process exits. |
 | `path` | Full path to the backing JSON file. Defaults to `~/.strands/memory/<store-name>.json`. Ignored when persistence is off. |
 
-`writable` is on by default here. Construction rejects an empty `name`, an empty `path`, or a `max_search_results``maxSearchResults` below `1`.
+`writable` is on by default here. Construction rejects an empty `name`, an empty `path`, or a `max_search_results``maxSearchResults``max_search_results` below `1`.
 
 ## Recall
 
@@ -123,7 +181,42 @@ for (const entry of results) {
 ```
 (( /tab "TypeScript" ))
 
-Writing to a store constructed with `writable=False``writable: false`, or adding empty content, raises. When the backing directory is unreachable or not writable, the write raises, naming the backing file.
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::memory::SearchOptions;
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+
+async fn run() -> strands::Result<()> {
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::new("notes"),
+    )?;
+    let metadata = json!({"category": "travel"})
+        .as_object()
+        .cloned();
+    let result = store
+        .add("User prefers aisle seats", metadata)
+        .await?;
+    println!("{}", result.id);
+
+    let entries = store
+        .search(
+            "which seats does the user prefer?",
+            SearchOptions::default(),
+        )
+        .await?;
+    for entry in entries {
+        println!("{}", entry.content);
+    }
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+Writing to a store constructed with `writable=False``writable: false``writable(false)`, or adding empty content, raises. When the backing directory is unreachable or not writable, the write raises, naming the backing file.
 
 ## Extraction
 
@@ -151,7 +244,26 @@ const store = new TestMemoryStore({
 ```
 (( /tab "TypeScript" ))
 
-The store implements `add``add` but not `add_messages``addMessages`, so extraction runs client-side: a `ModelExtractor` distills facts from the conversation and writes each through `add`. To change the cadence or swap the extractor, see [Automatic Extraction](/docs/user-guide/sdk/memory/managing-memory/index.md#automatic-extraction) on the Memory page.
+(( tab "Rust" ))
+```rust
+use strands::vended_memory_stores::test_memory_store::{
+    TestMemoryStore,
+    TestMemoryStoreConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let store = TestMemoryStore::new(
+        TestMemoryStoreConfig::builder("notes")
+            .extraction(true.into())
+            .build(),
+    )?;
+    let _ = store;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
+The store implements `add``add``add` but not `add_messages``addMessages``add_messages`, so extraction runs client-side: a `ModelExtractor` distills facts from the conversation and writes each through `add`. To change the cadence or swap the extractor, see [Automatic Extraction](/docs/user-guide/sdk/memory/managing-memory/index.md#automatic-extraction) on the Memory page.
 
 ## Scale and Limitations
 
@@ -182,3 +294,7 @@ Concurrent `add` calls on one store instance are serialized, so they can’t clo
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/vended-memory-stores/test-memory-store/store.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-memory-stores/test-memory-store/store.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_memory_stores/test_memory_store/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_memory_stores/test_memory_store/mod.rs)

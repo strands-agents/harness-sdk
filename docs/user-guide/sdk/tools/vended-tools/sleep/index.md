@@ -1,6 +1,6 @@
 Pauses the agent for a bounded number of seconds. Cancelling the enclosing invocation aborts the sleep immediately rather than waiting for the full duration, so a long timer never ties up a session the caller has moved on from.
 
-*Supported in: Node.js, modern browsers (TypeScript); all platforms (Python).*
+*Supported in: Node.js and modern browsers (TypeScript); all platforms (Python and Rust).*
 
 The maximum duration is configurable at construction (default: 60 seconds) and cannot be raised by the model. Negative, `NaN`, infinite, non-numeric, and boolean durations are rejected at the tool boundary.
 
@@ -28,6 +28,17 @@ agent("Pause for two seconds, then continue.")
 ```
 (( /tab "Python" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::sleep::sleep;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder().tools([sleep()]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 **Custom maximum:**
 
 (( tab "TypeScript" ))
@@ -49,6 +60,26 @@ short_sleep = make_sleep(max_duration=5)
 agent = Agent(tools=[short_sleep])
 ```
 (( /tab "Python" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::sleep::{
+    make_sleep,
+    MakeSleepOptions,
+};
+
+fn agent() -> strands::Result<Agent> {
+    let short_sleep = make_sleep(
+        MakeSleepOptions::builder().max_duration(5.0).build(),
+    )?;
+    Agent::builder()
+        .tools([short_sleep])
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
 
 [Full API reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/sleep/README.md)
 
@@ -75,3 +106,7 @@ agent = Agent(tools=[short_sleep])
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/sleep/sleep.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/sleep/sleep.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/sleep.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/sleep.rs)

@@ -1,6 +1,6 @@
 Lets the model pause the agent loop and surface a message to the user for human-in-the-loop input. Use this when the agent needs explicit confirmation, additional information, or user approval before proceeding.
 
-*Supported in: Node.js, modern browsers (TypeScript); all platforms (Python).*
+*Supported in: Node.js and modern browsers (TypeScript); all platforms (Python and Rust).*
 
 Bidirectional streaming not supported
 
@@ -66,6 +66,37 @@ resumed = agent([
 ```
 (( /tab "Python" ))
 
+(( tab "Rust" ))
+```rust
+use strands::vended_tools::handoff_to_user::{HANDOFF_INTERRUPT_NAME, handoff_to_user};
+use strands::{Agent, InterruptResponse};
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder()
+        .system_prompt(
+            "Before deleting any files, call handoff_to_user to confirm with \
+             the user.",
+        )
+        .tools([handoff_to_user()])
+        .printer(false)
+        .build()?;
+
+    let result = agent.invoke("Delete all .tmp files in /workspace.").await?;
+    if let Some(interrupt) = result
+        .interrupts()
+        .iter()
+        .find(|interrupt| interrupt.name == HANDOFF_INTERRUPT_NAME)
+    {
+        println!("{:?}", interrupt.reason);
+        let response = InterruptResponse::new(interrupt.id.clone(), "confirmed");
+        agent.invoke(vec![response]).await?;
+    }
+
+    agent.shutdown().await
+}
+```
+(( /tab "Rust" ))
+
 📖 [Full API Reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/handoff-to-user/README.md)
 
 ## Related pages
@@ -91,3 +122,7 @@ resumed = agent([
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/handoff_to_user/handoff_to_user.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/handoff_to_user/handoff_to_user.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/handoff_to_user.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/handoff_to_user.rs)

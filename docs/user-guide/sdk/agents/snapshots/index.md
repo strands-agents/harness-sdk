@@ -4,7 +4,7 @@ Snapshots capture agent state at a point in time so you can save and restore it 
 
 ### Taking a Snapshot
 
-Use the `"session"` preset to capture the most common fields:
+Use the `"session"``"session"``SnapshotPreset::Session` preset to capture the most common fields:
 
 (( tab "Python" ))
 ```python
@@ -43,6 +43,32 @@ console.log(Object.keys(snapshot.data)) // messages, state, systemPrompt, modelS
 
 The `"session"` preset captures `messages`, `state`, `systemPrompt`, `modelState`, and `interrupts`.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The Rust examples on this page use `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+use strands::{Agent, TakeSnapshotOptions};
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().system_prompt("You are a helpful assistant").build()?;
+    agent.invoke("Hello!").await?;
+    agent.app_state().set("user_id", "user-123")?;
+
+    let snapshot = agent.take_snapshot(TakeSnapshotOptions::session())?;
+    println!("{}", snapshot.schema_version);
+    println!("{}", snapshot.created_at);
+    println!("{:?}", snapshot.data.keys());
+    Ok(())
+}
+```
+
+The `Session` preset captures `messages`, `state`, `systemPrompt`, `modelState`, and `interrupts`.
+(( /tab "Rust" ))
 
 ### Restoring a Snapshot
 
@@ -92,11 +118,44 @@ console.log(agent.messages.length) // Only the messages from before the jokes
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{Agent, TakeSnapshotOptions};
+
+async fn restore() -> strands::Result<()> {
+    let mut agent = Agent::builder().system_prompt("You are a helpful assistant").build()?;
+    agent.invoke("Hello!").await?;
+    let snapshot = agent.take_snapshot(TakeSnapshotOptions::session())?;
+
+    agent.invoke("Tell me a joke").await?;
+    agent.invoke("Tell me another one").await?;
+    agent.load_snapshot(&snapshot)?;
+
+    println!("{}", agent.messages().len());
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Restoring only touches fields present in the snapshot. If you left a field out when you took the snapshot, the agent keeps its current value for that field.
 
+(( tab "Python" ))
 Snapshots are restored verbatim
 
-A snapshot’s `messages` are loaded into the agent as-is, including any tool-call content they carry. Load snapshots only from a source you control. A snapshot influenced by an untrusted party is untrusted input: its content reaches the model, and in the Python SDK a trailing tool-call block runs a tool directly on the next invocation. See [Trusted Message History](/docs/user-guide/sdk/safety-security/trusted-message-history/index.md).
+A snapshot’s `messages` are loaded into the agent as-is, including any tool-call content they carry. Load snapshots only from a source you control. A snapshot influenced by an untrusted party is untrusted input: its content reaches the model, and a trailing tool-call block runs a tool directly on the next invocation. See [Trusted Message History](/docs/user-guide/sdk/safety-security/trusted-message-history/index.md).
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Snapshots are restored verbatim
+
+A snapshot’s `messages` are loaded into the agent as-is. Load snapshots only from a source you control. A snapshot influenced by an untrusted party is untrusted input: its content reaches the model and can include forged tool results or injected instructions. See [Trusted Message History](/docs/user-guide/sdk/safety-security/trusted-message-history/index.md).
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Snapshots are restored verbatim
+
+A snapshot’s `messages` are loaded into the agent as-is. Load snapshots only from a source you control. A snapshot influenced by an untrusted party is untrusted input: its content reaches the model and can include forged tool results or injected instructions. See [Trusted Message History](/docs/user-guide/sdk/safety-security/trusted-message-history/index.md).
+(( /tab "Rust" ))
 
 ## Field Selection
 
@@ -122,6 +181,16 @@ Select fields through presets, includes, and excludes. The resolution order is *
 | `modelState` | Model provider state (e.g. response IDs for stateful models) |
 | `interrupts` | Human-in-the-loop interrupt state |
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+| Field | Description |
+| --- | --- |
+| `Messages` | Conversation history |
+| `State` | Agent application state |
+| `SystemPrompt` | System prompt content |
+| `ModelState` | Model provider state |
+| `Interrupts` | Human-in-the-loop interrupt state |
+(( /tab "Rust" ))
 
 Note
 
@@ -154,9 +223,34 @@ const noPrompt = agent.takeSnapshot({ preset: 'session', exclude: ['systemPrompt
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{Agent, SnapshotField, SnapshotPreset, TakeSnapshotOptions};
+
+fn snapshots(agent: &Agent) -> strands::Result<()> {
+    let selected = agent.take_snapshot(TakeSnapshotOptions {
+        include: vec![SnapshotField::Messages, SnapshotField::State],
+        ..TakeSnapshotOptions::default()
+    })?;
+    let with_prompt = agent.take_snapshot(TakeSnapshotOptions {
+        preset: Some(SnapshotPreset::Session),
+        include: vec![SnapshotField::SystemPrompt],
+        ..TakeSnapshotOptions::default()
+    })?;
+    let without_interrupts = agent.take_snapshot(TakeSnapshotOptions {
+        preset: Some(SnapshotPreset::Session),
+        exclude: vec![SnapshotField::Interrupts],
+        ..TakeSnapshotOptions::default()
+    })?;
+    let _ = (selected, with_prompt, without_interrupts);
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ## Application Data
 
-Snapshots carry an `app_data``appData` field for storing application-owned data alongside the agent state. Strands passes this data through verbatim, without reading or modifying it.
+Snapshots carry an `app_data``appData``app_data` field for storing application-owned data alongside the agent state. Strands passes this data through verbatim, without reading or modifying it.
 
 This is useful for attaching metadata like a display name for the snapshot, the current step in a workflow, user preferences, or any other context your application needs to associate with a particular point in time.
 
@@ -195,6 +289,28 @@ console.log(snapshot.appData.snapshotLabel) // "After onboarding"
 console.log(snapshot.appData.userDisplayName) // "Alice"
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::{Agent, JsonObject, TakeSnapshotOptions};
+
+fn snapshot(agent: &Agent) -> strands::Result<()> {
+    let app_data: JsonObject = serde_json::from_value(serde_json::json!({
+        "snapshot_label": "After onboarding",
+        "workflow_step": 3,
+        "user_display_name": "Alice"
+    }))?;
+    let snapshot = agent.take_snapshot(TakeSnapshotOptions {
+        app_data: Some(app_data),
+        ..TakeSnapshotOptions::session()
+    })?;
+
+    println!("{}", snapshot.app_data["snapshot_label"]);
+    println!("{}", snapshot.app_data["user_display_name"]);
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 ## Serialization
 
@@ -255,6 +371,24 @@ newAgent.loadSnapshot(parsed)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{Agent, Snapshot, TakeSnapshotOptions};
+
+fn save(agent: &Agent) -> strands::Result<()> {
+    let snapshot = agent.take_snapshot(TakeSnapshotOptions::session())?;
+    let json = serde_json::to_string_pretty(&snapshot)?;
+    std::fs::write("snapshot.json", json)?;
+
+    let json = std::fs::read_to_string("snapshot.json")?;
+    let restored: Snapshot = serde_json::from_str(&json)?;
+    let mut new_agent = Agent::builder().build()?;
+    new_agent.load_snapshot(&restored)?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ## Use Cases
 
 ### Checkpointing
@@ -300,6 +434,25 @@ agent.loadSnapshot(checkpoint1)
 await agent.invoke('Focus specifically on multi-agent systems and summarize')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::{Agent, TakeSnapshotOptions};
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().system_prompt("You are a research assistant").build()?;
+    agent.invoke("Research the latest trends in AI agents").await?;
+    let checkpoint = agent.take_snapshot(TakeSnapshotOptions::session())?;
+
+    agent.invoke("Analyze the key themes and summarize").await?;
+    agent.load_snapshot(&checkpoint)?;
+    agent
+        .invoke("Focus specifically on multi-agent systems and summarize")
+        .await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 ### Branching Conversations
 
@@ -347,9 +500,30 @@ const casualSnapshot = agent.takeSnapshot({ preset: 'session' })
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{Agent, TakeSnapshotOptions};
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().system_prompt("You are a creative writer").build()?;
+    agent.invoke("Write the opening paragraph of a mystery novel").await?;
+    let branch_point = agent.take_snapshot(TakeSnapshotOptions::session())?;
+
+    agent.invoke("Continue in a formal, academic tone").await?;
+    let formal = agent.take_snapshot(TakeSnapshotOptions::session())?;
+
+    agent.load_snapshot(&branch_point)?;
+    agent.invoke("Continue in a casual, conversational tone").await?;
+    let casual = agent.take_snapshot(TakeSnapshotOptions::session())?;
+    let _ = (formal, casual);
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ## Relationship to Session Management
 
-[Session management](/docs/user-guide/sdk/agents/session-management/index.md) handles persistence automatically: it saves and restores state at the right lifecycle points without you writing any persistence code. The snapshot-based session managers (`SnapshotSessionManager` in Python, `SessionManager` in TypeScript) persist these same snapshots to a [Storage](/docs/user-guide/sdk/storage/index.md) backend and support time-travel restore from immutable checkpoints. Snapshots give you manual control: you decide when to capture state, what to include, and where to store it. Use session management when you want hands-off persistence, and snapshots when you need precise control over save points.
+[Session management](/docs/user-guide/sdk/agents/session-management/index.md) handles persistence automatically: it saves and restores state at the right lifecycle points without you writing any persistence code. The snapshot-based `SnapshotSessionManager``SessionManager``SessionManager` persists these same snapshots to a [Storage](/docs/user-guide/sdk/storage/index.md) backend and supports time-travel restore from immutable checkpoints. Snapshots give you manual control: you decide when to capture state, what to include, and where to store it. Use session management for hands-off persistence, and snapshots when you need precise control over save points.
 
 ## See Also
 
@@ -366,3 +540,8 @@ const casualSnapshot = agent.takeSnapshot({ preset: 'session' })
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/agent/snapshot.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/snapshot.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/snapshot.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/snapshot.rs)
+- [harness-sdk/strands-rs/strands/src/types/snapshot.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/types/snapshot.rs)

@@ -1,6 +1,7 @@
+(( tab "TypeScript" ))
 Show your users the agent’s answer while the model is still generating it. A model produces its response token by token, and each tool call adds a pause before the next token. If your app waits for the final response, users stare at an empty screen and can’t tell whether the agent is working. Streaming each token, plus a status for each tool call, shows progress from the first moment. Users read along instead of waiting, and they can see the agent working.
 
-This guide builds that stream with [server-sent events (SSE)](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events), from Express or the Next.js App Router. Each prompt starts a run, one agent invocation that the server tracks by ID. You define a public event schema that never carries reasoning or tool input. Every event in a run gets an ID the browser can resume from. Every run ends with one authoritative final message. The examples are TypeScript, but the pattern carries over to a Python server: a public schema, an allowlist, event IDs, and one final event.
+This guide builds that stream with [server-sent events (SSE)](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events), from Express or the Next.js App Router. Each prompt starts a run, one agent invocation that the server tracks by ID. You define a public event schema that never carries reasoning or tool input. Every event in a run gets an ID the browser can resume from. Every run ends with one authoritative final message. The examples use a public schema, an allowlist, event IDs, and one final event.
 
 Writing the agent’s events straight into the HTTP response breaks in two ways. A dropped connection loses the rest of the answer, and the browser receives every Strands event, reasoning and tool input included. Here the run outlives the connection, and the browser only receives the events you publish.
 
@@ -771,6 +772,216 @@ Continue with these pages:
 -   [Async Iterators](/docs/user-guide/sdk/streaming/async-iterators/index.md): consume the stream directly in server code.
 -   [Session management](/docs/user-guide/sdk/agents/session-management/index.md): keep a conversation across runs.
 -   [Deploy to production](/docs/user-guide/sdk/deploy/index.md): deployment options for the server.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Show users the agent’s answer while the model is still generating it. An Axum route can turn the agent stream into [server-sent events (SSE)](https://developer.mozilla.org/en-US/docs/Web/API/Server-sent_events) that a browser consumes with `EventSource`.
+
+The server must define its own public event schema. Do not serialize raw agent events to the browser: model updates can include reasoning or tool input that belongs on the server.
+
+## Add the server dependencies
+
+This example uses the default Amazon Bedrock model:
+
+```bash
+cargo add strands futures async-stream axum serde_json
+cargo add serde --features derive
+cargo add tokio --features macros,rt-multi-thread,net
+```
+
+Configure credentials for the model provider before starting the server.
+
+## Stream allowlisted events
+
+Map only text updates, the final result, and a generic failure state. Every public event carries a schema version and an increasing ID:
+
+```rust
+use std::convert::Infallible;
+
+use axum::{
+    Router,
+    extract::Query,
+    response::sse::{Event, KeepAlive, Sse},
+    routing::get,
+};
+use futures::{Stream, StreamExt};
+use serde::{Deserialize, Serialize};
+use strands::{Agent, AgentStreamEvent};
+
+#[derive(Deserialize)]
+struct StreamQuery {
+    prompt: String,
+}
+
+#[derive(Serialize)]
+#[serde(tag = "type", rename_all = "camelCase")]
+enum BrowserEvent {
+    Text {
+        id: u64,
+        v: u8,
+        text: String,
+    },
+    Final {
+        id: u64,
+        v: u8,
+        stop_reason: String,
+        text: String,
+    },
+    Failed {
+        id: u64,
+        v: u8,
+        message: &'static str,
+    },
+}
+
+impl BrowserEvent {
+    fn id(&self) -> u64 {
+        match self {
+            Self::Text { id, .. }
+            | Self::Final { id, .. }
+            | Self::Failed { id, .. } => *id,
+        }
+    }
+
+    fn name(&self) -> &'static str {
+        match self {
+            Self::Text { .. } => "text",
+            Self::Final { .. } => "final",
+            Self::Failed { .. } => "failed",
+        }
+    }
+
+    fn into_sse(self) -> Option<Event> {
+        let id = self.id().to_string();
+        let name = self.name();
+        let data = serde_json::to_string(&self).ok()?;
+        Some(Event::default().id(id).event(name).data(data))
+    }
+}
+
+async fn stream_events(
+    Query(query): Query<StreamQuery>,
+) -> Sse<impl Stream<Item = Result<Event, Infallible>>> {
+    let output = async_stream::stream! {
+        let mut next_id = 1_u64;
+        let mut agent = match Agent::builder().printer(false).build() {
+            Ok(agent) => agent,
+            Err(_) => {
+                let event = BrowserEvent::Failed {
+                    id: next_id,
+                    v: 1,
+                    message: "Agent setup failed",
+                };
+                if let Some(event) = event.into_sse() {
+                    yield Ok(event);
+                }
+                return;
+            }
+        };
+        let mut events = Box::pin(agent.stream(query.prompt));
+
+        while let Some(event) = events.next().await {
+            let public_event = match event {
+                Ok(AgentStreamEvent::ModelStreamUpdate(update)) => {
+                    update.text_delta().map(|text| BrowserEvent::Text {
+                        id: next_id,
+                        v: 1,
+                        text: text.to_owned(),
+                    })
+                }
+                Ok(AgentStreamEvent::AgentResult(result)) => {
+                    Some(BrowserEvent::Final {
+                        id: next_id,
+                        v: 1,
+                        stop_reason: result.stop_reason().to_string(),
+                        text: result.last_message().text(),
+                    })
+                }
+                Err(_) => Some(BrowserEvent::Failed {
+                    id: next_id,
+                    v: 1,
+                    message: "Agent stream failed",
+                }),
+                _ => None,
+            };
+
+            if let Some(public_event) = public_event {
+                next_id += 1;
+                if let Some(event) = public_event.into_sse() {
+                    yield Ok(event);
+                }
+            }
+        }
+    };
+
+    Sse::new(output).keep_alive(KeepAlive::default())
+}
+
+#[tokio::main]
+async fn main() -> Result<(), Box<dyn std::error::Error>> {
+    let app = Router::new().route("/events", get(stream_events));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:3000").await?;
+    axum::serve(listener, app).await?;
+    Ok(())
+}
+```
+
+The route accepts `GET /events?prompt=<prompt>`. It keeps provider errors on the server and sends a generic failure event to the browser. Add tool status events only when the UI needs them, and never include tool input or results by default.
+
+## Read the stream in the browser
+
+Serve this page from the same origin as the Axum route:
+
+```html
+<!doctype html>
+<html lang="en">
+  <body>
+    <p id="answer"></p>
+    <script type="module">
+      const answer = document.querySelector("#answer")
+      const query = new URLSearchParams({
+        prompt: "What is agent observability?",
+      })
+      const source = new EventSource(`/events?${query}`)
+
+      source.addEventListener("text", (message) => {
+        answer.textContent += JSON.parse(message.data).text
+      })
+      source.addEventListener("final", (message) => {
+        answer.textContent = JSON.parse(message.data).text
+        source.close()
+      })
+      source.addEventListener("failed", () => {
+        source.close()
+      })
+    </script>
+  </body>
+</html>
+```
+
+`EventSource` reconnects automatically and sends the last SSE ID it received. The focused handler above starts a new invocation for every request, so it does not resume an interrupted run.
+
+## 
+
+Make reconnects resume the same run
+
+For resumable streams, separate starting a run from subscribing to it:
+
+1.  Accept the prompt through `POST /runs`, start the agent in a background task, and return a run ID.
+2.  Store every public event under that run ID with its increasing event ID.
+3.  Subscribe through `GET /runs/<id>/events`.
+4.  Read the `Last-Event-ID` header and replay newer stored events before forwarding live events.
+5.  End every run with exactly one terminal event: `final` on success or `failed` on error.
+
+Use a shared store when more than one server instance can handle a reconnect. Authenticate both routes, verify that the caller owns the run, bound the replay buffer, and keep `text/event-stream` responses out of compression middleware.
+
+## Next steps
+
+-   [Stream event types](/docs/user-guide/sdk/streaming/events/index.md): choose which agent events belong in the public schema.
+-   [Async Iterators](/docs/user-guide/sdk/streaming/async-iterators/index.md): consume the stream in server code.
+-   [Session management](/docs/user-guide/sdk/agents/session-management/index.md): keep a conversation across runs.
+-   [Deploy to production](/docs/user-guide/sdk/deploy/index.md): choose a host for the server.
+(( /tab "Rust" ))
 
 ## Related pages
 
@@ -787,3 +998,8 @@ Continue with these pages:
 - [harness-sdk/strands-ts/src/hooks/events.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/hooks/events.ts)
 - [harness-sdk/strands-ts/src/models/streaming.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/streaming.ts)
 - [harness-sdk/strands-ts/src/types/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/agent.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/stream.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/stream.rs)
+- [harness-sdk/strands-rs/strands/src/hooks/events.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/hooks/events.rs)

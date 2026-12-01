@@ -88,12 +88,24 @@ How the model and provider defer tool schemas; see [DeferredToolLoading](/docs/a
 
 ---
 
+### reasoningProvider?
+
+```ts
+readonly reasoningProvider?: string;
+```
+
+Defined in: [src/models/model-info.ts:73](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts#L73)
+
+The `providerData.provider` tag of the reasoning the model takes back from history, such as `'openai_responses'`. Reasoning tagged otherwise does not reach the model.
+
+---
+
 ### acceptedMimeTypes?
 
 ```ts
 readonly acceptedMimeTypes?: readonly string[];
 ```
 
-Defined in: [src/models/model-info.ts:75](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts#L75)
+Defined in: [src/models/model-info.ts:80](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/model-info.ts#L80)
 
 MIME types the model and provider take in the media blocks of a user message; `[]` when they take only text, `undefined` for every type. An entry matches a type exactly (`image/png`) or by its `type/*`; case and `; parameters` are ignored. A wildcard can also mean the kind isn’t verified (see `shared/README.md`). Tool results can take fewer.

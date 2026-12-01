@@ -2,7 +2,7 @@ A language model can answer questions. An agent can *do things*. The agent loop 
 
 When a model receives a request it cannot fully address with its training alone, it needs to reach out into the world: read files, query databases, call APIs, execute code. The agent loop is the orchestration layer that enables this. It manages the cycle of reasoning and action that allows a model to tackle problems requiring multiple steps, external information, or real-world side effects.
 
-This is the foundational concept in the Strands Agents SDK, installed as `strands-agents` on PyPI and `@strands-agents/sdk` on npm. Everything else builds on top of it. The loop ships with the controls a production agent needs:
+This is the foundational concept in the Strands Agents SDK, installed as `strands-agents` on PyPI, `@strands-agents/sdk` on npm, and `strands` on crates.io. Everything else builds on top of it. The loop ships with the controls a production agent needs:
 
 -   [Invocation limits](#invocation-limits) cap the turns and tokens one call may use
 -   [Cancellation](#cancellation) stops a running agent mid-loop
@@ -75,17 +75,17 @@ When an agent receives a request, it initializes by registering tools, setting u
 
 Each model invocation ends with a stop reason that determines what happens next:
 
--   **End turn** (`end_turn``endTurn`): The model has finished its response and has no further actions to take. This is the normal successful termination. The loop exits and returns the model’s final message.
--   **Tool use** (`tool_use``toolUse`): The model wants to execute one or more tools before continuing. The loop executes the requested tools, appends the results to the conversation history, and invokes the model again.
--   **Cancelled** (`cancelled`): The agent was stopped externally via `agent.cancel()`. See [Cancellation](#cancellation) below.
--   **Limit turns** (`limit_turns``limitTurns`): The per-invocation turn budget was exhausted. See [Invocation Limits](#invocation-limits).
--   **Limit total tokens** (`limit_total_tokens``limitTotalTokens`): The cumulative token budget was exhausted. See [Invocation Limits](#invocation-limits).
--   **Limit output tokens** (`limit_output_tokens``limitOutputTokens`): The output token budget was exhausted. See [Invocation Limits](#invocation-limits).
--   **Limit structured output attempts** (`limit_structured_output_attempts``limitStructuredOutputAttempts`): The model failed to produce structured output as many times as the limit allows. See [Limit attempts](/docs/user-guide/sdk/agents/structured-output-behavior/index.md#limit-attempts).
--   **Max tokens** (`max_tokens``maxTokens`): The model’s response was truncated because it hit the token limit. This is unrecoverable within the current loop. The model cannot continue from a partial response, and the loop terminates with an error.
--   **Stop sequence** (`stop_sequence``stopSequence`): The model encountered a configured stop sequence. Like end turn, this terminates the loop normally.
--   **Content filtered** (`content_filtered``contentFiltered`): The response was blocked by safety mechanisms.
--   **Guardrail intervention** (`guardrail_intervened``guardrailIntervened`): A guardrail policy stopped generation.
+-   **End turn** (`end_turn``endTurn``StopReason::EndTurn`): The model has finished its response and has no further actions to take. This is the normal successful termination. The loop exits and returns the model’s final message.
+-   **Tool use** (`tool_use``toolUse``StopReason::ToolUse`): The model wants to execute one or more tools before continuing. The loop executes the requested tools, appends the results to the conversation history, and invokes the model again.
+-   **Cancelled** (`cancelled``cancelled``StopReason::Cancelled`): The agent was stopped externally. See [Cancellation](#cancellation) below.
+-   **Limit turns** (`limit_turns``limitTurns``StopReason::LimitTurns`): The per-invocation turn budget was exhausted. See [Invocation Limits](#invocation-limits).
+-   **Limit total tokens** (`limit_total_tokens``limitTotalTokens``StopReason::LimitTotalTokens`): The cumulative token budget was exhausted. See [Invocation Limits](#invocation-limits).
+-   **Limit output tokens** (`limit_output_tokens``limitOutputTokens``StopReason::LimitOutputTokens`): The output token budget was exhausted. See [Invocation Limits](#invocation-limits).
+-   **Limit structured output attempts** (`limit_structured_output_attempts``limitStructuredOutputAttempts``StopReason::LimitStructuredOutputAttempts`): The model failed to produce structured output as many times as the limit allows. See [Limit attempts](/docs/user-guide/sdk/agents/structured-output-behavior/index.md#limit-attempts).
+-   **Max tokens** (`max_tokens``maxTokens``StopReason::MaxTokens`): The model’s response was truncated because it hit the token limit. This is unrecoverable within the current loop. The model cannot continue from a partial response, and the loop terminates with an error.
+-   **Stop sequence** (`stop_sequence``stopSequence``StopReason::StopSequence`): The model encountered a configured stop sequence. Like end turn, this terminates the loop normally.
+-   **Content filtered** (`content_filtered``contentFiltered``StopReason::ContentFiltered`): The response was blocked by safety mechanisms.
+-   **Guardrail intervention** (`guardrail_intervened``guardrailIntervened``StopReason::GuardrailIntervened`): A guardrail policy stopped generation.
 
 The limit stop reasons indicate graceful budget exhaustion. The agent’s message history remains in a valid state, and you can reinvoke with a higher budget or different prompt.
 
@@ -97,7 +97,7 @@ The agent emits lifecycle events at key points: before and after each invocation
 
 ### Cancellation
 
-The `agent.cancel()` method provides a way to stop the loop from outside, such as on a client disconnect, a timeout, or a UI “Stop” button. Calling `cancel()` sets an internal signal that the agent checks at key checkpoints. The cancel signal clears automatically when the invocation completes, so the agent is immediately reusable.
+Use `agent.cancel()``agent.cancel()``agent.cancel_handle().cancel(CancelOptions::default())` to stop the loop from outside, such as on a client disconnect, a timeout, or a UI “Stop” button. Cancellation sets a signal that the agent checks at key checkpoints. The signal clears when the invocation completes, so the agent is immediately reusable.
 
 (( tab "Python" ))
 The agent checks for cancellation at four checkpoints:
@@ -248,6 +248,91 @@ const myTool = tool({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The cancellation examples use Tokio’s task and timer APIs:
+
+```bash
+cargo add tokio --features rt,time
+```
+
+The agent observes cancellation during model streaming, before it starts a tool batch, while tools cooperate through their signal, and before the next model call. It returns `StopReason::Cancelled`. `CancelHandle::cancel()` is idempotent, and an agent-owned handle ignores cancellation while idle.
+
+Pass `cancel_background_tasks: true` in `CancelOptions` to cancel this agent’s queued, working, and input-required background tasks too.
+
+```rust
+use std::time::Duration;
+
+use strands::{Agent, CancelOptions, StopReason};
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().build()?;
+    let cancel = agent.cancel_handle();
+    let watchdog = tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        cancel.cancel(CancelOptions::default());
+    });
+    let result = agent.invoke("Analyze this large dataset").await?;
+    watchdog.abort();
+
+    if result.stop_reason() == StopReason::Cancelled {
+        println!("Agent was cancelled due to timeout");
+    }
+    Ok(())
+}
+```
+
+#### External cancellation signals
+
+Pass a caller-owned `CancelSignal` through `InvokeOptions`. The agent merges it with its own signal, so either handle can stop the invocation:
+
+```rust
+use std::time::Duration;
+
+use strands::{Agent, CancelHandle, CancelOptions, InvokeOptions, StopReason};
+
+async fn external(agent: &mut Agent) -> strands::Result<()> {
+    let cancel = CancelHandle::new();
+    let signal = cancel.signal();
+    tokio::spawn(async move {
+        tokio::time::sleep(Duration::from_secs(30)).await;
+        cancel.cancel(CancelOptions::default());
+    });
+
+    let result = agent
+        .invoke_with(
+            "Analyze this large dataset",
+            InvokeOptions {
+                cancel_signal: Some(signal),
+                ..InvokeOptions::default()
+            },
+        )
+        .await?;
+    if result.stop_reason() == StopReason::Cancelled {
+        println!("Agent was cancelled due to timeout");
+    }
+    Ok(())
+}
+```
+
+#### Cancellation within tool execution
+
+Once a tool starts, cancellation is cooperative. Poll the tool context’s signal between steps or pass it to an API that accepts a `CancelSignal`:
+
+```rust
+use strands::{ToolContext, tool};
+
+#[tool(description = "Process a batch of work.")]
+async fn long_job(#[tool(context)] context: &ToolContext, chunks: Vec<String>) -> String {
+    for (processed, _chunk) in chunks.into_iter().enumerate() {
+        if context.cancel_signal().is_cancelled() {
+            return format!("cancelled after {processed} chunks");
+        }
+    }
+    "done".into()
+}
+```
+(( /tab "Rust" ))
+
 ### Invocation Limits
 
 To cap how much work an agent does in a single invocation, pass a `limits` object. You can bound turns (loop iterations), output tokens, total tokens, or [failed structured output attempts](/docs/user-guide/sdk/agents/structured-output-behavior/index.md#limit-attempts). Each is optional.
@@ -303,6 +388,43 @@ The same option works with `stream`. Each cap must be a positive finite number.
 
 Limits cover the whole request. Agents passed as tools share the request’s limits and usage. An agent that your own tool invokes joins the request only when the tool passes along `context.invocationContext`; otherwise it runs under its own limits. Auxiliary model calls, such as a conversation manager’s summarization, add their tokens to the usage but are not bound by the limits.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::{Agent, InvokeLimits, InvokeOptions, StopReason};
+
+async fn run() -> strands::Result<()> {
+    let mut agent = Agent::builder().build()?;
+    let result = agent
+        .invoke_with(
+            "Summarize this document",
+            InvokeOptions {
+                limits: Some(InvokeLimits {
+                    turns: Some(5),
+                    output_tokens: Some(2_000),
+                    total_tokens: Some(10_000),
+                    ..InvokeLimits::default()
+                }),
+                ..InvokeOptions::default()
+            },
+        )
+        .await?;
+
+    match result.stop_reason() {
+        StopReason::LimitTurns => println!("Hit turn budget"),
+        StopReason::LimitTotalTokens => {
+            println!("Hit token budget");
+        }
+        _ => {}
+    }
+    Ok(())
+}
+```
+
+The same options work with `stream_with`. Each cap must be a positive integer.
+
+Limits cover the whole request. Agents used as tools share its limits and usage. A tool that invokes another agent joins the request only when it forwards `context.invocation_context()`.
+(( /tab "Rust" ))
 
 Limits are checked at the top of each loop iteration, not mid-call. A single turn can overshoot the token budget, but the check fires before the next turn starts. Tools requested by the previous turn always run to completion before the limit check fires. The agent’s message history stays in a valid, reinvokable state.
 
@@ -376,8 +498,12 @@ This removes the single-invocation guard entirely: overlapping calls neither rai
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-TypeScript rejects overlapping invocations: invoking an agent that is already running throws `ConcurrentInvocationError`. It does not offer a configurable concurrency mode or idempotency-token deduplication of retries; both are available only in the Python SDK.
+Invoking an agent that is already running throws `ConcurrentInvocationError`. Use a separate agent per task for independent parallel work, and handle retry deduplication in the application.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+A mutable borrow is required for `invoke()` and `stream()`, so the compiler prevents overlapping calls on one agent value. Use a separate agent per independent conversation. If tasks share an agent behind synchronization, serialize access so their histories cannot interleave.
+(( /tab "Rust" ))
 
 ## Common Problems
 
@@ -400,7 +526,7 @@ When the model consistently picks the wrong tool, the problem is usually ambiguo
 
 ### MaxTokensReachedException
 
-When the model’s response exceeds the configured token limit, the loop raises a `MaxTokensReachedException`. This typically occurs when:
+When the model’s response exceeds the configured token limit, the loop raises `MaxTokensReachedException``MaxTokensError``MaxTokensError`. This typically occurs when:
 
 -   The model attempts to generate an unusually long response
 -   The context window is nearly full, leaving insufficient space for the response
@@ -443,3 +569,8 @@ Understanding the loop deeply makes these advanced patterns more approachable. T
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/agent/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/agent/event_loop.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/event_loop.rs)
+- [harness-sdk/strands-rs/strands/src/agent/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent.rs)

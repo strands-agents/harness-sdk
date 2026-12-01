@@ -159,6 +159,8 @@
 -   **Vended Interventions**
     -   **Cedar**
         -   [Cedar Authorization](/docs/api/python/strands.vended_interventions.cedar.cedar_authorization)
+    -   **Dogwood**
+        -   [Dogwood](/docs/api/python/strands.vended_interventions.dogwood.dogwood)
     -   **Hitl**
         -   [Classifier](/docs/api/python/strands.vended_interventions.hitl.classifier)
         -   [Hitl](/docs/api/python/strands.vended_interventions.hitl.hitl)

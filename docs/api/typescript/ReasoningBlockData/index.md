@@ -1,4 +1,4 @@
-Defined in: [src/types/messages.ts:699](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L699)
+Defined in: [src/types/messages.ts:724](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L724)
 
 Data for a reasoning block.
 
@@ -10,7 +10,7 @@ Data for a reasoning block.
 text?: string;
 ```
 
-Defined in: [src/types/messages.ts:703](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L703)
+Defined in: [src/types/messages.ts:728](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L728)
 
 The text content of the reasoning process.
 
@@ -22,7 +22,7 @@ The text content of the reasoning process.
 signature?: string;
 ```
 
-Defined in: [src/types/messages.ts:708](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L708)
+Defined in: [src/types/messages.ts:733](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L733)
 
 A cryptographic signature for verification purposes.
 
@@ -34,6 +34,18 @@ A cryptographic signature for verification purposes.
 redactedContent?: Uint8Array;
 ```
 
-Defined in: [src/types/messages.ts:713](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L713)
+Defined in: [src/types/messages.ts:738](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L738)
 
 The redacted content of the reasoning process.
+
+---
+
+### providerData?
+
+```ts
+providerData?: ReasoningProviderData;
+```
+
+Defined in: [src/types/messages.ts:743](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L743)
+
+Provider-native reasoning, sent only to models that take it back.

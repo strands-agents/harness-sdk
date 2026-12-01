@@ -3,11 +3,11 @@ Fetches an HTTP(S) URL and returns its content. Two modes are available, configu
 -   **`agentic`** (default): HTML is converted to markdown and passed to an analyst agent that answers a `prompt`, so the full page never enters the main agent’s context. Use when targeted answers are needed about potentially large pages.
 -   **`markdown`**: HTML is converted to clean markdown with scripts, styles, and noise stripped. Use when the agent needs full pages for reasoning.
 
-The `max_bytes` / `maxBytes` parameter caps the HTTP response size (default 5 MiB); `max_content_chars` / `maxContentChars` caps the extracted content delivered to the model or analyst (default 50,000 characters). For `mode='agentic'` / `mode: 'agentic'`, the factory also accepts a `model` for the analyst; `agent.aux_model``agent.auxModel` is used when none is supplied.
+The `max_bytes` / `maxBytes` parameter caps the HTTP response size (default 5 MiB); `max_content_chars` / `maxContentChars` caps the extracted content delivered to the model or analyst (default 50,000 characters). For `mode='agentic'` / `mode: 'agentic'`, the factory also accepts a `model` for the analyst; `agent.aux_model``agent.auxModel``agent.aux_model()` is used when none is supplied.
 
 The Python tool delegates all networking to an `httpx.AsyncClient`. Use the `make_web_fetch` factory to supply a pre-configured client with custom timeouts, redirects, proxies, or caching.
 
-*Supported in: Node.js (TypeScript); Python (all platforms).*
+*Supported in: Node.js (TypeScript); Python and Rust (all platforms).*
 
 Install required
 
@@ -26,6 +26,10 @@ HTML conversion requires the optional `turndown` peer dependency:
 npm install turndown
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+No additional package or Cargo feature is required.
+(( /tab "Rust" ))
 
 Security posture
 
@@ -109,6 +113,42 @@ agent = Agent(tools=[web_fetch])
 ```
 (( /tab "Python" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::web_fetch::web_fetch;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .tools([web_fetch()])
+        .printer(false)
+        .build()
+}
+```
+
+Reading the full page as markdown with tighter response limits:
+
+```rust
+use strands::Agent;
+use strands::vended_tools::web_fetch::{
+    make_web_fetch,
+    MakeWebFetchOptions,
+    WebFetchMode,
+};
+
+fn agent() -> strands::Result<Agent> {
+    let fetch = make_web_fetch(
+        MakeWebFetchOptions::builder()
+            .mode(WebFetchMode::Markdown)
+            .max_bytes(1_048_576)
+            .max_content_chars(25_000)
+            .build(),
+    )?;
+    Agent::builder().tools([fetch]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 📖 [Full API Reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/web-fetch/README.md)
 
 ## Related pages
@@ -134,3 +174,7 @@ agent = Agent(tools=[web_fetch])
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/web_fetch/web_fetch.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/web_fetch/web_fetch.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/web_fetch.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/web_fetch.rs)

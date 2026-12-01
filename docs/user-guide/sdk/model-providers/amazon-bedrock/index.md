@@ -1,4 +1,4 @@
-Amazon Bedrock gives an agent access to foundation models from several providers through one AWS API. Strands connects to Bedrock through the `BedrockModel` class, which is the default model provider when you create an `Agent` without specifying one.
+Amazon Bedrock gives an agent access to foundation models from several providers through one AWS API. Strands connects to Bedrock through `BedrockModel`, which is the default model provider when you create an `Agent` without specifying one.
 
 This page covers running an agent on Bedrock: configuring AWS credentials, selecting a model, and setting the options `BedrockModel` exposes. `BedrockModel` supports:
 
@@ -121,7 +121,7 @@ See the [Login for AWS local development using console credentials](https://docs
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-The TypeScript SDK uses the [AWS SDK for JavaScript v3](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/welcome.html) to make calls to Amazon Bedrock. The SDK has its own credential resolution system that determines which credentials to use when making requests to AWS.
+Strands uses the [AWS SDK for JavaScript v3](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/welcome.html) to call Amazon Bedrock. Its credential resolution system determines which credentials to use for AWS requests.
 
 For development environments, configure credentials using one of these methods:
 
@@ -164,6 +164,28 @@ const bedrockModel = new BedrockModel({
 
 For complete details on credential configuration, see the [AWS SDK for JavaScript documentation](https://docs.aws.amazon.com/sdk-for-javascript/v3/developer-guide/setting-credentials-node.html).
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```bash
+cargo add strands
+cargo add tokio --features macros,rt-multi-thread
+```
+
+The AWS SDK default credential chain determines which credentials to use. Configure a profile with `aws configure`, use environment variables, or use IAM credentials from the runtime environment. Set `AWS_REGION`, or select a region explicitly:
+
+```rust
+use strands::models::bedrock::BedrockModel;
+
+fn main() {
+    let model = BedrockModel::builder()
+        .region("us-west-2")
+        .build();
+    let _ = model;
+}
+```
+
+For custom credentials, pass a `SharedCredentialsProvider` or a preconfigured `SdkConfig` to the `BedrockModel` builder.
+(( /tab "Rust" ))
 
 ## Basic Usage
 
@@ -213,6 +235,31 @@ const response = await agent.invoke('Tell me about Amazon Bedrock.')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Create a [`BedrockModel`](/docs/api/rust/reference/strands/models/bedrock/struct.BedrockModel.html), then pass it to the agent:
+
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::Agent;
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-sonnet-5-5")
+        .build();
+    let mut agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let response = agent.invoke("Tell me about Amazon Bedrock.").await?;
+    println!("{}", response.last_message().text());
+    Ok(())
+}
+```
+
+`BedrockModel::default()` selects Claude Sonnet 4.6.
+(( /tab "Rust" ))
+
 > **Note:** See [Bedrock troubleshooting](/docs/user-guide/sdk/model-providers/amazon-bedrock/index.md#troubleshooting) if you encounter any issues.
 
 ### Custom Configuration
@@ -258,6 +305,27 @@ const response = await agent.invoke('Tell me about Amazon Bedrock.')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = BedrockModel::builder()
+        .model_id("us.amazon.nova-premier-v1:0")
+        .temperature(0.3)
+        .top_p(0.8)
+        .build();
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ## Configuration Options
 
 (( tab "Python" ))
@@ -294,6 +362,18 @@ Common configuration parameters include:
 -   `clientConfig` - AWS SDK client configuration
 -   `additionalArgs` - Additional model-specific parameters
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+`BedrockModel::builder()` supports the shared model options plus Bedrock transport settings:
+
+-   `model_id`, `temperature`, `top_p`, `max_tokens`, and `stop_sequences`
+-   `stream`, `cache_config`, `guardrail_config`, and `strict_tools`
+-   `additional_request_fields` and `additional_args`
+-   `region`, `endpoint_url`, `request_timeout`, and `api_key`
+-   `credentials_provider` or a preconfigured `sdk_config`
+
+`AWS_BEARER_TOKEN_BEDROCK` also enables Bedrock API key authentication.
+(( /tab "Rust" ))
 
 ### Example with Configuration
 
@@ -349,9 +429,33 @@ const response = await agent.invoke('Write a short story about an AI assistant.'
 ```
 (( /tab "TypeScript" ))
 
-#### TypeScript Request Timeout
+(( tab "Rust" ))
+```rust
+use std::time::Duration;
 
-The TypeScript SDK applies a default `requestTimeout` of 120000 ms (120 seconds) when constructing the Bedrock Runtime client, since the underlying AWS SDK defaults to `0` (disabled), which lets a stuck connection hang. The timeout counts stream inactivity, so a long-thinking model or a large tool-call payload that keeps the stream quiet past the limit fails with `Stream timed out because of no activity`. Raise it with the `requestTimeout` option:
+use strands::models::bedrock::BedrockModel;
+
+fn main() {
+    let model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-sonnet-5-5")
+        .region("us-east-1")
+        .max_tokens(4096)
+        .stop_sequences(vec!["###".into(), "END".into()])
+        .request_timeout(Duration::from_secs(300))
+        .build();
+    let _ = model;
+}
+```
+(( /tab "Rust" ))
+
+#### Request timeout
+
+(( tab "Python" ))
+The default read timeout is 120 seconds. Override `read_timeout` or `connect_timeout` in the `BotocoreConfig` passed as `boto_client_config`, as shown in the configuration example above.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The provider applies a default `requestTimeout` of 120000 ms (120 seconds) when constructing the Bedrock Runtime client. The underlying AWS SDK defaults to `0` (disabled), which lets a stuck connection hang. The timeout counts stream inactivity, so a long-thinking model or a large tool-call payload that keeps the stream quiet past the limit fails with `Stream timed out because of no activity`. Raise it with the `requestTimeout` option:
 
 ```typescript
 import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
@@ -373,7 +477,12 @@ const bedrockModel = new BedrockModel({
 })
 ```
 
-Passing a fully-constructed handler instance (rather than an options bag) bypasses both; the handler’s own timeouts apply unchanged and a `requestTimeout` option is ignored with a warning.
+Passing a fully constructed handler instance instead of an options bag bypasses both. The handler’s own timeouts apply unchanged, and a `requestTimeout` option is ignored with a warning.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The default per-attempt and stream-inactivity timeout is 120 seconds. Override it with `request_timeout` on `BedrockModel::builder()`, as shown in the configuration example above.
+(( /tab "Rust" ))
 
 ## Advanced Features
 
@@ -413,6 +522,24 @@ const nonStreamingModel = new BedrockModel({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::bedrock::BedrockModel;
+
+fn main() {
+    let streaming = BedrockModel::builder()
+        .model_id("global.anthropic.claude-sonnet-5-5")
+        .stream(true)
+        .build();
+    let non_streaming = BedrockModel::builder()
+        .model_id("global.anthropic.claude-sonnet-5-5")
+        .stream(false)
+        .build();
+    let _ = (streaming, non_streaming);
+}
+```
+(( /tab "Rust" ))
+
 See the Amazon Bedrock documentation for [Supported models and model features](https://docs.aws.amazon.com/bedrock/latest/userguide/conversation-inference-supported-models-features.html) to learn about the streaming support for different models.
 
 ### Multimodal Support
@@ -448,6 +575,8 @@ response = agent(
     ]
 )
 ```
+
+For the full list of input types, see the [API reference](/docs/api/python/strands.types.content).
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
@@ -470,9 +599,49 @@ const response = await agent.invoke([
   'Tell me about the document.',
 ])
 ```
+
+For the full list of input types, see the [`ContentBlock` API reference](/docs/api/typescript/ContentBlock/index.md).
 (( /tab "TypeScript" ))
 
-For the full list of input types, see the [API Reference](/docs/api/python/strands.types.content).
+(( tab "Rust" ))
+Use typed content blocks for documents, images, audio, and video:
+
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::{
+    Agent,
+    ContentBlock,
+    DocumentBlock,
+    DocumentFormat,
+    DocumentSource,
+};
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-sonnet-5-5")
+        .build();
+    let mut agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let document = DocumentBlock::new(
+        "example",
+        DocumentFormat::Txt,
+        DocumentSource::Text("Once upon a time...".into()),
+    );
+    let prompt = vec![
+        ContentBlock::from(document),
+        ContentBlock::text("Tell me about the document."),
+    ];
+    let response = agent.invoke(prompt).await?;
+    println!("{}", response.last_message().text());
+    Ok(())
+}
+```
+
+For the full list of input types, see [`ContentBlock`](/docs/api/rust/reference/strands/types/enum.ContentBlock.html).
+(( /tab "Rust" ))
 
 #### S3 Location Support
 
@@ -532,6 +701,45 @@ const response = await agent.invoke([
 ])
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::{
+    Agent,
+    ContentBlock,
+    DocumentBlock,
+    DocumentFormat,
+    DocumentSource,
+    S3Location,
+};
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let document = DocumentBlock::new(
+        "report",
+        DocumentFormat::Pdf,
+        DocumentSource::Location(
+            S3Location::new("s3://my-bucket/documents/report.pdf")
+                .with_bucket_owner("123456789012"),
+        ),
+    );
+    let model = BedrockModel::default();
+    let mut agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let response = agent
+        .invoke(vec![
+            ContentBlock::from(document),
+            ContentBlock::text("Summarize this document."),
+        ])
+        .await?;
+    println!("{}", response.last_message().text());
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 Supported Media Types
 
@@ -616,6 +824,44 @@ Latest Message Evaluation
 When `guardLatestUserMessage: true`, only the most recent user message is sent to guardrails for evaluation instead of the entire conversation. This can improve performance and reduce costs in multi-turn conversations where earlier messages have already been validated.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Configure the guardrail and its redaction behavior as one value:
+
+```rust
+use strands::models::bedrock::{
+    BedrockGuardrailConfig,
+    BedrockGuardrailRedactionConfig,
+    BedrockGuardrailStreamProcessingMode,
+    BedrockGuardrailTrace,
+    BedrockModel,
+};
+
+fn main() {
+    let guardrail = BedrockGuardrailConfig {
+        guardrail_identifier: "your-guardrail-id".into(),
+        guardrail_version: "DRAFT".into(),
+        trace: Some(BedrockGuardrailTrace::EnabledFull),
+        stream_processing_mode: Some(
+            BedrockGuardrailStreamProcessingMode::Sync,
+        ),
+        redaction: Some(BedrockGuardrailRedactionConfig {
+            input: Some(true),
+            input_message: Some("Blocked input".into()),
+            output: Some(false),
+            output_message: None,
+        }),
+        guard_latest_user_message: Some(true),
+    };
+    let model = BedrockModel::builder()
+        .guardrail_config(guardrail)
+        .build();
+    let _ = model;
+}
+```
+
+Set `guard_latest_user_message` to evaluate only the latest user message.
+(( /tab "Rust" ))
+
 ### Caching
 
 Strands caches system prompts, tools, and messages on Bedrock to reduce token usage and latency. See [Bedrock prompt caching](/docs/user-guide/sdk/model-providers/amazon-bedrock-prompt-caching/index.md) for automatic and manual cache point placement, per-model token minimums, and cache metrics.
@@ -653,6 +899,27 @@ bedrockModel.updateConfig({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::models::bedrock::{
+    BedrockModel,
+    BedrockModelConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-haiku-5-5")
+        .max_tokens(4096)
+        .build();
+    model.update_config(BedrockModelConfig {
+        max_tokens: Some(8192),
+        ..BedrockModelConfig::default()
+    })?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 This is especially useful for tools that need to update the model’s configuration:
 
@@ -716,9 +983,13 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+`BedrockModel` clones share configuration. Capture a clone in a custom tool and call `update_config` with a `BedrockModelConfig`, as in the preceding example.
+(( /tab "Rust" ))
+
 ### Reasoning support
 
-Many models on Amazon Bedrock can reason through a problem before they answer. You turn reasoning on and set its depth through `additional_request_fields``additionalRequestFields`, which `BedrockModel` passes to the Converse API as `additionalModelRequestFields`. Each model family names these fields differently:
+Many models on Amazon Bedrock can reason through a problem before they answer. You turn reasoning on and set its depth through `additional_request_fields``additionalRequestFields``additional_request_fields`, which `BedrockModel` passes to the Converse API as `additionalModelRequestFields`. Each model family names these fields differently:
 
 | Model family | Reasoning fields | Reference |
 | --- | --- | --- |
@@ -773,11 +1044,58 @@ const response = await agent.invoke(
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The request fields are JSON values:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+use serde_json::json;
+use strands::models::bedrock::BedrockModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-opus-5-5")
+        .additional_request_fields(json!({
+            "thinking": {
+                "type": "adaptive",
+                "display": "summarized"
+            },
+            "output_config": {"effort": "high"}
+        }))
+        .build();
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Claude Opus 5.5 always reasons, at `medium` effort unless you set another level, and returns reasoning blocks with empty text unless you ask for `display: "summarized"`.
 
 #### Reading reasoning output
 
-Whichever model reasons, its reasoning arrives as `reasoningContent` blocks in the model response, separate from the response text. When you stream, Python callback handlers receive each reasoning delta with `reasoning=True` and `reasoningText`. In TypeScript, a `ModelStreamUpdateEvent` carries each `reasoningContentDelta`, and a `ContentBlockEvent` carries the assembled `ReasoningBlock`. See [streaming events](/docs/user-guide/sdk/streaming/events/index.md) for the full event list.
+Whichever model reasons, its reasoning arrives in blocks separate from the response text.
+
+(( tab "Python" ))
+Callback handlers receive each reasoning delta with `reasoning=True` and `reasoningText`. The model response stores the reasoning in `reasoningContent` blocks.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+A `ModelStreamUpdateEvent` carries each `reasoningContentDelta`, and a `ContentBlockEvent` carries the assembled `ReasoningBlock`.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+`ContentBlockDelta::ReasoningContent` carries streamed reasoning, which is assembled as a `ReasoningBlock`.
+(( /tab "Rust" ))
+
+See [streaming events](/docs/user-guide/sdk/streaming/events/index.md) for the full event list.
 
 Models can skip reasoning on simple requests, so don’t assume every response has a reasoning block. Read reasoning from these blocks rather than prompting the model to write it into its answer: newer Claude models, such as Claude Opus 5.5 and Claude Sonnet 5.5, may refuse requests that try to pull their reasoning into the response text.
 
@@ -860,6 +1178,58 @@ console.log(`Rating: ${product.rating}`)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Add the schema derives, then set the schema on `InvokeOptions`:
+
+```bash
+cargo add schemars
+cargo add serde --features derive
+```
+
+```rust
+use schemars::JsonSchema;
+use serde::Deserialize;
+use strands::models::bedrock::BedrockModel;
+use strands::{Agent, InvokeOptions};
+
+#[derive(Deserialize, JsonSchema)]
+/// Product information extracted from text.
+struct ProductAnalysis {
+    /// Product name.
+    name: String,
+    /// Product category.
+    category: String,
+    /// Price in USD.
+    price: f64,
+    /// Key product features.
+    features: Vec<String>,
+    /// Customer rating from 1 through 5.
+    #[schemars(range(min = 1.0, max = 5.0))]
+    rating: Option<f64>,
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let model = BedrockModel::default();
+    let mut agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let options = InvokeOptions::default()
+        .structured_output_schema::<ProductAnalysis>();
+    let result = agent
+        .invoke_with(
+            "Analyze the UltraBook Pro, a $1,299 premium laptop.",
+            options,
+        )
+        .await?;
+    let product = result.structured_output::<ProductAnalysis>()?;
+    println!("{}: ${}", product.name, product.price);
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 For schema patterns, error handling, and per-invocation overrides, see [Structured Output](/docs/user-guide/sdk/agents/structured-output/index.md).
 
 ### Token Counting
@@ -896,26 +1266,70 @@ const model = new BedrockModel({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Enable the native `CountTokens` action explicitly. When enabled, it falls back to the same heuristic if the API is unavailable:
+
+```rust
+use strands::models::bedrock::BedrockModel;
+
+fn main() {
+    let model = BedrockModel::builder()
+        .model_id("global.anthropic.claude-sonnet-5-5")
+        .use_native_token_count(true)
+        .build();
+    let _ = model;
+}
+```
+(( /tab "Rust" ))
+
 ### Other Bedrock APIs
 
 To use a model that Amazon Bedrock only serves on `bedrock-mantle`, or a vendor feature that the Converse API doesn’t expose (such as an Anthropic beta), call the model through its vendor’s API instead of `BedrockModel`. For everything else, stay on `BedrockModel`: its Converse API gives every model on `bedrock-runtime` the same request shape.
 
 [`bedrock-mantle`](https://docs.aws.amazon.com/bedrock/latest/userguide/bedrock-mantle.html) isn’t a separate service or model catalog. It is Bedrock’s second endpoint family, and it serves Bedrock-hosted models through vendor APIs. The two families serve different, overlapping model sets: AWS lists which endpoint serves each model in [endpoint availability by model](https://docs.aws.amazon.com/bedrock/latest/userguide/models-endpoint-availability.html).
 
-To use a vendor API, build the vendor SDK’s client for Bedrock and pass it to the matching model provider as `client`. The vendor SDK signs requests with your AWS credentials, and the model provider runs the agent loop on top of it. We chose this over Bedrock-specific wrappers because the vendor SDKs already ship Bedrock clients and keep them current.
+Configure the matching provider for the vendor API and Bedrock endpoint:
+
+(( tab "Python" ))
+Pass the vendor SDK’s Bedrock client to the matching Strands model provider. The vendor SDK signs requests with your AWS credentials, and the model provider runs the agent loop on top of it. This uses the vendor-maintained Bedrock clients instead of adding another Bedrock-specific wrapper.
 
 | API | Endpoint | Model provider | Client |
 | --- | --- | --- | --- |
-| Anthropic Messages (InvokeModel) | `bedrock-runtime` | `AnthropicModel``AnthropicModel` | `anthropic.AsyncAnthropicBedrock``AnthropicBedrock` |
-| Anthropic Messages | `bedrock-mantle` | `AnthropicModel``AnthropicModel` | `anthropic.AsyncAnthropicBedrockMantle``AnthropicBedrockMantle` |
-| OpenAI Responses | both | `OpenAIResponsesModel``OpenAIModel` | `openai.AsyncOpenAI``OpenAI` |
-| OpenAI Chat Completions | both | `OpenAIModel``OpenAIModel with api: 'chat'` | `openai.AsyncOpenAI``OpenAI` |
+| Anthropic Messages (InvokeModel) | `bedrock-runtime` | `AnthropicModel` | `anthropic.AsyncAnthropicBedrock` |
+| Anthropic Messages | `bedrock-mantle` | `AnthropicModel` | `anthropic.AsyncAnthropicBedrockMantle` |
+| OpenAI Responses | Both | `OpenAIResponsesModel` | `openai.AsyncOpenAI` |
+| OpenAI Chat Completions | Both | `OpenAIModel` | `openai.AsyncOpenAI` |
 
-The model provider doesn’t close a client you pass in. In Python, don’t share one client across asyncio event loops.
+The model provider does not close a client you pass in. Do not share one client across asyncio event loops.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Pass the vendor SDK’s Bedrock client to the matching Strands model provider. The vendor SDK signs requests with your AWS credentials, and the model provider runs the agent loop on top of it. This uses the vendor-maintained Bedrock clients instead of adding another Bedrock-specific wrapper.
+
+| API | Endpoint | Model provider | Client |
+| --- | --- | --- | --- |
+| Anthropic Messages (InvokeModel) | `bedrock-runtime` | `AnthropicModel` | `AnthropicBedrock` |
+| Anthropic Messages | `bedrock-mantle` | `AnthropicModel` | `AnthropicBedrockMantle` |
+| OpenAI Responses | Both | `OpenAIModel` | `OpenAI` |
+| OpenAI Chat Completions | Both | `OpenAIModel` with `api: 'chat'` | `OpenAI` |
+
+The model provider does not close a client you pass in.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Pass a Bedrock route configuration to the matching Strands model provider. The provider signs requests with your AWS credentials and owns the client it builds.
+
+| API | Endpoint | Model provider | Route configuration |
+| --- | --- | --- | --- |
+| Anthropic Messages (InvokeModel) | `bedrock-runtime` | `AnthropicModel` | `AnthropicBedrockConfig` |
+| Anthropic Messages | `bedrock-mantle` | Not available | Not available |
+| OpenAI Responses | `bedrock-mantle` | `OpenAIModel` | `BedrockMantleConfig` |
+| OpenAI Chat Completions | `bedrock-mantle` | `OpenAIModel` with `OpenAIApi::Chat` | `BedrockMantleConfig` |
+(( /tab "Rust" ))
 
 #### Claude through the Anthropic Messages API
 
-Pass Anthropic’s Bedrock client to `AnthropicModel`. It uses your AWS credentials from the standard credential chain.
+Route `AnthropicModel` through Bedrock using credentials from the standard AWS credential chain.
 
 (( tab "Python" ))
 ```python
@@ -935,6 +1349,8 @@ print(response)
 ```
 
 Requires `pip install 'strands-agents[anthropic]'`.
+
+On `bedrock-runtime`, `anthropic` 2.x rejects `temperature` with `Extra inputs are not permitted` unless `params` includes `"extra_body": {"anthropic_version": "bedrock-2023-05-31"}`. A throttling error that arrives in the middle of an InvokeModel stream is not raised as `ModelThrottledException`, so use `BedrockModel` when the agent must retry those requests.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
@@ -955,12 +1371,40 @@ console.log(response)
 ```
 
 Requires `npm install @anthropic-ai/sdk @anthropic-ai/bedrock-sdk`.
+
+On `bedrock-runtime`, `@anthropic-ai/sdk` 1.x rejects `temperature` with `Extra inputs are not permitted` unless `params` includes `anthropic_version: 'bedrock-2023-05-31'`.
 (( /tab "TypeScript" ))
 
-Two differences from the Anthropic API apply on `bedrock-runtime`:
+(( tab "Rust" ))
+Use the built-in Bedrock transport for `AnthropicModel`:
 
--   **Sampling parameters.** With Python `anthropic` 2.x or TypeScript `@anthropic-ai/sdk` 1.x, Bedrock rejects `temperature` with `Extra inputs are not permitted` unless the request body pins the Bedrock API version. In Python, add `"extra_body": {"anthropic_version": "bedrock-2023-05-31"}` to `params`. In TypeScript, add `anthropic_version: 'bedrock-2023-05-31'` to `params`.
--   **Throttling.** In Python, a throttling error that arrives in the middle of an InvokeModel stream isn’t raised as `ModelThrottledException`, so the agent doesn’t retry it. Use `BedrockModel` if you rely on Strands retrying throttled requests.
+```rust
+use strands::models::anthropic::{
+    AnthropicBedrockConfig,
+    AnthropicModel,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let options = AnthropicModel::builder()
+        .model_id("global.anthropic.claude-sonnet-4-6")
+        .max_tokens(4096)
+        .build_options();
+    let route = AnthropicBedrockConfig::builder()
+        .region("us-west-2")
+        .build();
+    let model = AnthropicModel::bedrock(options, route)?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+
+Enable the `anthropic` and `bedrock` Cargo features.
+(( /tab "Rust" ))
 
 To reach Claude on `bedrock-mantle` instead of InvokeModel on `bedrock-runtime`, swap in the `bedrock-mantle` client:
 
@@ -1004,11 +1448,17 @@ console.log(response)
 Requires `npm install @anthropic-ai/sdk @anthropic-ai/bedrock-sdk`.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The Anthropic provider supports `bedrock-runtime` through `AnthropicModel::bedrock`, but does not support Anthropic Messages on `bedrock-mantle`.
+(( /tab "Rust" ))
+
 #### OpenAI models through the OpenAI-compatible APIs
 
-Point an OpenAI client at your region’s Bedrock endpoint and give it a function that mints a bearer token from your AWS credentials. The client calls that function on every request, so long-running agents survive token expiry.
+Route the OpenAI provider through your region’s Bedrock endpoint and authenticate the client with your AWS credentials.
 
 (( tab "Python" ))
+Configure an OpenAI client with a function that mints bearer tokens:
+
 ```python
 import asyncio
 
@@ -1040,6 +1490,8 @@ Requires `pip install 'strands-agents[openai]'` with `openai` 1.106 or later, th
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+Configure an OpenAI client with a token-provider function:
+
 ```typescript
 import { getTokenProvider } from '@aws/bedrock-token-generator'
 import OpenAI from 'openai'
@@ -1064,6 +1516,35 @@ console.log(response)
 Requires `npm install openai @aws/bedrock-token-generator`.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+The provider builds and owns its HTTP client. Use `OpenAIModel::bedrock_mantle` instead of injecting a manually constructed client. It derives the endpoint and refreshes SigV4 bearer tokens.
+
+```rust
+use strands::models::openai::{
+    BedrockMantleConfig,
+    OpenAIModel,
+    OpenAIModelOptions,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let options = OpenAIModelOptions::builder()
+        .model_id("openai.gpt-oss-120b")
+        .build_options();
+    let route = BedrockMantleConfig::builder()
+        .region("us-east-1")
+        .build();
+    let model = OpenAIModel::bedrock_mantle(options, route)?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 To authenticate with a [Bedrock API key](https://docs.aws.amazon.com/bedrock/latest/userguide/api-key-management.html) instead, pass the key string as the API key.
 
 The base URL depends on the endpoint and, on `bedrock-mantle`, on the model:
@@ -1078,7 +1559,7 @@ A wrong base path fails with HTTP 400. Only `bedrock-runtime` accepts [cross-Reg
 
 #### Letting Strands build the OpenAI client
 
-To skip building the client yourself, pass `bedrock_mantle_config``bedrockMantleConfig`. The provider derives the endpoint from your region, picks the `bedrock-mantle` base path for the model, and mints bearer tokens from your AWS credentials:
+To skip building the client yourself, pass `bedrock_mantle_config``bedrockMantleConfig``BedrockMantleConfig`. The provider derives the endpoint from your region, picks the `bedrock-mantle` base path for the model, and mints bearer tokens from your AWS credentials:
 
 (( tab "Python" ))
 ```python
@@ -1114,7 +1595,46 @@ console.log(response)
 Requires the optional dependency: `npm install @aws/bedrock-token-generator`
 (( /tab "TypeScript" ))
 
-Omit the region to resolve it from your AWS environment. The config also accepts AWS credentials to forward to the token generator (`credentials_provider``credentials`, a botocore CredentialProviderstatic identity or provider function) and a token-lifetime override (`expiry``expiresInSeconds`). In Python, `boto_session` can also supply the region from a configured profile, and `"endpoint": "bedrock-runtime"` targets `bedrock-runtime` instead of `bedrock-mantle`.
+(( tab "Rust" ))
+```rust
+use strands::models::openai::{
+    BedrockMantleConfig,
+    OpenAIModel,
+    OpenAIModelOptions,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let options = OpenAIModelOptions::builder()
+        .model_id("openai.gpt-oss-120b")
+        .build_options();
+    let route = BedrockMantleConfig::builder()
+        .region("us-east-1")
+        .build();
+    let model = OpenAIModel::bedrock_mantle(options, route)?;
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+
+Enable the `openai` and `mantle` Cargo features.
+(( /tab "Rust" ))
+
+(( tab "Python" ))
+Omit the region to resolve it from the AWS environment or a configured `boto_session`. The config accepts a `credentials_provider` and an `expiry` override. Set `"endpoint": "bedrock-runtime"` to target `bedrock-runtime` instead of `bedrock-mantle`.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Omit the region to resolve it from the AWS environment. The config accepts static or provider-based `credentials` and an `expiresInSeconds` token-lifetime override.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Set `region`, or define `AWS_REGION` or `AWS_DEFAULT_REGION`. Building the model fails when none is available. The config also accepts a `SharedCredentialsProvider` through `credentials_provider` and a token lifetime through `expires_in`. The provider always uses the `bedrock-mantle` host and selects `/v1` or `/openai/v1` from the model ID.
+(( /tab "Rust" ))
 
 ## Troubleshooting
 
@@ -1160,19 +1680,41 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let model = BedrockModel::builder()
+        .model_id("anthropic.claude-3-5-sonnet-20241022-v2:0")
+        .build();
+    let agent = Agent::builder()
+        .model(model)
+        .printer(false)
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Default Inference Model
 
 Strands uses a default Claude Sonnet 4.6 inference model from the region of your credentials when no model is provided. So if you did not pass in any model id and are getting the above error, it’s very likely due to the `region` from the credentials not supporting inference profiles.
 
 ### CacheConfig with ARN-based inference profiles
 
-If you’re using an ARN-based application inference profile as your `model_id` (e.g., `arn:aws:bedrock:us-east-1:123456789012:application-inference-profile/abc123`), `CacheConfig(strategy="auto")` will not automatically enable prompt caching.
-
-The `strategy="auto"` detection checks the model ID string for `"claude"` or `"anthropic"` substrings. Cross-region inference profile IDs like `us.anthropic.claude-sonnet-5-5` contain `"anthropic"` and are detected correctly, but application inference profiles use opaque resource IDs (`application-inference-profile/abc123`) that carry no model name information, so detection returns `None`, caching is skipped, and Strands logs a warning: `model_id=<your-arn> | cache_config is enabled but this model does not support automatic caching`.
-
-Use `strategy="anthropic"` explicitly to fix this:
+Application inference profile ARNs contain an opaque resource ID rather than a model name. Automatic cache detection therefore cannot recognize that the profile targets Claude. Select the Anthropic strategy explicitly:
 
 (( tab "Python" ))
+`CacheConfig(strategy="auto")` checks `model_id` for `"claude"` or `"anthropic"`. It recognizes cross-region IDs such as `us.anthropic.claude-sonnet-5-5`, but skips an application inference profile and logs:
+
+```text
+model_id=<your-arn> | cache_config is enabled but this model does not support
+automatic caching
+```
+
 ```python
 from strands import Agent
 from strands.models import BedrockModel, CacheConfig
@@ -1184,9 +1726,13 @@ bedrock_model = BedrockModel(
 
 agent = Agent(model=bedrock_model)
 ```
+
+`CacheConfig(strategy="anthropic")` has the same performance as the automatic strategy and requires no additional API calls or IAM permissions.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+The automatic `cacheConfig` strategy recognizes model IDs that contain `"claude"` or `"anthropic"`, but skips an opaque application inference profile and logs that the model does not support automatic caching.
+
 ```typescript
 import { Agent } from '@strands-agents/sdk'
 import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
@@ -1198,9 +1744,36 @@ const bedrockModel = new BedrockModel({
 
 const agent = new Agent({ model: bedrockModel })
 ```
+
+The explicit `anthropic` strategy has the same performance as automatic detection and requires no additional API calls or IAM permissions.
 (( /tab "TypeScript" ))
 
-`strategy="anthropic"` has identical performance to `strategy="auto"` and requires no additional API calls or IAM permissions.
+(( tab "Rust" ))
+`CacheStrategy::Auto` recognizes model IDs that contain `"claude"` or `"anthropic"`, but skips an opaque application inference profile and logs that the model does not support automatic caching.
+
+```rust
+use strands::models::bedrock::BedrockModel;
+use strands::models::{CacheConfig, CacheStrategy};
+
+fn main() {
+    let cache = CacheConfig::builder()
+        .strategy(CacheStrategy::Anthropic)
+        .build();
+    let model = BedrockModel::builder()
+        .model_id(
+            concat!(
+                "arn:aws:bedrock:us-east-1:123456789012:",
+                "application-inference-profile/abc123",
+            ),
+        )
+        .cache_config(cache)
+        .build();
+    let _ = model;
+}
+```
+
+`CacheStrategy::Anthropic` has the same performance as automatic detection and requires no additional API calls or IAM permissions.
+(( /tab "Rust" ))
 
 ### Thinking block is bound to a different conversation
 
@@ -1253,3 +1826,7 @@ The retry sets `prefix_mismatch_behavior` to `drop_block` in the `thinking.block
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/models/bedrock.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/bedrock/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/bedrock/mod.rs)

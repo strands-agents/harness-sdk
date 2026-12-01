@@ -498,7 +498,7 @@ builder.set_execution_timeout(300)  # seconds, checked between batches
 builder.set_node_timeout(60)  # seconds, cancels a node that is still running
 ```
 
-Python checks the execution timeout between batches of nodes, so it does not stop an agent that is already running. Set a node timeout as well to bound each node while it runs.
+The execution timeout is checked between batches of nodes, so it does not stop an agent that is already running. Set a node timeout as well to bound each node while it runs.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))

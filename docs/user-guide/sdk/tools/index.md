@@ -1,4 +1,4 @@
-Give your agent the ability to do things beyond generating text: call an API, read a file, run code, or query a database. You pass tools to an agent, and the agent decides when to call them based on the request. Strands works with tools you write yourself, prebuilt tools the SDK and community ship, and any MCP server.
+Give your agent the ability to do things beyond generating text: call an API, read a file, run code, or query a database. You pass tools to an agent, and the agent decides when to call them based on the request. Strands works with custom, vended, community, and MCP tools.
 
 Tool Security
 
@@ -14,11 +14,11 @@ All tools, whether custom, community-provided, or included in the Strands tools 
 
 [Agents as tools](../multi-agent/agents-as-tools/index.md)Give one agent another agent to call as a specialized tool.
 
-## Prebuilt tools and how they run
+## Vended and community tools
 
 [Vended tools](vended-tools/index.md)Ready-made tools included in the SDK for files, HTTP, notebooks, and shell.
 
-[Community tools package](../../migrate/strands-agents-tools/index.md)Migration guidance from the former community tools package.
+[Community tools package](../../migrate/strands-agents-tools/index.md)Python migration guidance from the former community tools package.
 
 [Tool executors](executors/index.md)Control whether multiple tool calls run concurrently or in sequence.
 
@@ -63,6 +63,33 @@ await agent.invoke("What's the weather in Seattle?")
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+This example uses the default Amazon Bedrock model. Complete the [Rust quickstart](/docs/user-guide/sdk/quickstart/rust/index.md) first, or configure another model.
+
+```bash
+cargo add strands
+cargo add tokio --features macros,rt-multi-thread
+```
+
+```rust
+use strands::{Agent, ToolError, tool};
+
+#[tool(description = "Get the current weather for a city.")]
+async fn get_weather(city: String) -> Result<String, ToolError> {
+    Ok(format!("It's sunny in {city}."))
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = Agent::builder().tools([GetWeather]).build()?;
+    agent.invoke("What's the weather in Seattle?").await?;
+    agent.shutdown().await
+}
+```
+
+Custom tools work with the default crate features. To connect MCP tools, enable the optional `mcp` feature.
+(( /tab "Rust" ))
+
 The agent reads the tool’s description and decides when to call it. From here you add the tools your application needs and control how they run.
 
 ## Where to go next
@@ -96,3 +123,8 @@ Bringing in tools that already exist? Reach for [vended tools](/docs/user-guide/
 
 - [harness-sdk/strands-ts/src/tools/tool.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/tool.ts)
 - [harness-sdk/strands-ts/src/tools/tool-factory.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/tool-factory.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/tools/tool.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/tool.rs)
+- [harness-sdk/strands-rs/strands-macros/src/tool_fn.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands-macros/src/tool_fn.rs)

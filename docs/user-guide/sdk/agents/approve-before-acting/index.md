@@ -62,6 +62,55 @@ await agent.invoke('Delete the rotated logs in /var/log/app')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::{Agent, tool};
+use strands::vended_interventions::hitl::{
+    ClassifierConfig,
+    HumanInTheLoop,
+    HumanInTheLoopAsk,
+    HumanInTheLoopConfig,
+};
+
+#[tool(description = "List the files in a directory.")]
+async fn list_files(
+    /// Directory whose files should be listed.
+    directory: String,
+) -> Vec<String> {
+    vec![
+        format!("{directory}/app.log"),
+        format!("{directory}/app.log.1"),
+        format!("{directory}/app.log.2"),
+    ]
+}
+
+#[tool(description = "Delete the files at the given paths.")]
+async fn delete_files(
+    /// Paths of the files to delete.
+    paths: Vec<String>,
+) -> String {
+    format!("Deleted {} files", paths.len())
+}
+
+async fn run() -> strands::Result<()> {
+    let approval = HumanInTheLoop::new(HumanInTheLoopConfig {
+        classifier: Some(ClassifierConfig::llm()),
+        ask: Some(HumanInTheLoopAsk::Stdio),
+        enable_trust: Some(true),
+        ..HumanInTheLoopConfig::default()
+    });
+    let mut agent = Agent::builder()
+        .tools(strands::tool_list![ListFiles, DeleteFiles])
+        .intervention(approval)
+        .build()?;
+    agent
+        .invoke("Delete the rotated logs in /var/log/app.")
+        .await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Typical output:
 
 ```plaintext
@@ -85,7 +134,7 @@ The default classifier is an LLM acting as a judge. It runs on the agent’s mod
 
 ## Set hard limits
 
-The classifier is a judgment, not a guarantee: it can rate a risky call safe. For a tool that must always ask, negate it with `allowed_tools=["!delete_files"]``allowedTools: ['!delete_files']`. A negated tool always prompts and can’t be trusted.
+The classifier is a judgment, not a guarantee: it can rate a risky call safe. For a tool that must always ask, negate it with `allowed_tools=["!delete_files"]``allowedTools: ['!delete_files']``allowed_tools: vec!["!delete_files".into()]` . A negated tool always prompts and can’t be trusted.
 
 For limits no one can approve past, such as tools only some users may call, add [Cedar Authorization](/docs/user-guide/sdk/agents/interventions/cedar-authorization/index.md) before `HumanInTheLoop`. Cedar denies any call that no policy permits, so the classifier and the person never see it. Here anyone may list files, but only `alice` may delete them:
 
@@ -161,6 +210,122 @@ await agent.invoke('Delete the rotated logs in /var/log/app', {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+Enable the `cedar` Cargo feature:
+
+```bash
+cargo add strands --features cedar
+```
+
+Invocation state is typed, so the principal resolver reads a `UserId` value rather than a string key:
+
+```rust
+use strands::{
+    Agent,
+    InvocationState,
+    InvokeOptions,
+    tool,
+};
+use strands::vended_interventions::cedar::{
+    CedarAuthorization,
+    CedarAuthorizationConfig,
+    PrincipalResolver,
+    TypeAndId,
+};
+use strands::vended_interventions::hitl::{
+    ClassifierConfig,
+    HumanInTheLoop,
+    HumanInTheLoopAsk,
+    HumanInTheLoopConfig,
+};
+
+#[tool(description = "List the files in a directory.")]
+async fn list_files(
+    /// Directory whose files should be listed.
+    directory: String,
+) -> Vec<String> {
+    vec![
+        format!("{directory}/app.log"),
+        format!("{directory}/app.log.1"),
+        format!("{directory}/app.log.2"),
+    ]
+}
+
+#[tool(description = "Delete the files at the given paths.")]
+async fn delete_files(
+    /// Paths of the files to delete.
+    paths: Vec<String>,
+) -> String {
+    format!("Deleted {} files", paths.len())
+}
+
+#[derive(Clone)]
+struct UserId(String);
+
+async fn invoke_as(
+    agent: &mut Agent,
+    user_id: &str,
+) -> strands::Result<()> {
+    let state = InvocationState::new();
+    state.insert(UserId(user_id.into()));
+    agent
+        .invoke_with(
+            "Delete the rotated logs in /var/log/app.",
+            InvokeOptions {
+                invocation_state: Some(state),
+                ..InvokeOptions::default()
+            },
+        )
+        .await?;
+    Ok(())
+}
+
+async fn run() -> strands::Result<()> {
+    let resolver = PrincipalResolver::new(
+        |state: &InvocationState| {
+            Ok(state
+                .get::<UserId>()
+                .map(|user| TypeAndId::new("User", user.0)))
+        },
+    );
+    let cedar = CedarAuthorization::new(
+        CedarAuthorizationConfig {
+            policies: r#"
+                permit(
+                    principal,
+                    action == Action::"list_files",
+                    resource
+                );
+                permit(
+                    principal == User::"alice",
+                    action == Action::"delete_files",
+                    resource
+                );
+            "#
+            .into(),
+            principal_resolver: Some(resolver),
+            ..CedarAuthorizationConfig::default()
+        },
+    )?;
+    let approval = HumanInTheLoop::new(HumanInTheLoopConfig {
+        classifier: Some(ClassifierConfig::llm()),
+        ask: Some(HumanInTheLoopAsk::Stdio),
+        enable_trust: Some(true),
+        ..HumanInTheLoopConfig::default()
+    });
+    let mut agent = Agent::builder()
+        .tools(strands::tool_list![ListFiles, DeleteFiles])
+        .intervention(cedar)
+        .intervention(approval)
+        .build()?;
+
+    invoke_as(&mut agent, "alice").await?;
+    invoke_as(&mut agent, "bob").await?;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Interventions run in the order you list them, and a denial skips the rest, so put Cedar first.
 
 If the classifier’s model call fails, the handler asks a person to approve that tool call, so a classifier outage never lets a risky call run unchecked.
@@ -195,3 +360,8 @@ If the classifier’s model call fails, the handler asks a person to approve tha
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/vended-interventions/hitl/hitl.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-interventions/hitl/hitl.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_interventions/hitl/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_interventions/hitl/mod.rs)
+- [harness-sdk/strands-rs/strands/src/vended_interventions/cedar/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_interventions/cedar/mod.rs)

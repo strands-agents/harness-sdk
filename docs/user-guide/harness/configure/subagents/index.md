@@ -2,7 +2,7 @@ A subagent is an agent the main agent can call like a tool. Delegating a self-co
 
 ## Add your own specialist agents
 
-Pass `tools` your own `Agent` instances wrapped with `as_tool()` / `asTool()`. Each is a tool named after the agent’s `name`, so give each a clear name and description that tells the model when to reach for it:
+Pass `tools` your own specialist agents. Each becomes a tool named after the agent’s `name`, so give each a clear name and description that tells the model when to reach for it:
 
 (( tab "Python" ))
 ```python
@@ -32,6 +32,23 @@ const agent = await createHarness({ tools: [researcher.asTool()] })
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let researcher = Agent::builder()
+    .name("researcher")
+    .description("Returns a concise, sourced research summary.")
+    .system_prompt("Research the topic and cite each source.")
+    .build()?;
+let _agent = create_harness(
+    HarnessAgentOptions::builder().tools([researcher]).build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
+
 Each call runs from the subagent’s construction-time baseline, a fresh conversation, so a specialist does not accumulate state between calls. The subagent’s name must be unique across the tool set, the same rule as any tool.
 
 ## The built-in generalist
@@ -40,13 +57,25 @@ Strands harness enables one built-in subagent, `generalist`, exposed to the agen
 
 The tool is the SDK’s [`subagent`](/docs/user-guide/sdk/tools/vended-tools/subagent/index.md) with a builder that rebuilds the child as a harness agent, so the model-facing parameters match the SDK tool.
 
-The generalist gets the same plugin instances you pass in `plugins`, so a plugin’s hooks run in both agents. Each plugin’s `init_agent``initAgent` runs for the parent and again for every delegation, so a plugin that keeps per-agent state must key it by agent instead of storing it on itself. A hook you add to the parent after creating it, with `agent.add_hook()``agent.addHook()`, does not run in the generalist. In Python, the generalist also runs hooks you pass to `create_harness` in `hooks`; the TypeScript `createHarness` has no `hooks` option.
+The generalist gets the same plugin instances you pass in `plugins`, so a plugin’s hooks run in both agents. Each plugin’s `init_agent``initAgent``init_agent` runs for the parent and again for every delegation, so a plugin that keeps per-agent state must key it by agent instead of storing it on itself. A hook you add to the parent after creating it, with `agent.add_hook()``agent.addHook()``agent.add_hook()`, does not run in the generalist.
+
+(( tab "Python" ))
+Hooks passed to the harness factory also run in the generalist.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+Add shared hooks through a plugin so the parent and generalist both register them.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Add shared hooks through a plugin so the parent and generalist both register them.
+(( /tab "Rust" ))
 
 Reach for it when a subtask would otherwise flood the main context: searching many files, a multi-step change, or open-ended exploration where you only need the conclusion. Because the generalist inherits `interventions` and the sandbox, a delegate cannot become an approval or isolation bypass.
 
 ## Select or disable built-in subagents
 
-The `subagent` tool is on by default. Set it to `False` / `false` in `builtin_tools` to turn it off:
+The `subagent` tool is on by default. Disable its entry in the built-in-tools configuration to turn it off:
 
 (( tab "Strands harness" ))
 (( tab "Python" ))
@@ -64,6 +93,20 @@ import { createHarness } from '@strands-agents/harness'
 const agent = await createHarness({ builtinTools: { subagent: false } })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{
+    BuiltinToolsConfig, HarnessAgentOptions, create_harness,
+};
+
+let tools = BuiltinToolsConfig::builder().subagent(false).build();
+let _agent = create_harness(
+    HarnessAgentOptions::builder().builtin_tools(tools).build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
 (( /tab "Strands harness" ))
 
 (( tab "SDK" ))
@@ -86,15 +129,19 @@ import { Agent } from '@strands-agents/sdk'
 const agent = new Agent()
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The raw SDK adds no generalist unless you register the `subagent` tool.
+(( /tab "Rust" ))
 (( /tab "SDK" ))
 
 Background execution
 
-In both SDKs the `generalist` runs in the background, so the main agent can keep working while it runs. See [run work in the background](/docs/user-guide/harness/configure/background-tasks/index.md).
+The `generalist` runs in the background, so the main agent can keep working while it runs. See [run work in the background](/docs/user-guide/harness/configure/background-tasks/index.md).
 
 ## Limit delegation depth
 
-A delegate may delegate again, up to `max_depth` / `maxDepth` levels (default 2). Set it to `0` to remove the `subagent` tool entirely:
+A delegate may delegate again, up to `max_depth``maxDepth``max_depth` levels (default 2). Set the value to `0` to remove the `subagent` tool entirely:
 
 (( tab "Python" ))
 ```python
@@ -112,9 +159,35 @@ const agent = await createHarness({ builtinTools: { subagent: { maxDepth: 1 } } 
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands_harness::{
+    BuiltinToolsConfig, HarnessAgentOptions, SubagentConfig,
+    create_harness,
+};
+
+let subagent = SubagentConfig::builder().max_depth(1).build();
+let tools = BuiltinToolsConfig::builder().subagent(subagent).build();
+let _agent = create_harness(
+    HarnessAgentOptions::builder().builtin_tools(tools).build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
+
 Breaking change
 
-Earlier harness releases shipped their own copy of this tool. It now uses the SDK’s: the `mcp_servers` / `mcpServers` parameter is gone, `AgentSpec` has no `task`, `context` or `last_messages` field, TypeScript’s `Option` is `new Option(name, value, description)`, the depth budget is stored under `strands.subagent_depth`, child interrupt ids are namespaced by the subagent call (`v1:subagent:<toolUseId>:<id>` in Python, `subagent:<toolUseId>:<id>` in TypeScript), and a depth of `0` removes the tool rather than registering one that always refuses.
+(( tab "Python" ))
+The current tool uses the SDK `subagent`; the old harness-only `mcp_servers` option is gone. `AgentSpec` has no `task`, `context`, or `last_messages` field, the depth budget is stored under `strands.subagent_depth`, child interrupt ids use `v1:subagent:<toolUseId>:<id>`, and a depth of `0` removes the tool.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The current tool uses the SDK `subagent`; the old harness-only `mcpServers` option is gone. `AgentSpec` has no `task`, `context`, or `last_messages` field, `Option` uses `new Option(name, value, description)`, the depth budget is stored under `strands.subagent_depth`, child interrupt ids use `subagent:<toolUseId>:<id>`, and a depth of `0` removes the tool.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The harness uses the SDK `subagent` tool directly. A depth of `0` removes it.
+(( /tab "Rust" ))
 
 For the full option list, see the [configuration reference](/docs/user-guide/harness/reference/configuration/index.md).
 
@@ -129,3 +202,8 @@ For the full option list, see the [configuration reference](/docs/user-guide/har
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
 - [harness-sdk/harness-ts/src/builtin-tools.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/builtin-tools.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)
+- [harness-sdk/strands-rs/strands/src/vended_tools/subagent.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/subagent.rs)

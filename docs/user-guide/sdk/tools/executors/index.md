@@ -1,8 +1,8 @@
-Tool executors control whether tools from a single assistant turn run concurrently or sequentially. Both SDKs default to concurrent execution.
+Tool executors control whether tools from a single assistant turn run concurrently or sequentially. All three SDKs default to concurrent execution.
 
 ## Concurrent Executor
 
-Concurrent execution runs all tool calls from a single turn in parallel. This is the default in both SDKs, so you get it without extra configuration.
+Concurrent execution runs all tool calls from a single turn in parallel. This is the default in every SDK, so you get it without extra configuration.
 
 (( tab "Python" ))
 ```python
@@ -34,6 +34,27 @@ await agent.invoke('What is the weather and time in New York?')
 
 The `'concurrent'` string shorthand keeps your imports minimal. Passing `new ConcurrentToolExecutor()` is equivalent if you prefer to be explicit.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+#[strands::tool(description = "Return the weather for a city.")]
+async fn weather_tool(city: String) -> Result<String, strands::ToolError> {
+    Ok(format!("Sunny in {city}"))
+}
+
+#[strands::tool(description = "Return the local time for a city.")]
+async fn time_tool(city: String) -> Result<String, strands::ToolError> {
+    Ok(format!("12:00 in {city}"))
+}
+
+strands::Agent::builder()
+    .tool_executor(strands::tools::ToolExecutorStrategy::Concurrent)
+    .tools(strands::tool_list![WeatherTool, TimeTool])
+    .build()
+```
+
+Omitting `tool_executor` is equivalent because concurrent execution is the default.
+(( /tab "Rust" ))
 
 Assuming the model returns `weather_tool` and `time_tool` use requests, the concurrent executor runs both at the same time. End-to-end latency scales with the slowest tool rather than their sum.
 
@@ -74,11 +95,30 @@ await agent.invoke('Take a screenshot and email it to my friend')
 The `'sequential'` string shorthand keeps your imports minimal. Passing `new SequentialToolExecutor()` is equivalent if you prefer to be explicit.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+#[strands::tool(description = "Capture a screenshot.")]
+async fn screenshot_tool() -> String {
+    "screenshot.png".to_owned()
+}
+
+#[strands::tool(description = "Email a file.")]
+async fn email_tool(path: String) -> String {
+    format!("Sent {path}")
+}
+
+strands::Agent::builder()
+    .tool_executor(strands::tools::ToolExecutorStrategy::Sequential)
+    .tools(strands::tool_list![ScreenshotTool, EmailTool])
+    .build()
+```
+(( /tab "Rust" ))
+
 Assuming the model returns `screenshot_tool` and `email_tool` use requests, the sequential executor runs both in the order given.
 
 ## Event Ordering
 
-Both modes preserve per-tool event order. In concurrent mode, events from different tools may interleave across that per-tool sequence.
+For tool calls that run to completion, both modes preserve per-tool event order. In concurrent mode, events from different tools may interleave across that per-tool sequence.
 
 (( tab "Python" ))
 Per-tool event order: `BeforeToolCallEvent` → `ToolStreamEvent*` → `AfterToolCallEvent` → `ToolResultEvent`.
@@ -88,9 +128,13 @@ Per-tool event order: `BeforeToolCallEvent` → `ToolStreamEvent*` → `AfterToo
 Per-tool event order: `BeforeToolCallEvent` → `ToolStreamUpdateEvent*` → `AfterToolCallEvent` → `ToolResultEvent`.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+On the normal successful path, per-tool event order is `BeforeToolCallEvent` → `ToolStreamUpdateEvent*` → `AfterToolCallEvent` → `ToolResultEvent`. Batch cancellation or a hook or middleware failure can stop the path before every per-tool after event is emitted.
+(( /tab "Rust" ))
+
 ## Cancellation
 
-Cancellation works identically in both modes. Call `agent.cancel()` to request cooperative cancellation. In TypeScript, this flips `agent.cancelSignal`.
+Cancellation works identically in both modes. Request cooperative cancellation through the agent’s cancellation API.
 
 (( tab "Python" ))
 -   **Pre-launch cancel**: set `BeforeToolCallEvent.cancel_tool` on a per-tool hook to produce an error result for that tool, set `BeforeToolsEvent.cancel` on the batch-level hook to produce error results for every tool in the batch before any execute, or call `agent.cancel()` before the batch starts to cancel all pending tools.
@@ -98,13 +142,20 @@ Cancellation works identically in both modes. Call `agent.cancel()` to request c
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
+Calling `agent.cancel()` flips `agent.cancelSignal`.
+
 -   **Pre-launch cancel**: set `BeforeToolsEvent.cancel` on the batch-level hook, or call `agent.cancel()` before tools start, to produce error results for every tool in the batch.
 -   **Mid-flight cancel** in sequential mode short-circuits not-yet-started tools. In concurrent mode, all tools have already launched, so each in-flight tool must cooperatively observe `context.cancelSignal` to stop early. In either mode, a tool still waiting on its `BeforeToolCallEvent` hooks when the cancel lands is skipped with an error result.
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+-   **Pre-launch cancel**: call `set_cancel` on `BeforeToolsEvent` or a per-tool `BeforeToolCallEvent`, or use the agent’s cancel handle before tools start.
+-   **Mid-flight cancel** in sequential mode skips calls that have not started. Concurrent mode launches all calls, so each in-flight tool cooperatively observes its cancellation signal.
+(( /tab "Rust" ))
+
 ## Custom Executors
 
-Custom tool executors are not currently supported but are planned for a future release. You can track progress on this feature at [GitHub Issue #762](https://github.com/strands-agents/harness-sdk/issues/762).
+Custom tool executors are not currently supported in Python, TypeScript, or Rust. You can track progress on this feature at [GitHub Issue #762](https://github.com/strands-agents/harness-sdk/issues/762).
 
 ## Related pages
 
@@ -131,3 +182,8 @@ Custom tool executors are not currently supported but are planned for a future r
 
 - [harness-sdk/strands-ts/src/tools/executors/concurrent.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/executors/concurrent.ts)
 - [harness-sdk/strands-ts/src/tools/executors/sequential.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/tools/executors/sequential.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/tools/executors/concurrent.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/executors/concurrent.rs)
+- [harness-sdk/strands-rs/strands/src/tools/executors/sequential.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/tools/executors/sequential.rs)

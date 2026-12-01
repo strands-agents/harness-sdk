@@ -1,12 +1,22 @@
 LLM-based steering handler that uses an LLM to provide contextual guidance.
 
+## LLMSteering
+
+```python
+class LLMSteering(BaseModel)
+```
+
+Defined in: [src/strands/vended\_plugins/steering/handlers/llm/llm\_handler.py:26](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/steering/handlers/llm/llm_handler.py#L26)
+
+Structured output model for LLM steering decisions.
+
 ## LLMSteeringHandler
 
 ```python
 class LLMSteeringHandler(SteeringHandler)
 ```
 
-Defined in: [src/strands/vended\_plugins/steering/handlers/llm/llm\_handler.py:34](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/steering/handlers/llm/llm_handler.py#L34)
+Defined in: [src/strands/vended\_plugins/steering/handlers/llm/llm\_handler.py:35](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/steering/handlers/llm/llm_handler.py#L35)
 
 Steering handler that uses an LLM to provide contextual guidance.
 
@@ -21,7 +31,7 @@ def __init__(system_prompt: str,
              context_providers: list[SteeringContextProvider] | None = None)
 ```
 
-Defined in: [src/strands/vended\_plugins/steering/handlers/llm/llm\_handler.py:41](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/steering/handlers/llm/llm_handler.py#L41)
+Defined in: [src/strands/vended\_plugins/steering/handlers/llm/llm\_handler.py:42](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/steering/handlers/llm/llm_handler.py#L42)
 
 Initialize the LLMSteeringHandler.
 
@@ -43,7 +53,7 @@ async def steer_before_tool(*,
                             **kwargs: Any) -> ToolSteeringAction
 ```
 
-Defined in: [src/strands/vended\_plugins/steering/handlers/llm/llm\_handler.py:67](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/steering/handlers/llm/llm_handler.py#L67)
+Defined in: [src/strands/vended\_plugins/steering/handlers/llm/llm\_handler.py:68](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/steering/handlers/llm/llm_handler.py#L68)
 
 Provide contextual guidance for tool usage.
 

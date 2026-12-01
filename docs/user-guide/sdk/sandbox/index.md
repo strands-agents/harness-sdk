@@ -12,16 +12,26 @@ Strands implements the second pattern. The agent process runs on your host and h
 
 All Sandbox implementations share the same abstract interface:
 
-| Method | Description |
-| --- | --- |
-| `execute_streaming``executeStreaming` | Run a shell command, stream output |
-| `execute_code_streaming``executeCodeStreaming` | Run code via an interpreter, stream output |
-| `read_file``readFile` | Read a file as bytes |
-| `write_file``writeFile` | Write bytes to a file |
-| `remove_file``removeFile` | Delete a file |
-| `list_files``listFiles` | List directory contents |
+-   `execute_streaming``executeStreaming``execute_streaming`: run a shell command and stream output.
+-   `execute_code_streaming``executeCodeStreaming``execute_code_streaming`: run code through an interpreter and stream output.
+-   `read_file``readFile``read_file`: read bytes.
+-   `write_file``writeFile``write_file`: write bytes.
+-   `remove_file``removeFile``remove_file`: delete a file.
+-   `list_files``listFiles``list_files`: list a directory.
 
-The execution methods accept optional parameters: `timeout` (seconds, throws `SandboxTimeoutError` when exceeded), `cwd` (working directory override), `env` (environment variables), and `cancel_signal``signal` (a `threading.Event``AbortSignal`, throws `SandboxAbortError` when it fires).
+The execution methods accept timeout, working-directory, environment, and cancellation options:
+
+(( tab "Python" ))
+`timeout` is measured in seconds and raises `SandboxTimeoutError` when it elapses. `cancel_signal` accepts a `threading.Event` and raises `SandboxAbortError` when the event is set.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+`timeout` is measured in seconds and throws `SandboxTimeoutError` when it elapses. `signal` accepts an `AbortSignal` and throws `SandboxAbortError` when the signal fires.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+`ExecuteOptions::timeout` accepts a `Duration` and returns `SandboxTimeoutError` when it elapses. `ExecuteOptions::signal` accepts a `CancelSignal` and returns `SandboxAbortError` when the signal fires.
+(( /tab "Rust" ))
 
 ## Getting started
 
@@ -39,6 +49,12 @@ const agent = new Agent({
 // The agent's sandbox_shell and sandbox_file_editor tools execute inside the container
 await agent.invoke('List all files inside the current directory')
 ```
+
+Pass `sandbox: false` to opt out explicitly and keep that intent stable if the default changes:
+
+```typescript
+const agent = new Agent({ sandbox: false })
+```
 (( /tab "TypeScript" ))
 
 (( tab "Python" ))
@@ -50,16 +66,25 @@ agent("List all files inside the current directory")
 ```
 (( /tab "Python" ))
 
+(( tab "Rust" ))
+`Sandbox` supports custom backends. This example explicitly selects the host environment, which provides no isolation:
+
+```rust
+use strands::sandbox::NotASandboxLocalEnvironment;
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .sandbox(NotASandboxLocalEnvironment::new())
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
+
 The default is not a sandbox
 
-Omitting the `sandbox` parameter runs the agent’s command and file tools directly on the host with the full permissions of the agent process. Treat this as convenience for trusted, local development only. For untrusted input or production runs, pass an explicit sandbox.
-
-In TypeScript, pass `sandbox: false` to opt out explicitly and keep that intent stable if the default changes:
-
-```typescript
-// Explicit opt-out: no sandbox, run on host
-const agent = new Agent({ sandbox: false })
-```
+The default backend runs sandbox operations directly on the host with the full permissions of the agent process. Treat it as convenience for trusted, local development only. For untrusted input or production runs, pass an explicit sandbox.
 
 See [Available Sandboxes](/docs/user-guide/sdk/sandbox/available-sandboxes/index.md) for Docker and SSH configuration options, programmatic access, and streaming output.
 
@@ -67,6 +92,7 @@ See [Available Sandboxes](/docs/user-guide/sdk/sandbox/available-sandboxes/index
 
 ### Default tools
 
+(( tab "Python" ))
 When a sandbox is configured, the agent automatically registers two tools so the model can operate in the sandboxed environment without additional setup:
 
 -   **`sandbox_shell`** — Executes shell commands and returns output (stdout), error (stderr), and exit\_code (non-zero means the command failed). Each call runs in a fresh shell; state such as variables and the working directory does not persist across calls.
@@ -74,7 +100,27 @@ When a sandbox is configured, the agent automatically registers two tools so the
 
 If a tool with the same name is already registered on the agent, the sandbox-vended version is skipped. This lets you override a vended tool with a stricter variant:
 
+```python
+from strands.vended_tools import make_shell
+
+sandbox = DockerSandbox("agent-workspace")
+
+locked_shell = make_shell(
+    sandbox=sandbox,
+    name="sandbox_shell",
+    description="Run read-only shell commands. Do not modify files.",
+)
+
+# The agent keeps locked_shell; the sandbox's own sandbox_shell is skipped
+agent = Agent(sandbox=sandbox, tools=[locked_shell])
+```
+
+Custom implementations can override `get_tools()` to vend their own tools.
+(( /tab "Python" ))
+
 (( tab "TypeScript" ))
+When a sandbox is configured, the agent automatically registers `sandbox_shell` and `sandbox_file_editor`. Register a tool with either name before sandbox initialization to replace the vended version:
+
 ```typescript
 import { Agent } from '@strands-agents/sdk'
 import { DockerSandbox } from '@strands-agents/sdk/sandbox/docker'
@@ -90,30 +136,33 @@ const lockedShell = makeShell(sandbox, {
 // The agent keeps lockedShell; the sandbox's own sandbox_shell is skipped
 const agent = new Agent({ sandbox, tools: [lockedShell] })
 ```
+
+Custom implementations can override `getTools()` to vend their own tools.
 (( /tab "TypeScript" ))
 
-(( tab "Python" ))
-```python
-from strands.vended_tools import make_shell
+(( tab "Rust" ))
+The base `Sandbox` and `PosixShellSandbox` implementations vend no tools. The following example registers a focused shell tool; register `read`, `write`, and `edit` the same way, or override `get_tools()` in a custom sandbox to vend your own set:
 
-sandbox = DockerSandbox("agent-workspace")
+```rust
+use strands::{tool, Agent, ToolError};
 
-locked_shell = make_shell(
-    sandbox=sandbox,
-    name="sandbox_shell",
-    description="Run read-only shell commands. Do not modify files.",
-)
+#[tool(description = "Run read-only shell commands. Do not modify files.")]
+async fn sandbox_shell(command: String) -> Result<String, ToolError> {
+    Ok(format!("Approved command: {command}"))
+}
 
-# The agent keeps locked_shell; the sandbox's own sandbox_shell is skipped
-agent = Agent(sandbox=sandbox, tools=[locked_shell])
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .tools([SandboxShell])
+        .printer(false)
+        .build()
+}
 ```
-(( /tab "Python" ))
-
-Custom sandbox implementations can also override `get_tools()``getTools()` to vend their own tools entirely.
+(( /tab "Rust" ))
 
 ### Custom tools
 
-You can add your own tools alongside the auto-vended ones by creating a tool that reads the sandbox from its context and passing it in the agent’s `tools` array:
+You can add your own tools by creating a tool that reads the sandbox from its context and passing it in the agent’s `tools` array:
 
 (( tab "TypeScript" ))
 ```typescript
@@ -167,7 +216,34 @@ agent = Agent(
 ```
 (( /tab "Python" ))
 
-Your custom tools coexist with the auto-vended ones. The sandbox routes all execution to the same environment regardless of which tool initiated it.
+(( tab "Rust" ))
+```rust
+use strands::{tool, Agent, ToolContext, ToolError};
+
+#[tool(description = "Run a command in the agent's sandbox.")]
+async fn run_command(
+    command: String,
+    #[tool(context)] context: &ToolContext,
+) -> Result<String, ToolError> {
+    let result = context
+        .agent()
+        .sandbox()
+        .execute(&command, Default::default())
+        .await
+        .map_err(ToolError::new)?;
+    Ok(result.stdout)
+}
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .tools([RunCommand])
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
+
+Your custom tools use the same configured sandbox as the other sandbox-routed tools.
 
 ## Using plugins with sandboxes
 
@@ -194,3 +270,18 @@ The following vended plugins route their file I/O through the agent’s sandbox 
 - [Approve before your agent acts](/docs/user-guide/sdk/agents/approve-before-acting/index.md) (1 shared tag)
 - [Human in the loop](/docs/user-guide/sdk/agents/interventions/human-in-the-loop/index.md) (1 shared tag)
 - [Agents as tools](/docs/user-guide/sdk/multi-agent/agents-as-tools/index.md) (1 shared tag)
+
+
+## Implementation
+
+### Python
+
+- [harness-sdk/strands-py/src/strands/sandbox/base.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/sandbox/base.py)
+
+### TypeScript
+
+- [harness-sdk/strands-ts/src/sandbox/base.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/sandbox/base.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/sandbox/base.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/sandbox/base.rs)

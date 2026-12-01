@@ -1,3 +1,15 @@
+(( tab "Python" ))
+The context management strategy API is stable and exported from `strands.context_manager`.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The `ContextManager` strategy API is stable.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+Context management types are available from `strands::context_manager` as part of the Rust SDK developer preview.
+(( /tab "Rust" ))
+
 When the [built-in modes](/docs/user-guide/sdk/context-management/built-in-modes/index.md) don’t fit, build a custom strategy pipeline. Define which content to reduce, how to reduce it, and when each strategy fires.
 
 ## Strategy pipeline
@@ -48,13 +60,57 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::context_manager::{
+    ContextManagerConfig,
+    ContextManagerStrategy,
+    Offload,
+    OffloadConditions,
+    OffloadTarget,
+    SummarizeConfig,
+    TruncateConfig,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let truncate = Offload::truncate(
+        OffloadTarget::ToolResults,
+        TruncateConfig::default(),
+    )?
+    .when(OffloadConditions {
+        block_threshold: Some(2000.into()),
+        ..OffloadConditions::default()
+    })?;
+    let summarize = Offload::summarize(
+        OffloadTarget::All,
+        SummarizeConfig::default(),
+    )?
+    .when(OffloadConditions {
+        context_utilization: Some("80%".into()),
+        preserve_recent: Some(4.into()),
+        ..OffloadConditions::default()
+    })?;
+    let config = ContextManagerConfig {
+        strategies: Some(vec![truncate.into(), summarize.into()]),
+        ..ContextManagerConfig::default()
+    };
+    let agent = Agent::builder()
+        .context_manager(ContextManagerStrategy::Config(config))
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 Note
 
-Both SDKs accept a config object with a `strategies``strategies` key. The SDK constructs the `ContextManager` internally.
+Each SDK accepts a config object with a `strategies``strategies``strategies` key. The SDK constructs the `ContextManager` internally.
 
 ## Offload builder
 
-The `Offload` namespace exposes three methods. Each returns a strategy builder that can be chained with `.when()``.when()` to add conditions.
+The `Offload` namespace exposes three methods. Each returns a strategy builder that can be chained with `.when()``.when()``.when()` to add conditions.
 
 ### Truncate
 
@@ -81,6 +137,33 @@ Offload.truncate('toolResults', {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::context_manager::{
+    Offload,
+    OffloadConditions,
+    OffloadTarget,
+    TruncateConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let strategy = Offload::truncate(
+        OffloadTarget::ToolResults,
+        TruncateConfig {
+            preview_tokens: Some(750.0),
+            ..TruncateConfig::default()
+        },
+    )?
+    .when(OffloadConditions {
+        block_threshold: Some(1500.into()),
+        ..OffloadConditions::default()
+    })?;
+    let _ = strategy;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 **Truncate configuration:**
 
 (( tab "Python" ))
@@ -97,7 +180,14 @@ Offload.truncate('toolResults', {
 | Preview mode | `preview` | `"headTail"` |
 (( /tab "TypeScript" ))
 
-Preview modes: `"head"`, `"tail"`, `"head_tail"``"headTail"`.
+(( tab "Rust" ))
+| Parameter | Key | Default |
+| --- | --- | --- |
+| Preview size | `preview_tokens` | 1,000 |
+| Preview mode | `preview` | `PreviewMode::HeadTail` |
+(( /tab "Rust" ))
+
+Preview modes: `"head"``"head"``PreviewMode::Head`, `"tail"``"tail"``PreviewMode::Tail`, and `"head_tail"``"headTail"``PreviewMode::HeadTail`.
 
 ### Summarize
 
@@ -129,6 +219,31 @@ Offload.summarize('*').when({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::context_manager::{
+    Offload,
+    OffloadConditions,
+    OffloadTarget,
+    SummarizeConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let strategy = Offload::summarize(
+        OffloadTarget::All,
+        SummarizeConfig::default(),
+    )?
+    .when(OffloadConditions {
+        context_utilization: Some("85%".into()),
+        preserve_recent: Some(4.into()),
+        ..OffloadConditions::default()
+    })?;
+    let _ = strategy;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 **Summarize configuration:**
 
 (( tab "Python" ))
@@ -148,6 +263,15 @@ A batched summary resends the conversation with the agent’s system prompt and 
 
 A batched summary resends the conversation with the agent’s system prompt and tools, followed by the summarization instructions. When it runs on the agent’s model, it can reuse the agent’s prompt cache. If the summary leaves out messages it keeps, such as a pinned message or one under the `threshold`, it sends only the first message and the messages it replaces. Custom instructions replace the default guidance, but the client-side request always tells the model not to act on the conversation or call tools.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+| Parameter | Key | Default |
+| --- | --- | --- |
+| Model | `model` | `agent.model()` |
+| Summarization instructions | `system_prompt` | Built-in |
+
+A batched summary resends the conversation with the agent’s system prompt and tools, followed by the summarization instructions. When it runs on the agent’s model, it can reuse the agent’s prompt cache. Custom instructions replace the default guidance, but the client-side request always tells the model not to act on the conversation or call tools.
+(( /tab "Rust" ))
 
 ### Drop
 
@@ -171,17 +295,39 @@ Offload.drop('toolResults').when({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::context_manager::{
+    Offload,
+    OffloadConditions,
+    OffloadTarget,
+};
+
+fn main() -> strands::Result<()> {
+    let strategy = Offload::drop(OffloadTarget::ToolResults)?
+        .when(OffloadConditions {
+            preserve_recent: Some(5.into()),
+            ..OffloadConditions::default()
+        })?;
+    let _ = strategy;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ## Conditions
 
-Chain `.when()``.when()` to control when a strategy fires.
+Chain `.when()``.when()``.when()` to control when a strategy fires.
 
 | Condition | Behavior |
 | --- | --- |
-| `threshold``blockThreshold` | Minimum size to act on |
-| `utilization``contextUtilization` | Context usage that triggers it |
-| `preserve_recent``preserveRecent` | Newest matches to skip |
+| Threshold | Minimum size to act on |
+| Utilization | Context usage that triggers it |
+| Preserve recent | Newest matches to skip |
 
-Granularity — whether a strategy acts on whole messages or on individual blocks — is decided differently in each SDK.
+The condition keys are `threshold``blockThreshold``block_threshold`, `utilization``contextUtilization``context_utilization`, and `preserve_recent``preserveRecent``preserve_recent`.
+
+The selected implementation determines whether a strategy acts on whole messages or individual blocks.
 
 (( tab "Python" ))
 Conditions decide granularity. `threshold` alone acts on each block above that size as messages arrive. `utilization` alone removes or summarizes the oldest messages once usage is exceeded. Both together target messages holding blocks over the threshold, firing at the utilization level.
@@ -194,6 +340,12 @@ The target decides granularity, not the conditions. `'*'` always means whole mes
 
 Each value is a whole number in the condition’s own unit (tokens, or messages for `preserveRecent`), or an `'N%'` share: of the context window for `blockThreshold` and `contextUtilization`, of the matching messages for `preserveRecent`. Decimals throw, so write `'85%'` rather than `0.85`.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The target decides granularity. `OffloadTarget::All` acts on whole messages; every other target acts on individual blocks. `context_utilization` controls when a strategy fires, and `preserve_recent` controls what is protected.
+
+Each value is a whole number in the condition’s unit, or an `"N%"` share of the context window or matching messages.
+(( /tab "Rust" ))
 
 ### Per-block example
 
@@ -216,6 +368,30 @@ Offload.truncate('toolResults').when({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::context_manager::{
+    Offload,
+    OffloadConditions,
+    OffloadTarget,
+    TruncateConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let strategy = Offload::truncate(
+        OffloadTarget::ToolResults,
+        TruncateConfig::default(),
+    )?
+    .when(OffloadConditions {
+        block_threshold: Some(2000.into()),
+        ..OffloadConditions::default()
+    })?;
+    let _ = strategy;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 ### Message-level example
 
@@ -243,6 +419,31 @@ Offload.summarize('*').when({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::context_manager::{
+    Offload,
+    OffloadConditions,
+    OffloadTarget,
+    SummarizeConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let strategy = Offload::summarize(
+        OffloadTarget::All,
+        SummarizeConfig::default(),
+    )?
+    .when(OffloadConditions {
+        context_utilization: Some("85%".into()),
+        preserve_recent: Some(4.into()),
+        ..OffloadConditions::default()
+    })?;
+    let _ = strategy;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ### Combined example
 
 Target tool results over 1,500 tokens, but only fire when the window reaches 90%:
@@ -268,6 +469,31 @@ Offload.truncate('toolResults').when({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::context_manager::{
+    Offload,
+    OffloadConditions,
+    OffloadTarget,
+    TruncateConfig,
+};
+
+fn main() -> strands::Result<()> {
+    let strategy = Offload::truncate(
+        OffloadTarget::ToolResults,
+        TruncateConfig::default(),
+    )?
+    .when(OffloadConditions {
+        block_threshold: Some(1500.into()),
+        context_utilization: Some("90%".into()),
+        ..OffloadConditions::default()
+    })?;
+    let _ = strategy;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
 
 ## Targets
 
@@ -296,6 +522,18 @@ Targets specify which content a strategy applies to.
 | Specific tools | `["tool::bash", "tool::readFile"]` |
 | Exclude tools | `["!tool::bash"]` |
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+| Target | Value |
+| --- | --- |
+| All content | `OffloadTarget::All` |
+| Tool results | `OffloadTarget::ToolResults` |
+| Failed tool results | `OffloadTarget::ToolResultErrors` |
+| Assistant text | `OffloadTarget::AssistantText` |
+| User text | `OffloadTarget::UserText` |
+| Specific tools | `OffloadTarget::tools(["bash", "read_file"])` |
+| Exclude tools | `OffloadTarget::tools(["!bash"])` |
+(( /tab "Rust" ))
 
 Tool name lists use the `tool::` prefix. Prefix a name with `!` to exclude it (apply to all tools *except* the listed ones).
 
@@ -338,6 +576,28 @@ const agent = new Agent({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::context_manager::{
+    ContextManagerConfig,
+    ContextManagerStrategy,
+};
+use strands::Agent;
+
+fn main() -> strands::Result<()> {
+    let config = ContextManagerConfig {
+        archive: Some(false.into()),
+        ..ContextManagerConfig::default()
+    };
+    let agent = Agent::builder()
+        .context_manager(ContextManagerStrategy::Config(config))
+        .build()?;
+    let _ = agent;
+    Ok(())
+}
+```
+(( /tab "Rust" ))
+
 ## Emergency truncation
 
 Every strategy pipeline ends with an emergency truncation strategy, appended automatically. It fires only when the context window is still overflowing after all user strategies have run. When it fires, it drops the oldest 20% of non-head messages.
@@ -350,9 +610,9 @@ Claude models that preserve thinking bind each thinking block to the prefix that
 
 Whether a strategy keeps thinking valid depends on its granularity:
 
--   **Message-level summaries keep thinking when they run server-side.** When the summarizing model (the agent’s own model by default) and the agent’s model both support `server_side_summary``serverSideSummary`, a message-level summary goes through the model provider’s summarization API instead of a client-side summarization request. The provider returns the summary as a single block that stands in for the start of the conversation, so the thinking after it stays valid. The [Anthropic model provider](/docs/user-guide/sdk/model-providers/anthropic/index.md#server-side-summarization) supports server-side summary. The [Amazon Bedrock model provider](/docs/user-guide/sdk/model-providers/amazon-bedrock/index.md) (`BedrockModel`) does not, so its message-level summaries are always client-side.
--   **Eager per-block strategies keep thinking.** A per-block strategy with only a `threshold``blockThreshold` acts on each message as it is added, for any per-block [target](#targets). It rewrites a tool result or user message before the model sees it, and an assistant message before any later thinking exists, so no thinking block’s prefix changes.
--   **Other strategies drop thinking.** A per-block strategy with `preserve_recent``preserveRecent`, or a message-level truncate or drop strategy, rewrites older content that later thinking blocks are bound to. Claude skips those thinking blocks, and the prompt cache restarts at the rewrite.
+-   **Message-level summaries keep thinking when they run server-side.** When the summarizing model (the agent’s own model by default) and the agent’s model both support `server_side_summary``serverSideSummary``server_side_summary`, a message-level summary goes through the model provider’s summarization API instead of a client-side summarization request. The provider returns the summary as a single block that stands in for the start of the conversation, so the thinking after it stays valid. The [Anthropic model provider](/docs/user-guide/sdk/model-providers/anthropic/index.md#server-side-summarization) supports server-side summarization. The [Amazon Bedrock model provider](/docs/user-guide/sdk/model-providers/amazon-bedrock/index.md) (`BedrockModel`) does not, so its message-level summaries are always client-side.
+-   **Eager per-block strategies keep thinking.** A per-block strategy with only a `threshold``blockThreshold``block_threshold` acts on each message as it is added, for any per-block [target](#targets). It rewrites a tool result or user message before the model sees it, and an assistant message before any later thinking exists, so no thinking block’s prefix changes.
+-   **Other strategies drop thinking.** A per-block strategy with `preserve_recent``preserveRecent``preserve_recent`, or a message-level truncate or drop strategy, rewrites older content that later thinking blocks are bound to. Claude skips those thinking blocks, and the prompt cache restarts at the rewrite.
 -   **Emergency truncation drops thinking.** It removes the oldest messages when the context still overflows, so the thinking after them goes stale.
 
 To keep thinking blocks on these models, summarize or truncate tool results eagerly and leave message-level summaries to models that support server-side summary. See [Server-side summarization](/docs/user-guide/sdk/model-providers/anthropic/index.md#server-side-summarization) for an example.
@@ -389,3 +649,10 @@ A message-level summary runs client-side, which drops thinking, when either mode
 - [harness-sdk/strands-ts/src/context-manager/strategies/offload/conditions.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/context-manager/strategies/offload/conditions.ts)
 - [harness-sdk/strands-ts/src/context-manager/strategies/offload/target.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/context-manager/strategies/offload/target.ts)
 - [harness-sdk/strands-ts/src/context-manager/strategies/offload/summarize.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/context-manager/strategies/offload/summarize.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/context_manager/strategies/offload/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/context_manager/strategies/offload/mod.rs)
+- [harness-sdk/strands-rs/strands/src/context_manager/strategies/offload/conditions.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/context_manager/strategies/offload/conditions.rs)
+- [harness-sdk/strands-rs/strands/src/context_manager/strategies/offload/target.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/context_manager/strategies/offload/target.rs)
+- [harness-sdk/strands-rs/strands/src/context_manager/types.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/context_manager/types.rs)

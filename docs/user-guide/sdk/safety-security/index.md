@@ -49,6 +49,26 @@ await agent.invoke('Summarize our refund policy for a customer.')
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::models::bedrock::{
+    BedrockGuardrailConfig,
+    BedrockModel,
+};
+
+let guardrail = BedrockGuardrailConfig {
+    guardrail_identifier: "your-guardrail-id".into(),
+    guardrail_version: "1".into(),
+    ..BedrockGuardrailConfig::default()
+};
+let model = BedrockModel::builder()
+    .guardrail_config(guardrail)
+    .build();
+
+strands::Agent::builder().model(model).build()
+```
+(( /tab "Rust" ))
+
 For the full guardrail configuration, shadow-mode monitoring, and providers without native guardrails, see [Add guardrails](/docs/user-guide/sdk/safety-security/guardrails/index.md).
 
 ## Where to go next
@@ -69,3 +89,18 @@ Handling personal data or operating in a regulated environment? Add [PII redacti
 - [Stereotyping evaluator](/docs/user-guide/evals-sdk/evaluators/stereotyping_evaluator/index.md) (1 shared tag)
 - [Writing a custom task](/docs/user-guide/evals-sdk/red-teaming/custom_task/index.md) (1 shared tag)
 - [Writing custom cases](/docs/user-guide/evals-sdk/red-teaming/custom_cases/index.md) (1 shared tag)
+
+
+## Implementation
+
+### Python
+
+- [harness-sdk/strands-py/src/strands/models/bedrock.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/bedrock.py)
+
+### TypeScript
+
+- [harness-sdk/strands-ts/src/models/bedrock.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/models/bedrock/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/models/bedrock/mod.rs)

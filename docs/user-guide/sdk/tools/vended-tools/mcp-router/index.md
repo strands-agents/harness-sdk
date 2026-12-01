@@ -4,7 +4,7 @@ The tool exposes five commands: `connect` (opens a named connection to an allowl
 
 Connections are scoped per agent and persist across invocations on the same agent instance. A connection is closed when the model calls `disconnect` explicitly, or when the agent is garbage collected. The connection remains open otherwise.
 
-*Supported in: Node.js (TypeScript); all platforms (Python).*
+*Supported in: Node.js (TypeScript); all platforms (Python and Rust).*
 
 Security Warning
 
@@ -55,6 +55,41 @@ agent(
 ```
 (( /tab "Python" ))
 
+(( tab "Rust" ))
+Enable MCP support in the SDK:
+
+```bash
+cargo add strands --features mcp
+```
+
+```rust
+use std::collections::BTreeMap;
+
+use strands::mcp::McpServerConfig;
+use strands::Agent;
+use strands::vended_tools::mcp_router::{
+    make_mcp_router,
+    MakeMcpRouterOptions,
+};
+
+fn agent() -> strands::Result<Agent> {
+    let servers = BTreeMap::from([(
+        "docs".to_owned(),
+        McpServerConfig::builder()
+            .url("https://mcp.example.com/mcp")
+            .build(),
+    )]);
+    let router = make_mcp_router(
+        MakeMcpRouterOptions::builder()
+            .servers(servers)
+            .max_connections(5)
+            .build(),
+    )?;
+    Agent::builder().tools([router]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 ## Related pages
 
 - [A2A Client](/docs/user-guide/sdk/tools/vended-tools/a2a-client/index.md) (1 shared tag)
@@ -78,3 +113,7 @@ agent(
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/mcp_router/mcp_router.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/mcp_router/mcp_router.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/mcp_router/mod.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/mcp_router/mod.rs)

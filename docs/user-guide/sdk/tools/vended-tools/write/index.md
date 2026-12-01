@@ -28,6 +28,17 @@ await agent.invoke("Create /tmp/hello.txt containing 'Hello, Strands!'")
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_tools::write::write;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder().tools([write()]).printer(false).build()
+}
+```
+(( /tab "Rust" ))
+
 [Full API reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/write/README.md)
 
 ## Related pages
@@ -53,3 +64,7 @@ await agent.invoke("Create /tmp/hello.txt containing 'Hello, Strands!'")
 ### Python
 
 - [harness-sdk/strands-py/src/strands/vended_tools/write/write.py](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_tools/write/write.py)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/vended_tools/write.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/vended_tools/write.rs)

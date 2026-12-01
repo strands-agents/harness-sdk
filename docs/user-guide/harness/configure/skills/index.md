@@ -22,6 +22,19 @@ const agent = await createHarness({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let _agent = create_harness(
+    HarnessAgentOptions::builder()
+        .skills(["./team-skills", "./project-skills"])
+        .build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
 (( /tab "Strands harness" ))
 
 (( tab "SDK" ))
@@ -45,6 +58,20 @@ const plugin = new AgentSkills({ skills: ['./team-skills', './project-skills'] }
 const agent = new Agent({ plugins: [plugin] })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::vended_plugins::skills::{AgentSkills, AgentSkillsConfig};
+
+let skills = AgentSkills::new(
+    AgentSkillsConfig::builder()
+        .skills(["./team-skills", "./project-skills"])
+        .build(),
+);
+let _agent = Agent::builder().plugins([skills]).build()?;
+```
+(( /tab "Rust" ))
 (( /tab "SDK" ))
 
 A directory that does not exist is skipped rather than erroring, so a list can include optional locations safely.
@@ -65,7 +92,7 @@ The `SKILL.md` carries the skill’s name and description in front matter, follo
 
 ## Turn skill loading off
 
-Pass `None`/`null` (or `off` on the CLI) to disable skill loading entirely, even if a skills directory is present:
+Pass `None` or `null` (or `off` on the CLI) to turn off skill loading entirely, even if a skills directory is present:
 
 (( tab "Strands harness" ))
 (( tab "Python" ))
@@ -83,6 +110,14 @@ import { createHarness } from '@strands-agents/harness'
 const agent = await createHarness({ skills: null })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+let _agent = create_harness(HarnessAgentOptions::builder().skills(false).build()).await?;
+```
+(( /tab "Rust" ))
 (( /tab "Strands harness" ))
 
 (( tab "SDK" ))
@@ -105,6 +140,14 @@ import { Agent } from '@strands-agents/sdk'
 const agent = new Agent()
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+
+let _agent = Agent::builder().build()?;
+```
+(( /tab "Rust" ))
 (( /tab "SDK" ))
 
 For the underlying plugin, see the Strands Harness SDK’s [Agent Skills](/docs/user-guide/sdk/plugins/skills/index.md) documentation. For the full option list, see the [configuration reference](/docs/user-guide/harness/reference/configuration/index.md).
@@ -118,3 +161,7 @@ For the underlying plugin, see the Strands Harness SDK’s [Agent Skills](/docs/
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)

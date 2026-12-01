@@ -2,7 +2,7 @@ Session management persists a conversation so a long-running task survives a res
 
 ## Persist and resume by id
 
-Pass `session={"id": ...}` and Strands harness persists the conversation to disk, then rehydrates it the next time you build an agent with the same id. Reuse the id to resume; use a new id to start clean.
+Configure a stable session id and Strands harness persists the conversation to disk, then rehydrates it the next time you build an agent with the same id. Reuse the id to resume; use a new id to start clean.
 
 (( tab "Strands harness" ))
 (( tab "Python" ))
@@ -28,6 +28,28 @@ const resumed = await createHarness({ session: { id: 'refactor-parser' } })
 await resumed.invoke('Where did we leave off?')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{
+    HarnessAgentOptions, SessionConfig, create_harness,
+};
+
+let session = SessionConfig::builder().id("refactor-parser").build();
+let mut agent = create_harness(
+    HarnessAgentOptions::builder().session(session.clone()).build(),
+)
+.await?;
+agent.invoke("Where should we start?").await?;
+agent.shutdown().await?;
+
+let mut resumed = create_harness(
+    HarnessAgentOptions::builder().session(session).build(),
+)
+.await?;
+resumed.invoke("Where did we leave off?").await?;
+```
+(( /tab "Rust" ))
 (( /tab "Strands harness" ))
 
 (( tab "SDK" ))
@@ -66,13 +88,37 @@ const resumed = new Agent({
 await resumed.invoke('Where did we leave off?')
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+use strands::storage::LocalFileStorage;
+use strands::{Agent, SessionManager};
+
+let storage = Arc::new(LocalFileStorage::new("./sessions"));
+let session = SessionManager::builder()
+    .session_id("refactor-parser")
+    .storage(storage.clone())
+    .build()?;
+let mut agent = Agent::builder().session_manager(session).build()?;
+agent.invoke("Where should we start?").await?;
+agent.shutdown().await?;
+
+let session = SessionManager::builder()
+    .session_id("refactor-parser")
+    .storage(storage)
+    .build()?;
+let mut resumed = Agent::builder().session_manager(session).build()?;
+resumed.invoke("Where did we leave off?").await?;
+```
+(( /tab "Rust" ))
 (( /tab "SDK" ))
 
 The id is sanitized to lowercase alphanumerics, hyphens, and underscores, so `"Refactor Parser"` and `"refactor-parser"` resolve to the same session.
 
 ## Choose where session state lives
 
-By default session state is written under `./.agent/sessions`. Set `session={"dir": ...}` to put it elsewhere:
+By default session state is written under `./.agent/sessions`. Configure the session directory to put it elsewhere:
 
 (( tab "Strands harness" ))
 (( tab "Python" ))
@@ -93,6 +139,23 @@ const agent = await createHarness({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands_harness::{
+    HarnessAgentOptions, SessionConfig, create_harness,
+};
+
+let session = SessionConfig::builder()
+    .id("refactor-parser")
+    .dir("/var/lib/agent/sessions")
+    .build();
+let _agent = create_harness(
+    HarnessAgentOptions::builder().session(session).build(),
+)
+.await?;
+```
+(( /tab "Rust" ))
 (( /tab "Strands harness" ))
 
 (( tab "SDK" ))
@@ -119,6 +182,19 @@ const session = new SessionManager({ sessionId: 'refactor-parser',
 const agent = new Agent({ sessionManager: session })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::storage::LocalFileStorage;
+use strands::{Agent, SessionManager};
+
+let session = SessionManager::builder()
+    .session_id("refactor-parser")
+    .storage(LocalFileStorage::new("/var/lib/agent/sessions"))
+    .build()?;
+let _agent = Agent::builder().session_manager(session).build()?;
+```
+(( /tab "Rust" ))
 (( /tab "SDK" ))
 
 When a session is active, offloaded tool results (from context management) are kept under the session directory too, so they stay durable across restarts alongside the conversation. Without a session, they stay in memory and do not outlive the process.
@@ -140,11 +216,23 @@ For how the SDK treats session storage, see its [session persistence best practi
 
 Sessions and [long-term memory](/docs/user-guide/harness/configure/memory/index.md) are separate. A session persists one conversation, replayed only when you resume that id. Memory distills durable facts that the agent recalls across every conversation, with or without a session. Use a session to continue a specific task; rely on memory to carry knowledge between unrelated runs.
 
-## How the two SDKs store sessions
+## How sessions are stored
 
-Both SDKs write session snapshots to local files, but through different classes. The Python SDK uses a `SnapshotSessionManager` backed by `LocalFileStorage`. The TypeScript SDK composes the shared `Storage` abstraction, using a `SessionManager` whose snapshot storage is a file storage under the session directory. Either way the on-disk result is a local session store rooted at the session directory.
+Every implementation writes snapshots to a local session store rooted at the configured directory.
 
-To supply your own session manager (for example an S3-backed one), pass it through to the `Agent`; your explicit manager wins over the one Strands harness would build from `session`. Pass `storage` along with it too: without it, offloaded tool results are embedded in every snapshot the manager writes instead of being stored once. For the storage backends, see [storage](/docs/user-guide/sdk/storage/index.md). For the full option list, see the [configuration reference](/docs/user-guide/harness/reference/configuration/index.md).
+(( tab "Python" ))
+The harness uses `SnapshotSessionManager` with `LocalFileStorage`. The SDK also ships an S3 backend.
+(( /tab "Python" ))
+
+(( tab "TypeScript" ))
+The harness uses `SessionManager` with file-backed snapshot storage. The SDK also ships an S3 backend.
+(( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The harness uses `SessionManager` with `LocalFileStorage`. Supply any `Storage` implementation for another backend.
+(( /tab "Rust" ))
+
+To supply your own session manager, pass it through to the `Agent`; your explicit manager wins over the one Strands harness would build from `session`. Pass `storage` with it too. Without separate storage, offloaded tool results are embedded in every snapshot instead of being stored once. For the storage backends, see [storage](/docs/user-guide/sdk/storage/index.md). For the full option list, see the [configuration reference](/docs/user-guide/harness/reference/configuration/index.md).
 
 ## Implementation
 
@@ -155,3 +243,7 @@ To supply your own session manager (for example an S3-backed one), pass it throu
 ### TypeScript
 
 - [harness-sdk/harness-ts/src/agent.ts](https://github.com/strands-agents/harness-sdk/blob/main/harness-ts/src/agent.ts)
+
+### Rust
+
+- [harness-sdk/harness-rs/strands-harness/src/agent.rs](https://github.com/strands-agents/harness-sdk/blob/main/harness-rs/strands-harness/src/agent.rs)

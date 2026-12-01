@@ -256,7 +256,7 @@ The `[agent]` table holds the route:
 | A config file | `config = "agent.json"`, and `tune = [...]` with one `--tune` value per entry |
 | An exported agent file | `factory = "agent.py"` (or `"agent.ts"`), and `tune = [...]` |
 
-Paths in the file (`experiment`, `config`, and file paths in `MODULE:ATTR` values) resolve against the file’s own folder, so the run works from any directory. Each objective and constraint is a named table; the name is only a label.
+Paths in the file (`experiment`, `config`, and file paths in `MODULE:ATTR` values) resolve against the file’s own folder, so the run works from any directory. Each objective and constraint is a named table; the name is only a label. A constraint’s `at_most` or `at_least` is a number, or a limit set from your current agent as `--constraint` takes it, such as `at_least = "baseline-0.05"`.
 
 A flag given on the command line wins over the file, so `strands-evals optimize run runs/triage.toml --max-rollouts 300` reruns with a bigger budget. An unknown key fails before the run starts, and suggests a valid key when one is close.
 

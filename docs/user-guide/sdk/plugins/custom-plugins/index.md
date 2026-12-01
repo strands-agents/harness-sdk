@@ -1,4 +1,4 @@
-A plugin bundles hooks and tools into one reusable object you attach to an agent. It works against the low-level primitives the Agent class exposes: `model`, `system_prompt``systemPrompt`, `messages`, `tools`, and `hooks`. When the built-in plugins don’t fit, you build and distribute your own. See [Get Featured](/docs/integrations/get-featured/index.md) to share your plugins with the community.
+A plugin bundles hooks and tools into one reusable object you attach to an agent. It works against the low-level primitives the Agent class exposes: `model`, `system_prompt``systemPrompt``system_prompt`, `messages`, `tools`, and `hooks`. When the built-in plugins do not fit, build and distribute your own. See [Get Featured](/docs/integrations/get-featured/index.md) to share your plugins with the community.
 
 ## Using Plugins
 
@@ -28,6 +28,26 @@ const agent = new Agent({
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+The asynchronous initialization example uses Tokio’s filesystem API:
+
+```bash
+cargo add tokio --features fs
+```
+
+```rust
+use strands::vended_plugins::todos::Todos;
+use strands::Agent;
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .plugins([Todos::default()])
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
 
 ## Building Plugins
 
@@ -124,6 +144,53 @@ const debugPrintTool = new FunctionTool({
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::agent::LocalAgent;
+use strands::hooks::{AfterToolCallEvent, BeforeToolCallEvent};
+use strands::plugins::Plugin;
+use strands::{tool, Agent, ToolError, ToolSource};
+
+#[tool(description = "Return a debug message.")]
+async fn debug_print(message: String) -> Result<String, ToolError> {
+    Ok(format!("Debug: {message}"))
+}
+
+struct LoggingPlugin;
+
+#[strands::async_trait]
+impl Plugin for LoggingPlugin {
+    fn name(&self) -> &str {
+        "logging"
+    }
+
+    async fn init_agent(
+        &self,
+        agent: &mut LocalAgent,
+    ) -> strands::Result<()> {
+        agent.add_hook(|event: &mut BeforeToolCallEvent| {
+            println!("Calling {}", event.tool_use().name);
+        });
+        agent.add_hook(|event: &mut AfterToolCallEvent| {
+            println!("Completed {}", event.tool_use().name);
+        });
+        Ok(())
+    }
+
+    fn get_tools(&self) -> Vec<ToolSource> {
+        vec![DebugPrint.into()]
+    }
+}
+
+fn agent() -> strands::Result<Agent> {
+    Agent::builder()
+        .plugins([LoggingPlugin])
+        .printer(false)
+        .build()
+}
+```
+(( /tab "Rust" ))
+
 ### What Happens on Attach
 
 When you create a plugin and attach it to an agent, the following happens:
@@ -140,8 +207,14 @@ When you create a plugin and attach it to an agent, the following happens:
 2.  **Hook Registration**: In `initAgent`, use `agent.addHook()` to register event callbacks manually
 3.  **Tool Registration**: The `getTools()` method is called to get tools provided by the plugin
 
-**Note**: TypeScript does not use `@hook` or `@tool` decorators. Instead, tools are returned from `getTools()` and hooks are registered manually in `initAgent()`.
+**Note**: This API does not use `@hook` or `@tool` decorators. Instead, `getTools()` returns tools, and `initAgent()` registers hooks.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+1.  **Initialization**: `init_agent` runs for hook registration and setup.
+2.  **Hook Registration**: `init_agent` calls `agent.add_hook()`.
+3.  **Tool Registration**: `get_tools()` returns the plugin’s tools.
+(( /tab "Rust" ))
 
 > **Diagram:** What happens when you attach a plugin to an agent. The plugin's init method runs first and can set up the agent's primitives: its model, system prompt, and messages. The plugin's hooks go into the agent's hook registry, which fires them on lifecycle events, and its tools go last into the agent's tool registry, where the model can call them. In TypeScript there is no separate hook step: the init method registers hooks itself with agent.addHook().
 
@@ -174,7 +247,7 @@ class ModelMonitorPlugin(Plugin):
 (( tab "TypeScript" ))
 #### Manual Hook Registration
 
-TypeScript plugins register hooks manually in the `initAgent` method using `agent.addHook()`:
+Plugins register hooks manually in `initAgent` with `agent.addHook()`:
 
 ```typescript
 import { Plugin } from '@strands-agents/sdk'
@@ -200,9 +273,41 @@ class ModelMonitorPlugin implements Plugin {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+#### Hook registration in `init_agent`
+
+```rust
+use strands::agent::LocalAgent;
+use strands::hooks::{AfterModelCallEvent, BeforeModelCallEvent};
+use strands::plugins::Plugin;
+
+struct ModelMonitor;
+
+#[strands::async_trait]
+impl Plugin for ModelMonitor {
+    fn name(&self) -> &str {
+        "model-monitor"
+    }
+
+    async fn init_agent(
+        &self,
+        agent: &mut LocalAgent,
+    ) -> strands::Result<()> {
+        agent.add_hook(|_: &mut BeforeModelCallEvent<'_>| {
+            println!("Model call starting");
+        });
+        agent.add_hook(|_: &mut AfterModelCallEvent<'_>| {
+            println!("Model call completed");
+        });
+        Ok(())
+    }
+}
+```
+(( /tab "Rust" ))
+
 ### Manual Hook and Tool Registration
 
-For more control, you can manually register hooks and tools in the `init_agent``initAgent` method:
+For more control, register hooks and tools in the `init_agent``initAgent``init_agent` method:
 
 (( tab "Python" ))
 ```python
@@ -257,6 +362,37 @@ class ManualPlugin implements Plugin {
 }
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::agent::LocalAgent;
+use strands::hooks::BeforeToolCallEvent;
+use strands::plugins::Plugin;
+
+struct ManualPlugin {
+    verbose: bool,
+}
+
+#[strands::async_trait]
+impl Plugin for ManualPlugin {
+    fn name(&self) -> &str {
+        "manual"
+    }
+
+    async fn init_agent(
+        &self,
+        agent: &mut LocalAgent,
+    ) -> strands::Result<()> {
+        if self.verbose {
+            agent.add_hook(|event: &mut BeforeToolCallEvent| {
+                println!("Tool input: {}", event.tool_use().input);
+            });
+        }
+        Ok(())
+    }
+}
+```
+(( /tab "Rust" ))
 
 ### Managing Plugin State
 
@@ -320,6 +456,40 @@ console.log(`Tool calls: ${agent.appState.get('metrics_call_count')}`)
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::agent::LocalAgent;
+use strands::hooks::BeforeToolCallEvent;
+use strands::plugins::Plugin;
+
+struct MetricsPlugin;
+
+#[strands::async_trait]
+impl Plugin for MetricsPlugin {
+    fn name(&self) -> &str {
+        "metrics"
+    }
+
+    async fn init_agent(
+        &self,
+        agent: &mut LocalAgent,
+    ) -> strands::Result<()> {
+        agent.app_state().set("metrics_call_count", 0_u64)?;
+        agent.add_hook(|event: &mut BeforeToolCallEvent| {
+            event
+                .agent()
+                .app_state()
+                .update("metrics_call_count", |count: Option<u64>| {
+                    count.unwrap_or(0) + 1
+                })
+                .expect("the counter is a number");
+        });
+        Ok(())
+    }
+}
+```
+(( /tab "Rust" ))
+
 See [Agent State](/docs/user-guide/sdk/agents/state/index.md) for more information on state management.
 
 ### Async Plugin Initialization
@@ -376,6 +546,31 @@ class AsyncConfigPlugin implements Plugin {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use strands::agent::LocalAgent;
+use strands::plugins::Plugin;
+
+struct AsyncConfigPlugin;
+
+#[strands::async_trait]
+impl Plugin for AsyncConfigPlugin {
+    fn name(&self) -> &str {
+        "async-config"
+    }
+
+    async fn init_agent(
+        &self,
+        agent: &mut LocalAgent,
+    ) -> strands::Result<()> {
+        let config = tokio::fs::read_to_string("plugin.toml").await?;
+        agent.app_state().set("plugin_config", config)?;
+        Ok(())
+    }
+}
+```
+(( /tab "Rust" ))
+
 ## Next Steps
 
 -   [Hooks](/docs/user-guide/sdk/agents/hooks/index.md) - Learn about the underlying hook system
@@ -405,3 +600,7 @@ class AsyncConfigPlugin implements Plugin {
 ### TypeScript
 
 - [harness-sdk/strands-ts/src/plugins/plugin.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/plugins/plugin.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/plugins/plugin.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/plugins/plugin.rs)

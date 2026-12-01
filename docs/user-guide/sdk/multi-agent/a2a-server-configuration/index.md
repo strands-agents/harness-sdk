@@ -24,7 +24,7 @@ Provide exactly one of `agent_factory` or `agent`, recommend `agent_factory`.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-The TypeScript SDK provides two server classes:
+The SDK provides two server classes:
 
 -   **`A2AServer`**: Base class that manages the agent card and request handler. Use this when integrating with your own HTTP framework.
 -   **`A2AExpressServer`**: Express based server with `serve()` and `createMiddleware()` methods.
@@ -198,7 +198,7 @@ Custom implementations must follow these interfaces:
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))
-The TypeScript `A2AExpressServer` supports a custom `taskStore` for persisting task state:
+`A2AExpressServer` supports a custom `taskStore` for persisting task state:
 
 ```typescript
 import { Agent } from '@strands-agents/sdk'

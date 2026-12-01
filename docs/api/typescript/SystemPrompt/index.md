@@ -2,7 +2,7 @@
 type SystemPrompt = string | SystemContentBlock[];
 ```
 
-Defined in: [src/types/messages.ts:1071](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1071)
+Defined in: [src/types/messages.ts:1113](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/types/messages.ts#L1113)
 
 System prompt for guiding model behavior. Can be a simple string or an array of content blocks for advanced caching.
 

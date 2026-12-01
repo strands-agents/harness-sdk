@@ -49,3 +49,15 @@ redactedContent?: Uint8Array;
 Defined in: [src/models/streaming.ts:465](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/streaming.ts#L465)
 
 Incremental redacted content data.
+
+---
+
+### providerData?
+
+```ts
+providerData?: ReasoningProviderData;
+```
+
+Defined in: [src/models/streaming.ts:470](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/streaming.ts#L470)
+
+Provider-native reasoning for the block, sent only to models that take it back.

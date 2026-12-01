@@ -22,6 +22,13 @@ A stage is an interception point in the agent run. Each stage has a context (wha
 | [`ExecuteToolStage`](/docs/api/typescript/ExecuteToolStage/index.md) | A single tool call | [`ExecuteToolContext`](/docs/api/typescript/ExecuteToolContext/index.md) | [`ExecuteToolResult`](/docs/api/typescript/ExecuteToolResult/index.md) |
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+| Stage | Wraps | Context | Result |
+| --- | --- | --- | --- |
+| `InvokeModelStage` | One model call | `InvokeModelContext` | `InvokeModelResult` |
+| `ExecuteToolStage` | One tool call | `ExecuteToolContext` | `ExecuteToolResult` |
+(( /tab "Rust" ))
+
 Tool execution also supports [human-in-the-loop interrupts](#gating-tool-execution-on-human-approval).
 
 ### Phases
@@ -46,7 +53,7 @@ flowchart LR
 
 ## Middleware registration
 
-Register a handler with `agent.add_middleware()``agent.addMiddleware()`, passing a stage token for the Wrap phase or a phase sub-token for a pure transform.
+Register a handler with `agent.add_middleware()``agent.addMiddleware()``agent.add_middleware()`, passing a stage token for the Wrap phase or a phase sub-token for a pure transform.
 
 Transform the context before the model runs with the Input phase:
 
@@ -81,7 +88,34 @@ agent.addMiddleware(InvokeModelStage.Input, (context) => ({
 The context is read-only, so return a modified copy with object spread rather than mutating it in place.
 (( /tab "TypeScript" ))
 
-The new prompt applies to this model call only. `agent.system_prompt``agent.systemPrompt` is unchanged, so the next call starts from it again.
+(( tab "Rust" ))
+The Rust examples on this page use these direct dependencies:
+
+```bash
+cargo add futures serde_json
+cargo add tokio --features time
+```
+
+```rust
+use strands::Agent;
+use strands::middleware::InvokeModelStage;
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().build()?;
+    agent.add_middleware(InvokeModelStage::input(
+        |mut context| async move {
+            context.system_prompt = Some("Be concise.".into());
+            Ok(context)
+        },
+    ));
+    Ok(agent)
+}
+```
+
+The context is owned by the handler. Change the copy and return it.
+(( /tab "Rust" ))
+
+The new prompt applies to this model call only. `agent.system_prompt``agent.systemPrompt``agent.system_prompt()` is unchanged, so the next call starts from it again.
 
 Transform the result after the model runs with the Output phase:
 
@@ -112,6 +146,27 @@ agent.addMiddleware(InvokeModelStage.Output, (result) => {
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use strands::Agent;
+use strands::middleware::InvokeModelStage;
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().build()?;
+    agent.add_middleware(InvokeModelStage::output(
+        |result| async move {
+            println!(
+                "model stopped with reason {}",
+                result.result.stop_reason,
+            );
+            Ok(result)
+        },
+    ));
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
 
 For full control, register a Wrap handler on the bare stage token. It is an async generator: stream events through, and hand back the stage result as the generator’s final value.
 
@@ -151,6 +206,31 @@ agent.addMiddleware(InvokeModelStage, async function* (context, next) {
 
 The result is the value the generator returns via `yield* next(context)`. Registration returns a cleanup function; call it to remove the handler.
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use std::time::Instant;
+
+use strands::Agent;
+use strands::middleware::InvokeModelStage;
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().build()?;
+    agent.add_middleware(InvokeModelStage::wrap(
+        |context, next| {
+            let started = Instant::now();
+            next.call(context).map_result(move |result| async move {
+                println!("model call took {:?}", started.elapsed());
+                result
+            })
+        },
+    ));
+    Ok(agent)
+}
+```
+
+`StageStream::map_result()` forwards every stream event and transforms only the final stage result. Registration returns a `MiddlewareCleanup`; call `remove()` to unregister the handler.
+(( /tab "Rust" ))
 
 ## Retrying, caching, and short-circuiting
 
@@ -198,6 +278,66 @@ agent.addMiddleware(InvokeModelStage, async function* (context, next) {
 })
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use std::time::Duration;
+
+use futures::StreamExt;
+use strands::{Agent, Error};
+use strands::middleware::{
+    InvokeModelStage,
+    MiddlewareError,
+    StageItem,
+    StageStream,
+};
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder()
+        .retry_strategy(Vec::new())
+        .build()?;
+    agent.add_middleware(InvokeModelStage::wrap(
+        |context, next| {
+            let stream = next.call(context.clone());
+            let state = (0_u32, context, next, stream);
+            StageStream::new(futures::stream::unfold(
+                state,
+                |(
+                    mut attempt,
+                    context,
+                    next,
+                    mut stream,
+                )| async move {
+                    loop {
+                        let item = stream.next().await?;
+                        let throttled = matches!(
+                            &item,
+                            StageItem::Done(Err(
+                                MiddlewareError::Error(
+                                    Error::ModelThrottled(_),
+                                ),
+                            ))
+                        );
+                        if throttled && attempt < 2 {
+                            let delay =
+                                Duration::from_secs(2_u64.pow(attempt));
+                            tokio::time::sleep(delay).await;
+                            attempt += 1;
+                            stream = next.call(context.clone());
+                            continue;
+                        }
+                        let state =
+                            (attempt, context, next, stream);
+                        return Some((item, state));
+                    }
+                },
+            ))
+        },
+    ));
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
 
 This is an alternative to the agent’s [retry strategy](/docs/user-guide/sdk/agents/retry-strategies/index.md), which already retries throttled model calls with exponential backoff by default. If you use retry middleware instead, disable the strategy so the two don’t stack: the strategy runs outside the middleware chain, so each of its retries runs your middleware again.
 
@@ -249,6 +389,51 @@ agent.addMiddleware(InvokeModelStage, async function* (context, next) {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use strands::Agent;
+use strands::middleware::{
+    InvokeModelResult,
+    InvokeModelStage,
+    StageStream,
+};
+
+fn agent() -> strands::Result<Agent> {
+    let cache: Arc<Mutex<HashMap<String, InvokeModelResult>>> =
+        Arc::default();
+    let agent = Agent::builder().build()?;
+    agent.add_middleware(InvokeModelStage::wrap(
+        move |context, next| {
+            let key = serde_json::to_string(&context.messages)
+                .unwrap_or_default();
+            if let Some(result) = cache
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+                .get(&key)
+                .cloned()
+            {
+                return StageStream::from_result(Ok(result));
+            }
+            let cache = Arc::clone(&cache);
+            next.call(context).map_result(move |result| async move {
+                if let Ok(value) = &result {
+                    cache
+                        .lock()
+                        .unwrap_or_else(PoisonError::into_inner)
+                        .insert(key, value.clone());
+                }
+                result
+            })
+        },
+    ));
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
 ## Routing a call to a different model
 
 The model on the context is per-call and replaceable. Swap it in an Input handler to route a single call to a different model without touching agent state. The model you set also drives the model ID recorded on the call’s trace span. This routes oversized requests to a larger-context model:
@@ -289,6 +474,40 @@ agent.addMiddleware(InvokeModelStage.Input, (context) =>
 )
 ```
 (( /tab "TypeScript" ))
+
+(( tab "Rust" ))
+```rust
+use std::sync::Arc;
+
+use strands::models::Model;
+use strands::models::bedrock::BedrockModel;
+use strands::Agent;
+use strands::middleware::InvokeModelStage;
+
+fn agent() -> strands::Result<Agent> {
+    let large: Arc<dyn Model> = Arc::new(
+        BedrockModel::builder()
+            .model_id("global.anthropic.claude-sonnet-4-6")
+            .build(),
+    );
+    let agent = Agent::builder().build()?;
+    agent.add_middleware(InvokeModelStage::input(
+        move |mut context| {
+            let large = Arc::clone(&large);
+            async move {
+                if context.projected_input_tokens.unwrap_or_default()
+                    > 50_000
+                {
+                    context.model = large;
+                }
+                Ok(context)
+            }
+        },
+    ));
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
 
 ## Gating tool execution on human approval
 
@@ -345,13 +564,66 @@ agent.addMiddleware(ExecuteToolStage, async function* (context, next) {
 ```
 (( /tab "TypeScript" ))
 
+(( tab "Rust" ))
+```rust
+use serde_json::json;
+use strands::Agent;
+use strands::middleware::{
+    ExecuteToolResult,
+    ExecuteToolStage,
+    StageStream,
+};
+use strands::{
+    InterruptParams,
+    ToolResultBlock,
+    ToolResultContent,
+};
+
+fn agent() -> strands::Result<Agent> {
+    let agent = Agent::builder().build()?;
+    agent.add_middleware(ExecuteToolStage::wrap(
+        |context, next| {
+            let reason =
+                format!("Run {}?", context.tool_use.name);
+            let approval = context.interrupt(
+                InterruptParams::new("approve_tool")
+                    .with_reason(reason),
+            );
+            match approval {
+                Ok(answer)
+                    if answer.response == json!("approved") =>
+                {
+                    next.call(context)
+                }
+                Ok(_) => {
+                    let result = ToolResultBlock::error(
+                        context.tool_use.tool_use_id,
+                        vec![ToolResultContent::text(
+                            "Denied by reviewer",
+                        )],
+                    );
+                    StageStream::from_result(Ok(
+                        ExecuteToolResult::new(result),
+                    ))
+                }
+                Err(error) => {
+                    StageStream::from_result(Err(error.into()))
+                }
+            }
+        },
+    ));
+    Ok(agent)
+}
+```
+(( /tab "Rust" ))
+
 ## How middleware relates to hooks
 
 Middleware and [hooks](/docs/user-guide/sdk/agents/hooks/index.md) both extend a running agent, and both can fire on the same stage. The difference is where they sit: hooks fire outside the middleware chain, wrapping it, and they work differently:
 
 -   **Hooks always fire, even when middleware short-circuits.** A cache that returns without calling `next` still triggers the Before and After hooks for that stage, so anything counting calls sees the attempt.
 -   **A retry produces one hook pair, not many.** Middleware that calls `next` three times is invisible to hooks, which only see the outermost call and result. If you need per-attempt observability, put that logic in middleware, not a hook.
--   **Hooks change agent state; middleware changes the call.** To give one model call a different system prompt from a hook, you set `agent.system_prompt``agent.systemPrompt` and restore it afterward. Middleware passes a modified context to `next`, and the agent’s own state is never touched.
+-   **Hooks change agent state; middleware changes the call.** To give one model call a different system prompt from a hook, you set `agent.system_prompt``agent.systemPrompt``agent.set_system_prompt()` and restore it afterward. Middleware passes a modified context to `next`, and the agent’s own state is never touched.
 
 Trace spans record post-middleware state: the model-invoke span captures the messages, system prompt, and model the call actually used, reflecting every transformation middleware applied on the way in.
 
@@ -381,3 +653,9 @@ Trace spans record post-middleware state: the model-invoke span captures the mes
 
 - [harness-sdk/strands-ts/src/middleware/stages.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/middleware/stages.ts)
 - [harness-sdk/strands-ts/src/middleware/registry.ts](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/middleware/registry.ts)
+
+### Rust
+
+- [harness-sdk/strands-rs/strands/src/middleware/stages.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/middleware/stages.rs)
+- [harness-sdk/strands-rs/strands/src/middleware/registry.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/middleware/registry.rs)
+- [harness-sdk/strands-rs/strands/src/middleware/types.rs](https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/middleware/types.rs)

@@ -4,9 +4,9 @@ This guide uses [Amazon EKS Auto Mode](https://aws.amazon.com/eks/auto-mode), wh
 
 This guide discusses EKS integration at a high level. For a complete example project deploying to EKS, see the [`deploy_to_eks` sample project on GitHub](https://github.com/strands-agents/harness-sdk/tree/main/site/docs/examples/deploy_to_eks).
 
-## Creating Your Agent in Python
+## Creating your agent
 
-The core of your EKS deployment is a containerized FastAPI application that hosts your Strands Agents SDK agent. This Python application initializes your agent and processes incoming HTTP requests.
+The core of your EKS deployment is a containerized FastAPI application that hosts your Strands Agents SDK agent. It initializes your agent and processes incoming HTTP requests.
 
 The FastAPI application follows these steps:
 
@@ -70,7 +70,7 @@ async def get_weather(request: PromptRequest):
 
 Stream the response to send content to the client as the agent produces it, rather than waiting for the full answer. This matters most for long responses, where the wait to first token is otherwise noticeable.
 
-Python web-servers commonly implement streaming through the use of iterators, and the Strands Agents SDK facilitates response streaming via the `stream_async(prompt)` function:
+Web servers commonly implement streaming with iterators. The Strands Agents SDK provides response streaming through `stream_async(prompt)`:
 
 ```python
 async def run_weather_agent_and_stream_response(prompt: str):
@@ -147,8 +147,7 @@ CMD ["uvicorn", "app:app", "--host", "0.0.0.0", "--port", "8000", "--workers", "
 
 ## Infrastructure
 
-To deploy our containerized agent to EKS, we will first need to provision an EKS Auto Mode cluster, define IAM role and policies, associate them with a Kubernetes Service Account and package & deploy our Agent using Helm.  
-Helm packages and deploys application to Kubernetes and EKS, Helm enables deployment to different environments, define version control, updates, and consistent deployments across EKS clusters.
+To deploy our containerized agent to EKS, we will first need to provision an EKS Auto Mode cluster, define IAM role and policies, associate them with a Kubernetes Service Account and package & deploy our Agent using Helm. Helm packages and deploys application to Kubernetes and EKS, Helm enables deployment to different environments, define version control, updates, and consistent deployments across EKS clusters.
 
 Follow the full example [`deploy_to_eks` sample project on GitHub](https://github.com/strands-agents/harness-sdk/tree/main/site/docs/examples/deploy_to_eks):
 
@@ -193,9 +192,9 @@ curl -X POST \
 
 ## Summary
 
-The above steps covered:
+The steps above covered:
 
--   Creating a FastAPI application that hosts your Strands Agents SDK agent
+-   Creating an HTTP application that hosts your Strands Agents SDK agent
 -   Containerizing your application with Podman or Docker
 -   Creating the infrastructure to deploy to EKS Auto Mode
 -   Deploying the agent and infrastructure to EKS Auto Mode
@@ -212,7 +211,7 @@ Possible follow-up tasks would be to:
 
 ## Complete Example
 
-For the complete example code, including all files and configurations, see the [`deploy_to_eks` sample project on GitHub](https://github.com/strands-agents/harness-sdk/tree/main/site/docs/examples/deploy_to_eks)
+For all files and configurations, see the [`deploy_to_eks` sample project on GitHub](https://github.com/strands-agents/harness-sdk/tree/main/site/docs/examples/deploy_to_eks).
 
 ## Related Resources
 
