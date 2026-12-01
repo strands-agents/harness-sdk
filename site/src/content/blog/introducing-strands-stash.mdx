@@ -124,7 +124,7 @@ Stash does not require an external source. It starts with local notes created du
 
 From there, you can connect compatible local or remote MCP servers. Stash stores their tool schemas and supported results as files within configured limits, then returns bounded previews for large results.
 
-Memory providers connect through direct and plugin-based integrations. **Amazon Bedrock AgentCore Memory** connects directly and makes permitted durable memory available through the same workspace. Write-back is optional where the provider supports it.
+Memory providers connect through direct and plugin-based integrations. **AgentCore Memory** connects directly, while **Hindsight AI** connects through the Stash plugin SDK. Both make permitted durable memory available through the same workspace. Write-back is optional where the provider supports it.
 
 Provider plugins can connect additional memory services, knowledge graphs, and stores. Each plugin defines how the agent searches the source and how results appear in the workspace.
 
