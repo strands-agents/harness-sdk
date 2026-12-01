@@ -45,6 +45,15 @@ describe('shared model info data', () => {
     expect(lookupModel('arn:aws:bedrock:us-west-2:123:inference-profile/global.anthropic.claude-opus-5-5')).toBe(entry)
   })
 
+  it('resolves every spelling of a dotted version id to its one entry', () => {
+    const entry = lookupModel('amazon.ergo-1.0')
+    expect(entry?.limits).toEqual({ contextWindow: 1_048_568, maxOutputTokens: 131_072 })
+    expect(entry?.capabilities?.promptCaching).toBe('auto')
+    expect(lookupModel('us.amazon.ergo-1.0')).toBe(entry)
+    expect(lookupModel('global.amazon.ergo-1.0')).toBe(entry)
+    expect(lookupModel('arn:aws:bedrock:us-east-1:123:inference-profile/us.amazon.ergo-1.0')).toBe(entry)
+  })
+
   it('resolves a dated snapshot to the undated model', () => {
     expect(lookupModel('anthropic.claude-opus-5-5-20260401-v1:0')).toBe(lookupModel('claude-opus-5-5'))
     expect(lookupModel('claude-haiku-4-5@20251001')).toBe(lookupModel('claude-haiku-4-5'))

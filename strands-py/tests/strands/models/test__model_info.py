@@ -137,6 +137,17 @@ def test_lookup_model_resolves_every_spelling_of_a_model_to_its_one_entry():
     assert lookup_model("arn:aws:bedrock:us-west-2:123:inference-profile/global.anthropic.claude-opus-5-5") is exp_entry
 
 
+def test_lookup_model_resolves_every_spelling_of_a_dotted_version_id_to_its_one_entry():
+    exp_entry = lookup_model("amazon.ergo-1.0")
+
+    assert exp_entry.limits.context_window == 1_048_568
+    assert exp_entry.limits.max_output_tokens == 131_072
+    assert exp_entry.capabilities.prompt_caching == "auto"
+    assert lookup_model("us.amazon.ergo-1.0") is exp_entry
+    assert lookup_model("global.amazon.ergo-1.0") is exp_entry
+    assert lookup_model("arn:aws:bedrock:us-east-1:123:inference-profile/us.amazon.ergo-1.0") is exp_entry
+
+
 def test_lookup_model_resolves_a_dated_snapshot_to_the_undated_model():
     assert lookup_model("anthropic.claude-opus-5-5-20260401-v1:0") is lookup_model("claude-opus-5-5")
     assert lookup_model("claude-haiku-4-5@20251001") is lookup_model("claude-haiku-4-5")
