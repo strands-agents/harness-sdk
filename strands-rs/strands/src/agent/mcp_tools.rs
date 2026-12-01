@@ -6,6 +6,7 @@ use crate::tools::ToolRegistry;
 
 #[cfg(feature = "mcp")]
 mod enabled {
+    use std::collections::HashSet;
     use std::sync::{Arc, Mutex, PoisonError};
 
     use super::{Result, SourceParts, ToolRegistry};
@@ -27,6 +28,8 @@ mod enabled {
         /// Per client, the tools it has registered. A client's own list of old names includes
         /// tools the registry skipped, so a refresh removes what was registered instead.
         registered: Mutex<Vec<Vec<Arc<dyn Tool>>>>,
+        /// The names registered before the clients' tools, which a refresh places its tools after.
+        pre_mcp_names: HashSet<String>,
     }
 
     impl McpTools {
@@ -37,18 +40,15 @@ mod enabled {
             }
         }
 
-        /// Lists every client's tools into the registry and follows their list changes
-        /// (`initialize`).
+        /// Lists every client's tools into the registry, in the configured client order, and
+        /// follows their list changes (`initialize`). The change callbacks are installed before
+        /// the listings start, so a change reported while another client still lists is kept.
         pub(crate) async fn initialize(&mut self, registry: &mut ToolRegistry) -> Result<()> {
             if self.initialized {
                 return Ok(());
             }
-            let listed = futures::future::try_join_all(self.clients.iter().map(McpClient::list_tools)).await?;
-            let mut registered = Vec::with_capacity(self.clients.len());
-            for (index, (client, tools)) in self.clients.iter().zip(listed).enumerate() {
-                let tools = shared(tools);
-                registry.add(tools.clone())?;
-                registered.push(tools);
+            self.changes.lock().unwrap_or_else(PoisonError::into_inner).clear();
+            for (index, client) in self.clients.iter().enumerate() {
                 let changes = Arc::downgrade(&self.changes);
                 client.set_on_tools_changed(Some(ToolsChangedCallback::new(move |_old_names, new_tools| {
                     let Some(changes) = changes.upgrade() else {
@@ -59,6 +59,14 @@ mod enabled {
                         .unwrap_or_else(PoisonError::into_inner)
                         .push((index, new_tools));
                 })));
+            }
+            self.pre_mcp_names = registry.list().iter().map(|tool| tool.name().to_owned()).collect();
+            let listed = futures::future::try_join_all(self.clients.iter().map(McpClient::list_tools)).await?;
+            let mut registered = Vec::with_capacity(self.clients.len());
+            for tools in listed {
+                let tools = shared(tools);
+                registry.add(tools.clone())?;
+                registered.push(tools);
             }
             *self.registered.get_mut().unwrap_or_else(PoisonError::into_inner) = registered;
             self.initialized = true;
@@ -72,11 +80,12 @@ mod enabled {
             let changes = std::mem::take(&mut *self.changes.lock().unwrap_or_else(PoisonError::into_inner));
             let mut registered = self.registered.lock().unwrap_or_else(PoisonError::into_inner);
             for (index, new_tools) in changes {
+                let anchor = insert_anchor(registry, index, &registered, &self.pre_mcp_names);
                 let (Some(client), Some(current)) = (self.clients.get(index), registered.get_mut(index)) else {
                     continue;
                 };
                 let refreshed = shared(new_tools);
-                let skipped = registry.swap(current, refreshed.clone());
+                let skipped = registry.swap(current, refreshed.clone(), anchor.as_ref());
                 for (tool, error) in &skipped {
                     tracing::warn!(
                         "client=<{}>, tool_name=<{}>, error=<{error}> | skipping refreshed mcp tool",
@@ -90,6 +99,23 @@ mod enabled {
                     .collect();
             }
         }
+    }
+
+    /// The first registered tool a client's tools go before when it has none registered: the
+    /// first tool that belongs to a later client or was registered after the clients' tools.
+    fn insert_anchor(
+        registry: &ToolRegistry,
+        index: usize,
+        registered: &[Vec<Arc<dyn Tool>>],
+        pre_mcp_names: &HashSet<String>,
+    ) -> Option<Arc<dyn Tool>> {
+        let owned = |clients: &[Vec<Arc<dyn Tool>>], tool: &Arc<dyn Tool>| {
+            clients.iter().flatten().any(|owned| Arc::ptr_eq(owned, tool))
+        };
+        registry.list().into_iter().find(|tool| {
+            let earlier = registered.get(..index).unwrap_or_default();
+            !owned(earlier, tool) && (owned(registered, tool) || !pre_mcp_names.contains(tool.name()))
+        })
     }
 
     fn shared(tools: Vec<McpTool>) -> Vec<Arc<dyn Tool>> {

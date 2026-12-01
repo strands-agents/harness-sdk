@@ -3,6 +3,8 @@
 
 #[cfg(feature = "otel")]
 use opentelemetry::trace::TraceContextExt as _;
+use std::time::Duration;
+
 use rmcp::model::Tool as ServerTool;
 
 use super::*;
@@ -128,6 +130,137 @@ async fn keeps_the_other_source_tool_on_the_next_refresh_though_the_client_repor
     ));
     assert!(agent.tool_registry().get("tool_a").is_none());
     assert_eq!(agent.tool_registry().get("tool_d").unwrap().description(), "MCP tool_d");
+}
+
+fn mcp_agent(clients: [&McpClient; 2], turns: usize) -> Agent {
+    let model = (0..turns).fold(MockModel::new(), |model, _| model.with_turn("done"));
+    Agent::builder()
+        .model(model)
+        .tools(crate::tool_list![
+            crate::test_support::MockTool::new("local_tool"),
+            clients[0].clone(),
+            clients[1].clone()
+        ])
+        .context_manager(crate::context_manager::ContextManagerStrategy::Auto)
+        .printer(false)
+        .build()
+        .unwrap()
+}
+
+#[tokio::test]
+async fn registers_clients_in_configured_order_when_the_listings_finish_out_of_order() {
+    let (server_a, server_b) = (
+        TestServer::with_tools(vec![tool("a_tool", "A")]),
+        TestServer::with_tools(vec![tool("b_tool", "B")]),
+    );
+    server_a.set_list_delay(Duration::from_millis(200));
+    let (client_a, client_b) = (
+        client_with(server_a, McpClientOptions::default()),
+        client_with(server_b, McpClientOptions::default()),
+    );
+    let mut agent = mcp_agent([&client_a, &client_b], 0);
+
+    agent.initialize().await.unwrap();
+
+    assert_eq!(
+        tool_names(&agent),
+        ["local_tool", "a_tool", "b_tool", "retrieve_context"]
+    );
+}
+
+#[tokio::test]
+async fn keeps_a_refresh_that_arrives_while_another_client_is_still_listing_tools() {
+    let (server_a, server_b) = (
+        TestServer::with_tools(vec![tool("a_tool", "A")]),
+        TestServer::with_tools(vec![tool("b_old", "B")]),
+    );
+    server_a.set_list_delay(Duration::from_millis(500));
+    let (client_a, client_b) = (
+        client_with(server_a.clone(), McpClientOptions::default()),
+        client_with(server_b.clone(), McpClientOptions::default()),
+    );
+    let mut agent = mcp_agent([&client_a, &client_b], 1);
+    let refresh_b = async {
+        while server_b.lists() == 0 {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+        server_b.set_tools(vec![tool("b_new", "B")]);
+        client_b.handle_tools_changed().await;
+        assert_eq!(server_a.lists(), 1, "client A is still listing");
+    };
+
+    let (initialized, ()) = tokio::join!(agent.initialize(), refresh_b);
+    initialized.unwrap();
+    agent.invoke("hi").await.unwrap();
+
+    assert_eq!(
+        tool_names(&agent),
+        ["local_tool", "a_tool", "b_new", "retrieve_context"]
+    );
+}
+
+#[tokio::test]
+async fn keeps_refreshed_tools_in_their_client_slot() {
+    let (server_a, server_b) = (
+        TestServer::with_tools(vec![tool("a_tool", "A")]),
+        TestServer::with_tools(vec![tool("b_tool", "B")]),
+    );
+    let (client_a, client_b) = (
+        client_with(server_a.clone(), McpClientOptions::default()),
+        client_with(server_b, McpClientOptions::default()),
+    );
+    let mut agent = mcp_agent([&client_a, &client_b], 2);
+    agent.initialize().await.unwrap();
+
+    refresh(&mut agent, &server_a, &client_a, vec![tool("a_tool", "A2")]).await;
+    assert_eq!(
+        tool_names(&agent),
+        ["local_tool", "a_tool", "b_tool", "retrieve_context"]
+    );
+
+    refresh(
+        &mut agent,
+        &server_a,
+        &client_a,
+        vec![tool("a_one", "1"), tool("a_two", "2")],
+    )
+    .await;
+    assert_eq!(
+        tool_names(&agent),
+        ["local_tool", "a_one", "a_two", "b_tool", "retrieve_context"]
+    );
+}
+
+#[tokio::test]
+async fn inserts_tools_from_initially_empty_clients_in_configured_order() {
+    let (server_a, server_b) = (TestServer::with_tools(vec![]), TestServer::with_tools(vec![]));
+    let (client_a, client_b) = (
+        client_with(server_a.clone(), McpClientOptions::default()),
+        client_with(server_b.clone(), McpClientOptions::default()),
+    );
+    let mut agent = mcp_agent([&client_a, &client_b], 3);
+    agent.initialize().await.unwrap();
+    agent
+        .tool_registry_mut()
+        .add_or_replace(crate::test_support::MockTool::new("local_tool"))
+        .unwrap();
+
+    refresh(&mut agent, &server_b, &client_b, vec![tool("b_tool", "B")]).await;
+    assert_eq!(tool_names(&agent), ["local_tool", "b_tool", "retrieve_context"]);
+
+    refresh(&mut agent, &server_a, &client_a, vec![tool("a_tool", "A")]).await;
+    assert_eq!(
+        tool_names(&agent),
+        ["local_tool", "a_tool", "b_tool", "retrieve_context"]
+    );
+
+    server_a.set_tools(vec![]);
+    client_a.handle_tools_changed().await;
+    refresh(&mut agent, &server_a, &client_a, vec![tool("a_next", "A")]).await;
+    assert_eq!(
+        tool_names(&agent),
+        ["local_tool", "a_next", "b_tool", "retrieve_context"]
+    );
 }
 
 /// The trace context an MCP tool call carries in an agent run is the `execute_tool` span's.

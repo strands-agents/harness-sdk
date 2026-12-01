@@ -55,12 +55,15 @@ impl ToolRegistry {
         Ok(())
     }
 
-    /// Swaps one source's tools for its new list in a single step. Each new tool is checked
-    /// against the registry without `current` and against the new tools before it; a tool that
-    /// fails the check is skipped, so another source's tool with the same name stays registered.
+    /// Swaps one source's tools for its new list in a single step, keeping the source's
+    /// position. Each new tool is checked against the registry without `current` and against the
+    /// new tools before it; a tool that fails the check is skipped, so another source's tool with
+    /// the same name stays registered.
     ///
-    /// A tool in `current` that is not the one registered under its name is left alone. Returns
-    /// the tools of `next` that were skipped, each with the reason.
+    /// A tool in `current` that is not the one registered under its name is left alone. The new
+    /// tools take the place of the first removed one; when none was removed they go before
+    /// `insert_before` if it is registered, else at the end. Returns the tools of `next` that
+    /// were skipped, each with the reason.
     #[cfg_attr(
         not(feature = "mcp"),
         allow(dead_code, reason = "only MCP tool refreshes swap tools")
@@ -69,26 +72,35 @@ impl ToolRegistry {
         &mut self,
         current: &[Arc<dyn Tool>],
         next: Vec<Arc<dyn Tool>>,
+        insert_before: Option<&Arc<dyn Tool>>,
     ) -> Vec<(Arc<dyn Tool>, ToolValidationError)> {
-        let mut tools = self.tools.clone();
+        let mut remaining = self.tools.clone();
+        let mut insert_at = None;
         for tool in current {
-            if tools
-                .get(tool.name())
-                .is_some_and(|registered| Arc::ptr_eq(registered, tool))
-            {
-                tools.shift_remove(tool.name());
+            if let Some(index) = registered_index(&remaining, tool) {
+                remaining.shift_remove_index(index);
+                insert_at = Some(insert_at.map_or(index, |at: usize| at.min(index)));
             }
         }
+        let insert_at = insert_at
+            .or_else(|| insert_before.and_then(|anchor| registered_index(&remaining, anchor)))
+            .unwrap_or(remaining.len());
+        let mut checked = remaining.clone();
+        let mut accepted = Vec::new();
         let mut skipped = Vec::new();
         for tool in next {
-            match validate_new_tool(tool.as_ref(), &tools) {
+            match validate_new_tool(tool.as_ref(), &checked) {
                 Ok(()) => {
-                    tools.insert(tool.name().to_owned(), tool);
+                    checked.insert(tool.name().to_owned(), tool.clone());
+                    accepted.push(tool);
                 }
                 Err(error) => skipped.push((tool, error)),
             }
         }
-        self.tools = tools;
+        let tail = remaining.split_off(insert_at);
+        remaining.extend(accepted.into_iter().map(|tool| (tool.name().to_owned(), tool)));
+        remaining.extend(tail);
+        self.tools = remaining;
         skipped
     }
 
@@ -190,6 +202,12 @@ impl ToolRegistry {
     pub fn is_empty(&self) -> bool {
         self.tools.is_empty()
     }
+}
+
+/// The index of `tool` in `tools` when it is the tool registered under its name.
+fn registered_index(tools: &IndexMap<String, Arc<dyn Tool>>, tool: &Arc<dyn Tool>) -> Option<usize> {
+    let (index, _, registered) = tools.get_full(tool.name())?;
+    Arc::ptr_eq(registered, tool).then_some(index)
 }
 
 fn validate_new_tool(tool: &dyn Tool, tools: &IndexMap<String, Arc<dyn Tool>>) -> Result<(), ToolValidationError> {

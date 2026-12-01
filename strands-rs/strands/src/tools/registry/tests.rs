@@ -139,20 +139,33 @@ fn ptr_eq_all(left: &[Arc<dyn Tool>], right: &[Arc<dyn Tool>]) -> bool {
 }
 
 #[test]
-fn replaces_the_current_tools_with_the_next_ones_and_keeps_every_other_tool() {
+fn replaces_the_current_tools_in_place_and_keeps_every_other_tool() {
     let mut registry = ToolRegistry::new();
-    let other = tool("other");
+    let (before, after) = (tool("before"), tool("after"));
     let (old_a, old_b) = (tool("tool-a"), tool("tool-b"));
     let (new_b, new_c) = (tool("tool-b"), tool("tool-c"));
-    registry.add(vec![other.clone(), old_a.clone(), old_b.clone()]).unwrap();
+    registry
+        .add(vec![before.clone(), old_a.clone(), old_b.clone(), after.clone()])
+        .unwrap();
 
     assert!(
         registry
-            .swap(&[old_a, old_b], vec![new_b.clone(), new_c.clone()])
+            .swap(&[old_a, old_b], vec![new_b.clone(), new_c.clone()], None)
             .is_empty()
     );
 
-    assert!(ptr_eq_all(&registry.list(), &[other, new_b, new_c]));
+    assert!(ptr_eq_all(&registry.list(), &[before, new_b, new_c, after]));
+}
+
+#[test]
+fn inserts_new_tools_before_an_anchor_when_no_current_tools_remain() {
+    let mut registry = ToolRegistry::new();
+    let (before, after, next) = (tool("before"), tool("after"), tool("next"));
+    registry.add(vec![before.clone(), after.clone()]).unwrap();
+
+    assert!(registry.swap(&[], vec![next.clone()], Some(&after)).is_empty());
+
+    assert!(ptr_eq_all(&registry.list(), &[before, next, after]));
 }
 
 #[test]
@@ -170,7 +183,7 @@ fn skips_a_next_tool_that_fails_validation_and_registers_the_rest() {
         registry.add(others.to_vec()).unwrap();
         registry.add(current.clone()).unwrap();
 
-        let skipped = registry.swap(&[current], vec![rejected.clone(), kept.clone()]);
+        let skipped = registry.swap(&[current], vec![rejected.clone(), kept.clone()], None);
 
         assert_eq!(skipped.len(), 1, "{name}");
         assert!(Arc::ptr_eq(&skipped[0].0, &rejected));
@@ -187,7 +200,7 @@ fn skips_a_next_tool_whose_name_an_earlier_next_tool_took() {
     let mut registry = ToolRegistry::new();
     let (first, second) = (tool("tool-a"), tool("tool-a"));
 
-    let skipped = registry.swap(&[], vec![first.clone(), second.clone()]);
+    let skipped = registry.swap(&[], vec![first.clone(), second.clone()], None);
 
     assert_eq!(skipped.len(), 1);
     assert!(Arc::ptr_eq(&skipped[0].0, &second));
@@ -200,7 +213,7 @@ fn leaves_a_tool_registered_under_a_current_name_by_another_source() {
     let other = tool("tool-a");
     registry.add(other.clone()).unwrap();
 
-    registry.swap(&[tool("tool-a")], Vec::new());
+    registry.swap(&[tool("tool-a")], Vec::new(), None);
 
     assert!(Arc::ptr_eq(registry.get("tool-a").unwrap(), &other));
 }
