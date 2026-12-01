@@ -173,8 +173,9 @@ class TestMarkTurnOpener:
 
         assert mark_turn_opener([pinned])[0]["metadata"] == {"custom": {"pinned": True, "turn_opener": True}}
 
-    def test_marks_a_message_whose_metadata_is_none(self):
-        message = Message(role="user", content=[ContentBlock(text=TASK)], metadata=None)  # type: ignore[typeddict-item]
+    @pytest.mark.parametrize("metadata", [None, {"custom": None}], ids=["metadata", "custom"])
+    def test_marks_a_message_whose_metadata_is_none(self, metadata):
+        message = Message(role="user", content=[ContentBlock(text=TASK)], metadata=metadata)  # type: ignore[typeddict-item]
 
         assert is_turn_opener(mark_turn_opener([message])[0])
 
@@ -393,9 +394,17 @@ class TestEmergencyTruncateKeepsTheCurrentRequest:
         assert "t1" not in _tool_use_ids(messages)
         assert opener in messages
 
+    @pytest.mark.parametrize(
+        "build",
+        [
+            lambda: [*_after_greeting_summary(tool_steps=0), _text("assistant", "Reading the files now.")],
+            lambda: _after_greeting_summary(tool_steps=1),
+        ],
+        ids=["one-reply-left", "final-tool-result"],
+    )
     @pytest.mark.asyncio
-    async def test_warns_when_too_little_is_left_besides_the_request(self, caplog):
-        messages = [*_after_greeting_summary(tool_steps=0), _text("assistant", "Reading the files now.")]
+    async def test_warns_on_an_overflow_it_cannot_reduce_without_the_request(self, build, caplog):
+        messages = build()
         before = list(messages)
         context = ContextState(messages=messages, agent=make_agent(messages), utilization=1.1, overflow=True)
 
@@ -404,8 +413,8 @@ class TestEmergencyTruncateKeepsTheCurrentRequest:
 
         assert messages == before
         assert [record.getMessage() for record in caplog.records] == [
-            "opener_index=<2>, removable=<1> | too little is left to remove besides the current request, its tool "
-            "partner and earlier placeholders | keeping the request"
+            "opener_index=<2> | nothing is left to remove besides the current request, the last message and earlier "
+            "placeholders | keeping the request"
         ]
 
 

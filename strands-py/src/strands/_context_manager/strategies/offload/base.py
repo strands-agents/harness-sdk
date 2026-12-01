@@ -393,6 +393,19 @@ class EmergencyTruncateStrategy:
                 return False
 
         opener = current_turn_opener(messages)
+        if await self._truncate(context, opener):
+            return True
+        if context.overflow and opener is not None:
+            logger.warning(
+                "opener_index=<%s> | nothing is left to remove besides the current request, the last message"
+                " and earlier placeholders | keeping the request",
+                opener,
+            )
+        return False
+
+    async def _truncate(self, context: ContextState, opener: int | None) -> bool:
+        """Elide the oldest fifth of the messages, keeping message 0, the ``opener`` and the last message."""
+        messages = context.messages
         remove_count = max(1, int(len(messages[1:]) * _EMERGENCY_REMOVAL_RATIO))
         # With an opener kept, a message of only placeholders would come back as a fresh marker, so it is skipped.
         removable = [
@@ -403,13 +416,6 @@ class EmergencyTruncateStrategy:
             and not _pairs_with_opener(messages, index, opener)
             and (opener is None or not all(is_offloaded(block) for block in message["content"]))
         ]
-        if len(removable) <= remove_count and opener is not None:
-            logger.warning(
-                "opener_index=<%s>, removable=<%s> | too little is left to remove besides the current request,"
-                " its tool partner and earlier placeholders | keeping the request",
-                opener,
-                len(removable),
-            )
         if len(removable) <= remove_count:
             return False
         # Cut just before an assistant message, which holds no tool result to orphan and never merges into message 0.
@@ -452,7 +458,7 @@ def _is_request(message: Message) -> bool:
 def is_turn_opener(message: Message) -> bool:
     """Whether ``message`` is a user message marked as the opener of a turn."""
     metadata = message.get("metadata") or {}
-    return metadata.get("custom", {}).get(TURN_OPENER_KEY) is True
+    return (metadata.get("custom") or {}).get(TURN_OPENER_KEY) is True
 
 
 def mark_turn_opener(messages: Messages) -> Messages:
@@ -460,14 +466,15 @@ def mark_turn_opener(messages: Messages) -> Messages:
 
     The marked message is a copy, so a message the caller passed in is left unchanged. Messages the SDK adds later
     in the turn, such as a structured output prompt, are not marked, and per-call injected text never enters the
-    history, so the mark always names the caller's request.
+    history. A prompt an ``AfterInvocationEvent.resume`` adds goes through ``BeforeInvocationEvent`` again,
+    so it takes the mark.
     """
     for index in range(len(messages) - 1, -1, -1):
         message = messages[index]
         if _is_request(message):
             metadata = message.get("metadata") or {}
             marked = Message(**message)
-            marked["metadata"] = {**metadata, "custom": {**metadata.get("custom", {}), TURN_OPENER_KEY: True}}
+            marked["metadata"] = {**metadata, "custom": {**(metadata.get("custom") or {}), TURN_OPENER_KEY: True}}
             return [*messages[:index], marked, *messages[index + 1 :]]
     return messages
 
