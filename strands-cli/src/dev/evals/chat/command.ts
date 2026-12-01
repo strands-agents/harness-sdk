@@ -18,7 +18,7 @@ import {
   STRANDS_EVALS_SKILL,
 } from '../package.js'
 import type { DevWorkspace } from '../../workspace.js'
-import { startEvalsOptimizationWithDefaults, evalsDevChatPart as evalsAgentTools } from './agent-tools.js'
+import { startEvalsOptimizationWithFlags, evalsDevChatPart as evalsAgentTools } from './agent-tools.js'
 import {
   AUTO_OPTIMIZE_JOB,
   autoOptimizeJobs,
@@ -193,15 +193,31 @@ const targetWorkspace = (workspace: DevWorkspace, project: ImportedAgentProject)
   config: { ...workspace.config, language: project.language },
 })
 
+type AutoOptimizeParts = Partial<Pick<AutoOptimizeRunOptions, 'worker' | 'history' | 'now'>>
+
+/** What auto-optimize does when it is due: the same for the turns that make it due and for a backfill. */
+const autoOptimizeFor = (target: DevWorkspace, sessions: Sessions, parts: AutoOptimizeParts): AutoOptimizeRun =>
+  autoOptimizeRun({
+    workspace: target,
+    history: parts.history ?? evalsSessionHistory({ workspace: target, agent: () => ({}) }),
+    start: (experiment, flags, experimentTokens) =>
+      startEvalsOptimizationWithFlags(sessions, experiment, flags, experimentTokens),
+    ...parts,
+  })
+
 export const evalsDevChatPart = (
   workspace: DevWorkspace,
   project: ImportedAgentProject,
-  agent: () => EvalsAgentFacts
+  agent: () => EvalsAgentFacts,
+  autoOptimize: AutoOptimizeParts = {}
 ): DevChatPart => {
   const target = targetWorkspace(workspace, project)
+  const sessions: Sessions = () => evalsDevSessions({ workspace: target, agent })
+  const history = evalsSessionHistory({ workspace: target, agent })
   return evalsAgentTools({
-    sessions: () => evalsDevSessions({ workspace: target, agent }),
-    history: evalsSessionHistory({ workspace: target, agent }),
+    sessions,
+    history,
+    autoOptimize: autoOptimizeFor(target, sessions, { history, ...autoOptimize }),
   })
 }
 
@@ -211,7 +227,7 @@ export const evalsDevCommands = (
   project: ImportedAgentProject,
   agent: () => EvalsAgentFacts = () => ({}),
   settings?: () => EvalsDevSettings,
-  autoOptimize: Partial<Pick<AutoOptimizeRunOptions, 'worker' | 'history' | 'now'>> = {}
+  autoOptimize: AutoOptimizeParts = {}
 ): DevChatCommand[] => {
   const target = targetWorkspace(workspace, project)
   const sessions: Sessions = (context) =>
@@ -221,10 +237,8 @@ export const evalsDevCommands = (
       ...(settings ? { settings } : {}),
       ...(context ? { context } : {}),
     })
-  const auto = autoOptimizeRun({
-    workspace: target,
+  const auto = autoOptimizeFor(target, sessions, {
     history: evalsSessionHistory({ workspace: target, agent }),
-    start: (experiment) => startEvalsOptimizationWithDefaults(sessions, experiment),
     ...autoOptimize,
   })
   return [...EVALS_COMMANDS.map((make) => make(sessions, auto)), askCommand(sessions)]

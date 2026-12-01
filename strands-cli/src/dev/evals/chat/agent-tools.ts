@@ -7,6 +7,7 @@ import { AUTO_OPTIMIZE_MAX_TURNS, autoOptimizeCadence } from '../../../config/se
 import type { DevChatPart, DevChatTool } from '../../chat-extension.js'
 import { STRANDS_EVALS_OPTIMIZE_SKILL, STRANDS_EVALS_SKILL } from '../package.js'
 import { isGenerating, type CrashScore } from '../model.js'
+import type { AutoOptimizeCost, AutoOptimizeRun } from '../sessions/auto-optimize.js'
 import type {
   ExperimentSummary,
   Generation,
@@ -60,6 +61,8 @@ type Sessions = () => EvalsDevSessions
 interface EvalsDevChatHost {
   readonly sessions: Sessions
   readonly history: EvalsSessionHistory
+  /** What auto-optimize does when it is due, which a backfill starts at once. */
+  readonly autoOptimize?: AutoOptimizeRun
   /** Puts a run's waiting edits on the developer's screen. Says whether it had any to show. */
   readonly showReview?: (run: string) => boolean
   /** Picks a choice of the diff on the developer's screen in their place. Throws when that diff is not showing. */
@@ -408,9 +411,12 @@ const AUTO_OPTIMIZE_ON =
   'optimization on it with the defaults of its plan. Nobody is asked, and you are sent nothing and start nothing. ' +
   'Each one is a paid run. A new everyTurns starts the count at 0 after the turn that set it.'
 
-const autoOptimizeReport = async (sessions: Sessions): Promise<object> => {
+const NO_RECIPE = 'none: each automatic run takes the defaults of its plan, which tune only the instructions'
+
+const autoOptimizeReport = async (sessions: Sessions, history: EvalsSessionHistory): Promise<object> => {
   const { everyTurns, turnsSince, building, log } = await sessions().auto.status()
   const accept = sessions().settings()?.autoAcceptOptimizationResults ?? false
+  const recipe = await sessions().auto.recipe()
   return {
     autoOptimize:
       everyTurns === 0
@@ -426,19 +432,46 @@ const autoOptimizeReport = async (sessions: Sessions): Promise<object> => {
     autoAcceptOptimizationResults: accept
       ? 'on: the edits of a finished run are written to the agent source without a diff to answer'
       : 'off: the edits of a finished run show as a diff, and the developer applies or leaves each one',
+    recipe: recipe ? { flags: recipe.flags, approvedAt: recipe.approvedAt } : NO_RECIPE,
+    pastChats: await history.pastChats(),
     choices: { everyTurns: AUTO_OPTIMIZE_TURNS },
-    where: 'Both are in /settings, under Strands dev workspace.',
+    where: 'Both settings are in /settings, under Strands dev workspace. The recipe is strands-dev/auto-optimize.json.',
   }
 }
 
-const autoOptimizeTool = (sessions: Sessions): DevChatTool => ({
+const backfillReply = async (
+  sessions: Sessions,
+  history: EvalsSessionHistory,
+  backfill: boolean,
+  run: AutoOptimizeRun | undefined
+): Promise<string> => {
+  const { auto } = sessions()
+  if (!backfill) {
+    const skipped = await auto.skipPastChats(history)
+    return `skipped: the first run uses only the turns after the ${skipped} past chats.`
+  }
+  if (!run) throw new Error('This chat cannot start auto-optimize now. It starts after the next turns are counted.')
+  const chats = await history.pastChats()
+  if (!(await auto.startNow(run))) return 'not started: an optimization runs or its edits wait. Ask again when it is done.'
+  const every = auto.everyTurns()
+  const schedule = every > 0 ? `; the ${every} turns count from its end` : ''
+  return `started: a run on all ${chats} past chats goes on in the background${schedule}. It is paid.`
+}
+
+const autoOptimizeTool = (
+  sessions: Sessions,
+  history: EvalsSessionHistory,
+  run: AutoOptimizeRun | undefined
+): DevChatTool => ({
   name: 'strands_dev_auto_optimize',
   description:
-    'Read or change the two settings that make optimization automatic in this workspace. everyTurns starts an ' +
-    'optimization by itself every that many chat turns, from an experiment made of the chats of the developer with ' +
-    'this agent: what they mean by "optimize every 20 turns from my history". acceptResults writes the edits of a ' +
-    'finished run to the agent source without showing them. With no input it reads both. Change one only when the ' +
-    'developer asks for that change, after you said that each automatic run is paid.',
+    'Read or change how optimization runs by itself in this workspace. everyTurns starts an optimization every ' +
+    'that many chat turns, from an experiment made of only the chat turns since the last one: what the developer ' +
+    'means by "optimize every 20 turns from my history". flags is the recipe of every such run, the flags of ' +
+    'optimize run that the auto-optimize skill asks for. backfill true starts one run on every past chat now; ' +
+    'false counts the past chats as used. acceptResults writes the edits of a finished run to the agent source ' +
+    'without showing them. With no input it reads all of it. Change one only when the developer approved that ' +
+    'change, after you said what each automatic run may cost and that it is paid.',
   inputSchema: {
     type: 'object',
     properties: {
@@ -452,6 +485,15 @@ const autoOptimizeTool = (sessions: Sessions): DevChatTool => ({
         type: 'boolean',
         description: 'Whether the edits of a finished run are written without a diff to answer.',
       },
+      flags: {
+        type: 'array',
+        items: { type: 'string' },
+        description: 'The flags of optimize run for every automatic run, one argument per item. [] is the defaults.',
+      },
+      backfill: {
+        type: 'boolean',
+        description: 'true starts one run on every past chat now; false counts the past chats as used.',
+      },
     },
     additionalProperties: false,
   },
@@ -461,14 +503,23 @@ const autoOptimizeTool = (sessions: Sessions): DevChatTool => ({
     if (every !== undefined && every !== null && cadence === undefined)
       throw new Error(`everyTurns must be ${AUTO_OPTIMIZE_TURNS}.`)
     const accept = flag(input, 'acceptResults')
+    const flags = input.flags
+    if (flags !== undefined && flags !== null) {
+      if (!Array.isArray(flags) || !flags.every((item) => typeof item === 'string'))
+        throw new Error('flags must be a list of strings, one argument per item.')
+      await sessions().auto.saveRecipe(flags, validateAutoOptimizeFlags)
+    }
     if (cadence !== undefined || accept !== undefined)
       await sessions().setSettings({
         ...(cadence === undefined ? {} : { autoOptimize: cadence }),
         ...(accept === undefined ? {} : { autoAcceptOptimizationResults: accept }),
       })
     const stopped = await sessions().auto.settingChanged()
+    const backfill = flag(input, 'backfill')
+    const backfilled = backfill === undefined ? undefined : await backfillReply(sessions, history, backfill, run)
     return reply({
-      ...(await autoOptimizeReport(sessions)),
+      ...(await autoOptimizeReport(sessions, history)),
+      ...(backfilled ? { backfill: backfilled } : {}),
       ...(stopped
         ? {
             stopped: `The background agent that was making ${stopped} has stopped, and no optimization starts from it.`,
@@ -604,13 +655,22 @@ const objectiveFor = async (
   return picked
 }
 
+interface StartedOptimization extends AutoOptimizeCost {
+  readonly run: string
+}
+
+/** For auto-optimize: the run is its own, and the tokens of the experiment it made count with the run. */
+interface AutoOptimizeStart {
+  readonly experimentTokens?: number
+}
+
 // Plans a fresh run, applies the flags of the skill, and starts it without waiting.
 const startOptimization = async (
   sessions: Sessions,
   experiment: ExperimentSummary,
   settings: OptimizeFlagSettings,
-  fromAutoOptimize = false
-): Promise<string> => {
+  auto?: AutoOptimizeStart
+): Promise<StartedOptimization> => {
   const { optimize } = sessions()
   const iterations = budgetValue('--max-iterations', 'iterations', settings.iterations)
   const width = budgetValue('--proposals-per-iteration', 'width', settings.width)
@@ -646,19 +706,46 @@ const startOptimization = async (
   if (settings.split !== undefined) optimize.setSplit(settings.split)
   optimize.setPassed(settings.passed)
   const ready = optimize.snapshot()
-  const problem = ready.step === 'setup' ? (ready.plan.splitProblem ?? ready.plan.budgetProblem) : undefined
+  if (ready.step !== 'setup') throw new Error('The optimization did not start.')
+  const problem = ready.plan.splitProblem ?? ready.plan.budgetProblem
   if (problem) throw new Error(problem)
-  const started = optimize.start({ fromAutoOptimize })
+  const started = optimize.start(
+    auto
+      ? {
+          fromAutoOptimize: true,
+          ...(auto.experimentTokens === undefined ? {} : { experimentTokens: auto.experimentTokens }),
+        }
+      : {}
+  )
   if (started === undefined) throw new Error('The optimization did not start.')
-  return started
+  const tokens = ready.plan.usage?.tokens
+  return { run: started, rollouts: ready.plan.rollouts, ...(tokens ? { tokens } : {}) }
+}
+
+/** Throws the reason when a recipe's flags would not start an optimization as they are. */
+export const validateAutoOptimizeFlags = (flags: readonly string[]): void => {
+  const { ignored } = optimizeFlagSettings(flags)
+  if (ignored.length > 0) throw new Error(`strands dev sets these flags itself: ${ignored.join('; ')}.`)
 }
 
 /**
- * Starts the optimization of auto-optimize on the experiment it made, as the background tool does with no flags: the
- * defaults of its plan.
+ * Starts the optimization of auto-optimize on the experiment it made, with the flags of its recipe as the background
+ * tool takes them, and says what the run may cost.
  */
-export const startEvalsOptimizationWithDefaults = async (sessions: Sessions, experiment: string): Promise<string> =>
-  startOptimization(sessions, await findExperiment(sessions, experiment), optimizeFlagSettings([]), true)
+export const startEvalsOptimizationWithFlags = async (
+  sessions: Sessions,
+  experiment: string,
+  flags: readonly string[],
+  experimentTokens?: number
+): Promise<AutoOptimizeCost> => {
+  const { rollouts, tokens } = await startOptimization(
+    sessions,
+    await findExperiment(sessions, experiment),
+    optimizeFlagSettings(flags),
+    experimentTokens === undefined ? {} : { experimentTokens }
+  )
+  return { rollouts, ...(tokens ? { tokens } : {}) }
+}
 
 const caseNames = async (experiment: ExperimentSummary, names: readonly string[]): Promise<void> => {
   const { raw } = await readEvalsExperimentFile(experiment.path)
@@ -734,7 +821,7 @@ const backgroundTool = (sessions: Sessions): DevChatTool => ({
     const experiment = await findExperiment(sessions, name)
     if (command === 'optimize run') {
       const settings = optimizeFlagSettings(args)
-      const run = await startOptimization(sessions, experiment, settings)
+      const { run } = await startOptimization(sessions, experiment, settings)
       return started({ run, file: experiment.path }, settings.ignored)
     }
     const { cases, ignored } = runFlagCases(args)
@@ -1072,6 +1159,7 @@ const changesSection = (changes: readonly EvalsAppliedChange[]): string[] =>
 export const evalsDevChatPart = ({
   sessions,
   history,
+  autoOptimize,
   showReview = (run): boolean => showOptimizeReview(sessions(), run),
   answerReview = (answer): Promise<AnsweredOptimizeReview> => answerOptimizeReview(sessions(), answer),
   applyEdits = (named): Promise<AppliedOptimizeEdits> => applyOptimizeEdits(sessions(), named),
@@ -1089,7 +1177,7 @@ export const evalsDevChatPart = ({
     openFileTool(sessions),
     planTool(sessions),
     ...uiTools(() => sessions().ask),
-    autoOptimizeTool(sessions),
+    autoOptimizeTool(sessions, history, autoOptimize),
     reviewOptimizationTool(sessions, showReview),
     answerReviewTool(answerReview),
     applyTool(applyEdits),

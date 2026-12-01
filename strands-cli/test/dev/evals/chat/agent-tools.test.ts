@@ -24,6 +24,7 @@ import {
   EVALS_TEST_SHARES,
 } from '../../../../src/dev/evals/tuning/plan.js'
 import type { AutoOptimizeStatus } from '../../../../src/dev/evals/sessions/auto-optimize.js'
+import type { AutoOptimizeRecipe } from '../../../../src/dev/evals/sessions/auto-optimize-recipe.js'
 import type { AnsweredOptimizeReview, AppliedOptimizeEdits } from '../../../../src/dev/evals/sessions/review-run.js'
 import type { EvalsAppliedChange } from '../../../../src/dev/evals/sessions/optimize-session.js'
 import type { EvalsDevSessions } from '../../../../src/dev/evals/sessions/sessions.js'
@@ -145,6 +146,7 @@ const review = (): OptimizeReview => ({
 })
 
 const fakeSessions = () => {
+  const recipe: { saved: AutoOptimizeRecipe | undefined } = { saved: undefined }
   const experiments = {
     ...state<ExperimentsState>({ folder: '/w/strands-dev/experiments', generations: [] }),
     // The saved experiments that reload gives; a test sets them.
@@ -218,6 +220,15 @@ const fakeSessions = () => {
     auto: {
       status: vi.fn(async (): Promise<AutoOptimizeStatus> => ({ everyTurns: settings.autoOptimize, turnsSince: 3 })),
       settingChanged: vi.fn(async (): Promise<string | undefined> => undefined),
+      everyTurns: vi.fn((): number => settings.autoOptimize),
+      recipe: vi.fn(async (): Promise<AutoOptimizeRecipe | undefined> => recipe.saved),
+      saveRecipe: vi.fn(async (flags: readonly string[], validate: (flags: readonly string[]) => void) => {
+        validate(flags)
+        recipe.saved = { version: 1 as const, flags, approvedAt: '2026-12-01T15:00:00.000Z' }
+        return recipe.saved
+      }),
+      startNow: vi.fn(async (_run: unknown): Promise<boolean> => true),
+      skipPastChats: vi.fn(async (_history: unknown): Promise<number> => 12),
     },
     settings: vi.fn(() => settings),
     fileChanges: vi.fn((): string | undefined => undefined),
@@ -254,7 +265,11 @@ const setup = (changes: readonly EvalsAppliedChange[] = []) => {
     pastChats: vi.fn(async (): Promise<number> => 12),
     converter: vi.fn(async (): Promise<string> => 'Follow the session-converter skill below.'),
     unattendedConverter: vi.fn(async (): Promise<string> => 'Follow the session-converter skill on your own.'),
+    stageNewChats: vi.fn(async () => ({ chats: 0, used: {} })),
   }
+  const autoOptimize = vi.fn(async () => {
+    throw new Error('not in this test')
+  })
   const showReview = vi.fn((_run: string): boolean => true)
   const answerReview = vi.fn(
     async ({ run }: { run: string; edit: number; apply: boolean }): Promise<AnsweredOptimizeReview> => ({
@@ -272,6 +287,7 @@ const setup = (changes: readonly EvalsAppliedChange[] = []) => {
   const part = evalsDevChatPart({
     sessions: () => fake.sessions as unknown as EvalsDevSessions,
     history,
+    autoOptimize,
     showReview,
     answerReview,
     applyEdits,
@@ -279,7 +295,7 @@ const setup = (changes: readonly EvalsAppliedChange[] = []) => {
   const tool = (name: string): DevChatTool => part.tools.find((candidate) => candidate.name === name)!
   const call = async (name: string, input: Record<string, JSONValue> = {}): Promise<unknown> =>
     JSON.parse(await tool(name).run(input))
-  return { ...fake, part, tool, call, history, showReview, answerReview, applyEdits }
+  return { ...fake, part, tool, call, history, autoOptimize, showReview, answerReview, applyEdits }
 }
 
 /** Saves refunds with two cases as a file, for the tools that read it. */
@@ -1294,10 +1310,66 @@ describe('dev chat tool errors and states', () => {
         autoOptimize: { everyTurns: 0, state: 'off: an optimization starts only when the developer asks for one' },
         autoAcceptOptimizationResults:
           'off: the edits of a finished run show as a diff, and the developer applies or leaves each one',
+        recipe: 'none: each automatic run takes the defaults of its plan, which tune only the instructions',
+        pastChats: 12,
         choices: { everyTurns: 'a whole number from 0 to 9999' },
-        where: 'Both are in /settings, under Strands dev workspace.',
+        where: 'Both settings are in /settings, under Strands dev workspace. The recipe is strands-dev/auto-optimize.json.',
       })
       expect(sessions.setSettings).not.toHaveBeenCalled()
+    })
+
+    it('shouldSaveTheFlagsTheDeveloperApprovedAsTheRecipeOfEveryAutomaticRun', async () => {
+      const { call, sessions } = setup()
+      const flags = ['--tune', 'tools', '--max-iterations', '1', '--proposals-per-iteration', '2']
+
+      const set = await call('strands_dev_auto_optimize', { flags })
+
+      expect(sessions.auto.saveRecipe).toHaveBeenCalledOnce()
+      expect(sessions.auto.saveRecipe.mock.calls[0]![0]).toEqual(flags)
+      expect(set).toMatchObject({ recipe: { flags, approvedAt: '2026-12-01T15:00:00.000Z' } })
+    })
+
+    it.each([
+      ['an unknown knob', ['--tune', 'nope'], 'is not a knob that strands dev tunes'],
+      ['a flag that strands dev sets', ['--base-dir', '/tmp/x'], 'strands dev sets these flags itself'],
+    ])('shouldSaveNoRecipeWithFlagsThatTheOptimizerWouldNotTake %s', async (_case, flags, message) => {
+      const { tool, sessions } = setup()
+
+      await expect(tool('strands_dev_auto_optimize').run({ flags })).rejects.toThrow(message)
+      expect(await sessions.auto.recipe()).toBeUndefined()
+    })
+
+    it('shouldStartARunOnEveryPastChatAtOnceWhenTheDeveloperAskedForABackfill', async () => {
+      const { call, sessions, autoOptimize } = setup()
+
+      const set = await call('strands_dev_auto_optimize', { everyTurns: 20, backfill: true })
+
+      expect(sessions.auto.startNow).toHaveBeenCalledExactlyOnceWith(autoOptimize)
+      expect(set).toMatchObject({
+        backfill:
+          'started: a run on all 12 past chats goes on in the background; the 20 turns count from its end. It is paid.',
+      })
+    })
+
+    it('shouldSayWhyNoBackfillStartedWhenOtherWorkIsInTheWay', async () => {
+      const { call, sessions } = setup()
+      sessions.auto.startNow.mockResolvedValueOnce(false)
+
+      const set = await call('strands_dev_auto_optimize', { backfill: true })
+
+      expect(set).toMatchObject({
+        backfill: 'not started: an optimization runs or its edits wait. Ask again when it is done.',
+      })
+    })
+
+    it('shouldCountThePastChatsAsUsedWhenTheDeveloperDidNotWantABackfill', async () => {
+      const { call, sessions, history } = setup()
+
+      const set = await call('strands_dev_auto_optimize', { backfill: false })
+
+      expect(sessions.auto.skipPastChats).toHaveBeenCalledExactlyOnceWith(history)
+      expect(sessions.auto.startNow).not.toHaveBeenCalled()
+      expect(set).toMatchObject({ backfill: 'skipped: the first run uses only the turns after the 12 past chats.' })
     })
 
     it('shouldSetHowManyTurnsPassBetweenTheRunsAndSayWhatThenHappens', async () => {

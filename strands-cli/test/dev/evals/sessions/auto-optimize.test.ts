@@ -409,6 +409,34 @@ describe('auto-optimize every N turns', () => {
     expect(run.mock.calls[0]![0].used).toEqual({ 'c1/agent/agent': 12 })
   })
 
+  it('shouldSaveTheRecipeInTheStrandsDevFolderOfTheWorkspaceAndReadIt', async () => {
+    const { auto, root } = await counting(5)
+
+    await auto.saveRecipe(['--max-iterations', '1'], () => undefined)
+
+    expect(JSON.parse(await readFile(join(root, 'strands-dev', 'auto-optimize.json'), 'utf8'))).toMatchObject({
+      flags: ['--max-iterations', '1'],
+    })
+    expect(await auto.recipe()).toMatchObject({ version: 1, flags: ['--max-iterations', '1'] })
+  })
+
+  it('shouldCountEveryChatSoFarAsUsedWhenThePastChatsAreSkipped', async () => {
+    const { auto, run, turns, root } = await counting(5)
+    const stageNewChats = vi.fn(async (_used: UsedChatMessages, staging: string) => {
+      await mkdir(staging, { recursive: true })
+      return { chats: 7, used: { 'c1/agent/agent': 30 } }
+    })
+
+    const skipped = await auto.skipPastChats({ stageNewChats })
+    await turns(...FIVE)
+
+    expect(skipped).toBe(7)
+    expect(stageNewChats.mock.calls[0]![0]).toEqual({})
+    expect(existsSync(stageNewChats.mock.calls[0]![1])).toBe(false)
+    expect(stageNewChats.mock.calls[0]![1]).toBe(join(root, 'strands-dev', 'tmp', '.state', 'auto-optimize', 'skipped'))
+    expect(run.mock.calls[0]![0].used).toEqual({ 'c1/agent/agent': 30 })
+  })
+
   it('shouldWaitWhileAnOptimizationRunsOrItsEditsWaitAndThenStart', async () => {
     const { auto, state, run, turns } = await counting(5)
     state.busy = true

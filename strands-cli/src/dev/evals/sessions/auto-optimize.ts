@@ -15,7 +15,7 @@ import type { EvalsHost } from '../host.js'
 import { evalsTokenText, Store } from '../jobs.js'
 import { evalsExperimentFile, evalsStateFolder } from '../layout.js'
 import type { UsageRange } from '../model.js'
-import { readAutoOptimizeRecipe, type AutoOptimizeRecipe } from './auto-optimize-recipe.js'
+import { readAutoOptimizeRecipe, writeAutoOptimizeRecipe, type AutoOptimizeRecipe } from './auto-optimize-recipe.js'
 import type { EvalsSessionHistory, UsedChatMessages } from './session-converter.js'
 
 const STATE_FILE = 'auto-optimize.json'
@@ -166,7 +166,7 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     return this.work
   }
 
-  private everyTurns(): number {
+  everyTurns(): number {
     return this.host().settings?.().autoOptimize ?? 0
   }
 
@@ -194,6 +194,24 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     if (this.running || this.gate.busy()) return false
     this.begin('all your past chats · making the experiment from them', run, {})
     return true
+  }
+
+  recipe(): Promise<AutoOptimizeRecipe | undefined> {
+    return readAutoOptimizeRecipe(evalsWorkspaceDirectory(this.host().workspace))
+  }
+
+  saveRecipe(flags: readonly string[], validate: (flags: readonly string[]) => void): Promise<AutoOptimizeRecipe> {
+    return writeAutoOptimizeRecipe(evalsWorkspaceDirectory(this.host().workspace), flags, { validate })
+  }
+
+  /** The developer wants no run on the chats so far: the first run takes only the turns after now. Returns them. */
+  async skipPastChats(history: Pick<EvalsSessionHistory, 'stageNewChats'>): Promise<number> {
+    // A folder of its own: the one of a run that goes may be in use.
+    const staging = join(evalsStateFolder(evalsWorkspaceDirectory(this.host().workspace)), 'auto-optimize', 'skipped')
+    const { chats, used } = await history.stageNewChats({}, staging)
+    await rm(staging, { recursive: true, force: true })
+    await this.markUsed(used)
+    return chats
   }
 
   /** The chats so far count as used, so the first run takes only the turns after this. */
