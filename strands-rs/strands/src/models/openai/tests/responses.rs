@@ -587,6 +587,34 @@ mod request_formatting {
     }
 
     #[tokio::test]
+    async fn puts_tool_outputs_before_user_text_in_the_same_message() {
+        let result = ToolResultBlock::success("c1", vec!["result".into()]);
+        let body = run_messages(vec![
+            assistant(vec![ToolUseBlock::new("lookup", "c1", json!({})).into()]),
+            user(vec![
+                ContentBlock::text("before"),
+                result.into(),
+                ContentBlock::text("after"),
+            ]),
+        ])
+        .await;
+        assert_eq!(
+            body["input"],
+            json!([
+                {"type": "function_call", "call_id": "c1", "name": "lookup", "arguments": "{}"},
+                {"type": "function_call_output", "call_id": "c1", "output": "result"},
+                {
+                    "role": "user",
+                    "content": [
+                        {"type": "input_text", "text": "before"},
+                        {"type": "input_text", "text": "after"}
+                    ]
+                }
+            ])
+        );
+    }
+
+    #[tokio::test]
     async fn skips_unknown_blocks_in_messages_and_tool_results_without_a_warning() {
         let (logs, _guard) = record_logs();
         let unknown = || UnknownBlock::new(json!({"futureBlock": {"value": 1}}).as_object().cloned().unwrap());

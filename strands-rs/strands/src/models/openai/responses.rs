@@ -329,6 +329,8 @@ fn format_messages(messages: &[(Role, &[ContentBlock])]) -> Vec<JsonValue> {
                 ),
             }
         }
+        // A tool output follows its call directly, ahead of any user text in the same message.
+        input.extend(tool_results);
         if !content_items.is_empty() {
             if is_assistant {
                 input.extend(assistant_history(&content_items));
@@ -337,7 +339,6 @@ fn format_messages(messages: &[(Role, &[ContentBlock])]) -> Vec<JsonValue> {
             }
         }
         input.extend(tool_calls);
-        input.extend(tool_results);
     }
     input
 }
