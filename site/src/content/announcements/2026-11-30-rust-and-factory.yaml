@@ -1,8 +1,10 @@
-# Rust harness and SDK launch, plus the Strands Factory post; both launched on 2026-11-30.
-title: "The Strands Harness and Harness SDK now support Rust, built with Strands Factory"
+# Rust harness and SDK, Strands Factory, and harness optimization; all launched on 2026-11-30.
+title: "New from Strands: Rust support, Strands Factory, and self-improving agents"
 links:
   - title: "The Strands Harness and Harness SDK now support Rust"
     href: "/blog/strands-agents-rust-harness-sdk/"
   - title: "Strands Factory, the software factory that built it"
     href: "/blog/introducing-strands-factory/"
+  - title: "Self-improving agents: from 60% to 99% task success"
+    href: "/blog/introducing-harness-optimization-strands-evals/"
 date: 2026-11-30
