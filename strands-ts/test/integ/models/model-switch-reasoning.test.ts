@@ -25,7 +25,7 @@ const bedrockClaude = (modelId = 'us.anthropic.claude-haiku-4-5-20251001-v1:0'):
 const anthropicClaude = (): Model =>
   anthropic.createModel({ modelId: 'claude-haiku-4-5', maxTokens: 4096, params: thinking })
 const googleGemini = (): Model =>
-  gemini.createModel({ modelId: 'gemini-2.5-flash', params: { thinkingConfig: { includeThoughts: true } } })
+  gemini.createModel({ modelId: 'gemini-3.8-flash', params: { thinkingConfig: { includeThoughts: true } } })
 const responses = (): Model => openaiResponses.createModel({ modelId: 'gpt-5-mini' })
 
 const secondTurn = 'Now use the add tool to add 100 to that result, then reply with the number.'

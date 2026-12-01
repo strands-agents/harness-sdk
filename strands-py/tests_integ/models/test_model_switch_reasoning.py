@@ -45,7 +45,7 @@ def anthropic_claude() -> AnthropicModel:
 def gemini() -> GeminiModel:
     return GeminiModel(
         client_args={"api_key": os.getenv("GOOGLE_API_KEY")},
-        model_id="gemini-2.5-flash",
+        model_id="gemini-3.8-flash",
         params={"thinking_config": {"include_thoughts": True}},
     )
 
