@@ -266,6 +266,8 @@ export interface OptimizeRun {
   readonly record?: string
   /** Auto-optimize started the run: it is the second of its two stages, after the experiment was made. */
   readonly fromAutoOptimize?: boolean
+  /** The tokens that auto-optimize spent to make the experiment of this run. */
+  readonly experimentTokens?: number
   readonly state: OptimizeRunState
 }
 

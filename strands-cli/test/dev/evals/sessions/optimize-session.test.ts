@@ -20,6 +20,7 @@ import {
   optimizeReviewContext,
 } from '../../../../src/dev/evals/sessions/review-run.js'
 import { EvalsOptimize, evalsOptimizeJobs } from '../../../../src/dev/evals/sessions/optimize-session.js'
+import { evalsTokenText } from '../../../../src/dev/evals/jobs.js'
 import { evalsDevSessions } from '../../../../src/dev/evals/sessions/sessions.js'
 import type { DevWorkspace } from '../../../../src/dev/workspace.js'
 import { watchAgentProject } from '../../../../src/project/watch.js'
@@ -550,6 +551,17 @@ describe('optimization session', () => {
     expect(flagValue(args, '--max-workers')).toBe('2')
     expect(args).not.toContain('--runs-per-candidate')
     expect(args).not.toContain('--proposals-per-iteration')
+  })
+
+  it('shouldKeepTheExperimentTokensOfAutoOptimizeOnTheRunAndInItsRecordWhenItStarts', async () => {
+    const { optimizing, recorded } = recordingOptimizer()
+    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing })
+
+    sessions.optimize.start({ fromAutoOptimize: true, experimentTokens: 41_000 })
+
+    await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
+    expect(recorded()).toMatchObject({ fromAutoOptimize: true, experimentTokens: 41_000 })
+    expect(sessions.optimize.snapshot().runs?.[0]).toMatchObject({ fromAutoOptimize: true, experimentTokens: 41_000 })
   })
 
   it('shouldGiveTheOptimizerTheSplitAndRecordItWhenARunStartsSoThatItCanResumeWithIt', async () => {
@@ -1094,6 +1106,64 @@ describe('optimization session', () => {
       },
     ])
     expect(starting).toEqual([{ id: 'run-1', label: 'r1 · 2/101 rollouts' }])
+  })
+
+  it('shouldShowTheTokensSoFarAndTheirTrendByIterationOnTheJobLineWhenTheRunUsedSome', () => {
+    const progress = {
+      run: 'r1',
+      record: 'r1',
+      planned: 17,
+      tried: 2,
+      rollouts: { done: 40, total: 101 },
+      tokens: 612_400,
+      tokensByIteration: [100_000, 300_000, 212_400],
+    }
+    const jobs = evalsOptimizeJobs({
+      step: 'pick',
+      runs: [{ id: 'run-1', experiment: 'capital', state: { step: 'running', progress } }],
+    })
+
+    expect(jobs).toEqual([{ id: 'run-1', label: 'r1 · 40/101 rollouts · 612k tokens ▁█▅' }])
+  })
+
+  it('shouldCountTheTokensOfTheExperimentThatAutoOptimizeMadeOnTheJobLine', () => {
+    const progress = {
+      run: 'r1',
+      record: 'r1',
+      planned: 17,
+      tried: 0,
+      rollouts: { done: 2, total: 101 },
+      tokens: 1_000,
+      tokensByIteration: [1_000],
+    }
+    const jobs = evalsOptimizeJobs({
+      step: 'pick',
+      runs: [
+        {
+          id: 'run-1',
+          experiment: 'chat-history',
+          fromAutoOptimize: true,
+          experimentTokens: 41_000,
+          state: { step: 'running', progress },
+        },
+      ],
+    })
+
+    expect(jobs).toEqual([
+      {
+        id: 'run-1',
+        label: 'auto-optimize 2/2 · chat-history · 2/101 rollouts · 42k tokens (incl. 41k experiment) ▁',
+      },
+    ])
+  })
+
+  it.each([
+    [950, '950'],
+    [12_345, '12k'],
+    [1_234_567, '1.2M'],
+    [12_000_000, '12M'],
+  ])('shouldWriteTokensShortWhenThereAre%s', (tokens, text) => {
+    expect(evalsTokenText(tokens)).toBe(text)
   })
 
   it('shouldShowTheTestCheckWithItsConfidenceRangeWhenTheRunReportsOne', async () => {
