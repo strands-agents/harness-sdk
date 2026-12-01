@@ -313,6 +313,26 @@ describe('resolveModel', () => {
     )
   })
 
+  it.each(['amazon.ergo-1.0', 'us.amazon.ergo-1.0', 'global.amazon.ergo-1.0'])(
+    'runs %s only at medium and sends no reasoning field when off',
+    async (modelId) => {
+      expect(supportsThinking(`bedrock/${modelId}`)).toBe(true)
+      expect((await resolve(`bedrock/${modelId}`)).getConfig().additionalRequestFields).toEqual({
+        reasoning: { effort: 'medium' },
+      })
+      expect((await resolve(`bedrock/${modelId}`, 'medium')).getConfig().additionalRequestFields).toEqual({
+        reasoning: { effort: 'medium' },
+      })
+      expect((await resolve(`bedrock/${modelId}`, 'off')).getConfig().additionalRequestFields).toBeUndefined()
+    }
+  )
+
+  it.each(['minimal', 'low', 'high', 'xhigh', 'max'] as const)('rejects Ergo effort %s on Bedrock', async (level) => {
+    await expect(resolve('bedrock/us.amazon.ergo-1.0', level)).rejects.toThrow(
+      'not supported by Bedrock model us.amazon.ergo-1.0'
+    )
+  })
+
   it('does not attach Claude thinking fields to an unknown Bedrock family', async () => {
     const model = await resolve('bedrock/amazon.nova-pro-v1:0')
     expect(model.getConfig().additionalRequestFields).toBeUndefined()
@@ -754,6 +774,7 @@ describe('default effort', () => {
     ['bedrock/openai.gpt-oss-120b-1:0', BEDROCK_REASONING_EFFORT, 'medium'],
     ['bedrock/qwen.qwen3-32b-v1:0', BEDROCK_REASONING_EFFORT, 'high'],
     ['bedrock/us.xai.grok-4', BEDROCK_REASONING_EFFORT, 'high'],
+    ['bedrock/us.amazon.ergo-1.0', BEDROCK_GPT, 'medium'],
     ['anthropic/claude-opus-5', ['params', 'output_config', 'effort'], 'high'],
     ['anthropic/claude-opus-5-5', ['params', 'output_config', 'effort'], 'medium'],
     ['anthropic/claude-haiku-5-5-20260601', ['params', 'output_config', 'effort'], 'medium'],
@@ -1038,6 +1059,17 @@ describe('supportsMedia', () => {
   it('is false for OpenAI-family models on Bedrock Converse', async () => {
     expect(await supportsMedia('bedrock/us.openai.gpt-6-astra')).toBe(false)
     expect(await supportsMedia('bedrock/openai.gpt-5.6-sol')).toBe(false)
+  })
+
+  it.each(['bedrock/amazon.ergo-1.0', 'bedrock/us.amazon.ergo-1.0', 'global.amazon.ergo-1.0'])(
+    'is false for Ergo on Bedrock Converse as %s',
+    async (model) => {
+      expect(await supportsMedia(model)).toBe(false)
+    }
+  )
+
+  it('is false for an Ergo Bedrock instance', async () => {
+    expect(await supportsMedia(new BedrockModel({ modelId: 'us.amazon.ergo-1.0' }))).toBe(false)
   })
 
   it('is true elsewhere', async () => {
