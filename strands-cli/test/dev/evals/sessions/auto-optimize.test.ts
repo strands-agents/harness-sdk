@@ -441,7 +441,7 @@ describe('auto-optimize every N turns', () => {
     const { auto, run, turns, root } = await counting(5)
     const stageNewChats = vi.fn(async (_used: UsedChatMessages, staging: string) => {
       await mkdir(staging, { recursive: true })
-      return { chats: 7, used: { 'c1/agent/agent': 30 } }
+      return { chats: 7, prompts: 9, used: { 'c1/agent/agent': 30 } }
     })
 
     const skipped = await auto.skipPastChats({ stageNewChats })
@@ -452,6 +452,35 @@ describe('auto-optimize every N turns', () => {
     expect(existsSync(stageNewChats.mock.calls[0]![1])).toBe(false)
     expect(stageNewChats.mock.calls[0]![1]).toBe(join(root, 'strands-dev', 'tmp', '.state', 'auto-optimize', 'skipped'))
     expect(run.mock.calls[0]![0].used).toEqual({ 'c1/agent/agent': 30 })
+  })
+
+  it('shouldDraftChatHistoryWithACaseForEachNewPromptSoItsOptimizationCanBePlannedBeforeTheFirstRun', async () => {
+    const { auto, root } = await counting(5)
+    await auto.markUsed({ 'c1/agent/agent': 4 })
+    const countNewPrompts = vi.fn(async (_used: UsedChatMessages) => 8)
+
+    const draft = await auto.draftExperiment({ countNewPrompts })
+
+    const path = join(root, 'strands-dev', 'tmp', '.state', 'auto-optimize', 'draft', 'chat-history.json')
+    expect(countNewPrompts).toHaveBeenCalledExactlyOnceWith({ 'c1/agent/agent': 4 })
+    expect(draft).toEqual({ name: 'chat-history', path, caseCount: 8 })
+    const document = JSON.parse(await readFile(path, 'utf8'))
+    expect(document.cases).toHaveLength(8)
+    expect(document.evaluators).toEqual([{ evaluator_type: 'OutputEvaluator' }])
+    // A draft is not a saved experiment: nothing lists or runs it.
+    expect(existsSync(join(root, 'strands-dev', 'experiments', 'chat-history'))).toBe(false)
+  })
+
+  it.each([
+    [0, 3],
+    [2, 3],
+    [500, 50],
+  ])('shouldDraftAtLeastTheCasesAnOptimizationNeedsAndNoMoreThan50 %s', async (prompts, cases) => {
+    const { auto } = await counting(5)
+
+    const draft = await auto.draftExperiment({ countNewPrompts: async () => prompts })
+
+    expect(draft.caseCount).toBe(cases)
   })
 
   it('shouldWaitWhileAnOptimizationRunsOrItsEditsWaitAndThenStart', async () => {
@@ -550,6 +579,7 @@ const runSetup = async (made: Made = { cases: 5 }) => {
   const unattendedConverter = vi.fn(async ({ name }: UnattendedConversion) => `the skill: save it as ${name}`)
   const stageNewChats = vi.fn(async (_used: UsedChatMessages, _staging: string) => ({
     chats: made.chats ?? 2,
+    prompts: 4,
     used: USED,
   }))
   const start = vi.fn(async (_experiment: string, _flags: readonly string[], _tokens?: number) => {

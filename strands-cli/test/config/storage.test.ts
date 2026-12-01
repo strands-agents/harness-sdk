@@ -10,6 +10,7 @@ import { exportSavedAgent } from '../../src/project/export.js'
 import { awsClientConfiguration } from '../../src/model/bedrock.js'
 import { configurationFromStore } from '../../src/agent/configuration.js'
 import type { ConfigLayer } from '../../src/config/store.js'
+import { readWorkspaceBinding, updateWorkspaceCli } from '../../src/dev/workspace.js'
 
 import { temporaryDirectory } from '../fixtures/tempdir.js'
 
@@ -1053,6 +1054,36 @@ describe('CliConfigStore layer', () => {
       expect(config.snapshot().settings).toMatchObject({ autoAcceptOptimizationResults: true })
       expect(config.snapshot().settings.autoOptimize).toBeUndefined()
     })
+  })
+
+  it('shouldKeepAutoOptimizeAndAutoAcceptInTheWorkspaceForTheNextChatAndOutOfTheCliFile', async () => {
+    const directory = join(await temporaryDirectory(), 'strands-dev')
+    await mkdir(directory, { recursive: true })
+    const binding = {
+      version: 1,
+      name: 'desk',
+      agent: { path: directory, entrypoint: 'agent.py', language: 'python' },
+      origin: { kind: 'discovered' },
+    }
+    await writeFile(join(directory, '.config'), JSON.stringify(binding))
+    await writeFile(join(directory, 'agent.py'), 'agent = None\n')
+    const onDisk: ConfigLayer = {
+      source: join(directory, '.config'),
+      read: async () => (await readWorkspaceBinding(directory))?.binding.cli,
+      write: (sections) => updateWorkspaceCli(directory, sections),
+    }
+    const first = await devStore()
+    await first.config.useLayer(onDisk)
+
+    await first.config.setSettings({ autoOptimize: 20, autoAcceptOptimizationResults: true })
+    const next = await CliConfigStore.load(first.path, { persist: false })
+    await next.useLayer(onDisk)
+
+    expect(next.snapshot().settings).toMatchObject({ autoOptimize: 20, autoAcceptOptimizationResults: true })
+    expect((await readWorkspaceBinding(directory))?.binding.cli).toEqual({
+      settings: { autoOptimize: 20, autoAcceptOptimizationResults: true },
+    })
+    expect(await readFile(first.path, 'utf8')).toBe(first.toml)
   })
 
   it('shouldRejectALayerThatIsNotValid', async () => {

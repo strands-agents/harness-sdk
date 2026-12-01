@@ -7,7 +7,7 @@ import { AUTO_OPTIMIZE_MAX_TURNS, autoOptimizeCadence } from '../../../config/se
 import type { DevChatPart, DevChatTool } from '../../chat-extension.js'
 import { STRANDS_EVALS_OPTIMIZE_SKILL, STRANDS_EVALS_SKILL } from '../package.js'
 import { isGenerating, type CrashScore } from '../model.js'
-import type { AutoOptimizeCost, AutoOptimizeRun } from '../sessions/auto-optimize.js'
+import { AUTO_OPTIMIZE_EXPERIMENT, type AutoOptimizeCost, type AutoOptimizeRun } from '../sessions/auto-optimize.js'
 import type {
   ExperimentSummary,
   Generation,
@@ -557,7 +557,19 @@ const plannedSetup = async (sessions: Sessions, experiment: ExperimentSummary): 
   return planned.plan
 }
 
-const planTool = (sessions: Sessions): DevChatTool => ({
+/** auto-optimize's chat-history is planned on a draft until a run made it. */
+const planExperiment = async (
+  sessions: Sessions,
+  history: EvalsSessionHistory,
+  name: string
+): Promise<ExperimentSummary> => {
+  const saved = await sessions().experiments.reload()
+  if (name === AUTO_OPTIMIZE_EXPERIMENT && !saved.some((experiment) => experiment.name === name))
+    return sessions().auto.draftExperiment(history)
+  return findExperiment(sessions, name)
+}
+
+const planTool = (sessions: Sessions, history: EvalsSessionHistory): DevChatTool => ({
   name: 'strands_dev_optimization_plan',
   description:
     'Read what an optimization of one experiment could tune, and what it would cost, without starting anything. ' +
@@ -566,13 +578,21 @@ const planTool = (sessions: Sessions): DevChatTool => ({
     'offer it. Call it again after the developer changes a setting if you want a fresh estimate.',
   inputSchema: {
     type: 'object',
-    properties: { experiment: { type: 'string', description: 'The name of a saved experiment.' } },
+    properties: {
+      experiment: {
+        type: 'string',
+        description: 'The name of a saved experiment, or chat-history for auto-optimize before its first run.',
+      },
+    },
     required: ['experiment'],
     additionalProperties: false,
   },
   run: async (input): Promise<string> => {
     const { optimize } = sessions()
-    const plan = await plannedSetup(sessions, await findExperiment(sessions, requiredText(input, 'experiment')))
+    const plan = await plannedSetup(
+      sessions,
+      await planExperiment(sessions, history, requiredText(input, 'experiment'))
+    )
     return reply(
       defined({
         experiment: { name: plan.experiment.name, cases: plan.experiment.caseCount },
@@ -1177,7 +1197,7 @@ export const evalsDevChatPart = ({
     stopBackgroundTool(sessions),
     openEvalsUiTool(sessions),
     openFileTool(sessions),
-    planTool(sessions),
+    planTool(sessions, history),
     ...uiTools(() => sessions().ask),
     autoOptimizeTool(sessions, history, autoOptimize),
     reviewOptimizationTool(sessions, showReview),

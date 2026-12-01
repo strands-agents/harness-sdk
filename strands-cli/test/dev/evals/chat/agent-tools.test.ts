@@ -229,6 +229,11 @@ const fakeSessions = () => {
       }),
       startNow: vi.fn(async (_run: unknown): Promise<boolean> => true),
       skipPastChats: vi.fn(async (_history: unknown): Promise<number> => 12),
+      draftExperiment: vi.fn(async (_history: unknown) => ({
+        name: 'chat-history',
+        path: '/w/strands-dev/tmp/.state/auto-optimize/draft/chat-history.json',
+        caseCount: 7,
+      })),
     },
     settings: vi.fn(() => settings),
     fileChanges: vi.fn((): string | undefined => undefined),
@@ -265,7 +270,8 @@ const setup = (changes: readonly EvalsAppliedChange[] = []) => {
     pastChats: vi.fn(async (): Promise<number> => 12),
     converter: vi.fn(async (): Promise<string> => 'Follow the session-converter skill below.'),
     unattendedConverter: vi.fn(async (): Promise<string> => 'Follow the session-converter skill on your own.'),
-    stageNewChats: vi.fn(async () => ({ chats: 0, used: {} })),
+    stageNewChats: vi.fn(async () => ({ chats: 0, prompts: 0, used: {} })),
+    countNewPrompts: vi.fn(async (): Promise<number> => 7),
   }
   const autoOptimize = vi.fn(async () => {
     throw new Error('not in this test')
@@ -1519,6 +1525,28 @@ describe('dev chat tool errors and states', () => {
         "is not the diff on the developer's screen now"
       )
     })
+  })
+
+  it('shouldPlanAutoOptimizeOnADraftOfChatHistoryBeforeAnyRunMadeIt', async () => {
+    const { call, sessions, history } = setup()
+
+    await call('strands_dev_optimization_plan', { experiment: 'chat-history' })
+
+    expect(sessions.auto.draftExperiment).toHaveBeenCalledExactlyOnceWith(history)
+    expect(sessions.optimize.plan).toHaveBeenCalledWith(expect.objectContaining({ name: 'chat-history', caseCount: 7 }))
+  })
+
+  it('shouldPlanOnTheSavedChatHistoryOnceARunMadeIt', async () => {
+    const { call, sessions, experiments } = setup()
+    experiments.saved = [
+      ...experiments.saved,
+      { name: 'chat-history', path: '/w/strands-dev/experiments/chat-history/chat-history.json', caseCount: 12 },
+    ]
+
+    await call('strands_dev_optimization_plan', { experiment: 'chat-history' })
+
+    expect(sessions.auto.draftExperiment).not.toHaveBeenCalled()
+    expect(sessions.optimize.plan).toHaveBeenCalledWith(expect.objectContaining({ caseCount: 12 }))
   })
 
   it('shouldSayInThePlanAndTheStatusWhenAutoAcceptWritesTheEditsWithoutAReview', async () => {

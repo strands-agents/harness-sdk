@@ -23,10 +23,14 @@ describe('auto-optimize skill', () => {
     expect(skill.description).toContain('Not part of the exported agent')
     for (const step of [
       'only the chat turns since the last run',
-      'Activate the optimize skill',
-      'Skip its question on the experiment: the experiment is always chat-history',
-      'strands_dev_optimization_plan with chat-history',
+      'so they stay for every later chat',
+      'Ask how often first, before any other question',
       'Optimize after how many chat turns?',
+      'Activate the optimize skill and do all of it, from its first question to its review, as /optimize does',
+      'skip its question on the experiment, because the experiment is always chat-history',
+      'call strands_dev_optimization_plan with chat-history',
+      'it plans on a draft of chat-history',
+      'Ask each question that the optimize skill asks: the knobs, the objective, the constraints, and the budget',
       'Add a Cost section',
       'at most --max-rollouts',
       'no estimate until the first run',
@@ -38,6 +42,19 @@ describe('auto-optimize skill', () => {
     ])
       expect(skill.instructions).toContain(step)
     expect(skill.instructions).not.toMatch(/\$|dollar|USD/u)
+  })
+
+  it('shouldAskTheTurnsBeforeTheOptimizeQuestionsAndKeepTheOnScreenRulesOfOptimize', () => {
+    const turns = skill.instructions.indexOf('Optimize after how many chat turns?')
+    const optimize = skill.instructions.indexOf('Activate the optimize skill')
+
+    expect(turns).toBeGreaterThan(0)
+    expect(turns).toBeLessThan(optimize)
+    // The same rules as /optimize, so the same questions show on screen.
+    expect(skill.instructions).toContain('with the strands_dev_ UI tools, one question per call')
+    expect(skill.instructions).toContain('pass --tune KEY for each one picked, such as --tune tools')
+    expect(skill.instructions).toContain('Ask the budget in one strands_dev_number_input, one field per setting')
+    expect(evalsCommandWorkflows.optimize).toContain('Ask the budget in one strands_dev_number_input')
   })
 
   it('shouldOfferTheScheduleAsTheLastRowOfTheExperimentQuestionOfOptimize', () => {

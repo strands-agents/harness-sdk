@@ -37,6 +37,8 @@ export type UsedChatMessages = Readonly<Record<string, number>>
 export interface StagedChats {
   /** The chats with new turns, copied with only those turns. */
   readonly chats: number
+  /** The prompts of the developer in those turns. */
+  readonly prompts: number
   /** The messages of every chat once this run uses them. */
   readonly used: UsedChatMessages
 }
@@ -48,6 +50,8 @@ export interface EvalsSessionHistory {
   unattendedConverter(conversion: UnattendedConversion): Promise<string>
   /** Copies into staging only the turns of the chats that come after those in used. */
   stageNewChats(used: UsedChatMessages, staging: string): Promise<StagedChats>
+  /** The prompts of the developer in the turns after those in used, without a copy of them. */
+  countNewPrompts(used: UsedChatMessages): Promise<number>
 }
 
 interface EvalsSessionHistoryOptions {
@@ -199,12 +203,20 @@ const markOf = (key: string, messages: readonly unknown[]): string =>
     .digest('hex')
     .slice(0, 12)}`
 
-const stageChats = async (chats: string | undefined, used: UsedChatMessages, staging: string): Promise<StagedChats> => {
-  await rm(staging, { recursive: true, force: true })
-  await mkdir(staging, { recursive: true })
+/** With no staging folder, it only counts. */
+const stageChats = async (
+  chats: string | undefined,
+  used: UsedChatMessages,
+  staging?: string
+): Promise<StagedChats> => {
+  if (staging) {
+    await rm(staging, { recursive: true, force: true })
+    await mkdir(staging, { recursive: true })
+  }
   // Only the chats that are there now: the mark of a chat before a compaction is not kept.
   const next: Record<string, number> = {}
   const staged = new Set<string>()
+  let prompts = 0
   for (const key of chats ? await snapshotKeys(chats) : []) {
     const snapshot = await readSnapshot(snapshotPath(chats!, key))
     if (!snapshot) continue
@@ -215,15 +227,17 @@ const stageChats = async (chats: string | undefined, used: UsedChatMessages, sta
     const start = messages.findIndex((message, index) => index >= seen && isPrompt(message))
     next[mark] = start < 0 ? seen : messages.length
     if (start < 0) continue
+    staged.add(key.split('/')[0]!)
+    prompts += messages.slice(start).filter(isPrompt).length
+    if (!staging) continue
     const target = snapshotPath(staging, key)
     await mkdir(dirname(target), { recursive: true })
     await writeFile(
       target,
       JSON.stringify({ ...document, data: { ...document.data, messages: messages.slice(start) } })
     )
-    staged.add(key.split('/')[0]!)
   }
-  return { chats: staged.size, used: next }
+  return { chats: staged.size, prompts, used: next }
 }
 
 export const evalsSessionHistory = ({
@@ -268,6 +282,10 @@ export const evalsSessionHistory = ({
     stageNewChats: async (used, staging): Promise<StagedChats> => {
       const folder = workspace.directory ? chatsFolder(agent(), evalsWorkspaceDirectory(workspace)) : undefined
       return stageChats(folder, used, staging)
+    },
+    countNewPrompts: async (used): Promise<number> => {
+      const folder = workspace.directory ? chatsFolder(agent(), evalsWorkspaceDirectory(workspace)) : undefined
+      return (await stageChats(folder, used)).prompts
     },
   }
 }

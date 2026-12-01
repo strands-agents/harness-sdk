@@ -233,6 +233,22 @@ describe('the chats since the last automatic optimization', () => {
     expect(await stagedMessages(staging, CURRENT)).toEqual([prompt('c'), answer('d')])
   })
 
+  it('shouldCountThePromptsOfTheNewTurnsWithoutCopyingAnything', async () => {
+    const { workspace, history } = await setup()
+    const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
+    await chatWith(chats, FIRST, [prompt('a'), answer('b')])
+    const staging = join(await temporaryDirectory(), 'chats')
+    const { used } = await history.stageNewChats({}, staging)
+    await chatWith(chats, FIRST, [prompt('a'), answer('b'), prompt('c'), toolResult(), answer('d'), prompt('e')])
+    await chatWith(chats, SECOND, [prompt('f'), answer('g')])
+
+    const counted = await history.countNewPrompts(used)
+    const staged = await history.stageNewChats(used, staging)
+
+    expect(counted).toBe(3)
+    expect(staged.prompts).toBe(3)
+  })
+
   it('shouldStartTheNewMessagesAtTheNextPromptOfTheDeveloper', async () => {
     const { workspace, history } = await setup()
     const chats = join(workspace.directory!, '.strands', 'state', 'sessions')
@@ -256,7 +272,7 @@ describe('the chats since the last automatic optimization', () => {
 
     const staged = await history.stageNewChats(used, staging)
 
-    expect(staged).toEqual({ chats: 0, used })
+    expect(staged).toEqual({ chats: 0, prompts: 0, used })
   })
 
   it.each([
@@ -297,7 +313,7 @@ describe('the chats since the last automatic optimization', () => {
     const { history } = await setup()
     const staging = join(await temporaryDirectory(), 'chats')
 
-    await expect(history.stageNewChats({}, staging)).resolves.toEqual({ chats: 0, used: {} })
+    await expect(history.stageNewChats({}, staging)).resolves.toEqual({ chats: 0, prompts: 0, used: {} })
   })
 
   it('shouldPointTheAgentThatWorksOnItsOwnAtTheStagedChatsAndTheEvaluatorsOfTheRecipe', async () => {

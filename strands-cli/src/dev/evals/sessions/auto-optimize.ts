@@ -14,11 +14,25 @@ import { readEvalsExperimentFile } from '../runs/experiment.js'
 import type { EvalsHost } from '../host.js'
 import { evalsTokenText, Store } from '../jobs.js'
 import { evalsExperimentFile, evalsStateFolder } from '../layout.js'
-import type { UsageRange } from '../model.js'
+import type { ExperimentSummary, UsageRange } from '../model.js'
 import { readAutoOptimizeRecipe, writeAutoOptimizeRecipe, type AutoOptimizeRecipe } from './auto-optimize-recipe.js'
 import type { EvalsSessionHistory, UsedChatMessages } from './session-converter.js'
 
 const STATE_FILE = 'auto-optimize.json'
+
+/** With fewer cases the optimizer has nothing to train, validate, and test on. */
+const FEWEST_CASES = 3
+const DRAFT_MOST_CASES = 50
+const DRAFT_EVALUATOR = 'OutputEvaluator'
+
+const draftDocument = (cases: number): object => ({
+  cases: Array.from({ length: cases }, (_, index) => ({
+    name: `new-chat-${index + 1}`,
+    input: 'A prompt of the chats since the last run.',
+    expected_assertion: 'Made from the chats by each run.',
+  })),
+  evaluators: [{ evaluator_type: DRAFT_EVALUATOR }],
+})
 const OFF_CHECK_MS = 1000
 
 export const AUTO_OPTIMIZE_JOB = 'auto-optimize'
@@ -247,6 +261,20 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     return chats
   }
 
+  /**
+   * A stand-in for chat-history before a run made it, so the optimize questions can be asked on this agent's knobs
+   * and budget: one case for each prompt since the last run, and the evaluator that the experiment will get.
+   */
+  async draftExperiment(history: Pick<EvalsSessionHistory, 'countNewPrompts'>): Promise<ExperimentSummary> {
+    const prompts = await history.countNewPrompts((await this.counted()).used ?? {})
+    const cases = Math.min(DRAFT_MOST_CASES, Math.max(FEWEST_CASES, prompts))
+    const folder = join(evalsStateFolder(evalsWorkspaceDirectory(this.host().workspace)), 'auto-optimize', 'draft')
+    const path = join(folder, `${AUTO_OPTIMIZE_EXPERIMENT}.json`)
+    await mkdir(folder, { recursive: true })
+    await writeFile(path, `${JSON.stringify(draftDocument(cases))}\n`)
+    return { name: AUTO_OPTIMIZE_EXPERIMENT, path, caseCount: cases }
+  }
+
   /** The chats so far count as used, so the first run takes only the turns after this. */
   async markUsed(used: UsedChatMessages): Promise<void> {
     await this.work
@@ -463,9 +491,6 @@ export const autoOptimizeWorker =
       closeSync(output)
     }
   }
-
-/** With fewer cases the optimizer has nothing to train, validate, and test on. */
-const FEWEST_CASES = 3
 
 /** The one experiment of auto-optimize. Each run replaces its cases with those of the chats since the last run. */
 export const AUTO_OPTIMIZE_EXPERIMENT = 'chat-history'

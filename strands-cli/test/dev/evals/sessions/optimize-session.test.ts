@@ -1848,7 +1848,7 @@ describe('optimization session', () => {
             unattendedConverter: async ({ name }) => `save it as ${name}`,
             stageNewChats: async (used) => {
               staged.push(used)
-              return { chats: 2, used: { [`chat-${staged.length}/agent/agent`]: 4 } }
+              return { chats: 2, prompts: 2, used: { [`chat-${staged.length}/agent/agent`]: 4 } }
             },
           },
           now: () => new Date(2026, 10, 23, 15, 2),
