@@ -6,7 +6,73 @@ Strands Harness SDK for Rust, with benchmarked defaults. See the
 published to crates.io as `strands`, with its `#[tool]` macros in
 `strands-macros`. See the
 [Rust SDK quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/rust/).
-</description><pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.3.0</title><link>https://strandsagents.com/changelog/box/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.0/</guid><description>• name what a file needs of box in one [requires] table
+</description><pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Evals v1.13.2</title><link>https://strandsagents.com/changelog/evals/v1.13.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.13.2/</guid><description>• add ContextUtilizationEvaluator
+• set a constraint&apos;s bound from the baseline
+• warn about small experiments and limits the current agent misses in optimize
+• refuse a judge&apos;s calls to tools it doesn&apos;t have</description><pubDate>Mon, 30 Nov 2026 00:00:00 GMT</pubDate><category>evaluators</category><category>cli</category><category>core</category></item><item><title>Harness CLI v0.6.1</title><link>https://strandsagents.com/changelog/cli/v0.6.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.6.1/</guid><description>• accept constraints relative to the baseline, ask max rollouts in the strands dev budget, and move to strands-agents-evals 1.13.2</description><pubDate>Mon, 30 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>cli</category></item><item><title>SDK Python v1.68.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.68.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.68.0/</guid><description>• document SDK lifecycle and harness defaults
+• interrupt retry backoff on cancellation
+• add DEFAULTS.md, the bar for changing default behavior
+• cache the conversation when a non-PDF document leads the last user message
+• add acceptedMimeTypes to model info and omit unaccepted media in ModelProxy</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>model</category><category>agent</category><category>interventions</category><category>devx</category></item><item><title>SDK TypeScript v1.27.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.27.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.27.0/</guid><description>• place the Vercel conversation cache point on tool-result turns in a tool loop
+• cache the system prompt on GPT-6.2 through the Responses API
+• resolve removal spans by identity after awaiting (py + ts)
+• add opt-in cancel_background_tasks / cancelBackgroundTasks to agent.cancel()
+• add dynamic tool loading</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>async</category><category>context</category><category>agent</category><category>tool</category><category>server</category><category>devx</category><category>mcp</category><category>otel</category><category>decisions</category><category>harness</category></item><item><title>Harness CLI v0.6.0</title><link>https://strandsagents.com/changelog/cli/v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.6.0/</guid><description>• document SDK lifecycle and harness defaults
+• add DEFAULTS.md, the bar for changing default behavior
+• depend on @strands-agents/harness 0.6</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>cli</category></item><item><title>Harness Python v0.6.0</title><link>https://strandsagents.com/changelog/harness/python-v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.6.0/</guid><description>• use the SDK&apos;s vended subagent tool
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• resolve OpenAI dated snapshot ids to their model
+• drop the dated OpenAI id from the SDK parity tests, with a TODO
+• click to zoom docs images</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>tool</category><category>harness</category><category>model</category><category>context</category><category>async</category></item><item><title>Harness TypeScript v0.6.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.6.0/</guid><description>• stop defaulting to Llama 3.2, which reached end of life on Bedrock
+• graduate out of experimental and rename stash to archive (TS)
+• use the SDK&apos;s vended subagent tool
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• resolve OpenAI dated snapshot ids to their model</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category><category>context</category><category>devx</category><category>tool</category><category>async</category></item><item><title>Box v0.3.3</title><link>https://strandsagents.com/changelog/box/v0.3.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.3/</guid><description>• read an access token from credsd with secret.type
+• let the readiness fixture&apos;s workload outlive its ready timeout
+• leave out an MCP tool whose schema does not generate, not its whole server
+• add box explain to look up a message code
+• import - run the CLI&apos;s test corpus, its workloads, and its launch checks</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Shell v0.7.1</title><link>https://strandsagents.com/changelog/shell/v0.7.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.1/</guid><description>• handle `..;` segments, forwarded host headers, empty headers, and fragments</description><pubDate>Thu, 26 Nov 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.67.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.67.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.67.0/</guid><description>• summarize with the agent&apos;s model instead of aux_model
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• place cache points through the litellm provider and stop sending rejected prompt_cache_key
+• per-model usage and a plugin that streams cost estimates (python)
+• resolve OpenAI dated snapshot ids to their model</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>context</category><category>model</category><category>hooks</category><category>catalog</category><category>devx</category><category>middleware</category><category>skills</category><category>otel</category></item><item><title>Evals v1.13.1</title><link>https://strandsagents.com/changelog/evals/v1.13.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.13.1/</guid><description>• report one anonymous event per invocation
+• save runs under optimization/runs in the working directory
+• ask for the max rollouts and leave steps unlimited by default in optimize
+• show optimizer runs&apos; real status, and keep the Runs tab in a folder with none
+• count every rollout of an optimization run, the baseline and the end phase included</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>cli</category><category>core</category><category>devx</category></item><item><title>Evals v1.13.0</title><link>https://strandsagents.com/changelog/evals/v1.13.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.13.0/</guid><description>• detect OpenInference spans by span.kind attribute
+• cancel the function when an interrupt lands during thread startup
+• compare a resumed run&apos;s effects with a float tolerance
+• renamed sections
+• tune skills and wrap Python agents in a tunable factory in optimize</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>tracing</category><category>core</category><category>chaos</category><category>cli</category></item><item><title>Shell v0.7.0</title><link>https://strandsagents.com/changelog/shell/v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.0/</guid><description>• change host file modes on direct binds
+• report the first syntax error in multiline input
+• send builtin errors through the builtin&apos;s stderr redirect
+• wait for direct-bind writes before reporting a command&apos;s status
+• honor redirects on eval, source and .</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Harness CLI v0.5.0</title><link>https://strandsagents.com/changelog/cli/v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.5.0/</guid><description>• graduate out of experimental and rename stash to archive (TS)
+• use the SDK&apos;s vended subagent tool
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• click to zoom docs images
+• fix flaky ACP, roster, and TUI tests</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>context</category><category>devx</category><category>tool</category><category>harness</category><category>cli</category><category>sessions</category><category>server</category></item><item><title>Box v0.3.2</title><link>https://strandsagents.com/changelog/box/v0.3.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.2/</guid><description>• let a cloudwatch_traces target name its log group and stream
+• name each agent&apos;s project files that run code outside the box
+• add box-wide log-only mode
+• count records a full queue refuses
+• keep the npm, go, and cargo caches in tool storage</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Evals v1.12.1</title><link>https://strandsagents.com/changelog/evals/v1.12.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.12.1/</guid><description>• size the Reflection overflow tests&apos; window from the task message
+• added evals UI and strands-evals ui CLI</description><pubDate>Tue, 24 Nov 2026 00:00:00 GMT</pubDate><category>core</category></item><item><title>Box v0.3.1</title><link>https://strandsagents.com/changelog/box/v0.3.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.1/</guid><description>• add the egress WebSocket design
+• add log-only mode to the policy engine
+• set TCP_NODELAY on the ingress relay and the OTLP receiver
+• always ask a detected starter question at a terminal
+• send User-Agent box/&lt;version&gt; on every telemetry request</description><pubDate>Tue, 24 Nov 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.66.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.66.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.66.0/</guid><description>• add auto_reconnect to MCPClient for dropped sessions
+• split the Windows test leg into two shards
+• default Anthropic max_tokens to the model info output limit; raise when it has none (Python)
+• persist results that contain bytes
+• add Gemini 4 Hydrogen context window (py + ts)</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>cli</category><category>model</category><category>async</category><category>persistence</category><category>context</category><category>harness</category><category>catalog</category><category>structured-output</category><category>decisions</category><category>agent</category><category>hooks</category><category>tool</category><category>interventions</category><category>multiagent</category><category>skills</category><category>otel</category><category>server</category></item><item><title>Evals v1.12.0</title><link>https://strandsagents.com/changelog/evals/v1.12.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.12.0/</guid><description>• sync from main
+• add the skeleton for optimization
+• markers, tunable and space for the declaration layer
+• add metrics, objectives, constraints, and scoring (#454)
+• add the split, the budget reserves, and the paired comparison</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate><category>core</category><category>evaluators</category><category>generators</category><category>cli</category><category>chaos</category><category>devx</category><category>detectors</category><category>tracing</category><category>redteam</category><category>simulation</category></item><item><title>Harness Python v0.5.0</title><link>https://strandsagents.com/changelog/harness/python-v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.5.0/</guid><description>• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures
+• give the sandbox shell probe 30 seconds
+• split the Windows test leg into two shards
+• vend the todos plugin in the SDK and deprecate the harness built-in</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate><category>cli</category><category>server</category><category>harness</category><category>context</category><category>catalog</category><category>model</category><category>tool</category></item><item><title>Box v0.3.0</title><link>https://strandsagents.com/changelog/box/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.0/</guid><description>• name what a file needs of box in one [requires] table
 • use one ownership rule for box runs list &lt;name&gt; and box profile clean &lt;name&gt;
 • remove box clean, now that box profile clean removes boxes
 • show the welcome on updates too
@@ -14,7 +80,23 @@ published to crates.io as `strands`, with its `#[tool]` macros in
 • allow executable memory on Linux so JIT runtimes run
 • batch history writes by default
 • let policy alone decide the removal or replacement of a mount point
-• write each grammar action input inline in the schema</description><pubDate>Sat, 21 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.2.4</title><link>https://strandsagents.com/changelog/box/v0.2.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.4/</guid><description>• permit fchdir in the Linux workload filter
+• write each grammar action input inline in the schema</description><pubDate>Sat, 21 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Evals v1.11.0</title><link>https://strandsagents.com/changelog/evals/v1.11.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.11.0/</guid><description>• add multi-turn bridge and actor-case groupings
+• make difficulty distribution configurable and surface worker errors
+• report judge context overflow as could-not-evaluate, not score-0
+• add Cascade and Band for LLM fallback
+• discriminate user/assistant messages on role</description><pubDate>Fri, 20 Nov 2026 00:00:00 GMT</pubDate><category>generators</category><category>devx</category><category>core</category><category>evaluators</category><category>tracing</category></item><item><title>SDK TypeScript v1.26.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.26.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.26.0/</guid><description>• bump mistral-large-latest context window to 1,048,576
+• async agent builders; report content-filtered and refused children as tool errors
+• expect the new mistral-large-latest context window
+• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>async</category><category>multiagent</category><category>cli</category><category>context</category><category>persistence</category><category>harness</category><category>catalog</category><category>hooks</category><category>tool</category><category>interventions</category><category>structured-output</category><category>skills</category><category>otel</category><category>agent</category><category>decisions</category></item><item><title>Harness TypeScript v0.5.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.5.0/</guid><description>• give real-shell tests room for a slow PowerShell start
+• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures
+• give the sandbox shell probe 30 seconds
+• split the Windows test leg into two shards</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>cli</category><category>server</category><category>context</category><category>catalog</category><category>model</category><category>tool</category></item><item><title>Harness CLI v0.4.0</title><link>https://strandsagents.com/changelog/cli/v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.4.0/</guid><description>• bump actions/setup-python from 7.0.0 to 7.1.0
+• bump mistral-large-latest context window to 1,048,576
+• give the subagent follow-up test 20 seconds
+• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>cli</category></item><item><title>Box v0.2.4</title><link>https://strandsagents.com/changelog/box/v0.2.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.4/</guid><description>• permit fchdir in the Linux workload filter
 • pin the transport of a plain-HTTP response through the real proxy
 • state the full FSEvents reach in the file-watching warning
 • pick up upstream touch and decide its time change by policy

@@ -8,7 +8,7 @@ A loop has three parts:
 2.  **Send.** Stash sends each saved turn to each source that you made writable. It keeps the turn until the source accepts it, and tries again after a failure.
 3.  **Read back.** The source turns what it got into records. The next session finds those records in the mount, like any other file.
 
-![A feedback loop. At the end of each turn, Stash captures the turn to a queue on disk. It sends each saved turn to each writable source, which turns it into records. The next session reads those records back from the mount.](https://raw.githubusercontent.com/strands-agents/stash/833198a2b91f6490291149d06b4daac8de0727c8/docs/user/images/stash-feedback-loop.svg)
+![A feedback loop. At the end of each turn, Stash captures the turn to a queue on disk. It sends each saved turn to each writable source, which turns it into records. The next session reads those records back from the mount.](https://raw.githubusercontent.com/strands-agents/stash/c387469588bbe961f58ead57252f750336ac601d/docs/user/images/stash-feedback-loop.svg)
 
 Notes take the same path. A note that the agent saves can also go to a writable source. See [Local memory](/docs/user-guide/stash/capabilities/local-memory/index.md).
 

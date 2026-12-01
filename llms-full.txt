@@ -6295,7 +6295,7 @@ Source: https://strandsagents.com/docs/labs/strands-decider/data-card/index.md
 
 ## Lambda
 
-Serverless: no GPU, no instance to reserve, nothing standing between requests. The SDK’s [`deploy/lambda/`](https://github.com/strands-labs/strands-decider/tree/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/lambda) CDK stack builds an arm64 image with the 2B Qwen3.5 Decider baked in (LoRA merged into the torso, quantized to Q8\_0 for [llama.cpp](https://github.com/ggml-org/llama.cpp)) and creates one Lambda function behind an IAM-authenticated Function URL. Requests take seconds.
+Serverless: no GPU, no instance to reserve, nothing standing between requests. The SDK’s [`deploy/lambda/`](https://github.com/strands-labs/strands-decider/tree/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/lambda) CDK stack builds an arm64 image with the 2B Qwen3.5 Decider baked in (LoRA merged into the torso, quantized to Q8\_0 for [llama.cpp](https://github.com/ggml-org/llama.cpp)) and creates one Lambda function behind an IAM-authenticated Function URL. Requests take seconds.
 
 -   **When to pick it:** triage, moderation, routing queues, batch scoring, pre-action checks — decisions that can wait seconds, at volumes where a GPU would sit idle. For a per-tool-call guard inside an agent loop, serve on a GPU instead.
 
@@ -6356,7 +6356,7 @@ Removes the function, versions, snapshots, log group, ECR repo, CodeBuild projec
 
 ## Lambda Managed Instances (GPU)
 
-A separate CDK stack at [`deploy/lambda-gpu/`](https://github.com/strands-labs/strands-decider/tree/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/lambda-gpu) serves the same `POST /v1/systemone` API on a CUDA GPU under [Lambda Managed Instances](https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-gpu.html). Same torch + CUDA code path as [SageMaker](/docs/labs/strands-decider/deployment/sagemaker/index.md), so the engine sees the model’s full weights and the GPU does the forward pass. The stack defaults to T4 (`g4dn`) for availability; switch to L4 with `-c instance_types=g6.xlarge,g6.2xlarge -c accelerator_memory_gb=24`.
+A separate CDK stack at [`deploy/lambda-gpu/`](https://github.com/strands-labs/strands-decider/tree/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/lambda-gpu) serves the same `POST /v1/systemone` API on a CUDA GPU under [Lambda Managed Instances](https://docs.aws.amazon.com/lambda/latest/dg/lambda-managed-instances-gpu.html). Same torch + CUDA code path as [SageMaker](/docs/labs/strands-decider/deployment/sagemaker/index.md), so the engine sees the model’s full weights and the GPU does the forward pass. The stack defaults to T4 (`g4dn`) for availability; switch to L4 with `-c instance_types=g6.xlarge,g6.2xlarge -c accelerator_memory_gb=24`.
 
 -   **When to pick it:** Low-latency agent-loop guards, per-tool-call checks, and moderate-throughput classifiers behind SQS / EventBridge / direct `Invoke`. Requires an EC2 GPU vCPU quota; Event Functions only — no Function URL, no synchronous HTTP.
 
@@ -6402,8 +6402,8 @@ Removes the function, capacity provider, VPC, ECR repository, CodeBuild project,
 
 ## See also
 
--   **CPU stack:** [`deploy/lambda/`](https://github.com/strands-labs/strands-decider/tree/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/lambda) — [full README](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/lambda/README.md). Exhaustive measurements, precision notes, image-size tradeoffs, cost breakdown, and debugging.
--   **GPU stack:** [`deploy/lambda-gpu/`](https://github.com/strands-labs/strands-decider/tree/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/lambda-gpu) — [full README](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/lambda-gpu/README.md). CDK context knobs, capacity-provider wiring, image-build caveats.
+-   **CPU stack:** [`deploy/lambda/`](https://github.com/strands-labs/strands-decider/tree/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/lambda) — [full README](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/lambda/README.md). Exhaustive measurements, precision notes, image-size tradeoffs, cost breakdown, and debugging.
+-   **GPU stack:** [`deploy/lambda-gpu/`](https://github.com/strands-labs/strands-decider/tree/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/lambda-gpu) — [full README](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/lambda-gpu/README.md). CDK context knobs, capacity-provider wiring, image-build caveats.
 
 Source: https://strandsagents.com/docs/labs/strands-decider/deployment/lambda/index.md
 
@@ -6433,11 +6433,11 @@ That’s it — `POST /v1/systemone` is up on `http://localhost:8000`. See [Infe
 -   **`--device mlx`** — Apple Silicon through MLX, 1.4–1.6x faster than MPS on the Qwen3.5 model. Needs the `mlx` extra.
 -   **`--device cpu`** — portable fallback; works everywhere, slower on the larger models.
 
-See [designs/inference](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/inference.md#environments-for-serving) for the full matrix of device × model combinations.
+See [designs/inference](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/inference.md#environments-for-serving) for the full matrix of device × model combinations.
 
 ## See also
 
--   Source: [`deploy/README.md`](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/README.md) — the top-level deploy guide in the SDK repo, covering local plus every other target.
+-   Source: [`deploy/README.md`](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/README.md) — the top-level deploy guide in the SDK repo, covering local plus every other target.
 
 Source: https://strandsagents.com/docs/labs/strands-decider/deployment/local/index.md
 
@@ -6467,7 +6467,7 @@ Trade-offs vs. CDK:
 
 ## CDK deploy
 
-For repeatable deploys with every tuning knob exposed, use the CDK stack in [`deploy/sagemaker/`](https://github.com/strands-labs/strands-decider/tree/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/sagemaker) on the Decider repo. One stack copies the model to S3, picks (or builds) a serving image, and creates the endpoint; `cdk destroy` removes everything.
+For repeatable deploys with every tuning knob exposed, use the CDK stack in [`deploy/sagemaker/`](https://github.com/strands-labs/strands-decider/tree/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/sagemaker) on the Decider repo. One stack copies the model to S3, picks (or builds) a serving image, and creates the endpoint; `cdk destroy` removes everything.
 
 ### Deploy it
 
@@ -6558,8 +6558,8 @@ Callers need IAM `sagemaker:InvokeEndpoint` on the endpoint. The container has n
 
 ## See also
 
--   Source: [`deploy/sagemaker/`](https://github.com/strands-labs/strands-decider/tree/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/sagemaker)
--   Full README: [`deploy/sagemaker/README.md`](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/deploy/sagemaker/README.md)
+-   Source: [`deploy/sagemaker/`](https://github.com/strands-labs/strands-decider/tree/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/sagemaker)
+-   Full README: [`deploy/sagemaker/README.md`](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/deploy/sagemaker/README.md)
 
 Source: https://strandsagents.com/docs/labs/strands-decider/deployment/sagemaker/index.md
 
@@ -6586,7 +6586,7 @@ CMD ["strands-decider", "serve", \
      "--port", "8000"]
 ```
 
-Build `--platform linux/amd64` for most cloud hosts; use a GPU-capable base and host for the Gemma 4 12B / 26B-A4B models ([designs/inference](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/inference.md#environments-for-serving)).
+Build `--platform linux/amd64` for most cloud hosts; use a GPU-capable base and host for the Gemma 4 12B / 26B-A4B models ([designs/inference](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/inference.md#environments-for-serving)).
 
 ## AWS ECS / Fargate
 
@@ -6749,7 +6749,7 @@ The server picks a device automatically — `cuda`, then `mps`, then `cpu`. Pass
 
 ## Flags worth knowing
 
--   `--vision` loads the vision tower on the v1 Qwen3.5 checkpoint so requests may carry base64 `images`. v2 Gemma 4 models accept images without this flag. See [designs/images](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/images.md).
+-   `--vision` loads the vision tower on the v1 Qwen3.5 checkpoint so requests may carry base64 `images`. v2 Gemma 4 models accept images without this flag. See [designs/images](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/images.md).
 -   `--max-concurrency N` caps in-flight requests. Each request runs to completion before another picks it up on the engine.
 -   `--max-batch N` sets the per-request question budget.
 -   `--device-map auto` splits a model across multiple GPUs when one is not enough.
@@ -6760,7 +6760,7 @@ Asking several questions about the same state is nearly free because the server 
 
 ## Deeper reading
 
--   [designs/inference](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/inference.md) — full operator reference, calibration notes, and Mac/MLX kernel details.
+-   [designs/inference](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/inference.md) — full operator reference, calibration notes, and Mac/MLX kernel details.
 -   [Deployment](/docs/labs/strands-decider/deployment/local/index.md) — local, SageMaker, Lambda, and other hosting targets.
 
 Source: https://strandsagents.com/docs/labs/strands-decider/inference/index.md
@@ -6825,7 +6825,7 @@ Rate something on an ordered scale. Decider returns an expected value along the 
 
 ### Image input
 
-Decider can also answer questions about images: pass up to four base64 images alongside the state, and the model reads them through its vision tower and answers the same three question types. Every v2 model accepts images out of the box. The [Quickstart](/docs/labs/strands-decider/quickstart/index.md#ask-about-an-image) has a runnable example; [designs/images](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/images.md) has the full request shape and vision benchmark results.
+Decider can also answer questions about images: pass up to four base64 images alongside the state, and the model reads them through its vision tower and answers the same three question types. Every v2 model accepts images out of the box. The [Quickstart](/docs/labs/strands-decider/quickstart/index.md#ask-about-an-image) has a runnable example; [designs/images](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/images.md) has the full request shape and vision benchmark results.
 
 > Note: on the v1 Qwen3.5 checkpoint, load the server with `serve --vision` (or `ask --image …`) to attach the vision tower. v2 Gemma 4 models don’t need the flag. The other v1 Gemma 4 checkpoints don’t support images.
 
@@ -6875,7 +6875,7 @@ Strands Decider v1 publishes five checkpoints: one Qwen3.5 base (with a vision t
 | [12B-gemma4-v1-2610](/docs/labs/strands-decider/models/12b-gemma4/index.md) | gemma-4-12B-it | 12B | 200 | 0.173 | ~23 GB | 136 ms | — |
 | [26B-A4B-gemma4-v1-2610](/docs/labs/strands-decider/models/26b-a4b-gemma4/index.md) | gemma-4-26B-A4B-it | 26B MoE (4B active) | 207 | 0.162 | ~51 GB | 245 ms | — |
 
-JevBench scores come from [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/evaluation/results.md). GPU memory is for the weights only, and it and the latency come from [designs/inference.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/inference.md#gemma-4-models). Activations come on top, and each model page names a GPU that fits. Lower Brier is better; higher JevBench is better.
+JevBench scores come from [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/evaluation/results.md). GPU memory is for the weights only, and it and the latency come from [designs/inference.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/inference.md#gemma-4-models). Activations come on top, and each model page names a GPU that fits. Lower Brier is better; higher JevBench is better.
 
 ## Which v1 model should I pick?
 
@@ -6889,7 +6889,7 @@ Every v1 checkpoint speaks the same `--state` / `--choice` / `--noul` / `--score
 
 ## Naming
 
-Model IDs follow `strands-decider-{size}-{base}-v{N}-{YYMM}`. See [designs/naming](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/naming.md) for the full rule, including what changes when `N` increments.
+Model IDs follow `strands-decider-{size}-{base}-v{N}-{YYMM}`. See [designs/naming](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/naming.md) for the full rule, including what changes when `N` increments.
 
 Source: https://strandsagents.com/docs/labs/strands-decider/models/index.md
 
@@ -6919,7 +6919,7 @@ The dense Gemma 4 12B v1 checkpoint: a LoRA adapter on `google/gemma-4-12B-it` p
 | Held-out code tasks (n=1,996) | 0.870 |
 | HotpotQA, never trained on (n=959) | 0.911 |
 
-Full per-task table in the [model card](https://huggingface.co/StrandsAgents/strands-decider-12B-gemma4-v1-2610) and in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/evaluation/results.md).
+Full per-task table in the [model card](https://huggingface.co/StrandsAgents/strands-decider-12B-gemma4-v1-2610) and in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/evaluation/results.md).
 
 ## Run it
 
@@ -7069,7 +7069,7 @@ The largest v1 checkpoint. A mixture of experts: 26B total parameters with ~4B a
 | GPU memory (bf16) | ~51 GB |
 | Latency, H100 (median) | 245 ms |
 
-Full per-skill numbers (including 12 code sub-tasks ranging 0.562–0.989) are on the [Hugging Face card](https://huggingface.co/StrandsAgents/strands-decider-26B-A4B-gemma4-v1-2610#results) and in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/evaluation/results.md).
+Full per-skill numbers (including 12 code sub-tasks ranging 0.562–0.989) are on the [Hugging Face card](https://huggingface.co/StrandsAgents/strands-decider-26B-A4B-gemma4-v1-2610#results) and in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/evaluation/results.md).
 
 ## Run it
 
@@ -7215,7 +7215,7 @@ The Qwen3.5-based v1 checkpoint. It is the only v1 model that keeps its base mod
 
 Vision (NaturalBench first 300 groups, POPE-adv first 600): 0.776 / 0.872 accuracy, matching hobson-v21 within paired bootstrap 95% CIs.
 
-Full numbers in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/evaluation/results.md#v1-the-released-model).
+Full numbers in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/evaluation/results.md#v1-the-released-model).
 
 ## Run it
 
@@ -7230,7 +7230,7 @@ With images (needs `transformers >= 5.18`):
 strands-decider serve StrandsAgents/strands-decider-2B-qwen3.5-v1-2610 --vision --port 8000
 ```
 
-See [Inference server](/docs/labs/strands-decider/inference/index.md) for the request shape and [designs/images](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/images.md) for the vision request format and benchmark results.
+See [Inference server](/docs/labs/strands-decider/inference/index.md) for the request shape and [designs/images](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/images.md) for the vision request format and benchmark results.
 
 ## When to pick it
 
@@ -7364,7 +7364,7 @@ The smallest Gemma 4 v1 checkpoint: a LoRA adapter on `google/gemma-4-E2B-it` pl
 | Held-out code tasks (n=1,996) | 0.773 |
 | GPU memory (bf16) | ~9 GB |
 
-Decision Index was measured before the E2B attention fix; multi-question yes/no answers went through a faulty GPU kernel, so that figure may be off. Single-question numbers (JevBench, internal sets) are unaffected. Full per-skill results: [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/evaluation/results.md).
+Decision Index was measured before the E2B attention fix; multi-question yes/no answers went through a faulty GPU kernel, so that figure may be off. Single-question numbers (JevBench, internal sets) are unaffected. Full per-skill results: [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/evaluation/results.md).
 
 ## Run it
 
@@ -7506,7 +7506,7 @@ The mid-size Gemma 4 v1 checkpoint. A LoRA adapter on `google/gemma-4-E4B-it` pl
 | Held-out short tasks (n=6,000) | 0.684 |
 | Held-out code tasks (n=1,996) | 0.815 |
 
-Full per-skill numbers in the HF card and in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/evaluation/results.md).
+Full per-skill numbers in the HF card and in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/evaluation/results.md).
 
 ## Run it
 
@@ -7627,7 +7627,7 @@ Source: https://strandsagents.com/docs/labs/strands-decider/models/e4b-gemma4-v2
 
 ## Overview
 
-![Strands Decider](https://raw.githubusercontent.com/strands-labs/strands-decider/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/docs/assets/strands-decider-logo.png)
+![Strands Decider](https://raw.githubusercontent.com/strands-labs/strands-decider/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/docs/assets/strands-decider-logo.png)
 
 Strands Decider is a System One model built by the Strands Agents team at AWS. It’s a small, fast decision model you can drop into your agentic applications today.
 
@@ -7747,7 +7747,7 @@ Sample output
 
 Run against this empty-cart screenshot:
 
-![Empty cart screenshot](https://raw.githubusercontent.com/strands-labs/strands-decider/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/docs/assets/screen.png)
+![Empty cart screenshot](https://raw.githubusercontent.com/strands-labs/strands-decider/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/docs/assets/screen.png)
 
 ```plaintext
 choice_0 -> empty (confidence 0.887)
@@ -7757,7 +7757,7 @@ choice_0 -> empty (confidence 0.887)
     retry                    0.001
 ```
 
-From the HTTP API, pass base64 images in the `images` field. See [designs/images](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/images.md) for the request shape, limits, and the vision benchmark results.
+From the HTTP API, pass base64 images in the `images` field. See [designs/images](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/images.md) for the request shape, limits, and the vision benchmark results.
 
 ## Next steps
 
@@ -7775,7 +7775,7 @@ The v2 models on the [Models](/docs/labs/strands-decider/models/index.md) page c
 
 ## Which path to take
 
-**You have a decision in your application and some labelled examples.** Start with the [`customize-decider` skill](https://github.com/strands-labs/strands-decider/tree/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/skills/customize-decider). It is a guide that an AI coding agent, or a person, follows step by step: build an evaluation set from your data, measure the released models on it, recalibrate the best one, and fine-tune it only if the measurement shows a gap that training can close. Recalibration needs no training run. This is the path for the rows of one application, whether you have hundreds of rows or hundreds of thousands. The skill works with the released models, and its result serves the same way as they do. For a v2 model it fine-tunes with `init_from`: a new LoRA adapter trains on the released weights, and the readout trains on from the released one.
+**You have a decision in your application and some labelled examples.** Start with the [`customize-decider` skill](https://github.com/strands-labs/strands-decider/tree/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/skills/customize-decider). It is a guide that an AI coding agent, or a person, follows step by step: build an evaluation set from your data, measure the released models on it, recalibrate the best one, and fine-tune it only if the measurement shows a gap that training can close. Recalibration needs no training run. This is the path for the rows of one application, whether you have hundreds of rows or hundreds of thousands. The skill works with the released models, and its result serves the same way as they do. For a v2 model it fine-tunes with `init_from`: a new LoRA adapter trains on the released weights, and the readout trains on from the released one.
 
 **You want to train a general model from the base model, on a broad data mix of millions of rows.** Use a v2 recipe. The rest of this page gives the steps.
 
@@ -7813,7 +7813,7 @@ The configs are sized for the v2 data mix of 17.48 million rows, which the [data
     pip install -e ".[train,dev]"
     ```
     
-    [Setup](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/training/README.md#setup) in the training guide has the notes on PyTorch versions.
+    [Setup](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/training/README.md#setup) in the training guide has the notes on PyTorch versions.
     
 -   Network access to Hugging Face for the Gemma 4 base model. Each config pins the revision of its base model.
     
@@ -7878,7 +7878,7 @@ The exported directory has the format of a released v2 model, so you run it the 
 strands-decider serve exports/E4B --port 8000
 ```
 
-See [The token readout](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/architecture.md#training-a-token-readout) for what the export checks.
+See [The token readout](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/architecture.md#training-a-token-readout) for what the export checks.
 
 ## 4\. Evaluate and calibrate the export
 
@@ -7893,18 +7893,18 @@ python -m training.evaluate calibrate exports/E4B --data data/dev_examples.jsonl
 
 The version names: v19 is a research version from before the first release, and its models have `hobson` in their names. v1 and v2 are the first and the second release.
 
-**The v19 reference recipe.** `training/recipe.sh all` builds the data, trains one seed of the v19 reference model (Qwen3.5-2B-Base with a pointer head), calibrates and evaluates. It takes about 11 hours on one RTX 3090. [Usage](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/training/README.md#usage) in the training guide has the stages and what each one writes.
+**The v19 reference recipe.** `training/recipe.sh all` builds the data, trains one seed of the v19 reference model (Qwen3.5-2B-Base with a pointer head), calibrates and evaluates. It takes about 11 hours on one RTX 3090. [Usage](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/training/README.md#usage) in the training guide has the stages and what each one writes.
 
-**The released v1 models.** `configs/v1/` holds the training config of each released v1 model. Each release is an average of three runs of its config (a soup), calibrated after the average. Part of the v1 training data is built outside the repository, so `recipe.sh all` does not rebuild a v1 model. [The v1 release recipes](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/training/README.md#the-v1-release-recipes) says what each config reads.
+**The released v1 models.** `configs/v1/` holds the training config of each released v1 model. Each release is an average of three runs of its config (a soup), calibrated after the average. Part of the v1 training data is built outside the repository, so `recipe.sh all` does not rebuild a v1 model. [The v1 release recipes](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/training/README.md#the-v1-release-recipes) says what each config reads.
 
-**Fine-tuning a released v1 model.** A training config can start from a released model with `init_from` and train it on your rows. [Fine-tuning a released model](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/training/README.md#fine-tuning-a-released-model-with-init_from) has an example config, and the `customize-decider` skill covers the whole path.
+**Fine-tuning a released v1 model.** A training config can start from a released model with `init_from` and train it on your rows. [Fine-tuning a released model](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/training/README.md#fine-tuning-a-released-model-with-init_from) has an example config, and the `customize-decider` skill covers the whole path.
 
 ## Where to go next
 
--   [The `customize-decider` skill](https://github.com/strands-labs/strands-decider/tree/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/skills/customize-decider) — measure a released model on your data, and train only if the measurement says so.
--   [The v2 recipes](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/training/README.md#the-v2-recipes) — the three steps in the training guide.
--   [The token readout](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/architecture.md#training-a-token-readout) — the design of the readout, the attention and the export.
--   [`training/hardware.md`](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/training/hardware.md) — memory, throughput, and length-grouped batching.
+-   [The `customize-decider` skill](https://github.com/strands-labs/strands-decider/tree/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/skills/customize-decider) — measure a released model on your data, and train only if the measurement says so.
+-   [The v2 recipes](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/training/README.md#the-v2-recipes) — the three steps in the training guide.
+-   [The token readout](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/architecture.md#training-a-token-readout) — the design of the readout, the attention and the export.
+-   [`training/hardware.md`](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/training/hardware.md) — memory, throughput, and length-grouped batching.
 
 Source: https://strandsagents.com/docs/labs/strands-decider/training/index.md
 
@@ -7912,7 +7912,7 @@ Source: https://strandsagents.com/docs/labs/strands-decider/training/index.md
 
 ## Understanding Strands Decider
 
-Strands Decider is a decision model built on a pretrained language model. Training does not change the base model’s own weights. It adds two small parts: a LoRA adapter (a small set of extra weights next to the base model’s) and a readout (the layer that turns the model’s output into one score for each option). This page explains the shape of the system — what it answers, how the readout works, how to read its confidence, and what the models train on — without going into the full operator reference. For that, see the design notes in [designs/](https://github.com/strands-labs/strands-decider/tree/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs) on GitHub.
+Strands Decider is a decision model built on a pretrained language model. Training does not change the base model’s own weights. It adds two small parts: a LoRA adapter (a small set of extra weights next to the base model’s) and a readout (the layer that turns the model’s output into one score for each option). This page explains the shape of the system — what it answers, how the readout works, how to read its confidence, and what the models train on — without going into the full operator reference. For that, see the design notes in [designs/](https://github.com/strands-labs/strands-decider/tree/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs) on GitHub.
 
 There are two versions. The v2 models are the current models: five sizes on Gemma 4, with the token readout that this page describes first. The five v1 models stay available. [Models](/docs/labs/strands-decider/models/index.md) lists the two families, and [Training a Decider model](/docs/labs/strands-decider/training/index.md) has the v2 training steps.
 
@@ -7964,9 +7964,9 @@ If you want to train your own decider, see [Training a Decider model](/docs/labs
 
 The full design notes live in the GitHub repository. These are deeper than the site surface and change as the research moves:
 
--   [designs/architecture.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/architecture.md) — the pointer head, the token readout, question-type read-back, and confidence.
--   [designs/inference.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/inference.md) — the full operator reference, the shared-prefix cache, device kernels, and Hub artifact format.
--   [designs/naming.md](https://github.com/strands-labs/strands-decider/blob/6d85079caf1f1906ebb0f1370b56ef28ba7aa93e/designs/naming.md) — released model identifiers and version fields.
+-   [designs/architecture.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/architecture.md) — the pointer head, the token readout, question-type read-back, and confidence.
+-   [designs/inference.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/inference.md) — the full operator reference, the shared-prefix cache, device kernels, and Hub artifact format.
+-   [designs/naming.md](https://github.com/strands-labs/strands-decider/blob/f8af33ff512bf743ee6b9e5b40548e191d9ed24f/designs/naming.md) — released model identifiers and version fields.
 
 Source: https://strandsagents.com/docs/labs/strands-decider/understanding/index.md
 
@@ -100893,7 +100893,7 @@ A loop has three parts:
 2.  **Send.** Stash sends each saved turn to each source that you made writable. It keeps the turn until the source accepts it, and tries again after a failure.
 3.  **Read back.** The source turns what it got into records. The next session finds those records in the mount, like any other file.
 
-![A feedback loop. At the end of each turn, Stash captures the turn to a queue on disk. It sends each saved turn to each writable source, which turns it into records. The next session reads those records back from the mount.](https://raw.githubusercontent.com/strands-agents/stash/833198a2b91f6490291149d06b4daac8de0727c8/docs/user/images/stash-feedback-loop.svg)
+![A feedback loop. At the end of each turn, Stash captures the turn to a queue on disk. It sends each saved turn to each writable source, which turns it into records. The next session reads those records back from the mount.](https://raw.githubusercontent.com/strands-agents/stash/c387469588bbe961f58ead57252f750336ac601d/docs/user/images/stash-feedback-loop.svg)
 
 Notes take the same path. A note that the agent saves can also go to a writable source. See [Local memory](/docs/user-guide/stash/capabilities/local-memory/index.md).
 
@@ -101258,7 +101258,7 @@ A full tool result or search hit often holds far more than the next step needs. 
 
 Stash writes each result as a file when it fits the result and cache limits. It then shows the agent a compacted view. A result that is too large to store still gets a preview.
 
-![One large tool result. The agent searches the issue tracker, an MCP server, and needs only a few records. 1, the tracker returns 2,000 records, 144 KiB of JSON, to the Stash daemon. 2, the daemon writes the full result to the mount, all 2,000 records in one file, and gives the context window a preview: a compact table of items with number, title, and state, then 'and 1840 more records of items', which is 8% of the result in this example. The preview names the file. 3, the next step runs one jq filter on the file, and only the rows the agent needs enter the context window. The rule: a result of up to 20,000 characters shows whole; a longer result, like this one, shows a preview.](https://raw.githubusercontent.com/strands-agents/stash/833198a2b91f6490291149d06b4daac8de0727c8/docs/user/images/stash-large-tool-result.svg)
+![One large tool result. The agent searches the issue tracker, an MCP server, and needs only a few records. 1, the tracker returns 2,000 records, 144 KiB of JSON, to the Stash daemon. 2, the daemon writes the full result to the mount, all 2,000 records in one file, and gives the context window a preview: a compact table of items with number, title, and state, then 'and 1840 more records of items', which is 8% of the result in this example. The preview names the file. 3, the next step runs one jq filter on the file, and only the rows the agent needs enter the context window. The rule: a result of up to 20,000 characters shows whole; a longer result, like this one, shows a preview.](https://raw.githubusercontent.com/strands-agents/stash/c387469588bbe961f58ead57252f750336ac601d/docs/user/images/stash-large-tool-result.svg)
 
 **A small result is compacted without loss.** Up to 20,000 characters, the agent sees the whole result. JSON prints as a compact table that writes each field name once and keeps every value.
 
@@ -101889,7 +101889,7 @@ tail -n 50 "${STASH_DATA_ROOT:-$HOME/.stash}"/logs/daemon/*.log
 
 Outside AgentCore Runtime, the data root is `$STASH_DATA_ROOT` when set, or `$HOME/.stash` by default. Runtime uses the data root of its session. See [Deploy on AgentCore Runtime](/docs/user-guide/stash/integrations/agentcore-runtime/index.md).
 
-The `/stash-diagnose` agent skill runs these checks for you in Claude Code, Codex, or Kiro, and offers each fix. It’s in [`skills/`](https://github.com/strands-agents/stash/tree/833198a2b91f6490291149d06b4daac8de0727c8/skills).
+The `/stash-diagnose` agent skill runs these checks for you in Claude Code, Codex, or Kiro, and offers each fix. It’s in [`skills/`](https://github.com/strands-agents/stash/tree/c387469588bbe961f58ead57252f750336ac601d/skills).
 
 ## The mount
 
@@ -102094,7 +102094,7 @@ This page explains the parts of Stash and what happens in one session, from the 
 
 ## The three layers
 
-![How Strands Stash fits together. Where your agent runs, on a laptop, in a container, or in an AgentCore Runtime session, are the agent (Claude Code, Codex, Kiro, or a Strands agent), the mount, and the Stash daemon. 1, the agent reads the mount with ls, grep, cat, and jq; a read never calls a source. 2, the agent asks the daemon to search, call a tool, or save a note. 3, the daemon returns a preview to the agent and writes the full results to the mount as files. 4, each turn goes to the daemon through hooks, and the daemon can write it back to AgentCore Memory. The sources keep the data: AgentCore Memory, AgentCore Gateway with Amazon Bedrock Knowledge Bases, web search, and AWS Context, MCP servers, and other stores through plugins.](https://raw.githubusercontent.com/strands-agents/stash/833198a2b91f6490291149d06b4daac8de0727c8/docs/user/images/stash-how-it-fits.svg)
+![How Strands Stash fits together. Where your agent runs, on a laptop, in a container, or in an AgentCore Runtime session, are the agent (Claude Code, Codex, Kiro, or a Strands agent), the mount, and the Stash daemon. 1, the agent reads the mount with ls, grep, cat, and jq; a read never calls a source. 2, the agent asks the daemon to search, call a tool, or save a note. 3, the daemon returns a preview to the agent and writes the full results to the mount as files. 4, each turn goes to the daemon through hooks, and the daemon can write it back to AgentCore Memory. The sources keep the data: AgentCore Memory, AgentCore Gateway with Amazon Bedrock Knowledge Bases, web search, and AWS Context, MCP servers, and other stores through plugins.](https://raw.githubusercontent.com/strands-agents/stash/c387469588bbe961f58ead57252f750336ac601d/docs/user/images/stash-how-it-fits.svg)
 
 | Layer | Examples | What it owns |
 | --- | --- | --- |
@@ -102479,7 +102479,7 @@ Source: https://strandsagents.com/docs/user-guide/stash/integrations/agentcore-r
 
 [Strands Box](https://strandsagents.com/box/) lets you run an agent in a contained sandbox, where you control which files, network hosts, and commands it can reach. This page tells how to give an agent running in a box access to a Stash mount.
 
-![Stash with Strands Box. The agent and its hooks run in the box sandbox. They reach Stash only by running the stash command, and the Box policy checks each command. Other commands stop there. The Stash daemon runs outside the box, holds the credentials, and calls the sources. The daemon writes the mount point, and the box grants the agent read access to it.](https://raw.githubusercontent.com/strands-agents/stash/833198a2b91f6490291149d06b4daac8de0727c8/docs/user/images/stash-in-a-box.svg)
+![Stash with Strands Box. The agent and its hooks run in the box sandbox. They reach Stash only by running the stash command, and the Box policy checks each command. Other commands stop there. The Stash daemon runs outside the box, holds the credentials, and calls the sources. The daemon writes the mount point, and the box grants the agent read access to it.](https://raw.githubusercontent.com/strands-agents/stash/c387469588bbe961f58ead57252f750336ac601d/docs/user/images/stash-in-a-box.svg)
 
 ## Before you start
 
@@ -102566,7 +102566,7 @@ The policy permits `stash search`, `status`, `tool list`, `tool call`, `note sav
 
 ## Run in AgentCore Runtime
 
-The [Strands SDK in a Box sample](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/examples/agentcore-runtime/strands-sdk-box/README.md) runs a Python Strands agent in a box on AgentCore Runtime. A trusted handler serves the mount outside the box. The box policy limits the agent to `stash search` and the hooks on one mount.
+The [Strands SDK in a Box sample](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/examples/agentcore-runtime/strands-sdk-box/README.md) runs a Python Strands agent in a box on AgentCore Runtime. A trusted handler serves the mount outside the box. The box policy limits the agent to `stash search` and the hooks on one mount.
 
 ## Troubleshoot
 
@@ -102755,7 +102755,7 @@ stash detach --global   # the harness homes
 
 ## Let the agent set it up
 
-The repository has agent skills in [`skills/`](https://github.com/strands-agents/stash/tree/833198a2b91f6490291149d06b4daac8de0727c8/skills). They work in Claude Code, Codex, and Kiro:
+The repository has agent skills in [`skills/`](https://github.com/strands-agents/stash/tree/c387469588bbe961f58ead57252f750336ac601d/skills). They work in Claude Code, Codex, and Kiro:
 
 -   `/stash-setup` installs Stash, writes the mount config, creates the mount, and attaches your folder.
 -   `/stash-import-mcp-servers` moves the MCP servers that your harness uses into the mount.
@@ -103165,7 +103165,7 @@ An agent often needs more context than fits in one model request. Tool results, 
 
 Strands Stash is a stateful workspace for agents. It mounts your context sources as one directory of files: Amazon Bedrock AgentCore Memory, knowledge bases, web search, AWS Context, MCP servers, and any store that a plugin serves. Your agent reads that directory with tools it already knows, such as `ls`, `cat`, `grep`, and `jq`. Source files stay outside the context window until the agent reads them. Stash sends steering, digests, and compact result views through the integration.
 
-![Where an agent's context lives. Without Stash, everything goes into the context window: the tool result, the document, and the memory records, each in full, and compaction drops earlier detail. All of it is sent again on every step. When the session ends, nothing is carried over, and the next session's context window starts empty. With Stash, the context window holds previews of the tool result, the document, and the memory records, with room to work. Each preview names its file in the mount, which holds the full tool result, the full document, the memory records, and the agent's notes as ordinary files in one folder. The next session starts from those files, with a digest of the mount.](https://raw.githubusercontent.com/strands-agents/stash/833198a2b91f6490291149d06b4daac8de0727c8/docs/user/images/stash-context-before-after.svg)
+![Where an agent's context lives. Without Stash, everything goes into the context window: the tool result, the document, and the memory records, each in full, and compaction drops earlier detail. All of it is sent again on every step. When the session ends, nothing is carried over, and the next session's context window starts empty. With Stash, the context window holds previews of the tool result, the document, and the memory records, with room to work. Each preview names its file in the mount, which holds the full tool result, the full document, the memory records, and the agent's notes as ordinary files in one folder. The next session starts from those files, with a digest of the mount.](https://raw.githubusercontent.com/strands-agents/stash/c387469588bbe961f58ead57252f750336ac601d/docs/user/images/stash-context-before-after.svg)
 
 ## What the agent sees
 
@@ -104250,7 +104250,7 @@ Stash reads one TOML file for each mount. The parser refuses unknown keys and va
 
 ## Editor support
 
-[`schema/stash.schema.json`](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/schema/stash.schema.json) is the JSON Schema of the file. The unit suite makes it from the types that read the file. An editor that uses Taplo, such as the Even Better TOML extension for VS Code, checks and completes a config when the first line names the schema, relative to the file:
+[`schema/stash.schema.json`](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/schema/stash.schema.json) is the JSON Schema of the file. The unit suite makes it from the types that read the file. An editor that uses Taplo, such as the Even Better TOML extension for VS Code, checks and completes a config when the first line names the schema, relative to the file:
 
 ```toml
 #:schema ./schema/stash.schema.json
@@ -104270,7 +104270,7 @@ arn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:memory/example-memory-01
 auth = { sigv4 = {} }
 ```
 
-This config shows an AgentCore Memory with no write-back, and signs with the AWS credentials of the host. See the [read-only](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/examples/configs/config.minimal.toml), [writable](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/examples/configs/config.minimal-writable.toml), and [full](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/examples/configs/config.full.toml) examples. The full example has each kind and most keys.
+This config shows an AgentCore Memory with no write-back, and signs with the AWS credentials of the host. See the [read-only](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/examples/configs/config.minimal.toml), [writable](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/examples/configs/config.minimal-writable.toml), and [full](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/examples/configs/config.full.toml) examples. The full example has each kind and most keys.
 
 ## Top-level keys
 
@@ -104352,7 +104352,7 @@ Each `search` and `tool_call` is one trace, with the spans `operation` (the root
 | `stash.content.estimated_tokens_deferred` | `{token}` | the same | The estimated tokens that the answer left out. |
 | `stash.content.agent_read` | `By` | `stash.source.kind`, `stash.source.name` | The estimated bytes of source files that the agent read. Each tool call that reads a file adds the whole file. The estimate can miss a read or count one that did not happen. |
 
-A tool result with `isError` counts as `2xx` for its backend request, because the server answered. Its `tool_call`, or the `search` of a Gateway source, gets the class of the failure: a text format that Stash knows gives its kind, so a bad query is `4xx`, and any other text is `5xx` ([why](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/docs/design/decisions.md#a-tool-error-gets-its-kind-only-from-a-known-text-format)).
+A tool result with `isError` counts as `2xx` for its backend request, because the server answered. Its `tool_call`, or the `search` of a Gateway source, gets the class of the failure: a text format that Stash knows gives its kind, so a bad query is `4xx`, and any other text is `5xx` ([why](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/docs/design/decisions.md#a-tool-error-gets-its-kind-only-from-a-known-text-format)).
 
 ## Sources
 
@@ -104742,7 +104742,7 @@ Source: https://strandsagents.com/docs/user-guide/stash/reference/configuration/
 
 A plugin is a program that serves one store as a Stash source. You write it in any language, and keep it in your own repository. Stash starts it, and sends it requests over the plugin protocol. The [configuration reference](/docs/user-guide/stash/reference/configuration/index.md#plugin) tells how a user adds a plugin to a mount.
 
-The [Python SDK](https://github.com/strands-agents/stash/tree/833198a2b91f6490291149d06b4daac8de0727c8/integrations/plugin-sdk/python) speaks this protocol for you. Read on to write a plugin in another language.
+The [Python SDK](https://github.com/strands-agents/stash/tree/c387469588bbe961f58ead57252f750336ac601d/integrations/plugin-sdk/python) speaks this protocol for you. Read on to write a plugin in another language.
 
 ## Transport
 
@@ -105635,7 +105635,7 @@ See the [plugin protocol](/docs/user-guide/stash/reference/plugin-protocol/index
 
 After `initialize`, the functions run at the same time, on up to 8 threads. Keep the state safe for more than one thread.
 
-[`examples/notes.py`](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/integrations/plugin-sdk/python/examples/notes.py) serves a folder of Markdown files with `list`, `get`, `search`, and `ingest`.
+[`examples/notes.py`](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/integrations/plugin-sdk/python/examples/notes.py) serves a folder of Markdown files with `list`, `get`, `search`, and `ingest`.
 
 ## Publish the plugin
 

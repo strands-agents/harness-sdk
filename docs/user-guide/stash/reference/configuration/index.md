@@ -2,7 +2,7 @@ Stash reads one TOML file for each mount. The parser refuses unknown keys and va
 
 ## Editor support
 
-[`schema/stash.schema.json`](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/schema/stash.schema.json) is the JSON Schema of the file. The unit suite makes it from the types that read the file. An editor that uses Taplo, such as the Even Better TOML extension for VS Code, checks and completes a config when the first line names the schema, relative to the file:
+[`schema/stash.schema.json`](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/schema/stash.schema.json) is the JSON Schema of the file. The unit suite makes it from the types that read the file. An editor that uses Taplo, such as the Even Better TOML extension for VS Code, checks and completes a config when the first line names the schema, relative to the file:
 
 ```toml
 #:schema ./schema/stash.schema.json
@@ -22,7 +22,7 @@ arn = "arn:aws:bedrock-agentcore:us-east-1:123456789012:memory/example-memory-01
 auth = { sigv4 = {} }
 ```
 
-This config shows an AgentCore Memory with no write-back, and signs with the AWS credentials of the host. See the [read-only](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/examples/configs/config.minimal.toml), [writable](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/examples/configs/config.minimal-writable.toml), and [full](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/examples/configs/config.full.toml) examples. The full example has each kind and most keys.
+This config shows an AgentCore Memory with no write-back, and signs with the AWS credentials of the host. See the [read-only](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/examples/configs/config.minimal.toml), [writable](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/examples/configs/config.minimal-writable.toml), and [full](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/examples/configs/config.full.toml) examples. The full example has each kind and most keys.
 
 ## Top-level keys
 
@@ -104,7 +104,7 @@ Each `search` and `tool_call` is one trace, with the spans `operation` (the root
 | `stash.content.estimated_tokens_deferred` | `{token}` | the same | The estimated tokens that the answer left out. |
 | `stash.content.agent_read` | `By` | `stash.source.kind`, `stash.source.name` | The estimated bytes of source files that the agent read. Each tool call that reads a file adds the whole file. The estimate can miss a read or count one that did not happen. |
 
-A tool result with `isError` counts as `2xx` for its backend request, because the server answered. Its `tool_call`, or the `search` of a Gateway source, gets the class of the failure: a text format that Stash knows gives its kind, so a bad query is `4xx`, and any other text is `5xx` ([why](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/docs/design/decisions.md#a-tool-error-gets-its-kind-only-from-a-known-text-format)).
+A tool result with `isError` counts as `2xx` for its backend request, because the server answered. Its `tool_call`, or the `search` of a Gateway source, gets the class of the failure: a text format that Stash knows gives its kind, so a bad query is `4xx`, and any other text is `5xx` ([why](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/docs/design/decisions.md#a-tool-error-gets-its-kind-only-from-a-known-text-format)).
 
 ## Sources
 

@@ -1,6 +1,6 @@
 [Strands Box](https://strandsagents.com/box/) lets you run an agent in a contained sandbox, where you control which files, network hosts, and commands it can reach. This page tells how to give an agent running in a box access to a Stash mount.
 
-![Stash with Strands Box. The agent and its hooks run in the box sandbox. They reach Stash only by running the stash command, and the Box policy checks each command. Other commands stop there. The Stash daemon runs outside the box, holds the credentials, and calls the sources. The daemon writes the mount point, and the box grants the agent read access to it.](https://raw.githubusercontent.com/strands-agents/stash/833198a2b91f6490291149d06b4daac8de0727c8/docs/user/images/stash-in-a-box.svg)
+![Stash with Strands Box. The agent and its hooks run in the box sandbox. They reach Stash only by running the stash command, and the Box policy checks each command. Other commands stop there. The Stash daemon runs outside the box, holds the credentials, and calls the sources. The daemon writes the mount point, and the box grants the agent read access to it.](https://raw.githubusercontent.com/strands-agents/stash/c387469588bbe961f58ead57252f750336ac601d/docs/user/images/stash-in-a-box.svg)
 
 ## Before you start
 
@@ -87,7 +87,7 @@ The policy permits `stash search`, `status`, `tool list`, `tool call`, `note sav
 
 ## Run in AgentCore Runtime
 
-The [Strands SDK in a Box sample](https://github.com/strands-agents/stash/blob/833198a2b91f6490291149d06b4daac8de0727c8/examples/agentcore-runtime/strands-sdk-box/README.md) runs a Python Strands agent in a box on AgentCore Runtime. A trusted handler serves the mount outside the box. The box policy limits the agent to `stash search` and the hooks on one mount.
+The [Strands SDK in a Box sample](https://github.com/strands-agents/stash/blob/c387469588bbe961f58ead57252f750336ac601d/examples/agentcore-runtime/strands-sdk-box/README.md) runs a Python Strands agent in a box on AgentCore Runtime. A trusted handler serves the mount outside the box. The box policy limits the agent to `stash search` and the hooks on one mount.
 
 ## Troubleshoot
 

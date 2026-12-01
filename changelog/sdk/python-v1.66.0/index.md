@@ -1,0 +1,57 @@
+# SDK Python v1.66.0
+
+Released 2026-11-23
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/python/v1.66.0 · Package: https://pypi.org/project/strands-agents/1.66.0/
+
+## Features
+- offload conditions decide granularity (python) [context] (https://github.com/strands-agents/harness-sdk/pull/6101)
+- add auto\_reconnect to MCPClient for dropped sessions [mcp] (https://github.com/strands-agents/harness-sdk/pull/5297)
+- default Anthropic max\_tokens to the model info output limit; raise when it has none (Python) [model] (https://github.com/strands-agents/harness-sdk/pull/5698)
+- vend the todos plugin in the SDK and deprecate the harness built-in [context, harness, catalog] (https://github.com/strands-agents/harness-sdk/pull/6084)
+- add SageMakerDecisionModel for System One models on SageMaker AI endpoints (Python) [model, decisions] (https://github.com/strands-agents/harness-sdk/pull/6085)
+- allow configuring the management tool name [async, tool] (https://github.com/strands-agents/harness-sdk/pull/6178)
+- add reminder interval [skills] (https://github.com/strands-agents/harness-sdk/pull/6239)
+- allow sorting tool specs [tool, agent] (https://github.com/strands-agents/harness-sdk/pull/5933)
+- add opt-in cancel\_background\_tasks / cancelBackgroundTasks to agent.cancel() [async, agent] (https://github.com/strands-agents/harness-sdk/pull/6046)
+- add dynamic tool loading [context, model, tool] (https://github.com/strands-agents/harness-sdk/pull/5699)
+- stop running shell and python\_repl commands on agent.cancel() [server, agent] (https://github.com/strands-agents/harness-sdk/pull/6413)
+
+## Fixes
+- persist results that contain bytes [async, persistence] (https://github.com/strands-agents/harness-sdk/pull/6045)
+- add Gemini 4 Hydrogen context window (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6112)
+- resolve Bedrock auto caching for Nova, OpenAI GPT, and xAI (Python) [model] (https://github.com/strands-agents/harness-sdk/pull/6149)
+- keep every branch of union fields in tool specs [structured-output] (https://github.com/strands-agents/harness-sdk/pull/6144)
+- state that auto\_reconnect only covers streamable HTTP [mcp] (https://github.com/strands-agents/harness-sdk/pull/6198)
+- count the whole request in utilization gates; report retrieval failures as errors [context] (https://github.com/strands-agents/harness-sdk/pull/6030)
+- read decisionapi.net's enveloped response (https://github.com/strands-agents/harness-sdk/pull/6191)
+- retry a tool\_use stop with no toolUse block, then raise [model, agent] (https://github.com/strands-agents/harness-sdk/pull/6218)
+- read session files with O\_NOFOLLOW and warn on a wide storage directory [persistence] (https://github.com/strands-agents/harness-sdk/pull/6254)
+- skip tool start when cancel arrives during BeforeToolCall hooks [hooks, tool] (https://github.com/strands-agents/harness-sdk/pull/6255)
+- redact the last user message when a guardrail blocks input (Python and TypeScript) [model, interventions] (https://github.com/strands-agents/harness-sdk/pull/6261)
+- track CedarAuthorization call counts per agent (Python and TypeScript) [interventions] (https://github.com/strands-agents/harness-sdk/pull/6279)
+- strip script and data: URLs the same way in Python and TypeScript [tool] (https://github.com/strands-agents/harness-sdk/pull/6253)
+- send injected text to Claude Haiku 5.5 as plain text [context, model] (https://github.com/strands-agents/harness-sdk/pull/6284)
+- add GPT-6.2 Astra and Sol model info (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6265)
+- await callable object callbacks [hooks] (https://github.com/strands-agents/harness-sdk/pull/6220)
+- escape image alt text and src in extracted markdown [tool] (https://github.com/strands-agents/harness-sdk/pull/6282)
+- make tools work on Chat Completions for GPT-5.6 and GPT-6 models (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6291)
+- validate Bedrock guardrail configuration [model, interventions] (https://github.com/strands-agents/harness-sdk/pull/4223)
+- let Nova read the prompt cache across user turns (Python and TypeScript) [model] (https://github.com/strands-agents/harness-sdk/pull/6292)
+- escape body text, the page title, and link titles and hrefs in extracted markdown [tool] (https://github.com/strands-agents/harness-sdk/pull/6310)
+- normalize TypeSafe context overflow in both SDKs [model, decisions] (https://github.com/strands-agents/harness-sdk/pull/6307)
+- reject invalid Python choice containers and elements [decisions] (https://github.com/strands-agents/harness-sdk/pull/6304)
+- add Gemini 4 Neon context window (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6364)
+- export reasoning text as a reasoning part under the latest GenAI conventions (python) [otel, model] (https://github.com/strands-agents/harness-sdk/pull/6378)
+- stream Ollama thinking and skip reasoningContent in requests [model] (https://github.com/strands-agents/harness-sdk/pull/6295)
+- cache the system prompt on GPT-6.2 through the Responses API [model] (https://github.com/strands-agents/harness-sdk/pull/6396)
+- resolve removal spans by identity after awaiting (py + ts) [async, context] (https://github.com/strands-agents/harness-sdk/pull/6391)
+- fixed the integration tests (https://github.com/strands-agents/harness-sdk/pull/6401)
+
+## Other
+- split the Windows test leg into two shards [cli] (https://github.com/strands-agents/harness-sdk/pull/6132)
+- run the SDK and harness suites when shared/ changes (https://github.com/strands-agents/harness-sdk/pull/6135)
+- cover streamed tool calls (https://github.com/strands-agents/harness-sdk/pull/6181)
+- say the default builder does not inherit the parent's hooks or plugins [multiagent] (https://github.com/strands-agents/harness-sdk/pull/6281)
+- cover CedarAuthorization call counts through the subagent tool [interventions] (https://github.com/strands-agents/harness-sdk/pull/6290)
+- say when the structured output retry isn't forced; scope forcedToolChoice to what Strands does [structured-output] (https://github.com/strands-agents/harness-sdk/pull/6086)
+- record that Magistral Small cannot call tools on Bedrock [model] (https://github.com/strands-agents/harness-sdk/pull/6328)

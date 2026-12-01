@@ -16,6 +16,549 @@ published to crates.io as `strands`, with its `#[tool]` macros in
 `strands-macros`. See the
 [Rust SDK quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/rust/).
 
+## Evals v1.13.2 — 2026-11-30
+Release: https://github.com/strands-agents/evals/releases/tag/v1.13.2 · Package: https://pypi.org/project/strands-agents-evals/1.13.2/
+
+### Features
+- add ContextUtilizationEvaluator [evaluators] (https://github.com/strands-agents/evals/pull/539)
+- set a constraint's bound from the baseline [cli, core] (https://github.com/strands-agents/evals/pull/687)
+- warn about small experiments and limits the current agent misses in optimize [cli] (https://github.com/strands-agents/evals/pull/686)
+
+### Fixes
+- refuse a judge's calls to tools it doesn't have [evaluators] (https://github.com/strands-agents/evals/pull/689)
+
+## Harness CLI v0.6.1 — 2026-11-30
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-cli/v0.6.1 · Package: https://www.npmjs.com/package/@strands-agents/cli/v/0.6.1
+
+### Features
+- accept constraints relative to the baseline, ask max rollouts in the strands dev budget, and move to strands-agents-evals 1.13.2 [harness, cli] (https://github.com/strands-agents/harness-sdk/pull/6650)
+
+## SDK Python v1.68.0 — 2026-11-27
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/python/v1.68.0 · Package: https://pypi.org/project/strands-agents/1.68.0/
+
+### Features
+- add acceptedMimeTypes to model info and omit unaccepted media in ModelProxy [model] (https://github.com/strands-agents/harness-sdk/pull/6585)
+- add a Dogwood authorization handler (python) [interventions] (https://github.com/strands-agents/harness-sdk/pull/6586)
+- place cache points for GPT-5.6+ on Converse, falling back to implicit caching (Python) [model] (https://github.com/strands-agents/harness-sdk/pull/6607)
+
+### Fixes
+- interrupt retry backoff on cancellation [model, agent] (https://github.com/strands-agents/harness-sdk/pull/6577)
+- cache the conversation when a non-PDF document leads the last user message [model] (https://github.com/strands-agents/harness-sdk/pull/6538)
+- keep Responses reasoning across stateless turns [model] (https://github.com/strands-agents/harness-sdk/pull/6604)
+- use provider-safe structured output name [model, interventions] (https://github.com/strands-agents/harness-sdk/pull/6605)
+- declare model\_state and dynamic\_trailing\_blocks on Model.stream() [devx, model] (https://github.com/strands-agents/harness-sdk/pull/4208)
+- keep Claude and Gemini signed reasoning with its vendor [model] (https://github.com/strands-agents/harness-sdk/pull/6608)
+- send Responses tool outputs before user text in the same message [model] (https://github.com/strands-agents/harness-sdk/pull/6610)
+
+### Other
+- document SDK lifecycle and harness defaults [harness] (https://github.com/strands-agents/harness-sdk/pull/6534)
+- add DEFAULTS.md, the bar for changing default behavior (https://github.com/strands-agents/harness-sdk/pull/6318)
+
+## SDK TypeScript v1.27.0 — 2026-11-27
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/typescript/v1.27.0 · Package: https://www.npmjs.com/package/@strands-agents/sdk/v/1.27.0
+
+### Features
+- graduate out of experimental and rename stash to archive (TS) [context, devx] (https://github.com/strands-agents/harness-sdk/pull/6386)
+- add opt-in cancel\_background\_tasks / cancelBackgroundTasks to agent.cancel() [async, agent] (https://github.com/strands-agents/harness-sdk/pull/6046)
+- add dynamic tool loading [context, model, tool] (https://github.com/strands-agents/harness-sdk/pull/5699)
+- stop running shell and python\_repl commands on agent.cancel() [server, agent] (https://github.com/strands-agents/harness-sdk/pull/6413)
+- summarize with the agent's model instead of aux\_model [context] (https://github.com/strands-agents/harness-sdk/pull/6412)
+- click to zoom docs images (https://github.com/strands-agents/harness-sdk/pull/6529)
+- opt in to token usage on model spans only (Python and TypeScript) [otel] (https://github.com/strands-agents/harness-sdk/pull/6539)
+- centred docs layout with automatically wider tables and images (https://github.com/strands-agents/harness-sdk/pull/6439)
+- add HttpDecisionModel for any System One HTTP server [decisions] (https://github.com/strands-agents/harness-sdk/pull/6395)
+- place cache points for GPT-5.6+ on Converse, falling back to implicit caching [model] (https://github.com/strands-agents/harness-sdk/pull/6548)
+- add acceptedMimeTypes to model info and omit unaccepted media in ModelProxy [model] (https://github.com/strands-agents/harness-sdk/pull/6585)
+
+### Fixes
+- place the Vercel conversation cache point on tool-result turns in a tool loop [model] (https://github.com/strands-agents/harness-sdk/pull/6199)
+- cache the system prompt on GPT-6.2 through the Responses API [model] (https://github.com/strands-agents/harness-sdk/pull/6396)
+- resolve removal spans by identity after awaiting (py + ts) [async, context] (https://github.com/strands-agents/harness-sdk/pull/6391)
+- resolve OpenAI dated snapshot ids to their model [model] (https://github.com/strands-agents/harness-sdk/pull/6497)
+- preserve configured MCP client tool order [mcp, model] (https://github.com/strands-agents/harness-sdk/pull/6536)
+- fetch upstream content from main (https://github.com/strands-agents/harness-sdk/pull/6485)
+- cache the conversation when a non-PDF document leads the last user message [model] (https://github.com/strands-agents/harness-sdk/pull/6538)
+- keep Responses reasoning across stateless turns [model] (https://github.com/strands-agents/harness-sdk/pull/6604)
+- keep Claude and Gemini signed reasoning with its vendor [model] (https://github.com/strands-agents/harness-sdk/pull/6608)
+- send Responses tool outputs before user text in the same message [model] (https://github.com/strands-agents/harness-sdk/pull/6610)
+
+### Other
+- bump astral-sh/setup-uv from 10.0.1 to 10.4.0 (https://github.com/strands-agents/harness-sdk/pull/6473)
+- document SDK lifecycle and harness defaults [harness] (https://github.com/strands-agents/harness-sdk/pull/6534)
+- add DEFAULTS.md, the bar for changing default behavior (https://github.com/strands-agents/harness-sdk/pull/6318)
+
+## Harness CLI v0.6.0 — 2026-11-27
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-cli/v0.6.0 · Package: https://www.npmjs.com/package/@strands-agents/cli/v/0.6.0
+
+### Other
+- document SDK lifecycle and harness defaults [harness] (https://github.com/strands-agents/harness-sdk/pull/6534)
+- add DEFAULTS.md, the bar for changing default behavior (https://github.com/strands-agents/harness-sdk/pull/6318)
+- depend on @strands-agents/harness 0.6 [harness, cli] (https://github.com/strands-agents/harness-sdk/pull/6599)
+
+## Harness Python v0.6.0 — 2026-11-27
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-python/v0.6.0 · Package: https://pypi.org/project/strands-harness/0.6.0/
+
+### Features
+- graduate out of experimental and rename stash to archive (python) [context] (https://github.com/strands-agents/harness-sdk/pull/6509)
+- use manage\_background\_task by default [async, harness] (https://github.com/strands-agents/harness-sdk/pull/6528)
+- click to zoom docs images (https://github.com/strands-agents/harness-sdk/pull/6529)
+- centred docs layout with automatically wider tables and images (https://github.com/strands-agents/harness-sdk/pull/6439)
+
+### Fixes
+- resolve OpenAI dated snapshot ids to their model [model] (https://github.com/strands-agents/harness-sdk/pull/6497)
+- fetch upstream content from main (https://github.com/strands-agents/harness-sdk/pull/6485)
+
+### Other
+- use the SDK's vended subagent tool [tool, harness] (https://github.com/strands-agents/harness-sdk/pull/6088)
+- bump astral-sh/setup-uv from 10.0.1 to 10.4.0 (https://github.com/strands-agents/harness-sdk/pull/6473)
+- drop the dated OpenAI id from the SDK parity tests, with a TODO [model, harness] (https://github.com/strands-agents/harness-sdk/pull/6507)
+- document SDK lifecycle and harness defaults [harness] (https://github.com/strands-agents/harness-sdk/pull/6534)
+- add DEFAULTS.md, the bar for changing default behavior (https://github.com/strands-agents/harness-sdk/pull/6318)
+
+## Harness TypeScript v0.6.0 — 2026-11-27
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-typescript/v0.6.0 · Package: https://www.npmjs.com/package/@strands-agents/harness/v/0.6.0
+
+### Features
+- graduate out of experimental and rename stash to archive (TS) [context, devx] (https://github.com/strands-agents/harness-sdk/pull/6386)
+- use manage\_background\_task by default [async, harness] (https://github.com/strands-agents/harness-sdk/pull/6528)
+- click to zoom docs images (https://github.com/strands-agents/harness-sdk/pull/6529)
+- centred docs layout with automatically wider tables and images (https://github.com/strands-agents/harness-sdk/pull/6439)
+
+### Fixes
+- stop defaulting to Llama 3.2, which reached end of life on Bedrock [model, harness] (https://github.com/strands-agents/harness-sdk/pull/6421)
+- resolve OpenAI dated snapshot ids to their model [model] (https://github.com/strands-agents/harness-sdk/pull/6497)
+- fetch upstream content from main (https://github.com/strands-agents/harness-sdk/pull/6485)
+
+### Other
+- use the SDK's vended subagent tool [tool, harness] (https://github.com/strands-agents/harness-sdk/pull/6088)
+- bump astral-sh/setup-uv from 10.0.1 to 10.4.0 (https://github.com/strands-agents/harness-sdk/pull/6473)
+- drop the dated OpenAI id from the SDK parity tests, with a TODO [model, harness] (https://github.com/strands-agents/harness-sdk/pull/6507)
+- document SDK lifecycle and harness defaults [harness] (https://github.com/strands-agents/harness-sdk/pull/6534)
+- add DEFAULTS.md, the bar for changing default behavior (https://github.com/strands-agents/harness-sdk/pull/6318)
+
+## Box v0.3.3 — 2026-11-27
+Release: https://github.com/strands-agents/box/releases/tag/v0.3.3 · Package: https://github.com/strands-agents/box/releases/tag/v0.3.3
+
+### Features
+- read an access token from credsd with secret.type (https://github.com/strands-agents/box/pull/700)
+- add box explain to look up a message code (https://github.com/strands-agents/box/pull/712)
+- tell a library caller the message code of a failed run (https://github.com/strands-agents/box/pull/695)
+- refresh expiring credsd tokens during a run (https://github.com/strands-agents/box/pull/735)
+- prepare incoming Linux mount connections (https://github.com/strands-agents/box/pull/584)
+- receive mounts in running Linux sandboxes (https://github.com/strands-agents/box/pull/587)
+- extend incoming storage mounts to profiles and hosted tools (https://github.com/strands-agents/box/pull/592)
+
+### Fixes
+- leave out an MCP tool whose schema does not generate, not its whole server (https://github.com/strands-agents/box/pull/701)
+
+### Other
+- let the readiness fixture's workload outlive its ready timeout (https://github.com/strands-agents/box/pull/632)
+- import - run the CLI's test corpus, its workloads, and its launch checks (https://github.com/strands-agents/box/pull/570)
+- budget first box starts in MCP start tests (https://github.com/strands-agents/box/pull/746)
+
+## Shell v0.7.1 — 2026-11-26
+Release: https://github.com/strands-agents/shell/releases/tag/v0.7.1 · Package: https://github.com/strands-agents/shell/releases/tag/v0.7.1
+
+### Fixes
+- handle \`..;\` segments, forwarded host headers, empty headers, and fragments (https://github.com/strands-agents/shell/pull/403)
+
+## SDK Python v1.67.0 — 2026-11-25
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/python/v1.67.0 · Package: https://pypi.org/project/strands-agents/1.67.0/
+
+### Features
+- graduate out of experimental and rename stash to archive (python) [context] (https://github.com/strands-agents/harness-sdk/pull/6509)
+- summarize with the agent's model instead of aux\_model [context] (https://github.com/strands-agents/harness-sdk/pull/6412)
+- per-model usage and a plugin that streams cost estimates (python) [hooks, model, catalog] (https://github.com/strands-agents/harness-sdk/pull/6399)
+- accept float shares like 0.7 for context\_utilization (python) [context, devx] (https://github.com/strands-agents/harness-sdk/pull/6498)
+- click to zoom docs images (https://github.com/strands-agents/harness-sdk/pull/6529)
+- opt in to token usage on model spans only (Python and TypeScript) [otel] (https://github.com/strands-agents/harness-sdk/pull/6539)
+- centred docs layout with automatically wider tables and images (https://github.com/strands-agents/harness-sdk/pull/6439)
+
+### Fixes
+- place cache points through the litellm provider and stop sending rejected prompt\_cache\_key [model] (https://github.com/strands-agents/harness-sdk/pull/6397)
+- resolve OpenAI dated snapshot ids to their model [model] (https://github.com/strands-agents/harness-sdk/pull/6497)
+- replay the summary with the tools the agent's last call sent (python) [context, middleware] (https://github.com/strands-agents/harness-sdk/pull/6502)
+- load a SKILL.md that starts with a UTF-8 BOM [skills] (https://github.com/strands-agents/harness-sdk/pull/6452)
+- type-check @hook methods and allow mypy 2.4 (python) [devx, hooks] (https://github.com/strands-agents/harness-sdk/pull/6543)
+- fetch upstream content from main (https://github.com/strands-agents/harness-sdk/pull/6485)
+
+### Other
+- bump astral-sh/setup-uv from 10.0.1 to 10.4.0 (https://github.com/strands-agents/harness-sdk/pull/6473)
+
+## Evals v1.13.1 — 2026-11-25
+Release: https://github.com/strands-agents/evals/releases/tag/v1.13.1 · Package: https://pypi.org/project/strands-agents-evals/1.13.1/
+
+### Features
+- report one anonymous event per invocation [cli] (https://github.com/strands-agents/evals/pull/672)
+- save runs under optimization/runs in the working directory [core, devx] (https://github.com/strands-agents/evals/pull/680)
+- ask for the max rollouts and leave steps unlimited by default in optimize [cli] (https://github.com/strands-agents/evals/pull/681)
+
+### Fixes
+- show optimizer runs' real status, and keep the Runs tab in a folder with none [cli] (https://github.com/strands-agents/evals/pull/682)
+- count every rollout of an optimization run, the baseline and the end phase included (https://github.com/strands-agents/evals/pull/683)
+
+## Evals v1.13.0 — 2026-11-25
+Release: https://github.com/strands-agents/evals/releases/tag/v1.13.0 · Package: https://pypi.org/project/strands-agents-evals/1.13.0/
+
+### Features
+- tune skills and wrap Python agents in a tunable factory in optimize [cli] (https://github.com/strands-agents/evals/pull/665)
+- report the run's cost by role and phase [core] (https://github.com/strands-agents/evals/pull/618)
+
+### Fixes
+- detect OpenInference spans by span.kind attribute [tracing] (https://github.com/strands-agents/evals/pull/478)
+- cancel the function when an interrupt lands during thread startup [core] (https://github.com/strands-agents/evals/pull/667)
+- keep full trajectories and drop attempt spans early [tracing] (https://github.com/strands-agents/evals/pull/606)
+- store each transcript message once and drop trajectories from the optimizer's trial records [core] (https://github.com/strands-agents/evals/pull/608)
+- give JsonField numbers and booleans typed keys [core] (https://github.com/strands-agents/evals/pull/599)
+- compact result.json with transcripts referenced by hash [core] (https://github.com/strands-agents/evals/pull/610)
+
+### Other
+- compare a resumed run's effects with a float tolerance [chaos] (https://github.com/strands-agents/evals/pull/673)
+- renamed sections (https://github.com/strands-agents/evals/pull/675)
+- improved style and cleanups (https://github.com/strands-agents/evals/pull/676)
+- move to strands-agents 1.67's context manager and stop using conversation managers (https://github.com/strands-agents/evals/pull/677)
+
+## Shell v0.7.0 — 2026-11-25
+Release: https://github.com/strands-agents/shell/releases/tag/v0.7.0 · Package: https://github.com/strands-agents/shell/releases/tag/v0.7.0
+
+### Features
+- let a kernel decide each command Shell runs (https://github.com/strands-agents/shell/pull/204)
+- parse common bash constructs (shopt, function keyword, etc) (https://github.com/strands-agents/shell/pull/205)
+- tell the kernel when an allowed command never finishes (https://github.com/strands-agents/shell/pull/242)
+- ask the kernel about fallback commands before a pipeline starts (https://github.com/strands-agents/shell/pull/246)
+- add -size, -mtime, -mmin and -newer (https://github.com/strands-agents/shell/pull/221)
+- add -f, -e, -m canonicalize modes and -n (https://github.com/strands-agents/shell/pull/220)
+- support set -o NAME and pipefail (https://github.com/strands-agents/shell/pull/217)
+- support -I/--head to fetch headers only (https://github.com/strands-agents/shell/pull/209)
+- print all but the last N lines or bytes with -n -N and -c -N (https://github.com/strands-agents/shell/pull/218)
+- add -P for Perl regexes, rejecting unsupported constructs (https://github.com/strands-agents/shell/pull/219)
+- support --arg and --argjson variables (https://github.com/strands-agents/shell/pull/210)
+- add -h/--human-numeric-sort (https://github.com/strands-agents/shell/pull/216)
+- run command strings with sh -c (https://github.com/strands-agents/shell/pull/212)
+- support -h human-readable sizes and -t/-S/-r sorting (https://github.com/strands-agents/shell/pull/228)
+- add -f/--force and link into an existing directory (https://github.com/strands-agents/shell/pull/234)
+- let a command fallback name the commands it serves (https://github.com/strands-agents/shell/pull/262)
+- let lua skip stdin an embedder keeps open (https://github.com/strands-agents/shell/pull/264)
+- add which, resolved like command -v (https://github.com/strands-agents/shell/pull/272)
+- add id (https://github.com/strands-agents/shell/pull/288)
+- add base64 with -d, -i, and -w (https://github.com/strands-agents/shell/pull/281)
+- add uname (https://github.com/strands-agents/shell/pull/286)
+- let the kernel describe the system uname reports (https://github.com/strands-agents/shell/pull/331)
+- add whoami (https://github.com/strands-agents/shell/pull/273)
+- support \[\[ \]\] conditional expressions (https://github.com/strands-agents/shell/pull/325)
+
+### Fixes
+- change host file modes on direct binds (https://github.com/strands-agents/shell/pull/195)
+- report the first syntax error in multiline input (https://github.com/strands-agents/shell/pull/197)
+- send builtin errors through the builtin's stderr redirect (https://github.com/strands-agents/shell/pull/200)
+- wait for direct-bind writes before reporting a command's status (https://github.com/strands-agents/shell/pull/201)
+- honor redirects on eval, source and . (https://github.com/strands-agents/shell/pull/196)
+- read symlinks on direct binds (https://github.com/strands-agents/shell/pull/194)
+- send a script's stderr through its redirects (https://github.com/strands-agents/shell/pull/199)
+- keep output writers that the caller installs (https://github.com/strands-agents/shell/pull/203)
+- send both streams through a group redirect and capture $(eval …) (https://github.com/strands-agents/shell/pull/206)
+- treat ( ) { } + ? | as literal in basic regular expressions (https://github.com/strands-agents/shell/pull/239)
+- honor redirects on function calls (https://github.com/strands-agents/shell/pull/226)
+- refuse translated and platform metadata addresses in the SSRF guard (https://github.com/strands-agents/shell/pull/240)
+- join continued source lines without empty words (https://github.com/strands-agents/shell/pull/243)
+- apply group redirects to stderr when a writer is installed (https://github.com/strands-agents/shell/pull/245)
+- don't create a -p parent the kernel refuses to look up (https://github.com/strands-agents/shell/pull/247)
+- join && and || line ends in sourced files (https://github.com/strands-agents/shell/pull/248)
+- interpret hex, octal and unicode escapes like bash (https://github.com/strands-agents/shell/pull/215)
+- support %s, %F, %T and other GNU format specifiers (https://github.com/strands-agents/shell/pull/214)
+- forward the command's stderr instead of dropping it (https://github.com/strands-agents/shell/pull/213)
+- treat # inside a word as literal, not a comment (https://github.com/strands-agents/shell/pull/229)
+- forward -exec child stderr (https://github.com/strands-agents/shell/pull/227)
+- pass piped and redirected stdin to sh scripts (https://github.com/strands-agents/shell/pull/224)
+- apply flags, width and precision to numbers (https://github.com/strands-agents/shell/pull/225)
+- let a kernel answer each -p parent in one lookup (https://github.com/strands-agents/shell/pull/252)
+- accept attached option values and stop at the command (https://github.com/strands-agents/shell/pull/208)
+- accept -e, -E and combined -neE option words (https://github.com/strands-agents/shell/pull/211)
+- exit the shell when exit runs inside a function (https://github.com/strands-agents/shell/pull/222)
+- exit 123 when any invocation fails, like GNU (https://github.com/strands-agents/shell/pull/223)
+- treat a digit as a redirect fd only when it touches the operator (https://github.com/strands-agents/shell/pull/230)
+- keep captured output that contains invalid UTF-8 (https://github.com/strands-agents/shell/pull/231)
+- keep a subshell's stderr when its output is captured (https://github.com/strands-agents/shell/pull/233)
+- report command substitution status from assignment-only commands (https://github.com/strands-agents/shell/pull/232)
+- keep stderr of a compound command piped into another command (https://github.com/strands-agents/shell/pull/235)
+- report a failure when the time limit cuts a sleep short (https://github.com/strands-agents/shell/pull/256)
+- stop background jobs when the shell is dropped or wait is cancelled (https://github.com/strands-agents/shell/pull/258)
+- don't ask the kernel to approve the generated name for a piped loop (https://github.com/strands-agents/shell/pull/263)
+- stop a command when its substitution uses up the deadline (https://github.com/strands-agents/shell/pull/257)
+- make ! invert a compound command and keep set -e from stopping on it (https://github.com/strands-agents/shell/pull/265)
+- let a command substitution read the caller's stdin (https://github.com/strands-agents/shell/pull/266)
+- stop a stdin read when the timeout passes (https://github.com/strands-agents/shell/pull/267)
+- set file times and accept touch's options (https://github.com/strands-agents/shell/pull/303)
+- stop a Lua pattern match at the command deadline (https://github.com/strands-agents/shell/pull/306)
+- cap a huge %s width like the numeric ones (https://github.com/strands-agents/shell/pull/310)
+- avoid preallocating from the requested line count (https://github.com/strands-agents/shell/pull/319)
+- run command NAME without the shell function NAME (https://github.com/strands-agents/shell/pull/324)
+- keep a quoted empty word as an argument (https://github.com/strands-agents/shell/pull/332)
+- show only exported variables to the commands the shell runs (https://github.com/strands-agents/shell/pull/285)
+- release the GIL while Shell runs a command (https://github.com/strands-agents/shell/pull/125)
+- decode input as UTF-8 instead of Latin-1 (https://github.com/strands-agents/shell/pull/326)
+- refuse the root directory and \`.\` or \`..\` operands (https://github.com/strands-agents/shell/pull/341)
+- reject an option to sh instead of reading it as a script path (https://github.com/strands-agents/shell/pull/270)
+- follow protocol-relative redirects (https://github.com/strands-agents/shell/pull/144)
+- match bash on head -c, exec redirects, and read -d (https://github.com/strands-agents/shell/pull/307)
+- send a default User-Agent (https://github.com/strands-agents/shell/pull/394)
+- keep a function's output inside $( ), redirects and pipes when a group is piped into it (https://github.com/strands-agents/shell/pull/384)
+- start sh child shells with default options (https://github.com/strands-agents/shell/pull/356)
+- run command, eval, and similar builtins as pipeline stages (https://github.com/strands-agents/shell/pull/357)
+- report the timeout, not recursion, for a substitution after the deadline (https://github.com/strands-agents/shell/pull/358)
+- read a here-doc body right after its line inside compound commands (https://github.com/strands-agents/shell/pull/360)
+- keep injected credentials out of errors and inside their scope (https://github.com/strands-agents/shell/pull/398)
+- treat symlinks as symlinks on direct binds in test -L and rm (https://github.com/strands-agents/shell/pull/377)
+
+### Other
+- add differential tests against recorded bash output (https://github.com/strands-agents/shell/pull/236)
+- bump toml from 1.1.8+spec-1.1.0 to 1.2.0+spec-1.1.0 (https://github.com/strands-agents/shell/pull/237)
+- correct the reason for refusing 0.0.0.0/8 in is\_ip\_blocked (https://github.com/strands-agents/shell/pull/244)
+- bump toml from 1.2.0+spec-1.1.0 to 1.2.1+spec-1.1.0 (https://github.com/strands-agents/shell/pull/238)
+- bump syn from 3.0.9 to 3.0.10 (https://github.com/strands-agents/shell/pull/251)
+- remove CODEOWNERS to stop team-wide review requests (https://github.com/strands-agents/shell/pull/304)
+- add 31 new regression tests (https://github.com/strands-agents/shell/pull/305)
+- classify new issues and add auto-close and bot PR gates (https://github.com/strands-agents/shell/pull/193)
+- bump libc from 0.2.186 to 0.2.191 (https://github.com/strands-agents/shell/pull/309)
+- remove resolved command lookup difference marker (https://github.com/strands-agents/shell/pull/315)
+- bump napi from 3.15.0 to 3.16.1 (https://github.com/strands-agents/shell/pull/202)
+- share path resolution as vfs::absolute (https://github.com/strands-agents/shell/pull/317)
+- bump base64 from 0.22.1 to 0.23.1 (https://github.com/strands-agents/shell/pull/330)
+- bump napi from 3.16.1 to 3.16.2 (https://github.com/strands-agents/shell/pull/329)
+- bump clap from 4.6.7 to 4.6.8 (https://github.com/strands-agents/shell/pull/339)
+
+## Harness CLI v0.5.0 — 2026-11-25
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-cli/v0.5.0 · Package: https://www.npmjs.com/package/@strands-agents/cli/v/0.5.0
+
+### Features
+- graduate out of experimental and rename stash to archive (TS) [context, devx] (https://github.com/strands-agents/harness-sdk/pull/6386)
+- graduate out of experimental and rename stash to archive (python) [context] (https://github.com/strands-agents/harness-sdk/pull/6509)
+- click to zoom docs images (https://github.com/strands-agents/harness-sdk/pull/6529)
+- centred docs layout with automatically wider tables and images (https://github.com/strands-agents/harness-sdk/pull/6439)
+- add isolated dev workspaces, experiments, evaluation, and optimization [server, cli] (https://github.com/strands-agents/harness-sdk/pull/6027)
+- take any whole number for the auto-optimize cadence [cli] (https://github.com/strands-agents/harness-sdk/pull/6573)
+- move strands dev to strands-agents-evals 1.13.0 [cli] (https://github.com/strands-agents/harness-sdk/pull/6572)
+- number the two stages of auto-optimize and say what a run is doing [cli] (https://github.com/strands-agents/harness-sdk/pull/6581)
+- accept --max-rollouts and the other optimize run flags in strands dev [cli] (https://github.com/strands-agents/harness-sdk/pull/6579)
+
+### Fixes
+- fetch upstream content from main (https://github.com/strands-agents/harness-sdk/pull/6485)
+- report per-turn usage for Python ACP sessions [sessions, cli] (https://github.com/strands-agents/harness-sdk/pull/6226)
+- name the terminal tab strands or strands dev [cli] (https://github.com/strands-agents/harness-sdk/pull/6574)
+- send strands dev steps to the strands-cli /ping endpoint [cli] (https://github.com/strands-agents/harness-sdk/pull/6582)
+
+### Other
+- use the SDK's vended subagent tool [tool, harness] (https://github.com/strands-agents/harness-sdk/pull/6088)
+- bump astral-sh/setup-uv from 10.0.1 to 10.4.0 (https://github.com/strands-agents/harness-sdk/pull/6473)
+- fix flaky ACP, roster, and TUI tests [cli] (https://github.com/strands-agents/harness-sdk/pull/6518)
+
+## Box v0.3.2 — 2026-11-25
+Release: https://github.com/strands-agents/box/releases/tag/v0.3.2 · Package: https://github.com/strands-agents/box/releases/tag/v0.3.2
+
+### Features
+- write every Box Core stderr message in one coded format (https://github.com/strands-agents/box/pull/600)
+- let a cloudwatch\_traces target name its log group and stream (https://github.com/strands-agents/box/pull/629)
+- add box-wide log-only mode (https://github.com/strands-agents/box/pull/621)
+- keep the npm, go, and cargo caches in tool storage (https://github.com/strands-agents/box/pull/694)
+- declare incoming filesystem mounts (https://github.com/strands-agents/box/pull/580)
+- support local telemetry capture in ordinary builds (https://github.com/strands-agents/box/pull/713)
+- pick the Bedrock region from a list that narrows as you type (https://github.com/strands-agents/box/pull/714)
+
+### Fixes
+- count records a full queue refuses (https://github.com/strands-agents/box/pull/479)
+- count a run as launched only once its workload starts (https://github.com/strands-agents/box/pull/693)
+- refuse paths that can escape a backend prefix (https://github.com/strands-agents/box/pull/551)
+- refuse non-canonical egress hosts (https://github.com/strands-agents/box/pull/553)
+- address a credsd credential by its name, not by an environment (https://github.com/strands-agents/box/pull/639)
+- code a macOS file monitor's shutdown failure on drop (https://github.com/strands-agents/box/pull/705)
+- run npm scripts with /bin/sh, granted once in @box/node (https://github.com/strands-agents/box/pull/711)
+- keep try-build's box home short enough for the socket path (https://github.com/strands-agents/box/pull/715)
+- answer a busy relay slot with 503 and Retry-After (https://github.com/strands-agents/box/pull/704)
+
+### Other
+- name each agent's project files that run code outside the box (https://github.com/strands-agents/box/pull/626)
+- add a credentials page with the credentials daemon (https://github.com/strands-agents/box/pull/697)
+- verify log-only parity and cover its remaining boundaries (https://github.com/strands-agents/box/pull/698)
+- trim down agent.md files (https://github.com/strands-agents/box/pull/696)
+- propose direct storage mount propagation (https://github.com/strands-agents/box/pull/560)
+
+## Evals v1.12.1 — 2026-11-24
+Release: https://github.com/strands-agents/evals/releases/tag/v1.12.1 · Package: https://pypi.org/project/strands-agents-evals/1.12.1/
+
+### Features
+- added evals UI and strands-evals ui CLI (https://github.com/strands-agents/evals/pull/670)
+
+### Other
+- size the Reflection overflow tests' window from the task message [core] (https://github.com/strands-agents/evals/pull/668)
+
+## Box v0.3.1 — 2026-11-24
+Release: https://github.com/strands-agents/box/releases/tag/v0.3.1 · Package: https://github.com/strands-agents/box/releases/tag/v0.3.1
+
+### Features
+- add log-only mode to the policy engine (https://github.com/strands-agents/box/pull/617)
+- set TCP\_NODELAY on the ingress relay and the OTLP receiver (https://github.com/strands-agents/box/pull/464)
+- show the box runs history command in the banner's full view (https://github.com/strands-agents/box/pull/623)
+- relay WebSocket, deciding each handshake with websocket:connect (https://github.com/strands-agents/box/pull/476)
+- record workload\_started and end startup latency there (https://github.com/strands-agents/box/pull/625)
+
+### Fixes
+- always ask a detected starter question at a terminal (https://github.com/strands-agents/box/pull/619)
+- send User-Agent box/\<version\> on every telemetry request (https://github.com/strands-agents/box/pull/616)
+- permit listing extended attribute names on Linux (https://github.com/strands-agents/box/pull/543)
+- give a host binary the stdin of its command (https://github.com/strands-agents/box/pull/548)
+- stop the profile wizard flickering and hiding choices (https://github.com/strands-agents/box/pull/624)
+- fetch AWS credentials again after a VM snapshot restore (https://github.com/strands-agents/box/pull/628)
+
+### Other
+- add the egress WebSocket design (https://github.com/strands-agents/box/pull/250)
+- correct stale facts in agent instruction files (https://github.com/strands-agents/box/pull/631)
+- attest every release asset with build provenance (https://github.com/strands-agents/box/pull/678)
+
+## SDK Python v1.66.0 — 2026-11-23
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/python/v1.66.0 · Package: https://pypi.org/project/strands-agents/1.66.0/
+
+### Features
+- offload conditions decide granularity (python) [context] (https://github.com/strands-agents/harness-sdk/pull/6101)
+- add auto\_reconnect to MCPClient for dropped sessions [mcp] (https://github.com/strands-agents/harness-sdk/pull/5297)
+- default Anthropic max\_tokens to the model info output limit; raise when it has none (Python) [model] (https://github.com/strands-agents/harness-sdk/pull/5698)
+- vend the todos plugin in the SDK and deprecate the harness built-in [context, harness, catalog] (https://github.com/strands-agents/harness-sdk/pull/6084)
+- add SageMakerDecisionModel for System One models on SageMaker AI endpoints (Python) [model, decisions] (https://github.com/strands-agents/harness-sdk/pull/6085)
+- allow configuring the management tool name [async, tool] (https://github.com/strands-agents/harness-sdk/pull/6178)
+- add reminder interval [skills] (https://github.com/strands-agents/harness-sdk/pull/6239)
+- allow sorting tool specs [tool, agent] (https://github.com/strands-agents/harness-sdk/pull/5933)
+- add opt-in cancel\_background\_tasks / cancelBackgroundTasks to agent.cancel() [async, agent] (https://github.com/strands-agents/harness-sdk/pull/6046)
+- add dynamic tool loading [context, model, tool] (https://github.com/strands-agents/harness-sdk/pull/5699)
+- stop running shell and python\_repl commands on agent.cancel() [server, agent] (https://github.com/strands-agents/harness-sdk/pull/6413)
+
+### Fixes
+- persist results that contain bytes [async, persistence] (https://github.com/strands-agents/harness-sdk/pull/6045)
+- add Gemini 4 Hydrogen context window (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6112)
+- resolve Bedrock auto caching for Nova, OpenAI GPT, and xAI (Python) [model] (https://github.com/strands-agents/harness-sdk/pull/6149)
+- keep every branch of union fields in tool specs [structured-output] (https://github.com/strands-agents/harness-sdk/pull/6144)
+- state that auto\_reconnect only covers streamable HTTP [mcp] (https://github.com/strands-agents/harness-sdk/pull/6198)
+- count the whole request in utilization gates; report retrieval failures as errors [context] (https://github.com/strands-agents/harness-sdk/pull/6030)
+- read decisionapi.net's enveloped response (https://github.com/strands-agents/harness-sdk/pull/6191)
+- retry a tool\_use stop with no toolUse block, then raise [model, agent] (https://github.com/strands-agents/harness-sdk/pull/6218)
+- read session files with O\_NOFOLLOW and warn on a wide storage directory [persistence] (https://github.com/strands-agents/harness-sdk/pull/6254)
+- skip tool start when cancel arrives during BeforeToolCall hooks [hooks, tool] (https://github.com/strands-agents/harness-sdk/pull/6255)
+- redact the last user message when a guardrail blocks input (Python and TypeScript) [model, interventions] (https://github.com/strands-agents/harness-sdk/pull/6261)
+- track CedarAuthorization call counts per agent (Python and TypeScript) [interventions] (https://github.com/strands-agents/harness-sdk/pull/6279)
+- strip script and data: URLs the same way in Python and TypeScript [tool] (https://github.com/strands-agents/harness-sdk/pull/6253)
+- send injected text to Claude Haiku 5.5 as plain text [context, model] (https://github.com/strands-agents/harness-sdk/pull/6284)
+- add GPT-6.2 Astra and Sol model info (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6265)
+- await callable object callbacks [hooks] (https://github.com/strands-agents/harness-sdk/pull/6220)
+- escape image alt text and src in extracted markdown [tool] (https://github.com/strands-agents/harness-sdk/pull/6282)
+- make tools work on Chat Completions for GPT-5.6 and GPT-6 models (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6291)
+- validate Bedrock guardrail configuration [model, interventions] (https://github.com/strands-agents/harness-sdk/pull/4223)
+- let Nova read the prompt cache across user turns (Python and TypeScript) [model] (https://github.com/strands-agents/harness-sdk/pull/6292)
+- escape body text, the page title, and link titles and hrefs in extracted markdown [tool] (https://github.com/strands-agents/harness-sdk/pull/6310)
+- normalize TypeSafe context overflow in both SDKs [model, decisions] (https://github.com/strands-agents/harness-sdk/pull/6307)
+- reject invalid Python choice containers and elements [decisions] (https://github.com/strands-agents/harness-sdk/pull/6304)
+- add Gemini 4 Neon context window (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6364)
+- export reasoning text as a reasoning part under the latest GenAI conventions (python) [otel, model] (https://github.com/strands-agents/harness-sdk/pull/6378)
+- stream Ollama thinking and skip reasoningContent in requests [model] (https://github.com/strands-agents/harness-sdk/pull/6295)
+- cache the system prompt on GPT-6.2 through the Responses API [model] (https://github.com/strands-agents/harness-sdk/pull/6396)
+- resolve removal spans by identity after awaiting (py + ts) [async, context] (https://github.com/strands-agents/harness-sdk/pull/6391)
+- fixed the integration tests (https://github.com/strands-agents/harness-sdk/pull/6401)
+
+### Other
+- split the Windows test leg into two shards [cli] (https://github.com/strands-agents/harness-sdk/pull/6132)
+- run the SDK and harness suites when shared/ changes (https://github.com/strands-agents/harness-sdk/pull/6135)
+- cover streamed tool calls (https://github.com/strands-agents/harness-sdk/pull/6181)
+- say the default builder does not inherit the parent's hooks or plugins [multiagent] (https://github.com/strands-agents/harness-sdk/pull/6281)
+- cover CedarAuthorization call counts through the subagent tool [interventions] (https://github.com/strands-agents/harness-sdk/pull/6290)
+- say when the structured output retry isn't forced; scope forcedToolChoice to what Strands does [structured-output] (https://github.com/strands-agents/harness-sdk/pull/6086)
+- record that Magistral Small cannot call tools on Bedrock [model] (https://github.com/strands-agents/harness-sdk/pull/6328)
+
+## Evals v1.12.0 — 2026-11-23
+Release: https://github.com/strands-agents/evals/releases/tag/v1.12.0 · Package: https://pypi.org/project/strands-agents-evals/1.12.0/
+
+### Features
+- add the skeleton for optimization [core] (https://github.com/strands-agents/evals/pull/475)
+- markers, tunable and space for the declaration layer (https://github.com/strands-agents/evals/pull/501)
+- add metrics, objectives, constraints, and scoring (#454) [evaluators] (https://github.com/strands-agents/evals/pull/502)
+- add the split, the budget reserves, and the paired comparison (https://github.com/strands-agents/evals/pull/503)
+- candidate ids, file-backed markers, workspace cop… [core] (https://github.com/strands-agents/evals/pull/504)
+- add trial status, the default rollout, and trace capture [core] (https://github.com/strands-agents/evals/pull/515)
+- add the ranking for the score model [core] (https://github.com/strands-agents/evals/pull/517)
+- add the score model's Bayesian estimation to \`optimization/bayesbench/\` [core] (https://github.com/strands-agents/evals/pull/518)
+- SkillLibrary, each skill's SKILL.md as a text value [generators] (https://github.com/strands-agents/evals/pull/520)
+- add BayesBenchModel, the design, and effects to the score model [evaluators] (https://github.com/strands-agents/evals/pull/526)
+- add the run record and resume state [core] (https://github.com/strands-agents/evals/pull/527)
+- blocks, schedules (Joint, Alternate, Nested), and the default search [core] (https://github.com/strands-agents/evals/pull/528)
+- TPE and Thompson proposers; a declared name claims only what its proposer can propose [core] (https://github.com/strands-agents/evals/pull/531)
+- Reflection, the proposer that rewrites text values [generators] (https://github.com/strands-agents/evals/pull/532)
+- the Optimizer: the loop, the end phase, resume, and the results API (https://github.com/strands-agents/evals/pull/535)
+- strands-evals optimize run, resume, and toml file [cli] (https://github.com/strands-agents/evals/pull/553)
+- add optimize skill for strands-workspace agents [cli] (https://github.com/strands-agents/evals/pull/645)
+- move Reflection to Agent(context\_manager=...) and remove conversation manager reference [core] (https://github.com/strands-agents/evals/pull/619)
+- optimize an agent file, Python or TypeScript [cli] (https://github.com/strands-agents/evals/pull/647)
+- run optimize without the Strands CLI [cli] (https://github.com/strands-agents/evals/pull/646)
+- run tunable factories in optimize and find the run folder on disk [cli] (https://github.com/strands-agents/evals/pull/650)
+- generate expected\_output and OutputEvaluator in session-converter [evaluators, tracing] (https://github.com/strands-agents/evals/pull/637)
+- added tools search space for ts [generators] (https://github.com/strands-agents/evals/pull/654)
+- display typed rubric and Cascade report details [cli, evaluators] (https://github.com/strands-agents/evals/pull/655)
+- ship agent skills in the wheel (https://github.com/strands-agents/evals/pull/651)
+- add session protocol for ts (https://github.com/strands-agents/evals/pull/653)
+- let optimize skip the review when asked to just run (https://github.com/strands-agents/evals/pull/657)
+- merge optimizer/workflow into main [cli, core] (https://github.com/strands-agents/evals/pull/663)
+
+### Fixes
+- average each metric's estimate over the cases it has a value on [evaluators] (https://github.com/strands-agents/evals/pull/556)
+- prefer finalists that meet constraints with margin [core] (https://github.com/strands-agents/evals/pull/566)
+- use the measured-case count on both sides of the margin sd [evaluators] (https://github.com/strands-agents/evals/pull/633)
+- don't ship a finalist with no completed validation trial [chaos, core] (https://github.com/strands-agents/evals/pull/558)
+- deep-copy fixed kwargs and alternatives for every build [core, devx] (https://github.com/strands-agents/evals/pull/591)
+- keep every metric's effects when a metric is flagged [evaluators] (https://github.com/strands-agents/evals/pull/557)
+- credential errors are infrastructure\_invalid, not agent\_failure [detectors] (https://github.com/strands-agents/evals/pull/629)
+- count only the factory's agents as the candidate's usage and evidence [chaos, tracing] (https://github.com/strands-agents/evals/pull/582)
+- treat credential and file-descriptor errors as infrastructure [chaos, core] (https://github.com/strands-agents/evals/pull/588)
+- judge a constraint never measured as unmet under the fit too [evaluators] (https://github.com/strands-agents/evals/pull/560)
+- retry transient proposer errors, and stop a failed search before the end phase [chaos, core] (https://github.com/strands-agents/evals/pull/581)
+- stop Optimizer.run() on the first Ctrl-C [core] (https://github.com/strands-agents/evals/pull/624)
+- adjust measured means for N/A cases in the ranking [core, evaluators] (https://github.com/strands-agents/evals/pull/561)
+- give validation and test room for infrastructure re-runs [chaos, core] (https://github.com/strands-agents/evals/pull/615)
+- tell every proposer the baseline as evidence [generators] (https://github.com/strands-agents/evals/pull/568)
+- wait before re-running trials that failed on infrastructure [core] (https://github.com/strands-agents/evals/pull/595)
+- fall back to measured means only for the flagged metrics [evaluators] (https://github.com/strands-agents/evals/pull/559)
+- give Reflection's shell an allowlisted environment [chaos, redteam] (https://github.com/strands-agents/evals/pull/620)
+- bind each proposer instance to one optimizer [core] (https://github.com/strands-agents/evals/pull/612)
+- warn on resume mismatches and lock a run while it is written [core] (https://github.com/strands-agents/evals/pull/613)
+- never take Experiment's placeholder rows as evaluator scores [core, evaluators] (https://github.com/strands-agents/evals/pull/596)
+- fill N/A cases against the candidates they come from, and widen the margin's spread [evaluators] (https://github.com/strands-agents/evals/pull/642)
+- initialize Cascade trace extractor at the fallback level [tracing] (https://github.com/strands-agents/evals/pull/639)
+- make OptimizationResult.summary() readable [core, devx] (https://github.com/strands-agents/evals/pull/628)
+- replay a killed iteration's proposals on resume [core] (https://github.com/strands-agents/evals/pull/616)
+- follow strands-agents 1.66's context manager API in Reflection [simulation] (https://github.com/strands-agents/evals/pull/658)
+
+### Other
+- sync from main (https://github.com/strands-agents/evals/pull/500)
+- Optimization trial runner [core] (https://github.com/strands-agents/evals/pull/519)
+- Sync the changes from main - #630 (https://github.com/strands-agents/evals/pull/631)
+- use observed\_cases instead of earlier.design.cases [core] (https://github.com/strands-agents/evals/pull/632)
+- ignore AGENT\_FAILURE candidates, and use inspect.isawaitable (https://github.com/strands-agents/evals/pull/638)
+- sync from main (https://github.com/strands-agents/evals/pull/661)
+
+## Harness Python v0.5.0 — 2026-11-23
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-python/v0.5.0 · Package: https://pypi.org/project/strands-harness/0.5.0/
+
+### Features
+- default to Claude Opus 5.5 on Anthropic's Bedrock client [model] (https://github.com/strands-agents/harness-sdk/pull/4683)
+- offload conditions decide granularity (python) [context] (https://github.com/strands-agents/harness-sdk/pull/6101)
+- vend the todos plugin in the SDK and deprecate the harness built-in [context, harness, catalog] (https://github.com/strands-agents/harness-sdk/pull/6084)
+- serve web\_search from AgentCore InvokeWebSearch on Bedrock (py + ts) [tool, harness] (https://github.com/strands-agents/harness-sdk/pull/5997)
+
+### Fixes
+- give the sandbox shell probe 30 seconds [server, harness] (https://github.com/strands-agents/harness-sdk/pull/6128)
+- add GPT-6.2 Astra and Sol model info (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6265)
+- stop defaulting to Llama 3.2, which reached end of life on Bedrock [model, harness] (https://github.com/strands-agents/harness-sdk/pull/6421)
+
+### Other
+- record the process list before a hung Windows test run is killed [cli] (https://github.com/strands-agents/harness-sdk/pull/6131)
+- cap the test job at 30 minutes and tolerate artifact upload failures (https://github.com/strands-agents/harness-sdk/pull/6130)
+- split the Windows test leg into two shards [cli] (https://github.com/strands-agents/harness-sdk/pull/6132)
+- run the SDK and harness suites when shared/ changes (https://github.com/strands-agents/harness-sdk/pull/6135)
+
 ## Box v0.3.0 — 2026-11-23
 Release: https://github.com/strands-agents/box/releases/tag/v0.3.0 · Package: https://github.com/strands-agents/box/releases/tag/v0.3.0
 
@@ -81,6 +624,111 @@ Release: https://github.com/strands-agents/box/releases/tag/v0.3.0-preview.1 · 
 - restore blocking mode for shutdown fixture connections (https://github.com/strands-agents/box/pull/542)
 - split Core unit tests in two halves and give macOS containment its own runner (https://github.com/strands-agents/box/pull/567)
 - run the CLI's Linux tests for a Box Core change (https://github.com/strands-agents/box/pull/559)
+
+## Evals v1.11.0 — 2026-11-20
+Release: https://github.com/strands-agents/evals/releases/tag/v1.11.0 · Package: https://pypi.org/project/strands-agents-evals/1.11.0/
+
+### Features
+- add multi-turn bridge and actor-case groupings (https://github.com/strands-agents/evals/pull/530)
+- report judge context overflow as could-not-evaluate, not score-0 [core, evaluators] (https://github.com/strands-agents/evals/pull/399)
+- add Cascade and Band for LLM fallback [evaluators] (https://github.com/strands-agents/evals/pull/533)
+
+### Fixes
+- make difficulty distribution configurable and surface worker errors [generators, devx] (https://github.com/strands-agents/evals/pull/534)
+- discriminate user/assistant messages on role [tracing, devx] (https://github.com/strands-agents/evals/pull/488)
+
+## SDK TypeScript v1.26.0 — 2026-11-19
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/typescript/v1.26.0 · Package: https://www.npmjs.com/package/@strands-agents/sdk/v/1.26.0
+
+### Features
+- async agent builders; report content-filtered and refused children as tool errors [async, multiagent] (https://github.com/strands-agents/harness-sdk/pull/6093)
+- vend the todos plugin in the SDK and deprecate the harness built-in [context, harness, catalog] (https://github.com/strands-agents/harness-sdk/pull/6084)
+- add ModelInfo.merge; document model info in the provider guides [model] (https://github.com/strands-agents/harness-sdk/pull/6145)
+- allow configuring the management tool name [async, tool] (https://github.com/strands-agents/harness-sdk/pull/6178)
+- add a Dogwood authorization handler (typescript) [interventions, catalog] (https://github.com/strands-agents/harness-sdk/pull/6087)
+- add reminder interval [skills] (https://github.com/strands-agents/harness-sdk/pull/6239)
+- allow sorting tool specs [tool, agent] (https://github.com/strands-agents/harness-sdk/pull/5933)
+
+### Fixes
+- bump mistral-large-latest context window to 1,048,576 [model] (https://github.com/strands-agents/harness-sdk/pull/6104)
+- replace lone surrogates before sending model requests [context, model] (https://github.com/strands-agents/harness-sdk/pull/5939)
+- persist results that contain bytes [async, persistence] (https://github.com/strands-agents/harness-sdk/pull/6045)
+- add Gemini 4 Hydrogen context window (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6112)
+- resolve Bedrock auto caching for Nova, OpenAI GPT, and xAI [model] (https://github.com/strands-agents/harness-sdk/pull/6082)
+- count the whole request in utilization gates; report retrieval failures as errors [context] (https://github.com/strands-agents/harness-sdk/pull/6030)
+- read decisionapi.net's enveloped response (https://github.com/strands-agents/harness-sdk/pull/6191)
+- skip tool start when cancel arrives during BeforeToolCall hooks [hooks, tool] (https://github.com/strands-agents/harness-sdk/pull/6255)
+- redact the last user message when a guardrail blocks input (Python and TypeScript) [model, interventions] (https://github.com/strands-agents/harness-sdk/pull/6261)
+- track CedarAuthorization call counts per agent (Python and TypeScript) [interventions] (https://github.com/strands-agents/harness-sdk/pull/6279)
+- strip script and data: URLs the same way in Python and TypeScript [tool] (https://github.com/strands-agents/harness-sdk/pull/6253)
+- send injected text to Claude Haiku 5.5 as plain text [context, model] (https://github.com/strands-agents/harness-sdk/pull/6284)
+- add GPT-6.2 Astra and Sol model info (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6265)
+- escape image alt text and src in extracted markdown [tool] (https://github.com/strands-agents/harness-sdk/pull/6282)
+- forward structured output as a JSON TextBlock to downstream graph nodes (https://github.com/strands-agents/harness-sdk/pull/6070)
+- make tools work on Chat Completions for GPT-5.6 and GPT-6 models (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6291)
+- keep reasoning text in trace output [otel] (https://github.com/strands-agents/harness-sdk/pull/5575)
+- let chat params omit stream\_options with null [model] (https://github.com/strands-agents/harness-sdk/pull/5018)
+- preserve UTF-8 across output chunk boundaries [tool] (https://github.com/strands-agents/harness-sdk/pull/5067)
+- reference tool-result media parts from the function response output (typescript) [model, tool] (https://github.com/strands-agents/harness-sdk/pull/6017)
+- let Nova read the prompt cache across user turns (Python and TypeScript) [model] (https://github.com/strands-agents/harness-sdk/pull/6292)
+- escape body text, the page title, and link titles and hrefs in extracted markdown [tool] (https://github.com/strands-agents/harness-sdk/pull/6310)
+- record tool definitions on the agent span in TypeScript [otel, agent] (https://github.com/strands-agents/harness-sdk/pull/5439)
+- normalize TypeSafe context overflow in both SDKs [model, decisions] (https://github.com/strands-agents/harness-sdk/pull/6307)
+- omit nonfinite TypeScript provider token usage [model, decisions] (https://github.com/strands-agents/harness-sdk/pull/6308)
+- add Gemini 4 Neon context window (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6364)
+- preserve prototype-named TypeScript result keys [decisions] (https://github.com/strands-agents/harness-sdk/pull/6305)
+- reject binary media nested in TypeScript content [decisions] (https://github.com/strands-agents/harness-sdk/pull/6306)
+
+### Other
+- expect the new mistral-large-latest context window [model] (https://github.com/strands-agents/harness-sdk/pull/6122)
+- record the process list before a hung Windows test run is killed [cli] (https://github.com/strands-agents/harness-sdk/pull/6131)
+- cap the test job at 30 minutes and tolerate artifact upload failures (https://github.com/strands-agents/harness-sdk/pull/6130)
+- update mistral-large-latest context window assertions [model] (https://github.com/strands-agents/harness-sdk/pull/6133)
+- split the Windows test leg into two shards [cli] (https://github.com/strands-agents/harness-sdk/pull/6132)
+- run the SDK and harness suites when shared/ changes (https://github.com/strands-agents/harness-sdk/pull/6135)
+- cover max\_tokens and stop\_sequence stop reasons (TS) (https://github.com/strands-agents/harness-sdk/pull/6182)
+- fold chat error classification tests into it.each (TS) (https://github.com/strands-agents/harness-sdk/pull/6185)
+- fold chat usage metadata tests into it.each (TS) (https://github.com/strands-agents/harness-sdk/pull/6184)
+- fold redaction event generation tests into it.each (TS) (https://github.com/strands-agents/harness-sdk/pull/6183)
+- load typesafe and jev keys for integ tests (https://github.com/strands-agents/harness-sdk/pull/6192)
+- say the default builder does not inherit the parent's hooks or plugins [multiagent] (https://github.com/strands-agents/harness-sdk/pull/6281)
+- cover CedarAuthorization call counts through the subagent tool [interventions] (https://github.com/strands-agents/harness-sdk/pull/6290)
+- say when the structured output retry isn't forced; scope forcedToolChoice to what Strands does [structured-output] (https://github.com/strands-agents/harness-sdk/pull/6086)
+- record that Magistral Small cannot call tools on Bedrock [model] (https://github.com/strands-agents/harness-sdk/pull/6328)
+
+## Harness TypeScript v0.5.0 — 2026-11-19
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-typescript/v0.5.0 · Package: https://www.npmjs.com/package/@strands-agents/harness/v/0.5.0
+
+### Features
+- default to Claude Opus 5.5 on Anthropic's Bedrock client [model] (https://github.com/strands-agents/harness-sdk/pull/4683)
+- vend the todos plugin in the SDK and deprecate the harness built-in [context, harness, catalog] (https://github.com/strands-agents/harness-sdk/pull/6084)
+- serve web\_search from AgentCore InvokeWebSearch on Bedrock (py + ts) [tool, harness] (https://github.com/strands-agents/harness-sdk/pull/5997)
+
+### Fixes
+- give the sandbox shell probe 30 seconds [server, harness] (https://github.com/strands-agents/harness-sdk/pull/6128)
+- add GPT-6.2 Astra and Sol model info (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6265)
+
+### Other
+- give real-shell tests room for a slow PowerShell start [harness] (https://github.com/strands-agents/harness-sdk/pull/6127)
+- record the process list before a hung Windows test run is killed [cli] (https://github.com/strands-agents/harness-sdk/pull/6131)
+- cap the test job at 30 minutes and tolerate artifact upload failures (https://github.com/strands-agents/harness-sdk/pull/6130)
+- split the Windows test leg into two shards [cli] (https://github.com/strands-agents/harness-sdk/pull/6132)
+- run the SDK and harness suites when shared/ changes (https://github.com/strands-agents/harness-sdk/pull/6135)
+
+## Harness CLI v0.4.0 — 2026-11-19
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-cli/v0.4.0 · Package: https://www.npmjs.com/package/@strands-agents/cli/v/0.4.0
+
+### Fixes
+- bump mistral-large-latest context window to 1,048,576 [model] (https://github.com/strands-agents/harness-sdk/pull/6104)
+
+### Other
+- bump actions/setup-python from 7.0.0 to 7.1.0 (https://github.com/strands-agents/harness-sdk/pull/6047)
+- give the subagent follow-up test 20 seconds [cli] (https://github.com/strands-agents/harness-sdk/pull/6129)
+- record the process list before a hung Windows test run is killed [cli] (https://github.com/strands-agents/harness-sdk/pull/6131)
+- cap the test job at 30 minutes and tolerate artifact upload failures (https://github.com/strands-agents/harness-sdk/pull/6130)
+- split the Windows test leg into two shards [cli] (https://github.com/strands-agents/harness-sdk/pull/6132)
+- run the SDK and harness suites when shared/ changes (https://github.com/strands-agents/harness-sdk/pull/6135)
+- read the region from Anthropic's Bedrock client in the Python worker tests [model, cli] (https://github.com/strands-agents/harness-sdk/pull/6366)
 
 ## Box v0.2.4 — 2026-11-19
 Release: https://github.com/strands-agents/box/releases/tag/v0.2.4 · Package: https://github.com/strands-agents/box/releases/tag/v0.2.4
