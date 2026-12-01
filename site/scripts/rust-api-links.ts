@@ -15,6 +15,8 @@ function documentationFiles(directory: string): string[] {
 
   for (const entry of readdirSync(directory)) {
     const path = resolve(directory, entry)
+    // External docs are symlinks into .build, which exist only after the prebuild step fetches them.
+    if (!existsSync(path)) continue
     const stat = statSync(path)
 
     if (stat.isDirectory()) {
