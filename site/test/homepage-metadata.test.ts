@@ -290,8 +290,7 @@ describe('homepage machine-readable metadata', () => {
           tag: 'H4',
           text: '/box',
         },
-        description:
-          'Run coding agents like Claude Code in an OS-enforced sandbox. Choose which files, programs, and hosts they reach, and keep your keys out of their reach.',
+        description: 'Run coding agents like Claude Code in an OS-enforced sandbox, with your keys kept out of reach.',
         action: {
           text: 'Explore Strands Box',
           href: configuredPathWithBase('/box/'),
