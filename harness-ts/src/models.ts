@@ -749,15 +749,26 @@ function concreteModel(model: Model | ModelRouter): Model {
 }
 
 /**
+ * Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
+ * regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
+ */
+const BEDROCK_WEB_FETCH_FAMILY_MODELS: Readonly<Record<string, string>> = {
+  'amazon.': 'amazon.nova-lite-v1:0',
+  'mistral.': 'mistral.mistral-small-2402-v1:0',
+}
+
+/**
  * Small Bedrock summarizer id for a Bedrock main model `name`, or `undefined` if its family has no
  * mapped small model.
  *
  * Bedrock hosts models from several providers, so the summarizer follows the main model's family.
  * An Anthropic-on-Bedrock model (an `anthropic.` prefix, after any cross-region prefix like `us.`)
  * gets Anthropic Haiku; an OpenAI-on-Bedrock model (an `openai.` prefix) gets the OpenAI small model
- * hosted on Bedrock (`openai.` + the OpenAI-provider summarizer). Either way the summarizer shares
- * the main model's provider. Any other family returns `undefined` so the caller can reuse the main
- * model rather than guess.
+ * hosted on Bedrock (`openai.` + the OpenAI-provider summarizer), carrying the main model's
+ * cross-region prefix because those ids are only served through an inference profile. Amazon and
+ * Mistral families get their small regional models. Either way the summarizer shares the main
+ * model's provider. Any other family returns `undefined` so the caller can reuse the main model
+ * rather than guess.
  */
 function bedrockWebFetchModel(name: string): string | undefined {
   const family = bedrockFamily(name)
@@ -767,6 +778,11 @@ function bedrockWebFetchModel(name: string): string | undefined {
   if (family.startsWith('openai.')) {
     const prefix = name.slice(0, name.length - family.length)
     return `${prefix}openai.${WEB_FETCH_MODELS.openai}`
+  }
+  for (const [familyPrefix, small] of Object.entries(BEDROCK_WEB_FETCH_FAMILY_MODELS)) {
+    if (family.startsWith(familyPrefix)) {
+      return small
+    }
   }
   return undefined
 }

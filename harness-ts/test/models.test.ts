@@ -980,12 +980,26 @@ describe('resolveWebFetchModel', () => {
     expect(model.getConfig().modelId).toBe('global.anthropic.claude-haiku-4-5-20251001-v1:0')
   })
 
+  it('maps amazon and mistral bedrock families to small regional summarizers', async () => {
+    const nova = await resolveWebFetchModel('bedrock/amazon.nova-2-lite-v1:0', undefined)
+    expect(nova).toBeInstanceOf(BedrockModel)
+    expect(nova.getConfig().modelId).toBe('amazon.nova-lite-v1:0')
+
+    const usNova = await resolveWebFetchModel('bedrock/us.amazon.nova-pro-v1:0', undefined)
+    expect(usNova).toBeInstanceOf(BedrockModel)
+    expect(usNova.getConfig().modelId).toBe('amazon.nova-lite-v1:0')
+
+    const mistral = await resolveWebFetchModel('bedrock/mistral.mistral-large-2407-v1:0', undefined)
+    expect(mistral).toBeInstanceOf(BedrockModel)
+    expect(mistral.getConfig().modelId).toBe('mistral.mistral-small-2402-v1:0')
+  })
+
   it('reuses the main model and warns for a bedrock family with no mapped summarizer', async () => {
     const warn = vi.fn()
     configureLogging({ debug: () => {}, info: () => {}, warn, error: () => {} })
-    const model = await resolveWebFetchModel('bedrock/amazon.nova-pro-v1:0', undefined)
+    const model = await resolveWebFetchModel('bedrock/meta.llama3-3-70b-instruct-v1:0', undefined)
     expect(model).toBeInstanceOf(BedrockModel)
-    expect(model.getConfig().modelId).toBe('amazon.nova-pro-v1:0')
+    expect(model.getConfig().modelId).toBe('meta.llama3-3-70b-instruct-v1:0')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('no small web_fetch summarizer is mapped'))
   })
 
@@ -993,7 +1007,7 @@ describe('resolveWebFetchModel', () => {
     const warn = vi.fn()
     configureLogging({ debug: () => {}, info: () => {}, warn, error: () => {} })
     const override = new BedrockModel({ modelId: 'explicit' })
-    expect(await resolveWebFetchModel('bedrock/amazon.nova-pro-v1:0', override)).toBe(override)
+    expect(await resolveWebFetchModel('bedrock/meta.llama3-3-70b-instruct-v1:0', override)).toBe(override)
     expect(warn).not.toHaveBeenCalled()
   })
 
