@@ -2173,6 +2173,27 @@
       "addedDate": "2026-04-11"
     },
     {
+      "id": "strands-stash",
+      "name": "Strands Stash",
+      "description": "Mount memory, knowledge bases, and tools as files that agents can browse when they need context.",
+      "integrationType": "memory-store",
+      "sdk": "agents",
+      "maintainedBy": "aws",
+      "languages": {
+        "python": {
+          "package": "strands-stash-memory-manager",
+          "registryUrl": "https://pypi.org/project/strands-stash-memory-manager/"
+        },
+        "typescript": {
+          "package": "@strands-agents/stash-memory-manager",
+          "registryUrl": "https://www.npmjs.com/package/@strands-agents/stash-memory-manager"
+        }
+      },
+      "github": "https://github.com/strands-agents/stash",
+      "docsUrl": "https://strandsagents.com/docs/user-guide/stash/integrations/strands-agents/",
+      "addedDate": "2026-11-27"
+    },
+    {
       "id": "strands-stigmer",
       "name": "strands-stigmer",
       "description": "The execution graph of AWS for Strands agents, providing verified method contracts with IAM permissions, call chains, and least-privilege policies.",

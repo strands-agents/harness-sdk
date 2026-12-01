@@ -6,7 +6,7 @@ Abstract base class for Agent model providers.
 class BaseModelConfig(TypedDict)
 ```
 
-Defined in: [src/strands/models/model.py:138](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L138)
+Defined in: [src/strands/models/model.py:150](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L150)
 
 Base configuration shared by all model providers.
 
@@ -22,7 +22,7 @@ Base configuration shared by all model providers.
 class CacheConfig()
 ```
 
-Defined in: [src/strands/models/model.py:160](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L160)
+Defined in: [src/strands/models/model.py:172](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L172)
 
 Configuration for prompt caching.
 
@@ -46,7 +46,7 @@ Providers consume only the fields they support.
 class CacheToolsConfig()
 ```
 
-Defined in: [src/strands/models/model.py:214](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L214)
+Defined in: [src/strands/models/model.py:226](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L226)
 
 Configuration for the toolConfig cache point.
 
@@ -61,7 +61,7 @@ Configuration for the toolConfig cache point.
 class Model(abc.ABC)
 ```
 
-Defined in: [src/strands/models/model.py:226](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L226)
+Defined in: [src/strands/models/model.py:238](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L238)
 
 Abstract base class for Agent model providers.
 
@@ -74,7 +74,7 @@ This class defines the interface for all model implementations in the Strands Ag
 def stateful() -> bool
 ```
 
-Defined in: [src/strands/models/model.py:238](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L238)
+Defined in: [src/strands/models/model.py:250](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L250)
 
 Whether the model manages conversation state server-side.
 
@@ -91,7 +91,7 @@ False when unknown.
 def model_info() -> ModelInfo
 ```
 
-Defined in: [src/strands/models/model.py:250](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L250)
+Defined in: [src/strands/models/model.py:262](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L262)
 
 Everything the SDK knows about the configured model, resolved on each read.
 
@@ -116,7 +116,7 @@ What the SDK knows about the model; empty when it knows nothing.
 def context_window_limit() -> int | None
 ```
 
-Defined in: [src/strands/models/model.py:295](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L295)
+Defined in: [src/strands/models/model.py:307](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L307)
 
 Maximum context window size in tokens, or None if not known.
 
@@ -127,7 +127,7 @@ Maximum context window size in tokens, or None if not known.
 def update_config(**model_config: Any) -> None
 ```
 
-Defined in: [src/strands/models/model.py:301](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L301)
+Defined in: [src/strands/models/model.py:313](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L313)
 
 Update the model configuration with the provided arguments.
 
@@ -142,7 +142,7 @@ Update the model configuration with the provided arguments.
 def get_config() -> Any
 ```
 
-Defined in: [src/strands/models/model.py:311](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L311)
+Defined in: [src/strands/models/model.py:323](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L323)
 
 Return the model configuration.
 
@@ -161,7 +161,7 @@ def structured_output(
         **kwargs: Any) -> AsyncGenerator[dict[str, T | Any], None]
 ```
 
-Defined in: [src/strands/models/model.py:321](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L321)
+Defined in: [src/strands/models/model.py:333](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L333)
 
 Get structured output from the model.
 
@@ -199,7 +199,7 @@ def stream(messages: Messages,
            **kwargs: Any) -> AsyncIterable[StreamEvent]
 ```
 
-Defined in: [src/strands/models/model.py:342](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L342)
+Defined in: [src/strands/models/model.py:354](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L354)
 
 Stream conversation with the model.
 
@@ -242,7 +242,7 @@ async def count_tokens(
         system_prompt_content: list[SystemContentBlock] | None = None) -> int
 ```
 
-Defined in: [src/strands/models/model.py:397](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L397)
+Defined in: [src/strands/models/model.py:409](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L409)
 
 Estimate token count for the given input before sending to the model.
 
@@ -276,7 +276,7 @@ async def summarize(messages: Messages,
                     **kwargs: Any) -> SummarizeResult
 ```
 
-Defined in: [src/strands/models/model.py:426](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L426)
+Defined in: [src/strands/models/model.py:438](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L438)
 
 Summarize `messages`.
 
@@ -305,7 +305,7 @@ The summary and the token usage of the calls made for it.
 def estimate_utilization(input_tokens: int) -> float
 ```
 
-Defined in: [src/strands/models/model.py:480](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L480)
+Defined in: [src/strands/models/model.py:492](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L492)
 
 Estimate the fraction of the model’s context window consumed by the given input token count.
 
@@ -325,7 +325,7 @@ Token usage ratio (0–1+; above 1.0 means overflow).
 class _ModelPlugin(Plugin)
 ```
 
-Defined in: [src/strands/models/model.py:506](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L506)
+Defined in: [src/strands/models/model.py:518](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L518)
 
 Plugin that manages model-related lifecycle hooks.
 
@@ -336,7 +336,7 @@ Plugin that manages model-related lifecycle hooks.
 def name() -> str
 ```
 
-Defined in: [src/strands/models/model.py:510](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L510)
+Defined in: [src/strands/models/model.py:522](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L522)
 
 A stable string identifier for this plugin.
 
@@ -346,7 +346,7 @@ A stable string identifier for this plugin.
 def init_agent(agent: "Agent") -> None
 ```
 
-Defined in: [src/strands/models/model.py:528](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L528)
+Defined in: [src/strands/models/model.py:540](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/models/model.py#L540)
 
 Register model lifecycle hooks with the agent.
 

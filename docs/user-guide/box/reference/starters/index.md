@@ -64,4 +64,4 @@ project = "write"
 | `description` | Required. What the policy menu shows beside the label. |
 | `project` | The [`[project] access`](/docs/user-guide/box/profiles/index.md#project-access) that a profile made from this policy gets: `"write"`, `"read"`, or `"none"`. Without it, the profile gets no `[project]` table, so the agent can’t reach your project until you add one. |
 
-[Starters](https://github.com/strands-agents/box/blob/08105a9613aeb086c76d71dcc65cbaa3c9a7f4c4/docs/design/cli/starters.md) and [Detection](https://github.com/strands-agents/box/blob/08105a9613aeb086c76d71dcc65cbaa3c9a7f4c4/docs/design/cli/detection.md) explain how `box` reads a starter and answers its questions, for background.
+[Starters](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/cli/starters.md) and [Detection](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/cli/detection.md) explain how `box` reads a starter and answers its questions, for background.

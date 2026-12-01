@@ -95,6 +95,7 @@ Content type handling:
 -   **JSON**: stored as `application/json`, replaced with a preview
 -   **Image**: stored in its native format (e.g., `image/png`), replaced with a placeholder showing format and size
 -   **Document**: stored in its native format (e.g., `application/pdf`), replaced with a placeholder showing format, name, and size
+-   **Search result**: the whole tool result is left in context, so the model can cite it
 -   **Unknown types**: passed through unchanged
 
 This operates proactively at tool execution time via `AfterToolCallEvent`, before the result enters the conversation — unlike `SlidingWindowConversationManager` which truncates reactively after context overflow.
@@ -140,7 +141,7 @@ def __init__(storage: Storage | _LegacyStorage | None = None,
              evict_after_cycles: int | None = 20) -> None
 ```
 
-Defined in: [src/strands/vended\_plugins/context\_offloader/plugin.py:228](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/context_offloader/plugin.py#L228)
+Defined in: [src/strands/vended\_plugins/context\_offloader/plugin.py:229](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/context_offloader/plugin.py#L229)
 
 Initialize the ContextOffloader plugin.
 
@@ -163,7 +164,7 @@ Initialize the ContextOffloader plugin.
 def init_agent(agent: Agent) -> None
 ```
 
-Defined in: [src/strands/vended\_plugins/context\_offloader/plugin.py:319](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/context_offloader/plugin.py#L319)
+Defined in: [src/strands/vended\_plugins/context\_offloader/plugin.py:320](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/context_offloader/plugin.py#L320)
 
 Conditionally register the retrieval tool and bind storage.
 
@@ -181,7 +182,7 @@ async def retrieve_offloaded_content(
         context_lines: int | None = None) -> dict | str
 ```
 
-Defined in: [src/strands/vended\_plugins/context\_offloader/plugin.py:374](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/context_offloader/plugin.py#L374)
+Defined in: [src/strands/vended\_plugins/context\_offloader/plugin.py:375](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/vended_plugins/context_offloader/plugin.py#L375)
 
 Retrieve offloaded content by reference.
 

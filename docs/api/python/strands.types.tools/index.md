@@ -14,7 +14,7 @@ Type alias for JSON Schema dictionaries.
 class ToolSpec(TypedDict)
 ```
 
-Defined in: [src/strands/types/tools.py:32](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L32)
+Defined in: [src/strands/types/tools.py:33](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L33)
 
 Specification for a tool that can be used by an agent.
 
@@ -33,7 +33,7 @@ Specification for a tool that can be used by an agent.
 class Tool(TypedDict)
 ```
 
-Defined in: [src/strands/types/tools.py:61](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L61)
+Defined in: [src/strands/types/tools.py:62](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L62)
 
 A tool that can be provided to a model.
 
@@ -49,7 +49,7 @@ This type wraps a tool specification for inclusion in a model request.
 class ToolUse(TypedDict)
 ```
 
-Defined in: [src/strands/types/tools.py:73](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L73)
+Defined in: [src/strands/types/tools.py:74](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L74)
 
 A request from the model to use a specific tool with the provided input.
 
@@ -66,7 +66,7 @@ A request from the model to use a specific tool with the provided input.
 class ToolResultContent(TypedDict)
 ```
 
-Defined in: [src/strands/types/tools.py:90](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L90)
+Defined in: [src/strands/types/tools.py:91](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L91)
 
 Content returned by a tool execution.
 
@@ -76,6 +76,7 @@ Content returned by a tool execution.
 -   `image` - Image content returned by the tool.
 -   `json` - JSON-serializable data returned by the tool.
 -   `offloaded` - Where a placeholder’s text came from, when a context manager’s strategy offloaded the content.
+-   `searchResult` - A search result returned by the tool, which the model can cite. Only `BedrockModel` sends it.
 -   `text` - Text content returned by the tool.
 
 #### ToolResultStatus
@@ -88,7 +89,7 @@ Status of a tool execution result.
 class ToolResult(TypedDict)
 ```
 
-Defined in: [src/strands/types/tools.py:112](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L112)
+Defined in: [src/strands/types/tools.py:115](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L115)
 
 Result of a tool execution.
 
@@ -105,7 +106,7 @@ Result of a tool execution.
 class ToolResultBlock()
 ```
 
-Defined in: [src/strands/types/tools.py:131](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L131)
+Defined in: [src/strands/types/tools.py:134](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L134)
 
 Tool result content for a message.
 
@@ -121,7 +122,7 @@ Tool result content for a message.
 def to_dict() -> _ToolResultBlockData
 ```
 
-Defined in: [src/strands/types/tools.py:144](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L144)
+Defined in: [src/strands/types/tools.py:147](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L147)
 
 Return the dictionary form of this block.
 
@@ -131,7 +132,7 @@ Return the dictionary form of this block.
 class ToolChoiceAuto(TypedDict)
 ```
 
-Defined in: [src/strands/types/tools.py:155](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L155)
+Defined in: [src/strands/types/tools.py:158](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L158)
 
 Configuration for automatic tool selection.
 
@@ -143,7 +144,7 @@ This represents the configuration for automatic tool selection, where the model 
 class ToolChoiceAny(TypedDict)
 ```
 
-Defined in: [src/strands/types/tools.py:165](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L165)
+Defined in: [src/strands/types/tools.py:168](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L168)
 
 Configuration indicating that the model must request at least one tool.
 
@@ -153,7 +154,7 @@ Configuration indicating that the model must request at least one tool.
 class ToolChoiceTool(TypedDict)
 ```
 
-Defined in: [src/strands/types/tools.py:171](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L171)
+Defined in: [src/strands/types/tools.py:174](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L174)
 
 Configuration for forcing the use of a specific tool.
 
@@ -168,7 +169,7 @@ Configuration for forcing the use of a specific tool.
 class ToolContext(_Interruptible, Generic[_LocalAgentT])
 ```
 
-Defined in: [src/strands/types/tools.py:182](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L182)
+Defined in: [src/strands/types/tools.py:185](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L185)
 
 Context object containing framework-provided data for decorated tools.
 
@@ -208,7 +209,7 @@ Generator of tool events with the last being the tool result.
 class ToolConfig(TypedDict)
 ```
 
-Defined in: [src/strands/types/tools.py:250](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L250)
+Defined in: [src/strands/types/tools.py:253](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L253)
 
 Configuration for tools in a model request.
 
@@ -223,7 +224,7 @@ Configuration for tools in a model request.
 class ToolFunc(Protocol)
 ```
 
-Defined in: [src/strands/types/tools.py:262](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L262)
+Defined in: [src/strands/types/tools.py:265](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L265)
 
 Function signature for Python decorated and module based tools.
 
@@ -233,7 +234,7 @@ Function signature for Python decorated and module based tools.
 def __call__(*args: Any, **kwargs: Any) -> ToolResult | Awaitable[ToolResult]
 ```
 
-Defined in: [src/strands/types/tools.py:267](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L267)
+Defined in: [src/strands/types/tools.py:270](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L270)
 
 Function signature for Python decorated and module based tools.
 
@@ -247,7 +248,7 @@ Tool result or awaitable tool result.
 class AgentTool(ABC)
 ```
 
-Defined in: [src/strands/types/tools.py:276](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L276)
+Defined in: [src/strands/types/tools.py:279](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L279)
 
 Abstract base class for all SDK tools.
 
@@ -259,7 +260,7 @@ This class defines the interface that all tool implementations must follow. Each
 def __init__() -> None
 ```
 
-Defined in: [src/strands/types/tools.py:285](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L285)
+Defined in: [src/strands/types/tools.py:288](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L288)
 
 Initialize the base agent tool with default dynamic state.
 
@@ -271,7 +272,7 @@ Initialize the base agent tool with default dynamic state.
 def tool_name() -> str
 ```
 
-Defined in: [src/strands/types/tools.py:292](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L292)
+Defined in: [src/strands/types/tools.py:295](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L295)
 
 The unique name of the tool used for identification and invocation.
 
@@ -283,7 +284,7 @@ The unique name of the tool used for identification and invocation.
 def tool_spec() -> ToolSpec
 ```
 
-Defined in: [src/strands/types/tools.py:299](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L299)
+Defined in: [src/strands/types/tools.py:302](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L302)
 
 Tool specification that describes its functionality and parameters.
 
@@ -295,7 +296,7 @@ Tool specification that describes its functionality and parameters.
 def tool_type() -> str
 ```
 
-Defined in: [src/strands/types/tools.py:306](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L306)
+Defined in: [src/strands/types/tools.py:309](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L309)
 
 The type of the tool implementation (e.g., ‘python’, ‘javascript’, ‘lambda’).
 
@@ -308,7 +309,7 @@ Used for categorization and appropriate handling.
 def supports_hot_reload() -> bool
 ```
 
-Defined in: [src/strands/types/tools.py:314](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L314)
+Defined in: [src/strands/types/tools.py:317](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L317)
 
 Whether the tool supports automatic reloading when modified.
 
@@ -324,7 +325,7 @@ def stream(tool_use: ToolUse, invocation_state: dict[str, Any],
            **kwargs: Any) -> ToolGenerator
 ```
 
-Defined in: [src/strands/types/tools.py:324](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L324)
+Defined in: [src/strands/types/tools.py:327](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L327)
 
 Stream tool events and return the final result.
 
@@ -345,7 +346,7 @@ Tool events with the last being the tool result.
 def is_dynamic() -> bool
 ```
 
-Defined in: [src/strands/types/tools.py:339](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L339)
+Defined in: [src/strands/types/tools.py:342](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L342)
 
 Whether the tool was dynamically loaded during runtime.
 
@@ -361,7 +362,7 @@ True if loaded dynamically, False otherwise.
 def mark_dynamic() -> None
 ```
 
-Defined in: [src/strands/types/tools.py:349](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L349)
+Defined in: [src/strands/types/tools.py:352](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L352)
 
 Mark this tool as dynamically loaded.
 
@@ -371,7 +372,7 @@ Mark this tool as dynamically loaded.
 def get_display_properties() -> dict[str, str]
 ```
 
-Defined in: [src/strands/types/tools.py:353](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L353)
+Defined in: [src/strands/types/tools.py:356](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/tools.py#L356)
 
 Get properties to display in UI representations of this tool.
 

@@ -315,6 +315,47 @@
     - [Run Strands Box on Google Cloud](https://strandsagents.com/docs/user-guide/box/guides/deploy-to-google-cloud/index.md): Deploy a Strands agent with Gemini to a Google Compute Engine VM and verify Box's deployment retry cooldown.
     - [Cloud deployment profiles](https://strandsagents.com/docs/user-guide/box/reference/cloud-deployments/index.md): Configure and check AgentCore Runtime and Lambda MicroVM deployments using the shared Linux requirements.
 
+## Stash
+
+- Get started
+  - [Overview](https://strandsagents.com/docs/user-guide/stash/overview/index.md): Learn how Strands Stash presents memory, knowledge bases, and MCP tools as files that an agent reads only when it needs them.
+  - [Quickstart](https://strandsagents.com/docs/user-guide/stash/quickstart/index.md): Install Stash, create a local mount, save a note, and let Claude Code read it with no AWS account.
+  - [How Stash works](https://strandsagents.com/docs/user-guide/stash/how-it-works/index.md): Learn how the harness, local Stash daemon, and sources work together during a session.
+- Capabilities
+  - [One interface](https://strandsagents.com/docs/user-guide/stash/capabilities/one-interface/index.md): Every source shows the same way: a folder and a page under _sources/. Agents read it with ls, cat, grep, and jq, with no new tool schema in the window.
+  - [Hydration](https://strandsagents.com/docs/user-guide/stash/capabilities/hydration/index.md): Hydration fills a mount before the agent asks, from recent records, configured prefetch searches, and workspace text for memory sources.
+  - [Progressive disclosure](https://strandsagents.com/docs/user-guide/stash/capabilities/progressive-disclosure/index.md): Stash stores results within mount limits and shows the agent a compact view: lossless JSON tables for small results and previews for large ones.
+  - [Managed workspace](https://strandsagents.com/docs/user-guide/stash/capabilities/managed-workspace/index.md): Use refresh, expiry, and a size budget to keep a mount bounded; search searchable sources, hydrate list-only sources, or repeat a tool call after a file leaves.
+  - [Local memory](https://strandsagents.com/docs/user-guide/stash/capabilities/local-memory/index.md): Agents save structured notes with key facts, workflows, decisions, and diagnosis. The notes outlast a compaction and carry into the next session as files.
+  - [Feedback loops](https://strandsagents.com/docs/user-guide/stash/capabilities/feedback-loops/index.md): Send each turn and note back to a writable source that you choose, so the source makes records that the next session and other agents start from.
+- Guides
+  - [Connect sources](https://strandsagents.com/docs/user-guide/stash/guides/connect-sources/index.md): Add AgentCore Memory, Bedrock knowledge bases, web search, AWS Context, MCP servers, and plugins to a Stash mount, then check that each source started.
+  - [The mount](https://strandsagents.com/docs/user-guide/stash/guides/mount/index.md): The directory where an agent finds its context: what each folder holds, who owns each file, the states of a mount, and how the cache keeps it bounded.
+  - [Attachment modes: MCP or CLI](https://strandsagents.com/docs/user-guide/stash/guides/attachment-modes/index.md): Choose how an agent reaches its Stash mount, MCP tools or shell commands, and see what attach installs: the steering block, the hooks, and note requests.
+  - [Secure Stash](https://strandsagents.com/docs/user-guide/stash/guides/security/index.md): Secure a Stash mount: least-privilege credentials, auth for each source, limits on local servers, read-only files, safe write-back, and what Stash does not do.
+  - [Observe and measure](https://strandsagents.com/docs/user-guide/stash/guides/observe/index.md): Check that a Stash mount serves, read its daemon and search logs, read its metrics file, export metrics and traces over OTLP, and measure the effect.
+  - [Usage analytics](https://strandsagents.com/docs/user-guide/stash/guides/usage-analytics/index.md): Learn what anonymous usage analytics Stash sends, what it excludes, and how to inspect or change the setting.
+  - [Troubleshoot](https://strandsagents.com/docs/user-guide/stash/guides/troubleshoot/index.md): Fix common Stash problems: a mount that is starting, failed, or degraded, refused credentials, attach errors, missing tools, and write-back that fails.
+- Sources
+  - [AgentCore Memory source](https://strandsagents.com/docs/user-guide/stash/sources/agentcore-memory/index.md): Mount AgentCore Memory records as files: namespaces, prefetch, semantic search, write-back of each turn and note, access through a Gateway, and IAM permissions.
+  - [AgentCore Gateway sources](https://strandsagents.com/docs/user-guide/stash/sources/gateway/index.md): Reach Bedrock knowledge bases, web search, and AWS Context through an AgentCore Gateway. Each search writes its hits as files and prints a preview of each.
+  - [MCP source](https://strandsagents.com/docs/user-guide/stash/sources/mcp/index.md): Connect a supported MCP server so Stash can call its tools, save result files that fit the mount limits, and show the agent compact views.
+  - [Plugin source](https://strandsagents.com/docs/user-guide/stash/sources/plugin/index.md): Mount any store as a Stash source with a small program that speaks the plugin protocol: what it can serve, how to configure it, and how Stash runs it.
+  - [Write a plugin](https://strandsagents.com/docs/user-guide/stash/sources/write-a-plugin/index.md): Write a Stash source plugin in Python with the plugin SDK, shape its records as files, add it to a mount, and publish it as a stash-source package.
+- Integrations
+  - [Supported harnesses and frameworks](https://strandsagents.com/docs/user-guide/stash/integrations/harnesses/index.md): The harnesses and frameworks that Stash supports: Claude Code, Codex, Kiro, and Strands Agents, where Stash runs, and how to attach once for every session.
+  - [Claude Code](https://strandsagents.com/docs/user-guide/stash/integrations/claude-code/index.md): Connect Claude Code to a Stash mount with stash attach: the files it writes, how to trust the workspace, how to avoid duplicate tools, and how to check it.
+  - [Codex](https://strandsagents.com/docs/user-guide/stash/integrations/codex/index.md): Connect Codex to a Stash mount with stash attach: files it writes, how to trust the project and hooks, avoid duplicate tools, and check the result.
+  - [Kiro](https://strandsagents.com/docs/user-guide/stash/integrations/kiro/index.md): Connect Kiro v3 to a Stash mount with stash attach: the files it writes, how to save notes without a prompt, how to avoid duplicate tools, and how to check it.
+  - [Strands Agents](https://strandsagents.com/docs/user-guide/stash/integrations/strands-agents/index.md): Give a Strands agent or the Strands Harness a Stash mount with the StrandsStash memory manager, in Python or TypeScript, and check its write-back.
+  - [Deploy on AgentCore Runtime](https://strandsagents.com/docs/user-guide/stash/integrations/agentcore-runtime/index.md): Run Stash beside an agent on AgentCore Runtime, with one session-scoped home and mount for each Runtime session, set up with create --session-id.
+  - [Run an agent in a box](https://strandsagents.com/docs/user-guide/stash/integrations/box/index.md): Give an agent in a Strands Box sandbox a Stash mount: attach the project, run it with the @box/stash pack, and limit it to one mount with a policy.
+  - [The local store](https://strandsagents.com/docs/user-guide/stash/integrations/local-store/index.md): The notes and the scratchpad of each mount: how an agent saves a note, the four sections of a note, its limits, and how notes reach other hosts through memory.
+- Reference
+  - [Command reference](https://strandsagents.com/docs/user-guide/stash/reference/cli/index.md): Every stash command, its flags, output, and exit codes: daemon, configure, create, bind, delete, attach, search, tool calls, notes, compact, and redrive.
+  - [Configuration reference](https://strandsagents.com/docs/user-guide/stash/reference/configuration/index.md): Every key of a Stash config file: the mount point, the cache, harnesses, each kind of source, write-back, note requests, telemetry, and template variables.
+  - [Plugin protocol](https://strandsagents.com/docs/user-guide/stash/reference/plugin-protocol/index.md): The JSON-RPC protocol over stdio that a Stash plugin serves: initialize, list, get, search, plan, and ingest, with the record shape and the error codes.
+
 ## Evals SDK
 
 - Get started
@@ -1114,6 +1155,7 @@
 
 ## Blog
 
+- [Introducing Strands Stash: a workspace for your agent's context](https://strandsagents.com/blog/introducing-strands-stash/index.md): Strands Stash gives agents a stateful workspace for tool results, memory, and connected sources, so each model request uses only the context it needs.
 - [The Strands Harness and Harness SDK now support Rust](https://strandsagents.com/blog/strands-agents-rust-harness-sdk/index.md): The Strands Harness and Harness SDK are now available in Rust as a v0.1.0 developer preview. We built them with Strands Factory, which we're also open sourcing this week.
 - [Strands Factory: how we build software with autonomous agents](https://strandsagents.com/blog/introducing-strands-factory/index.md): Strands Factory is an open source software factory built on Strands. It triages and reproduces issues, turns them into tested pull requests, reviews changes and keeps a codebase healthy on a schedule, working on its own for hours at a time. You can reach it from GitHub, Slack, its web app on desktop or phone, your terminal and your editor. The Strands team uses it for much of its day-to-day engineering. It built the Strands Harness and Harness SDK in Rust.
 - [From 60% to 99% task success: Introducing harness optimization in Strands Evals](https://strandsagents.com/blog/introducing-harness-optimization-strands-evals/index.md): Harness optimization tunes your agent's prompts, tool descriptions, skills and settings against your own tasks. On τ²-bench telecom it raised Claude Haiku 5.5's task success rate from 60% to 99% and cut its token cost per task by 16%.

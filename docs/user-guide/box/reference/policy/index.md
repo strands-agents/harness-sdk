@@ -109,7 +109,7 @@ strands-shell: tee: policy denied this operation on '~/project/notes.md' [policy
 ```
 
 -   The rule counts `fs:write::response` events with result `completed`, which the box records when a content write finishes. A refused write does not count, and a write still in flight does not count yet, so a burst of writes started together can exceed the budget by the size of the burst.
--   In the Shell, a redirect, `tee`, or `cp` records `descriptor_issued` when it opens the file, not `completed`, so this rule doesn’t count it. Only a time change from `touch` records `completed`.
+-   In the Shell, a redirect, `tee`, or `cp` records `descriptor_issued` when it opens the file, not `completed`, so this rule doesn’t count it. Only a time change from `touch` records `completed`. A Python `open(path, "w")` empties the file and isn’t counted either; each write on its handle is. [What a temporal rule observes](/docs/user-guide/box/reference/policy-actions/index.md#what-a-temporal-rule-observes) has the rule.
 -   A `touch` changes a file’s times as a `write_content` write, so it counts toward the budget. Only a plain `touch` that creates a file doesn’t count; with `-d`, `-t`, or `-r` it then sets the new file’s times, and that counts.
 -   The `when` clause limits the `forbid` to content writes. A `mkdir` is `fs:write` with operation `create_dir`, so the budget leaves it alone. A rename is `fs:move`, and a delete is `fs:delete`; each needs its own rule.
 -   The persisted count survives a restart of the box and an edit to another rule. A process crash can lose recent events; see [history persistence](#history-persistence-and-process-crashes).
@@ -557,7 +557,7 @@ policy uses an unsupported clause: the forbid rule with no @id (rule 1): a tempo
 
 ### A literal that nothing can match
 
-A path under the operator’s home is reported `~/…`, and the home itself is reported `~`. A directory is reported without a trailing slash. The check also covers `context.input.cwd` on `shell:exec` and `shell:spawn`. A directory outside the operator’s home keeps its absolute path. The refusal names the spelling to write:
+A path under the operator’s home is reported `~/…`, and the home itself is reported `~`. A directory outside the operator’s home keeps its absolute path. Every reported path is canonical: it starts with `/` or `~`, holds no `//`, `.`, or `..` segment, and has no trailing slash. A rule that compares a path spelled any other way, such as `"secret.env"` or `"/tmp/../etc/passwd"`, can never match, so Box refuses the rule. To match a name in any directory, start the pattern with `*/`. The check also covers `context.input.program_path` on `shell:spawn` and `context.input.cwd` on `shell:exec` and `shell:spawn`. It doesn’t cover a path in a temporal predicate. The refusal names the spelling to write:
 
 ```text
 @id("project_read")
@@ -577,6 +577,16 @@ when { context.input.path like "~/project/" };
 
 ```text
 policy compares an inert literal: rule @id("project_read") compares context.input.path with the pattern "~/project/", and a directory is spelled without a trailing slash; write "~/project"
+```
+
+```text
+@id("no_env_files")
+forbid (principal, action == Box::Action::"fs:read", resource)
+when { context.input.path == "secret.env" };
+```
+
+```text
+policy compares an inert literal: rule @id("no_env_files") compares context.input.path with "secret.env", and a path is spelled from the root as /… or from the operator home as ~/…; write "/…" or "~/…", or compare with like "*/secret.env" to match it in any directory
 ```
 
 A host reaches policy in lowercase and without a trailing dot:
@@ -845,4 +855,4 @@ Correct the system clock, or remove the box directory to start again, as [gettin
 -   [Write a policy and read what it decided](/docs/user-guide/box/guides/write-a-policy/index.md): a first policy, a denial, and the decision log.
 -   [The action vocabulary](/docs/user-guide/box/reference/policy-actions/index.md): every action, its fields, and which part of the box raises it.
 -   [Security](/docs/user-guide/box/security/index.md): what `box.toml` governs, what `policy.dw` governs, and what a policy cannot do today.
--   [Policy in the design guide](https://github.com/strands-agents/box/blob/08105a9613aeb086c76d71dcc65cbaa3c9a7f4c4/docs/design/policy.md): how one engine per box decides, and why.
+-   [Policy in the design guide](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/policy.md): how one engine per box decides, and why.

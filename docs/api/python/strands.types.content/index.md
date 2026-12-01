@@ -152,6 +152,7 @@ A block of content for a message that you pass to, or receive from, a model.
 -   `injected` - Text the app adds to a user turn, kept apart from the user’s own words.
 -   `offloaded` - Where a placeholder’s text came from, when a context manager’s strategy offloaded the content.
 -   `reasoningContent` - Contains content regarding the reasoning that is carried out by the model.
+-   `searchResult` - A search result that the model can cite. Only `BedrockModel` sends it.
 -   `summary` - A summary of earlier conversation history.
 -   `text` - Text to include in the message.
 -   `toolResult` - The result for a tool request that a model makes.
@@ -166,7 +167,7 @@ A block of content for a message that you pass to, or receive from, a model.
 class TextBlock()
 ```
 
-Defined in: [src/strands/types/content.py:177](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L177)
+Defined in: [src/strands/types/content.py:179](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L179)
 
 Text content for a message.
 
@@ -180,7 +181,7 @@ Text content for a message.
 def to_dict() -> _TextBlockData
 ```
 
-Defined in: [src/strands/types/content.py:186](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L186)
+Defined in: [src/strands/types/content.py:188](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L188)
 
 Return the dictionary form of this block.
 
@@ -190,7 +191,7 @@ Return the dictionary form of this block.
 class SystemContentBlock(TypedDict)
 ```
 
-Defined in: [src/strands/types/content.py:191](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L191)
+Defined in: [src/strands/types/content.py:193](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L193)
 
 Contains configurations for instructions to provide the model for how to handle input.
 
@@ -211,7 +212,7 @@ def split_system_prompt(
 ) -> tuple[str | None, list[SystemContentBlock] | None]
 ```
 
-Defined in: [src/strands/types/content.py:207](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L207)
+Defined in: [src/strands/types/content.py:209](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L209)
 
 Split a unified system prompt into the two-field form needed by Model.stream().
 
@@ -232,7 +233,7 @@ The string representation is maintained for backwards compatibility with model p
 class DeltaContent(TypedDict)
 ```
 
-Defined in: [src/strands/types/content.py:231](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L231)
+Defined in: [src/strands/types/content.py:233](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L233)
 
 A block of content in a streaming response.
 
@@ -247,7 +248,7 @@ A block of content in a streaming response.
 class ContentBlockStartToolUse(TypedDict)
 ```
 
-Defined in: [src/strands/types/content.py:243](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L243)
+Defined in: [src/strands/types/content.py:245](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L245)
 
 The start of a tool use block.
 
@@ -263,7 +264,7 @@ The start of a tool use block.
 class ContentBlockStart(TypedDict)
 ```
 
-Defined in: [src/strands/types/content.py:257](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L257)
+Defined in: [src/strands/types/content.py:259](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L259)
 
 Content block start information.
 
@@ -277,7 +278,7 @@ Content block start information.
 class ContentBlockDelta(TypedDict)
 ```
 
-Defined in: [src/strands/types/content.py:267](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L267)
+Defined in: [src/strands/types/content.py:269](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L269)
 
 The content block delta event.
 
@@ -292,7 +293,7 @@ The content block delta event.
 class ContentBlockStop(TypedDict)
 ```
 
-Defined in: [src/strands/types/content.py:279](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L279)
+Defined in: [src/strands/types/content.py:281](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L281)
 
 A content block stop event.
 
@@ -313,7 +314,7 @@ Role of a message sender.
 class MessageMetadata(TypedDict)
 ```
 
-Defined in: [src/strands/types/content.py:297](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L297)
+Defined in: [src/strands/types/content.py:299](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L299)
 
 Optional metadata attached to a message.
 
@@ -331,7 +332,7 @@ Not sent to model providers — explicitly stripped before model calls. Persiste
 class Message(TypedDict)
 ```
 
-Defined in: [src/strands/types/content.py:314](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L314)
+Defined in: [src/strands/types/content.py:316](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L316)
 
 A message in a conversation with the agent.
 
@@ -352,7 +353,7 @@ A list of messages representing a conversation.
 def get_message_metadata(message: Message) -> MessageMetadata
 ```
 
-Defined in: [src/strands/types/content.py:362](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L362)
+Defined in: [src/strands/types/content.py:364](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/content.py#L364)
 
 Get metadata for a message, returning empty dict if not present.
 

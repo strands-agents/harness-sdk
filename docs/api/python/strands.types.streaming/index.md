@@ -94,6 +94,7 @@ This allows clients to build up citation data progressively as the response is g
 **Attributes**:
 
 -   `location` - Specifies the precise location within a source document where cited content can be found. This can include character-level positions, page numbers, or document chunks depending on the document type and indexing method.
+-   `source` - The source from the original search result that provided the cited content.
 -   `sourceContent` - The specific content from the source document that was referenced or cited in the generated response.
 -   `title` - The title or identifier of the source document being cited.
 
@@ -103,7 +104,7 @@ This allows clients to build up citation data progressively as the response is g
 class ReasoningContentBlockDelta(TypedDict)
 ```
 
-Defined in: [src/strands/types/streaming.py:100](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L100)
+Defined in: [src/strands/types/streaming.py:103](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L103)
 
 Delta for reasoning content block in a streaming response.
 
@@ -120,7 +121,7 @@ Delta for reasoning content block in a streaming response.
 class ContentBlockDelta(TypedDict)
 ```
 
-Defined in: [src/strands/types/streaming.py:116](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L116)
+Defined in: [src/strands/types/streaming.py:119](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L119)
 
 A block of content in a streaming response.
 
@@ -136,7 +137,7 @@ A block of content in a streaming response.
 class ContentBlockDeltaEvent(TypedDict)
 ```
 
-Defined in: [src/strands/types/streaming.py:131](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L131)
+Defined in: [src/strands/types/streaming.py:134](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L134)
 
 Event containing a delta update for a content block in a streaming response.
 
@@ -151,7 +152,7 @@ Event containing a delta update for a content block in a streaming response.
 class ContentBlockStopEvent(TypedDict)
 ```
 
-Defined in: [src/strands/types/streaming.py:144](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L144)
+Defined in: [src/strands/types/streaming.py:147](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L147)
 
 Event signaling the end of a content block in a streaming response.
 
@@ -165,7 +166,7 @@ Event signaling the end of a content block in a streaming response.
 class MessageStopEvent(TypedDict)
 ```
 
-Defined in: [src/strands/types/streaming.py:155](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L155)
+Defined in: [src/strands/types/streaming.py:158](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L158)
 
 Event signaling the end of a message in a streaming response.
 
@@ -180,7 +181,7 @@ Event signaling the end of a message in a streaming response.
 class MetadataEvent(TypedDict)
 ```
 
-Defined in: [src/strands/types/streaming.py:167](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L167)
+Defined in: [src/strands/types/streaming.py:170](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L170)
 
 Event containing metadata about the streaming response.
 
@@ -196,7 +197,7 @@ Event containing metadata about the streaming response.
 class ExceptionEvent(TypedDict)
 ```
 
-Defined in: [src/strands/types/streaming.py:181](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L181)
+Defined in: [src/strands/types/streaming.py:184](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L184)
 
 Base event for exceptions in a streaming response.
 
@@ -210,7 +211,7 @@ Base event for exceptions in a streaming response.
 class ModelStreamErrorEvent(ExceptionEvent)
 ```
 
-Defined in: [src/strands/types/streaming.py:191](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L191)
+Defined in: [src/strands/types/streaming.py:194](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L194)
 
 Event for model streaming errors.
 
@@ -225,7 +226,7 @@ Event for model streaming errors.
 class RedactContentEvent(TypedDict)
 ```
 
-Defined in: [src/strands/types/streaming.py:203](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L203)
+Defined in: [src/strands/types/streaming.py:206](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L206)
 
 Event for redacting content.
 
@@ -240,7 +241,7 @@ Event for redacting content.
 class StreamEvent(TypedDict)
 ```
 
-Defined in: [src/strands/types/streaming.py:216](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L216)
+Defined in: [src/strands/types/streaming.py:219](https://github.com/strands-agents/harness-sdk/blob/main/strands-py/src/strands/types/streaming.py#L219)
 
 The messages output stream.
 
