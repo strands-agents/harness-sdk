@@ -743,7 +743,7 @@
         "forcedToolChoice": true,
         "nativeStructuredOutput": true,
         "defaultEffort": "medium",
-        "acceptedMimeTypes": ["text/plain"]
+        "acceptedMimeTypes": []
       }
     },
     "zai.glm-4.7": {
