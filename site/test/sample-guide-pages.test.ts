@@ -364,7 +364,11 @@ describe('generated sample guide pages', () => {
       expect(page.querySelectorAll('h1'), guide.id).toHaveLength(1)
       expect(page.querySelector('.sample-guide__source a')?.getAttribute('href')).toBe(guide.data.sourceUrl)
       expect(page.querySelector('.sample-guide__source code')).toBeNull()
-      expect(page.querySelector('.sl-markdown-content > p')?.classList.contains('sample-guide__source')).toBe(true)
+      expect(
+        page
+          .querySelector('.sl-markdown-content > [data-language-page-content] > p')
+          ?.classList.contains('sample-guide__source')
+      ).toBe(true)
       expectPersistentSidebar(page, guides, guide)
       expect(page.querySelector('[data-pagefind-body]')).not.toBeNull()
       expect(page.querySelector('.sample-guide__metadata')).toBeNull()
