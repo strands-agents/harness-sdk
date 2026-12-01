@@ -20,7 +20,8 @@ expires: 2026-10-19 # optional, pins the announcement through this day
 ```
 
 To link several posts at once (for example, two launches on the same day), add `links` instead of `href`. The banner
-then shows each link side by side instead of `title` and `linkText`, and screen readers announce `title` for the group.
+then rotates through the links one at a time instead of showing `title` and `linkText`, and screen readers announce
+`title` for the group. Rotation holds while the banner is hovered or focused.
 
 ```yaml
 links:
