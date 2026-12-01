@@ -21,7 +21,11 @@ expires: 2026-10-19 # optional, pins the announcement through this day
 
 To link several posts at once (for example, two launches on the same day), add `links` instead of `href`. The banner
 then rotates through the links one at a time instead of showing `title` and `linkText`, and screen readers announce
-`title` for the group. Rotation holds while the banner is hovered or focused.
+`title` for the group. Rotation holds while the banner is hovered or focused, stops after a press, and is off for
+visitors who prefer reduced motion.
+
+A newer blog post does not replace a `links` announcement. It is added as the first link until the announcement's
+window ends.
 
 ```yaml
 links:

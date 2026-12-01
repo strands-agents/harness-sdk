@@ -22,6 +22,7 @@ describe('rotateAnnouncement', () => {
 
   afterEach(() => {
     vi.useRealTimers()
+    vi.unstubAllGlobals()
   })
 
   it('shows one link at a time and wraps around', () => {
@@ -56,6 +57,28 @@ describe('rotateAnnouncement', () => {
 
     vi.advanceTimersByTime(5000)
     expect(active(document)).toEqual(['/blog/post-2/'])
+  })
+
+  it('stops for good after a press', () => {
+    const document = buildDOM(3)
+    rotateAnnouncement(document, 1000)
+
+    const group = document.querySelector('.announcement__links')!
+    group.dispatchEvent(new document.defaultView!.Event('pointerdown', { bubbles: true }))
+    vi.advanceTimersByTime(5000)
+    expect(active(document)).toEqual(['/blog/post-0/'])
+  })
+
+  it('does not rotate with reduced motion, but still shows a focused link', () => {
+    vi.stubGlobal('matchMedia', (query: string) => ({ matches: query === '(prefers-reduced-motion: reduce)' }))
+    const document = buildDOM(3)
+    rotateAnnouncement(document, 1000)
+
+    vi.advanceTimersByTime(5000)
+    expect(active(document)).toEqual(['/blog/post-0/'])
+
+    document.querySelectorAll<HTMLElement>('.announcement__item')[1]!.focus()
+    expect(active(document)).toEqual(['/blog/post-1/'])
   })
 
   it('leaves a single link alone', () => {
