@@ -358,27 +358,27 @@ describe('homepage machine-readable metadata', () => {
     ])
     expect(cards).toHaveLength(4)
     const deciderCardText = toolsSection?.querySelector('[data-toolkit-product="decider"]')?.text
-    const stashCardText = toolsSection?.querySelector('[data-toolkit-product="stash"]')?.text
+    const stashCodeLines = parse(
+      toolsSection?.querySelector('[data-toolkit-product="stash"]')?.querySelector('[data-lang-code="shell"]')
+        ?.innerHTML ?? ''
+    )
+      .querySelectorAll('.toolkit__card-terminal-line')
+      .map((line) => line.text)
     const deciderChoiceArgument = `${DECIDER_RECORDED_EXAMPLE.choice.question}=${DECIDER_RECORDED_EXAMPLE.choice.criteria
       .map(({ label }) => label)
       .join(',')}`
     expect(deciderCardText).toContain(DECIDER_DEFAULT_MODEL)
     expect(deciderCardText).toContain(DECIDER_RECORDED_EXAMPLE.state)
     expect(deciderCardText).toContain(deciderChoiceArgument)
-    expect(stashCardText).toContain("cat > stash.toml <<'EOF'")
-    expect(stashCardText).toContain('mount_point = ')
-    expect(stashCardText).toContain('"/tmp/ops-context"')
-    expect(stashCardText).toContain('harnesses = [')
-    expect(stashCardText).toContain('"claude"')
-    expect(stashCardText).toContain('stash create ops --config stash.toml --attach')
-    expect(stashCardText).toContain('tries=30')
-    expect(stashCardText).toContain('while [ "$tries" -gt 0 ]; do')
-    expect(stashCardText).toContain('mount_status=$(stash status ops 2>&1) || break')
-    expect(stashCardText).toContain("*'state: ready'*|*'state: failed'*) break")
-    expect(stashCardText).toContain('tries=$((tries - 1)); sleep 1')
-    expect(stashCardText).toContain(`printf '%s\\n' "$mount_status"`)
-    expect(stashCardText).toContain(`printf '%s\\n' "$mount_status" | grep -q 'state: ready' && \\`)
-    expect(stashCardText).toContain('ls /tmp/ops-context/_sources/')
+    expect(stashCodeLines).toEqual([
+      "cat > stash.toml <<'EOF'",
+      'mount_point = "/tmp/ops-context"',
+      'harnesses = ["claude"]',
+      'EOF',
+      'stash create ops --config stash.toml --attach',
+      'stash status ops   # wait for state: ready',
+      'ls /tmp/ops-context/_sources/',
+    ])
     expect(toolsSection?.querySelectorAll('[data-install]')).toHaveLength(0)
     expect(toolsSection?.querySelectorAll('.toolkit__card.is-open')).toHaveLength(0)
     expect(
@@ -523,6 +523,7 @@ describe('homepage machine-readable metadata', () => {
     expect(markdown).toContain('# Strands Agents')
     expect(markdown).toContain('/docs/user-guide/sdk/quickstart/overview/index.md')
     expect(markdown).toContain('/box/index.md')
+    expect(markdown).toContain('/docs/user-guide/stash/overview/index.md')
     expect(markdown).toContain('/examples/')
     expect(markdown).toContain('/faq/index.md')
     expect(markdown).toContain('https://pypi.org/project/strands-agents/')
