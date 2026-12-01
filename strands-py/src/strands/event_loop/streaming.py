@@ -29,6 +29,7 @@ from ..types._events import (
 )
 from ..types.citations import CitationsContentBlock
 from ..types.content import ContentBlock, Message, Messages, ReasoningContentBlock, SystemContentBlock
+from ..types.exceptions import IncompleteStreamError
 from ..types.streaming import (
     ContentBlockDeltaEvent,
     ContentBlockStart,
@@ -453,6 +454,7 @@ async def process_stream(
     cancel_signal: threading.Event | None = None,
     invocation_context: InvocationContext | None = None,
     model_key: tuple[str | None, str | None] = (None, None),
+    model_name: str | None = None,
 ) -> AsyncGenerator[TypedEvent, None]:
     """Processes the response stream from the API, constructing the final message and extracting usage metrics.
 
@@ -460,12 +462,17 @@ async def process_stream(
         chunks: The chunks of the response stream from the model.
         start_time: Time when the model request is initiated
         cancel_signal: Optional threading.Event to check for cancellation during streaming.
-        invocation_context: The request the call's usage adds to once the stream ends. A cancelled stream adds the
-            usage reported before it stopped; a stream that raises adds nothing.
+        invocation_context: The request the call's usage adds to once the stream ends. Completed, cancelled, and
+            incomplete streams add any usage reported before they stop; a stream that raises while iterating adds
+            nothing.
         model_key: The provider name and model id the usage is recorded under; ``None`` for what is not known.
+        model_name: The model class name used to identify the implementation in errors.
 
     Yields:
         The reason for stopping, the constructed message, and the usage metrics.
+
+    Raises:
+        IncompleteStreamError: If the stream ends without a ``messageStop`` event.
     """
     stop_reason: StopReason = "end_turn"
     saw_message_stop = False
@@ -523,17 +530,24 @@ async def process_stream(
         elif "redactContent" in chunk:
             handle_redact_content(chunk["redactContent"], state)
 
-    # A provider that aborts in flight ends the stream without messageStop; the in-loop check
-    # above cannot see it, so report the cancellation here rather than a truncated end_turn.
-    if not saw_message_stop and cancel_signal and cancel_signal.is_set():
+    # A provider that aborts in flight can end the iterator without the protocol's terminal event.
+    if not saw_message_stop:
+        if cancel_signal and cancel_signal.is_set():
+            _record_usage(invocation_context, usage, model_key)
+            yield ModelStopReason(
+                stop_reason="cancelled",
+                message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
+                usage=usage,
+                metrics=metrics,
+            )
+            return
         _record_usage(invocation_context, usage, model_key)
-        yield ModelStopReason(
-            stop_reason="cancelled",
-            message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
-            usage=usage,
-            metrics=metrics,
+        provider_name, model_id = model_key
+        raise IncompleteStreamError(
+            f"model=<{model_name or 'unknown'}>, provider_name=<{provider_name or 'unknown'}>, "
+            f"model_id=<{model_id or 'unknown'}> | model response stream ended without messageStop; every completed "
+            "Model.stream response must emit messageStop"
         )
-        return
 
     _record_usage(invocation_context, usage, model_key)
     yield ModelStopReason(stop_reason=stop_reason, message=state["message"], usage=usage, metrics=metrics)
@@ -588,6 +602,9 @@ async def stream_messages(
 
     Yields:
         The reason for stopping, the final message, and the usage metrics
+
+    Raises:
+        IncompleteStreamError: If the stream ends without a ``messageStop`` event.
     """
     # Lazy: _model_proxy imports this module at load time.
     from ..models._model_proxy import ModelProxy

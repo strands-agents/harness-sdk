@@ -20,6 +20,7 @@ from strands.types._events import (
     TypedEvent,
 )
 from strands.types.content import Message, Messages
+from strands.types.exceptions import IncompleteStreamError
 from strands.types.streaming import (
     ContentBlockDeltaEvent,
     ContentBlockStartEvent,
@@ -1104,11 +1105,12 @@ def test_extract_usage_metrics_empty_metadata():
         ),
         # Empty Message
         (
-            [{}],
+            [{}, {"messageStop": {"stopReason": "end_turn"}}],
             [
                 {
                     "event": {},
                 },
+                {"event": {"messageStop": {"stopReason": "end_turn"}}},
                 {
                     "stop": (
                         "end_turn",
@@ -1362,6 +1364,32 @@ async def test_process_stream_adds_nothing_to_the_invocation_context_when_the_st
     assert invocation_context.usage == {"turns_taken": 0, "inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
 
 
+@pytest.mark.asyncio
+async def test_process_stream_adds_reported_usage_when_message_stop_is_missing(agenerator, alist):
+    invocation_context = _create_invocation_context()
+
+    with pytest.raises(IncompleteStreamError) as error:
+        await alist(
+            strands.event_loop.streaming.process_stream(
+                agenerator([_USAGE_METADATA]),
+                invocation_context=invocation_context,
+                model_key=("bedrock", "model-a"),
+                model_name="CustomModel",
+            )
+        )
+
+    exp_error = (
+        "model=<CustomModel>, provider_name=<bedrock>, model_id=<model-a> | model response stream ended without "
+        "messageStop; every completed Model.stream response must emit messageStop"
+    )
+    assert str(error.value) == exp_error
+    exp_usage = {"inputTokens": 3, "outputTokens": 4, "totalTokens": 7}
+    assert invocation_context.usage == {"turns_taken": 0, **exp_usage}
+    assert invocation_context.usage_by_model == [
+        ModelUsage(provider_name="bedrock", model_id="model-a", usage=exp_usage)
+    ]
+
+
 def _get_message_from_event(event: ModelStopReason) -> Message:
     return cast(Message, event["stop"][1])
 
@@ -1612,6 +1640,66 @@ async def test_process_stream_signature_does_not_leak_into_later_empty_block(age
     assert tru_content == exp_content
 
 
+@pytest.mark.parametrize(
+    "response",
+    [
+        [],
+        [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockDelta": {"delta": {"text": "partial answer"}}},
+        ],
+        [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockDelta": {"delta": {"text": "partial answer"}}},
+            {"contentBlockStop": {}},
+        ],
+        [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "tool-1", "name": "tool"}}}},
+            {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}},
+            {"contentBlockStop": {}},
+        ],
+        [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockDelta": {"delta": {"reasoningContent": {"text": "thinking..."}}}},
+            {"contentBlockStop": {}},
+        ],
+    ],
+    ids=["empty", "unfinished-text-block", "text", "tool-use", "reasoning"],
+)
+@pytest.mark.asyncio
+async def test_process_stream_raises_when_stream_ends_without_message_stop(response, agenerator, alist):
+    stream = strands.event_loop.streaming.process_stream(agenerator(response))
+
+    with pytest.raises(IncompleteStreamError) as error:
+        await alist(stream)
+
+    exp_error = (
+        "model=<unknown>, provider_name=<unknown>, model_id=<unknown> | model response stream ended without "
+        "messageStop; every completed Model.stream response must emit messageStop"
+    )
+    assert str(error.value) == exp_error
+
+
+@pytest.mark.asyncio
+async def test_process_stream_reports_cancelled_when_cancelled_after_the_last_chunk(alist):
+    cancel_signal = threading.Event()
+
+    async def chunks():
+        for chunk in [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockDelta": {"delta": {"text": "partial answer"}}},
+            {"contentBlockStop": {}},
+        ]:
+            yield chunk
+        cancel_signal.set()
+
+    stream = strands.event_loop.streaming.process_stream(chunks(), cancel_signal=cancel_signal)
+
+    last_event = cast(ModelStopReason, (await alist(stream))[-1])
+    assert last_event["stop"][0] == "cancelled"
+
+
 @pytest.mark.asyncio
 async def test_stream_messages(agenerator, alist):
     mock_model = unittest.mock.MagicMock()
@@ -1619,6 +1707,7 @@ async def test_stream_messages(agenerator, alist):
         [
             {"contentBlockDelta": {"delta": {"text": "test"}}},
             {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
         ]
     )
 
@@ -1652,6 +1741,7 @@ async def test_stream_messages(agenerator, alist):
                 "contentBlockStop": {},
             },
         },
+        {"event": {"messageStop": {"stopReason": "end_turn"}}},
         {
             "stop": (
                 "end_turn",
@@ -1684,6 +1774,7 @@ async def test_stream_messages_strips_id_before_model_call(agenerator, alist):
         [
             {"contentBlockDelta": {"delta": {"text": "test"}}},
             {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
         ]
     )
 
@@ -1725,7 +1816,7 @@ async def test_stream_messages_sends_summary_text_to_model_without_server_side_s
 ):
     mock_model = unittest.mock.MagicMock()
     mock_model.model_info.capabilities.server_side_summary = server_side_summary
-    mock_model.stream.return_value = agenerator([{"contentBlockStop": {}}])
+    mock_model.stream.return_value = agenerator([{"contentBlockStop": {}}, {"messageStop": {"stopReason": "end_turn"}}])
     messages = _summary_history()
 
     await alist(
@@ -1741,7 +1832,7 @@ async def test_stream_messages_sends_summary_text_to_model_without_server_side_s
 async def test_stream_messages_keeps_summary_block_for_model_with_server_side_summary(agenerator, alist):
     mock_model = unittest.mock.MagicMock()
     mock_model.model_info.capabilities.server_side_summary = True
-    mock_model.stream.return_value = agenerator([{"contentBlockStop": {}}])
+    mock_model.stream.return_value = agenerator([{"contentBlockStop": {}}, {"messageStop": {"stopReason": "end_turn"}}])
 
     await alist(
         strands.event_loop.streaming.stream_messages(
@@ -1756,7 +1847,9 @@ async def test_stream_messages_keeps_summary_block_for_model_with_server_side_su
 async def test_stream_messages_keeps_the_cache_point_ahead_of_the_latest_injected_text(agenerator, alist):
     mock_model = unittest.mock.MagicMock()
     mock_model.model_info.capabilities.temporary_messages = False
-    mock_model.stream.side_effect = lambda *args, **kwargs: agenerator([{"contentBlockStop": {}}])
+    mock_model.stream.side_effect = lambda *args, **kwargs: agenerator(
+        [{"contentBlockStop": {}}, {"messageStop": {"stopReason": "end_turn"}}]
+    )
     messages = [
         {
             "role": "user",
@@ -1799,6 +1892,7 @@ async def test_stream_messages_with_system_prompt_content(agenerator, alist):
         [
             {"contentBlockDelta": {"delta": {"text": "test"}}},
             {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
         ]
     )
 
@@ -1836,6 +1930,7 @@ async def test_stream_messages_single_text_block_backwards_compatibility(agenera
         [
             {"contentBlockDelta": {"delta": {"text": "test"}}},
             {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
         ]
     )
 
@@ -1873,6 +1968,7 @@ async def test_stream_messages_empty_system_prompt_content(agenerator, alist):
         [
             {"contentBlockDelta": {"delta": {"text": "test"}}},
             {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
         ]
     )
 
@@ -1908,6 +2004,7 @@ async def test_stream_messages_none_system_prompt_content(agenerator, alist):
         [
             {"contentBlockDelta": {"delta": {"text": "test"}}},
             {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
         ]
     )
 
@@ -1946,6 +2043,7 @@ async def test_stream_messages_normalizes_messages(agenerator, alist):
         [
             {"contentBlockDelta": {"delta": {"text": "test"}}},
             {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
         ]
     )
 
@@ -2159,7 +2257,7 @@ async def test_process_stream_tool_use_info_in_delta(agenerator, alist):
 async def test_stream_messages_forwards_cancel_signal_to_model(agenerator, alist):
     """The model receives the exact cancellation event the SDK checkpoints on."""
     mock_model = unittest.mock.MagicMock()
-    mock_model.stream.return_value = agenerator([{"contentBlockStop": {}}])
+    mock_model.stream.return_value = agenerator([{"contentBlockStop": {}}, {"messageStop": {"stopReason": "end_turn"}}])
     cancel_signal = threading.Event()
 
     stream = strands.event_loop.streaming.stream_messages(
@@ -2245,7 +2343,7 @@ async def test_stream_messages_forwards_structured_output_model_to_model(agenera
         value: str
 
     mock_model = unittest.mock.MagicMock()
-    mock_model.stream.return_value = agenerator([{"contentBlockStop": {}}])
+    mock_model.stream.return_value = agenerator([{"contentBlockStop": {}}, {"messageStop": {"stopReason": "end_turn"}}])
 
     stream = strands.event_loop.streaming.stream_messages(
         mock_model,

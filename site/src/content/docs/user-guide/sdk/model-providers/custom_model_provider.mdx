@@ -383,7 +383,12 @@ Events use the dictionary-based [StreamEvent](@api/python/strands.types.streamin
     "contentBlockStop": {}
 }
 ```
-* [`messageStop`](@api/python/strands.types.streaming#MessageStopEvent): Event marking the end of a streamed response, and the [StopReason](@api/python/strands.types.event_loop#StopReason). No more content block events are expected after this event is returned.
+* [`messageStop`](@api/python/strands.types.streaming#MessageStopEvent):
+  Marks the end of a streamed response and carries the
+  [StopReason](@api/python/strands.types.event_loop#StopReason). Every successful
+  stream must emit this event. If the iterator ends first, the agent raises
+  `IncompleteStreamError` and does not add the partial assistant message to
+  conversation history.
 ```python
 {
     "messageStop": {
@@ -490,7 +495,10 @@ const blockStop: ModelStreamEvent = {
 }
 ```
 
-* `ModelMessageStopEvent`: Signals the end of the message with stop reason
+* `ModelMessageStopEvent`:
+  Signals the end of the message with its stop reason. Every successful stream must
+  emit this event. If the iterator ends first, aggregation throws `ModelError` and
+  does not add the partial assistant message to conversation history.
 ```typescript
 const messageStop: ModelMessageStopEventData = {
   type: 'modelMessageStopEvent',

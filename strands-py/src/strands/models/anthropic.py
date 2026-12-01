@@ -1621,7 +1621,7 @@ class AnthropicModel(Model):
             structured_output_model=output_model,
             **kwargs,
         )
-        async for event in process_stream(response):
+        async for event in process_stream(response, model_name=type(self).__qualname__):
             yield event
 
         stop_reason, messages, _, _ = event["stop"]

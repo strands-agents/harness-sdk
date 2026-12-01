@@ -568,6 +568,24 @@ This typically occurs when:
 
 Handle this exception by reducing context size, increasing the token limit, or breaking the task into smaller steps.
 
+### Incomplete model streams
+
+If a model stream ends without its terminal
+<Syntax py="messageStop" ts="modelMessageStopEvent" /> event, the loop raises
+<Syntax py="IncompleteStreamError" ts="ModelError" /> instead of treating partial
+output as a completed turn. The partial assistant message is not added to conversation
+history, although streaming consumers may already have received its content events.
+
+The default retry strategy does not retry this error. A `ModelRouter` can still fail over
+on it like any unclaimed model error. If the failed model emitted content, streaming
+consumers receive those events before the replacement model's response. See the
+[model routing guide](../model-providers/model-routing.mdx).
+
+Use a [model call retry hook](hooks.md#model-call-retry) or a
+[custom model retry strategy](retry-strategies.mdx#custom-retry-logic) that includes
+this error in <Syntax py="is_retryable" ts="isRetryable" /> when retrying an
+incomplete response is appropriate for your application.
+
 ## What Comes Next
 
 The agent loop is the execution primitive. Higher-level patterns build on top of it:
