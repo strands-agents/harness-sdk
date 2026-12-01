@@ -73,6 +73,7 @@ describe('Sidebar Generation from navigation.yml', () => {
     expect(topLevelLabels).toContain('Harness')
     expect(topLevelLabels).toContain('Harness SDK')
     expect(topLevelLabels).toContain('Shell')
+    expect(topLevelLabels).toContain('Stash')
     expect(topLevelLabels).toContain('Evals SDK')
     expect(topLevelLabels).toContain('Community')
   })

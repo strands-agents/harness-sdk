@@ -105,6 +105,7 @@ describe('homepage machine-readable metadata', () => {
       'SoftwareApplication',
       'SoftwareApplication',
       'SoftwareApplication',
+      'SoftwareApplication',
     ])
     expect(structuredData['@graph'][0].sameAs).toContain('https://github.com/strands-agents')
     expect(JSON.stringify(structuredData)).not.toContain('SearchAction')
@@ -254,7 +255,7 @@ describe('homepage machine-readable metadata', () => {
     const connectors = toolsSection?.querySelector('.toolkit__supporting-connectors')
 
     expect(connectors?.getAttribute('aria-hidden')).toBe('true')
-    expect(connectors?.querySelectorAll('.toolkit__supporting-connector')).toHaveLength(3)
+    expect(connectors?.querySelectorAll('.toolkit__supporting-connector')).toHaveLength(4)
 
     expect(
       products.map((product) => ({
@@ -335,15 +336,49 @@ describe('homepage machine-readable metadata', () => {
           ariaLabel: 'Explore Strands Decider',
         },
       },
+      {
+        tag: 'ARTICLE',
+        labelledBy: 'toolkit-stash-role',
+        role: {
+          tag: 'H3',
+          id: 'toolkit-stash-role',
+          text: 'Give agents context',
+        },
+        slug: {
+          tag: 'H4',
+          text: '/stash',
+        },
+        description: 'Mount memory, knowledge bases, and tools as files that agents can browse when they need context.',
+        action: {
+          text: 'Explore Strands Stash',
+          href: configuredPathWithBase('/docs/user-guide/stash/overview/'),
+          ariaLabel: 'Explore Strands Stash',
+        },
+      },
     ])
-    expect(cards).toHaveLength(3)
+    expect(cards).toHaveLength(4)
     const deciderCardText = toolsSection?.querySelector('[data-toolkit-product="decider"]')?.text
+    const stashCardText = toolsSection?.querySelector('[data-toolkit-product="stash"]')?.text
     const deciderChoiceArgument = `${DECIDER_RECORDED_EXAMPLE.choice.question}=${DECIDER_RECORDED_EXAMPLE.choice.criteria
       .map(({ label }) => label)
       .join(',')}`
     expect(deciderCardText).toContain(DECIDER_DEFAULT_MODEL)
     expect(deciderCardText).toContain(DECIDER_RECORDED_EXAMPLE.state)
     expect(deciderCardText).toContain(deciderChoiceArgument)
+    expect(stashCardText).toContain("cat > stash.toml <<'EOF'")
+    expect(stashCardText).toContain('mount_point = ')
+    expect(stashCardText).toContain('"/tmp/ops-context"')
+    expect(stashCardText).toContain('harnesses = [')
+    expect(stashCardText).toContain('"claude"')
+    expect(stashCardText).toContain('stash create ops --config stash.toml --attach')
+    expect(stashCardText).toContain('tries=30')
+    expect(stashCardText).toContain('while [ "$tries" -gt 0 ]; do')
+    expect(stashCardText).toContain('mount_status=$(stash status ops 2>&1) || break')
+    expect(stashCardText).toContain("*'state: ready'*|*'state: failed'*) break")
+    expect(stashCardText).toContain('tries=$((tries - 1)); sleep 1')
+    expect(stashCardText).toContain(`printf '%s\\n' "$mount_status"`)
+    expect(stashCardText).toContain(`printf '%s\\n' "$mount_status" | grep -q 'state: ready' && \\`)
+    expect(stashCardText).toContain('ls /tmp/ops-context/_sources/')
     expect(toolsSection?.querySelectorAll('[data-install]')).toHaveLength(0)
     expect(toolsSection?.querySelectorAll('.toolkit__card.is-open')).toHaveLength(0)
     expect(
@@ -381,6 +416,13 @@ describe('homepage machine-readable metadata', () => {
         extraContent: null,
         hasCodeIcon: true,
       },
+      {
+        languages: ['shell'],
+        languageLabel: 'Shell',
+        copyLabel: 'Copy /stash code',
+        extraContent: null,
+        hasCodeIcon: true,
+      },
     ])
     expect(
       cards.map((card) => {
@@ -412,9 +454,15 @@ describe('homepage machine-readable metadata', () => {
         detailsId: 'toolkit-card-decider-details',
         toggleLabel: 'Show /decider code example',
       },
+      {
+        expanded: 'false',
+        controls: 'toolkit-card-stash-details',
+        detailsId: 'toolkit-card-stash-details',
+        toggleLabel: 'Show /stash code example',
+      },
     ])
     expect(new Set(cards.map((card) => card?.querySelector('.toolkit__card-expanded')?.getAttribute('id'))).size).toBe(
-      3
+      4
     )
   })
 

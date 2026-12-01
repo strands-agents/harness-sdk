@@ -67,7 +67,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   ├── api-docs/                 # Generated Python and TypeScript API references
 │   ├── external-docs/
 │   │   ├── strands-box/          # Generated imported Box docs (not committed)
-│   │   └── strands-decider/      # Generated imported Decider docs (not committed)
+│   │   ├── strands-decider/      # Generated imported Decider docs (not committed)
+│   │   └── strands-stash/        # Generated imported Stash docs (not committed)
 │   ├── rustdoc-target/           # Cargo target for Rust API generation
 │   └── samples/pages/            # Generated sample guides (not committed)
 ├── src/                          # Astro source files
@@ -109,7 +110,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │       │   └── strands-decider # Symlink to .build/external-docs/strands-decider/content
 │   │       ├── learning/         # Course lesson pages
 │   │       └── user-guide/
-│   │           └── box           # Symlink to .build/external-docs/strands-box/content
+│   │           ├── box           # Symlink to .build/external-docs/strands-box/content
+│   │           └── stash         # Symlink to .build/external-docs/strands-stash/content
 │   ├── data/                     # Workflow-maintained catalog-stats.json (do not hand-edit)
 │   ├── layouts/                  # Custom layouts, including the shared standalone product shell
 │   ├── pages/                    # Astro pages, including generated /examples routes

@@ -13,12 +13,12 @@
 # from it for 30 days.
 #
 # IA: the docs are organized around products (Strands harness, SDK, Shell, Box,
-# Evals SDK, Decider). Each product's basePath(s) scope the left sidebar (via
-# route-middleware) to just that product's pages, and every product's sidebar
-# follows the same shape: Get started -> Build guides -> Run guides ->
-# Components -> Reference. First-level bands always render open; depth>=1 subgroups
-# collapse by default (see route-middleware.ts applyCollapse). Do not set
-# `collapsed:` on a first-level band.
+# Stash, Evals SDK, Decider). Each product's basePath(s) scope the left sidebar (via
+# route-middleware) to just that product's pages. Site-owned product sidebars
+# follow Get started -> Build guides -> Run guides -> Components -> Reference.
+# Federated product sidebars use the bands from their manifests. First-level
+# bands always render open; depth>=1 subgroups collapse by default (see
+# route-middleware.ts applyCollapse). Do not set `collapsed:` on a first-level band.
 
 navbar:
   - label: Home
@@ -51,6 +51,10 @@ navbar:
     href: /docs/user-guide/box/
     basePath:
       - /docs/user-guide/box/
+  - label: Stash
+    href: /docs/user-guide/stash/overview/
+    basePath:
+      - /docs/user-guide/stash/
   - label: Evals
     href: /docs/user-guide/evals-sdk/
     basePath:
@@ -221,6 +225,27 @@ products:
         href: /docs/labs/strands-decider/models/
       - label: Deployment
         href: /docs/labs/strands-decider/deployment/local/
+  - label: Stash
+    accent: cyan
+    name: Strands Stash
+    slug: "/stash"
+    href: /docs/user-guide/stash/overview/
+    navDescription: Mount agent context sources as files.
+    description: A stateful workspace that mounts an agent's context sources as files.
+    repository: https://github.com/strands-agents/stash
+    languages:
+      - Rust
+    pages:
+      - label: Overview
+        href: /docs/user-guide/stash/overview/
+      - label: Quickstart
+        href: /docs/user-guide/stash/quickstart/
+      - label: Connect sources
+        href: /docs/user-guide/stash/guides/connect-sources/
+      - label: Secure Stash
+        href: /docs/user-guide/stash/guides/security/
+      - label: Reference
+        href: /docs/user-guide/stash/reference/cli/
 
 sidebar:
   # Product-scoped sidebar. Each top-level group below is a product; the route
@@ -596,6 +621,9 @@ sidebar:
   # Expanded from .build/external-docs/strands-box/navigation.json.
   - externalDocs: strands-box
 
+  # Expanded from .build/external-docs/strands-stash/navigation.json.
+  - externalDocs: strands-stash
+
   - label: Evals SDK
     items:
       - label: Get started
@@ -803,6 +831,9 @@ github:
         - label: Box
           href: https://github.com/strands-agents/box
           icon: BX
+        - label: Stash
+          href: https://github.com/strands-agents/stash
+          icon: ST
     - title: Organizations
       links:
         - label: strands-agents
