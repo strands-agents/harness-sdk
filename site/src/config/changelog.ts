@@ -31,6 +31,7 @@ export const PRODUCT_RELEASE_STREAM: Record<string, Sdk | null> = {
   'Harness SDK': 'sdk',
   Shell: 'shell',
   Box: 'box',
+  Stash: null,
   Evals: 'evals',
   Decider: null,
 }

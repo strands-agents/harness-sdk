@@ -47,15 +47,17 @@ function expectDocumentationIssue(link: HTMLAnchorElement, repository: string, p
 }
 
 describe('compact docs footer output', () => {
-  it('shows both SDK language streams and links to the SDK changelog and issue tracker', () => {
+  it('shows all SDK language streams and links to the SDK changelog and issue tracker', () => {
     const footer = footerFor('docs/user-guide/sdk')
     const releases = [...footer.querySelectorAll<HTMLElement>('.site-footer__release')]
     const byLanguage = Object.fromEntries(releases.map((release) => [release.dataset.releaseLang, release]))
 
-    expect(Object.keys(byLanguage).sort()).toEqual(['Python', 'TypeScript'])
+    expect(Object.keys(byLanguage).sort()).toEqual(['Python', 'Rust', 'TypeScript'])
     expect(byLanguage.Python?.textContent?.trim()).toEqual(expect.stringMatching(/^SDK Python v\S+.+$/))
+    expect(byLanguage.Rust?.textContent?.trim()).toEqual(expect.stringMatching(/^SDK Rust v\S+.+$/))
     expect(byLanguage.TypeScript?.textContent?.trim()).toEqual(expect.stringMatching(/^SDK TypeScript v\S+.+$/))
     expect(byLanguage.Python?.querySelector('a')?.getAttribute('href')).toMatch(/^\/changelog\/sdk\/python-v[^/]+\/$/)
+    expect(byLanguage.Rust?.querySelector('a')?.getAttribute('href')).toMatch(/^\/changelog\/sdk\/rust-v[^/]+\/$/)
     expect(byLanguage.TypeScript?.querySelector('a')?.getAttribute('href')).toMatch(
       /^\/changelog\/sdk\/typescript-v[^/]+\/$/
     )
@@ -76,6 +78,14 @@ describe('compact docs footer output', () => {
     expect(releases[0]?.querySelector('a')?.getAttribute('href')).toMatch(new RegExp(`^/changelog/${slug}/v[^/]+/$`))
     expect(linkByText(footer, 'Changelog →').getAttribute('href')).toBe(`/changelog/?sdk=${slug}`)
     expectDocumentationIssue(linkByText(footer, 'Open an issue'), slug, `docs/user-guide/${slug}`)
+  })
+
+  it('omits releases for Stash and links to its issue tracker', () => {
+    const route = 'docs/user-guide/stash'
+    const footer = footerFor(route)
+
+    expect(footer.querySelector('.site-footer__release')).toBeNull()
+    expectDocumentationIssue(linkByText(footer, 'Open an issue'), 'stash', route)
   })
 
   it('routes generated sample guides to the Samples issue tracker', () => {
