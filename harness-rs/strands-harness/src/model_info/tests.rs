@@ -57,6 +57,7 @@ fn matches_each_id_to_the_same_entry_as_the_sdk() {
         "openai.gpt-6.1-sol",
         "global.openai.gpt-6-astra",
         "amazon.nova-pro-v1:0",
+        "us.amazon.ergo-1.0",
         "gemini-3.5-flash",
         "unknown-model",
     ] {

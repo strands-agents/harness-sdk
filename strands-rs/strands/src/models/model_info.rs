@@ -820,6 +820,8 @@ mod tests {
             ("anthropic.claude-sonnet-4-6", 1_000_000),
             ("amazon.nova-pro-v1:0", 300_000),
             ("amazon.nova-micro-v1:0", 128_000),
+            ("amazon.ergo-1.0", 1_048_568),
+            ("us.amazon.ergo-1.0", 1_048_568),
             ("zai.glm-4.7", 203_000),
             ("zai.glm-4.7-flash", 203_000),
             ("zai.glm-5", 200_000),
