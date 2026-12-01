@@ -1032,6 +1032,10 @@ const learnCategories = [
         background-color 0.15s ease,
         color 0.15s ease;
     }
+    /* The header follows the announcement banner as it scrolls away. */
+    :global(html[data-announcement] :is(.page > .header, mobile-starlight-toc nav, .sidebar-pane, .toc-lang, .cat-mobile-filters)) {
+      transition: none;
+    }
     :global(html[data-header-hidden] .page > .header) {
       top: calc(-1 * var(--sl-nav-height));
     }

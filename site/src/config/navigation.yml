@@ -117,6 +117,7 @@ products:
     languages:
       - Python
       - TypeScript
+      - Rust
     pages:
       - label: Overview
         href: /docs/user-guide/harness/
@@ -134,6 +135,7 @@ products:
     languages:
       - Python
       - TypeScript
+      - Rust
     pages:
       - label: Overview
         href: /docs/user-guide/sdk/
@@ -200,8 +202,9 @@ products:
     accent: red
     name: Strands Decider
     slug: "/decider"
-    href: /docs/labs/strands-decider/overview/
-    description: A small, fast decision model for agentic AI.
+    href: /decider/
+    docsHref: /docs/labs/strands-decider/overview/
+    description: Route, classify, and score with confidence.
     repository: https://github.com/strands-labs/strands-decider
     languages:
       - Python
@@ -265,12 +268,14 @@ sidebar:
         items:
           - label: "Overview"
             slug: docs/user-guide/sdk
-          # Both language quickstarts carry the same label; the sidebar shows
-          # only the one matching the header language toggle (see Sidebar.astro).
+          # Language quickstarts carry the same label; the sidebar shows only
+          # the one matching the header language toggle (see Sidebar.astro).
           - label: "Quickstart"
             slug: docs/user-guide/sdk/quickstart/python
           - label: "Quickstart"
             slug: docs/user-guide/sdk/quickstart/typescript
+          - label: "Quickstart"
+            slug: docs/user-guide/sdk/quickstart/rust
           - docs/user-guide/build-with-ai
       - label: Migrate
         items:
@@ -294,6 +299,8 @@ sidebar:
                 slug: docs/user-guide/sdk/tools/mcp-tools
               - label: "Create custom tools"
                 slug: docs/user-guide/sdk/tools/custom-tools
+              - label: "Run tools in the background"
+                slug: docs/user-guide/sdk/tools/background-tasks
           - label: Sessions
             items:
               - label: "Persist state across sessions"
@@ -404,6 +411,7 @@ sidebar:
             items:
               - docs/user-guide/sdk/model-providers
               - docs/user-guide/sdk/model-providers/model-routing
+              - docs/user-guide/sdk/model-providers/prompt-caching
               - docs/user-guide/sdk/model-providers/amazon-bedrock
               - docs/user-guide/sdk/model-providers/amazon-bedrock-prompt-caching
               - docs/user-guide/sdk/model-providers/amazon-nova
@@ -442,6 +450,8 @@ sidebar:
               - docs/user-guide/sdk/tools/tool-results
               - docs/user-guide/sdk/tools/mcp-transports
               - docs/user-guide/sdk/tools/executors
+              - label: "Background tasks"
+                slug: docs/user-guide/sdk/tools/background-tasks
               - label: Vended Tools
                 items:
                   - label: "Overview"
@@ -478,6 +488,7 @@ sidebar:
               - docs/user-guide/sdk/plugins/context-injector
               - docs/user-guide/sdk/plugins/todos
               - docs/user-guide/sdk/plugins/goal-loop
+              - docs/user-guide/sdk/plugins/genai-prices-estimator
               - docs/user-guide/sdk/plugins/custom-plugins
           - label: Interventions
             addedDate: 2026-06-03
@@ -540,12 +551,14 @@ sidebar:
       - label: Reference
         items:
           - docs/user-guide/sdk/versioning-and-support
-          # Both API references carry the same label; the sidebar shows only the
+          # API references carry the same label; the sidebar shows only the
           # one matching the header language toggle (see Sidebar.astro).
           - label: "API reference"
             slug: docs/api/python
           - label: "API reference"
             slug: docs/api/typescript
+          - label: "API reference"
+            slug: docs/api/rust
 
   - label: Shell
     items:
@@ -651,6 +664,8 @@ sidebar:
                 slug: docs/user-guide/evals-sdk/evaluators/deterministic_evaluators
               - label: "Structured output similarity"
                 slug: docs/user-guide/evals-sdk/evaluators/structured_output_evaluator
+              - label: "Typed rubric"
+                slug: docs/user-guide/evals-sdk/evaluators/typed_rubric_evaluator
               - label: "Custom"
                 slug: docs/user-guide/evals-sdk/evaluators/custom_evaluator
           - label: Detectors
@@ -677,6 +692,16 @@ sidebar:
               - docs/user-guide/evals-sdk/red-teaming/custom_task
               - docs/user-guide/evals-sdk/red-teaming/evaluators
               - docs/user-guide/evals-sdk/red-teaming/reading_the_report
+          - label: Optimization
+            items:
+              - label: "Overview"
+                slug: docs/user-guide/evals-sdk/optimization
+              - docs/user-guide/evals-sdk/optimization/quickstart
+              - docs/user-guide/evals-sdk/optimization/tunables
+              - docs/user-guide/evals-sdk/optimization/entry_routes
+              - docs/user-guide/evals-sdk/optimization/objectives
+              - docs/user-guide/evals-sdk/optimization/search
+              - docs/user-guide/evals-sdk/optimization/results
           - docs/user-guide/evals-sdk/chaos_testing
       - label: CLI
         items:
@@ -686,6 +711,7 @@ sidebar:
           - docs/user-guide/evals-sdk/cli/generate
           - docs/user-guide/evals-sdk/cli/diagnose
           - docs/user-guide/evals-sdk/cli/report
+          - docs/user-guide/evals-sdk/cli/ui
 
   - label: Contribute
     items:
@@ -763,6 +789,9 @@ github:
         - label: TypeScript SDK
           href: https://github.com/strands-agents/harness-sdk/tree/main/strands-ts
           icon: TS
+        - label: Rust SDK
+          href: https://github.com/strands-agents/harness-sdk/tree/main/strands-rs
+          icon: RS
     - title: Strands
       links:
         - label: Evals
