@@ -80,6 +80,14 @@ describe('compact docs footer output', () => {
     expectDocumentationIssue(linkByText(footer, 'Open an issue'), slug, `docs/user-guide/${slug}`)
   })
 
+  it('omits releases for Stash and links to its issue tracker', () => {
+    const route = 'docs/user-guide/stash'
+    const footer = footerFor(route)
+
+    expect(footer.querySelector('.site-footer__release')).toBeNull()
+    expectDocumentationIssue(linkByText(footer, 'Open an issue'), 'stash', route)
+  })
+
   it('routes generated sample guides to the Samples issue tracker', () => {
     if (!sampleGuide) return
     const route = sampleGuidePath(sampleGuide).replace(/^\/|\/$/g, '')
