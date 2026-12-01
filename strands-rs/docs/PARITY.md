@@ -8,8 +8,8 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`, strands-ts at the pin)
 | TS spec files | 285 (225 unit, 60 integ) |
 | In-scope spec files | 201 |
 | Out-of-scope spec files | 84 |
-| TS cases in in-scope rows | 5049 (4778 unit, 271 integ) |
-| Ported cases | 4347 (4300 unit, 47 integ) |
+| TS cases in in-scope rows | 5075 (4804 unit, 271 integ) |
+| Ported cases | 4373 (4326 unit, 47 integ) |
 | `it(...)`/`test(...)` call sites in in-scope specs | 5001 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
