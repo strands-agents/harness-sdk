@@ -6,6 +6,11 @@ on:
       ref:
         required: true
         type: string
+      windows:
+        description: Also test on Windows. Releases skip it; the PR and main runs already tested the same code there.
+        required: false
+        default: true
+        type: boolean
 
 env:
   CARGO_TERM_COLOR: always
@@ -15,14 +20,14 @@ env:
 
 jobs:
   test-lint:
-    name: ${{ matrix.name }}
+    name: ${{ matrix.os == 'strands-agents_windows-latest_4-core' && 'Test and Lint (Windows)' || 'Test and Lint' }}
     runs-on: ${{ matrix.os }}
     strategy:
       fail-fast: false
       matrix:
-        include:
-          - { os: strands-agents_ubuntu-latest_4-core, name: Test and Lint }
-          - { os: strands-agents_windows-latest_4-core, name: Test and Lint (Windows) }
+        os: [strands-agents_ubuntu-latest_4-core, strands-agents_windows-latest_4-core]
+        exclude:
+          - os: ${{ !inputs.windows && 'strands-agents_windows-latest_4-core' || 'none' }}
     timeout-minutes: 45
     permissions:
       contents: read

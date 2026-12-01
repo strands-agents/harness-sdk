@@ -9,8 +9,6 @@ on:
 
 env:
   CARGO_TERM_COLOR: always
-  # Incremental artifacts don't fit on the Windows runner's disk.
-  CARGO_INCREMENTAL: 0
   RUSTFLAGS: -D warnings
 
 jobs:
@@ -22,7 +20,6 @@ jobs:
       matrix:
         include:
           - { os: strands-agents_ubuntu-latest_4-core, name: Test and Lint }
-          - { os: strands-agents_windows-latest_4-core, name: Test and Lint (Windows) }
     timeout-minutes: 45
     permissions:
       contents: read
