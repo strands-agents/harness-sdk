@@ -1,14 +1,14 @@
 ---
 title: Chat with your Strands agent from Slack using Welt
 community: true
-description: Slack front end for Strands agents on Amazon Bedrock AgentCore — streaming replies, file exchange, and human-in-the-loop approvals in Slack threads
-unsupportedLanguages: [Rust]
+description: Slack front end for Strands agents on Amazon Bedrock AgentCore and AWS Lambda — streaming replies, file exchange, and human-in-the-loop approvals in Slack threads
 integrationType: integration
 sidebar:
   label: "Welt"
 project:
   pypi: https://pypi.org/project/welt-io-strands/
   npm: https://www.npmjs.com/package/@welt-io/strands
+  crates: https://crates.io/crates/welt-io-strands
   github: https://github.com/iwamot/welt
   maintainer: iwamot
 service:
@@ -16,59 +16,66 @@ service:
   link: https://slack.com/
 ---
 
-[Welt](https://github.com/iwamot/welt) is a self-hosted Slack front end for agents running on Amazon Bedrock AgentCore Runtime. Mention the agent in a channel or DM and it streams the reply into the thread; Slack uploads reach the agent as Converse file blocks, the files your tools produce are uploaded back into the thread, and a run that pauses for human input renders as Slack buttons and text fields — Strands interrupts become approval UIs your whole team can see and answer.
+[Welt](https://github.com/iwamot/welt) is a self-hosted Slack front end for agents running on Amazon Bedrock AgentCore Runtime or AWS Lambda Web Functions. Mention the agent in a channel or DM and it streams the reply into the thread; Slack uploads reach the agent as Converse file blocks, the files your tools produce are uploaded back into the thread, and a run that pauses for human input renders as Slack buttons and text fields — Strands interrupts become approval UIs your whole team can see and answer.
 
-Welt owns the Slack side of that entirely: bot tokens, event intake, thread history, streaming rendering, and file uploads. Your agent stays an ordinary AgentCore Runtime entrypoint — there is no base class to inherit, no server to embed, and nothing Welt-shaped in how you build the agent itself.
+Welt owns the Slack side of that entirely: bot tokens, event intake, thread history, streaming rendering, and file uploads. Your agent stays an ordinary HTTP entrypoint — there is no base class to inherit, and nothing Welt-shaped in how you build the agent itself.
 
 ## How the pieces fit
 
 Welt drives your agent over a small JSON wire contract:
 
 ```
-Slack ⇄ Welt ⇄ AgentCore Runtime ⇄ your Strands agent
+Slack ⇄ Welt ⇄ AgentCore Runtime or Lambda Web Functions ⇄ your Strands agent
 ```
 
-Each invocation carries one of two envelopes. A conversation turn arrives as `messages` — Converse-shaped, built by Welt from the Slack thread, by default the full history, so the agent needs no session state of its own. An answered approval question arrives instead as `interrupt_responses`, resuming a run that stopped earlier. Your entrypoint replies by yielding events, which the AgentCore SDK emits as SSE and Welt renders into the thread as they arrive.
+Each invocation carries one of two envelopes. A conversation turn arrives as `messages` — Converse-shaped, built by Welt from the Slack thread, by default the full history, so the agent needs no conversation state of its own. An answered approval question arrives instead as `interrupt_responses`, resuming a run that stopped earlier. The agent replies with a stream of server-sent events, which Welt renders into the thread as they arrive.
 
-JSON is the reason an adapter exists at all. Inbound, file bytes travel base64-encoded because JSON cannot carry raw bytes. Outbound, raw `stream_async` events carry values that are not serializable in the first place — the Agent itself, UUIDs, traces — alongside far more than a Slack thread can show. Translating between the two is the adapter's whole job, and it comes to four functions:
+JSON is the reason an adapter exists at all. Inbound, file bytes travel base64-encoded because JSON cannot carry raw bytes. Outbound, the agent's raw stream carries values that do not serialize as they are, alongside far more than a Slack thread can show. Translating between the two is the adapter's whole job:
 
 | Function | Direction | What it does |
 |---|---|---|
+| `start_reply` | inbound | Decodes whichever envelope arrived and streams the agent on it |
 | `decode_messages` | inbound | Restores the raw bytes of every image, document, and video block |
 | `decode_interrupt_responses` | inbound | Turns Welt's answers into the resume input Strands expects |
 | `renderable_events` | outbound | Reduces the event stream to what Welt renders, files included |
 | `interrupt_reason` | outbound | Builds the reason shape Welt renders as buttons and text fields |
 
-Both Strands Harness SDKs have an adapter: [`welt-io-strands`](https://github.com/iwamot/welt-io-strands) for Python, [`@welt-io/strands`](https://github.com/iwamot/welt-io-strands-ts) for TypeScript. The four functions are the same on both sides, in each language's naming.
+`start_reply` wires the two inbound functions together, so most agents call it and `renderable_events` and nothing else; the pieces are there for an entrypoint that needs a shape of its own.
+
+Each Strands Harness SDK has an adapter: [`welt-io-strands`](https://github.com/iwamot/welt-io-strands) for Python, [`@welt-io/strands`](https://github.com/iwamot/welt-io-strands-ts) for TypeScript, and the [`welt-io-strands`](https://github.com/iwamot/welt-io-strands-rs) crate for Rust. The functions are the same in all three, in each language's naming.
 
 ## Installation
 
 ```bash
-pip install welt-io-strands
+pip install welt-io-strands bedrock-agentcore
 ```
 
 ```bash
-npm install @welt-io/strands
+npm install @welt-io/strands bedrock-agentcore
 ```
+
+```bash
+cargo add welt-io-strands strands
+```
+
+`bedrock-agentcore` provides the HTTP server AgentCore Runtime expects in Python and TypeScript. Rust has no such SDK, so a Rust agent serves that contract itself.
 
 ## Usage
 
-The walkthrough below is Python. TypeScript works the same way with camelCase names, with two differences worth knowing up front: each event is yielded wrapped as `{data: event}`, since the AgentCore SDK reads the SSE payload from a yielded object's `data` field, and `renderableEvents` takes its options as a second argument. The [complete TypeScript entrypoint](https://github.com/iwamot/welt-io-strands-ts/tree/main/examples/agent) is deployable as-is.
+The walkthrough below is Python. TypeScript and Rust work the same way, with the differences covered [after it](#typescript-and-rust).
 
-### Receiving a turn and streaming the reply
+### Streaming the reply
 
-A turn is decoded, handed to an ordinary `Agent`, and streamed back:
+The entrypoint hands the payload and an ordinary `Agent` to `start_reply`, and passes what comes back through `renderable_events`:
 
 ```python
-# The tools whose files belong in the Slack thread.
-FILES_FROM = {"render_chart"}
-
-
 @app.entrypoint
 async def invoke(payload: dict):
     agent = Agent(tools=[deploy, render_chart], callback_handler=None)
-    stream = agent.stream_async(decode_messages(payload["messages"]))
-    async for event in renderable_events(stream, agent=agent, files_from=FILES_FROM):
+    stream = start_reply(agent, payload)
+    async for event in renderable_events(
+        stream, agent=agent, files_from={"render_chart"}
+    ):
         yield event
 ```
 
@@ -76,61 +83,58 @@ async def invoke(payload: dict):
 
 ### Asking a human mid-run
 
-Any tool can stop the run and put its question in the thread:
+Any tool can stop the run and put its question in the thread, with a [Strands interrupt](../../user-guide/sdk/interrupts.md) whose reason comes from `interrupt_reason`:
 
 ```python
-@tool(context=True)
-def deploy(tool_context: ToolContext, target: str) -> str:
-    """Deploy after a human approves in the Slack thread."""
-    answer = tool_context.interrupt(
-        "deploy-approval",
-        reason=interrupt_reason(
-            f"Deploy {target} to production?",
-            [
-                {"value": "y", "label": "Deploy", "style": "primary"},
-                {"value": "n", "label": "Cancel"},
-            ],
-            input={"label": "Or type your answer"},
-        ),
-    )
-    return f"Deployed {target}." if answer == "y" else "Deployment cancelled."
+answer = tool_context.interrupt(
+    "myapp-deploy-approval",
+    reason=interrupt_reason(
+        f"Deploy {target} to production?",
+        approve={"label": "Deploy"},
+        reject={"label": "Cancel"},
+        input={"label": "Or type your answer"},
+    ),
+)
 ```
 
-Welt renders that reason as the message followed by two buttons and a free-text field; whichever answer comes first settles the question. A plain dict works here too — `ToolContext.interrupt` takes its `reason` as `Any` — but nothing would check it, and Welt answers a reason it cannot match with its default Approve / Deny buttons, silently. Building the reason through `interrupt_reason` is what turns a misspelled key into an error you see.
+Welt renders that reason as the message followed by two buttons and a free-text field, and whichever answer comes first settles the question. The approve and reject buttons answer `true` and `false`; a question with choices of its own declares `options` instead, and the pressed button answers with the value it was declared with. A plain dict would reach Welt too, but nothing would check it, and Welt answers a reason it cannot match with its default buttons, silently. Building the reason through `interrupt_reason` is what turns a misspelled key into an error you see.
 
-Strands' ready-made [`HumanInTheLoop`](../../user-guide/sdk/agents/interventions/human-in-the-loop.md) intervention also works over Welt as-is.
+Strands' ready-made [`HumanInTheLoop`](../../user-guide/sdk/agents/interventions/human-in-the-loop.md) intervention also works over Welt as-is in Python and TypeScript, with Welt's default buttons.
 
 ### Resuming once someone answers
 
-Welt returns the answers keyed by interrupt id, and resuming needs the same `Agent` object that stopped:
+The answer comes back in a later invocation, and resuming needs the agent that stopped — its messages, its state, and where the interrupted tool was. That invocation may reach another process than the one that stopped: AgentCore Runtime recycles an idle session's microVM, and Lambda spreads requests across instances. So the example agents keep the run outside the process, as a [Strands snapshot](../../user-guide/sdk/agents/snapshots.md) in an S3 bucket, written under each interrupt id when the interrupts stream out and removed when their answers arrive. On an `interrupt_responses` payload, the entrypoint loads the agent from the snapshot and hands it to `start_reply`, which resumes it.
 
-```python
-if "interrupt_responses" in payload:
-    agent = _interrupted_agent
-    _interrupted_agent = None
-    if agent is None:  # the microVM was recycled while the buttons waited
-        raise RuntimeError("No interrupted agent to resume in this session.")
-    stream = agent.stream_async(
-        decode_interrupt_responses(payload["interrupt_responses"])
-    )
-```
+Where the run is kept is the agent's choice, and the adapters hold nothing themselves. The choice also decides how long an unanswered question stays answerable; the examples let S3 expire a snapshot after a week.
 
-So the entrypoint stashes the agent whenever the stream ends with an `interrupt` event. One module-level slot is enough: AgentCore Runtime gives each session its own microVM, so the process never serves two conversations. Nothing is persisted either — the slot dies with the microVM, and raising on a recycled one is the honest answer, which Welt renders as a resume-failure notice in the thread.
+One more thing the round trip asks of your tools: the interrupted tool [re-executes](../../user-guide/sdk/interrupts.md) from the start on resume, so work done *before* the interrupt runs twice. Where that matters — drafting the text a human is approving, say — memoize it on the tool use id, which is the same on both passes.
 
-One more thing the interrupt round trip asks of your tools: the interrupted tool [re-executes](../../user-guide/sdk/interrupts.md) from the start on resume, so work done *before* the interrupt runs twice. Where that matters — drafting the text a human is approving, say — memoize it on the tool use id, which is the same on both passes.
+### TypeScript and Rust
+
+TypeScript uses camelCase names, takes `renderableEvents` options as a second argument (`{ filesFrom }`), and yields each event wrapped as `{ data: event }`, since the AgentCore SDK reads the SSE payload from a yielded object's `data` field.
+
+Rust has no AgentCore SDK, so the agent serves AgentCore Runtime's contract itself: `POST /invocations` answering with server-sent events, and `GET /ping`, on port 8080. The example does it with axum. The payload deserializes into `WeltPayload`, which accepts exactly one of the two envelopes. The agent's stream borrows the agent, so a server that answers while the run goes on runs it on a task of its own and forwards each event as it comes. `interrupt_reason` takes a typed spec, so a misspelled key does not compile.
+
+## Running the agent
+
+Welt reaches the agent in one of three ways:
+
+- **On your machine**: with no agent configured, Welt runs in local mode and sends each turn to `http://localhost:8080`, where every example agent serves. Nothing is deployed.
+- **On AgentCore Runtime**: Welt invokes the runtime named by `AGENT_ARN`. All three example agents have a deploy section for it.
+- **On Lambda Web Functions**: Welt sends each turn to the base URL in `AGENT_URL`. The Python and TypeScript examples deploy there too. Web Functions run only their managed Node.js and Python runtimes, so the Rust agent does not run there yet.
 
 ## Configuration
 
-The adapters have nothing to configure. Everything lives on the Welt side — Slack tokens, the agent ARN, and the feature toggles, including file input, which stays off until `FILE_INPUT_MODALITIES` names the modalities your model accepts. [Welt's README](https://github.com/iwamot/welt#readme) covers them. For local development, Welt runs against the AgentCore SDK's local server without deploying anything.
+The adapters have nothing to configure. Everything lives on the Welt side — Slack tokens, where the agent runs, and the feature toggles, including file input, which stays off until `FILE_INPUT_MODALITIES` names the modalities your model accepts. [Welt's README](https://github.com/iwamot/welt#readme) covers them.
 
 Adapter and front end ship as a pair: while both are 0.x, an adapter 0.Y release supports Welt v0.Y, and from 1.0 on any release sharing a major version. Support is best effort, and other combinations come with no guarantee. The Strands Harness SDK versions each adapter is built against are stated in its README.
 
 ## References
 
 - [Welt](https://github.com/iwamot/welt) — the Slack front end (Quick Start, feature docs)
-- [welt-io-strands](https://github.com/iwamot/welt-io-strands) — the Python adapter's repo and API docs
-- [welt-io-strands-ts](https://github.com/iwamot/welt-io-strands-ts) — the TypeScript adapter's repo and API docs
-- Example agents ([Python](https://github.com/iwamot/welt-io-strands/tree/main/examples/agent), [TypeScript](https://github.com/iwamot/welt-io-strands-ts/tree/main/examples/agent)) — complete and deployable, the source of the snippets above
+- [welt-io-strands](https://github.com/iwamot/welt-io-strands), [welt-io-strands-ts](https://github.com/iwamot/welt-io-strands-ts), [welt-io-strands-rs](https://github.com/iwamot/welt-io-strands-rs) — the adapters' repos and API docs
+- Example agents ([Python](https://github.com/iwamot/welt-io-strands/tree/main/examples/agent), [TypeScript](https://github.com/iwamot/welt-io-strands-ts/tree/main/examples/agent), [Rust](https://github.com/iwamot/welt-io-strands-rs/tree/main/examples/agent)) — complete and deployable, with text streaming, file output, file input, and approval tools
+- Strands Harness examples ([Python](https://github.com/iwamot/welt-io-strands/tree/main/examples/harness), [TypeScript](https://github.com/iwamot/welt-io-strands-ts/tree/main/examples/harness), [Rust](https://github.com/iwamot/welt-io-strands-rs/tree/main/examples/harness)) — shell, file, and web-fetch tools behind human approval, and, in Python and TypeScript, how to bring a prototype from the Strands CLI into Welt
 - [Wire contract](https://github.com/iwamot/welt/blob/main/docs/wire.md) — the JSON protocol the adapters implement
 - [Files](https://github.com/iwamot/welt/blob/main/docs/files.md) — how uploads reach the agent and generated files reach the thread
 - [Interrupts over Slack](https://github.com/iwamot/welt/blob/main/docs/interrupts.md) — how each reason shape renders
