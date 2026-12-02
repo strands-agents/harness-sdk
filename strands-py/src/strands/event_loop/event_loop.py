@@ -907,6 +907,11 @@ class _UnmeteredCalls:
     failed: list[tuple[Usage, Metrics]] = field(default_factory=list)
     finished: tuple[Usage, Metrics] | None = None
 
+    def keep_failed(self, streamed_metadata: MetadataEvent | None) -> None:
+        """Keep a failed call's usage if it reported any: the provider already spent it."""
+        if streamed_metadata is not None:
+            self.failed.append(extract_usage_metrics(streamed_metadata))
+
     def meter_failed(self, agent: "Agent") -> None:
         """Meter the calls that raised after reporting usage."""
         for usage, metrics in self.failed:
@@ -997,12 +1002,11 @@ def _make_invoke_model_terminal(
 
                 stop_reason, message, usage, metrics = event["stop"]
                 tracer.end_model_invoke_span(model_invoke_span, message, usage, metrics, stop_reason)
-            except (Exception, asyncio.CancelledError) as e:
-                # Usage the provider already reported is spent even though the call failed.
-                if streamed_metadata is not None:
-                    unmetered_calls.failed.append(extract_usage_metrics(streamed_metadata))
-                if isinstance(e, asyncio.CancelledError):
-                    raise
+            except asyncio.CancelledError:
+                unmetered_calls.keep_failed(streamed_metadata)
+                raise
+            except Exception as e:
+                unmetered_calls.keep_failed(streamed_metadata)
                 tracer.end_span_with_error(model_invoke_span, str(e), e)
                 raise
 
