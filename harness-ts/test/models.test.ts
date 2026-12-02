@@ -402,6 +402,38 @@ describe('resolveModel', () => {
     expect(params.reasoning.effort).toBe('high')
   })
 
+  // https://github.com/strands-agents/harness-sdk/issues/6557
+  it.each(['gpt-6.2-sol-healthcare', 'gpt-6.2-sol', 'gpt-6.1-sol-healthcare', 'gpt-6-astra-healthcare'])(
+    'resolves GPT-6 effort without none or minimal on OpenAI for %s',
+    async (modelId) => {
+      for (const [thinking, effort] of [
+        ['low', 'low'],
+        ['max', 'max'],
+      ] as const) {
+        const model = await resolve(`openai/${modelId}`, thinking)
+        const params = model.getConfig().params as { reasoning: { effort: string } }
+        expect(params.reasoning.effort).toBe(effort)
+      }
+      const offParams = (await resolve(`openai/${modelId}`, 'off')).getConfig().params as
+        { reasoning?: { effort: string } } | undefined
+      expect(offParams?.reasoning).toBeUndefined()
+      await expect(resolve(`openai/${modelId}`, 'minimal')).rejects.toThrow(
+        "Supported levels: low, medium, high, xhigh, max (or 'auto', 'off')."
+      )
+    }
+  )
+
+  it('keeps none and minimal for default OpenAI models', async () => {
+    const offParams = (await resolve('openai/gpt-5.6-sol', 'off')).getConfig().params as {
+      reasoning: { effort: string }
+    }
+    expect(offParams.reasoning.effort).toBe('none')
+    const minimalParams = (await resolve('openai/gpt-5.6-sol', 'minimal')).getConfig().params as {
+      reasoning: { effort: string }
+    }
+    expect(minimalParams.reasoning.effort).toBe('minimal')
+  })
+
   it('maps anthropic to thinking and max tokens', async () => {
     const model = await resolve('anthropic/claude-opus-4-8')
     const config = model.getConfig()
