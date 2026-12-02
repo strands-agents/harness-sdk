@@ -28,6 +28,7 @@ from ..experimental.checkpoint import Checkpoint, CheckpointPosition
 from ..hooks import AfterModelCallEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent
 from ..interrupt import InterruptException, PendingToolExecution
 from ..middleware.stages import InvokeModelContext, InvokeModelStage
+from ..models._model_proxy import ModelProxy, _count_request_tokens
 from ..telemetry.metrics import Trace, _total_prompt_tokens
 from ..telemetry.tracer import Tracer, get_tracer
 from ..tools._validator import validate_and_prepare_tools
@@ -59,7 +60,7 @@ from ..types.streaming import MetadataEvent, StopReason
 from ..types.tools import ToolChoiceToolDict, ToolResult, ToolSpec, ToolUse
 from ._recover_message_on_max_tokens_reached import recover_message_on_max_tokens_reached
 from ._retry import ModelRetryStrategy
-from .streaming import extract_usage_metrics, stream_messages
+from .streaming import extract_usage_metrics
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -72,6 +73,7 @@ logger = logging.getLogger(__name__)
 MAX_ATTEMPTS = 6
 INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
+_MAX_EMPTY_TOOL_USE_RETRIES = 2
 
 
 def _has_tool_use_in_latest_message(messages: "Messages") -> bool:
@@ -125,16 +127,10 @@ async def _estimate_input_tokens(agent: "Agent") -> int:
         if not new_messages:
             return known_baseline
         # System prompt and tool spec tokens are already included in the baseline
-        return known_baseline + await agent.model.count_tokens(new_messages)
+        return known_baseline + await ModelProxy(agent.model).count_tokens(new_messages)
 
-    # Cold start: resolve tool specs lazily for estimation only
-    tool_specs = agent.tool_registry.get_all_tool_specs()
-    return await agent.model.count_tokens(
-        messages,
-        tool_specs=tool_specs,
-        system_prompt=agent.system_prompt,
-        system_prompt_content=agent._system_prompt_content,
-    )
+    # Cold start: tool specs are resolved lazily for estimation only
+    return await _count_request_tokens(agent, messages)
 
 
 def _build_checkpoint_stop_event(
@@ -622,10 +618,26 @@ async def _handle_model_execution(
     stream_trace = Trace("stream_messages", parent_id=cycle_trace.id)
     cycle_trace.add_child(stream_trace)
 
+    empty_tool_use_attempts = 0
+    is_retry_attempt = False
+    stop_reason: StopReason
+    message: Message
+    usage: Usage
+    metrics: Metrics
+
     # Retry loop - actual retry logic is handled by retry_strategy hook
     # Hooks control when to stop retrying via the event.retry flag
     while True:
-        stop_event: ModelStopReason | None = None
+        if is_retry_attempt and agent._observe_cancellation():
+            stop_reason = "cancelled"
+            cancel_text = agent._cancel_message if agent._cancel_message is not None else "Cancelled by user"
+            message = {"role": "assistant", "content": [{"text": cancel_text}]}
+            usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+            metrics = {"latencyMs": 0}
+            message["metadata"] = {"usage": usage, "metrics": metrics}
+            yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
+            break
+
         try:
             # Estimate input tokens for the upcoming model call (non-fatal)
             projected_input_tokens: int | None = None
@@ -666,10 +678,10 @@ async def _handle_model_execution(
                     if isinstance(before_model_call_event.cancel, str)
                     else "model call denied by hook"
                 )
-                message: Message = {"role": "assistant", "content": [{"text": cancel_text}]}
-                stop_reason: StopReason = "end_turn"
-                usage: Usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
-                metrics: Metrics = {"latencyMs": 0}
+                message = {"role": "assistant", "content": [{"text": cancel_text}]}
+                stop_reason = "end_turn"
+                usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+                metrics = {"latencyMs": 0}
 
                 after_model_call_event = AfterModelCallEvent(
                     agent=agent,
@@ -683,6 +695,7 @@ async def _handle_model_execution(
                 await agent.hooks.invoke_callbacks_async(after_model_call_event)
 
                 if after_model_call_event.retry:
+                    is_retry_attempt = True
                     continue
                 yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
                 break
@@ -733,6 +746,7 @@ async def _handle_model_execution(
 
             # Run through the middleware chain. The ModelStopReason is the stage result; middleware
             # may yield other events around it, so it is selected by type and the last one wins.
+            stop_event: ModelStopReason | None = None
             async for event in agent._middleware_registry.invoke(
                 InvokeModelStage,
                 middleware_context,
@@ -786,13 +800,22 @@ async def _handle_model_execution(
 
             # Check if hooks want to retry the model call
             if after_model_call_event.retry:
-                agent.event_loop_metrics.update_usage(usage)
-                agent.event_loop_metrics.update_metrics(metrics)
                 logger.debug(
                     "stop_reason=<%s>, retry_requested=<True> | hook requested model retry",
                     stop_reason,
                 )
+                is_retry_attempt = True
                 continue  # Retry the model call
+
+            if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
+                empty_tool_use_attempts += 1
+                if empty_tool_use_attempts <= _MAX_EMPTY_TOOL_USE_RETRIES:
+                    logger.warning(
+                        "attempt=<%s> | tool_use stop with no toolUse blocks | retrying the model call",
+                        empty_tool_use_attempts,
+                    )
+                    is_retry_attempt = True
+                    continue
 
             if stop_reason == "max_tokens":
                 message = recover_message_on_max_tokens_reached(message)
@@ -802,11 +825,6 @@ async def _handle_model_execution(
         except InterruptException:
             raise
         except Exception as e:
-            if stop_event is not None:
-                _, _, finished_usage, finished_metrics = stop_event["stop"]
-                agent.event_loop_metrics.update_usage(finished_usage)
-                agent.event_loop_metrics.update_metrics(finished_metrics)
-
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
@@ -829,11 +847,21 @@ async def _handle_model_execution(
                     type(e).__name__,
                 )
 
+                is_retry_attempt = True
                 continue  # Retry the model call
 
             # No retry requested, raise the exception
             yield ForceStopEvent(reason=e)
             raise e
+
+    # Raised outside the loop so the model call's except handler cannot fire a second AfterModelCallEvent.
+    if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
+        no_tool_error = ValueError(
+            f'Model returned stop_reason "tool_use" but the response contains no toolUse block in '
+            f"{empty_tool_use_attempts} attempts. The reply was discarded rather than reported as a completed turn."
+        )
+        yield ForceStopEvent(reason=no_tool_error)
+        raise no_tool_error
 
     try:
         # Add message in trace and mark the end of the stream messages trace
@@ -842,10 +870,6 @@ async def _handle_model_execution(
 
         # Add the response message to the conversation
         await agent._append_messages(message, invocation_context=invocation_context)
-
-        # Update metrics
-        agent.event_loop_metrics.update_usage(usage)
-        agent.event_loop_metrics.update_metrics(metrics)
 
     except Exception as e:
         yield ForceStopEvent(reason=e)
@@ -880,8 +904,8 @@ def _make_invoke_model_terminal(
     Streams against ``model_state`` (a snapshot owned by the caller) rather than
     ``agent._model_state`` directly, so middleware cannot influence model state. The
     caller writes this dict back to the agent after the chain completes successfully.
-    A call adds the usage its stream reported to ``invocation_context``, even if it then
-    raises; a middleware short-circuit adds nothing.
+    Each call that reaches the model adds the usage its stream reported to the agent's metrics, as
+    ``ModelProxy`` does to ``invocation_context``, even if it then raises; a middleware short-circuit adds nothing.
     """
 
     async def terminal(ctx: InvokeModelContext) -> AsyncGenerator[Any, None]:
@@ -904,11 +928,10 @@ def _make_invoke_model_terminal(
         streamed_metadata: MetadataEvent | None = None
         with trace_api.use_span(model_invoke_span, end_on_exit=False):
             try:
-                async for event in stream_messages(
-                    ctx.model,
-                    system_prompt_str,
+                async for event in ModelProxy(ctx.model, agent).stream(
                     ctx.messages,
                     tool_specs,
+                    system_prompt_str,
                     system_prompt_content=system_prompt_content,
                     tool_choice=ctx.tool_choice,
                     invocation_state=ctx.invocation_state,
@@ -921,15 +944,21 @@ def _make_invoke_model_terminal(
                 ):
                     if isinstance(event, ModelStreamChunkEvent) and "metadata" in event.chunk:
                         streamed_metadata = event.chunk["metadata"]
+                    elif isinstance(event, ModelStopReason):
+                        streamed_metadata = None
+                        _, _, usage, metrics = event["stop"]
+                        agent.event_loop_metrics.update_usage(usage)
+                        agent.event_loop_metrics.update_metrics(metrics)
                     yield event
 
                 stop_reason, message, usage, metrics = event["stop"]
                 tracer.end_model_invoke_span(model_invoke_span, message, usage, metrics, stop_reason)
             except Exception as e:
+                # Usage the provider already reported is spent even though the call failed.
                 if streamed_metadata is not None:
-                    failed_usage, failed_metrics = extract_usage_metrics(streamed_metadata)
-                    agent.event_loop_metrics.update_usage(failed_usage)
-                    agent.event_loop_metrics.update_metrics(failed_metrics)
+                    usage, metrics = extract_usage_metrics(streamed_metadata)
+                    agent.event_loop_metrics.update_usage(usage)
+                    agent.event_loop_metrics.update_metrics(metrics)
                 tracer.end_span_with_error(model_invoke_span, str(e), e)
                 raise
 

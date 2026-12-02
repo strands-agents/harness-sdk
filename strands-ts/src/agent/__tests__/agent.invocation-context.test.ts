@@ -11,6 +11,7 @@ import { AfterInvocationEvent, BeforeInvocationEvent, BeforeModelCallEvent } fro
 import { tool } from '../../tools/tool-factory.js'
 import type { ToolContext } from '../../tools/tool.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
+import { TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
 import { Message, TextBlock } from '../../types/messages.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 import { ModelThrottledError } from '../../errors.js'
@@ -180,10 +181,88 @@ describe('Agent request-wide limits', () => {
       }).toEqual({
         streamed: { inputTokens: 13, outputTokens: 21, totalTokens: 34 },
         requestUsage: { turnsTaken: 1, inputTokens: 13, outputTokens: 21, totalTokens: 34 },
-        agentUsage: expect.objectContaining({ inputTokens: 13, outputTokens: 21, totalTokens: 34 }),
+        agentUsage: { inputTokens: 13, outputTokens: 21, totalTokens: 34 },
       })
     }
   )
+
+  it('counts the usage streamed before a retried failure toward the token limits', async () => {
+    const loop = tool({ name: 'loop', description: 'loops', callback: () => 'again' })
+    const model = new MockMessageModel()
+      .addTurn(new ModelThrottledError('throttled'), { usage: { inputTokens: 20, outputTokens: 30, totalTokens: 50 } })
+      .addTurn([{ type: 'toolUseBlock', name: 'loop', toolUseId: 'tu-1', input: {} }], {
+        usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 },
+      })
+      .addTurn({ type: 'textBlock', text: 'done' }, { usage: { inputTokens: 5, outputTokens: 5, totalTokens: 10 } })
+    const agent = new Agent({ model, tools: [loop], retryStrategy: noDelayRetry(), printer: false })
+
+    const result = await agent.invoke('go', { limits: { totalTokens: 40 } })
+
+    expect({ stopReason: result.stopReason, usage: result.invocationContext?.usage }).toEqual({
+      stopReason: 'limitTotalTokens',
+      usage: { turnsTaken: 1, inputTokens: 25, outputTokens: 35, totalTokens: 60 },
+    })
+  })
+
+  it('meters a finished call whose wrap middleware throws, as the request does', async () => {
+    const agent = new Agent({
+      model: new MockMessageModel().addTurn(
+        { type: 'textBlock', text: 'done' },
+        { usage: { inputTokens: 3, outputTokens: 4, totalTokens: 7 } }
+      ),
+      retryStrategy: null,
+      printer: false,
+    })
+    agent.addMiddleware(InvokeModelStage, async function* (context, next) {
+      yield* next(context)
+      throw new Error('middleware failed')
+    })
+    let requestContext: InvocationContext | undefined
+    agent.addHook(BeforeInvocationEvent, (event) => {
+      requestContext = event.invocationContext
+    })
+
+    await expect(agent.invoke('go')).rejects.toThrow('middleware failed')
+
+    expect({ requestUsage: requestContext?.usage, agentUsage: agent.metrics.accumulatedUsage }).toEqual({
+      requestUsage: { turnsTaken: 1, inputTokens: 3, outputTokens: 4, totalTokens: 7 },
+      agentUsage: { inputTokens: 3, outputTokens: 4, totalTokens: 7 },
+    })
+  })
+
+  it('counts nothing for a call cancelled after its metadata event, in the request or the metrics', async () => {
+    const usage = { inputTokens: 3, outputTokens: 4, totalTokens: 7 }
+    const agent = new Agent({
+      model: new TestModelProvider(async function* () {
+        yield { type: 'modelMessageStartEvent', role: 'assistant' }
+        yield { type: 'modelMetadataEvent', usage }
+        yield { type: 'modelContentBlockStartEvent' }
+        yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'late' } }
+        yield { type: 'modelContentBlockStopEvent' }
+        yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+      }),
+      printer: false,
+    })
+
+    const stream = agent.stream('go')
+    let next = await stream.next()
+    while (!next.done) {
+      if (next.value.type === 'modelStreamUpdateEvent' && next.value.event.type === 'modelMetadataEvent') {
+        agent.cancel()
+      }
+      next = await stream.next()
+    }
+
+    expect({
+      stopReason: next.value.stopReason,
+      requestUsage: next.value.invocationContext?.usage,
+      agentUsage: agent.metrics.accumulatedUsage,
+    }).toEqual({
+      stopReason: 'cancelled',
+      requestUsage: { turnsTaken: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      agentUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+    })
+  })
 
   it("records a nested agent's usage streamed before a retried failure", async () => {
     const inner = new Agent({

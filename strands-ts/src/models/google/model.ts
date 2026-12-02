@@ -28,6 +28,7 @@ export type { GoogleModelConfig, GoogleModelOptions }
 import { classifyGoogleError, type GoogleErrorType } from './errors.js'
 import { formatMessages, mapChunkToEvents } from './adapters.js'
 import { MODEL_DEFAULTS, defaultModelWarningMessage } from '../defaults.js'
+import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from '../model-info.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { logger } from '../../logging/logger.js'
 
@@ -166,6 +167,12 @@ export class GoogleModel extends Model<GoogleModelConfig> {
     return this._config.modelId ?? MODEL_DEFAULTS.gemini.modelId
   }
 
+  /** Turns `serverSideSummary` off and reports Gemini-signed reasoning as taken back; a `modelInfo` override wins. */
+  override get modelInfo(): ModelInfo {
+    const reasoning = { capabilities: { reasoningProvider: 'google' } }
+    return ModelInfo.merge(super.modelInfo, SERVER_SIDE_SUMMARY_OFF, reasoning, this._config.modelInfo)
+  }
+
   /**
    * Count tokens using Gemini's native countTokens API.
    *
@@ -249,6 +256,7 @@ export class GoogleModel extends Model<GoogleModelConfig> {
       const stream = await this._client.models.generateContentStream(params)
 
       const streamState: GoogleStreamState = {
+        modelId: this.modelId,
         messageStarted: false,
         textContentBlockStarted: false,
         reasoningContentBlockStarted: false,

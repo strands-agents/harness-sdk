@@ -218,6 +218,22 @@ test('internal mode grants the Mantle actions the base-path drift tests need', (
   );
 });
 
+test('internal mode grants AgentCore web search for the harness web_search tests', () => {
+  const template = synth({ internal: true });
+
+  const statements = Object.values(template.findResources('AWS::IAM::Policy')).flatMap(
+    (p: any) => p.Properties?.PolicyDocument?.Statement ?? [],
+  );
+  expect(statements).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        Action: 'bedrock-agentcore:InvokeWebSearch',
+        Resource: 'arn:aws:bedrock-agentcore:*:aws:tool/web-search.v1',
+      }),
+    ]),
+  );
+});
+
 test('internal mode grants the permissions Bidi integration tests need', () => {
   const template = synth({ internal: true });
 
@@ -263,6 +279,8 @@ test('internal mode grants the Bedrock models the integ suites invoke', () => {
       'arn:aws:bedrock:*::foundation-model/openai.gpt-oss-120b-1:0',
       'arn:aws:bedrock:*:*:inference-profile/global.anthropic.claude-haiku-4-5-20251001-v1:0',
       'arn:aws:bedrock:*:*:foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0',
+      'arn:aws:bedrock:*:*:inference-profile/us.anthropic.claude-haiku-5-5',
+      'arn:aws:bedrock:*::foundation-model/anthropic.claude-haiku-5-5',
       'arn:aws:bedrock:*::foundation-model/amazon.titan-embed-text-v2:0',
     ]),
   );

@@ -3,11 +3,13 @@ import copy
 import json
 import logging
 import os
+import re
 import sys
 import threading
 import time
 import traceback
 import unittest.mock
+import warnings
 from unittest.mock import ANY
 
 import boto3
@@ -16,23 +18,30 @@ import pytest
 from botocore import UNSIGNED
 from botocore.config import Config as BotocoreConfig
 from botocore.exceptions import ClientError, EventStreamError
+from botocore.serialize import create_serializer
+from botocore.session import Session as BotocoreSession
 
 import strands
 from strands import _exception_notes
+from strands._context_manager.placeholder import offload_placeholder
 from strands.models import BedrockModel, CacheConfig, CacheToolsConfig, ModelCapabilities, ModelInfo, ModelLimits
 from strands.models.bedrock import (
     DEFAULT_BEDROCK_MODEL_ID,
     DEFAULT_BEDROCK_REGION,
     DEFAULT_READ_TIMEOUT,
     _clear_skip_count_tokens_cache,
+    _converse_cache_model_info,
+    _converse_limits_cache_points,
     _next_stream_event,
     _suppress_task_exception,
 )
 from strands.tools import convert_pydantic_to_tool_spec
 from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from strands.types.tools import ToolSpec
+from tests.fixtures.say_tool import say
 
 FORMATTED_DEFAULT_MODEL_ID = DEFAULT_BEDROCK_MODEL_ID
+
 
 # cache_tools is deprecated in favor of CacheConfig(tools_ttl=...); tests that deliberately exercise the
 # backward-compat path emit its config-time DeprecationWarning, and assert it explicitly where relevant.
@@ -47,6 +56,12 @@ def session_cls():
         mock_session.region_name = None
         mock_session_cls.return_value = mock_session
         yield mock_session_cls
+
+
+@pytest.fixture(autouse=True)
+def cache_points_refused(monkeypatch):
+    """Isolate the cache point refusals each test records from the process-global registry."""
+    monkeypatch.setattr(strands.models.bedrock, "_CACHE_POINTS_REFUSED", {})
 
 
 @pytest.fixture
@@ -356,6 +371,21 @@ def test__init__model_config(bedrock_client):
     assert tru_max_tokens == exp_max_tokens
 
 
+@pytest.mark.parametrize(
+    "guardrail_config",
+    [
+        {"guardrail_id": "g1"},
+        {"guardrail_version": "v1"},
+        {"guardrail_id": "", "guardrail_version": "v1"},
+        {"guardrail_id": "g1", "guardrail_version": ""},
+    ],
+)
+def test__init__partial_guardrail_config_raises_value_error(bedrock_client, guardrail_config):
+    """Reject partial guardrail configuration (#4204)."""
+    with pytest.raises(ValueError, match="guardrail_id and guardrail_version must be set together"):
+        BedrockModel(model_id="m1", **guardrail_config)
+
+
 def test__init__context_window_limit(bedrock_client):
     _ = bedrock_client
 
@@ -423,6 +453,21 @@ def test_update_config(model, model_id):
     exp_model_id = model_id
 
     assert tru_model_id == exp_model_id
+
+
+@pytest.mark.parametrize(
+    "guardrail_config",
+    [
+        {"guardrail_id": "g1"},
+        {"guardrail_version": "v1"},
+        {"guardrail_id": "", "guardrail_version": "v1"},
+        {"guardrail_id": "g1", "guardrail_version": ""},
+    ],
+)
+def test_update_config_partial_guardrail_config_raises_value_error(model, guardrail_config):
+    """Reject updating only one guardrail setting (#4204)."""
+    with pytest.raises(ValueError, match="guardrail_id and guardrail_version must be set together"):
+        model.update_config(**guardrail_config)
 
 
 def test_cache_key_round_trips_through_config(model):
@@ -562,9 +607,12 @@ def test_format_request_defaults_max_tokens_to_the_model_info_output_limit(bedro
     assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 128_000}
 
 
-def test_format_request_defaults_max_tokens_for_a_cross_region_model_id(bedrock_client, messages):
+@pytest.mark.parametrize(
+    "model_id", ["us.anthropic.claude-sonnet-4-6", "us.openai.gpt-6.2-astra", "global.openai.gpt-6.2-sol"]
+)
+def test_format_request_defaults_max_tokens_for_a_cross_region_model_id(bedrock_client, messages, model_id):
     _ = bedrock_client
-    model = BedrockModel(model_id="us.anthropic.claude-sonnet-4-6")
+    model = BedrockModel(model_id=model_id)
 
     assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 128_000}
 
@@ -993,6 +1041,81 @@ def test_format_request_cache(model, messages, model_id, tool_spec, cache_type):
 
 
 @pytest.mark.asyncio
+async def test_stream_same_index_reasoning_survives_agent_tool_loop(bedrock_client):
+    """Keep both signed blocks in the next serialized ConverseStream request (#5498)."""
+    tool = say
+    first_turn = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "first"}}}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"signature": "SIG"}}}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"signature": "1"}}}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"text": "second"}}}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"reasoningContent": {"signature": "SIG2"}}}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {"contentBlockDelta": {"contentBlockIndex": 1, "delta": {"text": "Looking up."}}},
+        {"contentBlockStop": {"contentBlockIndex": 1}},
+        {
+            "contentBlockStart": {
+                "contentBlockIndex": 2,
+                "start": {"toolUse": {"toolUseId": "tool-1", "name": tool.tool_name}},
+            }
+        },
+        {"contentBlockDelta": {"contentBlockIndex": 2, "delta": {"toolUse": {"input": '{"input":"world"}'}}}},
+        {"contentBlockStop": {"contentBlockIndex": 2}},
+        {"messageStop": {"stopReason": "tool_use"}},
+    ]
+    last_turn = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "Done."}}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {"messageStop": {"stopReason": "end_turn"}},
+    ]
+    serialized_requests = []
+    turns = iter([first_turn, last_turn])
+    operation = BotocoreSession().get_service_model("bedrock-runtime").operation_model("ConverseStream")
+    serializer = create_serializer("rest-json")
+
+    def converse_stream(**request):
+        serialized = serializer.serialize_to_request(request, operation)
+        serialized_requests.append(json.loads(serialized["body"]))
+        return {"stream": iter(next(turns))}
+
+    bedrock_client.converse_stream.side_effect = converse_stream
+    agent = strands.Agent(model=BedrockModel(model_id="anthropic.claude-test"), tools=[tool], callback_handler=None)
+    result = await agent.invoke_async("Look it up.")
+
+    assert len(serialized_requests) == 2
+    exp_assistant = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "first", "signature": "SIG1"}}},
+            {"reasoningContent": {"reasoningText": {"text": "second", "signature": "SIG2"}}},
+            {"text": "Looking up."},
+            {"toolUse": {"toolUseId": "tool-1", "name": tool.tool_name, "input": {"input": "world"}}},
+        ],
+    }
+    tru_assistant = serialized_requests[1]["messages"][1]
+    assert tru_assistant == exp_assistant
+    tag = {"provider": "anthropic", "modelId": "anthropic.claude-test", "data": {}}
+    stored = [
+        {"reasoningContent": {**block["reasoningContent"], "providerData": tag}}
+        for block in exp_assistant["content"][:2]
+    ]
+    assert agent.messages[1] == {
+        **exp_assistant,
+        "content": [*stored, *exp_assistant["content"][2:]],
+        "metadata": ANY,
+        "tracking_id": ANY,
+    }
+    assert serialized_requests[1]["messages"][0] == serialized_requests[0]["messages"][0]
+    tru_tool_result = serialized_requests[1]["messages"][2]["content"][0]["toolResult"]["toolUseId"]
+    assert tru_tool_result == "tool-1"
+    tru_message = result.message
+    exp_message = {"role": "assistant", "content": [{"text": "Done."}], "metadata": ANY, "tracking_id": ANY}
+    assert tru_message == exp_message
+
+
+@pytest.mark.asyncio
 async def test_stream_throttling_exception_from_event_stream_error(bedrock_client, model, messages, alist):
     error_message = "Rate exceeded"
     bedrock_client.converse_stream.side_effect = EventStreamError(
@@ -1360,23 +1483,63 @@ async def test_stream_retries_with_drop_block_on_thinking_binding_error(
     assert converse_method.call_args.kwargs["additionalModelRequestFields"] == exp_fields[1]
 
 
+@pytest.mark.parametrize("streaming", [True, False])
+@pytest.mark.asyncio
+async def test_stream_retries_with_drop_block_without_thinking_config(
+    bedrock_client, alist, messages, tool_spec, streaming
+):
+    converse_method = bedrock_client.converse_stream if streaming else bedrock_client.converse
+    converse_method.side_effect = [
+        _thinking_binding_error("ConverseStream" if streaming else "Converse"),
+        _converse_response(streaming),
+        _converse_response(streaming),
+        _converse_response(streaming),
+    ]
+    model = BedrockModel(model_id="m1", streaming=streaming)
+
+    await alist(model.stream(messages))
+    await alist(model.stream(messages))
+    await alist(model.stream(messages, [tool_spec], tool_choice={"any": {}}))
+
+    tru_fields = [call.kwargs.get("additionalModelRequestFields") for call in converse_method.call_args_list]
+    exp_retry_fields = {"anthropic_beta": ["thinking-binding-controls-2026-08-01"], "thinking": DROP_BLOCK_THINKING}
+    assert tru_fields == [None, exp_retry_fields, exp_retry_fields, None]
+
+
+@pytest.mark.asyncio
+async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client, alist, messages):
+    bedrock_client.converse_stream.side_effect = [
+        _thinking_binding_error("ConverseStream"),
+        {"stream": []},
+        {"stream": []},
+    ]
+    model = BedrockModel(model_id="m1", additional_args={"additionalModelRequestFields": {"thinking": THINKING}})
+
+    await alist(model.stream(messages))
+    await alist(model.stream(messages))
+
+    tru_fields = [call.kwargs["additionalModelRequestFields"] for call in bedrock_client.converse_stream.call_args_list]
+    exp_retry_fields = {"thinking": DROP_BLOCK_THINKING, "anthropic_beta": ["thinking-binding-controls-2026-08-01"]}
+    assert tru_fields == [{"thinking": THINKING}, exp_retry_fields, exp_retry_fields]
+
+
 @pytest.mark.parametrize(
-    "additional_request_fields",
+    ("additional_request_fields", "tool_choice"),
     [
-        {"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}},
-        {"reasoning_config": {"type": "enabled"}},
-        None,
+        ({"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}}, None),
+        (None, {"any": {}}),
+        ({"thinking": THINKING}, {"tool": {"name": "name"}}),
     ],
 )
 @pytest.mark.asyncio
 async def test_stream_does_not_retry_thinking_binding_error_without_drop_block(
-    bedrock_client, alist, messages, additional_request_fields
+    bedrock_client, alist, messages, tool_spec, additional_request_fields, tool_choice
 ):
     bedrock_client.converse_stream.side_effect = _thinking_binding_error("ConverseStream")
     model = BedrockModel(model_id="m1", additional_request_fields=additional_request_fields)
 
     with pytest.raises(ClientError, match="bound to a different conversation"):
-        await alist(model.stream(messages))
+        await alist(model.stream(messages, [tool_spec], tool_choice=tool_choice))
 
     bedrock_client.converse_stream.assert_called_once()
     assert model._drop_stale_thinking_model_id is None
@@ -1425,19 +1588,41 @@ async def test_stream_maps_retry_error_to_sdk_exception(
     assert converse_method.call_count == 2
 
 
-def test_format_request_drops_stale_thinking_only_for_remembered_model(bedrock_client, messages):
-    _ = bedrock_client
+@pytest.mark.asyncio
+async def test_stream_does_not_keep_drop_block_after_rejected_retry(bedrock_client, alist, messages):
+    temperature_error = ClientError(
+        {"Error": {"Code": "ValidationException", "Message": "`temperature` may only be set to 1"}}, "ConverseStream"
+    )
+    bedrock_client.converse_stream.side_effect = [
+        _thinking_binding_error("ConverseStream"),
+        temperature_error,
+        {"stream": []},
+    ]
+    model = BedrockModel(model_id="m1", temperature=0.2)
+
+    with pytest.raises(ClientError, match="temperature"):
+        await alist(model.stream(messages))
+    await alist(model.stream(messages))
+
+    assert "additionalModelRequestFields" not in bedrock_client.converse_stream.call_args.kwargs
+
+
+@pytest.mark.asyncio
+async def test_stream_drops_stale_thinking_only_for_remembered_model(bedrock_client, alist, messages):
+    bedrock_client.converse_stream.return_value = {"stream": []}
     model = BedrockModel(model_id="m1", additional_request_fields={"thinking": THINKING})
     model._drop_stale_thinking_model_id = "m1"
 
-    assert model.format_request(messages)["additionalModelRequestFields"] == {
-        "thinking": DROP_BLOCK_THINKING,
-        "anthropic_beta": ["thinking-binding-controls-2026-08-01"],
-    }
-
+    await alist(model.stream(messages))
     model.update_config(model_id="m2")
+    await alist(model.stream(messages))
 
-    assert model.format_request(messages)["additionalModelRequestFields"] == {"thinking": THINKING}
+    tru_fields = [call.kwargs["additionalModelRequestFields"] for call in bedrock_client.converse_stream.call_args_list]
+    exp_fields = [
+        {"thinking": DROP_BLOCK_THINKING, "anthropic_beta": ["thinking-binding-controls-2026-08-01"]},
+        {"thinking": THINKING},
+    ]
+    assert tru_fields == exp_fields
 
 
 @pytest.mark.asyncio
@@ -2342,7 +2527,7 @@ async def test_stream_output_guardrails(bedrock_client, alist, messages):
 
 @pytest.mark.asyncio
 async def test_stream_output_guardrails_redacts_output(bedrock_client, alist, messages):
-    """Test stream method with streaming=False."""
+    """Test that output redaction is emitted for a blocked guardrail with streaming=False."""
     bedrock_client.converse.return_value = {
         "output": {"message": {"role": "assistant", "content": [{"text": "test"}]}},
         "trace": {
@@ -2359,7 +2544,7 @@ async def test_stream_output_guardrails_redacts_output(bedrock_client, alist, me
         "stopReason": "end_turn",
     }
 
-    model = BedrockModel(model_id="test-model", streaming=False)
+    model = BedrockModel(model_id="test-model", streaming=False, guardrail_redact_output=True)
     response = model.stream(messages)
 
     tru_events = await alist(response)
@@ -2386,6 +2571,7 @@ async def test_stream_output_guardrails_redacts_output(bedrock_client, alist, me
             }
         },
         {"redactContent": {"redactUserContentMessage": "[User input redacted.]"}},
+        {"redactContent": {"redactAssistantContentMessage": "[Assistant output redacted.]"}},
     ]
     assert tru_events == exp_events
 
@@ -2469,13 +2655,20 @@ def stream_structured_output(model, test_output_model_cls, alist):
     return stream_structured_output
 
 
+@pytest.mark.parametrize(
+    "model_id",
+    [
+        "us.anthropic.claude-opus-5-5",
+        "global.anthropic.claude-haiku-5-5",  # accepts forcing; False on purpose so the retry keeps thinking (#6236)
+    ],
+)
 @pytest.mark.asyncio
 async def test_stream_structured_output_starts_at_native_when_the_model_info_forbids_forcing(
-    native_output_client, test_output_model_cls, messages, alist
+    native_output_client, test_output_model_cls, messages, alist, model_id
 ):
     """A model the shared model info says cannot be forced skips the forced request entirely."""
     native_output_client.converse_stream.return_value = {"stream": []}
-    model = BedrockModel(model_id="us.anthropic.claude-opus-5-5")
+    model = BedrockModel(model_id=model_id)
     tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
 
     await alist(
@@ -2963,6 +3156,27 @@ def test_format_request_message_content_preserves_nonempty_tool_result_content(m
     assert tool_result["content"] == [{"text": "some result"}]
 
 
+def test_format_request_message_content_sends_an_offloaded_block_as_text(model, model_id):
+    """Bedrock rejects unknown content block fields, so a placeholder reaches it as the text the model receives."""
+    placeholder = offload_placeholder("drop", "[Dropped: ~1,200 tokens]", "tu-1", 1200)
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                placeholder,
+                {"toolResult": {"toolUseId": "tu-1", "status": "success", "content": [placeholder]}},
+            ],
+        }
+    ]
+
+    formatted_messages = model._format_bedrock_messages(messages)
+
+    assert formatted_messages[0]["content"] == [
+        {"text": "[Dropped: ~1,200 tokens] [ref: tu-1]"},
+        {"toolResult": {"toolUseId": "tu-1", "content": [{"text": "[Dropped: ~1,200 tokens] [ref: tu-1]"}]}},
+    ]
+
+
 def test_format_request_message_content_guard_content_without_qualifiers(model, model_id):
     """Test that _format_request_message_content accepts guardContent text blocks without qualifiers.
 
@@ -3101,6 +3315,21 @@ def test_format_request_filters_sdk_unknown_member_content_blocks(model, model_i
 
     for block in content:
         assert "SDK_UNKNOWN_MEMBER" not in block
+
+
+def test_format_request_skips_an_injected_block_it_receives_with_a_warning(bedrock_client, caplog):
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="us.anthropic.claude-opus-5-5",
+        model_info=ModelInfo(capabilities=ModelCapabilities(temporary_messages=True)),
+    )
+    messages = [{"role": "user", "content": [{"text": "Hello"}, {"injected": {"text": "cwd: /repo", "source": "env"}}]}]
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        formatted_request = model.format_request(messages)
+
+    assert formatted_request["messages"][0]["content"] == [{"text": "Hello"}]
+    assert "block_type=<injected> | bedrock does not send injected blocks | skipping it" in caplog.text
 
 
 @pytest.mark.asyncio
@@ -3515,6 +3744,82 @@ def test_format_request_filters_document_content_blocks(model, model_id):
     assert document_block == expected
     assert "extraField" not in document_block
     assert "metadata" not in document_block
+
+
+@pytest.mark.parametrize("citations", [{"citations": {"enabled": True}}, {}], ids=["citations", "no_citations"])
+@pytest.mark.parametrize("in_tool_result", [False, True], ids=["message", "tool_result"])
+def test_format_request_filters_search_result_content_blocks(model, in_tool_result, citations):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days.", "extraField": "should be removed"}],
+            "metadata": {"score": 0.9},
+            **citations,
+        }
+    }
+    content = [{"toolResult": {"toolUseId": "t1", "content": [search_result]}}] if in_tool_result else [search_result]
+
+    tru_content = model.format_request([{"role": "user", "content": content}])["messages"][0]["content"]
+    exp_search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            **citations,
+        }
+    }
+    exp_content = (
+        [{"toolResult": {"toolUseId": "t1", "content": [exp_search_result]}}] if in_tool_result else [exp_search_result]
+    )
+    assert tru_content == exp_content
+
+
+def test_format_request_citations_content_sends_nonempty_sources(model):
+    """Search result citations keep the source Bedrock requires on replay (#5609); an empty source is not sent."""
+    messages = [
+        {"role": "user", "content": [{"text": "Can I return an opened item?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "citationsContent": {
+                        "content": [{"text": "Yes, within 14 days."}],
+                        "citations": [
+                            {
+                                "location": {"searchResultLocation": {"searchResultIndex": 0, "start": 0, "end": 0}},
+                                "source": "https://example.com/returns",
+                                "sourceContent": [{"text": "Opened items: 14 days."}],
+                                "title": "Returns",
+                            },
+                            {
+                                "location": {"documentPage": {"documentIndex": 0, "start": 1, "end": 2}},
+                                "source": "",
+                                "sourceContent": [{"text": "Opened items: 14 days."}],
+                                "title": "Policy",
+                            },
+                        ],
+                    }
+                }
+            ],
+        },
+    ]
+
+    tru_citations = model.format_request(messages)["messages"][1]["content"][0]["citationsContent"]["citations"]
+    exp_citations = [
+        {
+            "location": {"searchResultLocation": {"searchResultIndex": 0, "start": 0, "end": 0}},
+            "source": "https://example.com/returns",
+            "sourceContent": [{"text": "Opened items: 14 days."}],
+            "title": "Returns",
+        },
+        {
+            "location": {"documentPage": {"documentIndex": 0, "start": 1, "end": 2}},
+            "sourceContent": [{"text": "Opened items: 14 days."}],
+            "title": "Policy",
+        },
+    ]
+    assert tru_citations == exp_citations
 
 
 def test_format_request_filters_nested_reasoning_content(model, model_id):
@@ -4301,7 +4606,7 @@ def test_cache_strategy_auto_maps_claude_to_anthropic(bedrock_client):
 
 def test_cache_strategy_auto_is_none_for_non_claude(bedrock_client):
     """Under strategy="auto", a model without automatic caching support resolves to None."""
-    model = BedrockModel(model_id="amazon.nova-pro-v1:0", cache_config=CacheConfig(strategy="auto"))
+    model = BedrockModel(model_id="meta.llama4-maverick-17b-instruct-v1:0", cache_config=CacheConfig(strategy="auto"))
     assert model._cache_strategy is None
 
 
@@ -4316,7 +4621,7 @@ def test_model_info_reads_cache_points_for_claude_from_the_shared_model_info(bed
 def test_model_info_leaves_caching_unknown_for_other_model_ids(bedrock_client):
     _ = bedrock_client
 
-    model = BedrockModel(model_id="amazon.nova-pro-v1:0")
+    model = BedrockModel(model_id="meta.llama4-maverick-17b-instruct-v1:0")
 
     assert model.model_info.capabilities.prompt_caching is None
 
@@ -4327,7 +4632,9 @@ def test_model_info_treats_a_non_string_model_id_as_unknown(bedrock_client):
     model = BedrockModel(model_id=None)
 
     assert "context_window_limit" not in model.get_config()
-    assert model.model_info == ModelInfo()
+    assert model.model_info == ModelInfo(
+        capabilities=ModelCapabilities(server_side_summary=False, temporary_messages=False)
+    )
     assert model.stateful is False
 
 
@@ -4347,7 +4654,9 @@ def test_cache_strategy_auto_falls_back_to_the_claude_name_test_for_ids_the_mode
 
     model = BedrockModel(model_id=model_id, cache_config=CacheConfig(strategy="auto"))
 
-    assert model.model_info.capabilities == ModelCapabilities()
+    assert model.model_info.capabilities == ModelCapabilities(
+        server_side_summary=False, temporary_messages=False, reasoning_provider="anthropic"
+    )
     assert model._cache_strategy == "anthropic"
 
 
@@ -4359,12 +4668,14 @@ def test_cache_strategy_auto_is_none_for_an_unlisted_id_that_is_not_claude(bedro
         cache_config=CacheConfig(strategy="auto"),
     )
 
-    assert model.model_info.capabilities == ModelCapabilities()
+    assert model.model_info.capabilities == ModelCapabilities(
+        server_side_summary=False, temporary_messages=False, reasoning_provider="anthropic"
+    )
     assert model._cache_strategy is None
 
 
-@pytest.mark.parametrize("model_id", ["us.openai.gpt-6-luna", "openai.gpt-6.1-sol", "openai.gpt-5.6-sol"])
-def test_model_info_reports_openai_models_as_implicitly_cached(bedrock_client, model_id):
+@pytest.mark.parametrize("model_id", ["us.openai.gpt-5.5", "openai.gpt-5.4", "us.xai.grok-4.7"])
+def test_model_info_reports_openai_gpt_and_xai_models_as_implicitly_cached(bedrock_client, model_id, caplog):
     """The listed cache points are for Bedrock's OpenAI-compatible APIs; Converse takes none for these models."""
     _ = bedrock_client
 
@@ -4372,8 +4683,997 @@ def test_model_info_reports_openai_models_as_implicitly_cached(bedrock_client, m
 
     assert model.model_info.capabilities.prompt_caching == "auto"
     assert model._cache_strategy is None
-    request = model.format_request([{"role": "user", "content": [{"text": "hi"}]}], system_prompt="sys")
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        request = model.format_request(
+            [{"role": "user", "content": [{"text": "hi"}]}], system_prompt_content=[{"text": "sys"}]
+        )
     assert "cachePoint" not in str(request)
+    assert "does not support automatic caching" not in caplog.text
+
+
+@pytest.mark.parametrize("model_id", ["openai.gpt-oss-120b-1:0", "us.openai.gpt-oss-20b-1:0"])
+def test_gpt_oss_has_no_automatic_caching_and_warns(bedrock_client, model_id, caplog):
+    _ = bedrock_client
+
+    model = BedrockModel(model_id=model_id, cache_config=CacheConfig(strategy="auto"))
+
+    assert model.model_info.capabilities.prompt_caching is None
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        request = model.format_request(
+            [{"role": "user", "content": [{"text": "hi"}]}], system_prompt_content=[{"text": "sys"}]
+        )
+    assert "cachePoint" not in str(request)
+    assert f"model_id=<{model_id}> | cache_config is enabled but this model does not support automatic caching" in (
+        caplog.text
+    )
+
+
+def test_anthropic_strategy_places_cache_points_on_an_implicitly_cached_openai_model(bedrock_client):
+    _ = bedrock_client
+
+    model = BedrockModel(model_id="us.openai.gpt-6-luna", cache_config=CacheConfig(strategy="anthropic"))
+
+    request = model.format_request(
+        [{"role": "user", "content": [{"text": "hi"}]}], system_prompt_content=[{"text": "sys"}]
+    )
+
+    assert request["system"] == [{"text": "sys"}, {"cachePoint": {"type": "default"}}]
+
+
+@pytest.mark.parametrize(
+    ("model_id", "prompt_caching"),
+    [
+        ("us.openai.gpt-5.6-luna", "auto"),
+        ("us.openai.gpt-6-luna", "auto"),
+        ("openai.gpt-6.1-sol", "auto"),
+        ("us.openai.gpt-5.4", "auto"),
+        ("us.xai.grok-4.7", "auto"),
+        ("amazon.nova-pro-v1:0", "cache_points"),
+        ("us.amazon.nova-lite-v1:0", "cache_points"),
+        ("us.amazon.nova-micro-v1:0", "cache_points"),
+        ("us.amazon.nova-2-lite-v1:0", "cache_points"),
+        ("openai.gpt-oss-120b-1:0", None),
+        ("us.openai.gpt-oss-20b-1:0", None),
+        ("us.amazon.nova-premier-v1:0", None),
+        ("us.amazon.nova-2-pro-preview-20251202-v1:0", None),
+        ("global.anthropic.claude-sonnet-4-6", None),
+        ("meta.llama4-maverick-17b-instruct-v1:0", None),
+    ],
+)
+def test_converse_cache_model_info(model_id, prompt_caching):
+    info = _converse_cache_model_info(model_id)
+
+    assert (info.capabilities.prompt_caching if info else None) == prompt_caching
+
+
+@pytest.mark.parametrize(
+    ("model_id", "expected"),
+    [
+        ("amazon.nova-pro-v1:0", True),
+        ("us.amazon.nova-pro-v1:0", True),
+        ("us.amazon.nova-lite-v1:0", True),
+        ("us.amazon.nova-micro-v1:0", True),
+        ("us.amazon.nova-2-lite-v1:0", True),
+        ("arn:aws:bedrock:us-east-1:123456789012:inference-profile/us.amazon.nova-pro-v1:0", True),
+        ("us.amazon.nova-premier-v1:0", False),
+        ("global.anthropic.claude-sonnet-4-6", False),
+        ("us.openai.gpt-6-luna", False),
+    ],
+)
+def test_converse_limits_cache_points(model_id, expected):
+    assert _converse_limits_cache_points(model_id) is expected
+
+
+NOVA = "us.amazon.nova-pro-v1:0"
+NOVA_TTL_WARNING = f"model_id=<{NOVA}> | ttl is not supported by this model, using the default cache duration"
+NOVA_TOOL_SPEC: ToolSpec = {"name": "calculator", "description": "Calculate", "inputSchema": {"json": {}}}
+NOVA_TOOL_RESULT = {"toolResult": {"toolUseId": "id-1", "status": "success", "content": [{"text": "42"}]}}
+NOVA_CACHE_POINT = {"cachePoint": {"type": "default"}}
+
+
+def _nova_tool_turn():
+    return [
+        {"role": "user", "content": [{"text": "What is 6 x 7?"}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "id-1", "name": "calculator", "input": {}}}]},
+    ]
+
+
+def _all_cache_points(request):
+    blocks = [
+        *request.get("toolConfig", {}).get("tools", []),
+        *request.get("system", []),
+        *(block for message in request["messages"] for block in message["content"]),
+    ]
+    return [block["cachePoint"] for block in blocks if "cachePoint" in block]
+
+
+def test_nova_caches_system_and_conversation_but_not_tools_without_a_warning(bedrock_client, caplog):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        request = model.format_request(
+            [{"role": "user", "content": [{"text": "Hello"}]}],
+            tool_specs=[NOVA_TOOL_SPEC],
+            system_prompt_content=[{"text": "Be helpful"}],
+        )
+
+    assert request["system"] == [{"text": "Be helpful"}, NOVA_CACHE_POINT]
+    assert not any("cachePoint" in tool for tool in request["toolConfig"]["tools"])
+    assert request["messages"][-1]["content"] == [{"text": "Hello"}, NOVA_CACHE_POINT]
+    assert "does not support automatic caching" not in caplog.text
+
+
+def test_nova_drops_a_configured_ttl_from_every_cache_point_and_warns(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto", ttl="1h"))
+
+    with pytest.warns(UserWarning, match=re.escape(NOVA_TTL_WARNING)):
+        request = model.format_request(
+            [{"role": "user", "content": [{"text": "Hello"}]}],
+            tool_specs=[NOVA_TOOL_SPEC],
+            system_prompt_content=[{"text": "Be helpful"}],
+        )
+
+    assert _all_cache_points(request) == [{"type": "default"}, {"type": "default"}]
+
+
+def test_nova_drops_a_system_prompt_ttl_and_warns(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(system_prompt_ttl="1h"))
+
+    with pytest.warns(UserWarning, match=re.escape(NOVA_TTL_WARNING)):
+        request = model.format_request(
+            [{"role": "user", "content": [{"text": "Hello"}]}], system_prompt_content=[{"text": "Be helpful"}]
+        )
+
+    assert request["system"] == [{"text": "Be helpful"}, NOVA_CACHE_POINT]
+
+
+def test_nova_drops_the_ttl_of_a_caller_placed_system_cache_point_and_warns(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig())
+
+    with pytest.warns(UserWarning, match=re.escape(NOVA_TTL_WARNING)):
+        request = model.format_request(
+            [{"role": "user", "content": [{"text": "Hello"}]}],
+            system_prompt_content=[{"text": "Be helpful"}, {"cachePoint": {"type": "default", "ttl": "5m"}}],
+        )
+
+    assert request["system"] == [{"text": "Be helpful"}, NOVA_CACHE_POINT]
+
+
+def test_nova_warns_that_an_explicit_tools_ttl_has_no_effect(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(tools_ttl="1h"))
+
+    with pytest.warns(
+        UserWarning,
+        match=re.escape(
+            f"model_id=<{NOVA}>, tools_ttl=<1h> | this model accepts no tool-level cache point, tool definitions are"
+            " cached only as part of the system prompt prefix"
+        ),
+    ):
+        request = model.format_request([{"role": "user", "content": [{"text": "Hello"}]}], tool_specs=[NOVA_TOOL_SPEC])
+
+    assert not any("cachePoint" in tool for tool in request["toolConfig"]["tools"])
+
+
+def test_nova_drops_the_deprecated_cache_tools_point_and_warns(bedrock_client):
+    _ = bedrock_client
+    with pytest.warns(DeprecationWarning, match="cache_tools is deprecated"):
+        model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(), cache_tools="default")
+
+    with pytest.warns(UserWarning, match="this model accepts no tool-level cache point"):
+        request = model.format_request([{"role": "user", "content": [{"text": "Hello"}]}], tool_specs=[NOVA_TOOL_SPEC])
+
+    assert not any("cachePoint" in tool for tool in request["toolConfig"]["tools"])
+
+
+def test_nova_rules_apply_under_the_anthropic_strategy(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="anthropic", ttl="1h"))
+    messages = [*_nova_tool_turn(), {"role": "user", "content": [NOVA_TOOL_RESULT]}]
+
+    with pytest.warns(UserWarning, match=re.escape(NOVA_TTL_WARNING)):
+        request = model.format_request(
+            messages, tool_specs=[NOVA_TOOL_SPEC], system_prompt_content=[{"text": "Be helpful"}]
+        )
+
+    assert not any("cachePoint" in tool for tool in request["toolConfig"]["tools"])
+    assert request["system"] == [{"text": "Be helpful"}, NOVA_CACHE_POINT]
+    assert request["messages"][0]["content"] == [{"text": "What is 6 x 7?"}, NOVA_CACHE_POINT]
+    assert "cachePoint" not in str(request["messages"][-1])
+    assert _all_cache_points(request) == [{"type": "default"}, {"type": "default"}]
+
+
+def test_nova_keeps_the_conversation_cache_point_on_the_prompt_that_started_a_tool_loop(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+    messages = [
+        *_nova_tool_turn(),
+        {"role": "user", "content": [NOVA_TOOL_RESULT]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "id-2", "name": "calculator", "input": {}}}]},
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "id-2", "status": "success", "content": [{"text": "84"}]}}],
+        },
+    ]
+
+    request = model.format_request(messages, tool_specs=[NOVA_TOOL_SPEC])
+
+    assert request["messages"][0]["content"] == [{"text": "What is 6 x 7?"}, NOVA_CACHE_POINT]
+    assert _all_cache_points(request) == [{"type": "default"}]
+
+
+def test_nova_keeps_the_conversation_cache_point_on_the_prompt_when_a_per_call_tail_follows_a_tool_result(
+    bedrock_client,
+):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+    messages = [*_nova_tool_turn(), {"role": "user", "content": [NOVA_TOOL_RESULT, {"text": "per-call"}]}]
+
+    request = model.format_request(messages, tool_specs=[NOVA_TOOL_SPEC], dynamic_trailing_blocks=1)
+
+    assert request["messages"][0]["content"] == [{"text": "What is 6 x 7?"}, NOVA_CACHE_POINT]
+    assert request["messages"][-1]["content"][-1] == {"text": "per-call"}
+    assert _all_cache_points(request) == [{"type": "default"}]
+
+
+def test_nova_moves_a_caller_placed_cache_point_with_no_text_ahead_of_it_to_the_prompt_and_warns(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig())
+    image = {"image": {"format": "png", "source": {"bytes": b"1"}}}
+    messages = [*_nova_tool_turn(), {"role": "user", "content": [NOVA_TOOL_RESULT, image, NOVA_CACHE_POINT]}]
+
+    with pytest.warns(UserWarning, match="dropped a caller-placed cache point with no text ahead of it"):
+        request = model.format_request(messages, tool_specs=[NOVA_TOOL_SPEC])
+
+    assert [next(iter(block)) for block in request["messages"][-1]["content"]] == ["toolResult", "image"]
+    assert request["messages"][0]["content"] == [{"text": "What is 6 x 7?"}, NOVA_CACHE_POINT]
+    assert _all_cache_points(request) == [{"type": "default"}]
+
+
+@pytest.mark.parametrize(
+    "media",
+    [
+        [{"image": {"format": "png", "source": {"bytes": b"1"}}}],
+        [{"document": {"name": "order", "format": "pdf", "source": {"bytes": b"1"}}}],
+        [
+            {"image": {"format": "png", "source": {"bytes": b"1"}}},
+            {"document": {"name": "notes", "format": "txt", "source": {"bytes": b"1"}}},
+        ],
+        [{"video": {"format": "mp4", "source": {"bytes": b"1"}}}],
+    ],
+    ids=["image", "pdf", "image-then-txt", "video"],
+)
+def test_nova_places_the_cache_point_directly_after_the_text_ahead_of_media(bedrock_client, media):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+
+    request = model.format_request([{"role": "user", "content": [{"text": "Describe"}, *media]}])
+
+    content = request["messages"][-1]["content"]
+    assert content[:2] == [{"text": "Describe"}, NOVA_CACHE_POINT]
+    assert len(content) == 2 + len(media)
+    assert _all_cache_points(request) == [{"type": "default"}]
+
+
+def test_nova_moves_a_caller_placed_cache_point_after_an_image_back_to_the_text(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+    image = {"image": {"format": "png", "source": {"bytes": b"1"}}}
+
+    request = model.format_request([{"role": "user", "content": [{"text": "Describe"}, image, NOVA_CACHE_POINT]}])
+
+    content = request["messages"][-1]["content"]
+    assert content[:2] == [{"text": "Describe"}, NOVA_CACHE_POINT]
+    assert "image" in content[2]
+    assert len(content) == 3
+
+
+def test_claude_keeps_the_cache_point_after_an_image(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(strategy="auto"))
+    image = {"image": {"format": "png", "source": {"bytes": b"1"}}}
+
+    request = model.format_request([{"role": "user", "content": [{"text": "Describe"}, image]}])
+
+    assert request["messages"][-1]["content"][-1] == NOVA_CACHE_POINT
+
+
+def test_nova_places_no_conversation_cache_point_when_the_only_user_text_is_guarded(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id=NOVA,
+        cache_config=CacheConfig(strategy="auto"),
+        guardrail_id="g",
+        guardrail_version="1",
+        guardrail_latest_message=True,
+    )
+
+    request = model.format_request(
+        [{"role": "user", "content": [{"text": "Hello"}]}], system_prompt_content=[{"text": "Be helpful"}]
+    )
+
+    assert request["messages"][-1]["content"] == [{"guardContent": {"text": {"text": "Hello"}}}]
+    assert _all_cache_points(request) == [{"type": "default"}]
+
+
+def test_nova_moves_a_caller_placed_cache_point_off_a_tool_result_back_to_the_prompt(bedrock_client):
+    """The point only moves back: content after the caller's boundary never joins the cached prefix."""
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+    messages = [
+        *_nova_tool_turn(),
+        {"role": "user", "content": [NOVA_TOOL_RESULT, NOVA_CACHE_POINT, {"text": "next"}]},
+    ]
+
+    with pytest.warns(UserWarning, match="dropped a caller-placed cache point with no text ahead of it"):
+        request = model.format_request(messages, tool_specs=[NOVA_TOOL_SPEC])
+
+    assert [next(iter(block)) for block in request["messages"][-1]["content"]] == ["toolResult", "text"]
+    assert request["messages"][0]["content"] == [{"text": "What is 6 x 7?"}, NOVA_CACHE_POINT]
+    assert _all_cache_points(request) == [{"type": "default"}]
+
+
+def _nova_chat(*prompts):
+    messages = []
+    for prompt in prompts:
+        messages += [
+            {"role": "assistant", "content": [{"text": "Ok"}]},
+            {"role": "user", "content": [{"text": prompt}]},
+        ]
+    return messages[1:]
+
+
+def _user_content(request):
+    return [message["content"] for message in request["messages"] if message["role"] == "user"]
+
+
+def test_nova_keeps_the_earlier_prompts_cache_point_when_a_plain_text_user_message_follows_tool_calls(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+    messages = [
+        *_nova_tool_turn(),
+        {"role": "user", "content": [NOVA_TOOL_RESULT]},
+        {"role": "assistant", "content": [{"text": "42"}]},
+        {"role": "user", "content": [{"text": "Thanks"}]},
+    ]
+
+    request = model.format_request(messages, tool_specs=[NOVA_TOOL_SPEC])
+
+    assert request["messages"][0]["content"] == [{"text": "What is 6 x 7?"}, NOVA_CACHE_POINT]
+    assert request["messages"][-1]["content"] == [{"text": "Thanks"}, NOVA_CACHE_POINT]
+    assert _all_cache_points(request) == [{"type": "default"}] * 2
+
+
+def test_nova_keeps_cache_points_on_the_last_three_user_messages_with_text(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+
+    request = model.format_request(_nova_chat("One", "Two", "Three", "Four"))
+
+    tru_content = _user_content(request)
+    exp_content = [
+        [{"text": "One"}],
+        [{"text": "Two"}, NOVA_CACHE_POINT],
+        [{"text": "Three"}, NOVA_CACHE_POINT],
+        [{"text": "Four"}, NOVA_CACHE_POINT],
+    ]
+    assert tru_content == exp_content
+
+
+def test_nova_keeps_its_cache_points_in_place_through_a_tool_loop(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+    messages = [
+        *_nova_chat("One", "Two"),
+        {"role": "assistant", "content": [{"text": "Ok"}]},
+        *_nova_tool_turn(),
+        {"role": "user", "content": [NOVA_TOOL_RESULT]},
+    ]
+
+    request = model.format_request(messages, tool_specs=[NOVA_TOOL_SPEC])
+
+    tru_content = _user_content(request)
+    exp_content = [
+        [{"text": "One"}, NOVA_CACHE_POINT],
+        [{"text": "Two"}, NOVA_CACHE_POINT],
+        [{"text": "What is 6 x 7?"}, NOVA_CACHE_POINT],
+        [NOVA_TOOL_RESULT],
+    ]
+    assert tru_content == exp_content
+
+
+@pytest.mark.parametrize(
+    ("system_points", "exp_content"),
+    [
+        (
+            1,
+            [
+                [{"text": "One"}, NOVA_CACHE_POINT],
+                [{"text": "Two"}, NOVA_CACHE_POINT],
+                [{"text": "Three"}, NOVA_CACHE_POINT],
+            ],
+        ),
+        (2, [[{"text": "One"}], [{"text": "Two"}, NOVA_CACHE_POINT], [{"text": "Three"}, NOVA_CACHE_POINT]]),
+        (3, [[{"text": "One"}], [{"text": "Two"}], [{"text": "Three"}, NOVA_CACHE_POINT]]),
+        (4, [[{"text": "One"}], [{"text": "Two"}], [{"text": "Three"}]]),
+    ],
+)
+def test_nova_fits_its_conversation_cache_points_in_the_four_converse_accepts(
+    bedrock_client, system_points, exp_content
+):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+    system = [{"text": "Be helpful"}, NOVA_CACHE_POINT] * system_points
+
+    request = model.format_request(_nova_chat("One", "Two", "Three"), system_prompt_content=system)
+
+    tru_content = _user_content(request)
+    assert tru_content == exp_content
+    assert len(_all_cache_points(request)) <= 4
+
+
+def test_nova_counts_the_deprecated_cache_prompt_point_against_the_four_converse_accepts(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_prompt="default", cache_config=CacheConfig(strategy="auto"))
+    system = [{"text": "Be helpful"}, NOVA_CACHE_POINT]
+
+    with pytest.warns(UserWarning, match="cache_prompt is deprecated"):
+        request = model.format_request(_nova_chat("One", "Two", "Three"), system_prompt_content=system)
+
+    tru_content = _user_content(request)
+    exp_content = [[{"text": "One"}], [{"text": "Two"}, NOVA_CACHE_POINT], [{"text": "Three"}, NOVA_CACHE_POINT]]
+    assert tru_content == exp_content
+
+
+@pytest.mark.parametrize(
+    ("system_points", "exp_content"),
+    [
+        (
+            0,
+            [
+                [{"text": "One"}],
+                [{"text": "Two"}, NOVA_CACHE_POINT],
+                [{"text": "Three"}, NOVA_CACHE_POINT],
+                [{"text": "Four"}, NOVA_CACHE_POINT, {"text": "per-call"}],
+            ],
+        ),
+        (
+            1,
+            [
+                [{"text": "One"}],
+                [{"text": "Two"}, NOVA_CACHE_POINT],
+                [{"text": "Three"}, NOVA_CACHE_POINT],
+                [{"text": "Four"}, NOVA_CACHE_POINT, {"text": "per-call"}],
+            ],
+        ),
+        (
+            2,
+            [
+                [{"text": "One"}],
+                [{"text": "Two"}],
+                [{"text": "Three"}, NOVA_CACHE_POINT],
+                [{"text": "Four"}, NOVA_CACHE_POINT, {"text": "per-call"}],
+            ],
+        ),
+        (
+            3,
+            [
+                [{"text": "One"}],
+                [{"text": "Two"}],
+                [{"text": "Three"}],
+                [{"text": "Four"}, NOVA_CACHE_POINT, {"text": "per-call"}],
+            ],
+        ),
+        (4, [[{"text": "One"}], [{"text": "Two"}], [{"text": "Three"}], [{"text": "Four"}, {"text": "per-call"}]]),
+    ],
+)
+def test_nova_keeps_cache_points_on_earlier_user_messages_behind_a_caller_placed_one(
+    bedrock_client, system_points, exp_content
+):
+    _ = bedrock_client
+    model = BedrockModel(model_id=NOVA, cache_config=CacheConfig(strategy="auto"))
+    system = [{"text": "Be helpful"}, NOVA_CACHE_POINT] * system_points
+    messages = _nova_chat("One", "Two", "Three", "Four")
+    messages[-1]["content"] = [{"text": "Four"}, NOVA_CACHE_POINT, {"text": "per-call"}]
+
+    request = model.format_request(messages, system_prompt_content=system)
+
+    tru_content = _user_content(request)
+    assert tru_content == exp_content
+    assert len(_all_cache_points(request)) <= 4
+
+
+GPT_TOOL_SPEC: ToolSpec = {"name": "calculator", "description": "Calculate", "inputSchema": {"json": {}}}
+
+
+def _gpt_tool_result(tool_use_id):
+    return {"toolResult": {"toolUseId": tool_use_id, "status": "success", "content": [{"text": "42"}]}}
+
+
+def _gpt_tool_use(tool_use_id):
+    return {
+        "role": "assistant",
+        "content": [{"toolUse": {"toolUseId": tool_use_id, "name": "calculator", "input": {}}}],
+    }
+
+
+def _gpt_tool_loop():
+    return [
+        {"role": "user", "content": [{"text": "What is 6 x 7?"}]},
+        _gpt_tool_use("id-1"),
+        {"role": "user", "content": [_gpt_tool_result("id-1")]},
+        _gpt_tool_use("id-2"),
+        {"role": "user", "content": [_gpt_tool_result("id-2")]},
+    ]
+
+
+@pytest.mark.parametrize("model_id", ["us.openai.gpt-6-luna", "us.openai.gpt-5.6-sol", "global.openai.gpt-6.2-astra"])
+def test_gpt_caches_the_system_prompt_and_the_prompt_that_started_a_tool_loop_but_not_the_tools(
+    bedrock_client, model_id, caplog
+):
+    _ = bedrock_client
+    model = BedrockModel(model_id=model_id, cache_config=CacheConfig())
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        request = model.format_request(
+            _gpt_tool_loop(), tool_specs=[GPT_TOOL_SPEC], system_prompt_content=[{"text": "Be helpful"}]
+        )
+
+    assert model.model_info.capabilities.prompt_caching == "cache_points"
+    assert request["system"] == [{"text": "Be helpful"}, NOVA_CACHE_POINT]
+    assert request["toolConfig"]["tools"] == [{"toolSpec": ANY}]
+    assert request["messages"][0]["content"] == [{"text": "What is 6 x 7?"}, NOVA_CACHE_POINT]
+    assert len(_all_cache_points(request)) == 2
+    assert "does not support automatic caching" not in caplog.text
+
+
+def test_gpt_keeps_per_call_text_after_a_tool_result_out_of_the_cached_prefix(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="us.openai.gpt-6-luna", cache_config=CacheConfig())
+    messages = [
+        *_gpt_tool_loop()[:2],
+        {"role": "user", "content": [_gpt_tool_result("id-1"), {"text": "<reminder>turn 2</reminder>"}]},
+    ]
+
+    request = model.format_request(messages, system_prompt_content=[{"text": "Be helpful"}], dynamic_trailing_blocks=1)
+
+    assert request["messages"][0]["content"] == [{"text": "What is 6 x 7?"}, NOVA_CACHE_POINT]
+    assert request["messages"][-1]["content"] == [
+        {"toolResult": ANY},
+        {"text": "<reminder>turn 2</reminder>"},
+    ]
+
+
+def test_gpt_drops_every_configured_ttl_and_warns(bedrock_client):
+    _ = bedrock_client
+    model_id = "us.openai.gpt-6-luna"
+    model = BedrockModel(
+        model_id=model_id, cache_config=CacheConfig(ttl="1h", messages_ttl="1h", system_prompt_ttl="1h")
+    )
+
+    with pytest.warns(
+        UserWarning,
+        match=re.escape(
+            f"model_id=<{model_id}> | ttl is not supported by this model, using the default cache duration"
+        ),
+    ):
+        request = model.format_request(
+            _gpt_tool_loop(), tool_specs=[GPT_TOOL_SPEC], system_prompt_content=[{"text": "Be helpful"}]
+        )
+
+    assert _all_cache_points(request) == [{"type": "default"}, {"type": "default"}]
+
+
+def test_gpt_warns_that_an_explicit_tools_ttl_has_no_effect(bedrock_client):
+    _ = bedrock_client
+    model_id = "us.openai.gpt-6-luna"
+    model = BedrockModel(model_id=model_id, cache_config=CacheConfig(tools_ttl="1h"))
+
+    with pytest.warns(
+        UserWarning,
+        match=re.escape(
+            f"model_id=<{model_id}>, tools_ttl=<1h> | this model accepts no tool-level cache point,"
+            " tool definitions are cached only as part of the system prompt prefix"
+        ),
+    ):
+        request = model.format_request(_gpt_tool_loop(), tool_specs=[GPT_TOOL_SPEC])
+
+    assert request["toolConfig"]["tools"] == [{"toolSpec": ANY}]
+
+
+@pytest.mark.parametrize(
+    "model_id",
+    ["openai.gpt-5.4", "us.openai.gpt-5.5", "openai.gpt-oss-120b-1:0", "us.xai.grok-4.7", "openai.gpt-5.6-cyber"],
+)
+def test_gpt_sends_no_cache_point_for_a_model_converse_does_not_take_them_for(bedrock_client, model_id):
+    _ = bedrock_client
+    model = BedrockModel(model_id=model_id, cache_config=CacheConfig())
+
+    request = model.format_request(
+        _gpt_tool_loop(), tool_specs=[GPT_TOOL_SPEC], system_prompt_content=[{"text": "Be helpful"}]
+    )
+
+    assert _all_cache_points(request) == []
+
+
+CACHE_POINTS_REFUSAL_MESSAGE = (
+    "You invoked an unsupported model or your request did not allow prompt caching."
+    " See the documentation for more information."
+)
+
+
+def _client_error(code, message):
+    return ClientError({"Error": {"Code": code, "Message": message}}, "ConverseStream")
+
+
+def _cache_points_refusal():
+    return _client_error("AccessDeniedException", CACHE_POINTS_REFUSAL_MESSAGE)
+
+
+FALLBACK_MESSAGES = [{"role": "user", "content": [{"text": "Hello"}]}]
+FALLBACK_OPTIONS = {"tool_specs": [GPT_TOOL_SPEC], "system_prompt": "Be helpful"}
+
+
+def _fallback_warning(model_id, region="us-west-2"):
+    return f"model_id=<{model_id}>, region=<{region}> | converse rejected cache points for this model, sending none"
+
+
+def _fallback_warnings(caplog, model_id):
+    return [
+        record.getMessage()
+        for record in caplog.records
+        if record.getMessage().startswith(f"model_id=<{model_id}>, region=")
+    ]
+
+
+def _mock_rejections(bedrock_client, streaming, *errors):
+    """Mock the Converse method to raise each error in turn, then return a successful response."""
+    converse_method = bedrock_client.converse_stream if streaming else bedrock_client.converse
+    pending = list(errors)
+
+    def send(**_):
+        if pending:
+            raise pending.pop(0)
+        if streaming:
+            return {
+                "stream": [
+                    {"messageStart": {"role": "assistant"}},
+                    {"contentBlockDelta": {"delta": {"text": "Hi"}}},
+                    {"messageStop": {"stopReason": "end_turn"}},
+                ]
+            }
+        return {
+            "output": {"message": {"role": "assistant", "content": [{"text": "Hi"}]}},
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
+        }
+
+    converse_method.side_effect = send
+    return converse_method
+
+
+def _sent_requests(converse_method):
+    return [call.kwargs for call in converse_method.call_args_list]
+
+
+def _cache_point_count(request):
+    return len(_all_cache_points(request))
+
+
+@pytest.mark.parametrize(
+    ("config", "streaming"),
+    [
+        ({"model_id": "us.openai.gpt-6-sol"}, True),
+        ({"model_id": "eu.openai.gpt-6-sol"}, False),
+        (
+            {
+                "model_id": "us.openai.gpt-5.2",
+                "model_info": ModelInfo(capabilities=ModelCapabilities(prompt_caching="cache_points")),
+            },
+            True,
+        ),
+    ],
+)
+@pytest.mark.asyncio
+async def test_gpt_resends_without_cache_points_after_a_prompt_caching_refusal_and_keeps_them_off(
+    bedrock_client, alist, caplog, config, streaming
+):
+    converse_method = _mock_rejections(bedrock_client, streaming, _cache_points_refusal())
+    model = BedrockModel(**config, streaming=streaming, cache_config=CacheConfig())
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        events = await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+
+        assert any("messageStop" in event for event in events)
+        rejected, resent = _sent_requests(converse_method)
+        assert _cache_point_count(rejected) == 2
+        assert resent == {
+            **rejected,
+            "system": [{"text": "Be helpful"}],
+            "messages": [{"role": "user", "content": [{"text": "Hello"}]}],
+        }
+
+        caller_placed = [{"role": "user", "content": [{"text": "Hello"}, NOVA_CACHE_POINT]}]
+        system_prompt_content = [{"text": "Be helpful"}, NOVA_CACHE_POINT]
+        await alist(
+            BedrockModel(**config, streaming=streaming, cache_config=CacheConfig()).stream(
+                FALLBACK_MESSAGES, **FALLBACK_OPTIONS
+            )
+        )
+        await alist(
+            BedrockModel(**config, streaming=streaming).stream(
+                caller_placed, system_prompt_content=system_prompt_content
+            )
+        )
+
+    assert converse_method.call_count == 4
+    assert [_cache_point_count(request) for request in _sent_requests(converse_method)[2:]] == [0, 0]
+    assert _fallback_warnings(caplog, config["model_id"]) == [_fallback_warning(config["model_id"])]
+
+
+@pytest.mark.asyncio
+async def test_gpt_reports_implicit_caching_once_its_cache_points_are_refused(bedrock_client, alist):
+    _mock_rejections(bedrock_client, True, _cache_points_refusal())
+    model = BedrockModel(model_id="apac.openai.gpt-6-sol", cache_config=CacheConfig())
+
+    await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+
+    assert model.model_info.capabilities.prompt_caching == "auto"
+
+
+CACHE_POINT_FIELD_REJECTION = "This model doesn't support the cachePoint field. Remove cachePoint and try again."
+ASSISTANT_CACHE_POINT_FIELD_REJECTION = (
+    "This model doesn't support the cachePoint field for assistant messages. Remove cachePoint and try again."
+)
+
+
+@pytest.mark.parametrize(
+    ("message", "model_id", "streaming"),
+    [
+        (CACHE_POINT_FIELD_REJECTION, "us.openai.gpt-6.1-sol", True),
+        (CACHE_POINT_FIELD_REJECTION, "eu.openai.gpt-6.1-sol", False),
+        (ASSISTANT_CACHE_POINT_FIELD_REJECTION, "us.openai.gpt-6.2-astra", True),
+        (ASSISTANT_CACHE_POINT_FIELD_REJECTION, "eu.openai.gpt-6.2-astra", False),
+    ],
+)
+@pytest.mark.asyncio
+async def test_gpt_raises_a_cache_point_field_rejection_without_resending_or_turning_cache_points_off(
+    bedrock_client, alist, caplog, message, model_id, streaming
+):
+    converse_method = _mock_rejections(bedrock_client, streaming, _client_error("ValidationException", message))
+    model = BedrockModel(model_id=model_id, streaming=streaming, cache_config=CacheConfig())
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        with pytest.raises(ClientError, match=re.escape(message)):
+            await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+        converse_method.assert_called_once()
+
+        await alist(
+            BedrockModel(model_id=model_id, streaming=streaming, cache_config=CacheConfig()).stream(
+                FALLBACK_MESSAGES, **FALLBACK_OPTIONS
+            )
+        )
+
+    assert [_cache_point_count(request) for request in _sent_requests(converse_method)] == [2, 2]
+    assert _fallback_warnings(caplog, model_id) == []
+
+
+@pytest.mark.parametrize(
+    "config",
+    [
+        {"model_id": "us.anthropic.claude-sonnet-4-6", "cache_config": CacheConfig()},
+        {"model_id": "us.meta.llama3-3-70b-instruct-v1:0", "cache_config": CacheConfig(strategy="anthropic")},
+        {"model_id": "mistral.mistral-large-2407-v1:0", "cache_config": CacheConfig(strategy="anthropic")},
+        {"model_id": "openai.gpt-oss-120b-1:0", "cache_config": CacheConfig(strategy="anthropic")},
+    ],
+)
+@pytest.mark.asyncio
+async def test_prompt_caching_refusal_is_raised_without_resending_or_turning_cache_points_off(
+    bedrock_client, alist, caplog, config
+):
+    converse_method = _mock_rejections(bedrock_client, True, _cache_points_refusal())
+    model = BedrockModel(**config)
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        with pytest.raises(ClientError, match=re.escape(CACHE_POINTS_REFUSAL_MESSAGE)):
+            await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+        converse_method.assert_called_once()
+
+        await alist(BedrockModel(**config).stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+
+    rejected, later = [_cache_point_count(request) for request in _sent_requests(converse_method)]
+    assert rejected > 0
+    assert later == rejected
+    assert _fallback_warnings(caplog, config["model_id"]) == []
+
+
+@pytest.mark.asyncio
+async def test_gpt_keeps_cache_points_off_only_in_the_region_that_refused_them(bedrock_client, alist, caplog):
+    model_id = "us.openai.gpt-5.6-luna"
+    converse_method = _mock_rejections(bedrock_client, True, _cache_points_refusal())
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        for region in ["us-west-2", "us-east-1", "us-west-2"]:
+            bedrock_client.meta.region_name = region
+            model = BedrockModel(model_id=model_id, region_name=region, cache_config=CacheConfig())
+            await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+
+    assert converse_method.call_count == 4
+    assert [_cache_point_count(request) for request in _sent_requests(converse_method)] == [2, 0, 2, 0]
+    assert _fallback_warnings(caplog, model_id) == [_fallback_warning(model_id, "us-west-2")]
+
+
+def _spy_on_formatted(monkeypatch, model):
+    """Record the requests a model formats, before the fallback strips any cache point."""
+    formatted = []
+    format_request = model.format_request
+
+    def spy(*args, **kwargs):
+        formatted.append(format_request(*args, **kwargs))
+        return formatted[-1]
+
+    monkeypatch.setattr(model, "format_request", spy)
+    return formatted
+
+
+@pytest.mark.asyncio
+async def test_gpt_formats_the_first_request_of_a_new_instance_in_a_refusing_region_without_cache_points(
+    bedrock_client, alist, monkeypatch
+):
+    model_id = "apac.openai.gpt-6.2-sol"
+    converse_method = _mock_rejections(bedrock_client, True, _cache_points_refusal())
+    await alist(
+        BedrockModel(model_id=model_id, cache_config=CacheConfig()).stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS)
+    )
+    model = BedrockModel(model_id=model_id, cache_config=CacheConfig())
+    formatted = _spy_on_formatted(monkeypatch, model)
+
+    await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+
+    assert converse_method.call_count == 3
+    assert _cache_point_count(formatted[0]) == 0
+    assert _cache_point_count(_sent_requests(converse_method)[2]) == 0
+    assert model.model_info.capabilities.prompt_caching == "auto"
+
+
+@pytest.mark.asyncio
+async def test_gpt_strips_a_tools_cache_point_and_keeps_the_rest_of_the_tool_config(bedrock_client, alist, monkeypatch):
+    model_id = "global.openai.gpt-5.6-terra"
+    converse_method = _mock_rejections(bedrock_client, True, _cache_points_refusal())
+    clock: ToolSpec = {"name": "clock", "description": "Tell the time", "inputSchema": {"json": {}}}
+    options = {**FALLBACK_OPTIONS, "tool_specs": [GPT_TOOL_SPEC, clock], "tool_choice": {"any": {}}}
+    await alist(BedrockModel(model_id=model_id, cache_config=CacheConfig()).stream(FALLBACK_MESSAGES, **options))
+    # In a refusing region the GPT placement rules no longer apply, so an explicit strategy places a tools point.
+    model = BedrockModel(model_id=model_id, cache_config=CacheConfig(strategy="anthropic", tools_ttl=True))
+    formatted = _spy_on_formatted(monkeypatch, model)
+
+    await alist(model.stream(FALLBACK_MESSAGES, **options))
+
+    assert converse_method.call_count == 3
+    tool_config = {
+        "tools": [
+            {"toolSpec": unittest.mock.ANY},
+            {"toolSpec": unittest.mock.ANY},
+        ],
+        "toolChoice": {"any": {}},
+    }
+    placed = formatted[0]["toolConfig"]
+    assert placed == {**tool_config, "tools": [*tool_config["tools"], NOVA_CACHE_POINT]}
+    assert [tool["toolSpec"]["name"] for tool in placed["tools"][:2]] == ["calculator", "clock"]
+    sent = _sent_requests(converse_method)[2]
+    assert _cache_point_count(sent) == 0
+    assert sent["toolConfig"] == {**placed, "tools": placed["tools"][:2]}
+
+
+@pytest.mark.asyncio
+async def test_gpt_keeps_cache_points_on_when_the_resend_is_rejected(bedrock_client, alist, caplog):
+    model_id = "us.openai.gpt-5.6-terra"
+    throttle = _client_error("ThrottlingException", "Too many requests")
+    converse_method = _mock_rejections(bedrock_client, True, _cache_points_refusal(), throttle)
+    model = BedrockModel(model_id=model_id, cache_config=CacheConfig())
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
+        with pytest.raises(ModelThrottledException, match="Too many requests"):
+            await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+        await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+
+    assert [_cache_point_count(request) for request in _sent_requests(converse_method)] == [2, 0, 2]
+    assert _fallback_warnings(caplog, model_id) == []
+
+
+@pytest.mark.parametrize(
+    ("error", "exp_exception"),
+    [
+        (_client_error("ValidationException", "Malformed input request"), ClientError),
+        (_client_error("ThrottlingException", "Too many requests"), ModelThrottledException),
+        (_client_error("ValidationException", CACHE_POINTS_REFUSAL_MESSAGE), ClientError),
+    ],
+    ids=["a different validation error", "a throttle", "the prompt caching message under another error code"],
+)
+@pytest.mark.asyncio
+async def test_gpt_raises_other_errors_without_resending_or_turning_cache_points_off(
+    bedrock_client, alist, error, exp_exception
+):
+    converse_method = _mock_rejections(bedrock_client, True, error)
+    model = BedrockModel(model_id="us.openai.gpt-6-astra", cache_config=CacheConfig())
+
+    with pytest.raises(exp_exception, match=re.escape(error.response["Error"]["Message"])):
+        await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+    converse_method.assert_called_once()
+
+    await alist(model.stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+
+    assert [_cache_point_count(request) for request in _sent_requests(converse_method)] == [2, 2]
+
+
+@pytest.mark.asyncio
+async def test_gpt_raises_a_cache_point_refusal_for_a_request_without_cache_points(bedrock_client, alist):
+    model_id = "us.openai.gpt-6-astra"
+    converse_method = _mock_rejections(bedrock_client, True, _cache_points_refusal())
+
+    with pytest.raises(ClientError, match=re.escape(CACHE_POINTS_REFUSAL_MESSAGE)):
+        await alist(BedrockModel(model_id=model_id).stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS))
+    converse_method.assert_called_once()
+
+    await alist(
+        BedrockModel(model_id=model_id, cache_config=CacheConfig()).stream(FALLBACK_MESSAGES, **FALLBACK_OPTIONS)
+    )
+
+    assert [_cache_point_count(request) for request in _sent_requests(converse_method)] == [0, 2]
+
+
+@pytest.mark.asyncio
+async def test_gpt_keeps_the_structured_output_mechanism_when_cache_points_are_rejected(
+    native_output_client, alist, test_output_model_cls
+):
+    converse_method = _mock_rejections(native_output_client, True, _cache_points_refusal())
+    model = BedrockModel(model_id="us.openai.gpt-6.2-sol", cache_config=CacheConfig())
+    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+
+    for _ in range(2):
+        await alist(
+            model.stream(
+                FALLBACK_MESSAGES,
+                [tool_spec],
+                system_prompt="Be helpful",
+                tool_choice={"tool": {"name": tool_spec["name"]}},
+                structured_output_model=test_output_model_cls,
+            )
+        )
+
+    assert converse_method.call_count == 3
+    rejected, *resent = _sent_requests(converse_method)
+    without_cache_points = {
+        **rejected,
+        "system": [{"text": "Be helpful"}],
+        "messages": [{"role": "user", "content": [{"text": "Hello"}]}],
+    }
+    assert resent == [without_cache_points, without_cache_points]
+
+
+def test_claude_keeps_the_tools_cache_point_and_ttl(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="global.anthropic.claude-sonnet-4-6",
+        cache_config=CacheConfig(strategy="auto", ttl="1h", tools_ttl=True),
+    )
+    messages = [*_nova_tool_turn(), {"role": "user", "content": [NOVA_TOOL_RESULT]}]
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        request = model.format_request(
+            messages, tool_specs=[NOVA_TOOL_SPEC], system_prompt_content=[{"text": "Be helpful"}]
+        )
+
+    one_hour = {"cachePoint": {"type": "default", "ttl": "1h"}}
+    assert request["toolConfig"]["tools"][-1] == one_hour
+    assert request["system"] == [{"text": "Be helpful"}, one_hour]
+    assert request["messages"][-1]["content"][-1] == one_hour
+    assert not any("ttl is not supported" in str(warning.message) for warning in caught)
 
 
 def test_model_info_override_wins_over_openai_implicit_caching(bedrock_client):
@@ -4391,7 +5691,7 @@ def test_cache_strategy_auto_maps_to_anthropic_when_the_model_info_override_says
     _ = bedrock_client
 
     model = BedrockModel(
-        model_id="amazon.nova-pro-v1:0",
+        model_id="meta.llama4-maverick-17b-instruct-v1:0",
         cache_config=CacheConfig(strategy="auto"),
         model_info=ModelInfo(capabilities=ModelCapabilities(prompt_caching="cache_points")),
     )
@@ -4813,6 +6113,20 @@ def test_inject_cache_point_drops_an_honored_point_when_a_document_leads_the_mes
     assert tru_content == exp_content
 
 
+def test_inject_cache_point_places_no_fallback_after_a_point_dropped_behind_a_leading_document(bedrock_client):
+    """The blocks after a caller-placed point are per-call content, so no fallback point lands after them."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(strategy="auto"))
+    document = {"document": {"format": "csv", "name": "d", "source": {"bytes": b"x"}}}
+    cleaned_messages = [
+        {"role": "user", "content": [document, {"cachePoint": {"type": "default"}}, {"text": "per-call"}]}
+    ]
+
+    model._inject_cache_point(cleaned_messages)
+
+    assert cleaned_messages[0]["content"] == [document, {"text": "per-call"}]
+
+
 def test_inject_cache_point_adds_to_last_user(bedrock_client):
     """Test that _inject_cache_point adds cache point to last user message."""
     model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(strategy="auto"))
@@ -4876,7 +6190,7 @@ def test_inject_cache_point_with_tool_result_last_user(bedrock_client):
 
 def test_inject_cache_point_skipped_for_non_claude(bedrock_client):
     """Test that cache point injection is skipped for non-Claude models."""
-    model = BedrockModel(model_id="amazon.nova-pro-v1:0", cache_config=CacheConfig(strategy="auto"))
+    model = BedrockModel(model_id="meta.llama4-maverick-17b-instruct-v1:0", cache_config=CacheConfig(strategy="auto"))
 
     messages = [
         {"role": "user", "content": [{"text": "Hello"}]},
@@ -4934,8 +6248,8 @@ def test_inject_cache_point_strips_existing_cache_points(bedrock_client):
     assert "cachePoint" in cleaned_messages[2]["content"][-1]
 
 
-def test_inject_cache_point_before_non_pdf_document(bedrock_client):
-    """Test that cache point is inserted before non-PDF document blocks."""
+def test_inject_cache_point_before_a_trailing_non_pdf_document(bedrock_client):
+    """A cache point goes ahead of a trailing non-PDF document."""
     model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(strategy="auto"))
 
     cleaned_messages = [
@@ -4981,7 +6295,7 @@ def test_inject_cache_point_after_pdf_document(bedrock_client):
 
 
 def test_inject_cache_point_mixed_pdf_and_non_pdf_documents(bedrock_client):
-    """Test that cache point is inserted before the first non-PDF document in mixed content."""
+    """A cache point goes ahead of the trailing run of non-PDF documents, after any PDF."""
     model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(strategy="auto"))
 
     cleaned_messages = [
@@ -5005,7 +6319,7 @@ def test_inject_cache_point_mixed_pdf_and_non_pdf_documents(bedrock_client):
     ]
 
 
-def test_inject_cache_point_before_the_first_of_several_non_pdf_documents(bedrock_client):
+def test_inject_cache_point_before_a_trailing_run_of_non_pdf_documents(bedrock_client):
     """A cache point after any of them would be directly preceded by a document, which Bedrock rejects."""
     _ = bedrock_client
     model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(strategy="auto"))
@@ -5024,30 +6338,52 @@ def test_inject_cache_point_before_the_first_of_several_non_pdf_documents(bedroc
     ]
 
 
-def test_inject_cache_point_skipped_when_leading_non_pdf_document(bedrock_client):
-    """Test that no cache point is injected when a non-PDF document is the first block.
-
-    A leading cache point has no prefix to cache and Bedrock rejects it with a ValidationException,
-    so injection is skipped for that message.
-    """
+def test_inject_cache_point_after_text_that_follows_a_leading_non_pdf_document(bedrock_client):
+    """Bedrock rejects a cache point only directly after a non-PDF document, so the end of the message is legal."""
+    _ = bedrock_client
     model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(strategy="auto"))
+    document = {"document": {"format": "csv", "name": "data", "source": {"bytes": b"a,b,c"}}}
 
-    cleaned_messages = [
-        {
-            "role": "user",
-            "content": [
-                {"document": {"format": "csv", "name": "data", "source": {"bytes": b"a,b,c"}}},
-                {"text": "Analyze this file"},
-            ],
-        },
-    ]
+    cleaned_messages = [{"role": "user", "content": [document, {"text": "Analyze this file"}]}]
 
     model._inject_cache_point(cleaned_messages)
 
     assert cleaned_messages[0]["content"] == [
-        {"document": {"format": "csv", "name": "data", "source": {"bytes": b"a,b,c"}}},
+        document,
         {"text": "Analyze this file"},
+        {"cachePoint": {"type": "default"}},
     ]
+
+
+def test_inject_cache_point_after_text_that_follows_a_non_pdf_document(bedrock_client):
+    """A document earlier in the message does not hold the point back from the end."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(strategy="auto"))
+    document = {"document": {"format": "csv", "name": "data", "source": {"bytes": b"a,b,c"}}}
+
+    cleaned_messages = [{"role": "user", "content": [{"text": "Here is a file"}, document, {"text": "Analyze it"}]}]
+
+    model._inject_cache_point(cleaned_messages)
+
+    assert cleaned_messages[0]["content"] == [
+        {"text": "Here is a file"},
+        document,
+        {"text": "Analyze it"},
+        {"cachePoint": {"type": "default"}},
+    ]
+
+
+def test_inject_cache_point_skipped_when_the_message_holds_only_non_pdf_documents(bedrock_client):
+    """No position in the message has anything other than a non-PDF document directly ahead of it."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(strategy="auto"))
+    document = {"document": {"format": "csv", "name": "data", "source": {"bytes": b"a,b,c"}}}
+
+    cleaned_messages = [{"role": "user", "content": [document]}]
+
+    model._inject_cache_point(cleaned_messages)
+
+    assert cleaned_messages[0]["content"] == [document]
 
 
 def test_inject_cache_point_anthropic_strategy_skips_model_check(bedrock_client):
@@ -5324,6 +6660,7 @@ async def test_non_streaming_citations_with_missing_optional_fields(bedrock_clie
     assert "location" in citation
     # sourceContent should NOT be present since the source didn't have it
     assert "sourceContent" not in citation
+    assert "source" not in citation
 
 
 @pytest.mark.asyncio
@@ -5346,6 +6683,7 @@ async def test_non_streaming_citations_with_all_fields_present(bedrock_client, m
                                             "domain": "example.com",
                                         }
                                     },
+                                    "source": "https://example.com/shoes",
                                     "sourceContent": [{"text": "Nike is a leading brand"}],
                                 },
                             ],
@@ -5368,6 +6706,7 @@ async def test_non_streaming_citations_with_all_fields_present(bedrock_client, m
     citation = citation_deltas[0]["contentBlockDelta"]["delta"]["citation"]
     assert citation["title"] == "Top Shoe Brands"
     assert citation["location"] == {"web": {"url": "https://example.com/shoes", "domain": "example.com"}}
+    assert citation["source"] == "https://example.com/shoes"
     assert citation["sourceContent"] == [{"text": "Nike is a leading brand"}]
 
 
@@ -5919,7 +7258,7 @@ def test_format_request_tools_ttl_is_off_for_a_model_without_caching(bedrock_cli
     """tools_ttl only reaches the wire under an active anthropic strategy, matching the tools point rule."""
     _ = bedrock_client
     model = BedrockModel(
-        model_id="amazon.nova-pro-v1:0",
+        model_id="meta.llama4-maverick-17b-instruct-v1:0",
         cache_config=CacheConfig(strategy="auto", ttl="1h", tools_ttl=True),
     )
 
@@ -5966,7 +7305,7 @@ def test_format_request_auto_skips_tools_cache_point_for_a_model_without_caching
     _ = bedrock_client
     with pytest.warns(DeprecationWarning, match="cache_tools is deprecated"):
         model = BedrockModel(
-            model_id="amazon.nova-pro-v1:0",
+            model_id="meta.llama4-maverick-17b-instruct-v1:0",
             cache_config=CacheConfig(strategy="auto"),
             cache_tools=CacheToolsConfig(ttl="1h"),
         )
@@ -6350,7 +7689,7 @@ def test_format_request_auto_skips_system_cache_point_when_empty(bedrock_client,
 def test_format_request_auto_skips_system_cache_point_for_non_claude(bedrock_client, messages):
     """Auto mode does not inject a system cache point when the model has no auto strategy."""
     model = BedrockModel(
-        model_id="amazon.nova-pro-v1:0",
+        model_id="meta.llama4-maverick-17b-instruct-v1:0",
         cache_config=CacheConfig(strategy="auto"),
     )
 
@@ -6786,3 +8125,44 @@ async def test_stream_cancel_signal_consumes_detached_task_exception(bedrock_cli
     # The detached worker now fails; its exception must be consumed, not reported to the loop.
     await asyncio.sleep(0.2)
     assert not captured, f"detached task exception was not consumed: {captured}"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_stream_tags_claude_signed_and_redacted_reasoning(bedrock_client, alist, streaming):
+    tag = {"provider": "anthropic", "modelId": "us.anthropic.claude-test", "data": {}}
+    signed = {"reasoningText": {"text": "plan", "signature": "SIG"}}
+    redacted = {"redactedContent": b"opaque"}
+    if streaming:
+
+        def delta(index, reasoning):
+            return {"contentBlockDelta": {"contentBlockIndex": index, "delta": {"reasoningContent": reasoning}}}
+
+        events = [
+            {"messageStart": {"role": "assistant"}},
+            delta(0, {"text": "plan"}),
+            delta(0, {"signature": "SIG"}),
+            {"contentBlockStop": {"contentBlockIndex": 0}},
+            delta(1, {"redactedContent": b"opaque"}),
+            {"contentBlockStop": {"contentBlockIndex": 1}},
+        ]
+        bedrock_client.converse_stream.return_value = {"stream": [*events, {"messageStop": {"stopReason": "end_turn"}}]}
+    else:
+        bedrock_client.converse.return_value = {
+            "output": {
+                "message": {
+                    "role": "assistant",
+                    "content": [{"reasoningContent": signed}, {"reasoningContent": redacted}],
+                }
+            },
+            "stopReason": "end_turn",
+            "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+            "metrics": {"latencyMs": 1},
+        }
+    model = BedrockModel(model_id="us.anthropic.claude-test", streaming=streaming)
+
+    stream = strands.event_loop.streaming.process_stream(model.stream([{"role": "user", "content": [{"text": "go"}]}]))
+    message = (await alist(stream))[-1]["stop"][1]
+
+    reasoning = [block["reasoningContent"] for block in message["content"] if "reasoningContent" in block]
+    assert reasoning == [{**signed, "providerData": tag}, {**redacted, "providerData": tag}]

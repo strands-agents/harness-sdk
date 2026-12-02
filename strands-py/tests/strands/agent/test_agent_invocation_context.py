@@ -8,6 +8,7 @@ from strands.agent import ModelRetryStrategy
 from strands.agent.conversation_manager import NullConversationManager
 from strands.agent.invocation_context import (
     InvocationContext,
+    ModelUsage,
     _create_auxiliary_invocation_context,
     _create_invocation_context,
 )
@@ -396,6 +397,41 @@ async def test_invoke_async_records_usage_streamed_before_a_retried_failure(retr
 
 
 @pytest.mark.asyncio
+async def test_invoke_async_counts_usage_streamed_before_a_retried_failure_toward_token_limits():
+    model = _ThrottledAfterMetadataModel(
+        _usage(20, 30), [_tool_use("loop", "tu-1"), _text("done")], [_usage(5, 5), _usage(5, 5)]
+    )
+    agent = Agent(model=model, tools=[loop], retry_strategy=_no_delay_retry(), callback_handler=None)
+
+    result = await agent.invoke_async("go", limits={"total_tokens": 40})
+
+    assert result.stop_reason == "limit_total_tokens"
+    assert result.invocation_context.usage == {"turns_taken": 1, **_usage(25, 35)}
+
+
+async def _raise_after_the_call(context, next_fn):
+    async for event in next_fn(context):
+        yield event
+    raise RuntimeError("middleware failed")
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_meters_a_finished_call_whose_wrap_middleware_raises():
+    agent = Agent(
+        model=MockedModelProvider([_text("done")], [_usage(3, 4)]), retry_strategy=None, callback_handler=None
+    )
+    agent.add_middleware(InvokeModelStage.Wrap, _raise_after_the_call)
+    before_invocation = []
+    agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
+
+    with pytest.raises(RuntimeError, match="middleware failed"):
+        await agent.invoke_async("go")
+
+    assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
+    assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)
+
+
+@pytest.mark.asyncio
 async def test_invoke_async_meters_a_finished_call_whose_after_model_call_hook_raises():
     agent = Agent(model=MockedModelProvider([_text("done")], [_usage(3, 4)]), callback_handler=None)
     before_invocation = []
@@ -507,3 +543,53 @@ async def test_invoke_async_with_invocation_context_and_limits_runs_as_a_child_o
     assert seen[1] is second.invocation_context
     assert second.invocation_context.usage == {"turns_taken": 1, "inputTokens": 2, "outputTokens": 2, "totalTokens": 4}
     assert first.invocation_context.usage == {"turns_taken": 2, "inputTokens": 3, "outputTokens": 3, "totalTokens": 6}
+
+
+class _NamedModel(MockedModelProvider):
+    def __init__(self, model_id, agent_responses, usages):
+        super().__init__(agent_responses, usages)
+        self.model_id = model_id
+
+    def get_config(self):
+        return {"model_id": self.model_id}
+
+
+def _token_totals(usages):
+    return {key: sum(usage[key] for usage in usages) for key in ("inputTokens", "outputTokens", "totalTokens")}
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_records_usage_under_the_model_of_each_call_in_the_request():
+    contexts = {}
+
+    @tool(context=True)
+    async def relay(tool_context: ToolContext) -> str:
+        """Runs one sub-agent in the request, one with its own limits, and one as an auxiliary call."""
+        request = tool_context.invocation_context
+        shared = Agent(model=_NamedModel("small", [_text("shared")], [_usage(10, 1)]), callback_handler=None)
+        limited = Agent(model=_NamedModel("small", [_text("limited")], [_usage(20, 2)]), callback_handler=None)
+        auxiliary = Agent(model=MockedModelProvider([_text("auxiliary")], [_usage(40, 4)]), callback_handler=None)
+        await shared.invoke_async("go", invocation_context=request)
+        contexts["limited"] = (
+            await limited.invoke_async("go", invocation_context=request, limits={"turns": 3})
+        ).invocation_context
+        contexts["auxiliary"] = _create_auxiliary_invocation_context(request)
+        await auxiliary.invoke_async("go", invocation_context=contexts["auxiliary"])
+        return "ok"
+
+    parent_model = _NamedModel("main", [_tool_use("relay", "tu-1"), _text("done")], [_usage(100, 5), _usage(200, 6)])
+    parent = Agent(model=parent_model, tools=[relay], callback_handler=None)
+
+    contexts["request"] = (await parent.invoke_async("start")).invocation_context
+
+    assert contexts["request"].usage_by_model == [
+        ModelUsage(provider_name=None, model_id="main", usage=_usage(300, 11)),
+        ModelUsage(provider_name=None, model_id="small", usage=_usage(30, 3)),
+        ModelUsage(provider_name=None, model_id=None, usage=_usage(40, 4)),
+    ]
+    assert contexts["limited"].usage_by_model == [ModelUsage(provider_name=None, model_id="small", usage=_usage(20, 2))]
+    assert contexts["auxiliary"].usage_by_model == [ModelUsage(provider_name=None, model_id=None, usage=_usage(40, 4))]
+    for context in contexts.values():
+        tru_totals = _token_totals([record.usage for record in context.usage_by_model])
+        exp_totals = _token_totals([context.usage])
+        assert tru_totals == exp_totals
