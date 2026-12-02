@@ -497,6 +497,15 @@ describe('auto-optimize every N turns', () => {
     expect(draft.caseCount).toBe(cases)
   })
 
+  it('shouldCountThePromptsThatWaitForTheNextRunFromWhereTheLastOneStopped', async () => {
+    const { auto } = await counting(5)
+    await auto.markUsed({ 'c1/agent/agent': 6 })
+    const countNewPrompts = vi.fn(async (_used: UsedChatMessages) => 13)
+
+    expect(await auto.newPromptsWaiting({ countNewPrompts })).toBe(13)
+    expect(countNewPrompts).toHaveBeenCalledExactlyOnceWith({ 'c1/agent/agent': 6 })
+  })
+
   it('shouldWaitWhileAnOptimizationRunsOrItsEditsWaitAndThenStart', async () => {
     const { auto, state, run, turns } = await counting(5)
     state.busy = true

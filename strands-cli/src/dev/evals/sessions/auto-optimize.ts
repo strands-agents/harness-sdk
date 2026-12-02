@@ -321,6 +321,11 @@ export class EvalsAutoOptimize extends Store<AutoOptimizeActivity> {
     return { name: AUTO_OPTIMIZE_EXPERIMENT, path, caseCount: cases }
   }
 
+  /** The prompts since the last run, which the next run makes its experiment from. */
+  async newPromptsWaiting(history: Pick<EvalsSessionHistory, 'countNewPrompts'>): Promise<number> {
+    return history.countNewPrompts((await this.counted()).used ?? {})
+  }
+
   /** The chats so far count as used, so the first run takes only the turns after this. */
   async markUsed(used: UsedChatMessages): Promise<void> {
     await this.work

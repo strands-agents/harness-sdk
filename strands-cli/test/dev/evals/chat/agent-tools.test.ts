@@ -221,6 +221,7 @@ const fakeSessions = () => {
       status: vi.fn(async (): Promise<AutoOptimizeStatus> => ({ everyTurns: settings.autoOptimize, turnsSince: 3 })),
       settingChanged: vi.fn(async (): Promise<string | undefined> => undefined),
       everyTurns: vi.fn((): number => settings.autoOptimize),
+      newPromptsWaiting: vi.fn(async (_history: unknown): Promise<number> => 13),
       recipe: vi.fn(async (): Promise<AutoOptimizeRecipe | undefined> => recipe.saved),
       saveRecipe: vi.fn(
         async (flags: readonly string[], validate: (flags: readonly string[]) => void, decide?: readonly string[]) => {
@@ -1343,6 +1344,30 @@ describe('dev chat tool errors and states', () => {
           'Only you change them, with this tool: they are not in /settings. The line below the chat input shows what is on. The recipe is strands-dev/auto-optimize.json.',
       })
       expect(sessions.setSettings).not.toHaveBeenCalled()
+    })
+
+    it('shouldSayThatANewCadenceStartsTheCountAgainAndKeepsTheTurnsSinceTheLastRun', async () => {
+      const { call } = setup()
+      await call('strands_dev_auto_optimize', { everyTurns: 20 })
+
+      const changed = (await call('strands_dev_auto_optimize', { everyTurns: 10 })) as { cadenceChanged: string }
+      const same = await call('strands_dev_auto_optimize', { everyTurns: 10 })
+
+      expect(changed.cadenceChanged).toBe(
+        'Every 10 chat turns now. The count starts again at 0, so the next run starts after 10 more chat turns. ' +
+          'That run still uses the 13 chat turns since the last run, also those before this change. ' +
+          'Tell the developer this, and say chat turns, not chats.'
+      )
+      expect(same).not.toHaveProperty('cadenceChanged')
+    })
+
+    it('shouldSayNoTurnWaitsWhenNoneIsSinceTheLastRun', async () => {
+      const { call, sessions } = setup()
+      sessions.auto.newPromptsWaiting.mockResolvedValueOnce(0)
+
+      const changed = (await call('strands_dev_auto_optimize', { everyTurns: 30 })) as { cadenceChanged: string }
+
+      expect(changed.cadenceChanged).toContain('No chat turn waits for a run yet.')
     })
 
     it('shouldSaveTheFlagsTheDeveloperApprovedAsTheRecipeOfEveryAutomaticRun', async () => {

@@ -457,6 +457,19 @@ const autoOptimizeReport = async (sessions: Sessions, history: EvalsSessionHisto
   }
 }
 
+/** What a new cadence means, for the developer: the count starts again, and no turn since the last run is lost. */
+const cadenceReply = async (sessions: Sessions, history: EvalsSessionHistory, every: number): Promise<string> => {
+  const waiting = await sessions().auto.newPromptsWaiting(history)
+  const kept =
+    waiting === 0
+      ? 'No chat turn waits for a run yet.'
+      : `That run still uses the ${waiting} chat ${waiting === 1 ? 'turn' : 'turns'} since the last run, also those before this change.`
+  return (
+    `Every ${every} chat turns now. The count starts again at 0, so the next run starts after ${every} more chat turns. ` +
+    `${kept} Tell the developer this, and say chat turns, not chats.`
+  )
+}
+
 const backfillReply = async (
   sessions: Sessions,
   history: EvalsSessionHistory,
@@ -538,16 +551,22 @@ const autoOptimizeTool = (
         throw new Error('flags must be a list of strings, one argument per item.')
       await sessions().auto.saveRecipe(flags, validateAutoOptimizeFlags, decidedParts(input.decide))
     }
+    const before = sessions().settings()?.autoOptimize ?? 0
     if (cadence !== undefined || accept !== undefined)
       await sessions().setSettings({
         ...(cadence === undefined ? {} : { autoOptimize: cadence }),
         ...(accept === undefined ? {} : { autoAcceptOptimizationResults: accept }),
       })
     const stopped = await sessions().auto.settingChanged()
+    const changed =
+      cadence !== undefined && cadence > 0 && cadence !== before
+        ? await cadenceReply(sessions, history, cadence)
+        : undefined
     const backfill = flag(input, 'backfill')
     const backfilled = backfill === undefined ? undefined : await backfillReply(sessions, history, backfill, run)
     return reply({
       ...(await autoOptimizeReport(sessions, history)),
+      ...(changed ? { cadenceChanged: changed } : {}),
       ...(backfilled ? { backfill: backfilled } : {}),
       ...(stopped
         ? {
