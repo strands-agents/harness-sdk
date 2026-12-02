@@ -613,6 +613,13 @@ def _make_execute_tool_terminal(
             return
 
         span, tool_trace = _start_tool_telemetry(ctx, tracer, cycle_span, cycle_trace)
+        # Record interrupt resolutions now, before the tool is dispatched.
+        # The resolution was decided before this span opened (in the hook
+        # phase of this invocation), and the event must carry a time at or
+        # before the action it governs; recording it when the span ends
+        # would timestamp it after the tool has already run.
+        if ToolExecutor._is_agent(ctx.agent):
+            _trace_interrupt_resolutions(ctx, tracer, span)
         started_at = time.monotonic()
         result_event: ToolResultEvent | None = None
         try:
@@ -659,8 +666,6 @@ def _end_tool_telemetry(
     An interrupt or an abandoned stream leaves no result event.
     """
     result = result_event.tool_result if result_event is not None else None
-    if ToolExecutor._is_agent(ctx.agent):
-        _trace_interrupt_resolutions(ctx, tracer, span)
     tracer.end_tool_call_span(span, result, error=result_event.exception if result_event is not None else None)
     if ToolExecutor._is_agent(ctx.agent):
         if result is None:
