@@ -8,11 +8,13 @@ The event loop allows agents to:
 4. Manage recursive execution cycles
 """
 
+import asyncio
 import copy
 import logging
 import uuid
 import warnings
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry import trace as trace_api
@@ -638,6 +640,7 @@ async def _handle_model_execution(
             yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
             break
 
+        unmetered_calls = _UnmeteredCalls()
         try:
             # Estimate input tokens for the upcoming model call (non-fatal)
             projected_input_tokens: int | None = None
@@ -750,11 +753,16 @@ async def _handle_model_execution(
             async for event in agent._middleware_registry.invoke(
                 InvokeModelStage,
                 middleware_context,
-                _make_invoke_model_terminal(agent, cycle_span, tracer, model_state_snapshot, invocation_context),
+                _make_invoke_model_terminal(
+                    agent, cycle_span, tracer, model_state_snapshot, invocation_context, unmetered_calls
+                ),
             ):
                 if isinstance(event, ModelStopReason):
                     stop_event = event
                 yield event
+
+            # The chain's ModelStopReason is metered below; calls that failed on the way to it are metered here.
+            unmetered_calls.meter_failed(agent)
 
             if stop_event is None:
                 raise RuntimeError(
@@ -800,6 +808,8 @@ async def _handle_model_execution(
 
             # Check if hooks want to retry the model call
             if after_model_call_event.retry:
+                agent.event_loop_metrics.update_usage(usage)
+                agent.event_loop_metrics.update_metrics(metrics)
                 logger.debug(
                     "stop_reason=<%s>, retry_requested=<True> | hook requested model retry",
                     stop_reason,
@@ -810,6 +820,8 @@ async def _handle_model_execution(
             if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
                 empty_tool_use_attempts += 1
                 if empty_tool_use_attempts <= _MAX_EMPTY_TOOL_USE_RETRIES:
+                    agent.event_loop_metrics.update_usage(usage)
+                    agent.event_loop_metrics.update_metrics(metrics)
                     logger.warning(
                         "attempt=<%s> | tool_use stop with no toolUse blocks | retrying the model call",
                         empty_tool_use_attempts,
@@ -824,7 +836,11 @@ async def _handle_model_execution(
 
         except InterruptException:
             raise
+        except asyncio.CancelledError:
+            unmetered_calls.meter_all(agent)
+            raise
         except Exception as e:
+            unmetered_calls.meter_all(agent)
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
@@ -856,6 +872,8 @@ async def _handle_model_execution(
 
     # Raised outside the loop so the model call's except handler cannot fire a second AfterModelCallEvent.
     if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
+        agent.event_loop_metrics.update_usage(usage)
+        agent.event_loop_metrics.update_metrics(metrics)
         no_tool_error = ValueError(
             f'Model returned stop_reason "tool_use" but the response contains no toolUse block in '
             f"{empty_tool_use_attempts} attempts. The reply was discarded rather than reported as a completed turn."
@@ -871,11 +889,38 @@ async def _handle_model_execution(
         # Add the response message to the conversation
         await agent._append_messages(message, invocation_context=invocation_context)
 
+        # Update metrics
+        agent.event_loop_metrics.update_usage(usage)
+        agent.event_loop_metrics.update_metrics(metrics)
+
     except Exception as e:
         yield ForceStopEvent(reason=e)
         logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
         logger.debug("event loop cycle failed", exc_info=True)
         raise EventLoopException(e, invocation_state["request_state"]) from e
+
+
+@dataclass
+class _UnmeteredCalls:
+    """Usage of the model calls one pass of the middleware chain made, which the chain's result may not carry."""
+
+    failed: list[tuple[Usage, Metrics]] = field(default_factory=list)
+    finished: tuple[Usage, Metrics] | None = None
+
+    def meter_failed(self, agent: "Agent") -> None:
+        """Meter the calls that raised after reporting usage."""
+        for usage, metrics in self.failed:
+            agent.event_loop_metrics.update_usage(usage)
+            agent.event_loop_metrics.update_metrics(metrics)
+        self.failed.clear()
+
+    def meter_all(self, agent: "Agent") -> None:
+        """Meter every call, for a chain pass that raised and so has no result to meter."""
+        self.meter_failed(agent)
+        if self.finished is not None:
+            agent.event_loop_metrics.update_usage(self.finished[0])
+            agent.event_loop_metrics.update_metrics(self.finished[1])
+            self.finished = None
 
 
 def _structured_output_request(ctx: InvokeModelContext) -> "tuple[list[ToolSpec], type[BaseModel] | None]":
@@ -898,14 +943,15 @@ def _make_invoke_model_terminal(
     tracer: Tracer,
     model_state: dict[str, Any],
     invocation_context: InvocationContext,
+    unmetered_calls: _UnmeteredCalls,
 ) -> "Callable[[InvokeModelContext], AsyncGenerator[Any, None]]":
     """Create the terminal function for InvokeModelStage middleware.
 
     Streams against ``model_state`` (a snapshot owned by the caller) rather than
     ``agent._model_state`` directly, so middleware cannot influence model state. The
     caller writes this dict back to the agent after the chain completes successfully.
-    Each call that reaches the model adds the usage its stream reported to the agent's metrics, as
-    ``ModelProxy`` does to ``invocation_context``, even if it then raises; a middleware short-circuit adds nothing.
+    Each call adds the usage its stream reported to ``invocation_context``, even if it then raises, and
+    leaves it in ``unmetered_calls`` for the retry loop to meter.
     """
 
     async def terminal(ctx: InvokeModelContext) -> AsyncGenerator[Any, None]:
@@ -946,19 +992,17 @@ def _make_invoke_model_terminal(
                         streamed_metadata = event.chunk["metadata"]
                     elif isinstance(event, ModelStopReason):
                         streamed_metadata = None
-                        _, _, usage, metrics = event["stop"]
-                        agent.event_loop_metrics.update_usage(usage)
-                        agent.event_loop_metrics.update_metrics(metrics)
+                        unmetered_calls.finished = (event["stop"][2], event["stop"][3])
                     yield event
 
                 stop_reason, message, usage, metrics = event["stop"]
                 tracer.end_model_invoke_span(model_invoke_span, message, usage, metrics, stop_reason)
-            except Exception as e:
+            except (Exception, asyncio.CancelledError) as e:
                 # Usage the provider already reported is spent even though the call failed.
                 if streamed_metadata is not None:
-                    usage, metrics = extract_usage_metrics(streamed_metadata)
-                    agent.event_loop_metrics.update_usage(usage)
-                    agent.event_loop_metrics.update_metrics(metrics)
+                    unmetered_calls.failed.append(extract_usage_metrics(streamed_metadata))
+                if isinstance(e, asyncio.CancelledError):
+                    raise
                 tracer.end_span_with_error(model_invoke_span, str(e), e)
                 raise
 

@@ -1,5 +1,6 @@
 """Utilities for handling streaming responses from language models."""
 
+import asyncio
 import copy
 import json
 import logging
@@ -525,7 +526,7 @@ async def process_stream(
                 saw_metadata = True
             elif "redactContent" in chunk:
                 handle_redact_content(chunk["redactContent"], state)
-    except Exception:
+    except (Exception, asyncio.CancelledError):
         # Usage the provider already reported is spent even though the call failed.
         if saw_metadata:
             _record_usage(invocation_context, usage, model_key)

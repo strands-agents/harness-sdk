@@ -407,6 +407,9 @@ type ToolsExecutionResult = { message: Message; afterToolsEvent: AfterToolsEvent
 /** Model reached by the middleware terminal; empty when the chain short-circuits or fails before reaching it. */
 type InvokedModelRef = { model?: Model }
 
+/** Usage of the model calls one pass of the middleware chain made, which the chain's result may not carry. */
+type CallUsageRef = { failed: ModelMetadataEvent[]; finished?: ModelMetadataEvent | undefined }
+
 /** How a turn that ended without a tool call continues: retry with the structured output tool forced, or end. */
 type TextTurnOutcome = { retry: true } | { retry: false; stopReason: StopReason; structuredOutput?: JSONValue }
 
@@ -2572,18 +2575,22 @@ export class Agent implements LocalAgent, InvokableAgent {
       }
 
       const invokedModelRef: InvokedModelRef = {}
+      const callUsageRef: CallUsageRef = { failed: [] }
       try {
         const result = yield* this._invokeModelWithMiddleware(
           invocationState,
           invocationContext,
           selectedModel,
           invokedModelRef,
+          callUsageRef,
           toolChoice,
           projectedInputTokens,
           structuredOutputSchema
         )
         const routedModel = this._modelRouter?.getRoutedModel(this, invocationState) ?? selectedModel
         const model = invokedModelRef.model ?? selectedModel
+
+        this._meterCalls(callUsageRef, result)
 
         yield new ModelMessageEvent({
           invocationContext,
@@ -2620,6 +2627,7 @@ export class Agent implements LocalAgent, InvokableAgent {
 
         return result
       } catch (error) {
+        this._meterCalls(callUsageRef)
         const routedModel = this._modelRouter?.getRoutedModel(this, invocationState) ?? selectedModel
         // A failure before the terminal ran (e.g. in input middleware) is attributed to the routed model.
         const failedModel = invokedModelRef.model ?? routedModel
@@ -2649,6 +2657,16 @@ export class Agent implements LocalAgent, InvokableAgent {
     }
   }
 
+  /** Meters a middleware pass: its result plus the calls that failed, or every call that reached the model if it threw. */
+  private _meterCalls(calls: CallUsageRef, result?: StreamAggregatedResult): void {
+    const finished = result ? result.metadata : calls.finished
+    for (const metadata of [...calls.failed, finished]) {
+      this._meter.updateCycle(metadata)
+    }
+    calls.failed = []
+    calls.finished = undefined
+  }
+
   private _modelForAttempt(invocationState: InvocationState): Model {
     return this._modelRouter?.getRoutedModel(this, invocationState) ?? this.model
   }
@@ -2667,6 +2685,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    * @param invocationState - Per-invocation state shared across hooks and tools
    * @param selectedModel - Model the chain starts with; middleware may replace it
    * @param invokedModelRef - Slot filled with the model the terminal actually invoked
+   * @param callUsageRef - Slot filled with the usage of each call the terminal made
    * @param toolChoice - Optional tool choice to force specific tool usage
    * @param projectedInputTokens - Estimated input token count for this call
    * @param structuredOutputSchema - Schema the call must produce, passed on the structured output retry
@@ -2677,6 +2696,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     invocationContext: InvocationContextImpl,
     selectedModel: Model,
     invokedModelRef: InvokedModelRef,
+    callUsageRef: CallUsageRef,
     toolChoice?: ToolChoice,
     projectedInputTokens?: number,
     structuredOutputSchema?: z.ZodSchema
@@ -2737,7 +2757,8 @@ export class Agent implements LocalAgent, InvokableAgent {
             ctx.messages as Message[],
             streamOptions,
             ctx.invocationState,
-            invocationContext
+            invocationContext,
+            callUsageRef
           )
           let iterResult = await gen.next()
           while (!iterResult.done) {
@@ -2792,7 +2813,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    * These are separate event classes because they represent different granularities
    * (partial deltas vs finished blocks). Both are yielded in the stream and hookable.
    *
-   * Every call that reaches the model adds the usage it reported to the agent's metrics, even if it then throws.
+   * Each call leaves the usage it reported in `callUsageRef` for the agent loop to meter, even if it then throws.
    *
    * @param model - Model selected for this call
    * @param messages - Messages to send to the model
@@ -2804,7 +2825,8 @@ export class Agent implements LocalAgent, InvokableAgent {
     messages: Message[],
     streamOptions: StreamOptions,
     invocationState: InvocationState,
-    invocationContext: InvocationContextImpl
+    invocationContext: InvocationContextImpl,
+    callUsageRef: CallUsageRef
   ): AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> {
     messages = fillEmptyAssistantMessages(normalizeToolUseNames(messages))
     const proxy = new ModelProxy(model, this)
@@ -2832,14 +2854,16 @@ export class Agent implements LocalAgent, InvokableAgent {
       }
 
       // result.done is true, result.value contains the return value
-      this._meter.updateCycle(result.value.metadata)
+      callUsageRef.finished = result.value.metadata
       return result.value
     } catch (error) {
       if (error instanceof CancelledError) {
         // Hands the cancellation to the proxy, which counts the usage already reported and closes the model stream.
         await streamGenerator.throw(error).catch(() => {})
       }
-      this._meter.updateCycle(streamedMetadata)
+      if (streamedMetadata !== undefined) {
+        callUsageRef.failed.push(streamedMetadata)
+      }
       // Provider transports typically surface cancellation as AbortError.
       // Preserve the Agent cancellation contract when the shared signal fired.
       this._throwIfCancelled()

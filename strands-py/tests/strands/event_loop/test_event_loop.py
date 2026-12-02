@@ -784,7 +784,7 @@ async def test_post_stream_exception_logs_exception_type_without_traceback(
 ):
     """A failure while finalizing a completed stream logs the type at ERROR and the traceback at DEBUG.
 
-    This exercises the post-stream handler (the message-append block) rather than the
+    This exercises the post-stream handler (the metrics/message-append block) rather than the
     model-invocation handler, so both cycle-failure log sites share the same payload-free behavior.
     """
     model.stream.return_value = agenerator(
@@ -793,7 +793,7 @@ async def test_post_stream_exception_logs_exception_type_without_traceback(
             {"contentBlockStop": {}},
         ]
     )
-    agent._append_messages = AsyncMock(side_effect=ValueError("Invalid error presented"))
+    agent.event_loop_metrics.update_metrics = MagicMock(side_effect=ValueError("Invalid error presented"))
 
     with caplog.at_level("DEBUG", logger="strands.event_loop.event_loop"):
         with pytest.raises(EventLoopException):

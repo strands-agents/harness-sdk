@@ -1,5 +1,7 @@
 """Tests for request-wide limits and usage accounting via ``InvocationContext``."""
 
+import asyncio
+
 import pytest
 from pydantic import BaseModel
 
@@ -21,6 +23,7 @@ from strands.hooks import (
 )
 from strands.middleware.stages import InvokeModelStage
 from strands.tools.executors import SequentialToolExecutor
+from strands.types._events import ModelStopReason
 from strands.types.exceptions import ModelThrottledException
 from strands.types.tools import ToolContext
 from tests.fixtures.mocked_model_provider import MockedModelProvider
@@ -409,6 +412,22 @@ async def test_invoke_async_counts_usage_streamed_before_a_retried_failure_towar
     assert result.invocation_context.usage == {"turns_taken": 1, **_usage(25, 35)}
 
 
+@pytest.mark.asyncio
+async def test_invoke_async_meters_a_middleware_short_circuit_that_the_request_does_not_count():
+    async def short_circuit(context, next_fn):
+        yield ModelStopReason(
+            stop_reason="end_turn", message=_text("cached"), usage=_usage(5, 6), metrics={"latencyMs": 0}
+        )
+
+    agent = Agent(model=MockedModelProvider([]), callback_handler=None)
+    agent.add_middleware(InvokeModelStage.Wrap, short_circuit)
+
+    result = await agent.invoke_async("go")
+
+    assert result.invocation_context.usage == {"turns_taken": 1, **_usage(0, 0)}
+    assert result.metrics.accumulated_usage == _usage(5, 6)
+
+
 async def _raise_after_the_call(context, next_fn):
     async for event in next_fn(context):
         yield event
@@ -426,6 +445,27 @@ async def test_invoke_async_meters_a_finished_call_whose_wrap_middleware_raises(
 
     with pytest.raises(RuntimeError, match="middleware failed"):
         await agent.invoke_async("go")
+
+    assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
+    assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)
+
+
+class _HangsAfterMetadataModel(MockedModelProvider):
+    """Streams a metadata chunk, then waits until its task is cancelled."""
+
+    async def stream(self, *args, **kwargs):
+        yield {"metadata": {"usage": _usage(3, 4), "metrics": {"latencyMs": 0}}}
+        await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_records_usage_streamed_before_the_task_is_cancelled():
+    agent = Agent(model=_HangsAfterMetadataModel([]), callback_handler=None)
+    before_invocation = []
+    agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(agent.invoke_async("go"), timeout=0.1)
 
     assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
     assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)

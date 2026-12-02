@@ -16,7 +16,7 @@ import { Message, TextBlock } from '../../types/messages.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 import { ModelThrottledError } from '../../errors.js'
 import { InvokeModelStage } from '../../middleware/index.js'
-import { accumulateUsage } from '../../models/streaming.js'
+import { accumulateUsage, ModelMetadataEvent } from '../../models/streaming.js'
 import { ConstantBackoff } from '../../retry/backoff-strategy.js'
 import { DefaultModelRetryStrategy } from '../../retry/default-model-retry-strategy.js'
 
@@ -201,6 +201,31 @@ describe('Agent request-wide limits', () => {
     expect({ stopReason: result.stopReason, usage: result.invocationContext?.usage }).toEqual({
       stopReason: 'limitTotalTokens',
       usage: { turnsTaken: 1, inputTokens: 25, outputTokens: 35, totalTokens: 60 },
+    })
+  })
+
+  it("meters a middleware short-circuit's usage, which the request does not count", async () => {
+    const usage = { inputTokens: 5, outputTokens: 6, totalTokens: 11 }
+    const agent = new Agent({ model: new MockMessageModel(), printer: false })
+    agent.addMiddleware(
+      InvokeModelStage,
+      // eslint-disable-next-line require-yield
+      async function* () {
+        return {
+          result: {
+            message: new Message({ role: 'assistant', content: [new TextBlock('cached')] }),
+            stopReason: 'endTurn' as const,
+            metadata: new ModelMetadataEvent({ type: 'modelMetadataEvent', usage }),
+          },
+        }
+      }
+    )
+
+    const result = await agent.invoke('go')
+
+    expect({ requestUsage: result.invocationContext?.usage, agentUsage: result.metrics?.accumulatedUsage }).toEqual({
+      requestUsage: { turnsTaken: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      agentUsage: usage,
     })
   })
 
