@@ -272,12 +272,21 @@ mod constructor {
 
     #[test]
     fn throws_error_when_no_api_key_is_available() {
-        let env = |name: &str| (name == "ANTHROPIC_API_KEY").then(String::new);
+        let env = |name: &str| (name == "ANTHROPIC_API_KEY" || name == "ANTHROPIC_AUTH_TOKEN").then(String::new);
         let error = constructing(|| AnthropicModel::with_env(AnthropicModelOptions::default(), &env)).unwrap_err();
         assert!(
             error.to_string().starts_with("Anthropic API key is required"),
             "{error}"
         );
+        assert!(error.to_string().contains("ANTHROPIC_AUTH_TOKEN"), "{error}");
+    }
+
+    #[test]
+    fn accepts_a_bearer_token_without_an_api_key() {
+        let options = AnthropicModelOptions::builder().auth_token("token").build_options();
+        assert!(constructing(|| AnthropicModel::with_env(options, &|_| None)).is_ok());
+        let env = |name: &str| (name == "ANTHROPIC_AUTH_TOKEN").then(|| "token-from-env".to_owned());
+        assert!(constructing(|| AnthropicModel::with_env(AnthropicModelOptions::default(), &env)).is_ok());
     }
 
     fn construction_logs(options: AnthropicModelOptions) -> String {

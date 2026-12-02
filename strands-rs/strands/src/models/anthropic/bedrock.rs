@@ -104,6 +104,11 @@ impl AnthropicModel {
         bedrock_config: AnthropicBedrockConfig,
         env: &dyn Fn(&str) -> Option<String>,
     ) -> Result<Self> {
+        if options.auth_token.as_ref().is_some_and(|token| !token.is_empty()) {
+            return Err(Error::other(
+                "auth_token is not used on Bedrock: set AnthropicBedrockConfig::api_key for an Amazon Bedrock API key",
+            ));
+        }
         let (config, api_key, client_config) = options.into_parts();
         validate_bedrock_client_options(api_key.as_deref(), &client_config)?;
         let config = prepare_config(config)?;
@@ -375,6 +380,10 @@ mod tests {
             let error = AnthropicModel::bedrock_with_env(options, AnthropicBedrockConfig::default(), &env).unwrap_err();
             assert!(error.to_string().contains(expected), "{error}");
         };
+        reject(
+            AnthropicModel::builder().auth_token("token").build_options(),
+            "auth_token is not used on Bedrock",
+        );
         reject(
             AnthropicModel::builder().api_key("key").build_options(),
             "api_key is not used on Bedrock",
