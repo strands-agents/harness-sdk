@@ -230,7 +230,7 @@ describe('Agent request-wide limits', () => {
     })
   })
 
-  it('counts nothing for a call cancelled after its metadata event, in the request or the metrics', async () => {
+  it('counts the usage of a call cancelled after its metadata event, in the request and the metrics', async () => {
     const usage = { inputTokens: 3, outputTokens: 4, totalTokens: 7 }
     const agent = new Agent({
       model: new TestModelProvider(async function* () {
@@ -259,8 +259,8 @@ describe('Agent request-wide limits', () => {
       agentUsage: agent.metrics.accumulatedUsage,
     }).toEqual({
       stopReason: 'cancelled',
-      requestUsage: { turnsTaken: 1, inputTokens: 0, outputTokens: 0, totalTokens: 0 },
-      agentUsage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      requestUsage: { turnsTaken: 1, ...usage },
+      agentUsage: usage,
     })
   })
 

@@ -2835,10 +2835,11 @@ export class Agent implements LocalAgent, InvokableAgent {
       this._meter.updateCycle(result.value.metadata)
       return result.value
     } catch (error) {
-      // An in-loop cancellation abandons the proxy without counting its usage, so the meter skips it too.
-      if (!(error instanceof CancelledError)) {
-        this._meter.updateCycle(streamedMetadata)
+      if (error instanceof CancelledError) {
+        // Hands the cancellation to the proxy, which counts the usage already reported and closes the model stream.
+        await streamGenerator.throw(error).catch(() => {})
       }
+      this._meter.updateCycle(streamedMetadata)
       // Provider transports typically surface cancellation as AbortError.
       // Preserve the Agent cancellation contract when the shared signal fired.
       this._throwIfCancelled()

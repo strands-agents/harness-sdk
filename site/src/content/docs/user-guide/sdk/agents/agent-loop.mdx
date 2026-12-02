@@ -442,9 +442,9 @@ cached turn uses as much of the limit as an uncached one. The
 limit caps tokens, not cost. To send less on each turn instead,
 see [context management](../context-management.mdx).
 
-In Python and TypeScript, a model call that fails after reporting
-its usage, such as one throttled and then retried, still counts
-toward the token limits.
+In Python and TypeScript, a model call that fails or is cancelled
+after reporting its usage still counts toward the token limits,
+even when the call is then retried.
 
 When multiple caps trip simultaneously, the reported stop reason
 follows priority order: turns, then total tokens, then output
