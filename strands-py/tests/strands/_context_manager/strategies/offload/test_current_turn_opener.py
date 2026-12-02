@@ -413,8 +413,7 @@ class TestEmergencyTruncateKeepsTheCurrentRequest:
 
         assert messages == before
         assert [record.getMessage() for record in caplog.records] == [
-            "opener_index=<2> | nothing is left to remove besides the current request, the last message and earlier "
-            "placeholders | keeping the request"
+            "opener_index=<2> | cannot reduce context without removing the current request, keeping it"
         ]
 
 

@@ -397,8 +397,7 @@ class EmergencyTruncateStrategy:
             return True
         if context.overflow and opener is not None:
             logger.warning(
-                "opener_index=<%s> | nothing is left to remove besides the current request, the last message"
-                " and earlier placeholders | keeping the request",
+                "opener_index=<%s> | cannot reduce context without removing the current request, keeping it",
                 opener,
             )
         return False
@@ -456,7 +455,7 @@ def _is_request(message: Message) -> bool:
 
 
 def is_turn_opener(message: Message) -> bool:
-    """Whether ``message`` is a user message marked as the opener of a turn."""
+    """Whether ``message`` is marked as the opener of a turn."""
     metadata = message.get("metadata") or {}
     return (metadata.get("custom") or {}).get(TURN_OPENER_KEY) is True
 

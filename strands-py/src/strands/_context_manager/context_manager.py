@@ -61,12 +61,6 @@ ContextManagerStrategy = Literal["auto", "agentic"]
 """
 
 
-def _mark_turn_opener(event: BeforeInvocationEvent) -> None:
-    """Mark the prompt before it joins the history, so the strategies can keep the request the turn works on."""
-    if event.messages:
-        event.messages = mark_turn_opener(event.messages)
-
-
 class ContextManager(Plugin):
     """Manages context reduction for an agent's conversation.
 
@@ -311,8 +305,13 @@ class ContextManager(Plugin):
             if init is not None:
                 _init_strategy(init, agent, self._archive)
 
+        def _on_before_invocation(event: BeforeInvocationEvent) -> None:
+            # Mark the prompt before it joins the history, so the strategies can keep the request the turn works on.
+            if event.messages:
+                event.messages = mark_turn_opener(event.messages)
+
         # Last, so a later hook that rebuilds the prompt does not drop the mark.
-        agent.hooks.add_callback(BeforeInvocationEvent, _mark_turn_opener, order=HookOrder.SDK_LAST)
+        agent.hooks.add_callback(BeforeInvocationEvent, _on_before_invocation, order=HookOrder.SDK_LAST)
 
         async def _on_before_model_call(event: BeforeModelCallEvent) -> None:
             await self._run_strategies(
