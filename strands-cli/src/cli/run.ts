@@ -255,9 +255,7 @@ async function runInteractive(
   suppliedConfig?: CliConfigStore
 ): Promise<void> {
   try {
-    await import('../terminal/ink.js')
-    // React's development timing buffer retains rendered props in Node. Load the production UI
-    // without changing the environment inherited by tools and user commands.
+    // Avoid React's development instrumentation on streaming renders without changing the environment of tools.
     const nodeEnvironment = process.env.NODE_ENV
     try {
       process.env.NODE_ENV = 'production'

@@ -265,7 +265,12 @@ export function PanelSection({
       borderDimColor={!focused}
     >
       {header || meta ? (
-        <PanelSectionHeader gap>
+        <PanelSectionHeader
+          gap={
+            height === undefined ||
+            height > PANEL_SECTION_BORDER_ROWS + PANEL_SECTION_HEADER_HEIGHT + PANEL_SECTION_HEADER_GAP
+          }
+        >
           {header}
           {meta ? (
             <Box flexShrink={0} marginLeft={1}>

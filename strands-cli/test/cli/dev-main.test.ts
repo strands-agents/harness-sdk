@@ -13,7 +13,6 @@ import * as search from '../../src/dev/search.js'
 import type { runInkChat } from '../../src/ui/run.js'
 
 const ui = vi.hoisted(() => ({ run: vi.fn(), typescript: vi.fn() }))
-vi.mock('../../src/terminal/ink.js', () => ({}))
 vi.mock('../../src/ui/run.js', () => ({ runInkChat: ui.run }))
 vi.mock('../../src/ui/chat/runtime.js', () => ({ createTypescriptChat: ui.typescript }))
 const { main } = await import('../../src/cli/run.js')

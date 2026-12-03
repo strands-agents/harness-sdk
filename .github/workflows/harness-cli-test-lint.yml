@@ -96,8 +96,23 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Verify the pinned Ink artifact
+        if: runner.os == 'Linux'
+        run: |
+          npm run build:ink
+          git diff --exit-code -- vendor/ink/ink-8.0.0-strands.2.tgz
+
       - name: Build
         run: npm run build
+
+      - name: Test Ink compatibility on older supported Node versions
+        if: runner.os == 'Linux'
+        run: |
+          for version in 22.12.0 22.15.0 24.0.0 25.0.0; do
+            for order in before after; do
+              npm exec --yes --package="node@$version" -- node test/fixtures/ink-loader-probe.mjs "$order"
+            done
+          done
 
       - name: Prepare the pinned strands-agents-evals for the evals agent tests
         if: ${{ !matrix.shard }}

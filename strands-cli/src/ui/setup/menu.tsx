@@ -221,7 +221,7 @@ export function SetupProgress({
   const target = Math.max(0, Math.min(1, current / Math.max(1, total)))
   const progressRef = useRef(target)
   const [progress, setProgress] = useState(target)
-  const enabled = animate && stdout.isTTY
+  const enabled = animate && 'isTTY' in stdout && stdout.isTTY === true
 
   useEffect(() => {
     if (!enabled) {
