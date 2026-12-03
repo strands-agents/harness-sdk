@@ -1003,12 +1003,22 @@ describe('resolveWebFetchModel', () => {
     expect(model.getConfig().modelId).toBe('global.anthropic.claude-haiku-4-5-20251001-v1:0')
   })
 
+  it.each([
+    ['bedrock/amazon.nova-2-lite-v1:0', 'amazon.nova-lite-v1:0'],
+    ['bedrock/us.amazon.nova-pro-v1:0', 'amazon.nova-lite-v1:0'],
+    ['bedrock/mistral.mistral-large-2407-v1:0', 'mistral.mistral-small-2402-v1:0'],
+  ])('maps %s to the small regional summarizer %s', async (main, small) => {
+    const model = await resolveWebFetchModel(main, undefined)
+    expect(model).toBeInstanceOf(BedrockModel)
+    expect(model.getConfig().modelId).toBe(small)
+  })
+
   it('reuses the main model and warns for a bedrock family with no mapped summarizer', async () => {
     const warn = vi.fn()
     configureLogging({ debug: () => {}, info: () => {}, warn, error: () => {} })
-    const model = await resolveWebFetchModel('bedrock/amazon.nova-pro-v1:0', undefined)
+    const model = await resolveWebFetchModel('bedrock/meta.llama3-3-70b-instruct-v1:0', undefined)
     expect(model).toBeInstanceOf(BedrockModel)
-    expect(model.getConfig().modelId).toBe('amazon.nova-pro-v1:0')
+    expect(model.getConfig().modelId).toBe('meta.llama3-3-70b-instruct-v1:0')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('no small web_fetch summarizer is mapped'))
   })
 
