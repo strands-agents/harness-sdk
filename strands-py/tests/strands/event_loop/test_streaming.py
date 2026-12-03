@@ -1300,13 +1300,23 @@ async def test_process_stream_adds_the_call_usage_to_the_invocation_context(agen
 
 
 @pytest.mark.asyncio
-async def test_process_stream_adds_the_usage_when_the_consumer_stops_at_the_stop_event(agenerator):
+@pytest.mark.parametrize(
+    ("stop_at", "cancel"),
+    [("metadata", False), ("stop", False), ("stop", True)],
+    ids=["on-metadata", "on-stop", "on-cancelled-stop"],
+)
+async def test_process_stream_adds_the_usage_once_when_the_consumer_stops(agenerator, stop_at, cancel):
     invocation_context = _create_invocation_context()
-    response = [{"messageStart": {"role": "assistant"}}, {"messageStop": {"stopReason": "end_turn"}}, _USAGE_METADATA]
-    stream = strands.event_loop.streaming.process_stream(agenerator(response), invocation_context=invocation_context)
+    cancel_signal = threading.Event()
+    response = [{"messageStart": {"role": "assistant"}}, _USAGE_METADATA, {"messageStop": {"stopReason": "end_turn"}}]
+    stream = strands.event_loop.streaming.process_stream(
+        agenerator(response), cancel_signal=cancel_signal, invocation_context=invocation_context
+    )
 
     async for event in stream:
-        if "stop" in event:
+        if cancel and "metadata" in event.get("event", {}):
+            cancel_signal.set()
+        if stop_at in event or stop_at in event.get("event", {}):
             break
     await stream.aclose()
 

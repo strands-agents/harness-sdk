@@ -23,6 +23,7 @@ from strands.hooks import (
 )
 from strands.middleware.stages import InvokeModelStage
 from strands.tools.executors import SequentialToolExecutor
+from strands.types._events import ModelStopReason
 from strands.types.exceptions import ModelThrottledException
 from strands.types.tools import ToolContext
 from tests.fixtures.mocked_model_provider import MockedModelProvider
@@ -411,25 +412,28 @@ async def test_invoke_async_counts_usage_streamed_before_a_retried_failure_towar
     assert result.invocation_context.usage == {"turns_taken": 1, **_usage(25, 35)}
 
 
-async def _raise_after_the_call(context, next_fn):
+async def _hold_the_result_and_raise(context, next_fn):
     async for event in next_fn(context):
-        yield event
+        if not isinstance(event, ModelStopReason):
+            yield event
     raise RuntimeError("failed after the call")
 
 
-def _raise_after_model_call(_event):
+def _raise_after_the_call(_result_or_event):
     raise RuntimeError("failed after the call")
 
 
 @pytest.mark.asyncio
-@pytest.mark.parametrize("raise_in", ["wrap_middleware", "after_model_call_hook"])
+@pytest.mark.parametrize("raise_in", ["wrap_middleware", "output_handler", "after_model_call_hook"])
 async def test_invoke_async_meters_a_finished_call_when_a_later_step_raises(raise_in):
     model = MockedModelProvider([_text("done")], [_usage(3, 4)])
     agent = Agent(model=model, retry_strategy=None, callback_handler=None)
     if raise_in == "wrap_middleware":
-        agent.add_middleware(InvokeModelStage.Wrap, _raise_after_the_call)
+        agent.add_middleware(InvokeModelStage.Wrap, _hold_the_result_and_raise)
+    elif raise_in == "output_handler":
+        agent.add_middleware(InvokeModelStage.Output, _raise_after_the_call)
     else:
-        agent.hooks.add_callback(AfterModelCallEvent, _raise_after_model_call)
+        agent.hooks.add_callback(AfterModelCallEvent, _raise_after_the_call)
     before_invocation = []
     agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
 

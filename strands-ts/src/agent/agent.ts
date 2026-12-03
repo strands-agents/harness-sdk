@@ -2818,14 +2818,15 @@ export class Agent implements LocalAgent, InvokableAgent {
       let result = await streamGenerator.next()
 
       while (!result.done) {
+        const event = result.value
+        // Captured before the cancel check: the proxy has already counted this event's usage in the request.
+        if (isModelStreamEvent(event) && event.type === 'modelMetadataEvent') {
+          streamedMetadata = event
+        }
+
         this._throwIfCancelled()
 
-        const event = result.value
-
         if (isModelStreamEvent(event)) {
-          if (event.type === 'modelMetadataEvent') {
-            streamedMetadata = event
-          }
           // ModelStreamEvent: wrap in ModelStreamUpdateEvent
           yield new ModelStreamUpdateEvent({ agent: this, invocationContext, event, invocationState })
         } else {

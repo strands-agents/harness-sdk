@@ -230,39 +230,42 @@ describe('Agent request-wide limits', () => {
     })
   })
 
-  it('counts the usage of a call cancelled after its metadata event, in the request and the metrics', async () => {
-    const usage = { inputTokens: 3, outputTokens: 4, totalTokens: 7 }
-    const agent = new Agent({
-      model: new TestModelProvider(async function* () {
-        yield { type: 'modelMessageStartEvent', role: 'assistant' }
-        yield { type: 'modelMetadataEvent', usage }
-        yield { type: 'modelContentBlockStartEvent' }
-        yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'late' } }
-        yield { type: 'modelContentBlockStopEvent' }
-        yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
-      }),
-      printer: false,
-    })
+  it.each(['modelMessageStartEvent', 'modelMetadataEvent'])(
+    'counts the usage of a call cancelled on its %s, in the request and the metrics',
+    async (cancelOn) => {
+      const usage = { inputTokens: 3, outputTokens: 4, totalTokens: 7 }
+      const agent = new Agent({
+        model: new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          yield { type: 'modelMetadataEvent', usage }
+          yield { type: 'modelContentBlockStartEvent' }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'late' } }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+        }),
+        printer: false,
+      })
 
-    const stream = agent.stream('go')
-    let next = await stream.next()
-    while (!next.done) {
-      if (next.value.type === 'modelStreamUpdateEvent' && next.value.event.type === 'modelMetadataEvent') {
-        agent.cancel()
+      const stream = agent.stream('go')
+      let next = await stream.next()
+      while (!next.done) {
+        if (next.value.type === 'modelStreamUpdateEvent' && next.value.event.type === cancelOn) {
+          agent.cancel()
+        }
+        next = await stream.next()
       }
-      next = await stream.next()
-    }
 
-    expect({
-      stopReason: next.value.stopReason,
-      requestUsage: next.value.invocationContext?.usage,
-      agentUsage: agent.metrics.accumulatedUsage,
-    }).toEqual({
-      stopReason: 'cancelled',
-      requestUsage: { turnsTaken: 1, ...usage },
-      agentUsage: usage,
-    })
-  })
+      expect({
+        stopReason: next.value.stopReason,
+        requestUsage: next.value.invocationContext?.usage,
+        agentUsage: agent.metrics.accumulatedUsage,
+      }).toEqual({
+        stopReason: 'cancelled',
+        requestUsage: { turnsTaken: 1, ...usage },
+        agentUsage: usage,
+      })
+    }
+  )
 
   it("continues a previous call's limits and usage when passed its invocation context", async () => {
     const model = new MockMessageModel()
