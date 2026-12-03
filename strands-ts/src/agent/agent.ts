@@ -401,8 +401,8 @@ const DEFAULT_AGENT_NAME = 'Strands Agent'
 /** Default identifier assigned to agents when none is provided. */
 const DEFAULT_AGENT_ID = 'agent'
 
-/** Text stored in place of a response the model stopped on a refusal or content filter. */
-export const REFUSED_OUTPUT_PLACEHOLDER = '[Response stopped by a content filter. Partial output discarded.]'
+const refusedOutputPlaceholder = (stopReason: StopReason): string =>
+  `[This response was stopped by a safety filter (stop reason: ${stopReason}). Its partial output was removed from the conversation.]`
 
 const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['contentFiltered', 'refusal'])
 
@@ -2963,7 +2963,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     if (!REFUSAL_STOP_REASONS.has(modelResult.stopReason)) return modelResult.message
     return new Message({
       role: 'assistant',
-      content: [new TextBlock(REFUSED_OUTPUT_PLACEHOLDER)],
+      content: [new TextBlock(refusedOutputPlaceholder(modelResult.stopReason))],
       trackingId: modelResult.message.trackingId,
     })
   }

@@ -29,7 +29,6 @@ import {
 import type { InvokeOptions, MemoryStore } from '../../index.js'
 import { MemoryManager } from '../../index.js'
 import { AgentPrinter } from '../printer.js'
-import { REFUSED_OUTPUT_PLACEHOLDER } from '../agent.js'
 import {
   AfterInvocationEvent,
   AfterToolCallEvent,
@@ -2714,6 +2713,9 @@ describe('normalizeToolUseNames', () => {
   })
 
   describe('when the model stops on a refusal', () => {
+    const placeholder = (stopReason: string): string =>
+      `[This response was stopped by a safety filter (stop reason: ${stopReason}). Its partial output was removed from the conversation.]`
+
     it.each(['contentFiltered', 'refusal'] as const)(
       'should keep the partial %s output out of history and the next request',
       async (stopReason) => {
@@ -2734,13 +2736,13 @@ describe('normalizeToolUseNames', () => {
           stored: agent.messages[1]?.content,
           sameTurnId: agent.messages[1]?.trackingId === first.lastMessage.trackingId,
           sentPlaceholder: sentContent.some(
-            (block) => block.type === 'textBlock' && block.text === REFUSED_OUTPUT_PLACEHOLDER
+            (block) => block.type === 'textBlock' && block.text === placeholder(stopReason)
           ),
           sentPartial: sentContent.some((block) => block === partial || JSON.stringify(block).includes('half an ans')),
         }).toStrictEqual({
           stopReason,
           lastMessage: [partial, new TextBlock('half an ans')],
-          stored: [new TextBlock(REFUSED_OUTPUT_PLACEHOLDER)],
+          stored: [new TextBlock(placeholder(stopReason))],
           sameTurnId: true,
           sentPlaceholder: true,
           sentPartial: false,

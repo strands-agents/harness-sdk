@@ -198,8 +198,7 @@ pub mod vended_tools;
 pub use agent::{
     Agent, AgentAsTool, AgentAsToolOptions, AgentBuilder, AgentConfig, AgentResult, AgentStream, DirectToolCallOptions,
     InvocationContext, InvocationContextUsage, InvocationState, InvokeArgs, InvokeLimits, InvokeOptions, LocalAgent,
-    ModelSource, REFUSED_OUTPUT_PLACEHOLDER, RefusedCall, SnapshotField, SnapshotPreset, TakeSnapshotOptions,
-    ToolAgent, ToolHandle,
+    ModelSource, RefusedCall, SnapshotField, SnapshotPreset, TakeSnapshotOptions, ToolAgent, ToolHandle,
 };
 pub use async_trait::async_trait;
 pub use background_tasks::BackgroundTasksConfig;

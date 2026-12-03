@@ -25,7 +25,6 @@ from strands.agent._agent_as_tool import _AgentAsTool
 from strands.agent.conversation_manager.null_conversation_manager import NullConversationManager
 from strands.agent.conversation_manager.sliding_window_conversation_manager import SlidingWindowConversationManager
 from strands.agent.state import AgentState
-from strands.event_loop.event_loop import REFUSED_OUTPUT_PLACEHOLDER
 from strands.handlers.callback_handler import PrintingCallbackHandler, null_callback_handler
 from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent, MessageAddedEvent
 from strands.interrupt import Interrupt, PendingToolExecution
@@ -4455,7 +4454,12 @@ def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_req
     } == {
         "stop_reason": "content_filtered",
         "last_message": {"text": "half an ans"},
-        "stored": [{"text": REFUSED_OUTPUT_PLACEHOLDER}],
+        "stored": [
+            {
+                "text": "[This response was stopped by a safety filter (stop reason: content_filtered). "
+                "Its partial output was removed from the conversation.]"
+            }
+        ],
         "same_tracking_id": True,
         "sent_partial": False,
     }

@@ -54,8 +54,6 @@ use crate::types::{
 const CANCELLED_BY_USER: &str = "Cancelled by user";
 const INVALID_TOOL_NAME_PLACEHOLDER: &str = "INVALID_TOOL_NAME";
 pub(crate) const BLANK_TEXT_PLACEHOLDER: &str = "[blank text]";
-/// Text stored in place of a response the model stopped on a refusal or content filter.
-pub const REFUSED_OUTPUT_PLACEHOLDER: &str = "[Response stopped by a content filter. Partial output discarded.]";
 
 /// Why the loop stopped before producing a result.
 pub(crate) enum Halt {
@@ -1684,8 +1682,11 @@ fn without_refused_output(message: &Message, stop_reason: &StopReason) -> Messag
     if !matches!(stop_reason, StopReason::ContentFiltered | StopReason::Refusal) {
         return message.clone();
     }
-    Message::new(Role::Assistant, vec![ContentBlock::text(REFUSED_OUTPUT_PLACEHOLDER)])
-        .with_tracking_id(message.tracking_id())
+    let placeholder = format!(
+        "[This response was stopped by a safety filter (stop reason: {}). Its partial output was removed from the conversation.]",
+        stop_reason.as_str()
+    );
+    Message::new(Role::Assistant, vec![ContentBlock::text(placeholder)]).with_tracking_id(message.tracking_id())
 }
 
 #[cfg(test)]

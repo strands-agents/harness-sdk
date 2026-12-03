@@ -28,8 +28,8 @@ use strands::{
 };
 use strands::{
     Agent, AgentResult, AgentStreamEvent, ContentBlock, Error, InterruptResponse, InvokeArgs, InvokeLimits,
-    InvokeOptions, JsonValue, Message, Model, ModelStreamEvent, REFUSED_OUTPUT_PLACEHOLDER, Role, StopReason,
-    SystemPrompt, ToolResultBlock, ToolSource, Usage,
+    InvokeOptions, JsonValue, Message, Model, ModelStreamEvent, Role, StopReason, SystemPrompt, ToolResultBlock,
+    ToolSource, Usage,
 };
 
 #[tokio::test]
@@ -50,13 +50,17 @@ async fn keeps_refused_partial_output_out_of_history_and_the_next_request() {
         let first = agent.invoke("first").await.unwrap();
         agent.invoke("second").await.unwrap();
 
+        let placeholder = format!(
+            "[This response was stopped by a safety filter (stop reason: {}). Its partial output was removed from the conversation.]",
+            stop_reason.as_str()
+        );
         let sent = serde_json::to_string(&model.requests()[1].messages).unwrap();
         let stored = &agent.messages()[1];
         assert_eq!(first.stop_reason(), stop_reason);
         assert_eq!(first.last_message().content, partial);
-        assert_eq!(stored.text(), REFUSED_OUTPUT_PLACEHOLDER);
+        assert_eq!(stored.text(), placeholder);
         assert_eq!(stored.tracking_id(), first.last_message().tracking_id());
-        assert!(sent.contains(REFUSED_OUTPUT_PLACEHOLDER));
+        assert!(sent.contains(&placeholder));
         assert!(!sent.contains("half an ans") && !sent.contains("partial thought"));
     }
 }

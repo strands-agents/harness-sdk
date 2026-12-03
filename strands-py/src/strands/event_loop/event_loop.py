@@ -73,7 +73,10 @@ INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
 _MAX_EMPTY_TOOL_USE_RETRIES = 2
 
-REFUSED_OUTPUT_PLACEHOLDER = "[Response stopped by a content filter. Partial output discarded.]"
+_REFUSED_OUTPUT_PLACEHOLDER = (
+    "[This response was stopped by a safety filter (stop reason: {stop_reason}). "
+    "Its partial output was removed from the conversation.]"
+)
 
 
 def _has_tool_use_in_latest_message(messages: "Messages") -> bool:
@@ -897,7 +900,7 @@ def _without_refused_output(message: Message, stop_reason: StopReason) -> Messag
         return message
     return {
         "role": "assistant",
-        "content": [{"text": REFUSED_OUTPUT_PLACEHOLDER}],
+        "content": [{"text": _REFUSED_OUTPUT_PLACEHOLDER.format(stop_reason=stop_reason)}],
         "tracking_id": _ensure_tracking_id(message),
     }
 
