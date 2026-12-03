@@ -41,6 +41,8 @@ class TestGetContextWindowLimit:
     def test_known_bedrock_nova(self):
         assert get_context_window_limit("amazon.nova-pro-v1:0") == 300_000
         assert get_context_window_limit("amazon.nova-micro-v1:0") == 128_000
+        assert get_context_window_limit("amazon.ergo-1.0") == 1_048_568
+        assert get_context_window_limit("us.amazon.ergo-1.0") == 1_048_568
 
     def test_known_bedrock_zai(self):
         # GLM-5.3 resolves to its 1M window, not the 200K default (#5300).

@@ -51,6 +51,10 @@ jobs:
           path: samples-source
           persist-credentials: false
 
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
+
       # Releases must ship with their changelog: merge the open
       # "docs(changelog): sync release notes" PR first (see CHANGELOG-SYNC.md).
       - name: Check every release has a changelog entry

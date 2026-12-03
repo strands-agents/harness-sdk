@@ -66,6 +66,7 @@ const CUSTOM_ENDPOINT_VARS: Record<string, string | undefined> = {
 
 const BEDROCK_REGION_PREFIXES = ['global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.'] as const
 const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.gpt-6-', 'openai.gpt-6.'] as const
+const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-'] as const
 
 // Reasoning levels each provider's API accepts. `'off'` is the harness's spelling of a provider's
 // "none" where it has one (OpenAI, Bedrock GPT and Qwen) and omits the reasoning field elsewhere.
@@ -80,6 +81,7 @@ const BEDROCK_GPT_NO_NONE_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 const BEDROCK_GPT_OSS_LEVELS = ['low', 'medium', 'high'] as const
 const BEDROCK_QWEN_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const BEDROCK_XAI_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+const BEDROCK_ERGO_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const GOOGLE_LEVELS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 // Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
@@ -184,6 +186,9 @@ function bedrockLevels(modelId: string): readonly string[] {
   if (family.startsWith('xai.')) {
     return BEDROCK_XAI_LEVELS
   }
+  if (family.startsWith('amazon.ergo-')) {
+    return BEDROCK_ERGO_LEVELS
+  }
   return NO_THINKING_LEVELS
 }
 
@@ -213,6 +218,9 @@ function bedrockThinking(modelId: string, effort: string | null): JSONValue | un
   }
   if (family.startsWith('xai.')) {
     return { reasoning_effort: effort }
+  }
+  if (family.startsWith('amazon.ergo-')) {
+    return { reasoning: { effort } }
   }
   return undefined
 }
@@ -571,7 +579,8 @@ export async function supportsMedia(model: Model | ModelRouter | string | undefi
   }
   const [providerName, name] = splitProvider(model ?? DEFAULT_MODEL)
   if (providerName === 'bedrock') {
-    return !bedrockFamily(name).startsWith('openai.')
+    const family = bedrockFamily(name)
+    return !BEDROCK_TEXT_ONLY_FAMILIES.some((prefix) => family.startsWith(prefix))
   }
   return true
 }

@@ -553,7 +553,9 @@ describe.each(allProviders)('Agent with $name', ({ name, skip, createModel, mode
         tools: [calculatorTool],
       })
 
-      const { items, result } = await collectGenerator(agent.stream('What is 789 * 321?'))
+      const { items, result } = await collectGenerator(
+        agent.stream('Think step by step about how to work this out, then use the calculator tool: what is 789 * 321?')
+      )
 
       // Should have reasoning content deltas
       const reasoningDeltas = items.filter(

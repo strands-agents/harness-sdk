@@ -435,10 +435,15 @@ body:has(.cat-page) {
   background: color-mix(in srgb, var(--sl-color-accent) 14%, transparent);
   color: var(--cat-accent-text);
 }
-.cat-seg-btn[aria-pressed='false']:hover,
-.cat-seg-btn[aria-checked='false']:hover {
+.cat-seg-btn[aria-pressed='false']:not(:disabled):hover,
+.cat-seg-btn[aria-checked='false']:not(:disabled):hover {
   background: var(--docs-hover-bg);
   color: var(--sl-color-white);
+}
+.cat-seg-btn:disabled {
+  color: var(--sl-color-gray-3);
+  cursor: not-allowed;
+  opacity: 0.65;
 }
 
 /* Vertical divider between filter groups in the facet row (language / SDK |
