@@ -1,7 +1,6 @@
 name: friendliai
 description: FriendliAI low-latency inference for open-weight models, accessed through the Strands Agents OpenAI-compatibility layer.
 integrationType: model-provider
-maintainedBy: strands
 languages:
   python: {}
   typescript: {}
