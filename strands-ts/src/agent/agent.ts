@@ -2838,10 +2838,9 @@ export class Agent implements LocalAgent, InvokableAgent {
       // result.done is true, result.value contains the return value
       return result.value
     } catch (error) {
-      if (error instanceof CancelledError) {
-        // Hands the cancellation to the proxy, which counts the usage already reported and closes the model stream.
-        await streamGenerator.throw(error).catch(() => {})
-      }
+      // An error thrown here at a `yield` (a cancellation or a hook's) reaches the proxy, which counts the usage
+      // already reported and closes the model stream; a proxy that threw is already done, so this just rejects.
+      await streamGenerator.throw(error).catch(() => {})
       // The provider already spent the usage a failed call reported; the agent loop sees no result to meter.
       this._meter.updateCycle(streamedMetadata)
       // Provider transports typically surface cancellation as AbortError.

@@ -829,11 +829,11 @@ async def _handle_model_execution(
 
         except InterruptException:
             raise
+        except asyncio.CancelledError:
+            _meter_finished_call(agent, stop_event)
+            raise
         except Exception as e:
-            # A call that finished before something above the terminal raised is metered here.
-            if stop_event is not None:
-                agent.event_loop_metrics.update_usage(stop_event["stop"][2])
-                agent.event_loop_metrics.update_metrics(stop_event["stop"][3])
+            _meter_finished_call(agent, stop_event)
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
@@ -891,6 +891,13 @@ async def _handle_model_execution(
         logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
         logger.debug("event loop cycle failed", exc_info=True)
         raise EventLoopException(e, invocation_state["request_state"]) from e
+
+
+def _meter_finished_call(agent: "Agent", stop_event: ModelStopReason | None) -> None:
+    """Meter a call that finished before something above the terminal raised."""
+    if stop_event is not None:
+        agent.event_loop_metrics.update_usage(stop_event["stop"][2])
+        agent.event_loop_metrics.update_metrics(stop_event["stop"][3])
 
 
 def _meter_failed_call(agent: "Agent", streamed_metadata: MetadataEvent | None) -> None:

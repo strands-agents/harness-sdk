@@ -448,9 +448,18 @@ class _HangsAfterMetadataModel(MockedModelProvider):
         await asyncio.Event().wait()
 
 
+async def _wait_forever(_event):
+    await asyncio.Event().wait()
+
+
 @pytest.mark.asyncio
-async def test_invoke_async_records_usage_streamed_before_the_task_is_cancelled():
-    agent = Agent(model=_HangsAfterMetadataModel([]), callback_handler=None)
+@pytest.mark.parametrize("cancel_in", ["model_stream", "after_model_call_hook"])
+async def test_invoke_async_records_usage_reported_before_the_task_is_cancelled(cancel_in):
+    if cancel_in == "model_stream":
+        agent = Agent(model=_HangsAfterMetadataModel([]), callback_handler=None)
+    else:
+        agent = Agent(model=MockedModelProvider([_text("done")], [_usage(3, 4)]), callback_handler=None)
+        agent.hooks.add_callback(AfterModelCallEvent, _wait_forever)
     before_invocation = []
     agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
 
@@ -459,6 +468,37 @@ async def test_invoke_async_records_usage_streamed_before_the_task_is_cancelled(
 
     assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
     assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)
+
+
+class _ThrottledOnSecondCallModel(MockedModelProvider):
+    """Fails its second call with a throttle before streaming anything."""
+
+    calls = 0
+
+    async def stream(self, *args, **kwargs):
+        self.calls += 1
+        if self.calls == 2:
+            raise ModelThrottledException("throttled")
+        async for event in super().stream(*args, **kwargs):
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_meters_each_call_once_across_a_hook_retry_and_a_throttle_retry():
+    model = _ThrottledOnSecondCallModel([_text("first"), _text("done")], [_usage(1, 2), _usage(4, 7)])
+    retry = ModelRetryStrategy(max_attempts=3, initial_delay=0, max_delay=0)
+    agent = Agent(model=model, retry_strategy=retry, callback_handler=None)
+
+    def retry_first_reply(event):
+        if event.stop_response is not None and event.stop_response.message["content"][0]["text"] == "first":
+            event.retry = True
+
+    agent.hooks.add_callback(AfterModelCallEvent, retry_first_reply)
+
+    result = await agent.invoke_async("go")
+
+    assert result.invocation_context.usage == {"turns_taken": 1, **_usage(5, 9)}
+    assert result.metrics.accumulated_usage == _usage(5, 9)
 
 
 @pytest.mark.asyncio
