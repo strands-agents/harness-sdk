@@ -2961,7 +2961,11 @@ export class Agent implements LocalAgent, InvokableAgent {
   // every later turn. Keep a placeholder so the history still alternates user and assistant.
   private _withoutRefusedOutput(modelResult: { message: Message; stopReason: StopReason }): Message {
     if (!REFUSAL_STOP_REASONS.has(modelResult.stopReason)) return modelResult.message
-    return new Message({ role: 'assistant', content: [new TextBlock(REFUSED_OUTPUT_PLACEHOLDER)] })
+    return new Message({
+      role: 'assistant',
+      content: [new TextBlock(REFUSED_OUTPUT_PLACEHOLDER)],
+      trackingId: modelResult.message.trackingId,
+    })
   }
 
   /**

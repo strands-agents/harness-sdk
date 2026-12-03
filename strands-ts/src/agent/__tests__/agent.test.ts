@@ -2732,11 +2732,17 @@ describe('normalizeToolUseNames', () => {
           stopReason: first.stopReason,
           lastMessage: first.lastMessage.content,
           stored: agent.messages[1]?.content,
+          sameTurnId: agent.messages[1]?.trackingId === first.lastMessage.trackingId,
+          sentPlaceholder: sentContent.some(
+            (block) => block.type === 'textBlock' && block.text === REFUSED_OUTPUT_PLACEHOLDER
+          ),
           sentPartial: sentContent.some((block) => block === partial || JSON.stringify(block).includes('half an ans')),
         }).toStrictEqual({
           stopReason,
           lastMessage: [partial, new TextBlock('half an ans')],
           stored: [new TextBlock(REFUSED_OUTPUT_PLACEHOLDER)],
+          sameTurnId: true,
+          sentPlaceholder: true,
           sentPartial: false,
         })
       }
