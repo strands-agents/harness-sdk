@@ -401,6 +401,11 @@ const DEFAULT_AGENT_NAME = 'Strands Agent'
 /** Default identifier assigned to agents when none is provided. */
 const DEFAULT_AGENT_ID = 'agent'
 
+/** Text stored in place of a response the model stopped on a refusal or content filter. */
+export const REFUSED_OUTPUT_PLACEHOLDER = '[Response stopped by a content filter. Partial output discarded.]'
+
+const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['contentFiltered', 'refusal'])
+
 /** Result returned by tool-execution generators, threading the AfterToolsEvent back to the main loop. */
 type ToolsExecutionResult = { message: Message; afterToolsEvent: AfterToolsEvent; toolsSkipped: boolean }
 
@@ -1930,7 +1935,7 @@ export class Agent implements LocalAgent, InvokableAgent {
               }
 
               // End of turn, carrying any structured output the retry returned as text.
-              yield this._appendMessage(modelResult.message, invocationState, invocationContext)
+              yield this._appendMessage(this._withoutRefusedOutput(modelResult), invocationState, invocationContext)
               result = new AgentResult({
                 invocationContext,
                 stopReason: textTurn.stopReason,
@@ -2950,6 +2955,13 @@ export class Agent implements LocalAgent, InvokableAgent {
           content: [new TextBlock(message)],
         })
     )
+  }
+
+  // A refused response must not be replayed: the partial output re-triggers the classifier on
+  // every later turn. Keep a placeholder so the history still alternates user and assistant.
+  private _withoutRefusedOutput(modelResult: { message: Message; stopReason: StopReason }): Message {
+    if (!REFUSAL_STOP_REASONS.has(modelResult.stopReason)) return modelResult.message
+    return new Message({ role: 'assistant', content: [new TextBlock(REFUSED_OUTPUT_PLACEHOLDER)] })
   }
 
   /**

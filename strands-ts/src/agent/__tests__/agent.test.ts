@@ -29,6 +29,7 @@ import {
 import type { InvokeOptions, MemoryStore } from '../../index.js'
 import { MemoryManager } from '../../index.js'
 import { AgentPrinter } from '../printer.js'
+import { REFUSED_OUTPUT_PLACEHOLDER } from '../agent.js'
 import {
   AfterInvocationEvent,
   AfterToolCallEvent,
@@ -2710,6 +2711,36 @@ describe('normalizeToolUseNames', () => {
       ])
       expect(agent.messages[1]?.content).toStrictEqual([])
     })
+  })
+
+  describe('when the model stops on a refusal', () => {
+    it.each(['contentFiltered', 'refusal'] as const)(
+      'should keep the partial %s output out of history and the next request',
+      async (stopReason) => {
+        const partial = new ReasoningBlock({ text: 'partial thought', signature: 'sig' })
+        const model = new MockMessageModel()
+          .addTurn([partial, new TextBlock('half an ans')], { stopReason })
+          .addTurn(new TextBlock('ok'))
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({ model, printer: false })
+
+        const first = await agent.invoke('first')
+        await agent.invoke('second')
+
+        const sentContent = (streamSpy.mock.calls[1]?.[0] as Message[]).flatMap((message) => message.content)
+        expect({
+          stopReason: first.stopReason,
+          lastMessage: first.lastMessage.content,
+          stored: agent.messages[1]?.content,
+          sentPartial: sentContent.some((block) => block === partial || JSON.stringify(block).includes('half an ans')),
+        }).toStrictEqual({
+          stopReason,
+          lastMessage: [partial, new TextBlock('half an ans')],
+          stored: [new TextBlock(REFUSED_OUTPUT_PLACEHOLDER)],
+          sentPartial: false,
+        })
+      }
+    )
   })
 
   describe('MCP toolsChanged integration', () => {
