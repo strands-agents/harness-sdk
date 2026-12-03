@@ -2819,7 +2819,7 @@ export class Agent implements LocalAgent, InvokableAgent {
 
       while (!result.done) {
         const event = result.value
-        // Captured before the cancel check: the proxy has already counted this event's usage in the request.
+        // Captured before the cancel check: the proxy counts this usage once the cancel error is thrown into it below.
         if (isModelStreamEvent(event) && event.type === 'modelMetadataEvent') {
           streamedMetadata = event
         }
