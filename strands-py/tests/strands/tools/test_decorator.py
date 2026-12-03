@@ -2,6 +2,7 @@
 Tests for the function-based tool decorator pattern.
 """
 
+import dataclasses
 import warnings
 from asyncio import Queue
 from collections.abc import AsyncGenerator
@@ -2339,6 +2340,36 @@ def test_dict_parameter_is_copied_from_tool_input():
     validated["config"]["tags"].append("mutated")
     assert tool_input["config"]["db"]["host"] == "PROD-DB"
     assert tool_input["config"]["tags"] == ["a"]
+
+
+def test_model_and_dataclass_instances_are_copied_from_tool_input():
+    """Instances passed in tool input are copied like dicts, so the tool can't mutate the caller's objects."""
+
+    @dataclasses.dataclass
+    class Box:
+        tags: list
+
+    class Holder(BaseModel):
+        tags: list[str]
+
+    @strands.tool(strict=True)
+    def takes_objects(box: Box, holder: Holder) -> str:
+        """Accept objects.
+
+        Args:
+            box: A dataclass.
+            holder: A model.
+        """
+        return ""
+
+    box, holder = Box(tags=["a"]), Holder(tags=["b"])
+    validated = takes_objects._metadata.validate_input({"box": box, "holder": holder})
+    assert validated["box"] is not box
+    assert validated["holder"] is not holder
+    validated["box"].tags.append("mutated")
+    validated["holder"].tags.append("mutated")
+    assert box.tags == ["a"]
+    assert holder.tags == ["b"]
 
 
 def test_live_object_is_not_deep_copied():

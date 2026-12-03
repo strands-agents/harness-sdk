@@ -41,6 +41,8 @@ Example:
 """
 
 import asyncio
+import copy
+import dataclasses
 import functools
 import inspect
 import json
@@ -80,6 +82,13 @@ def _isolate_from_input(value: Any) -> Any:
         return {key: _isolate_from_input(item) for key, item in value.items()}
     if type(value) in _CONTAINER_TYPES:
         return type(value)(map(_isolate_from_input, value))
+    if dataclasses.is_dataclass(value) and not isinstance(value, type):
+        clone = copy.copy(value)
+        for f in dataclasses.fields(value):
+            object.__setattr__(clone, f.name, _isolate_from_input(getattr(value, f.name)))
+        return clone
+    if isinstance(value, BaseModel):
+        return value.model_copy(update={k: _isolate_from_input(v) for k, v in value.__dict__.items()})
     return value
 
 
