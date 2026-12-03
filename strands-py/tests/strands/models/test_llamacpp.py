@@ -480,6 +480,33 @@ async def test_stream_reasoning_content(reasoning_key) -> None:
     ]
 
 
+def test_format_request_skips_reasoning_content_in_multi_turn(caplog) -> None:
+    """Reasoning blocks from a previous assistant turn are dropped instead of raising."""
+    model = LlamaCppModel()
+    caplog.set_level(logging.WARNING, logger="strands.models.llamacpp")
+
+    messages = [
+        {"role": "user", "content": [{"text": "Hi"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"reasoningContent": {"reasoningText": {"text": "Let me think"}}},
+                {"text": "Hello"},
+            ],
+        },
+        {"role": "user", "content": [{"text": "And now?"}]},
+    ]
+
+    request = model._format_request(messages)
+
+    assert request["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Hi"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "Hello"}]},
+        {"role": "user", "content": [{"type": "text", "text": "And now?"}]},
+    ]
+    assert "reasoningContent is not supported in multi-turn conversations with llama.cpp" in caplog.text
+
+
 @pytest.mark.asyncio
 async def test_stream_surfaces_cache_read_tokens() -> None:
     """A reused KV prefix is surfaced as cacheReadInputTokens, like the other cache-aware providers.

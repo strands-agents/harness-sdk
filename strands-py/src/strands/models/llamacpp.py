@@ -366,6 +366,9 @@ class LlamaCppModel(Model):
             # Filter out location sources and unsupported block types
             filtered_contents = []
             for content in contents:
+                if "reasoningContent" in content:
+                    skipped["reasoningContent is not supported in multi-turn conversations with llama.cpp"] += 1
+                    continue
                 if any(block_type in content for block_type in ["toolResult", "toolUse"]):
                     continue
                 if _has_location_source(content):
