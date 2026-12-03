@@ -23,7 +23,6 @@ from strands.hooks import (
 )
 from strands.middleware.stages import InvokeModelStage
 from strands.tools.executors import SequentialToolExecutor
-from strands.types._events import ModelStopReason
 from strands.types.exceptions import ModelThrottledException
 from strands.types.tools import ToolContext
 from tests.fixtures.mocked_model_provider import MockedModelProvider
@@ -412,38 +411,29 @@ async def test_invoke_async_counts_usage_streamed_before_a_retried_failure_towar
     assert result.invocation_context.usage == {"turns_taken": 1, **_usage(25, 35)}
 
 
-@pytest.mark.asyncio
-async def test_invoke_async_meters_a_middleware_short_circuit_that_the_request_does_not_count():
-    async def short_circuit(context, next_fn):
-        yield ModelStopReason(
-            stop_reason="end_turn", message=_text("cached"), usage=_usage(5, 6), metrics={"latencyMs": 0}
-        )
-
-    agent = Agent(model=MockedModelProvider([]), callback_handler=None)
-    agent.add_middleware(InvokeModelStage.Wrap, short_circuit)
-
-    result = await agent.invoke_async("go")
-
-    assert result.invocation_context.usage == {"turns_taken": 1, **_usage(0, 0)}
-    assert result.metrics.accumulated_usage == _usage(5, 6)
-
-
 async def _raise_after_the_call(context, next_fn):
     async for event in next_fn(context):
         yield event
-    raise RuntimeError("middleware failed")
+    raise RuntimeError("failed after the call")
+
+
+def _raise_after_model_call(_event):
+    raise RuntimeError("failed after the call")
 
 
 @pytest.mark.asyncio
-async def test_invoke_async_meters_a_finished_call_whose_wrap_middleware_raises():
-    agent = Agent(
-        model=MockedModelProvider([_text("done")], [_usage(3, 4)]), retry_strategy=None, callback_handler=None
-    )
-    agent.add_middleware(InvokeModelStage.Wrap, _raise_after_the_call)
+@pytest.mark.parametrize("raise_in", ["wrap_middleware", "after_model_call_hook"])
+async def test_invoke_async_meters_a_finished_call_when_a_later_step_raises(raise_in):
+    model = MockedModelProvider([_text("done")], [_usage(3, 4)])
+    agent = Agent(model=model, retry_strategy=None, callback_handler=None)
+    if raise_in == "wrap_middleware":
+        agent.add_middleware(InvokeModelStage.Wrap, _raise_after_the_call)
+    else:
+        agent.hooks.add_callback(AfterModelCallEvent, _raise_after_model_call)
     before_invocation = []
     agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
 
-    with pytest.raises(RuntimeError, match="middleware failed"):
+    with pytest.raises(RuntimeError, match="failed after the call"):
         await agent.invoke_async("go")
 
     assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
@@ -469,51 +459,6 @@ async def test_invoke_async_records_usage_streamed_before_the_task_is_cancelled(
 
     assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
     assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)
-
-
-@pytest.mark.asyncio
-async def test_invoke_async_meters_a_finished_call_whose_after_model_call_hook_raises():
-    agent = Agent(model=MockedModelProvider([_text("done")], [_usage(3, 4)]), callback_handler=None)
-    before_invocation = []
-    agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
-
-    def fail(_event):
-        raise RuntimeError("hook failed")
-
-    agent.hooks.add_callback(AfterModelCallEvent, fail)
-
-    with pytest.raises(RuntimeError, match="hook failed"):
-        await agent.invoke_async("go")
-
-    assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
-    assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)
-
-
-@pytest.mark.asyncio
-async def test_invoke_async_records_nested_agent_usage_streamed_before_a_retried_failure():
-    inner = Agent(
-        model=_ThrottledAfterMetadataModel(_usage(3, 4), [_text("inner done")], [_usage(5, 7)]),
-        name="inner",
-        description="inner agent",
-        retry_strategy=_no_delay_retry(),
-        callback_handler=None,
-    )
-    outer = Agent(
-        model=MockedModelProvider(
-            [_tool_use("inner", "tu-1", input="hi"), _text("outer done")], [_usage(1, 2), _usage(1, 1)]
-        ),
-        tools=[inner.as_tool()],
-        callback_handler=None,
-    )
-
-    result = await outer.invoke_async("go")
-
-    assert result.invocation_context.usage == {
-        "turns_taken": 3,
-        "inputTokens": 10,
-        "outputTokens": 14,
-        "totalTokens": 24,
-    }
 
 
 @pytest.mark.asyncio

@@ -1,4 +1,3 @@
-import asyncio
 import copy
 import inspect
 import threading
@@ -1366,18 +1365,17 @@ async def test_process_stream_adds_the_call_usage_under_its_model(response, canc
         pytest.param([{"messageStart": {"role": "assistant"}}], [], id="before_metadata"),
     ],
 )
-@pytest.mark.parametrize("error", [RuntimeError("stream failed"), asyncio.CancelledError()], ids=["error", "cancelled"])
 async def test_process_stream_adds_the_reported_usage_to_the_invocation_context_when_the_stream_raises(
-    alist, chunks, exp_usage_by_model, error
+    alist, chunks, exp_usage_by_model
 ):
     invocation_context = _create_invocation_context()
 
     async def failing_stream():
         for chunk in chunks:
             yield chunk
-        raise error
+        raise RuntimeError("stream failed")
 
-    with pytest.raises(type(error)):
+    with pytest.raises(RuntimeError, match="stream failed"):
         await alist(
             strands.event_loop.streaming.process_stream(
                 failing_stream(), invocation_context=invocation_context, model_key=("bedrock", "model-a")

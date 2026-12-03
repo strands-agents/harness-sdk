@@ -14,7 +14,6 @@ import logging
 import uuid
 import warnings
 from collections.abc import AsyncGenerator, Callable
-from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry import trace as trace_api
@@ -640,7 +639,7 @@ async def _handle_model_execution(
             yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
             break
 
-        unmetered_calls = _UnmeteredCalls()
+        stop_event: ModelStopReason | None = None
         try:
             # Estimate input tokens for the upcoming model call (non-fatal)
             projected_input_tokens: int | None = None
@@ -749,20 +748,14 @@ async def _handle_model_execution(
 
             # Run through the middleware chain. The ModelStopReason is the stage result; middleware
             # may yield other events around it, so it is selected by type and the last one wins.
-            stop_event: ModelStopReason | None = None
             async for event in agent._middleware_registry.invoke(
                 InvokeModelStage,
                 middleware_context,
-                _make_invoke_model_terminal(
-                    agent, cycle_span, tracer, model_state_snapshot, invocation_context, unmetered_calls
-                ),
+                _make_invoke_model_terminal(agent, cycle_span, tracer, model_state_snapshot, invocation_context),
             ):
                 if isinstance(event, ModelStopReason):
                     stop_event = event
                 yield event
-
-            # The chain's ModelStopReason is metered below; calls that failed on the way to it are metered here.
-            unmetered_calls.meter_failed(agent)
 
             if stop_event is None:
                 raise RuntimeError(
@@ -836,11 +829,11 @@ async def _handle_model_execution(
 
         except InterruptException:
             raise
-        except asyncio.CancelledError:
-            unmetered_calls.meter_all(agent)
-            raise
         except Exception as e:
-            unmetered_calls.meter_all(agent)
+            # A call that finished before something above the terminal raised is metered here.
+            if stop_event is not None:
+                agent.event_loop_metrics.update_usage(stop_event["stop"][2])
+                agent.event_loop_metrics.update_metrics(stop_event["stop"][3])
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
@@ -900,32 +893,12 @@ async def _handle_model_execution(
         raise EventLoopException(e, invocation_state["request_state"]) from e
 
 
-@dataclass
-class _UnmeteredCalls:
-    """Usage of the model calls one pass of the middleware chain made, which the chain's result may not carry."""
-
-    failed: list[tuple[Usage, Metrics]] = field(default_factory=list)
-    finished: tuple[Usage, Metrics] | None = None
-
-    def keep_failed(self, streamed_metadata: MetadataEvent | None) -> None:
-        """Keep a failed call's usage if it reported any: the provider already spent it."""
-        if streamed_metadata is not None:
-            self.failed.append(extract_usage_metrics(streamed_metadata))
-
-    def meter_failed(self, agent: "Agent") -> None:
-        """Meter the calls that raised after reporting usage."""
-        for usage, metrics in self.failed:
-            agent.event_loop_metrics.update_usage(usage)
-            agent.event_loop_metrics.update_metrics(metrics)
-        self.failed.clear()
-
-    def meter_all(self, agent: "Agent") -> None:
-        """Meter every call, for a chain pass that raised and so has no result to meter."""
-        self.meter_failed(agent)
-        if self.finished is not None:
-            agent.event_loop_metrics.update_usage(self.finished[0])
-            agent.event_loop_metrics.update_metrics(self.finished[1])
-            self.finished = None
+def _meter_failed_call(agent: "Agent", streamed_metadata: MetadataEvent | None) -> None:
+    """Meter the usage a failed call reported before it raised: the provider already spent it."""
+    if streamed_metadata is not None:
+        usage, metrics = extract_usage_metrics(streamed_metadata)
+        agent.event_loop_metrics.update_usage(usage)
+        agent.event_loop_metrics.update_metrics(metrics)
 
 
 def _structured_output_request(ctx: InvokeModelContext) -> "tuple[list[ToolSpec], type[BaseModel] | None]":
@@ -948,15 +921,14 @@ def _make_invoke_model_terminal(
     tracer: Tracer,
     model_state: dict[str, Any],
     invocation_context: InvocationContext,
-    unmetered_calls: _UnmeteredCalls,
 ) -> "Callable[[InvokeModelContext], AsyncGenerator[Any, None]]":
     """Create the terminal function for InvokeModelStage middleware.
 
     Streams against ``model_state`` (a snapshot owned by the caller) rather than
     ``agent._model_state`` directly, so middleware cannot influence model state. The
     caller writes this dict back to the agent after the chain completes successfully.
-    Each call adds the usage its stream reported to ``invocation_context``, even if it then raises, and
-    leaves it in ``unmetered_calls`` for the retry loop to meter.
+    A call adds the usage its stream reported to ``invocation_context``, even if it then raises; a call that
+    raises is also metered here, since the retry loop above sees no result for it.
     """
 
     async def terminal(ctx: InvokeModelContext) -> AsyncGenerator[Any, None]:
@@ -997,16 +969,15 @@ def _make_invoke_model_terminal(
                         streamed_metadata = event.chunk["metadata"]
                     elif isinstance(event, ModelStopReason):
                         streamed_metadata = None
-                        unmetered_calls.finished = (event["stop"][2], event["stop"][3])
                     yield event
 
                 stop_reason, message, usage, metrics = event["stop"]
                 tracer.end_model_invoke_span(model_invoke_span, message, usage, metrics, stop_reason)
             except asyncio.CancelledError:
-                unmetered_calls.keep_failed(streamed_metadata)
+                _meter_failed_call(agent, streamed_metadata)
                 raise
             except Exception as e:
-                unmetered_calls.keep_failed(streamed_metadata)
+                _meter_failed_call(agent, streamed_metadata)
                 tracer.end_span_with_error(model_invoke_span, str(e), e)
                 raise
 
