@@ -28,9 +28,38 @@ use strands::{
 };
 use strands::{
     Agent, AgentResult, AgentStreamEvent, ContentBlock, Error, InterruptResponse, InvokeArgs, InvokeLimits,
-    InvokeOptions, JsonValue, Message, Model, ModelStreamEvent, Role, StopReason, SystemPrompt, ToolResultBlock,
-    ToolSource, Usage,
+    InvokeOptions, JsonValue, Message, Model, ModelStreamEvent, REFUSED_OUTPUT_PLACEHOLDER, Role, StopReason,
+    SystemPrompt, ToolResultBlock, ToolSource, Usage,
 };
+
+#[tokio::test]
+async fn keeps_refused_partial_output_out_of_history_and_the_next_request() {
+    for stop_reason in [StopReason::ContentFiltered, StopReason::Refusal] {
+        let partial: Vec<ContentBlock> = vec![
+            strands::ReasoningBlock::new()
+                .with_text("partial thought")
+                .with_signature("sig")
+                .into(),
+            ContentBlock::text("half an ans"),
+        ];
+        let model = MockModel::new()
+            .with_turn(MockTurn::content(partial.clone()).with_stop_reason(stop_reason.clone()))
+            .with_turn(MockTurn::text("ok"));
+        let mut agent = agent(model.clone());
+
+        let first = agent.invoke("first").await.unwrap();
+        agent.invoke("second").await.unwrap();
+
+        let sent = serde_json::to_string(&model.requests()[1].messages).unwrap();
+        let stored = &agent.messages()[1];
+        assert_eq!(first.stop_reason(), stop_reason);
+        assert_eq!(first.last_message().content, partial);
+        assert_eq!(stored.text(), REFUSED_OUTPUT_PLACEHOLDER);
+        assert_eq!(stored.tracking_id(), first.last_message().tracking_id());
+        assert!(sent.contains(REFUSED_OUTPUT_PLACEHOLDER));
+        assert!(!sent.contains("half an ans") && !sent.contains("partial thought"));
+    }
+}
 
 fn agent(model: MockModel) -> Agent {
     Agent::builder().model(model).printer(false).build().unwrap()

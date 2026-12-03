@@ -25,6 +25,7 @@ from strands.agent._agent_as_tool import _AgentAsTool
 from strands.agent.conversation_manager.null_conversation_manager import NullConversationManager
 from strands.agent.conversation_manager.sliding_window_conversation_manager import SlidingWindowConversationManager
 from strands.agent.state import AgentState
+from strands.event_loop.event_loop import REFUSED_OUTPUT_PLACEHOLDER
 from strands.handlers.callback_handler import PrintingCallbackHandler, null_callback_handler
 from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent, MessageAddedEvent
 from strands.interrupt import Interrupt, PendingToolExecution
@@ -4417,3 +4418,44 @@ def test_agent_sends_an_injected_block_to_the_model_as_text_and_keeps_it_in_agen
         {"text": "Refactor the tokenizer."},
         {"injected": {"text": "reminder", "source": "test"}},
     ]
+
+
+class _FilteredThenOkModel(MockedModelProvider):
+    def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
+        for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
+            if "messageStop" in event and self.index == 0:
+                yield {"messageStop": {"stopReason": "content_filtered"}}
+            else:
+                yield event
+
+
+def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_request():
+    partial = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "partial thought", "signature": "sig"}}},
+            {"text": "half an ans"},
+        ],
+    }
+    model = _FilteredThenOkModel([partial, {"role": "assistant", "content": [{"text": "ok"}]}])
+    stream_spy = unittest.mock.Mock(wraps=model.stream)
+    model.stream = stream_spy
+    agent = Agent(model=model, callback_handler=None)
+
+    first = agent("first")
+    agent("second")
+
+    sent_messages = stream_spy.call_args_list[1].args[0]
+    assert {
+        "stop_reason": first.stop_reason,
+        "last_message": first.message["content"][-1],
+        "stored": agent.messages[1]["content"],
+        "same_tracking_id": agent.messages[1]["tracking_id"] == first.message["tracking_id"],
+        "sent_partial": "half an ans" in json.dumps(sent_messages) or "partial thought" in json.dumps(sent_messages),
+    } == {
+        "stop_reason": "content_filtered",
+        "last_message": {"text": "half an ans"},
+        "stored": [{"text": REFUSED_OUTPUT_PLACEHOLDER}],
+        "same_tracking_id": True,
+        "sent_partial": False,
+    }
