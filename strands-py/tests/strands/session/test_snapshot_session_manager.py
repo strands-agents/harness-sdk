@@ -2043,13 +2043,11 @@ async def test_bidi_agent_restore_warns_on_overwrite(storage, caplog):
     assert "overwritten by session restore" in caplog.text
 
 
-def test_agent_falls_back_to_local_file_storage(monkeypatch, tmp_path):
+def test_agent_requires_configured_storage(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    agent = Agent(model=_model("reply"), session_manager=SnapshotSessionManager("s1"), agent_id="a1")
-    agent("hello")
-
-    agent_2 = Agent(model=_model("x"), session_manager=SnapshotSessionManager("s1"), agent_id="a1")
-    assert _texts(agent_2) == ["hello", "reply"]
+    with pytest.raises(RuntimeError, match="Provide storage in the constructor or set storage on the Agent"):
+        Agent(model=_model(), session_manager=SnapshotSessionManager("s1"), agent_id="a1")
+    assert not (tmp_path / ".strands").exists()
 
 
 def test_agent_resolves_agent_level_storage(storage):
@@ -2062,15 +2060,11 @@ def test_agent_resolves_agent_level_storage(storage):
 
 
 @pytest.mark.asyncio
-async def test_bidi_agent_falls_back_to_local_file_storage(monkeypatch, tmp_path):
+async def test_bidi_agent_requires_configured_storage(monkeypatch, tmp_path):
     monkeypatch.chdir(tmp_path)
-    manager = SnapshotSessionManager("s1")
-    agent = _bidi_agent(manager)
-    await agent._append_messages({"role": "user", "content": [{"text": "hello"}]})
-    await agent.hooks.invoke_callbacks_async(BidiAgentStopEvent(agent=agent))
-
-    agent_2 = _bidi_agent(SnapshotSessionManager("s1"))
-    assert _texts(agent_2) == ["hello"]
+    with pytest.raises(RuntimeError, match="Provide storage in the constructor or set storage on the Agent"):
+        _bidi_agent(SnapshotSessionManager("s1"))
+    assert not (tmp_path / ".strands").exists()
 
 
 @pytest.mark.asyncio

@@ -137,13 +137,11 @@ def test_session_manager_uses_agent_storage_when_no_explicit_storage(mock_agent_
     assert isinstance(session_mgr._storage, _NamespacedStorage)
 
 
-def test_session_manager_falls_back_to_local_file_when_no_agent_storage(mock_agent_for_session):
+def test_session_manager_requires_storage_when_no_agent_storage(mock_agent_for_session):
     session_mgr = SnapshotSessionManager("test-session")
 
-    session_mgr.initialize(mock_agent_for_session(storage=None))
-
-    assert session_mgr._storage is not None
-    assert isinstance(session_mgr._storage, _NamespacedStorage)
+    with pytest.raises(RuntimeError, match="SnapshotSessionManager requires a storage backend"):
+        session_mgr.initialize(mock_agent_for_session(storage=None))
 
 
 def test_explicit_session_storage_overrides_agent_storage(mock_agent_for_session):
