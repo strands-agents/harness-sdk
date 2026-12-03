@@ -1,0 +1,9 @@
+name: strands-lancedb-memory
+description: Local, persistent Strands MemoryStore backed by embedded LanceDB, with per-tenant full-text, vector or hybrid search and no database server.
+integrationType: memory-store
+languages:
+  python:
+    package: strands-lancedb-memory
+github: https://github.com/Shreyas652/strands-lancedb-memory
+docsUrl: https://github.com/Shreyas652/strands-lancedb-memory#readme
+addedDate: 2026-12-02
