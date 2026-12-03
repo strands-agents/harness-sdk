@@ -669,6 +669,7 @@ class LlamaCppModel(Model):
             logger.debug("got response from model")
             yield self._format_chunk({"chunk_type": "message_start"})
             yield self._format_chunk({"chunk_type": "content_start", "data_type": "text"})
+            data_type = "text"
 
             tool_calls: dict[int, list] = {}
             usage_data = None
@@ -698,8 +699,28 @@ class LlamaCppModel(Model):
                 choice = event["choices"][0]
                 delta = choice.get("delta", {})
 
+                # Handle reasoning deltas: llama.cpp sends `reasoning_content`, some
+                # OpenAI-compatible servers (e.g. Ollama) send `reasoning`.
+                reasoning = delta.get("reasoning_content") or delta.get("reasoning")
+                if isinstance(reasoning, str) and reasoning:
+                    if data_type != "reasoning_content":
+                        yield self._format_chunk({"chunk_type": "content_stop"})
+                        yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
+                        data_type = "reasoning_content"
+                    yield self._format_chunk(
+                        {
+                            "chunk_type": "content_delta",
+                            "data_type": "reasoning_content",
+                            "data": reasoning,
+                        }
+                    )
+
                 # Handle content deltas
                 if "content" in delta and delta["content"]:
+                    if data_type != "text":
+                        yield self._format_chunk({"chunk_type": "content_stop"})
+                        yield self._format_chunk({"chunk_type": "content_start", "data_type": "text"})
+                        data_type = "text"
                     yield self._format_chunk(
                         {
                             "chunk_type": "content_delta",
