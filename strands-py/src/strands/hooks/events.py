@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from ..types.agent import AgentInput
 from ..types.content import ContentBlock, Message, Messages
+from ..types.event_loop import StopDetails
 from ..types.interrupt import _Interruptible
 from ..types.streaming import StopReason
 from ..types.tools import AgentTool, ToolResult, ToolUse
@@ -387,10 +388,12 @@ class AfterModelCallEvent(HookEvent):
         Attributes:
             stop_reason: The reason the model stopped generating.
             message: The generated message from the model.
+            stop_details: Why the model stopped, when the provider reports more than the stop reason.
         """
 
         message: Message
         stop_reason: StopReason
+        stop_details: StopDetails | None = None
 
     invocation_state: dict[str, Any] = field(default_factory=dict)
     stop_response: ModelStopResponse | None = None

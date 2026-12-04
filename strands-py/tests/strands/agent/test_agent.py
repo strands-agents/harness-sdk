@@ -26,7 +26,13 @@ from strands.agent.conversation_manager.null_conversation_manager import NullCon
 from strands.agent.conversation_manager.sliding_window_conversation_manager import SlidingWindowConversationManager
 from strands.agent.state import AgentState
 from strands.handlers.callback_handler import PrintingCallbackHandler, null_callback_handler
-from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent, MessageAddedEvent
+from strands.hooks import (
+    AfterModelCallEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    BeforeToolCallEvent,
+    MessageAddedEvent,
+)
 from strands.interrupt import Interrupt, PendingToolExecution
 from strands.memory import MemoryManager, MemoryManagerConfig
 from strands.models.bedrock import DEFAULT_BEDROCK_MODEL_ID, BedrockModel
@@ -4468,3 +4474,54 @@ def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_req
         "same_tracking_id": True,
         "sent_partial": False,
     }
+
+
+class _CyberFilteredModel(MockedModelProvider):
+    def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
+        for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
+            if "messageStop" in event:
+                yield {
+                    "messageStop": {
+                        "stopReason": "content_filtered",
+                        "stopDetails": {"type": "refusal", "category": "cyber", "explanation": "Could enable harm."},
+                    }
+                }
+            else:
+                yield event
+
+
+def test_agent_reports_stop_details_and_names_category_in_placeholder_when_model_reports_them():
+    model = _CyberFilteredModel([{"role": "assistant", "content": [{"text": "half an ans"}]}])
+    agent = Agent(model=model, callback_handler=None)
+    hook_stop_details = []
+    agent.add_hook(lambda event: hook_stop_details.append(event.stop_response.stop_details), AfterModelCallEvent)
+
+    result = agent("first")
+
+    stop_details = {"type": "refusal", "category": "cyber", "explanation": "Could enable harm."}
+    assert {
+        "result": result.stop_details,
+        "hook": hook_stop_details,
+        "serialized": AgentResult.from_dict(result.to_dict()).stop_details,
+        "stored": agent.messages[1]["content"],
+    } == {
+        "result": stop_details,
+        "hook": [stop_details],
+        "serialized": stop_details,
+        "stored": [
+            {
+                "text": "[This response was stopped by a safety filter "
+                "(stop reason: content_filtered, category: cyber). "
+                "Its partial output was removed from the conversation.]"
+            }
+        ],
+    }
+
+
+def test_agent_result_has_no_stop_details_when_model_reports_none():
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}])
+    agent = Agent(model=model, callback_handler=None)
+
+    result = agent("first")
+
+    assert (result.stop_details, "stop_details" in result.to_dict()) == (None, False)

@@ -52,6 +52,7 @@ from ._native_output import (
     to_native_output_schema,
     unsupported_mechanisms,
 )
+from ._stop_details import to_stop_details
 from ._strict_schema import ensure_strict_json_schema
 from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
@@ -78,6 +79,12 @@ BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
     "This model's maximum context length is",
     "Input Tokens Exceeded",
 ]
+
+_STOP_DETAILS_PATH = "/stop_details"
+"""JSON Pointer to Claude's ``stop_details`` in the native response."""
+
+_MAX_RESPONSE_FIELD_PATHS = 10
+"""Bedrock rejects more than this many ``additionalModelResponseFieldPaths``."""
 
 # Bedrock reports this exact substring for the Converse incompatibility tracked in #1223.
 _TOOL_RESULT_TURN_VALIDATION_MESSAGE = "Conversation blocks and tool result blocks cannot be provided in the same turn."
@@ -711,8 +718,8 @@ class BedrockModel(Model):
             ),
             **(self._get_additional_request_fields(tool_choice)),
             **(
-                {"additionalModelResponseFieldPaths": self.config["additional_response_field_paths"]}
-                if self.config.get("additional_response_field_paths")
+                {"additionalModelResponseFieldPaths": response_field_paths}
+                if (response_field_paths := self._response_field_paths())
                 else {}
             ),
             **(
@@ -1181,6 +1188,27 @@ class BedrockModel(Model):
             if msg["role"] == "user" and any("text" in cb or "image" in cb for cb in msg.get("content", [])):
                 return idx
         return None
+
+    def _response_field_paths(self) -> list[str] | None:
+        # Converse drops Claude's stop_details unless the request names its path. Bedrock accepts at most
+        # 10 paths, so a caller who already uses all 10 keeps theirs.
+        configured = self.config.get("additional_response_field_paths")
+        if not self._names_anthropic() or (configured and _STOP_DETAILS_PATH in configured):
+            return configured
+        if len(configured or []) >= _MAX_RESPONSE_FIELD_PATHS:
+            return configured
+        return [*(configured or []), _STOP_DETAILS_PATH]
+
+    @staticmethod
+    def _with_stop_details(event: StreamEvent) -> StreamEvent:
+        message_stop = event.get("messageStop") if isinstance(event, dict) else None
+        if not message_stop:
+            return event
+        fields = message_stop.get("additionalModelResponseFields")
+        stop_details = to_stop_details(fields.get("stop_details")) if isinstance(fields, dict) else None
+        if stop_details is None:
+            return event
+        return cast(StreamEvent, {**event, "messageStop": {**message_stop, "stopDetails": stop_details}})
 
     def _names_anthropic(self) -> bool:
         model_id = str(self.config.get("model_id", "")).lower()
@@ -2027,7 +2055,7 @@ class BedrockModel(Model):
                                 callback(event)
                             redaction_emitted = True
 
-                    callback(self._tag_reasoning(chunk))
+                    callback(self._with_stop_details(self._tag_reasoning(chunk)))
 
                 # Safety net: guardrail_intervened but no metadata chunk arrived.
                 if not redaction_emitted and not saw_guardrail_trace and last_stop_reason == "guardrail_intervened":
@@ -2036,7 +2064,7 @@ class BedrockModel(Model):
 
             else:
                 for event in self.convert_non_streaming_to_streaming(response):
-                    callback(self._tag_reasoning(event))
+                    callback(self._with_stop_details(self._tag_reasoning(event)))
 
                 guardrail_data = response.get("trace", {}).get("guardrail")
                 if self._should_redact_guardrail_content(guardrail_data, response.get("stopReason")):

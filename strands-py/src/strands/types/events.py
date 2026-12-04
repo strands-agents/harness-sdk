@@ -10,7 +10,7 @@ from typing import Any, cast
 from typing_extensions import override
 
 from .content import Message
-from .event_loop import Metrics, StopReason, Usage
+from .event_loop import Metrics, StopDetails, StopReason, Usage
 from .tools import ToolResult
 
 __all__ = ["ModelStopReason", "ToolResultEvent", "TypedEvent"]
@@ -55,8 +55,8 @@ class ModelStopReason(TypedEvent):
 
     This is the result event of ``InvokeModelStage``: the model stream ends with it, an Output
     handler receives it as ``InvokeModelResult.result``, and a Wrap handler yields one to
-    short-circuit the model call. Read it through ``stop_reason``, ``message``, ``usage`` and
-    ``metrics``. ``event["stop"]`` holds the same values as a ``(stop_reason, message, usage,
+    short-circuit the model call. Read it through ``stop_reason``, ``message``, ``usage``,
+    ``metrics`` and ``stop_details``. ``event["stop"]`` holds the same values as a ``(stop_reason, message, usage,
     metrics)`` tuple for model providers that unpack it from ``process_stream``. It is not sent to
     callback handlers.
     """
@@ -67,6 +67,8 @@ class ModelStopReason(TypedEvent):
         message: Message,
         usage: Usage,
         metrics: Metrics,
+        *,
+        stop_details: StopDetails | None = None,
     ) -> None:
         """Initialize with the final execution results.
 
@@ -75,12 +77,14 @@ class ModelStopReason(TypedEvent):
             message: Final message from the model
             usage: Usage information from the model
             metrics: Execution metrics and performance data
+            stop_details: Why the model stopped, when the provider reports more than the stop reason
         """
         super().__init__({"stop": (stop_reason, message, usage, metrics)})
         self._stop_reason = stop_reason
         self._message = message
         self._usage = usage
         self._metrics = metrics
+        self._stop_details = stop_details
 
     @property
     def stop_reason(self) -> StopReason:
@@ -101,6 +105,11 @@ class ModelStopReason(TypedEvent):
     def metrics(self) -> Metrics:
         """Execution metrics and performance data."""
         return self._metrics
+
+    @property
+    def stop_details(self) -> StopDetails | None:
+        """Why the model stopped, when the provider reports more than the stop reason."""
+        return self._stop_details
 
     @property
     @override

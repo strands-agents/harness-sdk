@@ -48,7 +48,7 @@ from ..types._events import (
 )
 from ..types.agent import Limits
 from ..types.content import Message, Messages, _ensure_tracking_id, split_system_prompt
-from ..types.event_loop import Metrics, Usage
+from ..types.event_loop import Metrics, StopDetails, Usage
 from ..types.exceptions import (
     ContextWindowOverflowException,
     EventLoopException,
@@ -77,7 +77,7 @@ _MAX_EMPTY_TOOL_USE_RETRIES = 2
 _REFUSAL_STOP_REASONS: frozenset[str] = frozenset({"content_filtered", "refusal"})
 
 _REFUSED_OUTPUT_PLACEHOLDER = (
-    "[This response was stopped by a safety filter (stop reason: {stop_reason}). "
+    "[This response was stopped by a safety filter (stop reason: {stop_reason}{category}). "
     "Its partial output was removed from the conversation.]"
 )
 
@@ -264,6 +264,7 @@ async def event_loop_cycle(
     )
     invocation_state["event_loop_cycle_span"] = cycle_span
 
+    stop_details: StopDetails | None = None
     with trace_api.use_span(cycle_span, end_on_exit=False):
         try:
             # Resume a tool interrupt by replaying its stored message instead of calling the model.
@@ -294,6 +295,7 @@ async def event_loop_cycle(
                         yield model_event
 
                 stop_reason, message = stop_event.stop_reason, stop_event.message
+                stop_details = stop_event.stop_details
                 _record_forced_tool_use_failure(structured_output_context, stop_reason, message, invocation_context)
                 yield ModelMessageEvent(message=message)
         except Exception as e:
@@ -371,7 +373,13 @@ async def event_loop_cycle(
                 return
 
             tracer.end_event_loop_cycle_span(cycle_span, message)
-            yield EventLoopStopEvent(stop_reason, message, agent.event_loop_metrics, invocation_state["request_state"])
+            yield EventLoopStopEvent(
+                stop_reason,
+                message,
+                agent.event_loop_metrics,
+                invocation_state["request_state"],
+                stop_details=stop_details,
+            )
         except (
             StructuredOutputException,
             EventLoopException,
@@ -627,6 +635,7 @@ async def _handle_model_execution(
     empty_tool_use_attempts = 0
     is_retry_attempt = False
     stop_reason: StopReason
+    stop_details: StopDetails | None
     message: Message
     usage: Usage
     metrics: Metrics
@@ -634,6 +643,7 @@ async def _handle_model_execution(
     # Retry loop - actual retry logic is handled by retry_strategy hook
     # Hooks control when to stop retrying via the event.retry flag
     while True:
+        stop_details = None
         if is_retry_attempt and agent._observe_cancellation():
             stop_reason = "cancelled"
             cancel_text = agent._cancel_message if agent._cancel_message is not None else "Cancelled by user"
@@ -773,6 +783,7 @@ async def _handle_model_execution(
             agent._model_state = model_state_snapshot
 
             stop_reason, message, usage, metrics = stop_event["stop"]
+            stop_details = stop_event.stop_details
 
             invocation_state.setdefault("request_state", {})
 
@@ -790,6 +801,7 @@ async def _handle_model_execution(
                 stop_response=AfterModelCallEvent.ModelStopResponse(
                     stop_reason=stop_reason,
                     message=message,
+                    stop_details=stop_details,
                 ),
             )
 
@@ -882,7 +894,7 @@ async def _handle_model_execution(
 
         # Add the response message to the conversation
         await agent._append_messages(
-            _without_refused_output(message, stop_reason), invocation_context=invocation_context
+            _without_refused_output(message, stop_reason, stop_details), invocation_context=invocation_context
         )
 
         # Update metrics
@@ -896,14 +908,20 @@ async def _handle_model_execution(
         raise EventLoopException(e, invocation_state["request_state"]) from e
 
 
-def _without_refused_output(message: Message, stop_reason: StopReason) -> Message:
+def _without_refused_output(
+    message: Message, stop_reason: StopReason, stop_details: StopDetails | None = None
+) -> Message:
     # A refused response must not be replayed: the partial output re-triggers the classifier on
     # every later turn. Keep a placeholder so the history still alternates user and assistant.
     if stop_reason not in _REFUSAL_STOP_REASONS:
         return message
+    category = stop_details.get("category") if stop_details else None
+    placeholder = _REFUSED_OUTPUT_PLACEHOLDER.format(
+        stop_reason=stop_reason, category=f", category: {category}" if category else ""
+    )
     return {
         "role": "assistant",
-        "content": [{"text": _REFUSED_OUTPUT_PLACEHOLDER.format(stop_reason=stop_reason)}],
+        "content": [{"text": placeholder}],
         "tracking_id": _ensure_tracking_id(message),
     }
 

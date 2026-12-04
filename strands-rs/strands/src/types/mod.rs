@@ -32,7 +32,7 @@ pub use messages::{
     ToolReferenceBlock, ToolResultBlock, ToolResultContent, ToolResultError, ToolUseBlock, UnknownBlock,
 };
 pub use snapshot::{SNAPSHOT_SCHEMA_VERSION, Scope, Snapshot};
-pub use stop_reason::{StopReason, UnknownStopReason};
+pub use stop_reason::{StopDetails, StopReason, UnknownStopReason};
 pub use toggle::Toggle;
 pub(crate) use toggle::toggle_from_config;
 pub use tools::{ToolChoice, ToolResultStatus, ToolSpec, ToolUse};

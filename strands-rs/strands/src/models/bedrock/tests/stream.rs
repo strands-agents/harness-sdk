@@ -975,6 +975,42 @@ async fn handles_additional_model_response_fields() {
 }
 
 #[tokio::test]
+async fn reads_claude_stop_details_from_additional_model_response_fields() {
+    let fields = json!({"stop_details": {"type": "refusal", "category": "cyber", "explanation": null}});
+    for stream in [true, false] {
+        let (model, transport) = provider(mode(stream));
+        script(
+            &transport,
+            stream,
+            vec![
+                json!({"messageStart": {"role": "assistant"}}),
+                json!({"messageStop": {"stopReason": "content_filtered", "additionalModelResponseFields": fields}}),
+                json!({"metadata": {"usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}, "metrics": {"latencyMs": 1}}}),
+            ],
+            json!({
+                "output": {"message": {"role": "assistant", "content": []}},
+                "stopReason": "content_filtered",
+                "additionalModelResponseFields": fields,
+                "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+                "metrics": {"latencyMs": 1}
+            }),
+        );
+
+        let events = events_json(&model, request(hello(), Options::default())).await;
+
+        assert!(
+            events.contains(&json!({
+                "type": "modelMessageStopEvent",
+                "stopReason": "contentFiltered",
+                "additionalModelResponseFields": fields,
+                "stopDetails": {"type": "refusal", "category": "cyber", "explanation": null}
+            })),
+            "stream={stream}: {events:?}"
+        );
+    }
+}
+
+#[tokio::test]
 async fn handles_stop_reason_types() {
     let cases = [
         ("end_turn", "endTurn"),

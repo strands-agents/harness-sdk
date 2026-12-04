@@ -6,7 +6,7 @@ use base64::Engine;
 use base64::engine::general_purpose::STANDARD;
 use serde_json::json;
 
-use super::{BedrockModelConfig, IncludeToolResultStatus};
+use super::{BedrockModelConfig, IncludeToolResultStatus, names_anthropic};
 use crate::error::{Error, Result};
 use crate::logging::warn_once;
 use crate::models::bedrock_cache::bedrock_limits_cache_points;
@@ -28,6 +28,12 @@ use crate::types::{
 /// Models Bedrock documents as accepting `status` in tool results (`MODELS_INCLUDE_STATUS`).
 /// An allow-list: undocumented models may accept it or reject it with a validation error.
 const MODELS_INCLUDE_STATUS: [&str; 2] = ["amazon.nova", "anthropic.claude"];
+
+/// JSON Pointer to Claude's `stop_details` in the native response.
+const STOP_DETAILS_PATH: &str = "/stop_details";
+
+/// Bedrock rejects more than this many `additionalModelResponseFieldPaths`.
+const MAX_RESPONSE_FIELD_PATHS: usize = 10;
 
 /// Models that reject any reasoning text replayed in history (`MODELS_REJECT_REASONING_TEXT`).
 const MODELS_REJECT_REASONING_TEXT: [&str; 16] = [
@@ -124,7 +130,7 @@ impl<'a> Formatter<'a> {
         if let Some(fields) = self.additional_request_fields(options.tool_choice) {
             request.insert("additionalModelRequestFields".to_owned(), fields);
         }
-        if let Some(paths) = &self.config.additional_response_field_paths {
+        if let Some(paths) = self.response_field_paths() {
             request.insert("additionalModelResponseFieldPaths".to_owned(), json!(paths));
         }
         if let Some(JsonValue::Object(args)) = &self.config.additional_args {
@@ -214,6 +220,21 @@ impl<'a> Formatter<'a> {
         let mut rest = object.clone();
         rest.remove("thinking");
         (!rest.is_empty()).then_some(JsonValue::Object(rest))
+    }
+
+    // Converse drops Claude's stop_details unless the request names its path. Bedrock accepts at
+    // most 10 paths, so a caller who already uses all 10 keeps theirs.
+    fn response_field_paths(&self) -> Option<Vec<String>> {
+        let configured = self.config.additional_response_field_paths.as_ref();
+        let keeps_configured = configured.is_some_and(|paths| {
+            paths.len() >= MAX_RESPONSE_FIELD_PATHS || paths.iter().any(|path| path == STOP_DETAILS_PATH)
+        });
+        if !names_anthropic(self.model_id()) || keeps_configured {
+            return configured.cloned();
+        }
+        let mut paths = configured.cloned().unwrap_or_default();
+        paths.push(STOP_DETAILS_PATH.to_owned());
+        Some(paths)
     }
 
     /// Whether the configured model takes cache points.

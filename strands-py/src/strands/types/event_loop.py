@@ -81,6 +81,24 @@ StopReason = Literal[
 """
 
 
+class StopDetails(TypedDict, total=False):
+    """Extra detail a provider reports about why the model stopped.
+
+    Providers set it on a ``content_filtered`` stop (or Anthropic's ``refusal``) when they name the policy
+    that fired. Anthropic returns it as ``stop_details``; on Amazon Bedrock it arrives through
+    ``additionalModelResponseFields``.
+
+    Attributes:
+        type: Kind of detail, for example ``refusal``.
+        category: Policy category that fired, for example ``cyber``. ``None`` when the provider names none.
+        explanation: Human-readable explanation. Not stable across releases. ``None`` when unavailable.
+    """
+
+    type: Required[str]
+    category: str | None
+    explanation: str | None
+
+
 _LIMIT_STOP_REASONS: frozenset[StopReason] = frozenset(
     {"limit_turns", "limit_total_tokens", "limit_output_tokens", "limit_structured_output_attempts"}
 )

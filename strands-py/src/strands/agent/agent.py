@@ -1661,6 +1661,7 @@ class Agent(AgentBase, LocalAgent):
                                 )
 
                             result = AgentResult(*stop_event["stop"])
+                            result.stop_details = stop_event.stop_details
 
                             result.invocation_context = resolved_invocation_context
                             callback_handler(result=result)
@@ -1812,6 +1813,7 @@ class Agent(AgentBase, LocalAgent):
                     ):
                         if isinstance(event, EventLoopStopEvent):
                             agent_result = AgentResult(*event["stop"])
+                            agent_result.stop_details = event.stop_details
                             agent_result.invocation_context = invocation_context
                         yield event
 

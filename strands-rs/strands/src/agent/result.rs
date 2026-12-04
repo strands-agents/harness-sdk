@@ -11,14 +11,15 @@ use super::invocation_state::InvocationState;
 use crate::error::{Result, StructuredOutputError};
 use crate::interrupt::Interrupt;
 use crate::telemetry::{AgentMetrics, AgentTrace};
-use crate::types::{ContentBlock, JsonValue, Message, StopReason};
+use crate::types::{ContentBlock, JsonValue, Message, StopDetails, StopReason};
 
 /// The error text when [`AgentResult::structured_output`] is read from a result without one.
 const NO_STRUCTURED_OUTPUT: &str = "The agent result has no structured output.";
 
 /// The result of an agent invocation (`AgentResult`).
 ///
-/// Serializes to `type`, `stopReason`, `lastMessage` and, when present, `structuredOutput`.
+/// Serializes to `type`, `stopReason`, `lastMessage` and, when present, `stopDetails` and
+/// `structuredOutput`.
 /// Traces, metrics, the invocation context and the invocation state stay out of the JSON so a
 /// result can be forwarded over the wire without bloat.
 ///
@@ -35,6 +36,7 @@ pub struct AgentResult {
 struct Inner {
     stop_reason: StopReason,
     last_message: Message,
+    stop_details: Option<StopDetails>,
     traces: Option<Vec<AgentTrace>>,
     structured_output: Option<JsonValue>,
     metrics: Option<AgentMetrics>,
@@ -50,6 +52,7 @@ impl AgentResult {
             inner: Box::new(Inner {
                 stop_reason,
                 last_message,
+                stop_details: None,
                 traces: None,
                 structured_output: None,
                 metrics: None,
@@ -58,6 +61,13 @@ impl AgentResult {
                 interrupts: Vec::new(),
             }),
         }
+    }
+
+    /// Sets the stop details.
+    #[must_use]
+    pub fn with_stop_details(mut self, stop_details: StopDetails) -> Self {
+        self.inner.stop_details = Some(stop_details);
+        self
     }
 
     /// Sets the traces.
@@ -112,6 +122,14 @@ impl AgentResult {
     #[must_use]
     pub fn last_message(&self) -> &Message {
         &self.inner.last_message
+    }
+
+    /// Why the model stopped, when the provider reports more than the stop reason. Set on a
+    /// [`StopReason::Refusal`] or [`StopReason::ContentFiltered`] stop when the provider names the
+    /// policy that fired.
+    #[must_use]
+    pub fn stop_details(&self) -> Option<&StopDetails> {
+        self.inner.stop_details.as_ref()
     }
 
     /// Local execution traces collected during the invocation.
@@ -233,11 +251,15 @@ impl fmt::Display for AgentResult {
 
 impl Serialize for AgentResult {
     fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
-        let len = if self.inner.structured_output.is_some() { 4 } else { 3 };
+        let len =
+            3 + usize::from(self.inner.stop_details.is_some()) + usize::from(self.inner.structured_output.is_some());
         let mut map = serializer.serialize_map(Some(len))?;
         map.serialize_entry("type", "agentResult")?;
         map.serialize_entry("stopReason", &self.inner.stop_reason)?;
         map.serialize_entry("lastMessage", &self.inner.last_message)?;
+        if let Some(stop_details) = &self.inner.stop_details {
+            map.serialize_entry("stopDetails", stop_details)?;
+        }
         if let Some(structured_output) = &self.inner.structured_output {
             map.serialize_entry("structuredOutput", structured_output)?;
         }
@@ -253,6 +275,8 @@ struct AgentResultData {
     stop_reason: StopReason,
     last_message: Message,
     #[serde(default)]
+    stop_details: Option<StopDetails>,
+    #[serde(default)]
     structured_output: Option<JsonValue>,
 }
 
@@ -267,7 +291,10 @@ impl<'de> Deserialize<'de> for AgentResult {
     /// state) start empty.
     fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
         let data = AgentResultData::deserialize(deserializer)?;
-        let result = Self::new(data.stop_reason, data.last_message);
+        let mut result = Self::new(data.stop_reason, data.last_message);
+        if let Some(stop_details) = data.stop_details {
+            result = result.with_stop_details(stop_details);
+        }
         Ok(match data.structured_output {
             Some(structured_output) => result.with_structured_output(structured_output),
             None => result,
@@ -496,6 +523,27 @@ mod tests {
             serde_json::to_value(&result).unwrap(),
             json!({"type": "agentResult", "stopReason": "endTurn", "lastMessage": message})
         );
+    }
+
+    #[test]
+    fn includes_stop_details_when_present_and_reads_them_back() {
+        let message = assistant(vec![text("Response")]);
+        let details = StopDetails::new("refusal").with_category("cyber");
+        let result = AgentResult::new(StopReason::Refusal, message.clone()).with_stop_details(details.clone());
+
+        let json = serde_json::to_value(&result).unwrap();
+        let read: AgentResult = serde_json::from_value(json.clone()).unwrap();
+
+        assert_eq!(
+            json,
+            json!({
+                "type": "agentResult",
+                "stopReason": "refusal",
+                "lastMessage": message,
+                "stopDetails": {"type": "refusal", "category": "cyber", "explanation": null}
+            })
+        );
+        assert_eq!(read.stop_details(), Some(&details));
     }
 
     #[test]

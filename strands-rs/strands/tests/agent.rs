@@ -16,7 +16,9 @@ use common::{MockTool, collect, text_model, tool_use_turn, types};
 use futures::StreamExt;
 use serde_json::json;
 use strands::context_manager::ContextManagerStrategy;
-use strands::hooks::{AfterInvocationEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent, InterruptEvent};
+use strands::hooks::{
+    AfterInvocationEvent, AfterModelCallEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent, InterruptEvent,
+};
 use strands::models::{BaseModelConfig, BoxStream, CountTokensOptions, ModelRequest};
 use strands::storage::{InMemoryStorage, Storage};
 use strands::testing::{MockModel, MockTurn};
@@ -28,8 +30,8 @@ use strands::{
 };
 use strands::{
     Agent, AgentResult, AgentStreamEvent, ContentBlock, Error, InterruptResponse, InvokeArgs, InvokeLimits,
-    InvokeOptions, JsonValue, Message, Model, ModelStreamEvent, Role, StopReason, SystemPrompt, ToolResultBlock,
-    ToolSource, Usage,
+    InvokeOptions, JsonValue, Message, Model, ModelStreamEvent, Role, StopDetails, StopReason, SystemPrompt,
+    ToolResultBlock, ToolSource, Usage,
 };
 
 #[tokio::test]
@@ -63,6 +65,33 @@ async fn keeps_refused_partial_output_out_of_history_and_the_next_request() {
         assert!(sent.contains(&placeholder));
         assert!(!sent.contains("half an ans") && !sent.contains("partial thought"));
     }
+}
+
+#[tokio::test]
+async fn puts_stop_details_on_the_result_and_names_the_category_in_the_stored_placeholder() {
+    let stop_details = StopDetails::new("refusal")
+        .with_category("cyber")
+        .with_explanation("Could enable cyber harm.");
+    let model = MockModel::new().with_turn(
+        MockTurn::text("half an ans")
+            .with_stop_reason(StopReason::Refusal)
+            .with_stop_details(stop_details.clone()),
+    );
+    let mut agent = agent(model);
+    let stop_data = Arc::new(Mutex::new(None));
+    let seen = stop_data.clone();
+    agent.add_hook(move |event: &mut AfterModelCallEvent<'_>| {
+        *seen.lock().unwrap() = event.stop_data().and_then(|data| data.stop_details.clone());
+    });
+
+    let result = agent.invoke("first").await.unwrap();
+
+    assert_eq!(result.stop_details(), Some(&stop_details));
+    assert_eq!(*stop_data.lock().unwrap(), Some(stop_details));
+    assert_eq!(
+        agent.messages()[1].text(),
+        "[This response was stopped by a safety filter (stop reason: refusal, category: cyber). Its partial output was removed from the conversation.]"
+    );
 }
 
 fn agent(model: MockModel) -> Agent {

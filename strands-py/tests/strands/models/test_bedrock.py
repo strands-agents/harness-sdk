@@ -8166,3 +8166,76 @@ async def test_stream_tags_claude_signed_and_redacted_reasoning(bedrock_client, 
 
     reasoning = [block["reasoningContent"] for block in message["content"] if "reasoningContent" in block]
     assert reasoning == [{**signed, "providerData": tag}, {**redacted, "providerData": tag}]
+
+
+@pytest.mark.parametrize(
+    ("model_id", "configured", "expected"),
+    [
+        ("global.anthropic.claude-opus-5-5", None, ["/stop_details"]),
+        ("global.anthropic.claude-opus-5-5", ["/a"], ["/a", "/stop_details"]),
+        ("global.anthropic.claude-opus-5-5", ["/stop_details"], ["/stop_details"]),
+        (
+            "global.anthropic.claude-opus-5-5",
+            [f"/f{index}" for index in range(10)],
+            [f"/f{index}" for index in range(10)],
+        ),
+        ("amazon.nova-pro-v1:0", None, None),
+        ("amazon.nova-pro-v1:0", ["/a"], ["/a"]),
+    ],
+)
+def test_format_request_requests_stop_details_path_when_model_is_claude(
+    bedrock_client, messages, model_id, configured, expected
+):
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id=model_id, **({"additional_response_field_paths": configured} if configured is not None else {})
+    )
+
+    request = model.format_request(messages)
+
+    assert request.get("additionalModelResponseFieldPaths") == expected
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_stream_reads_stop_details_when_additional_fields_carry_them(bedrock_client, messages, alist, streaming):
+    fields = {"stop_details": {"type": "refusal", "category": "cyber", "explanation": None}}
+    bedrock_client.converse_stream.return_value = {
+        "stream": [
+            {"messageStart": {"role": "assistant"}},
+            {"messageStop": {"stopReason": "content_filtered", "additionalModelResponseFields": fields}},
+        ]
+    }
+    bedrock_client.converse.return_value = {
+        "output": {"message": {"role": "assistant", "content": []}},
+        "stopReason": "content_filtered",
+        "additionalModelResponseFields": fields,
+    }
+    model = BedrockModel(model_id="global.anthropic.claude-opus-5-5", streaming=streaming)
+
+    events = await alist(model.stream(messages))
+
+    assert {
+        "messageStop": {
+            "stopReason": "content_filtered",
+            "additionalModelResponseFields": fields,
+            "stopDetails": {"type": "refusal", "category": "cyber", "explanation": None},
+        }
+    } in events
+
+
+@pytest.mark.asyncio
+async def test_stream_leaves_message_stop_unchanged_when_additional_fields_have_no_stop_details(
+    bedrock_client, messages, alist
+):
+    bedrock_client.converse_stream.return_value = {
+        "stream": [
+            {"messageStart": {"role": "assistant"}},
+            {"messageStop": {"stopReason": "end_turn", "additionalModelResponseFields": {"other": 1}}},
+        ]
+    }
+    model = BedrockModel(model_id="global.anthropic.claude-opus-5-5")
+
+    events = await alist(model.stream(messages))
+
+    assert events[-1] == {"messageStop": {"stopReason": "end_turn", "additionalModelResponseFields": {"other": 1}}}

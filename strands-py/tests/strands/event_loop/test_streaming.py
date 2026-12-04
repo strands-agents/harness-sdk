@@ -2210,3 +2210,24 @@ def test_handle_content_block_delta_keeps_a_redacted_payloads_tag_on_its_own_blo
         {"reasoningContent": {"reasoningText": {"text": "plan", "signature": "SIG"}, "providerData": tag}},
         {"reasoningContent": {"redactedContent": b"x", "providerData": tag}},
     ]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("message_stop", "expected"),
+    [
+        (
+            {"stopReason": "content_filtered", "stopDetails": {"type": "refusal", "category": "cyber"}},
+            {"type": "refusal", "category": "cyber"},
+        ),
+        ({"stopReason": "end_turn"}, None),
+    ],
+)
+async def test_process_stream_carries_stop_details_when_message_stop_has_them(
+    agenerator, alist, message_stop, expected
+):
+    response = [{"messageStart": {"role": "assistant"}}, {"messageStop": message_stop}]
+
+    events = await alist(strands.event_loop.streaming.process_stream(agenerator(response)))
+
+    assert cast(ModelStopReason, events[-1]).stop_details == expected

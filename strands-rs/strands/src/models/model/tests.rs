@@ -690,6 +690,21 @@ async fn returns_result_with_undefined_metadata() {
 }
 
 #[tokio::test]
+async fn returns_the_stop_details_of_the_stop_event() {
+    let details = StopDetails::new("refusal").with_category("cyber");
+    let model = provider(vec![
+        message_start(),
+        ModelMessageStopEvent::new(StopReason::Refusal)
+            .with_stop_details(details.clone())
+            .into(),
+    ]);
+
+    let result = collect(&model, hi()).await.ok();
+
+    assert_eq!(result.stop_details, Some(details));
+}
+
+#[tokio::test]
 async fn wraps_non_model_error_errors_in_model_error_with_original_as_cause() {
     let model = MockModel::new();
     model.add_turn(MockTurn::error(|| Error::other("API connection failed")));

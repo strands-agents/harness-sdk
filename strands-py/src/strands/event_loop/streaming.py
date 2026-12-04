@@ -29,6 +29,7 @@ from ..types._events import (
 )
 from ..types.citations import CitationsContentBlock
 from ..types.content import ContentBlock, Message, Messages, ReasoningContentBlock, SystemContentBlock
+from ..types.event_loop import StopDetails
 from ..types.streaming import (
     ContentBlockDeltaEvent,
     ContentBlockStart,
@@ -468,6 +469,7 @@ async def process_stream(
         The reason for stopping, the constructed message, and the usage metrics.
     """
     stop_reason: StopReason = "end_turn"
+    stop_details: StopDetails | None = None
     saw_message_stop = False
     first_byte_time = None
 
@@ -515,6 +517,7 @@ async def process_stream(
         elif "messageStop" in chunk:
             saw_message_stop = True
             stop_reason = handle_message_stop(chunk["messageStop"], state["message"].get("content", []))
+            stop_details = chunk["messageStop"].get("stopDetails")
         elif "metadata" in chunk:
             time_to_first_byte_ms = (
                 int(1000 * (first_byte_time - start_time)) if (start_time and first_byte_time) else None
@@ -536,7 +539,9 @@ async def process_stream(
         return
 
     _record_usage(invocation_context, usage, model_key)
-    yield ModelStopReason(stop_reason=stop_reason, message=state["message"], usage=usage, metrics=metrics)
+    yield ModelStopReason(
+        stop_reason=stop_reason, message=state["message"], usage=usage, metrics=metrics, stop_details=stop_details
+    )
 
 
 def _record_usage(
