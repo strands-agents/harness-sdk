@@ -1,11 +1,12 @@
 import assert from 'node:assert/strict'
 import { execFileSync } from 'node:child_process'
 import { createHash } from 'node:crypto'
-import { copyFileSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
+import { copyFileSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import process from 'node:process'
 import { fileURLToPath, URL } from 'node:url'
+import { gunzipSync } from 'node:zlib'
 
 const vendor = fileURLToPath(new URL('../vendor/ink/', import.meta.url))
 const upstreamIntegrity =
@@ -31,10 +32,16 @@ try {
   delete manifest.dependencies['quick-lru']
   delete manifest.scripts
   writeFileSync(manifestPath, `${JSON.stringify(manifest, null, 2)}\n`)
-  execFileSync(process.execPath, [npm, 'pack', '--ignore-scripts', '--pack-destination', vendor], {
+  execFileSync(process.execPath, [npm, 'pack', '--ignore-scripts', '--pack-destination', temporary], {
     cwd: source,
     stdio: 'inherit',
   })
+  const packed = join(temporary, `ink-${manifest.version}.tgz`)
+  const destination = join(vendor, `ink-${manifest.version}.tgz`)
+  // Node versions can produce different gzip bytes for identical tar contents.
+  if (!existsSync(destination) || !gunzipSync(readFileSync(destination)).equals(gunzipSync(readFileSync(packed)))) {
+    copyFileSync(packed, destination)
+  }
 } finally {
   rmSync(temporary, { recursive: true, force: true })
 }
