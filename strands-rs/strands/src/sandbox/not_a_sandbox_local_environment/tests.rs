@@ -215,18 +215,30 @@ async fn overrides_a_host_variable_whose_name_differs_only_by_case() {
     assert_eq!(result.stdout.trim(), "override");
 }
 
-// execute on POSIX: stdin stays an open pipe, so a command that reads it waits rather than
-// seeing end of file.
+// execute on POSIX
 
 #[tokio::test]
 #[cfg_attr(windows, ignore = "POSIX only")]
-async fn keeps_stdin_open_when_no_input_is_given() {
+async fn gives_a_command_that_reads_stdin_an_empty_stdin() {
     let options = ExecuteOptions {
-        timeout: Some(std::time::Duration::from_millis(500)),
+        timeout: Some(std::time::Duration::from_secs(10)),
         ..Default::default()
     };
-    let error = execute("cat", options).await.unwrap_err();
-    assert!(error.to_string().contains("timed out"), "{error}");
+    let result = execute("cat", options).await.unwrap();
+    assert_eq!(result, ExecutionResult::new(0, "", ""));
+}
+
+#[tokio::test]
+#[cfg_attr(windows, ignore = "POSIX only")]
+async fn lets_read_see_end_of_file_at_once() {
+    let options = ExecuteOptions {
+        timeout: Some(std::time::Duration::from_secs(10)),
+        ..Default::default()
+    };
+    let result = execute("read line; echo \"status=$? line=[$line]\"", options)
+        .await
+        .unwrap();
+    assert_eq!(result, ExecutionResult::new(0, "status=1 line=[]\n", ""));
 }
 
 #[tokio::test]

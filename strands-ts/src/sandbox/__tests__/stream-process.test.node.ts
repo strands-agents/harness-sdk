@@ -47,8 +47,9 @@ describe.skipIf(process.platform === 'win32')('streamProcess options', () => {
     expect(result.exitCode).toBe(0)
   })
 
-  it('leaves stdin open when no input is given', async () => {
-    await expect(run('cat', [], { timeout: 1 })).rejects.toThrow(/timed out/i)
+  it('gives the child an empty stdin when no input is given', async () => {
+    const result = await run('cat', [], { timeout: 10 })
+    expect(result).toMatchObject({ exitCode: 0, stdout: '', stderr: '' })
   })
 })
 
