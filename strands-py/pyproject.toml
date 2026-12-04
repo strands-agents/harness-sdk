@@ -79,6 +79,8 @@ a2a = [
     "httpx>=0.28.1,<1.0.0",
     "fastapi>=0.133.0,<1.0.0",
     "starlette>=1.0.0,<2.0.0",
+    # TODO: remove the cap once fixed; 1.46.0 breaks fastapi's telemetry: https://github.com/fastapi/fastapi/discussions/16870
+    "opentelemetry-api>=1.30.0,<1.46.0",
 ]
 
 cedar = ["cedarpy==4.12.2", "cedar-policy-mcp-schema-generator==0.7.0"]
