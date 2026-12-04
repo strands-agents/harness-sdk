@@ -2229,3 +2229,42 @@ def test_tool_nullable_optional_field_simplifies_anyof():
     # Since tag is not required, anyOf should be simplified away
     assert "anyOf" not in schema["properties"]["tag"]
     assert schema["properties"]["tag"]["type"] == "string"
+
+
+def test_tool_concurrency_group():
+    @strands.tool(concurrency_group="filesystem")
+    def grouped(a: int) -> int:
+        return a
+
+    @strands.tool
+    def ungrouped(a: int) -> int:
+        return a
+
+    tru_groups = (grouped.concurrency_group, ungrouped.concurrency_group)
+    exp_groups = ("filesystem", None)
+    assert tru_groups == exp_groups
+
+
+def test_tool_concurrency_group_setter_validates():
+    @strands.tool
+    def grouped(a: int) -> int:
+        return a
+
+    grouped.concurrency_group = "filesystem"
+    tru_group = grouped.concurrency_group
+    exp_group = "filesystem"
+    assert tru_group == exp_group
+
+    with pytest.raises(ValueError, match="concurrency_group"):
+        grouped.concurrency_group = "  "
+
+
+def test_tool_concurrency_group_survives_method_binding():
+    class Holder:
+        @strands.tool(concurrency_group="filesystem")
+        def grouped(self, a: int) -> int:
+            return a
+
+    tru_group = Holder().grouped.concurrency_group
+    exp_group = "filesystem"
+    assert tru_group == exp_group
