@@ -1,0 +1,18 @@
+---
+import type { BlogProductMeta } from '../../util/blog-index'
+import '../../styles/blog.css'
+
+interface Props {
+  products: BlogProductMeta[]
+}
+
+const { products } = Astro.props
+---
+
+<span class="blog-product-slugs">
+  {products.map((product) => (
+    <>
+      <span class="blog-product-slug" data-accent={product.accent}>{product.slug}</span>{' '}
+    </>
+  ))}
+</span>
