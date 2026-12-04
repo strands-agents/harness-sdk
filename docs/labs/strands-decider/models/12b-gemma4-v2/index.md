@@ -79,6 +79,6 @@ See [Inference server](/docs/labs/strands-decider/inference/index.md) for the re
 
 ## Limitations
 
--   The model needs one GPU with 48 GB of memory and cannot be split over GPUs. Long prompts with many questions need more memory: send a shorter text or fewer questions in one request.
+-   The model needs one GPU with 48 GB of memory; `--device-map auto` splits it over several smaller GPUs, which adds memory, not speed. Long prompts with many questions need more memory: send a shorter text or fewer questions in one request.
 -   v2 is trained on text only. Images go through the base model’s own image input, unchanged.
 -   The temperature is fitted on held-out data and does not change the chosen answer. If your application relies on the probability values, check them on a sample of your own traffic.

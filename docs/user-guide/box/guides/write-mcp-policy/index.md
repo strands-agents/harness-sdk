@@ -237,7 +237,7 @@ Restart the box. The decision log records each decision with the rule’s `@id`.
 | Two MCP tables `declare overlapping wildcard commands` | The wildcard entries can match the same request, so Box refuses to start. Give them fixed arguments that distinguish them. An exact entry may overlap a wildcard entry; the exact entry takes priority. |
 | `MCP command matches multiple servers` | No exact entry matched, and more than one wildcard entry matched the received command. The launch is refused. |
 | The harness shows the server with zero tools | A rule refuses `tools/list` for the server. |
-| `the MCP tool catalog is not accepted` | The agent called a tool before the server’s `tools/list` succeeded. |
+| `the MCP tool catalog is not accepted` | Box has no accepted tool list for this call. For a remote server, use `tools/list` to fetch one complete list (up to 256 pages) at the same address with the current session ID, if present. Retry once if the tool is listed and its inputs still match. If your client cannot finish the list or the retry fails, stop and report the server and error. |
 | `the tool is not in the accepted MCP catalog` | The server’s `tools/list` does not name the tool, spelled exactly. Or Box left the tool out because it can’t read the tool’s input schema, and printed `warning[B0403]` naming the tool. See [step 3](#step-3-find-the-tool-and-argument-names). |
 | A refusal that says `[default-deny]` | No `mcp:call` permit names the server. |
 | A refusal that says `[default-deny]`, and the startup warning `a per-tool rule never loaded` printed | Box cannot enforce a per-tool rule and refuses the calls it can identify. See [When a rule cannot load](#when-a-rule-cannot-load) for causes and fixes. |
@@ -299,5 +299,5 @@ Read the startup warning as the signal that a rule went inert, then check it aga
 ## See also
 
 -   [The `[mcp.<name>]` table](/docs/user-guide/box/guides/add-an-mcp-server/index.md): the keys for a `stdio` and an `http` server.
--   [MCP servers in the design guide](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/mcp.md): how the box starts a server and decides each call.
--   [Policy in the design guide](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/policy.md): how the engine decides, and what refuses to load.
+-   [MCP servers in the design guide](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/mcp.md): how the box starts a server and decides each call.
+-   [Policy in the design guide](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/policy.md): how the engine decides, and what refuses to load.

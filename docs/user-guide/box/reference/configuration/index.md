@@ -2,7 +2,7 @@
 
 `box.toml` is Box Core’s stable interface. A program that runs Box Core, such as the `box` CLI, writes it, and each key keeps its meaning across releases. If you use the `box` CLI, you don’t write this file: the CLI builds it from your [profile](/docs/user-guide/box/profiles/index.md).
 
-Audience: an operator who runs an agent or another command under a box, and who declares the paths, hosts, credentials, MCP servers, and telemetry targets it can use. The example on this page is the box that [getting started](/docs/user-guide/box/core/quickstart/index.md) builds: the Strands CLI on a Mac. Each section below annotates it. To write the policy the file points at, read [policy](/docs/user-guide/box/reference/policy/index.md), and point a coding agent at [the policy-authoring skill](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/.agents/skills/authoring-box-policy/SKILL.md).
+Audience: an operator who runs an agent or another command under a box, and who declares the paths, hosts, credentials, MCP servers, and telemetry targets it can use. The example on this page is the box that [getting started](/docs/user-guide/box/core/quickstart/index.md) builds: the Strands CLI on a Mac. Each section below annotates it. To write the policy the file points at, read [policy](/docs/user-guide/box/reference/policy/index.md), and point a coding agent at [the policy-authoring skill](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/.agents/skills/authoring-box-policy/SKILL.md).
 
 ## Example
 
@@ -10,7 +10,7 @@ Getting started builds this macOS example one file at a time, and the block is t
 
 ```toml
 # To author or change the policy next to this file, point your coding agent at the skill:
-#   https://raw.githubusercontent.com/strands-agents/box/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/.agents/skills/authoring-box-policy/SKILL.md
+#   https://raw.githubusercontent.com/strands-agents/box/76af03dab327a022700d0b649ce7d935ba8acc12/.agents/skills/authoring-box-policy/SKILL.md
 
 # The box's name, and where it keeps its own state. The agent can't reach box_dir.
 name = "strands"
@@ -221,10 +221,11 @@ Both tables hold one process, in one shape:
 | `[<table>.filesystem]` | table | The path lists the process’s own system calls reach. Eight for `[agent]`; six for a `[tool.<name>]`, which has no `metadata` or `exec` list. |
 | `native-filesystem-policy` | boolean | Optional override of the global experimental setting for this process and its descendants. See [workload selection](/docs/user-guide/box/security/native-filesystem-policy/index.md#select-workloads). |
 | `file-watching` | boolean | `false` by default. On macOS, permit FSEvents for this process and its descendants, with the [limitations](#file-watching). Linux ignores this setting. |
+| `[tool.<name>.mach]` | table | `[tool.<name>]` only, empty by default. On macOS, the Mach services this tool may register and look up. See [Mach services](#mach-services). Linux ignores this setting. |
 | `[tool.<name>.grammar]` | table | Experimental, and `[tool.<name>]` only. The tool grammar for the program this tool runs. See [`[tool.<name>.grammar]`](#toolnamegrammar). |
 | `[[agent.ingress]]` | list of tables | `[agent]` only. Where callers reach the agent’s servers, one entry per port. See [`[[agent.ingress]]`](#agentingress). |
 
-The box adds the runtime minimum to every process; see [the runtime minimum](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/containment.md#the-runtime-minimum).
+The box adds the runtime minimum to every process; see [the runtime minimum](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/containment.md#the-runtime-minimum).
 
 The program is a full path or a bare name. A bare name uses `env.PATH` when set. Otherwise, Box uses the operator’s `PATH`, or `/usr/bin:/bin` if it is absent. In the Shell, the last part of a `[tool]`’s program is the name that runs it, before the operator’s `PATH`, and `run` prints ``strands-box: note[B0208]: [tool.git]: a bare `git` in the Shell runs <file>`` for each. See [`PATH` in the Shell reference](/docs/user-guide/box/reference/shell/index.md#path). A relative path with more than one component is refused: `` `command` element 0 "<program>" is a relative path; write an absolute path, or a bare name that `env.PATH` resolves ``. Scripts on Linux require [interpreter grants](#script-commands-on-linux). The example’s `command` runs Homebrew’s `node`, which loads the preload file and then the CLI’s script; the arguments after the script are the CLI’s own.
 
@@ -236,7 +237,7 @@ When the box declares an MCP server, it also protects directories on the `PATH` 
 
 `env` is literal. Four kinds of name have their own rule:
 
--   **Names Box sets itself, which a table cannot claim:** `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`, `no_proxy`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY`, `CODEX_CA_CERTIFICATE`, `AWS_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PWD`, `USER`, and every name that starts with `OTEL_EXPORTER_OTLP_`. A `[tool.<name>]` or stdio `[mcp.<name>]` table with `contain_egress = false` may set the first thirteen, because Box sets none of them there; see [a native-egress process keeps its own proxy and trust settings](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/decisions.md#a-native-egress-process-keeps-its-own-proxy-and-trust-settings).
+-   **Names Box sets itself, which a table cannot claim:** `HTTP_PROXY`, `HTTPS_PROXY`, `http_proxy`, `https_proxy`, `NO_PROXY`, `no_proxy`, `SSL_CERT_FILE`, `NODE_EXTRA_CA_CERTS`, `NODE_USE_ENV_PROXY`, `CODEX_CA_CERTIFICATE`, `AWS_CA_BUNDLE`, `REQUESTS_CA_BUNDLE`, `GIT_SSL_CAINFO`, `PWD`, `USER`, and every name that starts with `OTEL_EXPORTER_OTLP_`. A `[tool.<name>]` or stdio `[mcp.<name>]` table with `contain_egress = false` may set the first thirteen, because Box sets none of them there; see [a native-egress process keeps its own proxy and trust settings](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/decisions.md#a-native-egress-process-keeps-its-own-proxy-and-trust-settings).
 -   **Names the dynamic loader reads, refused:** every name that starts with `LD_` or `DYLD_`. Box’s own aliases run in the box, so their loader would read the value too. A runtime’s own option variables, such as `NODE_OPTIONS`, `BASH_ENV`, `RUBYOPT`, `JAVA_TOOL_OPTIONS`, and `PYTHONPATH`, are the operator’s to set, and they reach only the process whose table names them. The `zsh`, `bash`, `sh`, `python3`, and `python` aliases run in Box and do not read them, so a shell or Python option variable reaches a real interpreter that the table runs or spawns, and not an alias call.
 -   **`HOME`:** an absolute path. It stays the operator’s own home unless `[agent] env.HOME` names another directory; the example names `strands-home`, so the CLI reads its settings and writes its sessions there. A home inside `box_dir` is refused with `` `env.HOME` is <path>, which lies in trusted Box state. The box directory holds `bin`, `run`, `trust`, and `private`, and none of them is a home. Name a directory outside it, or omit `env.HOME` for the operator's own home ``, and a home that encloses `box_dir` is refused with `` `env.HOME` is <path>, which encloses the box directory <path>. A declared home is reachable, so a home above the box directory would put this box's own state, and any sibling box's, inside the reachable set. Name a home beside the box directory rather than above it, or omit `env.HOME` for the operator's own home ``.
 -   **`TMPDIR`:** an absolute path.
@@ -245,7 +246,7 @@ A name Box sets is refused with `` `env` name "<name>" is set by the box itself,
 
 `TERM` and `COLORTERM` reach the process only when `env` names them, so a program that picks colors from them renders plain otherwise. The example names `TERM`; an operator who wants a program’s colors writes their own terminal’s values for both.
 
-The agent reaches every `[egress.<name>]` route, every `[tool.<name>]`, and every `[mcp.<name>]` the file declares. A tool or MCP server reaches every egress route and starts no tool or MCP server of its own. All of them share one egress gateway, so the box is the credential boundary: a process that must not hold a credential goes in another box. Each tool and each `stdio` MCP server runs in its own separate sandbox (see [the sandboxes for tools and local MCP servers](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/containment.md#the-agents-box-and-leaf-boxes)).
+The agent reaches every `[egress.<name>]` route, every `[tool.<name>]`, and every `[mcp.<name>]` the file declares. A tool or MCP server reaches every egress route and starts no tool or MCP server of its own. All of them share one egress gateway, so the box is the credential boundary: a process that must not hold a credential goes in another box. Each tool and each `stdio` MCP server runs in its own separate sandbox (see [the sandboxes for tools and local MCP servers](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/containment.md#the-agents-box-and-leaf-boxes)).
 
 ### File watching
 
@@ -276,6 +277,37 @@ strands-box: note[B0206]: [tool.dev] file watching: macOS FSEvents may disclose 
 ```
 
 A record with any selected process requires version 35. For rollback, remove the key from every process table, then follow the [rollback steps](/docs/user-guide/box/security/native-filesystem-policy/index.md#stored-configuration-and-rollback). Older builds do not recognize the key, even when its value is `false`.
+
+### Mach services
+
+On macOS, a tool or local MCP server’s sandbox refuses every Mach service registration and lookup that Box does not add itself. A program that hands Mach ports between its own processes, such as Chromium, aborts when that refusal reaches it. The `mach` table names the services one `[tool.<name>]` or stdio `[mcp.<name>]` may use:
+
+```toml
+[mcp.playwright.mach]
+register = ["org.chromium.Chromium.MachPortRendezvousServer.*"]
+lookup   = ["org.chromium.Chromium.MachPortRendezvousServer.*"]
+```
+
+| Key | Type | Meaning |
+| --- | --- | --- |
+| `register` | string array | Services the process may register, so other processes can look them up. |
+| `lookup` | string array | Services the process may look up. |
+
+An entry with a trailing `*` matches every name that starts with the rest of it; any other entry matches one exact name. A grant reaches only the table that names it and that table’s descendants; `[agent]` refuses the table with ``invalid `[agent]` table: `mach` is refused on `[agent]`: ...``, and so does a remote `http` `[mcp.<name>]`. Linux accepts the table and ignores it.
+
+Box refuses an entry that is a bare `*`, holds a `*` anywhere but the end, or holds a character other than an ASCII letter, a digit, `.`, `-`, or `_`. It refuses a prefix with fewer than two segments before the `*`, such as `org.*`. It also refuses any entry that could match a `com.apple.` service, in any letter case, because Apple’s services can reach the clipboard or the keychain, or open apps outside the box. Each refusal names the table and the entry: ``invalid `[tool.<name>]` table: `mach`: containment config validation failed: Mach service "<entry>" is refused: <reason>``.
+
+A granted lookup reaches whichever process registered that name, inside the box or not, and no policy decision covers the messages it sends. A granted register lets the process take any name it matches before a host process does, so a host program that uses the same names, such as a browser outside the box, can fail to start while the box runs. Name only the services the program itself uses, and keep each `register` entry as narrow as the program allows.
+
+On macOS, the startup disclosure lists each table’s names before the agent starts. A stdio MCP server that has not started yet gets the same list.
+
+```text
+strands-box: note[B0215]: [mcp.playwright] Mach services:
+  register    org.chromium.Chromium.MachPortRendezvousServer.*
+  lookup      org.chromium.Chromium.MachPortRendezvousServer.*
+```
+
+A record with any `mach` table requires version 44. For rollback, remove the table from every process, then follow the [rollback steps](/docs/user-guide/box/security/native-filesystem-policy/index.md#stored-configuration-and-rollback).
 
 ### Executable memory
 
@@ -377,7 +409,7 @@ The box raises its own open-file limit as far as the system allows, and holds at
 
 ## `[agent.filesystem]` and `[tool.<name>.filesystem]`
 
-Each list, and what one entry in it grants. `[agent.filesystem]` takes all nine; `[tool.<name>.filesystem]` takes seven. A `metadata` or `exec` list there is refused by name at load. [A tool’s sandbox](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/containment.md#a-tools-leaf-box) states what a tool reaches in their place.
+Each list, and what one entry in it grants. `[agent.filesystem]` takes all nine; `[tool.<name>.filesystem]` takes seven. A `metadata` or `exec` list there is refused by name at load. [A tool’s sandbox](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/containment.md#a-tools-leaf-box) states what a tool reaches in their place.
 
 Every process’s writable grants must exclude the installed Box programs, their hard-link names, mounted aliases, and enclosing directories. [Installation integrity](#installation-integrity) describes the checks and refusals.
 
@@ -478,7 +510,7 @@ An agent’s read grant on a recognized Linux loader directory also permits shar
 
 Startup output states `read-only`, `write-only`, or `read-write` for each content-access grant. For partial overlaps, the parent entry also identifies the overlapping grants that allow both. Denials and protected paths still restrict access. Duplicate or nested grants of the same operation still cause startup refusal.
 
-The example uses four lists. `read` covers the CLI’s install tree and `strands-home`, `read_file` names the preload file and Homebrew’s OpenSSL settings, `write` covers `strands-home`, and `list` names the project. `strands-home` is in both `read` and `write` to request read-write access explicitly. On macOS, the project is in `list` alone, so the CLI sees its names while policy decides each file its shell opens. Linux refuses this example’s `list` entry. See the [platform comparison](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/platform-differences.md).
+The example uses four lists. `read` covers the CLI’s install tree and `strands-home`, `read_file` names the preload file and Homebrew’s OpenSSL settings, `write` covers `strands-home`, and `list` names the project. `strands-home` is in both `read` and `write` to request read-write access explicitly. On macOS, the project is in `list` alone, so the CLI sees its names while policy decides each file its shell opens. Linux refuses this example’s `list` entry. See the [platform comparison](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/platform-differences.md).
 
 Each entry is absolute, or is `~` or starts with `~/`. An entry carries no pattern, no control character, and no `..` component. A directory entry that encloses this box’s `box.toml` and `policy.dw` grants everything below it except the directory that holds those two files.
 
@@ -691,7 +723,7 @@ An entry needs a `secret` or a backend. One with neither is refused: `an entry w
 
 An `aws://` route signs inside the box, so it takes no `header`, `prefix`, `placement`, `param`, `inject`, or `phantom_prefix`. Setting one is refused when the configuration loads. A bare `aws://` (no profile) signs with the host’s ambient identity; [Credential sources](/docs/user-guide/box/guides/network-and-credentials/index.md#credential-sources) describes the default chain, the profiles it does not resolve (AWS SSO), the warning and when it prints, and the writable-`~/.aws` rule.
 
-An entry re-routes to a backend with one `[[egress.<name>.backends]]` table, holding a `url` (`scheme://host[:port][/prefix]`, `https` or `http`) and an optional `auth`, which is the backend’s own credential: an `env://` token, a token in a declared scheme, or an `aws://` profile SigV4-signed over the backend host (with an explicit `auth.aws.service` and `auth.aws.region`, since a gateway host carries no derivable scope). An `auth` takes no `env` key, because the workload holds no placeholder for it. The backend `url`’s path prefix joins in front of the agent’s request path. An entry may keep its own `env://` `secret` beside a backend, phantom-only: the box provisions the placeholder and strips it, never injecting the real destination credential, so the named variable need not be set. The loader refuses more than one backend, a destination that is not one exact host, a host with a backend that another entry also names (on any port), a `url` with a query, fragment, or a non-`http(s)` scheme, a `credsd://` `auth`, an `aws://` `auth` without a valid `auth.aws.service`/`auth.aws.region` (each non-empty and only lowercase `[a-z0-9-]`, or those keys on a non-`aws://` auth), a signed (`aws://` or `credsd://`) destination `secret`, a credsd token destination `secret`, a destination `secret` in a declared scheme, a destination `secret` beside an `http` backend, a destination `secret.inject` beside a backend (the re-routed secret is phantom-only, so `inject` has no effect), and an `auth` on an `http` backend. [The egress table](/docs/user-guide/box/guides/network-and-credentials/index.md#backends) describes the backend, and [egress design](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/egress.md) describes how the box dials it.
+An entry re-routes to a backend with one `[[egress.<name>.backends]]` table, holding a `url` (`scheme://host[:port][/prefix]`, `https` or `http`) and an optional `auth`, which is the backend’s own credential: an `env://` token, a token in a declared scheme, or an `aws://` profile SigV4-signed over the backend host (with an explicit `auth.aws.service` and `auth.aws.region`, since a gateway host carries no derivable scope). An `auth` takes no `env` key, because the workload holds no placeholder for it. The backend `url`’s path prefix joins in front of the agent’s request path. An entry may keep its own `env://` `secret` beside a backend, phantom-only: the box provisions the placeholder and strips it, never injecting the real destination credential, so the named variable need not be set. The loader refuses more than one backend, a destination that is not one exact host, a host with a backend that another entry also names (on any port), a `url` with a query, fragment, or a non-`http(s)` scheme, a `credsd://` `auth`, an `aws://` `auth` without a valid `auth.aws.service`/`auth.aws.region` (each non-empty and only lowercase `[a-z0-9-]`, or those keys on a non-`aws://` auth), a signed (`aws://` or `credsd://`) destination `secret`, a credsd token destination `secret`, a destination `secret` in a declared scheme, a destination `secret` beside an `http` backend, a destination `secret.inject` beside a backend (the re-routed secret is phantom-only, so `inject` has no effect), and an `auth` on an `http` backend. [The egress table](/docs/user-guide/box/guides/network-and-credentials/index.md#backends) describes the backend, and [egress design](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/egress.md) describes how the box dials it.
 
 One placeholder variable holds one secret. Two entries that place a placeholder in one variable must name the same reference, and an `env://NAME` entry counts under `NAME`. Otherwise the load is refused, and the message names both tables: `` `[egress.b]` and `[egress.a]` both hold a placeholder in the variable TOKEN, and they name different secrets; one placeholder variable holds one secret, so give one of them another variable ``. An `aws://` route fills `AWS_ACCESS_KEY_ID` and `AWS_SECRET_ACCESS_KEY` with its own placeholders, so beside one, no other route can hold a placeholder in either variable. The own `secret` of an entry with a backend is not such a route, because Box strips that placeholder.
 
@@ -773,7 +805,7 @@ Each of these stops the box before the workload starts:
     strands-box: error[B0104]: `[egress.github] secret.ref` names a secret that the secret source `op` (/opt/homebrew/bin/op) did not return, so the box does not start
     ```
     
-    Sign in to the vault or correct the reference, then start the box again. When the entry is a `[telemetry.<name>]` target and the run is the first one of a new box directory, also remove the box directory before you start the box again. Box stores the box record before it reads that secret, so the next run otherwise stops and says that [the history is absent](/docs/user-guide/box/reference/policy/index.md#a-reused-box-whose-history-and-record-disagree).
+    Sign in to the vault or correct the reference, then start the box again.
     
 -   A write grant covers the program, a symbolic link on the way to it, or a folder that holds one of them: `this write grant can change [secret-source.op] command /opt/homebrew/Caskroom/1password-cli/2.42.0/op or its path. Keep the program of each secret source outside every process's write grants`. Narrow the grant.
     
@@ -827,7 +859,7 @@ These limits remain:
     when { context.input.path == "~/.config/op" || context.input.path like "~/.config/op/*" };
     ```
     
-    The rule names the path and each path inside it. It compares each letter exactly, so it doesn’t match another case of a name. The path conditions of your `fs:*` permits protect the vault, and this rule is a second check. From Strands Shell, [policy reads a path](/docs/user-guide/box/reference/policy-actions/index.md#filesystem) with each symbolic link resolved. So when the path is a symbolic link or passes through one, write the rule for the path that it resolves to, and for each link on the way. The rule doesn’t match a move or a deletion of a folder above the path or above a link on the way, so don’t permit those on your home, on `~/.config`, or on a folder that holds such a link. No check beneath policy refuses these paths in the Shell or Monty. The [limits page](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/limitations.md#a-secret-source-runs-outside-every-sandbox) says more.
+    The rule names the path and each path inside it. It compares each letter exactly, so it doesn’t match another case of a name. The path conditions of your `fs:*` permits protect the vault, and this rule is a second check. From Strands Shell, [policy reads a path](/docs/user-guide/box/reference/policy-actions/index.md#filesystem) with each symbolic link resolved. So when the path is a symbolic link or passes through one, write the rule for the path that it resolves to, and for each link on the way. The rule doesn’t match a move or a deletion of a folder above the path or above a link on the way, so don’t permit those on your home, on `~/.config`, or on a folder that holds such a link. No check beneath policy refuses these paths in the Shell or Monty. The [limits page](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/limitations.md#a-secret-source-runs-outside-every-sandbox) says more.
     
 -   Box doesn’t compare the `env` or the `command` of a table with your values of the `pass-secret-env` variables. A workload holds one of those values only when you write the value in a table of `box.toml` or type it after `box run`. Don’t do either. A workload can use the same name for a value of its own, such as the placeholder of a signed `aws://` route in `AWS_ACCESS_KEY_ID`.
     
@@ -840,7 +872,7 @@ These limits remain:
 
 ## `[mcp.<name>]`
 
-Each table declares one MCP server. `type` selects the transport. A `stdio` server is a local program that the box starts in its own separate sandbox. It starts only when a `shell:spawn` permit covers its `command`; [MCP policy](/docs/user-guide/box/guides/write-mcp-policy/index.md) lists the fields that decision carries. When no permit covers it, the open fails with `MCP server "<name>" may not start: <decision>` and the server does not run. An `http` server is a remote server the workload reaches through the egress gateway. Each request is an `mcp:call` decision, and a rule reads the table’s name as `context.input.server`. The current reference for this table is [`mcp.md`](/docs/user-guide/box/guides/add-an-mcp-server/index.md). The box adds the runtime minimum to the server’s process; see [the runtime minimum](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/containment.md#the-runtime-minimum).
+Each table declares one MCP server. `type` selects the transport. A `stdio` server is a local program that the box starts in its own separate sandbox. It starts only when a `shell:spawn` permit covers its `command`; [MCP policy](/docs/user-guide/box/guides/write-mcp-policy/index.md) lists the fields that decision carries. When no permit covers it, the open fails with `MCP server "<name>" may not start: <decision>` and the server does not run. An `http` server is a remote server the workload reaches through the egress gateway. Each request is an `mcp:call` decision, and a rule reads the table’s name as `context.input.server`. The current reference for this table is [`mcp.md`](/docs/user-guide/box/guides/add-an-mcp-server/index.md). The box adds the runtime minimum to the server’s process; see [the runtime minimum](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/containment.md#the-runtime-minimum).
 
 The example box declares no MCP server. To give the Strands CLI one, declare it here, and add it under `mcpServers` in the file the CLI reads through its `--mcp-config` option. Use the executable’s filename and the same arguments, in the same order. The box places an alias with that filename on the agent’s `PATH`, so when the CLI starts `mcp-server-fetch`, the box runs this table’s `command` in a separate sandbox:
 
@@ -859,11 +891,12 @@ read = ["~/.local/share/uv/tools/mcp-server-fetch", "~/.local/share/uv/python"]
 | `command` | string array | For `stdio`: a bare program name or absolute executable path, followed by its arguments. The executable’s filename names the alias in the box’s `bin/`. The harness runs that alias with the arguments. Two tables can share an alias when their arguments distinguish them. See [executable paths](/docs/user-guide/box/guides/add-an-mcp-server/index.md#select-an-executable-by-path). |
 | `workspace` | string | For `stdio`: the server’s initial working directory. It grants nothing. |
 | `env` | table | For `stdio`: the literal environment the server receives. `HOME` and `PATH` default to the operator’s own, as for `[agent]`. |
-| `filesystem` | table | For `stdio`: the six lists the server’s own syscalls reach, the same six a `[tool.<name>.filesystem]` takes; a `metadata` or `exec` list is refused by name. An absent table grants nothing, so the server’s sandbox has the runtime minimum and the reach that [a local MCP server’s sandbox](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/containment.md#local-mcp-servers) states. |
+| `filesystem` | table | For `stdio`: the six lists the server’s own syscalls reach, the same six a `[tool.<name>.filesystem]` takes; a `metadata` or `exec` list is refused by name. An absent table grants nothing, so the server’s sandbox has the runtime minimum and the reach that [a local MCP server’s sandbox](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/containment.md#local-mcp-servers) states. |
 | `argument_wildcards` | bool | For `stdio`: `false` by default. `true` lets this server’s whole-argument `*` entries match and forward caller-supplied values. See [argument wildcards](/docs/user-guide/box/guides/add-an-mcp-server/index.md#argument-wildcards). |
 | `network.contain_egress` | bool | For `stdio`: `true` by default. `false` gives this one server direct network access, with no gateway, no policy decision per request, and no credential injection. |
 | `native-filesystem-policy` | boolean | For `stdio`: override the global experimental filesystem policy setting. Remote `http` entries refuse this field. See [workload selection](/docs/user-guide/box/security/native-filesystem-policy/index.md#select-workloads). |
 | `file-watching` | boolean | For `stdio`: `false` by default. Permit macOS FSEvents with the [limitations](#file-watching). Linux ignores this setting. Remote `http` entries refuse this field. |
+| `mach` | table | For `stdio`: empty by default. The macOS Mach services the server may register and look up. See [Mach services](#mach-services). Linux ignores this setting. Remote `http` entries refuse this field. |
 | `destinations` | string array | For `http`: the hosts the server answers on. |
 | `secret.ref` | string | For `http`: the credential the gateway attaches on the way out. |
 | `secret.type` | string | For `http`, with a `credsd://` reference: `aws` or `token`, as on [`[egress.<name>]`](#egressname). |
@@ -980,7 +1013,7 @@ A value never carries the policy engine’s own spelling: read `fs:read`, not `B
 | Correlation | `strands.box.request.id` (egress only), `jsonrpc.request.id` (an MCP request), and `strands.box.trace.parent_span_id`, `.parent_sampled`, `.state` on the log record |
 | What it was about | `server.address` and `server.port` on a `net:*` decision, `http.request.method` on a request, `file.path` on `fs:*` |
 
-The shipped example under [`examples/strands-box/strands-sdk-agent/`](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/examples/strands-box/strands-sdk-agent/README.md) writes a `@description` on its rules. It runs a Strands Agents SDK agent written in Python, which is a different workload from the Strands CLI on this page.
+The shipped example under [`examples/strands-box/strands-sdk-agent/`](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/examples/strands-box/strands-sdk-agent/README.md) writes a `@description` on its rules. It runs a Strands Agents SDK agent written in Python, which is a different workload from the Strands CLI on this page.
 
 The record omits `url.full` and `process.command_line`.
 

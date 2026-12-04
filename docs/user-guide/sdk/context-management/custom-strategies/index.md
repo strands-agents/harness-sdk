@@ -252,7 +252,12 @@ fn main() -> strands::Result<()> {
 | Model | `model` | `agent.model` |
 | Summarization instructions | `system_prompt` | Built-in |
 
-A batched summary resends the conversation with the agent’s system prompt and tools, followed by the summarization instructions. When it runs on the agent’s model, it can reuse the agent’s prompt cache. If the summary leaves out messages it keeps, such as a pinned message or one under the `threshold`, it sends only the first message and the messages it replaces. Custom instructions replace the default guidance, but the client-side request always tells the model not to act on the conversation or call tools.
+A batched summary keeps the user message that opened the current turn, even when the messages it replaces surround that message. How it builds the summary request depends on which messages it replaces:
+
+-   **One unbroken stretch** that starts right after the first message, or right after the message that opened the current turn: the request is the conversation as the agent sent it, up to the last message replaced, with the agent’s system prompt and tools, followed by the summarization instructions. When the summary runs on the agent’s model, it can reuse the agent’s prompt cache.
+-   **Anything else**, such as a stretch broken by a pinned message or by one under the `threshold`: the request holds only the first message and the messages it replaces.
+
+Custom instructions replace the default guidance, but the client-side request always tells the model not to act on the conversation or call tools.
 (( /tab "Python" ))
 
 (( tab "TypeScript" ))

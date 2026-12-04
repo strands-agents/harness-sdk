@@ -247,7 +247,9 @@ A control-plane record states one change to the authority this box holds. The sc
 | `strands.box.control.detail` | further text the operation carries |
 | `strands.box.control.enforcement` | on `policy_installed`, how the policy’s verdicts apply: `enforce` or `log_only` |
 
-A `workload_started` record states that the box finished its setup and the workload is running inside its containment. The box writes `box_started` before it installs the policy and builds the sandbox, and `workload_started` once the workload’s `exec` succeeds. The subject is the box’s name. A run whose containment or `exec` fails has no `workload_started` record, and its `box_stopped` is `refused`.
+A `workload_started` record states that the box finished its setup and the workload is running inside its containment. The box writes `box_started` before it records `policy_installed` and builds the sandbox, and `workload_started` once the workload’s `exec` succeeds. The subject is the box’s name. A run whose containment or `exec` fails has no `workload_started` record, and its `box_stopped` is `refused`.
+
+The first run of a box directory installs the policy in the history before it opens the collector. When that run stops before the collector opens, no `policy_installed` record names the install. The next run records `policy_installed` for the policy that it installs.
 
 A `secret_fetched` record states one read of a secret through a [declared secret source](/docs/user-guide/box/reference/configuration/index.md#secret-sourcescheme), when the box starts. The subject is the entry that names the secret, such as `[egress.github] secret.ref`. The detail names the source, its program, and the reference with its name removed: ``source `op`, program /opt/homebrew/bin/op, reference op://[REDACTED]``. The outcome is `refused` when the program returned no secret. The reason then says only that, because the program’s own words go to stderr alone. Box reads the secret of a telemetry target before it opens its records, so a read that fails there is on stderr and in no record.
 
@@ -349,4 +351,4 @@ Set `STRANDS_BOX_TELEMETRY_DEBUG` to also print each failed export as it happens
 ## See also
 
 -   [Getting started](/docs/user-guide/box/core/quickstart/index.md): install Box, then run Claude Code or Codex in a box.
--   [How telemetry works](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/telemetry.md): which process records, what a workload cannot forge, and where a record can be lost.
+-   [How telemetry works](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/telemetry.md): which process records, what a workload cannot forge, and where a record can be lost.

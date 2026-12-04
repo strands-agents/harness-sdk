@@ -55,6 +55,8 @@ Without argument wildcards, the harness must use the alias name and the same arg
 
 The executable’s filename and the server name hold only letters, digits, `.`, `_`, and `-`. Neither can be empty. The filename cannot be `.`, `..`, `zsh`, `bash`, `sh`, `python3`, or `python`. Each server has its own name. Duplicate exact alias invocations are refused.
 
+Every `stdio` and `http` server name must map to its own policy [namespace](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/decisions.md#one-namespace-per-mcp-server-carries-its-generated-actions). Box refuses a `box.toml` where two names share one, and the error names both servers.
+
 ### Select an executable by path
 
 An absolute path selects that executable even when it is outside `PATH` or another executable with the same filename comes first on `PATH`. For example, set `command = ["/opt/mcp/bin/weather-mcp", "--stdio"]` to select that installation. The harness runs `weather-mcp --stdio`. It uses the filename, not the absolute path. Box still launches `/opt/mcp/bin/weather-mcp`.
@@ -141,6 +143,8 @@ The table takes no `metadata` or `exec` list, and `box run` refuses either one b
 
 For a local server that needs macOS FSEvents, set `file-watching = true` in its `[mcp.<name>]` table. The agent’s setting does not carry over, and remote HTTP servers refuse it. Read the [FSEvents limitations](/docs/user-guide/box/reference/configuration/index.md#file-watching) before enabling it.
 
+For a local server on macOS that registers or looks up its own Mach services, such as a Chromium-based browser, name them in its `[mcp.<name>.mach]` table. See [Mach services](/docs/user-guide/box/reference/configuration/index.md#mach-services) for the form and what Box refuses.
+
 On Linux and macOS, a server can execute helpers and load native code from its readable and writable grants. For a Python extension outside the runtime minimum, grant `read` to its directory or `read_file` to the extension file. Grant access to any additional libraries and helpers it needs. A directory grant includes its descendants, so it also permits execution of programs there. File permissions, explicit denials, and protected paths still apply.
 
 On Linux, each write grant also needs a covering read grant. Run Box as a non-root user for directory writes. See [direct access by operating system](/docs/user-guide/box/reference/configuration/index.md#direct-access-by-operating-system). A server can execute code it writes within those grants. Automatic temporary directories do not acquire this execution permission. The agent retains its separate execution restrictions. A filesystem grant does not grant network access.
@@ -204,6 +208,12 @@ In `filesystem` lists, `~` means your home directory. Box uses `env.PATH` as wri
 | `backends` | table array | none | A backend to re-route the server’s requests to. At most one. See [Backends](#backends). |
 
 With `secret.ref = "env://NAME"`, `box run` reads `NAME` from its own environment. The agent gets a placeholder in `NAME`, and the gateway swaps in the real value on each request to the server.
+
+### Catalog discovery
+
+Box keeps separate tool descriptions for each HTTP address and MCP session. The harness must list tools at the same address and session it uses to call them. A list from `/status` cannot change how Box checks calls to `/mcp`, even when both paths share a configured host. Existing `destinations` entries need no changes.
+
+The address includes the HTTP method, scheme, host, port, path, and query. If the harness changes that address or its `Mcp-Session-Id`, it must list tools there before calling them.
 
 ### Remote destination matching
 
@@ -279,11 +289,17 @@ An ordinary fallback reports the program’s own exit status. If no ordinary exe
 
 Failures before the broker selects a route report status 125. After readiness, an incompatible protocol version or program identifier also reports 125. After readiness, a closed stream or read error ends the alias with status 0. Unrelated recognized frames are ignored.
 
+### HTTP request and catalog errors
+
+The gateway refuses an HTTP MCP request with a top-level `result` or `error`, even when it also names a `method`. It returns status 403 with `MCP frame refused` and does not forward the request. Remove these response fields from request messages, including fields set to `null`. A `tools/list` request must also have `jsonrpc = "2.0"`, a string or integer identifier, and a string cursor when present. A repeated or invalid `Mcp-Session-Id` header also causes refusal.
+
+If the tool catalog is not accepted, list tools again at the call’s address and session. Box accepts a list only when its response identifier matches the request. A malformed refresh removes the accepted list for that source; other addresses and sessions keep their lists. Box caches up to 64 address/session combinations per configured server at a time. A new list can replace an older cached source. If your source was evicted, list its tools again before calling them. Eviction preserves shared policy history and any reply already pending for that source.
+
 For a request the policy refuses, see [troubleshooting](/docs/user-guide/box/guides/write-mcp-policy/index.md#troubleshooting).
 
 ## See also
 
 -   [Write policy for an MCP server](/docs/user-guide/box/guides/write-mcp-policy/index.md): the rules that let the agent start, list, and call a server, and how to connect the harness.
--   [MCP servers in the design guide](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/mcp.md): how the box starts a server and decides each call.
--   [Local MCP servers in the design guide](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/containment.md#local-mcp-servers): what a stdio server’s sandbox reaches.
--   [macOS network restrictions](https://github.com/strands-agents/box/blob/4a5ae56822699e68e6194e5eea42fc98d9c3aa72/docs/design/macos-enforcement.md#network-connections-and-local-services): how the sandbox limits a server’s connections.
+-   [MCP servers in the design guide](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/mcp.md): how the box starts a server and decides each call.
+-   [Local MCP servers in the design guide](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/containment.md#local-mcp-servers): what a stdio server’s sandbox reaches.
+-   [macOS network restrictions](https://github.com/strands-agents/box/blob/76af03dab327a022700d0b649ce7d935ba8acc12/docs/design/macos-enforcement.md#network-connections-and-local-services): how the sandbox limits a server’s connections.

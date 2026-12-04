@@ -89,7 +89,7 @@ Sample output
 
 Run against this empty-cart screenshot:
 
-![Empty cart screenshot](https://raw.githubusercontent.com/strands-labs/strands-decider/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/docs/assets/screen.png)
+![Empty cart screenshot](https://raw.githubusercontent.com/strands-labs/strands-decider/3890a80ce2bb631f7ac0f7be75409f1029aeacc1/docs/assets/screen.png)
 
 ```plaintext
 choice_0 -> empty (confidence 0.887)
@@ -99,7 +99,7 @@ choice_0 -> empty (confidence 0.887)
     retry                    0.001
 ```
 
-From the HTTP API, pass base64 images in the `images` field. See [designs/images](https://github.com/strands-labs/strands-decider/blob/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/designs/images.md) for the request shape, limits, and the vision benchmark results.
+From the HTTP API, pass base64 images in the `images` field. See [designs/images](https://github.com/strands-labs/strands-decider/blob/3890a80ce2bb631f7ac0f7be75409f1029aeacc1/designs/images.md) for the request shape, limits, and the vision benchmark results.
 
 ## Next steps
 

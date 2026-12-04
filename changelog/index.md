@@ -1,5 +1,138 @@
 # Strands Agents Changelog
 
+## Harness CLI v0.7.0 — 2026-12-04
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-cli/v0.7.0 · Package: https://www.npmjs.com/package/@strands-agents/cli/v/0.7.0
+
+### Other
+- add the Rust SDK and harness documentation [language] (https://github.com/strands-agents/harness-sdk/pull/6663)
+- test releases on Linux only (https://github.com/strands-agents/harness-sdk/pull/6664)
+- cache builds and drop debug info in the Rust test job (https://github.com/strands-agents/harness-sdk/pull/6681)
+- adopt harness 0.7 [harness, cli] (https://github.com/strands-agents/harness-sdk/pull/6717)
+
+## Box v0.4.0 — 2026-12-04
+Release: https://github.com/strands-agents/box/releases/tag/v0.4.0 · Package: https://github.com/strands-agents/box/releases/tag/v0.4.0
+
+### Features
+- add case-insensitive and negated tool grammar patterns (https://github.com/strands-agents/box/pull/435)
+- report the message code of Core's failure on the shutdown event (https://github.com/strands-agents/box/pull/737)
+- add @box/stash, a tool pack for the Stash CLI (https://github.com/strands-agents/box/pull/787)
+- let a tool or MCP server use named Mach services on macOS (https://github.com/strands-agents/box/pull/769)
+- batch Box history writes in every build (https://github.com/strands-agents/box/pull/809)
+
+### Fixes
+- refresh credsd tokens in the background, back off on failure, and keep the failure kind (https://github.com/strands-agents/box/pull/751)
+- permit Linux identity queries (https://github.com/strands-agents/box/pull/753)
+- fix the broken main build after #435 moved like into patterns (https://github.com/strands-agents/box/pull/763)
+- accept free-form MCP object arguments (https://github.com/strands-agents/box/pull/758)
+- refuse a path literal that is relative or holds a dot segment (https://github.com/strands-agents/box/pull/762)
+- truncate and create the file when open() asks for it (https://github.com/strands-agents/box/pull/767)
+- judge a path literal inside a record, a set, or a set method (https://github.com/strands-agents/box/pull/780)
+- find the program of an npm install of Codex (https://github.com/strands-agents/box/pull/609)
+- record a failed Python-door write as an error when the open fails (https://github.com/strands-agents/box/pull/784)
+- open the policy history when a first run stores the record (https://github.com/strands-agents/box/pull/797)
+- refuse two mcp servers whose names fold to one policy namespace (https://github.com/strands-agents/box/pull/785)
+- skip native guards for disabled callback configurations (https://github.com/strands-agents/box/pull/598)
+- refuse the macOS firmlink spelling of the operator home (https://github.com/strands-agents/box/pull/781)
+- read Box's coded messages, scrub the guide log, and restore shipped files between guide cells (https://github.com/strands-agents/box/pull/731)
+- let box run claude start with managed settings by dropping a file grant its folder covers (https://github.com/strands-agents/box/pull/733)
+- isolate remote tool catalogs by source (https://github.com/strands-agents/box/pull/465)
+
+### Other
+- keep the WebSocket handshake rules in one module (https://github.com/strands-agents/box/pull/745)
+- bump websocket-driver from 0.8.2 to 0.9.1 in /test-corpus/fixtures/rails-new (https://github.com/strands-agents/box/pull/808)
+- give each fixture its own listed file (https://github.com/strands-agents/box/pull/796)
+- fix six flaky tests on macOS and Linux (https://github.com/strands-agents/box/pull/725)
+- standardize pull request descriptions (https://github.com/strands-agents/box/pull/836)
+- guide authors toward short, self-contained PR summaries (https://github.com/strands-agents/box/pull/839)
+
+## SDK Python v1.69.0 — 2026-12-03
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/python/v1.69.0 · Package: https://pypi.org/project/strands-agents/1.69.0/
+
+### Features
+- send searchResult blocks and replay their citations (python) [model] (https://github.com/strands-agents/harness-sdk/pull/6652)
+- add amazon.ergo-1.0 model info and harness effort levels [model] (https://github.com/strands-agents/harness-sdk/pull/6675)
+
+### Fixes
+- map structured\_output 429s to ModelThrottledException [model] (https://github.com/strands-agents/harness-sdk/pull/5998)
+- report max\_tokens for a non-streamed tool call cut off by the token limit [model] (https://github.com/strands-agents/harness-sdk/pull/5619)
+- keep the current request through mid-loop summarization (Python) [context] (https://github.com/strands-agents/harness-sdk/pull/6611)
+
+### Other
+- move integration tests off gemini-2.5-flash (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6654)
+- add the Rust SDK and harness documentation [language] (https://github.com/strands-agents/harness-sdk/pull/6663)
+- test releases on Linux only (https://github.com/strands-agents/harness-sdk/pull/6664)
+- parametrize stream\_messages system prompt content cases [agent] (https://github.com/strands-agents/harness-sdk/pull/6491)
+- cache builds and drop debug info in the Rust test job (https://github.com/strands-agents/harness-sdk/pull/6681)
+
+## SDK TypeScript v1.28.0 — 2026-12-03
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/typescript/v1.28.0 · Package: https://www.npmjs.com/package/@strands-agents/sdk/v/1.28.0
+
+### Features
+- add amazon.ergo-1.0 model info and harness effort levels [model] (https://github.com/strands-agents/harness-sdk/pull/6675)
+
+### Fixes
+- retry a 503 UNAVAILABLE as throttling (typescript) [model] (https://github.com/strands-agents/harness-sdk/pull/6077)
+- preserve A2A audio MIME round trips [a2a] (https://github.com/strands-agents/harness-sdk/pull/6163)
+- upgrade default model to Gemini 3.8 Flash (ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6657)
+
+### Other
+- move integration tests off gemini-2.5-flash (py + ts) [model] (https://github.com/strands-agents/harness-sdk/pull/6654)
+- add the Rust SDK and harness documentation [language] (https://github.com/strands-agents/harness-sdk/pull/6663)
+- test releases on Linux only (https://github.com/strands-agents/harness-sdk/pull/6664)
+- cache builds and drop debug info in the Rust test job (https://github.com/strands-agents/harness-sdk/pull/6681)
+
+## Harness Python v0.7.0 — 2026-12-03
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-python/v0.7.0 · Package: https://pypi.org/project/strands-harness/0.7.0/
+
+### Features
+- add amazon.ergo-1.0 model info and harness effort levels [model] (https://github.com/strands-agents/harness-sdk/pull/6675)
+
+### Fixes
+- support pydantic-monty 1.x to unblock py315 support [harness] (https://github.com/strands-agents/harness-sdk/pull/5658)
+
+### Other
+- restore dated model SDK parity [model, harness] (https://github.com/strands-agents/harness-sdk/pull/6646)
+- add the Rust SDK and harness documentation [language] (https://github.com/strands-agents/harness-sdk/pull/6663)
+- test releases on Linux only (https://github.com/strands-agents/harness-sdk/pull/6664)
+- cache builds and drop debug info in the Rust test job (https://github.com/strands-agents/harness-sdk/pull/6681)
+
+## Harness TypeScript v0.7.0 — 2026-12-03
+Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-typescript/v0.7.0 · Package: https://www.npmjs.com/package/@strands-agents/harness/v/0.7.0
+
+### Features
+- add amazon.ergo-1.0 model info and harness effort levels [model] (https://github.com/strands-agents/harness-sdk/pull/6675)
+- map Amazon and Mistral Bedrock families to small web\_fetch summarizers (https://github.com/strands-agents/harness-sdk/pull/6708)
+
+### Other
+- restore dated model SDK parity [model, harness] (https://github.com/strands-agents/harness-sdk/pull/6646)
+- add the Rust SDK and harness documentation [language] (https://github.com/strands-agents/harness-sdk/pull/6663)
+- test releases on Linux only (https://github.com/strands-agents/harness-sdk/pull/6664)
+- cache builds and drop debug info in the Rust test job (https://github.com/strands-agents/harness-sdk/pull/6681)
+
+## Shell v0.7.2 — 2026-12-02
+Release: https://github.com/strands-agents/shell/releases/tag/v0.7.2 · Package: https://github.com/strands-agents/shell/releases/tag/v0.7.2
+
+### Fixes
+- follow relative redirects from a URL with no path (https://github.com/strands-agents/shell/pull/344)
+- honor redirects on command -v and command -V (https://github.com/strands-agents/shell/pull/346)
+- reject an unparseable -n count and accept a leading - (https://github.com/strands-agents/shell/pull/349)
+- match quoted parts of a pattern literally (https://github.com/strands-agents/shell/pull/351)
+- decode \\x, \\e and \\u escapes and write octal escapes as bytes (https://github.com/strands-agents/shell/pull/350)
+- keep going past a failing operand in cat and mkdir (https://github.com/strands-agents/shell/pull/354)
+- give the CLI an 8 MiB stack on every platform (https://github.com/strands-agents/shell/pull/411)
+- exit 2 when a binary operator has no right operand (https://github.com/strands-agents/shell/pull/347)
+- reject a non-integer operand of an integer operator (https://github.com/strands-agents/shell/pull/348)
+- make while read over a redirected file linear in its size (https://github.com/strands-agents/shell/pull/378)
+- ignore set -e inside a body run left of && or || (https://github.com/strands-agents/shell/pull/355)
+- expand the command's arguments only once (https://github.com/strands-agents/shell/pull/352)
+- pipe a group or subshell into a loop, group or subshell (https://github.com/strands-agents/shell/pull/359)
+- let regular builtins see their prefix assignments (https://github.com/strands-agents/shell/pull/353)
+- apply path restrictions consistently to URL grants (https://github.com/strands-agents/shell/pull/414)
+
+### Other
+- bump regex from 1.13.1 to 1.13.2 (https://github.com/strands-agents/shell/pull/395)
+- bump bytes from 1.12.1 to 1.12.2 (https://github.com/strands-agents/shell/pull/396)
+
 ## Harness Rust v0.1.0 — 2026-12-01
 Release: https://github.com/strands-agents/harness-sdk/releases/tag/harness-rust/v0.1.0 · Package: https://crates.io/crates/strands-harness/0.1.0
 

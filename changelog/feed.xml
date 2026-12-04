@@ -1,4 +1,31 @@
-<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Changelog</title><description>Releases across Strands Agents products.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Harness Rust v0.1.0</title><link>https://strandsagents.com/changelog/harness/rust-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/rust-v0.1.0/</guid><description>First release of Strands harness for Rust, a developer preview published to
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Changelog</title><description>Releases across Strands Agents products.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Harness CLI v0.7.0</title><link>https://strandsagents.com/changelog/cli/v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.7.0/</guid><description>• add the Rust SDK and harness documentation
+• test releases on Linux only
+• cache builds and drop debug info in the Rust test job
+• adopt harness 0.7</description><pubDate>Fri, 04 Dec 2026 00:00:00 GMT</pubDate><category>language</category><category>harness</category><category>cli</category></item><item><title>Box v0.4.0</title><link>https://strandsagents.com/changelog/box/v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.4.0/</guid><description>• refresh credsd tokens in the background, back off on failure, and keep the failure kind
+• permit Linux identity queries
+• keep the WebSocket handshake rules in one module
+• add case-insensitive and negated tool grammar patterns
+• fix the broken main build after #435 moved like into patterns</description><pubDate>Fri, 04 Dec 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.69.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.69.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.69.0/</guid><description>• map structured_output 429s to ModelThrottledException
+• report max_tokens for a non-streamed tool call cut off by the token limit
+• move integration tests off gemini-2.5-flash (py + ts)
+• add the Rust SDK and harness documentation
+• test releases on Linux only</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>language</category><category>agent</category><category>context</category></item><item><title>SDK TypeScript v1.28.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.28.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.28.0/</guid><description>• retry a 503 UNAVAILABLE as throttling (typescript)
+• move integration tests off gemini-2.5-flash (py + ts)
+• add the Rust SDK and harness documentation
+• test releases on Linux only
+• preserve A2A audio MIME round trips</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>language</category><category>a2a</category></item><item><title>Harness Python v0.7.0</title><link>https://strandsagents.com/changelog/harness/python-v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.7.0/</guid><description>• restore dated model SDK parity
+• support pydantic-monty 1.x to unblock py315 support
+• add the Rust SDK and harness documentation
+• test releases on Linux only
+• add amazon.ergo-1.0 model info and harness effort levels</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category><category>language</category></item><item><title>Harness TypeScript v0.7.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.7.0/</guid><description>• restore dated model SDK parity
+• add the Rust SDK and harness documentation
+• test releases on Linux only
+• add amazon.ergo-1.0 model info and harness effort levels
+• cache builds and drop debug info in the Rust test job</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category><category>language</category></item><item><title>Shell v0.7.2</title><link>https://strandsagents.com/changelog/shell/v0.7.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.2/</guid><description>• follow relative redirects from a URL with no path
+• honor redirects on command -v and command -V
+• reject an unparseable -n count and accept a leading -
+• match quoted parts of a pattern literally
+• decode \x, \e and \u escapes and write octal escapes as bytes</description><pubDate>Wed, 02 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Harness Rust v0.1.0</title><link>https://strandsagents.com/changelog/harness/rust-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/rust-v0.1.0/</guid><description>First release of Strands harness for Rust, a developer preview published to
 crates.io as `strands-harness`: a fully assembled agent harness built on the
 Strands Harness SDK for Rust, with benchmarked defaults. See the
 [Strands harness docs](https://strandsagents.com/docs/user-guide/harness/).

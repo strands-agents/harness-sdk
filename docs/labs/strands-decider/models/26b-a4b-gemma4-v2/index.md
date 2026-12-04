@@ -5,7 +5,7 @@ The mixture-of-experts v2 checkpoint, the next version of [26B-A4B-gemma4-v1-261
 -   **Image support:** yes (no image training; uses the base’s image input)
 -   **Decision types:** `choice` (2 to 255 options), `noul` (yes/no), `score` (2 to 10 levels)
 -   **Prompt length:** 32,768 tokens by default, up to 131,072 with `--max-length`; trained on prompts of up to 16,384 tokens
--   **Size:** 52 GB in bf16; one GPU with 80 GB of memory
+-   **Size:** 52 GB in bf16; one GPU with 80 GB of memory, or several smaller GPUs with `--device-map auto`
 -   **Training:** LoRA adapter (rank 64, and rank 8 on each expert) + token readout; one pass over the v2 data mix; average of three runs; then calibrated with one temperature, fitted on held-out questions
 -   **License:** Apache-2.0
 -   **Hugging Face:** [StrandsAgents/strands-decider-26B-A4B-gemma4-v2-2611](https://huggingface.co/StrandsAgents/strands-decider-26B-A4B-gemma4-v2-2611)
@@ -74,11 +74,11 @@ See [Inference server](/docs/labs/strands-decider/inference/index.md) for the re
 
 ## When to pick it
 
--   You have one GPU with 80 GB of memory.
+-   You have one GPU with 80 GB of memory, or several smaller GPUs to split it over with `--device-map auto`.
 -   You ask many questions about one state: 30 questions take 220 ms, less than on the 12B.
 
 ## Limitations
 
--   The model needs one GPU with 80 GB of memory and cannot be split over GPUs. Long prompts with many questions need more memory: send a shorter text or fewer questions in one request.
+-   The model needs one GPU with 80 GB of memory; `--device-map auto` splits it over several smaller GPUs, which adds memory, not speed. Long prompts with many questions need more memory: send a shorter text or fewer questions in one request.
 -   v2 is trained on text only. Images go through the base model’s own image input, unchanged.
 -   The temperature is fitted on held-out data and does not change the chosen answer. If your application relies on the probability values, check them on a sample of your own traffic.

@@ -22,7 +22,7 @@ The Qwen3.5-based v1 checkpoint. It is the only v1 model that keeps its base mod
 
 Vision (NaturalBench first 300 groups, POPE-adv first 600): 0.776 / 0.872 accuracy, matching hobson-v21 within paired bootstrap 95% CIs.
 
-Full numbers in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/evaluation/results.md#v1-the-released-model).
+Full numbers in [evaluation/results.md](https://github.com/strands-labs/strands-decider/blob/3890a80ce2bb631f7ac0f7be75409f1029aeacc1/evaluation/results.md#v1-the-released-model).
 
 ## Run it
 
@@ -37,7 +37,7 @@ With images (needs `transformers >= 5.18`):
 strands-decider serve StrandsAgents/strands-decider-2B-qwen3.5-v1-2610 --vision --port 8000
 ```
 
-See [Inference server](/docs/labs/strands-decider/inference/index.md) for the request shape and [designs/images](https://github.com/strands-labs/strands-decider/blob/e1208b8146bfeecd9bd789b2f2e79819996ac2c8/designs/images.md) for the vision request format and benchmark results.
+See [Inference server](/docs/labs/strands-decider/inference/index.md) for the request shape and [designs/images](https://github.com/strands-labs/strands-decider/blob/3890a80ce2bb631f7ac0f7be75409f1029aeacc1/designs/images.md) for the vision request format and benchmark results.
 
 ## When to pick it
 
