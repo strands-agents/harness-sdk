@@ -1,0 +1,64 @@
+--- a/build/measure-text.js
++++ b/build/measure-text.js
+@@ -1,6 +1,6 @@
+ import widestLine from 'widest-line';
+-import QuickLRU from 'quick-lru';
+-const cache = new QuickLRU({ maxSize: 4096 });
++import TextCache from './text-cache.js';
++const cache = new TextCache();
+ const measureText = (text) => {
+     if (text.length === 0) {
+         return {
+@@ -19,4 +19,3 @@
+     return dimensions;
+ };
+ export default measureText;
+-//# sourceMappingURL=measure-text.js.map
+\ No newline at end of file
+--- a/build/wrap-text.js
++++ b/build/wrap-text.js
+@@ -1,8 +1,8 @@
+ import wrapAnsi from 'wrap-ansi';
+ import cliTruncate from 'cli-truncate';
+ import { styledCharsFromTokens, styledCharsToString, tokenize, } from '@alcalzone/ansi-tokenize';
+-import QuickLRU from 'quick-lru';
+-export const wrapTextCache = new QuickLRU({ maxSize: 4096 });
++import TextCache from './text-cache.js';
++export const wrapTextCache = new TextCache();
+ const wrapText = (text, maxWidth, wrapType) => {
+     // `wrapAnsi` only breaks a row once something is on it, so wrapping into zero columns puts every character on its own row and the layout height grows to the character count. Text with no room keeps its natural width instead, like any other content that does not fit. Truncation is left alone: it cuts to nothing at zero columns.
+     if (maxWidth <= 0 && (wrapType === 'wrap' || wrapType === 'hard')) {
+@@ -64,4 +64,3 @@
+     return wrappedText;
+ };
+ export default wrapText;
+-//# sourceMappingURL=wrap-text.js.map
+\ No newline at end of file
+--- a/build/wrap-text.d.ts
++++ b/build/wrap-text.d.ts
+@@ -1,5 +1,5 @@
+-import QuickLRU from 'quick-lru';
++import TextCache from './text-cache.js';
+ import { type Styles } from './styles.js';
+-export declare const wrapTextCache: QuickLRU<string, string>;
++export declare const wrapTextCache: TextCache<string>;
+ declare const wrapText: (text: string, maxWidth: number, wrapType: Styles["textWrap"]) => string;
+ export default wrapText;
+--- a/build/components/App.js
++++ b/build/components/App.js
+@@ -203,7 +203,8 @@
+                 // A complete CSI or SS3 sequence that maps to no key Ink can represent is not printable text. Terminal replies (focus in/out, cursor position, mouse, device attributes) and keys without a `Key` field would otherwise reach `useInput` with the ESC stripped, as if typed.
+                 if (isCompleteControlSequence(event)) {
+                     const key = parseKeypress(event);
+-                    if (!key.isKittyProtocol && key.name === '') {
++                    // Strands consumes complete SGR mouse reports through its terminal input hook.
++                    if (!key.isKittyProtocol && key.name === '' && !/^\u{1B}\[<\d+;\d+;\d+[Mm]$/u.test(event)) {
+                         return;
+                     }
+                 }
+@@ -542,4 +543,3 @@
+ }
+ App.displayName = 'InternalApp';
+ export default App;
+-//# sourceMappingURL=App.js.map
+\ No newline at end of file

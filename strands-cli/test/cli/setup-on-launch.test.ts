@@ -4,7 +4,6 @@ import { main } from '../../src/cli/run.js'
 import { SETUP_VERSION, CliConfigStore } from '../../src/config/store.js'
 
 const runInkChat = vi.hoisted(() => vi.fn(async () => 0))
-vi.mock('../../src/terminal/ink.js', () => ({}))
 vi.mock('../../src/ui/run.js', () => ({ runInkChat }))
 
 afterEach(() => {

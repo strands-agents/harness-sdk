@@ -171,7 +171,7 @@ export function StartupView({
 
 function useLockupSlide(target: number, animate: boolean): number {
   const { stdout } = useStdout()
-  const enabled = animate && stdout.isTTY
+  const enabled = animate && 'isTTY' in stdout && stdout.isTTY === true
   const current = useRef(0)
   const [offset, setOffset] = useState(0)
 
