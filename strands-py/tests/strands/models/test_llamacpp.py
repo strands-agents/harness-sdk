@@ -438,6 +438,76 @@ async def test_stream_basic() -> None:
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_key", ["reasoning_content", "reasoning"])
+async def test_stream_reasoning_content(reasoning_key) -> None:
+    """Reasoning deltas are streamed as their own content block before the answer text."""
+    model = LlamaCppModel()
+
+    mock_response_lines = [
+        f'data: {{"choices": [{{"delta": {{"{reasoning_key}": "Let me"}}}}]}}',
+        f'data: {{"choices": [{{"delta": {{"{reasoning_key}": " think"}}}}]}}',
+        'data: {"choices": [{"delta": {"content": "Hello"}, "finish_reason": "stop"}]}',
+        "data: [DONE]",
+    ]
+
+    async def mock_aiter_lines():
+        for line in mock_response_lines:
+            yield line
+
+    mock_response = AsyncMock()
+    mock_response.aiter_lines = mock_aiter_lines
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(model.client, "post", return_value=mock_response):
+        messages = [{"role": "user", "content": [{"text": "Hi"}]}]
+        chunks = [chunk async for chunk in model.stream(messages)]
+
+    block_events = [
+        next(iter(chunk)) if "contentBlockDelta" not in chunk else chunk["contentBlockDelta"]["delta"]
+        for chunk in chunks
+        if {"contentBlockStart", "contentBlockDelta", "contentBlockStop"} & chunk.keys()
+    ]
+    assert block_events == [
+        "contentBlockStart",
+        "contentBlockStop",
+        "contentBlockStart",
+        {"reasoningContent": {"text": "Let me"}},
+        {"reasoningContent": {"text": " think"}},
+        "contentBlockStop",
+        "contentBlockStart",
+        {"text": "Hello"},
+        "contentBlockStop",
+    ]
+
+
+def test_format_request_skips_reasoning_content_in_multi_turn(caplog) -> None:
+    """Reasoning blocks from a previous assistant turn are dropped instead of raising."""
+    model = LlamaCppModel()
+    caplog.set_level(logging.WARNING, logger="strands.models.llamacpp")
+
+    messages = [
+        {"role": "user", "content": [{"text": "Hi"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"reasoningContent": {"reasoningText": {"text": "Let me think"}}},
+                {"text": "Hello"},
+            ],
+        },
+        {"role": "user", "content": [{"text": "And now?"}]},
+    ]
+
+    request = model._format_request(messages)
+
+    assert request["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Hi"}]},
+        {"role": "assistant", "content": [{"type": "text", "text": "Hello"}]},
+        {"role": "user", "content": [{"type": "text", "text": "And now?"}]},
+    ]
+    assert "reasoningContent is not supported in multi-turn conversations with llama.cpp" in caplog.text
+
+
+@pytest.mark.asyncio
 async def test_stream_surfaces_cache_read_tokens() -> None:
     """A reused KV prefix is surfaced as cacheReadInputTokens, like the other cache-aware providers.
 
