@@ -1678,7 +1678,6 @@ pub(crate) fn fill_empty_assistant_messages(mut messages: Vec<Message>) -> Vec<M
     messages
 }
 
-/// Last-message redaction, tool-use name normalization and input normalization.
 // A refused response must not be replayed: the partial output re-triggers the classifier on
 // every later turn. Keep a placeholder so the history still alternates user and assistant.
 fn without_refused_output(message: &Message, stop_reason: &StopReason) -> Message {
@@ -1692,5 +1691,6 @@ fn without_refused_output(message: &Message, stop_reason: &StopReason) -> Messag
     Message::new(Role::Assistant, vec![ContentBlock::text(placeholder)]).with_tracking_id(message.tracking_id())
 }
 
+/// Last-message redaction, tool-use name normalization and input normalization.
 #[cfg(test)]
 mod tests;
