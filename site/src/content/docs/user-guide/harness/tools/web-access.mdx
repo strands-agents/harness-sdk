@@ -149,5 +149,28 @@ out of a pinned list or disable its entry in the per-tool configuration; see
 how selection works. To change the summarizer model, see
 [choose a model and reasoning](../../configure/model/).
 
+## Add Parallel MCP
+
+Use [Parallel MCP][parallel-mcp] to add web search and page extraction tools to
+your agent. Save this configuration as `parallel-mcp.json`:
+
+```json
+{
+  "mcpServers": {
+    "parallel": {
+      "url": "https://mcp.parallel.ai/mcp"
+    }
+  }
+}
+```
+
+Pass the file to the harness's [MCP server option](../../configure/mcp-servers/)
+or run `strands --mcp-config ./parallel-mcp.json` in the CLI. Ask the agent to use
+`parallel_web_search` to find sources or `parallel_web_fetch` to read a page.
+The configuration adds these tools alongside the built-in web tools. The search
+queries and URLs you send through the Parallel tools go to Parallel.
+
 [agentcore-search]:
   https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_InvokeWebSearch.html
+
+[parallel-mcp]: https://docs.parallel.ai/integrations/mcp/quickstart
