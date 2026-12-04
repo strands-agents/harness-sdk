@@ -96,12 +96,6 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
-      - name: Verify the pinned Ink artifact
-        if: runner.os == 'Linux'
-        run: |
-          npm run build:ink
-          git diff --exit-code -- vendor/ink/ink-8.0.0-strands.2.tgz
-
       - name: Build
         run: npm run build
 

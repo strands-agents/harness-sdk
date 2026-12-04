@@ -44,7 +44,17 @@ try {
   await run([npm, 'init', '--yes'], installRoot)
   await run([npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund', tarball], installRoot)
   await run(
-    [npm, 'install', '--global', '--prefix', globalPrefix, '--ignore-scripts', '--no-audit', '--no-fund', tarball],
+    [
+      npm,
+      'install',
+      '--global',
+      '--prefix',
+      globalPrefix,
+      '--ignore-scripts=false',
+      '--no-audit',
+      '--no-fund',
+      tarball,
+    ],
     installRoot
   )
 
@@ -69,7 +79,7 @@ try {
     const inkEntry = createRequire(join(root, 'package.json')).resolve('ink')
     assert.equal(
       await readFile(new URL('text-cache.js', pathToFileURL(inkEntry)), 'utf8'),
-      await readFile(join(packageRoot, 'vendor/ink/text-cache.js'), 'utf8')
+      await readFile(join(packageRoot, 'patches/ink/text-cache.js'), 'utf8')
     )
   }
 

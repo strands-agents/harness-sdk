@@ -3,7 +3,7 @@ import { fileURLToPath, URL } from 'node:url'
 import { promisify } from 'node:util'
 import { describe, expect, it } from 'vitest'
 
-import TextCache from '../../vendor/ink/text-cache.js'
+import TextCache from '../../patches/ink/text-cache.js'
 
 const execute = promisify(execFile)
 

@@ -13,12 +13,11 @@
     "src/agent/voice-sidecar.py",
     "README.md",
     "LICENSE",
-    "NOTICE",
-    "vendor/ink/*.tgz"
+    "NOTICE"
   ],
   "scripts": {
-    "build": "tsc --project src/tsconfig.json && node scripts/copy-python-runtime.js",
-    "build:ink": "node scripts/build-ink.mjs",
+    "prepare": "node scripts/patch-ink.mjs",
+    "build": "node scripts/patch-ink.mjs && tsc --project src/tsconfig.json && node scripts/copy-python-runtime.js",
     "clean:dist": "node -e \"require('node:fs').rmSync('dist', { recursive: true, force: true })\"",
     "prepack": "npm run clean:dist && npm run build",
     "clean": "rm -rf dist node_modules",
@@ -31,10 +30,10 @@
     "test:package-install": "node scripts/test-package-install.mjs",
     "test:platform-integration": "vitest run --config vitest.platform-integration.config.ts",
     "test:tui-integration": "vitest run --config vitest.tui-integration.config.ts",
-    "lint": "eslint bin scripts src test vendor/ink/*.js",
+    "lint": "eslint bin scripts src test patches/ink/*.js",
     "lint:fix": "eslint bin scripts src test --fix",
     "format": "prettier --write bin scripts src test",
-    "format:check": "prettier --check bin scripts src test vendor/ink/*.js vendor/ink/*.d.ts",
+    "format:check": "prettier --check bin scripts src test patches/ink/*.js patches/ink/*.d.ts",
     "type-check": "tsc --noEmit --project src/tsconfig.json",
     "type-check:test": "tsc --noEmit --project tsconfig.json",
     "check": "npm run lint && npm run format:check && npm run type-check && npm run type-check:test && npm run test:coverage",
@@ -77,7 +76,7 @@
     "commander": "^15",
     "cross-spawn": "^7.0.6",
     "fflate": "^0.8.3",
-    "ink": "file:vendor/ink/ink-8.0.0-strands.2.tgz",
+    "ink": "8.0.0",
     "marked": "^18.0.9",
     "openai": "^6.45.0",
     "react": "19.3.1",
@@ -92,6 +91,9 @@
     "ink",
     "react"
   ],
+  "optionalDependencies": {
+    "fsevents": "~2.3.3"
+  },
   "devDependencies": {
     "@eslint/js": "^10.0.1",
     "@modelcontextprotocol/sdk": "^1.32.1",

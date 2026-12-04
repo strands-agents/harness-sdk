@@ -1032,8 +1032,8 @@ Contributions are welcome: bug reports, features, docs, or a well-scoped PR. See
 development setup, how we work, and the pull-request flow. Please also review our
 [Code of Conduct](https://github.com/strands-agents/harness-sdk/blob/main/CODE_OF_CONDUCT.md).
 
-The CLI pins a packaged Ink 8 build with bounded text caches and SGR mouse input support.
-See [vendor/ink](vendor/ink/README.md) for its source diff and regeneration instructions.
+The CLI pins Ink 8 and applies a build-time patch for bounded text caches and SGR mouse input support.
+See [patches/ink](patches/ink/README.md) for the patch and maintenance instructions.
 
 ## Security
 
