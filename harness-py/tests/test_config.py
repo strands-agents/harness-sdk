@@ -243,6 +243,7 @@ def test_config_builtin_tools_mapping_normalizes_bare_web_fetch():
     ("name", "setting", "expected"),
     [
         ("shell", {"description": "Run things"}, {"description": "Run things"}),
+        ("read", {"media": False}, {"media": False}),
         ("web_fetch", {"model": "openai/gpt-5-mini"}, {"model": "openai/gpt-5-mini"}),
         (
             "programmatic_tool_caller",
@@ -265,7 +266,7 @@ def test_config_builtin_tools_object_translates_to_snake_case_kwarg(name, settin
         (["nope"], "builtinTools"),
         (["read", "read"], "builtinTools: List items should be unique"),
         ({"nope": True}, "builtinTools.nope: Extra inputs are not permitted"),
-        ({"read": {"model": "x"}}, "builtinTools.read: Input should be a valid boolean"),
+        ({"read": {"model": "x"}}, "builtinTools.read.model: Extra inputs are not permitted"),
         ({"shell": {"model": "x"}}, "builtinTools.shell.model: Extra inputs are not permitted"),
         ({"shell": {"description": ""}}, "builtinTools.shell.description: Input should be a non-empty string"),
         ({"shell": {"description": None}}, "builtinTools.shell.description: Input should be a valid string"),
@@ -697,6 +698,7 @@ def test_config_module_references_keep_extra_keys_and_int_settings_stay_ints():
         ("shell", "description", "description", ""),
         ("shell", "description", "description", "  "),
         ("shell", "description", "description", 3),
+        ("read", "media", "media", "no"),
         ("web_fetch", "model", "model", ""),
         ("web_fetch", "model", "model", 3),
         ("programmatic_tool_caller", "allowed_tools", "allowedTools", "read"),
