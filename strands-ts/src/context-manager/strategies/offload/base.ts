@@ -299,10 +299,7 @@ export class EmergencyTruncateStrategy implements ContextStrategy {
     const opener = currentTurnOpener(messages)
     if (await this._truncate(context, opener)) return true
     if (context.overflow && opener !== undefined) {
-      logger.warn(
-        `openerIndex=<${opener}> | nothing is left to remove besides the current request, the last message and ` +
-          'earlier placeholders | keeping the request'
-      )
+      logger.warn(`openerIndex=<${opener}> | cannot reduce context without removing the current request, keeping it`)
     }
     return false
   }
@@ -384,6 +381,23 @@ export function currentTurnOpener(messages: Message[]): number | undefined {
   if (marked !== -1) return marked || undefined
   const request = lastIndexWhere(messages, isRequest)
   return request > 0 ? request : undefined
+}
+
+/**
+ * How many of messages 1 through `end - 1` are the current turn's opener or its tool partner.
+ *
+ * They are never eligible, yet a server-side summary covers them, since it stands in for the conversation's start.
+ *
+ * @internal
+ */
+export function openerMessagesBefore(messages: Message[], end: number): number {
+  const opener = currentTurnOpener(messages)
+  if (opener === undefined) return 0
+  let count = 0
+  for (let index = 1; index < end; index++) {
+    if (index === opener || pairsWithOpener(messages, index, opener)) count++
+  }
+  return count
 }
 
 function lastIndexWhere(messages: Message[], predicate: (message: Message) => boolean): number {

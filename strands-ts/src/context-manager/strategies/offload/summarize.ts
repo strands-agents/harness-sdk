@@ -30,7 +30,7 @@ import {
   repairAlternation,
   archiveRemoved,
 } from '../../message-trimming.js'
-import { BaseOffloadStrategy, currentTurnOpener } from './base.js'
+import { BaseOffloadStrategy, currentTurnOpener, openerMessagesBefore } from './base.js'
 import type { OffloadConditions } from './conditions.js'
 import { mediaKind, type OffloadTarget } from './target.js'
 
@@ -190,7 +190,8 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     const { messages } = context
     const covered = messages.slice(0, end)
     const replaced = covered.length - 1
-    if (replaced > removable.length) {
+    // The turn's opener is never eligible, but it is covered on purpose: it stays the request the summary is made for.
+    if (replaced - openerMessagesBefore(messages, end) > removable.length) {
       logger.warn(
         `covered=<${replaced}>, eligible=<${removable.length}> | a server-side summary covers the conversation's start` +
           ' | summarizing messages that were not eligible too'

@@ -608,9 +608,10 @@ async fn warns_on_an_overflow_it_cannot_reduce_without_the_request() {
             .map(str::to_owned)
             .collect();
         assert_eq!(warnings.len(), 1, "{warnings:?}");
-        assert!(warnings[0].ends_with(
-            "opener_index=<2> | nothing is left to remove besides the current request, the last message and earlier placeholders | keeping the request"
-        ));
+        assert!(
+            warnings[0]
+                .ends_with("opener_index=<2> | cannot reduce context without removing the current request, keeping it")
+        );
     }
 }
 

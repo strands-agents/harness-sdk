@@ -800,6 +800,39 @@ describe('server-side summary', () => {
   const sizeFiltered = () =>
     Offload.summarize('*').when({ contextUtilization: '50%', blockThreshold: 100, preserveRecent: 1 })
 
+  it('does not warn about covering the current request', async () => {
+    const messages = [
+      new Message({ role: 'user', content: [new TextBlock('task')] }),
+      new Message({ role: 'assistant', content: [new TextBlock('old1')] }),
+      new Message({
+        role: 'user',
+        content: [new TextBlock('request')],
+        metadata: { custom: { turn_opener: true } },
+      }),
+      new Message({
+        role: 'assistant',
+        content: [new ToolUseBlock({ name: 'read_file', toolUseId: 't1', input: {} })],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('one')] })],
+      }),
+      new Message({ role: 'assistant', content: [new TextBlock('reading more')] }),
+      new Message({ role: 'user', content: [new TextBlock('recent')] }),
+    ]
+    const { agent, summarize } = mockAgent(messages, { serverSideSummary: true })
+    summarize.mockResolvedValue({ content: [new SummaryBlock({ provider: 'anthropic', text: 'compacted' })] })
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    expect(await perMessage().apply({ messages, agent, utilization: 0.9 })).toBe(true)
+
+    // The request is never eligible, but a server-side summary stands in for the conversation's start, so it covers
+    // the request on purpose rather than by mistake.
+    expect(summarize.mock.calls[0]![0]).toHaveLength(6)
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('were not eligible'))
+    warnSpy.mockRestore()
+  })
+
   it('replaces the opening run with the server-side summary', async () => {
     const messages = serverSideMessages()
     const { agent, summarize } = mockAgent(messages, { serverSideSummary: true })

@@ -312,12 +312,12 @@ function loadToolsFor(strategy: DeferredToolLoadingStrategy | undefined, agent: 
   return [createLoadTools((callingAgent) => strategy.deferredTools(callingAgent))]
 }
 
-/** The `Offload.defer` strategy among these, if there is one. */
 /** Marks the prompt before it joins the history, so the strategies can keep the request the turn works on. */
 function markPrompt(event: BeforeInvocationEvent): void {
   if (event.messages.length > 0) event.messages = markTurnOpener(event.messages)
 }
 
+/** The `Offload.defer` strategy among these, if there is one. */
 function toolLoadingStrategy(strategies: ContextStrategy[]): DeferredToolLoadingStrategy | undefined {
   return strategies.find(
     (strategy): strategy is DeferredToolLoadingStrategy => strategy instanceof DeferredToolLoadingStrategy

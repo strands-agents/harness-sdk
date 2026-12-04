@@ -9,7 +9,7 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use async_trait::async_trait;
 
-use super::base::{OffloadBehavior, OffloadCore, current_turn_opener};
+use super::base::{OffloadBehavior, OffloadCore, current_turn_opener, opener_messages_before};
 use super::conditions::OffloadConditions;
 use super::target::{OffloadTarget, media_kind};
 use crate::agent::{InvocationContext, LocalAgent};
@@ -380,7 +380,10 @@ impl SummarizeBehavior {
         end: usize,
     ) -> Result<bool> {
         let replaced = end - 1;
-        if replaced > removable_len {
+        // The turn's opener is never eligible, but it is covered on purpose: it stays the request
+        // the summary is made for.
+        let opener_messages = opener_messages_before(context.agent.messages(), end);
+        if replaced.saturating_sub(opener_messages) > removable_len {
             tracing::warn!(
                 "covered=<{replaced}>, eligible=<{removable_len}> | a server-side summary covers the conversation's start | summarizing messages that were not eligible too"
             );

@@ -503,7 +503,7 @@ impl ContextStrategy for EmergencyTruncateStrategy {
             && let Some(opener) = opener
         {
             tracing::warn!(
-                "opener_index=<{opener}> | nothing is left to remove besides the current request, the last message and earlier placeholders | keeping the request"
+                "opener_index=<{opener}> | cannot reduce context without removing the current request, keeping it"
             );
         }
         Ok(false)
@@ -604,6 +604,19 @@ pub(crate) fn current_turn_opener(messages: &[Message]) -> Option<usize> {
         return Some(marked).filter(|&index| index > 0);
     }
     messages.iter().rposition(is_request).filter(|&index| index > 0)
+}
+
+/// How many of messages `1..end` are the current turn's opener or its tool partner. They are
+/// never eligible, yet a server-side summary covers them, since it stands in for the
+/// conversation's start.
+pub(crate) fn opener_messages_before(messages: &[Message], end: usize) -> usize {
+    let opener = current_turn_opener(messages);
+    if opener.is_none() {
+        return 0;
+    }
+    (1..end.min(messages.len()))
+        .filter(|&index| Some(index) == opener || pairs_with_opener(messages, index, opener))
+        .count()
 }
 
 /// Whether the message at `index` is the opener's tool partner. A prompt that follows a tool

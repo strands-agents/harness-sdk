@@ -469,10 +469,7 @@ describe('emergency truncation keeps the current request', () => {
 
     expect(messages).toEqual(before)
     expect(warnSpy.mock.calls).toEqual([
-      [
-        'openerIndex=<2> | nothing is left to remove besides the current request, the last message and earlier ' +
-          'placeholders | keeping the request',
-      ],
+      ['openerIndex=<2> | cannot reduce context without removing the current request, keeping it'],
     ])
     warnSpy.mockRestore()
   })

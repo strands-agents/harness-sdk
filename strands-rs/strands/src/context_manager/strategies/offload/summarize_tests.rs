@@ -751,6 +751,31 @@ fn server_side_agent(reply: Reply) -> (LocalAgent, Arc<TestModel>) {
 }
 
 #[tokio::test]
+async fn a_server_side_summary_does_not_warn_about_covering_the_current_request() {
+    let (mut agent, model) = server_side_agent(result_of(vec![summary("anthropic", "compacted")]));
+    let mut messages = vec![
+        user("task"),
+        assistant("old1"),
+        user("request"),
+        tool_use_message("t1", "read_file"),
+        tool_result_message("one", "t1"),
+        assistant("reading more"),
+        user("recent"),
+    ];
+    super::super::base::mark_turn_opener(&mut messages[..3]);
+    *agent.messages_mut() = messages;
+    let (logs, guard) = record_logs();
+
+    assert!(apply(&per_message(), &mut agent, 0.9).await);
+
+    drop(guard);
+    // The request is never eligible, but a server-side summary stands in for the conversation's
+    // start, so it covers the request on purpose rather than by mistake.
+    assert_eq!(model.summarize_calls()[0].0.len(), 6);
+    assert!(!logs.text().contains("were not eligible"), "{}", logs.text());
+}
+
+#[tokio::test]
 async fn replaces_the_opening_run_with_the_server_side_summary() {
     let (mut agent, model) = server_side_agent(result_of(vec![summary("anthropic", "compacted")]));
     assert!(apply(&per_message(), &mut agent, 0.9).await);
