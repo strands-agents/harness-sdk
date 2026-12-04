@@ -158,7 +158,7 @@ your agent. Save this configuration as `parallel-mcp.json`:
 {
   "mcpServers": {
     "parallel": {
-      "url": "https://mcp.parallel.ai/mcp"
+      "url": "https://mcp.parallel.ai/mcp?tools=web_search,web_fetch"
     }
   }
 }
@@ -167,8 +167,9 @@ your agent. Save this configuration as `parallel-mcp.json`:
 Pass the file to the harness's [MCP server option](../../configure/mcp-servers/)
 or run `strands --mcp-config ./parallel-mcp.json` in the CLI. Ask the agent to use
 `parallel_web_search` to find sources or `parallel_web_fetch` to read a page.
-The configuration adds these tools alongside the built-in web tools. The search
-queries and URLs you send through the Parallel tools go to Parallel.
+These tools are available alongside any built-in web tools you have enabled.
+Parallel receives the arguments sent to its tools, including search queries and
+page URLs.
 
 [agentcore-search]:
   https://docs.aws.amazon.com/bedrock-agentcore/latest/APIReference/API_InvokeWebSearch.html
