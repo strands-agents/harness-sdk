@@ -25,7 +25,8 @@ import type { ToolSpec } from '../tools/types.js'
 import { acceptsMimeType, lookupModelInfo, ModelInfo } from './model-info.js'
 import { withToolReferenceText } from './tool-references.js'
 import { Message, SummaryBlock } from '../types/messages.js'
-import type { ContentBlock, SystemPrompt, ToolResultContent } from '../types/messages.js'
+import type { ContentBlock, StopDetails, SystemPrompt, ToolResultContent } from '../types/messages.js'
+import { toStopDetails } from './stop-details.js'
 import type { ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
 import { accumulateUsage, createEmptyUsage } from '../models/streaming.js'
 import type { SummarizeResult } from './summarize.js'
@@ -551,6 +552,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
           : this._client.messages.stream(request)
 
         let stopReason = 'endTurn'
+        let stopDetails: StopDetails | undefined
         let messageStopped = false
         const responseUsage: Record<string, number> = {}
 
@@ -666,6 +668,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
               if (event.delta.stop_reason) {
                 stopReason = this._mapStopReason(event.delta.stop_reason)
               }
+              stopDetails = toStopDetails(event.delta.stop_details) ?? stopDetails
               break
 
             case 'message_stop':
@@ -713,6 +716,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         yield {
           type: 'modelMessageStopEvent',
           stopReason,
+          ...(stopDetails !== undefined && { stopDetails }),
         }
         return
       }

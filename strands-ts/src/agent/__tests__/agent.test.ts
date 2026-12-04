@@ -2751,6 +2751,28 @@ describe('normalizeToolUseNames', () => {
     )
   })
 
+  describe('when the model reports stop details', () => {
+    it('should put them on the result and name the category in the stored placeholder', async () => {
+      const stopDetails = { type: 'refusal', category: 'cyber', explanation: 'Could enable cyber harm.' }
+      const model = new MockMessageModel().addTurn(new TextBlock('half an ans'), {
+        stopReason: 'refusal',
+        stopDetails,
+      })
+      const agent = new Agent({ model, printer: false })
+
+      const result = await agent.invoke('first')
+
+      expect({ stopDetails: result.stopDetails, stored: agent.messages[1]?.content }).toStrictEqual({
+        stopDetails,
+        stored: [
+          new TextBlock(
+            '[This response was stopped by a safety filter (stop reason: refusal, category: cyber). Its partial output was removed from the conversation.]'
+          ),
+        ],
+      })
+    })
+  })
+
   describe('MCP toolsChanged integration', () => {
     const createMcpClient = (): McpClient =>
       new McpClient({ transport: { start: vi.fn(), send: vi.fn(), close: vi.fn() } as never })

@@ -808,7 +808,7 @@ describe('BedrockModel', () => {
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
         MyExtraArg: 'ExtraArg',
         additionalModelRequestFields: ['World!'],
-        additionalModelResponseFieldPaths: ['Hello!'],
+        additionalModelResponseFieldPaths: ['Hello!', '/stop_details'],
         modelId: 'anthropic.claude-sonnet-4-6',
         messages: [
           {
@@ -899,6 +899,7 @@ describe('BedrockModel', () => {
 
       // Verify ConverseStreamCommand was called with properly formatted request
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         messages: [
           {
@@ -940,6 +941,7 @@ describe('BedrockModel', () => {
       await collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: expect.any(String),
         messages: [{ role: 'user', content: [{ text: 'Hello' }] }],
@@ -1287,6 +1289,7 @@ describe('BedrockModel', () => {
 
       // Verify ConverseStreamCommand was called with properly formatted request
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         messages: [
           {
@@ -1324,6 +1327,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         messages: [
           {
@@ -1407,6 +1411,7 @@ describe('BedrockModel', () => {
 
       // Verify ConverseStreamCommand was called with properly formatted request
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         messages: [
           {
@@ -1433,6 +1438,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         messages: [
           {
@@ -1460,6 +1466,7 @@ describe('BedrockModel', () => {
       await collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         messages: [
           {
@@ -1555,6 +1562,43 @@ describe('BedrockModel', () => {
         type: 'modelMetadataEvent',
         usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
         metrics: { latencyMs: 100 },
+      })
+    })
+
+    it('reads Claude stop_details from additionalModelResponseFields', async () => {
+      const fields = { stop_details: { type: 'refusal', category: 'cyber', explanation: null } }
+      const mockSend = vi.fn(async () => {
+        if (stream) {
+          return {
+            stream: (async function* (): AsyncGenerator<unknown> {
+              yield { messageStart: { role: 'assistant' } }
+              yield { messageStop: { stopReason: 'content_filtered', additionalModelResponseFields: fields } }
+              yield {
+                metadata: { usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 }, metrics: { latencyMs: 1 } },
+              }
+            })(),
+          }
+        }
+        return {
+          output: { message: { role: 'assistant', content: [] } },
+          stopReason: 'content_filtered',
+          additionalModelResponseFields: fields,
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          metrics: { latencyMs: 1 },
+        }
+      })
+      mockBedrockClientImplementation({ send: mockSend })
+
+      const provider = new BedrockModel({ stream })
+      const events = await collectIterator(
+        provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })])
+      )
+
+      expect(events).toContainEqual({
+        type: 'modelMessageStopEvent',
+        stopReason: 'contentFiltered',
+        stopDetails: { type: 'refusal', category: 'cyber', explanation: null },
+        additionalModelResponseFields: fields,
       })
     })
 
@@ -2750,6 +2794,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -2775,6 +2820,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -2801,6 +2847,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -2835,6 +2882,7 @@ describe('BedrockModel', () => {
 
       // Verify array is used as-is
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -2865,6 +2913,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -4933,6 +4982,7 @@ describe('BedrockModel', () => {
 
       // Empty array should not set system field
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -4962,6 +5012,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -5004,6 +5055,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -5045,6 +5097,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -5084,6 +5137,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages, options))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -5252,6 +5306,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -5294,6 +5349,7 @@ describe('BedrockModel', () => {
       collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+        additionalModelResponseFieldPaths: ['/stop_details'],
         inferenceConfig: { maxTokens: 128_000 },
         modelId: 'global.anthropic.claude-sonnet-4-6',
         messages: [
@@ -5807,6 +5863,7 @@ describe('BedrockModel', () => {
         collectIterator(provider.stream(messages))
 
         expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+          additionalModelResponseFieldPaths: ['/stop_details'],
           inferenceConfig: { maxTokens: 128_000 },
           messages: [
             {
@@ -5847,6 +5904,7 @@ describe('BedrockModel', () => {
         collectIterator(provider.stream(messages))
 
         expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+          additionalModelResponseFieldPaths: ['/stop_details'],
           inferenceConfig: { maxTokens: 128_000 },
           messages: [
             {
@@ -5889,6 +5947,7 @@ describe('BedrockModel', () => {
         collectIterator(provider.stream(messages))
 
         expect(mockConverseStreamCommand).toHaveBeenLastCalledWith({
+          additionalModelResponseFieldPaths: ['/stop_details'],
           inferenceConfig: { maxTokens: 8192 },
           messages: [
             {
@@ -7697,6 +7756,31 @@ describe('BedrockModel', () => {
 
       expect(mockSend).not.toHaveBeenCalled()
       expect(result).toBe(2) // heuristic: Math.ceil('hello'.length / 4)
+    })
+  })
+
+  describe('stop_details response field path', () => {
+    it.each([
+      { modelId: 'global.anthropic.claude-opus-5-5', configured: undefined, expected: ['/stop_details'] },
+      { modelId: 'global.anthropic.claude-opus-5-5', configured: ['/a'], expected: ['/a', '/stop_details'] },
+      { modelId: 'global.anthropic.claude-opus-5-5', configured: ['/stop_details'], expected: ['/stop_details'] },
+      {
+        modelId: 'global.anthropic.claude-opus-5-5',
+        configured: Array.from({ length: 10 }, (_, i) => `/f${i}`),
+        expected: Array.from({ length: 10 }, (_, i) => `/f${i}`),
+      },
+      { modelId: 'amazon.nova-pro-v1:0', configured: undefined, expected: undefined },
+      { modelId: 'amazon.nova-pro-v1:0', configured: ['/a'], expected: ['/a'] },
+    ])('should request $expected for $modelId with $configured', async ({ modelId, configured, expected }) => {
+      const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+      const provider = new BedrockModel({
+        modelId,
+        ...(configured !== undefined && { additionalResponseFieldPaths: configured }),
+      })
+
+      await collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hi')] })]))
+
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].additionalModelResponseFieldPaths).toStrictEqual(expected)
     })
   })
 })

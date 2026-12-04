@@ -66,7 +66,8 @@ import {
 import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from './model-info.js'
 import { bedrockCacheModelInfo, bedrockLimitsCachePoints, bedrockTakesGptCachePoints } from './bedrock-cache.js'
 import { THINKING_BINDING_BETA, isThinkingBindingError, thinkingWithDropBlock } from './thinking-binding.js'
-import type { ContentBlock, Message, ReasoningBlock, StopReason, ToolUseBlock } from '../types/messages.js'
+import type { ContentBlock, Message, ReasoningBlock, StopDetails, StopReason, ToolUseBlock } from '../types/messages.js'
+import { toStopDetails } from './stop-details.js'
 import type { AudioSource, ImageSource, VideoSource, DocumentSource } from '../types/media.js'
 import type { CitationsDelta, ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
 import type { Citation, CitationLocation, CitationsBlockData } from '../types/citations.js'
@@ -171,6 +172,12 @@ const STOP_REASON_MAP = {
  * Default message for redacted input.
  */
 const DEFAULT_REDACT_INPUT_MESSAGE = '[User input redacted.]'
+
+/** JSON Pointer to Claude's `stop_details` in the native response. */
+const STOP_DETAILS_PATH = '/stop_details'
+
+/** Bedrock rejects more than this many `additionalModelResponseFieldPaths`. */
+const MAX_RESPONSE_FIELD_PATHS = 10
 
 /**
  * Default message for redacted output.
@@ -1320,8 +1327,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     // Add additional response field paths
-    if (this._config.additionalResponseFieldPaths) {
-      request.additionalModelResponseFieldPaths = this._config.additionalResponseFieldPaths
+    const responseFieldPaths = this._responseFieldPaths()
+    if (responseFieldPaths) {
+      request.additionalModelResponseFieldPaths = responseFieldPaths
     }
 
     // Add additional args (spread them into the request for forward compatibility)
@@ -1420,6 +1428,20 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     return formattedMessages
+  }
+
+  // Converse drops Claude's stop_details unless the request names its path. Bedrock accepts at most
+  // 10 paths, so a caller who already uses all 10 keeps theirs.
+  private _responseFieldPaths(): string[] | undefined {
+    const configured = this._config.additionalResponseFieldPaths
+    if (!this._namesAnthropic() || configured?.includes(STOP_DETAILS_PATH)) return configured
+    if ((configured?.length ?? 0) >= MAX_RESPONSE_FIELD_PATHS) return configured
+    return [...(configured ?? []), STOP_DETAILS_PATH]
+  }
+
+  private _stopDetails(fields: unknown): StopDetails | undefined {
+    if (typeof fields !== 'object' || fields === null) return undefined
+    return toStopDetails((fields as Record<string, unknown>).stop_details)
   }
 
   /** Whether the model ID names an Anthropic model. */
@@ -2226,9 +2248,14 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     })
 
     const stopReasonRaw = ensureDefined(event.stopReason, 'event.stopReason') as string
+    const stopDetails = this._stopDetails(event.additionalModelResponseFields)
     events.push({
       type: 'modelMessageStopEvent',
       stopReason: this._transformStopReason(stopReasonRaw, event),
+      ...(stopDetails !== undefined && { stopDetails }),
+      ...(event.additionalModelResponseFields !== undefined && {
+        additionalModelResponseFields: event.additionalModelResponseFields as JSONValue,
+      }),
     })
 
     const usage = ensureDefined(event.usage, 'output.usage')
@@ -2392,9 +2419,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
         const stopReasonRaw = ensureDefined(data.stopReason, 'messageStop.stopReason') as string
         stopReason = stopReasonRaw
+        const stopDetails = this._stopDetails(data.additionalModelResponseFields)
         const event: ModelStreamEvent = {
           type: 'modelMessageStopEvent',
           stopReason: this._transformStopReason(stopReasonRaw, data),
+          ...(stopDetails !== undefined && { stopDetails }),
         }
 
         if (data.additionalModelResponseFields) {

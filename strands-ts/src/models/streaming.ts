@@ -1,4 +1,4 @@
-import type { ReasoningProviderData, Role, StopReason } from '../types/messages.js'
+import type { ReasoningProviderData, Role, StopDetails, StopReason } from '../types/messages.js'
 import type { JSONValue } from '../types/json.js'
 import type { Citation, CitationGeneratedContent } from '../types/citations.js'
 
@@ -196,6 +196,11 @@ export interface ModelMessageStopEventData {
    * Additional provider-specific response fields.
    */
   additionalModelResponseFields?: JSONValue
+
+  /**
+   * Why the model stopped, when the provider reports more than the stop reason.
+   */
+  stopDetails?: StopDetails
 }
 
 /**
@@ -217,10 +222,18 @@ export class ModelMessageStopEvent implements ModelMessageStopEventData {
    */
   readonly additionalModelResponseFields?: JSONValue
 
+  /**
+   * Why the model stopped, when the provider reports more than the stop reason.
+   */
+  readonly stopDetails?: StopDetails
+
   constructor(data: ModelMessageStopEventData) {
     this.stopReason = data.stopReason
     if (data.additionalModelResponseFields !== undefined) {
       this.additionalModelResponseFields = data.additionalModelResponseFields
+    }
+    if (data.stopDetails !== undefined) {
+      this.stopDetails = data.stopDetails
     }
   }
 }

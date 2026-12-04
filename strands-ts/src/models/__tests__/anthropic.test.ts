@@ -392,6 +392,29 @@ describe('AnthropicModel', () => {
       expect(events[5]).toEqual({ type: 'modelMessageStopEvent', stopReason: 'endTurn' })
     })
 
+    it('carries stop_details on the stop event', async () => {
+      const mockClient = createMockClient(async function* () {
+        yield { type: 'message_start', message: { role: 'assistant', usage: { input_tokens: 10 } } }
+        yield {
+          type: 'message_delta',
+          delta: { stop_reason: 'refusal', stop_details: { type: 'refusal', category: 'cyber', explanation: 'why' } },
+          usage: { output_tokens: 1 },
+        }
+        yield { type: 'message_stop' }
+      })
+      const provider = new AnthropicModel({ client: mockClient })
+
+      const events = await collectIterator(
+        provider.stream([new Message({ role: 'user', content: [new TextBlock('Hi')] })])
+      )
+
+      expect(events.at(-1)).toEqual({
+        type: 'modelMessageStopEvent',
+        stopReason: 'refusal',
+        stopDetails: { type: 'refusal', category: 'cyber', explanation: 'why' },
+      })
+    })
+
     it('reports a total that includes cache reads and writes', async () => {
       // Anthropic reports input_tokens net of the cache, so the four counters sum to the total (#3546).
       const mockClient = createMockClient(async function* () {
