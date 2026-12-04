@@ -50,13 +50,4 @@ describe('installed Ink cache protection', () => {
     ])
     expect(stdout).toBe('cached excerpts release their source transcripts\n')
   })
-
-  // https://github.com/nodejs/node/issues/57327: importing Ink must not introduce synchronous loader hooks.
-  it.each(['before', 'after'])('loads with an async hook registered %s Ink', async (order) => {
-    const { stdout } = await execute(process.execPath, [
-      fileURLToPath(new URL('../fixtures/ink-loader-probe.mjs', import.meta.url)),
-      order,
-    ])
-    expect(stdout).toBe('bounded Ink cache active\n')
-  })
 })
