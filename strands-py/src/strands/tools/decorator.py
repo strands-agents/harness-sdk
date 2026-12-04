@@ -88,7 +88,13 @@ def _isolate_from_input(value: Any) -> Any:
             object.__setattr__(clone, f.name, _isolate_from_input(getattr(value, f.name)))
         return clone
     if isinstance(value, BaseModel):
-        return value.model_copy(update={k: _isolate_from_input(v) for k, v in value.__dict__.items()})
+        # model_copy(update=...) would mark every field as set, so copy first and then replace the values in place.
+        model_clone = value.model_copy()
+        for key, item in value.__dict__.items():
+            model_clone.__dict__[key] = _isolate_from_input(item)
+        if model_clone.__pydantic_extra__ is not None:
+            model_clone.__pydantic_extra__ = _isolate_from_input(model_clone.__pydantic_extra__)
+        return model_clone
     return value
 
 
@@ -110,18 +116,20 @@ class FunctionToolMetadata:
     validate tool usage.
     """
 
-    def __init__(self, func: Callable[..., Any], context_param: str | None = None, strict: bool = False) -> None:
+    def __init__(
+        self, func: Callable[..., Any], context_param: str | None = None, *, typed_input: bool = False
+    ) -> None:
         """Initialize with the function to process.
 
         Args:
             func: The function to extract metadata from.
                  Can be a standalone function or a class method.
             context_param: Name of the context parameter to inject, if any.
-            strict: If True, validated values keep the types the function annotates, so a BaseModel parameter
+            typed_input: If True, validated values keep the types the function annotates, so a BaseModel parameter
                 receives a model instance. If False, values are dumped to plain dicts and lists.
         """
         self.func = func
-        self._strict = strict
+        self._typed_input = typed_input
         self.signature = inspect.signature(func)
         self.type_hints = get_type_hints(func, include_extras=True)
         self._context_param = context_param
@@ -400,14 +408,15 @@ class FunctionToolMetadata:
             input_data: A dictionary of parameter names and values to validate.
 
         Returns:
-            A dictionary of validated parameter values. With strict=False, BaseModel values are dumped to plain dicts.
-            With strict=True, they keep their annotated types, so a BaseModel parameter is a model instance.
+            A dictionary of validated parameter values. With typed_input=False, BaseModel values are dumped to
+            plain dicts. With typed_input=True, they keep their annotated types, so a BaseModel parameter is a model
+            instance.
 
         Raises:
             ValueError: If the input data fails validation, with details about what failed.
         """
         try:
-            if not self._strict:
+            if not self._typed_input:
                 return self.input_model(**input_data).model_dump()
             validated = self.input_model(**_isolate_from_input(input_data))
             return {name: getattr(validated, name) for name in type(validated).model_fields}
@@ -768,7 +777,8 @@ def tool(
     inputSchema: JSONSchema | None = None,
     name: str | None = None,
     context: bool | str = False,
-    strict: bool = False,
+    *,
+    typed_input: bool = False,
 ) -> Callable[[Callable[P, R]], DecoratedFunctionTool[P, R]]: ...
 # Suppressing the type error because we want callers to be able to use both `tool` and `tool()` at the
 # call site, but the actual implementation handles that and it's not representable via the type-system
@@ -778,7 +788,8 @@ def tool(  # type: ignore
     inputSchema: JSONSchema | None = None,
     name: str | None = None,
     context: bool | str = False,
-    strict: bool = False,
+    *,
+    typed_input: bool = False,
 ) -> DecoratedFunctionTool[P, R] | Callable[[Callable[P, R]], DecoratedFunctionTool[P, R]]:
     """Decorator that transforms a Python function into a Strands tool.
 
@@ -807,7 +818,7 @@ def tool(  # type: ignore
         context: When provided, places an object in the designated parameter. If True, the param name
             defaults to 'tool_context', or if an override is needed, set context equal to a string to designate
             the param name.
-        strict: When True, each argument is passed with the type its annotation declares after validation, so a
+        typed_input: When True, each argument is passed with the type its annotation declares after validation, so a
             BaseModel parameter receives a model instance instead of a dict. Defaults to False, which passes
             BaseModel values as plain dicts.
 
@@ -856,7 +867,7 @@ def tool(  # type: ignore
                 raise ValueError("Context parameter name cannot be empty")
 
         # Create function tool metadata
-        tool_meta = FunctionToolMetadata(f, context_param, strict=strict)
+        tool_meta = FunctionToolMetadata(f, context_param, typed_input=typed_input)
         tool_spec = tool_meta.extract_metadata()
         if name is not None:
             tool_spec["name"] = name

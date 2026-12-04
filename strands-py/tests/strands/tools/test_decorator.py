@@ -2239,9 +2239,9 @@ class Payload(BaseModel):
 
 @pytest.mark.asyncio
 async def test_basemodel_parameter_is_coerced_from_dict():
-    """With strict=True, a nested BaseModel parameter arrives as that model, not a dict (#4383)."""
+    """With typed_input=True, a nested BaseModel parameter arrives as that model, not a dict (#4383)."""
 
-    @strands.tool(strict=True)
+    @strands.tool(typed_input=True)
     def takes_a_model(payload: Payload) -> str:
         """Accept a nested model.
 
@@ -2267,7 +2267,7 @@ async def test_basemodel_parameter_is_coerced_from_dict():
 
 @pytest.mark.asyncio
 async def test_basemodel_parameter_stays_a_dict_by_default():
-    """Without strict, a BaseModel parameter is still passed as a dict, so subscripting keeps working (#4383)."""
+    """Without typed_input, a BaseModel parameter is still passed as a dict, so subscripting keeps working (#4383)."""
 
     @strands.tool
     def takes_a_model(payload: Payload) -> str:
@@ -2290,7 +2290,7 @@ async def test_basemodel_parameter_stays_a_dict_by_default():
 def test_basemodel_parameter_rejects_invalid_payload():
     """An invalid nested payload fails input validation, not the tool body (#4383)."""
 
-    @strands.tool(strict=True)
+    @strands.tool(typed_input=True)
     def takes_a_model(payload: Payload) -> str:
         """Accept a nested model."""
         return payload.name
@@ -2302,7 +2302,7 @@ def test_basemodel_parameter_rejects_invalid_payload():
 def test_basemodel_parameters_in_containers_are_coerced_from_dicts():
     """Models nested in containers arrive as models too (#4383)."""
 
-    @strands.tool(strict=True)
+    @strands.tool(typed_input=True)
     def takes_models(items: list[Payload], maybe: Payload | None = None) -> str:
         """Accept nested models.
 
@@ -2323,7 +2323,7 @@ def test_basemodel_parameters_in_containers_are_coerced_from_dicts():
 def test_dict_parameter_is_copied_from_tool_input():
     """Mutating a dict tool arg must not rewrite tool_use input (#4383)."""
 
-    @strands.tool(strict=True)
+    @strands.tool(typed_input=True)
     def takes_config(config: dict) -> str:
         """Accept a config mapping.
 
@@ -2352,7 +2352,7 @@ def test_model_and_dataclass_instances_are_copied_from_tool_input():
     class Holder(BaseModel):
         tags: list[str]
 
-    @strands.tool(strict=True)
+    @strands.tool(typed_input=True)
     def takes_objects(box: Box, holder: Holder) -> str:
         """Accept objects.
 
@@ -2379,7 +2379,7 @@ def test_live_object_is_not_deep_copied():
         def __deepcopy__(self, memo):
             raise TypeError("cannot copy live handle")
 
-    @strands.tool(strict=True)
+    @strands.tool(typed_input=True)
     def takes_handle(handle: Any, config: dict) -> str:
         """Accept a live handle.
 
@@ -2395,3 +2395,48 @@ def test_live_object_is_not_deep_copied():
     assert validated["handle"] is handle
     validated["config"]["n"] = 2
     assert tool_input["config"]["n"] == 1
+
+
+def test_model_instance_keeps_fields_set():
+    """Copying a model from tool input keeps model_fields_set, so exclude_unset dumps don't change."""
+
+    class Settings(BaseModel):
+        name: str
+        retries: int = 3
+        tags: list[str] = []
+
+    @strands.tool(typed_input=True)
+    def takes_settings(settings: Settings) -> str:
+        """Accept settings.
+
+        Args:
+            settings: A Settings object.
+        """
+        return settings.model_dump_json(exclude_unset=True)
+
+    original = Settings(name="a", tags=["x"])
+    validated = takes_settings._metadata.validate_input({"settings": original})
+    copied = validated["settings"]
+    assert copied is not original
+    assert copied.model_fields_set == {"name", "tags"}
+    assert copied.model_dump(exclude_unset=True) == {"name": "a", "tags": ["x"]}
+    copied.tags.append("mutated")
+    assert original.tags == ["x"]
+
+    agent = Agent(tools=[takes_settings], callback_handler=None)
+    result = agent.tool.takes_settings(settings=Settings(name="b"))
+    assert result["status"] == "success"
+    assert result["content"][0]["text"] == '{"name":"b"}'
+
+
+def test_typed_input_is_keyword_only():
+    """typed_input can only be passed by keyword."""
+
+    def f(x: int) -> int:
+        """Return x."""
+        return x
+
+    with pytest.raises(TypeError):
+        strands.tool(None, None, None, None, False, True)  # type: ignore[call-overload]
+    with pytest.raises(TypeError):
+        strands.tools.decorator.FunctionToolMetadata(f, None, True)  # type: ignore[call-arg]
