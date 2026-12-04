@@ -19,7 +19,7 @@ import { isOnScreenQuestionTool } from './state.js'
 import { useSpinner } from '../animation.js'
 import { Text, useTheme } from '../theme.js'
 
-const SAFETY_STOP_REASONS: ReadonlySet<string> = new Set(['contentFiltered', 'refusal'])
+const SAFETY_STOP_REASONS: ReadonlySet<string> = new Set(['contentFiltered', 'content_filtered', 'refusal'])
 
 type ToolStatus = Extract<ChatEntry, { type: 'tool' }>['status']
 
@@ -208,9 +208,7 @@ export function TurnView({
       ) : turn.stopReason && SAFETY_STOP_REASONS.has(turn.stopReason) ? (
         <Box flexDirection="column">
           <Text color="yellow">Stopped by the model&apos;s safety filter ({turn.stopReason}).</Text>
-          <Text dimColor>
-            The partial reply was not kept in the conversation. Rephrase the request or switch models.
-          </Text>
+          <Text dimColor>Rephrase the request or switch models.</Text>
         </Box>
       ) : turn.stopReason && !['endTurn', 'end_turn', 'cancelled'].includes(turn.stopReason) ? (
         <Text dimColor>Stopped: {turn.stopReason}</Text>
