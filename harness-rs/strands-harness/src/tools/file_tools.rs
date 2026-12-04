@@ -14,6 +14,10 @@ use strands::types::{
 };
 use strands::vended_tools::shell::{MakeShellOptions, make_shell};
 
+use file_locks::lock_file;
+
+mod file_locks;
+
 const READ_DEFAULT_LIMIT: f64 = 2000.0;
 
 const IMAGE_EXTENSIONS: [&str; 5] = ["png", "jpg", "jpeg", "gif", "webp"];
@@ -103,7 +107,8 @@ pub fn read_tool(media: bool) -> FunctionTool {
 }
 
 /// The harness `write` tool (`write`): writes the whole file through the agent's sandbox and
-/// reports the line count.
+/// reports the line count. A call waits for any `write` or `edit` call on the same file in the
+/// same sandbox to finish first.
 #[must_use]
 pub fn write_tool() -> FunctionTool {
     FunctionTool::builder("write", WRITE_DESCRIPTION)
@@ -112,7 +117,8 @@ pub fn write_tool() -> FunctionTool {
 }
 
 /// The harness `edit` tool (`edit`): replaces `old_str`, which must appear exactly once, with
-/// `new_str`.
+/// `new_str`. The read and the write happen while no other `write` or `edit` call on the same
+/// file in the same sandbox runs, so parallel edits of one file all apply.
 #[must_use]
 pub fn edit_tool() -> FunctionTool {
     FunctionTool::builder("edit", EDIT_DESCRIPTION)
@@ -341,7 +347,9 @@ async fn write(input: &JsonValue, context: &ToolContext) -> Result<JsonValue, To
     let path = string_field(input, "path")?;
     let content = string_field(input, "content")?;
     validate_path(path)?;
-    context.agent().sandbox().write_text(path, content).await?;
+    let sandbox = context.agent().sandbox();
+    let _lock = lock_file(sandbox.as_ref(), path).await;
+    sandbox.write_text(path, content).await?;
     let line_count = if content.is_empty() {
         0
     } else {
@@ -366,6 +374,7 @@ async fn edit(input: &JsonValue, context: &ToolContext) -> Result<JsonValue, Too
     let new = string_field(input, "new_str")?;
     validate_path(path)?;
     let sandbox = context.agent().sandbox();
+    let _lock = lock_file(sandbox.as_ref(), path).await;
     let content = sandbox.read_text(path).await?;
     let count = occurrences(&content, old);
     if count == 0 {

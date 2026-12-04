@@ -2,6 +2,8 @@
 
 Replaces an exact, unique string in a text file. `old_str` must appear in the file exactly once; the tool errors on zero or multiple occurrences and leaves the file untouched. Paths must be absolute and must not contain `..` segments.
 
+Calls on the same file in the same sandbox, from `edit` or `write`, run one at a time, so parallel edits of one file all apply.
+
 All I/O routes through a [Sandbox](../../sandbox/base.ts): either one bound at creation (as the Docker/SSH sandboxes do in `getTools()`) or the agent's configured sandbox read from `context.agent.sandbox` at call time.
 
 Supersedes the deprecated [`fileEditor`](../file-editor/README.md); companion `read` and `write` vended tools follow.

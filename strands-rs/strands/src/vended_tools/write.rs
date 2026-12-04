@@ -5,6 +5,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use super::file_locks::lock_file;
 use super::input::InputReader;
 use super::paths::validate_absolute_path;
 use super::resolve_sandbox;
@@ -60,6 +61,9 @@ pub fn write() -> FunctionTool {
 /// Creates a sandbox-routed write tool. Missing parent directories are created;
 /// the call fails when `path` is not absolute or has a `..` segment.
 ///
+/// A call waits for any `write` or [`edit`](super::edit) call on the same file in the same sandbox
+/// to finish first.
+///
 /// ```
 /// use strands::vended_tools::write::{MakeWriteOptions, make_write};
 ///
@@ -88,6 +92,7 @@ async fn run(sandbox: &dyn Sandbox, input: &JsonValue) -> Result<JsonValue, Tool
     reader.finish()?;
     let (path, content) = (path.unwrap_or_default(), content.unwrap_or_default());
     validate_absolute_path(path)?;
+    let _lock = lock_file(sandbox, path).await;
     sandbox.write_text(path, content).await?;
     let line_count = if content.is_empty() {
         0

@@ -5,11 +5,15 @@
  * [Sandbox](../../sandbox/base.ts): either one bound at creation (as the
  * built-in Docker/SSH sandboxes do when vending tools) or the agent's
  * configured sandbox read from `context.agent.sandbox` at call time.
+ *
+ * The read and the write happen while no other `edit` or `write` call on the
+ * same file in the same sandbox runs, so parallel edits of one file all apply.
  */
 
 import { tool } from '../../tools/tool-factory.js'
 import { z } from 'zod'
 import { Sandbox } from '../../sandbox/base.js'
+import { withFileLock } from '../file-locks.js'
 import { validateAbsolutePath } from '../paths.js'
 
 /**
@@ -67,16 +71,18 @@ export function makeEdit(
       if (input.old_str === '') throw new Error('old_str must not be empty.')
       const sandbox = boundSandbox ?? context.agent.sandbox
 
-      const content = await sandbox.readText(input.path)
-      const occurrences = content.split(input.old_str).length - 1
-      if (occurrences === 0) throw new Error(`old_str did not appear verbatim in ${input.path}.`)
-      if (occurrences > 1) throw new Error(`old_str appears ${occurrences} times in ${input.path}; make it unique.`)
-      // Function replacer so `$&`-style patterns in new_str are inserted literally.
-      await sandbox.writeText(
-        input.path,
-        content.replace(input.old_str, () => input.new_str)
-      )
-      return `Edited ${input.path}.`
+      return withFileLock(sandbox, input.path, async () => {
+        const content = await sandbox.readText(input.path)
+        const occurrences = content.split(input.old_str).length - 1
+        if (occurrences === 0) throw new Error(`old_str did not appear verbatim in ${input.path}.`)
+        if (occurrences > 1) throw new Error(`old_str appears ${occurrences} times in ${input.path}; make it unique.`)
+        // Function replacer so `$&`-style patterns in new_str are inserted literally.
+        await sandbox.writeText(
+          input.path,
+          content.replace(input.old_str, () => input.new_str)
+        )
+        return `Edited ${input.path}.`
+      })
     },
   })
 }

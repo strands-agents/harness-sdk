@@ -4,6 +4,7 @@ use std::sync::Arc;
 
 use serde_json::json;
 
+use super::file_locks::lock_file;
 use super::input::InputReader;
 use super::paths::validate_absolute_path;
 use super::resolve_sandbox;
@@ -62,6 +63,9 @@ pub fn edit() -> FunctionTool {
 /// The call fails when `path` is not absolute or has a `..` segment, when `old_str` is empty,
 /// and when it appears in the file zero times or more than once.
 ///
+/// The read and the write happen while no other `edit` or [`write`](mod@super::write) call on the same
+/// file in the same sandbox runs, so parallel edits of one file all apply.
+///
 /// ```
 /// use strands::vended_tools::edit::{DEFAULT_EDIT_DESCRIPTION, MakeEditOptions, make_edit};
 ///
@@ -98,6 +102,7 @@ async fn run(sandbox: &dyn Sandbox, input: &JsonValue) -> Result<JsonValue, Tool
     if old_str.is_empty() {
         return Err(ToolError::msg("old_str must not be empty."));
     }
+    let _lock = lock_file(sandbox, path).await;
     let content = sandbox.read_text(path).await?;
     let occurrences = content.matches(old_str).count();
     if occurrences == 0 {
@@ -245,6 +250,57 @@ mod tests {
             let exploding = agent_with_sandbox(Arc::new(RecordingSandbox::default()));
             ok_text(&edit_tool(), input(&path, "x", "y"), &exploding).await;
             assert_eq!(contents(&path), "y");
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn applies_concurrent_edits_to_one_file_in_turn() {
+            let tool = edit_tool();
+            let agent = agent();
+            for _ in 0..50 {
+                let dir = tempfile::tempdir().unwrap();
+                let path = file(&dir, "alpha\nbeta\n");
+                let (first, second) = tokio::join!(
+                    ok_text(&tool, input(&path, "alpha", "ALPHA"), &agent),
+                    ok_text(&tool, input(&path, "beta", "BETA"), &agent),
+                );
+                assert_eq!([first, second], [format!("Edited {path}."), format!("Edited {path}.")]);
+                assert_eq!(contents(&path), "ALPHA\nBETA\n");
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn keeps_a_write_made_during_an_edit() {
+            let (edit, write) = (edit(), crate::vended_tools::write::write());
+            let agent = agent();
+            for _ in 0..50 {
+                let dir = tempfile::tempdir().unwrap();
+                let path = file(&dir, "alpha\nbeta\n");
+                let written = json!({"path": path, "content": "alpha\nwritten\n"});
+                tokio::join!(
+                    ok_text(&edit, input(&path, "alpha", "ALPHA"), &agent),
+                    ok_text(&write, written, &agent),
+                );
+                assert!(
+                    ["alpha\nwritten\n", "ALPHA\nwritten\n"].contains(&contents(&path).as_str()),
+                    "{}",
+                    contents(&path)
+                );
+            }
+        }
+
+        #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+        async fn applies_an_edit_queued_behind_a_failing_one() {
+            let tool = edit_tool();
+            let agent = agent();
+            let dir = tempfile::tempdir().unwrap();
+            let path = file(&dir, "alpha\nbeta\n");
+            let (missing, applied) = tokio::join!(
+                error_text(&tool, input(&path, "zeta", "x"), &agent),
+                ok_text(&tool, input(&path, "beta", "BETA"), &agent),
+            );
+            assert!(missing.contains("did not appear verbatim"));
+            assert_eq!(applied, format!("Edited {path}."));
+            assert_eq!(contents(&path), "alpha\nBETA\n");
         }
 
         #[tokio::test]

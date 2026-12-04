@@ -6,12 +6,14 @@
  * vending tools) or the agent's configured sandbox read from
  * `context.agent.sandbox` at call time.
  *
- * Pairs with the companion `read` and `edit` vended tools.
+ * Pairs with the companion `read` and `edit` vended tools. A call waits for any
+ * `write` or `edit` call on the same file in the same sandbox to finish first.
  */
 
 import { tool } from '../../tools/tool-factory.js'
 import { z } from 'zod'
 import { Sandbox } from '../../sandbox/base.js'
+import { withFileLock } from '../file-locks.js'
 import { validateAbsolutePath } from '../paths.js'
 
 /**
@@ -69,7 +71,7 @@ export function makeWrite(
       validateAbsolutePath(input.path)
       const sandbox = boundSandbox ?? context.agent.sandbox
 
-      await sandbox.writeText(input.path, input.content)
+      await withFileLock(sandbox, input.path, () => sandbox.writeText(input.path, input.content))
       const lineCount = input.content === '' ? 0 : input.content.split('\n').length
       const noun = lineCount === 1 ? 'line' : 'lines'
       return `Wrote ${lineCount} ${noun} to ${input.path}.`
