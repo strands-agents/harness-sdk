@@ -73,6 +73,9 @@ INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
 _MAX_EMPTY_TOOL_USE_RETRIES = 2
 
+# Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
+_REFUSAL_STOP_REASONS: frozenset[str] = frozenset({"content_filtered", "refusal"})
+
 _REFUSED_OUTPUT_PLACEHOLDER = (
     "[This response was stopped by a safety filter (stop reason: {stop_reason}). "
     "Its partial output was removed from the conversation.]"
@@ -896,7 +899,7 @@ async def _handle_model_execution(
 def _without_refused_output(message: Message, stop_reason: StopReason) -> Message:
     # A refused response must not be replayed: the partial output re-triggers the classifier on
     # every later turn. Keep a placeholder so the history still alternates user and assistant.
-    if stop_reason != "content_filtered":
+    if stop_reason not in _REFUSAL_STOP_REASONS:
         return message
     return {
         "role": "assistant",

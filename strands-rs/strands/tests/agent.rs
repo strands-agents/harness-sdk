@@ -1239,6 +1239,18 @@ mod structured_output {
     }
 
     #[tokio::test]
+    async fn keeps_a_refused_reply_out_of_history_when_the_attempt_limit_ends_the_turn() {
+        let model = MockModel::new()
+            .with_turn(MockTurn::content([text_reply()]))
+            .with_turn(MockTurn::text("half an ans").with_stop_reason(StopReason::ContentFiltered));
+        let mut agent = so_agent(model);
+        let result = agent.invoke_with("Plan a review", attempts(1)).await.unwrap();
+        assert_eq!(result.stop_reason(), StopReason::LimitStructuredOutputAttempts);
+        let stored = serde_json::to_string(agent.messages()).unwrap();
+        assert!(!stored.contains("half an ans"));
+    }
+
+    #[tokio::test]
     async fn counts_filtered_responses_toward_the_attempt_limit() {
         let model = MockModel::new().with_turn(MockTurn::content([text_reply()]));
         for _ in 0..3 {

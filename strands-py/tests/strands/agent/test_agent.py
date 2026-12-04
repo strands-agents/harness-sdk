@@ -4420,15 +4420,20 @@ def test_agent_sends_an_injected_block_to_the_model_as_text_and_keeps_it_in_agen
 
 
 class _FilteredThenOkModel(MockedModelProvider):
+    def __init__(self, agent_responses, stop_reason="content_filtered"):
+        super().__init__(agent_responses)
+        self.first_stop_reason = stop_reason
+
     def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
         for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
             if "messageStop" in event and self.index == 0:
-                yield {"messageStop": {"stopReason": "content_filtered"}}
+                yield {"messageStop": {"stopReason": self.first_stop_reason}}
             else:
                 yield event
 
 
-def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_request():
+@pytest.mark.parametrize("stop_reason", ["content_filtered", "refusal"])
+def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_request(stop_reason):
     partial = {
         "role": "assistant",
         "content": [
@@ -4436,7 +4441,7 @@ def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_req
             {"text": "half an ans"},
         ],
     }
-    model = _FilteredThenOkModel([partial, {"role": "assistant", "content": [{"text": "ok"}]}])
+    model = _FilteredThenOkModel([partial, {"role": "assistant", "content": [{"text": "ok"}]}], stop_reason)
     stream_spy = unittest.mock.Mock(wraps=model.stream)
     model.stream = stream_spy
     agent = Agent(model=model, callback_handler=None)
@@ -4452,11 +4457,11 @@ def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_req
         "same_tracking_id": agent.messages[1]["tracking_id"] == first.message["tracking_id"],
         "sent_partial": "half an ans" in json.dumps(sent_messages) or "partial thought" in json.dumps(sent_messages),
     } == {
-        "stop_reason": "content_filtered",
+        "stop_reason": stop_reason,
         "last_message": {"text": "half an ans"},
         "stored": [
             {
-                "text": "[This response was stopped by a safety filter (stop reason: content_filtered). "
+                "text": f"[This response was stopped by a safety filter (stop reason: {stop_reason}). "
                 "Its partial output was removed from the conversation.]"
             }
         ],

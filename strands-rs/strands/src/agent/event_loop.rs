@@ -791,8 +791,11 @@ impl Agent {
             );
             return Ok(Step::Continue);
         };
-        self.append_message(run, without_refused_output(&model_result.message, &stop_reason))
-            .await?;
+        self.append_message(
+            run,
+            without_refused_output(&model_result.message, &model_result.stop_reason),
+        )
+        .await?;
         let result = self.result(run, stop_reason, model_result.message);
         Ok(Step::Done(Box::new(with_structured_output(result, structured_output))))
     }
