@@ -226,6 +226,28 @@ def _native_output_config(structured_output_model: type[BaseModel]) -> dict[str,
     }
 
 
+def _remove_output_tool(request: dict[str, Any], structured_output_model: type[BaseModel]) -> None:
+    """Remove the structured output tool from a native output request.
+
+    Native output returns the result as text, so the tool is not needed, and Converse would still validate its input
+    schema against tool rules that native output does not apply, such as Claude's limits on property names. The tool
+    stays when the conversation already holds a call to it, or when it is the only tool and the conversation holds tool
+    blocks, since Converse rejects tool blocks in a request that defines no tools.
+    """
+    tool_config = request.get("toolConfig")
+    if not tool_config:
+        return
+    name = structured_output_model.__name__
+    blocks = [block for message in request.get("messages", []) for block in message.get("content", [])]
+    if any(block.get("toolUse", {}).get("name") == name for block in blocks):
+        return
+    tools = [tool for tool in tool_config["tools"] if tool.get("toolSpec", {}).get("name") != name]
+    if any("toolSpec" in tool for tool in tools):
+        request["toolConfig"] = {**tool_config, "tools": tools}
+    elif not any("toolUse" in block or "toolResult" in block for block in blocks):
+        del request["toolConfig"]
+
+
 def _is_unsupported_mechanism_error(
     error: ClientError, mechanism: StructuredOutputMechanism, model_id: str, output_model: type[BaseModel]
 ) -> bool:
@@ -356,6 +378,7 @@ class BedrockModel(Model):
     """
 
     _supports_structured_output = True
+    _native_output_allows_tool_calls = True
 
     class BedrockConfig(BaseModelConfig, total=False):
         """Configuration options for Bedrock models.
@@ -1413,6 +1436,7 @@ class BedrockModel(Model):
                 **request.get("outputConfig", {}),
                 **_native_output_config(structured_output_model),
             }
+            _remove_output_tool(variant, structured_output_model)
         return variant
 
     @staticmethod

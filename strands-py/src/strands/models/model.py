@@ -246,6 +246,10 @@ class Model(abc.ABC):
     # structured_output_model and the full tool list, instead of only the forced tool.
     _supports_structured_output: bool = False
 
+    # A provider that sets this keeps tool calls available under native structured output, so the agent passes
+    # structured_output_model from the first model call when the model info marks native output as supported.
+    _native_output_allows_tool_calls: bool = False
+
     @property
     def stateful(self) -> bool:
         """Whether the model manages conversation state server-side.
