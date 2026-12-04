@@ -50,19 +50,26 @@ async fn keeps_refused_partial_output_out_of_history_and_the_next_request() {
         let first = agent.invoke("first").await.unwrap();
         agent.invoke("second").await.unwrap();
 
-        let placeholder = format!(
-            "[This response was stopped by a safety filter (stop reason: {}). Its partial output was removed from the conversation.]",
-            stop_reason.as_str()
-        );
+        let placeholder = refused_output_placeholder(&stop_reason);
         let sent = serde_json::to_string(&model.requests()[1].messages).unwrap();
         let stored = &agent.messages()[1];
         assert_eq!(first.stop_reason(), stop_reason);
         assert_eq!(first.last_message().content, partial);
-        assert_eq!(stored.text(), placeholder);
+        assert_eq!(
+            (stored.role, stored.content.clone()),
+            (Role::Assistant, vec![ContentBlock::text(&placeholder)])
+        );
         assert_eq!(stored.tracking_id(), first.last_message().tracking_id());
         assert!(sent.contains(&placeholder));
         assert!(!sent.contains("half an ans") && !sent.contains("partial thought"));
     }
+}
+
+fn refused_output_placeholder(stop_reason: &StopReason) -> String {
+    format!(
+        "[This response was stopped by a safety filter (stop reason: {}). Its partial output was removed from the conversation.]",
+        stop_reason.as_str()
+    )
 }
 
 fn agent(model: MockModel) -> Agent {
@@ -1246,6 +1253,12 @@ mod structured_output {
         let mut agent = so_agent(model);
         let result = agent.invoke_with("Plan a review", attempts(1)).await.unwrap();
         assert_eq!(result.stop_reason(), StopReason::LimitStructuredOutputAttempts);
+        let placeholder = refused_output_placeholder(&StopReason::ContentFiltered);
+        let last = agent.messages().last().unwrap();
+        assert_eq!(
+            (last.role, last.content.clone()),
+            (Role::Assistant, vec![ContentBlock::text(placeholder)])
+        );
         let stored = serde_json::to_string(agent.messages()).unwrap();
         assert!(!stored.contains("half an ans"));
     }
