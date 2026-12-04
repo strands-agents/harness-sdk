@@ -469,7 +469,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
           message passed to ``Agent(messages=...)`` or appended to ``agent.messages`` gets its id
           on the first invocation after it was added, and context management can merge a message
           into the one before it, which keeps its own id.
-        - any other part of a snapshot that holds a copy of it, such as stash entries (in
+        - any other part of a snapshot that holds a copy of it, such as archive entries (in
           ``snapshot_latest`` too), pending tool results (``interrupt_state``), and background
           task results that were not yet delivered (agent ``state``).
         - an immutable snapshot that cannot be deserialized, which is skipped with a warning.
