@@ -148,7 +148,9 @@ async fn defaults_save_latest_on_to_invocation() {
 #[test]
 fn defaults_the_session_id_and_validates_it() {
     let manager = SessionManager::new(SessionManagerConfig::default()).unwrap();
-    assert_eq!(manager.session_id(), "default-session");
+    let other = SessionManager::new(SessionManagerConfig::default()).unwrap();
+    assert!(uuid::Uuid::parse_str(manager.session_id()).is_ok());
+    assert_ne!(manager.session_id(), other.session_id());
     let error = SessionManager::builder().session_id("Bad Id").build().unwrap_err();
     assert_eq!(
         error.to_string(),

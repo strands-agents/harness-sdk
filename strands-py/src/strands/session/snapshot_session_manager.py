@@ -22,6 +22,7 @@ import asyncio
 import json
 import logging
 import re
+import uuid
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args, runtime_checkable
 
 from .._async import run_async
@@ -41,7 +42,6 @@ from ..hooks.events import (
     MultiAgentInitializedEvent,
 )
 from ..hooks.registry import HookOrder, HookRegistry
-from ..storage.local_file_storage import LocalFileStorage
 from ..storage.storage import _NAMESPACED, Storage, _NamespacedStorage
 from ..types._snapshot import Snapshot
 from ..types.agent import LocalAgent
@@ -112,6 +112,10 @@ _SNAPSHOT_REGEX = re.compile(r"snapshot_([\w-]+)\.json\Z")
 # Cap concurrent deletes so a session with many immutable checkpoints does not spawn thousands
 # of simultaneous blocking storage calls (e.g. S3's per-object delete via asyncio.to_thread).
 _DELETE_CONCURRENCY = 100
+
+_MISSING_STORAGE_MESSAGE = (
+    "SnapshotSessionManager requires a storage backend. Provide storage in the constructor or set storage on the Agent."
+)
 
 # -- Key layout, relative to the "session" storage namespace applied in __init__ --
 #
@@ -245,7 +249,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
 
     def __init__(
         self,
-        session_id: str = "default-session",
+        session_id: str | None = None,
         *,
         storage: Storage | None = None,
         save_latest_on: SaveLatestStrategy = "invocation",
@@ -257,11 +261,12 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         """Initialize the snapshot session manager.
 
         Args:
-            session_id: Unique session identifier. Must not contain path separators.
+            session_id: Unique session identifier. Must not contain path separators. When None, a
+                new random UUID is used, so the manager starts a fresh session. Read ``session_id``
+                after construction to resume that session later.
             storage: Unified storage backend that persists snapshot blobs. When None,
                 resolves from the agent-level ``storage`` during initialization; if no
-                agent-level storage is available, falls back to
-                :class:`~strands.storage.local_file_storage.LocalFileStorage`.
+                agent-level storage is available, initialization raises ``RuntimeError``.
             save_latest_on: For an Agent, when to overwrite ``snapshot_latest``.
                 See :data:`SaveLatestStrategy`.
             bidi_agent_save_latest_on: For a BidiAgent, when to overwrite ``snapshot_latest``.
@@ -279,7 +284,9 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
                 normalizes to empty, or contains a path separator; or if any ``*save_latest_on``
                 value is not a recognized strategy.
         """
-        self.session_id = validate_identifier(session_id, Identifier.SESSION)
+        self.session_id = validate_identifier(
+            str(uuid.uuid4()) if session_id is None else session_id, Identifier.SESSION
+        )
         # validate_identifier permits "."/".."/whitespace, which either collapse the session
         # prefix (silently writing to a shared/wrong key on which delete_session then no-ops)
         # or explode deep in the storage layer. Reject anything that isn't a usable id here.
@@ -316,10 +323,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
     def _resolved_storage(self) -> Storage:
         """Return the resolved storage, raising if not yet initialized."""
         if self._storage is None:
-            raise RuntimeError(
-                "SnapshotSessionManager requires a storage backend. "
-                "Provide storage in the constructor or set storage on the Agent."
-            )
+            raise RuntimeError(_MISSING_STORAGE_MESSAGE)
         return self._storage
 
     def register_hooks(self, registry: HookRegistry, **kwargs: Any) -> None:
@@ -424,9 +428,10 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             **kwargs: Additional keyword arguments for future extensibility.
         """
         if self._storage is None:
-            raw = agent.storage if agent.storage is not None else LocalFileStorage()
-            self._raw_storage = raw
-            self._storage = _resolve_storage(raw)
+            if agent.storage is None:
+                raise RuntimeError(_MISSING_STORAGE_MESSAGE)
+            self._raw_storage = agent.storage
+            self._storage = _resolve_storage(agent.storage)
         if agent.context_manager is not None:
             self._agent_archive = agent.context_manager.archive
         run_async(lambda: self._initialize_async(agent))

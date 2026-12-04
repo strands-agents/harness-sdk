@@ -19,7 +19,6 @@ use crate::storage::{NamespacedStorage, Storage};
 use crate::types::{JsonObject, JsonValue, Scope, Snapshot};
 
 const SESSION_MANAGER_NAME: &str = "strands:session-manager";
-const DEFAULT_SESSION_ID: &str = "default-session";
 const SESSION_NAMESPACE: &str = "session";
 const LATEST_SNAPSHOT_ID: &str = "latest";
 const NO_STORAGE_ERROR: &str =
@@ -64,7 +63,7 @@ pub struct SessionManagerConfig {
     /// builder's `storage(..)` takes a storage by value or as an `Arc`.
     #[builder(with = |storage: impl crate::storage::IntoStorage| storage.into_storage())]
     pub storage: Option<Arc<dyn Storage>>,
-    /// The session id; `^[a-z0-9_-]+$`. Defaults to `default-session`.
+    /// The session id; `^[a-z0-9_-]+$`. Defaults to a new random UUID, so the manager starts a fresh session.
     #[builder(into)]
     pub session_id: Option<String>,
     /// When to save `snapshot_latest`. Defaults to [`SaveLatestStrategy::Invocation`].
@@ -171,7 +170,7 @@ impl SessionManager {
 
     /// A session manager whose immutable snapshot ids come from `ids`.
     pub(crate) fn with_id_source(config: SessionManagerConfig, ids: UuidV7Source) -> Result<Self> {
-        let session_id = config.session_id.unwrap_or_else(|| DEFAULT_SESSION_ID.to_owned());
+        let session_id = config.session_id.unwrap_or_else(|| uuid::Uuid::new_v4().to_string());
         validate_identifier(&session_id)?;
         let has_config_storage = config.storage.is_some();
         let storage = config.storage.map(resolve_snapshot_storage).transpose()?;

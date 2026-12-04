@@ -115,6 +115,23 @@ describe('SessionManager', () => {
       })
       expect(snapshot).not.toBeNull()
     })
+
+    it('gives each manager its own session id when none is given', () => {
+      const first = new SessionManager({ storage: { snapshot: storage } })
+      const second = new SessionManager({ storage: { snapshot: storage } })
+
+      expect(first.sessionId).not.toBe(second.sessionId)
+    })
+
+    it('starts a fresh session when no session id is given', async () => {
+      const first = new SessionManager({ storage: { snapshot: storage } })
+      await initPluginAndInvokeHook(first, new AfterInvocationEvent(createMockEvent(mockAgent)))
+      const second = new SessionManager({ storage: { snapshot: storage } })
+
+      const restored = await second.restoreSnapshot({ target: mockAgent })
+
+      expect(restored).toBe(false)
+    })
   })
 
   describe('saveSnapshot', () => {

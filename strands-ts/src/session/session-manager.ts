@@ -71,7 +71,7 @@ export interface SessionManagerConfig {
    * If no agent-level storage is available either, an error is thrown.
    */
   storage?: Storage | { snapshot: SnapshotStorage }
-  /** Unique session identifier. Defaults to `'default-session'`. */
+  /** Unique session identifier. Defaults to a new random UUID, so the manager starts a fresh session. */
   sessionId?: string
   /** When to save snapshot_latest. Default: `'invocation'` (after each agent invocation completes). See {@link SaveLatestStrategy} for details. */
   saveLatestOn?: SaveLatestStrategy
@@ -146,7 +146,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   }
 
   constructor(config: SessionManagerConfig) {
-    this._sessionId = validateIdentifier(config.sessionId ?? 'default-session')
+    this._sessionId = validateIdentifier(config.sessionId ?? globalThis.crypto.randomUUID())
     this._configStorage = config.storage
     if (config.storage) {
       this._storage = { snapshot: this._resolveSnapshotStorage(config.storage) }

@@ -168,6 +168,33 @@ def test_new_session_starts_empty(storage):
     assert agent.messages == []
 
 
+def test_should_start_a_fresh_session_when_no_session_id_is_given(storage):
+    Agent(model=_model("saved"), session_manager=SnapshotSessionManager(storage=storage), agent_id="a1")("first turn")
+
+    agent = Agent(model=_model("ok"), session_manager=SnapshotSessionManager(storage=storage), agent_id="a1")
+
+    assert agent.messages == []
+
+
+def test_should_give_each_manager_its_own_session_id_when_no_session_id_is_given(storage):
+    first = SnapshotSessionManager(storage=storage)
+    second = SnapshotSessionManager(storage=storage)
+
+    assert first.session_id != second.session_id
+
+
+def test_should_resume_an_unnamed_session_when_its_generated_id_is_passed_back(storage):
+    manager = SnapshotSessionManager(storage=storage)
+    Agent(model=_model("saved"), session_manager=manager, agent_id="a1")("first turn")
+
+    resumed = Agent(
+        model=_model("x"), session_manager=SnapshotSessionManager(manager.session_id, storage=storage), agent_id="a1"
+    )
+
+    texts = [content["text"] for message in resumed.messages for content in message["content"] if "text" in content]
+    assert texts == ["first turn", "saved"]
+
+
 def test_empty_session_id_is_rejected(storage):
     """An empty session id is rejected; otherwise its prefix would broaden to all sessions."""
     with pytest.raises(ValueError, match="not a valid session identifier"):
@@ -2043,13 +2070,9 @@ async def test_bidi_agent_restore_warns_on_overwrite(storage, caplog):
     assert "overwritten by session restore" in caplog.text
 
 
-def test_agent_falls_back_to_local_file_storage(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    agent = Agent(model=_model("reply"), session_manager=SnapshotSessionManager("s1"), agent_id="a1")
-    agent("hello")
-
-    agent_2 = Agent(model=_model("x"), session_manager=SnapshotSessionManager("s1"), agent_id="a1")
-    assert _texts(agent_2) == ["hello", "reply"]
+def test_should_raise_when_neither_the_manager_nor_the_agent_has_storage():
+    with pytest.raises(RuntimeError, match="requires a storage backend"):
+        Agent(model=_model("reply"), session_manager=SnapshotSessionManager("s1"), agent_id="a1")
 
 
 def test_agent_resolves_agent_level_storage(storage):
@@ -2062,15 +2085,9 @@ def test_agent_resolves_agent_level_storage(storage):
 
 
 @pytest.mark.asyncio
-async def test_bidi_agent_falls_back_to_local_file_storage(monkeypatch, tmp_path):
-    monkeypatch.chdir(tmp_path)
-    manager = SnapshotSessionManager("s1")
-    agent = _bidi_agent(manager)
-    await agent._append_messages({"role": "user", "content": [{"text": "hello"}]})
-    await agent.hooks.invoke_callbacks_async(BidiAgentStopEvent(agent=agent))
-
-    agent_2 = _bidi_agent(SnapshotSessionManager("s1"))
-    assert _texts(agent_2) == ["hello"]
+async def test_should_raise_when_neither_the_manager_nor_the_bidi_agent_has_storage():
+    with pytest.raises(RuntimeError, match="requires a storage backend"):
+        _bidi_agent(SnapshotSessionManager("s1"))
 
 
 @pytest.mark.asyncio
