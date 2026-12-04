@@ -168,6 +168,35 @@ def test_new_session_starts_empty(storage):
     assert agent.messages == []
 
 
+def test_default_session_id_starts_fresh_and_can_be_resumed(storage):
+    saved_manager = SnapshotSessionManager("default-session", storage=storage)
+    saved_agent = Agent(
+        model=_model("saved reply"),
+        system_prompt="saved prompt",
+        session_manager=saved_manager,
+        agent_id="a1",
+    )
+    saved_agent("saved message")
+
+    manager = SnapshotSessionManager(storage=storage)
+    another_manager = SnapshotSessionManager(storage=storage)
+    assert manager.session_id != another_manager.session_id
+    agent = Agent(model=_model("new reply"), system_prompt="current prompt", session_manager=manager, agent_id="a1")
+    assert agent.messages == []
+    assert agent.system_prompt == "current prompt"
+    agent("new message")
+
+    resumed = Agent(
+        model=_model(),
+        session_manager=SnapshotSessionManager(manager.session_id, storage=storage),
+        agent_id="a1",
+    )
+    assert _texts(resumed) == ["new message", "new reply"]
+    assert resumed.system_prompt == "current prompt"
+    saved = Agent(model=_model(), session_manager=saved_manager, agent_id="a1")
+    assert _texts(saved) == ["saved message", "saved reply"]
+
+
 def test_empty_session_id_is_rejected(storage):
     """An empty session id is rejected; otherwise its prefix would broaden to all sessions."""
     with pytest.raises(ValueError, match="not a valid session identifier"):

@@ -23,6 +23,7 @@ import json
 import logging
 import re
 from typing import TYPE_CHECKING, Any, Literal, Protocol, get_args, runtime_checkable
+from uuid import uuid4
 
 from .._async import run_async
 from .._identifier import Identifier, is_uuid7
@@ -245,7 +246,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
 
     def __init__(
         self,
-        session_id: str = "default-session",
+        session_id: str | None = None,
         *,
         storage: Storage | None = None,
         save_latest_on: SaveLatestStrategy = "invocation",
@@ -257,7 +258,8 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         """Initialize the snapshot session manager.
 
         Args:
-            session_id: Unique session identifier. Must not contain path separators.
+            session_id: Unique session identifier. Defaults to a fresh UUID.
+                Pass an existing id to resume its session. Must not contain path separators.
             storage: Unified storage backend that persists snapshot blobs. When None,
                 resolves from the agent-level ``storage`` during initialization; if no
                 agent-level storage is available, falls back to
@@ -279,7 +281,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
                 normalizes to empty, or contains a path separator; or if any ``*save_latest_on``
                 value is not a recognized strategy.
         """
-        self.session_id = validate_identifier(session_id, Identifier.SESSION)
+        self.session_id = validate_identifier(str(uuid4()) if session_id is None else session_id, Identifier.SESSION)
         # validate_identifier permits "."/".."/whitespace, which either collapse the session
         # prefix (silently writing to a shared/wrong key on which delete_session then no-ops)
         # or explode deep in the storage layer. Reject anything that isn't a usable id here.
