@@ -163,3 +163,121 @@ async def test_concurrent_executor_cancel_keeps_finished_results_in_request_orde
         {"toolUseId": "3", "status": "success", "content": [{"text": "75F"}]},
     ]
     assert tru_results == exp_results
+
+
+@pytest.mark.asyncio
+async def test_concurrent_executor_runs_same_group_calls_in_request_order(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context, alist
+):
+    checkpoints = []
+
+    @strands.tool(name="first_file_tool", concurrency_group="filesystem")
+    async def first_file_tool():
+        checkpoints.append("first_start")
+        await asyncio.sleep(0.05)
+        checkpoints.append("first_end")
+        return "first"
+
+    @strands.tool(name="second_file_tool", concurrency_group="filesystem")
+    async def second_file_tool():
+        checkpoints.append("second_start")
+        return "second"
+
+    agent.tool_registry.register_tool(first_file_tool)
+    agent.tool_registry.register_tool(second_file_tool)
+
+    tool_uses = [
+        {"name": "first_file_tool", "toolUseId": "1", "input": {}},
+        {"name": "second_file_tool", "toolUseId": "2", "input": {}},
+    ]
+    stream = executor._execute(
+        agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+    )
+    await alist(stream)
+
+    tru_checkpoints = checkpoints
+    exp_checkpoints = ["first_start", "first_end", "second_start"]
+    assert tru_checkpoints == exp_checkpoints
+
+    tru_result_ids = [result["toolUseId"] for result in tool_results]
+    exp_result_ids = ["1", "2"]
+    assert tru_result_ids == exp_result_ids
+
+
+@pytest.mark.asyncio
+async def test_concurrent_executor_runs_ungrouped_call_alongside_a_group(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context, alist
+):
+    gate = asyncio.Event()
+
+    @strands.tool(name="gated_file_tool", concurrency_group="filesystem")
+    async def gated_file_tool():
+        await asyncio.wait_for(gate.wait(), timeout=1)
+        return "gated"
+
+    @strands.tool(name="gate_opener_tool")
+    async def gate_opener_tool():
+        gate.set()
+        return "opened"
+
+    agent.tool_registry.register_tool(gated_file_tool)
+    agent.tool_registry.register_tool(gate_opener_tool)
+
+    tool_uses = [
+        {"name": "gated_file_tool", "toolUseId": "1", "input": {}},
+        {"name": "gate_opener_tool", "toolUseId": "2", "input": {}},
+    ]
+    stream = executor._execute(
+        agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+    )
+    await alist(stream)
+
+    tru_statuses = {result["toolUseId"]: result["status"] for result in tool_results}
+    exp_statuses = {"1": "success", "2": "success"}
+    assert tru_statuses == exp_statuses
+
+
+@pytest.mark.asyncio
+async def test_concurrent_executor_interrupt_stops_remaining_group_calls(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context, alist
+):
+    ran = []
+
+    @strands.tool(name="interrupted_file_tool", concurrency_group="filesystem")
+    def interrupted_file_tool():
+        ran.append("interrupted_file_tool")
+        return "never"
+
+    @strands.tool(name="follower_file_tool", concurrency_group="filesystem")
+    def follower_file_tool():
+        ran.append("follower_file_tool")
+        return "follower"
+
+    agent.tool_registry.register_tool(interrupted_file_tool)
+    agent.tool_registry.register_tool(follower_file_tool)
+
+    def interrupt_callback(event):
+        if event.tool_use["name"] == interrupted_file_tool.tool_name:
+            event.interrupt("test_name", "test reason")
+
+    agent.hooks.add_callback(BeforeToolCallEvent, interrupt_callback)
+
+    tool_uses = [
+        {"name": "interrupted_file_tool", "toolUseId": "1", "input": {}},
+        {"name": "follower_file_tool", "toolUseId": "2", "input": {}},
+        {"name": "weather_tool", "toolUseId": "3", "input": {}},
+    ]
+    stream = executor._execute(
+        agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+    )
+    events = await alist(stream)
+
+    assert "follower_file_tool" not in ran
+
+    tru_interrupted_ids = [event.tool_use_id for event in events if isinstance(event, ToolInterruptEvent)]
+    exp_interrupted_ids = ["1"]
+    assert tru_interrupted_ids == exp_interrupted_ids
+
+    tru_result_ids = [result["toolUseId"] for result in tool_results]
+    exp_result_ids = ["3"]
+    assert tru_result_ids == exp_result_ids

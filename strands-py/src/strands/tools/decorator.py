@@ -515,6 +515,8 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
         tool_spec: ToolSpec,
         tool_func: Callable[P, R],
         metadata: FunctionToolMetadata,
+        *,
+        concurrency_group: str | None = None,
     ):
         """Initialize the decorated function tool.
 
@@ -523,6 +525,7 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
             tool_spec: The tool specification containing metadata for Agent integration.
             tool_func: The original function being decorated.
             metadata: The FunctionToolMetadata object with extracted function information.
+            concurrency_group: Name of the shared resource the tool's calls contend on, if any.
         """
         super().__init__()
 
@@ -530,6 +533,7 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
         self._tool_spec = tool_spec
         self._tool_func = tool_func
         self._metadata = metadata
+        self.concurrency_group = concurrency_group
 
         functools.update_wrapper(wrapper=self, wrapped=self._tool_func)
 
@@ -562,7 +566,9 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
         if instance is not None and not inspect.ismethod(self._tool_func):
             # Create a bound method
             tool_func = self._tool_func.__get__(instance, instance.__class__)
-            return DecoratedFunctionTool(self._tool_name, self._tool_spec, tool_func, self._metadata)
+            return DecoratedFunctionTool(
+                self._tool_name, self._tool_spec, tool_func, self._metadata, concurrency_group=self._concurrency_group
+            )
 
         return self
 
@@ -784,6 +790,7 @@ def tool(
     context: bool | str = False,
     *,
     typed_input: bool = False,
+    concurrency_group: str | None = None,
 ) -> Callable[[Callable[P, R]], DecoratedFunctionTool[P, R]]: ...
 # Suppressing the type error because we want callers to be able to use both `tool` and `tool()` at the
 # call site, but the actual implementation handles that and it's not representable via the type-system
@@ -795,6 +802,7 @@ def tool(  # type: ignore
     context: bool | str = False,
     *,
     typed_input: bool = False,
+    concurrency_group: str | None = None,
 ) -> DecoratedFunctionTool[P, R] | Callable[[Callable[P, R]], DecoratedFunctionTool[P, R]]:
     """Decorator that transforms a Python function into a Strands tool.
 
@@ -826,6 +834,9 @@ def tool(  # type: ignore
         typed_input: When True, each argument is passed with the type its annotation declares after validation, so a
             BaseModel parameter receives a model instance instead of a dict. Defaults to False, which passes
             BaseModel values as plain dicts.
+        concurrency_group: Name of the shared resource the tool's calls contend on (a filesystem, a
+            stateful session). The concurrent executor runs calls whose tools share a group one at a
+            time, in request order; ungrouped calls run in parallel.
 
     Returns:
         An AgentTool that also mimics the original function when invoked
@@ -886,7 +897,7 @@ def tool(  # type: ignore
         if not isinstance(tool_name, str):
             raise ValueError(f"Tool name must be a string, got {type(tool_name)}")
 
-        return DecoratedFunctionTool(tool_name, tool_spec, f, tool_meta)
+        return DecoratedFunctionTool(tool_name, tool_spec, f, tool_meta, concurrency_group=concurrency_group)
 
     # Handle both @tool and @tool() syntax
     if func is None:

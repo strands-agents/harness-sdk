@@ -308,6 +308,30 @@ async def test_runs_rejected_selection_in_the_foreground(
 
 
 @pytest.mark.asyncio
+async def test_runs_grouped_tool_in_the_foreground() -> None:
+    @tool(name="grouped_work", concurrency_group="filesystem")
+    def grouped_work() -> str:
+        """Serialized against its group peers."""
+        return "grouped"
+
+    agent = Agent(
+        model=MockedModelProvider(
+            [_assistant_tool_use("grouped_work", "use", {"_background_execution": True}), _assistant_text("Done.")]
+        ),
+        tools=[grouped_work],
+        background_tasks={},
+        callback_handler=None,
+    )
+
+    await agent.invoke_async("Run.")
+
+    tru_result = _tool_result(agent, "use")
+    exp_result = {"toolUseId": "use", "status": "success", "content": [{"text": "grouped"}]}
+    assert tru_result == exp_result
+    assert _persisted_tasks(agent) is None
+
+
+@pytest.mark.asyncio
 async def test_reports_admission_failure_as_tool_error() -> None:
     agent = _background_agent(work, responses=[_assistant_text("Failed.")])
     agent._background_tasks._manager.submit = AsyncMock(side_effect=RuntimeError("runtime unavailable"))

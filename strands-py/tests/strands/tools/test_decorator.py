@@ -2535,3 +2535,42 @@ def test_typed_input_is_keyword_only():
         strands.tool(None, None, None, None, False, True)  # type: ignore[call-overload]
     with pytest.raises(TypeError):
         strands.tools.decorator.FunctionToolMetadata(f, None, True)  # type: ignore[call-arg]
+
+
+def test_tool_concurrency_group():
+    @strands.tool(concurrency_group="filesystem")
+    def grouped(a: int) -> int:
+        return a
+
+    @strands.tool
+    def ungrouped(a: int) -> int:
+        return a
+
+    tru_groups = (grouped.concurrency_group, ungrouped.concurrency_group)
+    exp_groups = ("filesystem", None)
+    assert tru_groups == exp_groups
+
+
+def test_tool_concurrency_group_setter_validates():
+    @strands.tool
+    def grouped(a: int) -> int:
+        return a
+
+    grouped.concurrency_group = "filesystem"
+    tru_group = grouped.concurrency_group
+    exp_group = "filesystem"
+    assert tru_group == exp_group
+
+    with pytest.raises(ValueError, match="concurrency_group"):
+        grouped.concurrency_group = "  "
+
+
+def test_tool_concurrency_group_survives_method_binding():
+    class Holder:
+        @strands.tool(concurrency_group="filesystem")
+        def grouped(self, a: int) -> int:
+            return a
+
+    tru_group = Holder().grouped.concurrency_group
+    exp_group = "filesystem"
+    assert tru_group == exp_group

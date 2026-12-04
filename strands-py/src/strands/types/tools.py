@@ -284,6 +284,8 @@ class AgentTool(ABC):
     """
 
     _is_dynamic: bool
+    # A class-level default so every AgentTool subclass reads None without an __init__ change.
+    _concurrency_group: str | None = None
 
     def __init__(self) -> None:
         """Initialize the base agent tool with default dynamic state."""
@@ -321,6 +323,34 @@ class AgentTool(ABC):
             False by default.
         """
         return False
+
+    @property
+    def concurrency_group(self) -> str | None:
+        """Name of the shared resource this tool's calls contend on, or None for full concurrency.
+
+        The concurrent executor runs calls whose tools share a group one at a time, in request
+        order, while every other call in the turn runs in parallel. The guarantee spans one
+        invocation turn on one agent, and a grouped call is never routed to background execution.
+        Assign to this property to group a tool you do not construct yourself, such as an MCP tool.
+
+        Returns:
+            The group name, or None when the tool's calls are safe to run concurrently.
+        """
+        return self._concurrency_group
+
+    @concurrency_group.setter
+    def concurrency_group(self, value: str | None) -> None:
+        """Set the concurrency group for this tool.
+
+        Args:
+            value: The group name, or None to allow full concurrency.
+
+        Raises:
+            ValueError: If the value is neither None nor a non-empty string.
+        """
+        if value is not None and (not isinstance(value, str) or not value.strip()):
+            raise ValueError("concurrency_group must be a non-empty string or None")
+        self._concurrency_group = value
 
     @abstractmethod
     # pragma: no cover
