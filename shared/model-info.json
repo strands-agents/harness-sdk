@@ -940,6 +940,22 @@
         "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
       }
     },
+    "openai.gpt-daybreak-blue-6-sol": {
+      "limits": {
+        "contextWindow": 1050000
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
+      }
+    },
+    "openai.gpt-daybreak-blue-6-luna": {
+      "limits": {
+        "contextWindow": 1050000
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
+      }
+    },
     "openai.gpt-daybreak-blue-5.6-sol": {
       "limits": {
         "contextWindow": 1050000
