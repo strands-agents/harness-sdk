@@ -162,6 +162,30 @@ describe('blog index interactions', () => {
     expect(page.window.document.activeElement).toBe(firstNew?.querySelector('a'))
   })
 
+  it('keeps a year heading count at the matching total while paging', () => {
+    const page = loadPage()
+    const totals = new Map<string, number>()
+    for (const card of page.cards) {
+      for (const key of products(card)) totals.set(key, (totals.get(key) ?? 0) + 1)
+    }
+    const [key] = [...totals].sort(([, a], [, b]) => b - a)[0]!
+
+    page.click(page.pill(key))
+
+    const heading = page.headings.find((candidate) => !candidate.hidden)!
+    const inGroup = page.cards.filter(
+      (card) => products(card).includes(key) && card.dataset.month?.startsWith(heading.dataset.group ?? '')
+    )
+    const label = () => heading.querySelector('[data-blog-heading-count]')?.textContent
+
+    expect(page.visibleCards().length).toBeLessThan(inGroup.length)
+    expect(label()).toBe(`${inGroup.length} posts`)
+
+    page.click(page.more)
+
+    expect(label()).toBe(`${inGroup.length} posts`)
+  })
+
   it('hides the empty message when every post is in the featured panel', () => {
     const page = loadPage('', (document) => {
       document.querySelectorAll('[data-blog-card]:not([data-in-featured])').forEach((card) => card.remove())

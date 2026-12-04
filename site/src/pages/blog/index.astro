@@ -601,13 +601,13 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
     return current === 'filtered' || heading.dataset.group !== latestYear
   }
 
-  function updateHeadings(current: Mode, visible: HTMLElement[]) {
+  function updateHeadings(current: Mode, matching: HTMLElement[], visible: Set<HTMLElement>) {
     for (const heading of headings) {
       const group = heading.dataset.group ?? ''
-      const count = visible.filter((card) => (card.dataset.month ?? '').startsWith(group)).length
-      heading.hidden = count === 0 || !headingApplies(heading, current)
+      const inGroup = matching.filter((card) => (card.dataset.month ?? '').startsWith(group))
+      heading.hidden = !inGroup.some((card) => visible.has(card)) || !headingApplies(heading, current)
       const label = heading.querySelector('[data-blog-heading-count]')
-      if (label) label.textContent = postCountLabel(count)
+      if (label) label.textContent = postCountLabel(inGroup.length)
     }
   }
 
@@ -628,7 +628,7 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
 
     if (root) root.dataset.blogMode = current
     for (const card of cards) card.hidden = !visible.has(card)
-    updateHeadings(current, [...visible])
+    updateHeadings(current, matching, visible)
     for (const pill of pills) pill.setAttribute('aria-pressed', String(pillKey(pill) === state.product))
 
     if (featuredEl) featuredEl.hidden = current !== 'default'
