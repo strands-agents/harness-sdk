@@ -1,5 +1,6 @@
 import { describe, it, expect } from 'vitest'
-import { tagToSlug, slugToTag, formatDate } from '../src/util/blog'
+import { tagToSlug, slugToTag, formatDate, formatShortDate } from '../src/util/blog'
+import { blogSchema } from '../src/content.config'
 
 describe('tagToSlug', () => {
   it('converts tags to URL-safe slugs', () => {
@@ -49,5 +50,38 @@ describe('formatDate', () => {
     const result = formatDate(date)
     expect(result).toContain('December')
     expect(result).toContain('2025')
+  })
+})
+
+describe('formatShortDate', () => {
+  it('formats month and day in UTC', () => {
+    expect(formatShortDate(new Date('2026-11-30T23:30:00Z'))).toBe('Nov 30')
+  })
+})
+
+describe('blogSchema product', () => {
+  const base = { title: 't', date: '2026-12-01', description: 'd', authors: ['strands-team'] }
+
+  it('accepts one or more kebab-case keys, including new ones', () => {
+    expect(blogSchema.parse({ ...base, product: ['box'] }).product).toEqual(['box'])
+    expect(blogSchema.parse({ ...base, product: ['harness', 'harness-sdk'] }).product).toEqual([
+      'harness',
+      'harness-sdk',
+    ])
+    expect(blogSchema.safeParse({ ...base, product: ['factory'] }).success).toBe(true)
+  })
+
+  it('rejects a repeated product key', () => {
+    expect(blogSchema.safeParse({ ...base, product: ['box', 'box'] }).success).toBe(false)
+  })
+
+  it('rejects a post without authors', () => {
+    expect(blogSchema.safeParse({ ...base, authors: [], product: ['box'] }).success).toBe(false)
+  })
+
+  it('rejects a missing, empty or non-kebab-case product', () => {
+    expect(blogSchema.safeParse(base).success).toBe(false)
+    expect(blogSchema.safeParse({ ...base, product: [] }).success).toBe(false)
+    expect(blogSchema.safeParse({ ...base, product: ['Strands Box'] }).success).toBe(false)
   })
 })
