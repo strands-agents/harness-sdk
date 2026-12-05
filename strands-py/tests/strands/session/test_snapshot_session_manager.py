@@ -1194,6 +1194,37 @@ def test_redaction_flushes_even_under_trigger_strategy(temp_dir):
     assert "REDACTED" in tru_texts
 
 
+@pytest.mark.parametrize("durable", [False, True])
+def test_redaction_clears_original_text_from_archive(temp_dir, durable):
+    """Guardrail redaction removes pre-redaction text from both inline and durable context archives."""
+    import pathlib
+
+    storage = LocalFileStorage(temp_dir)
+    manager = SnapshotSessionManager("s1", storage=storage)
+    redaction_model = MockedModelProvider(
+        [{"redactedUserContent": "REDACTED", "redactedAssistantContent": "I can't help with that."}]
+    )
+    context_manager = (
+        {"archive": {"storage": LocalFileStorage(str(pathlib.Path(temp_dir) / "archive"))}}
+        if durable
+        else "auto"
+    )
+    agent = Agent(
+        model=redaction_model,
+        session_manager=manager,
+        agent_id="a1",
+        context_manager=context_manager,
+    )
+    agent("sensitive prompt")
+
+    leaked = [
+        p
+        for p in pathlib.Path(temp_dir).rglob("*")
+        if p.is_file() and b"sensitive prompt" in p.read_bytes()
+    ]
+    assert leaked == []
+
+
 def test_snapshot_trigger_returning_false_appends_nothing(storage):
     """A present trigger that returns False creates no immutable snapshot and receives the agent."""
     seen_agents = []

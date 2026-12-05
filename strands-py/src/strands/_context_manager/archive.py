@@ -177,6 +177,17 @@ class Archive:
         await self._storage.delete(reference)
         logger.debug("reference=<%s> | deleted archive entry", reference)
 
+    async def redact_message(self, message: Message) -> None:
+        """Replace archived entries for a redacted message so pre-redaction content is not left at rest."""
+        if tracking_id := message.get("tracking_id"):
+            for key in await self.keys_of(tracking_id):
+                await self.delete(key)
+        for block in message["content"]:
+            if "toolResult" in block:
+                for key in await self.keys_of(block["toolResult"]["toolUseId"]):
+                    await self.delete(key)
+        await self.store_message(message, keep_existing=False)
+
     async def take_snapshot(self) -> dict[str, Any]:
         """Serialize all archive entries for snapshot persistence.
 
