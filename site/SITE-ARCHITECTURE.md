@@ -1211,7 +1211,7 @@ blog post visible.
 
 | Route | File | Description |
 |-------|------|-------------|
-| `/blog/` | `src/pages/blog/index.astro` | Featured panel, product pills, search, posts grouped by month with "Show more", and a shelf of posts tagged `Customer Story`. The page wraps each card in an element carrying the filter data. Selection, grouping, matching and URL state live in `src/util/blog-index.ts`; the page script only toggles visibility. |
+| `/blog/` | `src/pages/blog/index.astro` | Featured panel, product pills, search, posts grouped by month for the 12 months up to the newest post and by year before that, with "Show more", and a shelf of posts tagged `Customer Story`. The page wraps each card in an element carrying the filter data. Selection, grouping, matching and URL state live in `src/util/blog-index.ts`; the page script only toggles visibility. |
 | `/blog/[slug]` | `src/pages/blog/[slug].astro` | Individual post (via `getStaticPaths`) |
 | `/blog/tags/[tag]/` | `src/pages/blog/tags/[tag].astro` | Posts filtered by tag |
 | `/blog/authors/[author]/` | `src/pages/blog/authors/[author].astro` | Author page with bio + their posts |

@@ -23,10 +23,17 @@ export function monthKey(date: Date): string {
   return date.toISOString().slice(0, 7)
 }
 
-/** The latest year groups by month; earlier years, and any filtered view, group by year. */
-export function groupKey(month: string, latestYear: string, byYear: boolean): string {
-  const year = month.slice(0, 4)
-  return !byYear && year === latestYear ? month : year
+const RECENT_MONTHS = 12
+
+/** First month of the window that is grouped by month, given the newest post's month. */
+export function recentMonthsFrom(latestMonth: string): string {
+  const [year, month] = latestMonth.split('-').map(Number)
+  return monthKey(new Date(Date.UTC(year!, month! - RECENT_MONTHS, 1)))
+}
+
+/** Recent months group by month; older posts, and any filtered view, group by year. */
+export function groupKey(month: string, recentFrom: string, byYear: boolean): string {
+  return !byYear && month >= recentFrom ? month : month.slice(0, 4)
 }
 
 export function groupLabel(key: string): string {
@@ -35,6 +42,60 @@ export function groupLabel(key: string): string {
     year: 'numeric',
     month: 'long',
     timeZone: 'UTC',
+  })
+}
+
+export interface GroupHeading {
+  /** `month` and `older` head the default view; `year` heads a filtered view. */
+  kind: 'month' | 'older' | 'year'
+  group: string
+  label: string
+  count: number
+}
+
+/**
+ * The headings to render before each post, for posts sorted newest first.
+ * `listed` is false for posts the default view shows in the featured panel,
+ * which the month and older counts leave out.
+ */
+export function headingsBefore(posts: { month: string; listed: boolean }[], recentFrom: string): GroupHeading[][] {
+  const yearOf = (month: string) => month.slice(0, 4)
+  const isRecent = (month: string) => month >= recentFrom
+  const listedCount = (matches: (month: string) => boolean) =>
+    posts.filter((post) => post.listed && matches(post.month)).length
+
+  return posts.map(({ month }, index) => {
+    const previous = posts[index - 1]?.month
+    const year = yearOf(month)
+    const startsYear = previous === undefined || yearOf(previous) !== year
+    const headings: GroupHeading[] = []
+
+    if (startsYear) {
+      headings.push({
+        kind: 'year',
+        group: year,
+        label: year,
+        count: posts.filter((post) => yearOf(post.month) === year).length,
+      })
+    }
+    if (isRecent(month) && previous !== month) {
+      headings.push({
+        kind: 'month',
+        group: month,
+        label: groupLabel(month),
+        count: listedCount((other) => other === month),
+      })
+    }
+    if (!isRecent(month) && (startsYear || isRecent(previous!))) {
+      const splitYear = posts.some((post) => yearOf(post.month) === year && isRecent(post.month))
+      headings.push({
+        kind: 'older',
+        group: year,
+        label: splitYear ? `Earlier in ${year}` : year,
+        count: listedCount((other) => yearOf(other) === year && !isRecent(other)),
+      })
+    }
+    return headings
   })
 }
 

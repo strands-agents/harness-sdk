@@ -186,6 +186,33 @@ describe('blog index interactions', () => {
     expect(label()).toBe(`${inGroup.length} posts`)
   })
 
+  it('heads the default view by month and a filtered view by year', () => {
+    const page = loadPage()
+    const shownKinds = () =>
+      new Set(page.headings.filter((heading) => !heading.hidden).map((h) => h.dataset.blogHeading))
+
+    expect(shownKinds().has('year')).toBe(false)
+    expect(shownKinds().has('month')).toBe(true)
+
+    page.click(page.pill(products(page.cards[0]!)[0]!))
+
+    expect([...shownKinds()]).toEqual(['year'])
+  })
+
+  it('finds posts by tag', () => {
+    const page = loadPage()
+    const shelfLinks = Array.from(page.window.document.querySelectorAll('.blog-shelf-item')).map((link) =>
+      link.getAttribute('href')
+    )
+
+    page.search('customer story')
+    page.showAll()
+
+    const found = page.visibleCards().map((card) => card.querySelector('a')?.getAttribute('href'))
+    expect(shelfLinks.length).toBeGreaterThan(0)
+    expect(found).toEqual(expect.arrayContaining(shelfLinks))
+  })
+
   it('hides the empty message when every post is in the featured panel', () => {
     const page = loadPage('', (document) => {
       document.querySelectorAll('[data-blog-card]:not([data-in-featured])').forEach((card) => card.remove())
