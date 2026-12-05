@@ -32,7 +32,7 @@ use super::state::{MultiAgentResult, MultiAgentState, NodeResult, Status, now_mi
 use crate::agent::{InvocationContext, InvocationState};
 use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
 use crate::error::{Error, Result};
-use crate::hooks::{ErrorData, HookCleanup, HookEvent, HookRegistry, IntoAsyncHook, IntoSyncHook};
+use crate::hooks::{ErrorData, HookCleanup, HookEvent, HookRegistry, IntoAsyncHook, IntoHookImpl, IntoSyncHook};
 use crate::session::SessionManager;
 use crate::telemetry::{
     AttributeValue, EndMultiAgentSpanOptions, EndNodeSpanOptions, StartMultiAgentSpanOptions, StartNodeSpanOptions,
@@ -47,7 +47,7 @@ const SESSION_MANAGER_PLUGIN_NAME: &str = "strands:session-manager";
 static UNBOUNDED_WARNING: Once = Once::new();
 
 /// Runtime limits of a graph (`GraphConfig`). Every limit defaults to none.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, bon::Builder)]
 pub struct GraphConfig {
     /// The most nodes that run at once.
     pub max_concurrency: Option<usize>,
@@ -447,6 +447,12 @@ impl Graph {
     /// Registers an async closure for a multi-agent event; name the event type.
     pub fn add_async_hook<K: HookEvent>(&self, callback: impl IntoAsyncHook<K>) -> HookCleanup {
         self.hooks.add_async_hook::<K>(callback)
+    }
+
+    /// Registers a [`Hook`](crate::hooks::Hook) implementation for a multi-agent event; name the
+    /// event type.
+    pub fn add_hook_impl<K: HookEvent>(&self, hook: impl IntoHookImpl<K>) -> HookCleanup {
+        self.hooks.add_hook_impl(hook)
     }
 
     /// Initializes the plugins and fires [`MultiAgentInitializedEvent`], once. Invoking the graph

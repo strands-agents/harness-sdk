@@ -1279,3 +1279,54 @@ async fn dropping_a_stream_early_keeps_the_last_saved_snapshot_and_a_later_run_r
         .collect();
     assert_eq!(completed, ["a", "b"]);
 }
+
+// --- options and hook registration, as on `Agent` ------------------------------------------------
+
+#[test]
+fn builds_a_graph_config_through_its_builder() {
+    let config = GraphConfig::builder()
+        .max_concurrency(2)
+        .max_steps(10)
+        .timeout(Duration::from_secs(60))
+        .node_timeout(Duration::from_secs(5))
+        .build();
+    assert_eq!(
+        config,
+        GraphConfig {
+            max_concurrency: Some(2),
+            max_steps: Some(10),
+            timeout: Some(Duration::from_secs(60)),
+            node_timeout: Some(Duration::from_secs(5)),
+        }
+    );
+    assert_eq!(GraphConfig::builder().build(), GraphConfig::default());
+    let graph = graph(Graph::builder().node(make_agent("a", "reply")).config(config));
+    assert_eq!(graph.config(), &config);
+}
+
+struct CountNodes(Arc<AtomicUsize>);
+
+#[async_trait::async_trait]
+impl<'a> crate::hooks::Hook<BeforeNodeCallEvent<'a>> for CountNodes {
+    async fn handle(&self, _event: &mut BeforeNodeCallEvent<'a>) -> std::result::Result<(), crate::BoxError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn registers_a_hook_implementation_and_removes_it_through_its_cleanup() {
+    let graph = graph(
+        Graph::builder()
+            .node(agent_with("a", MockModel::from_turns(["a1", "a2"])))
+            .node(agent_with("b", MockModel::from_turns(["b1", "b2"])))
+            .edge("a", "b"),
+    );
+    let count = Arc::new(AtomicUsize::new(0));
+    let cleanup = graph.add_hook_impl::<BeforeNodeCallEvent<'_>>(CountNodes(count.clone()));
+    invoke(&graph, "go").await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    cleanup.remove();
+    invoke(&graph, "again").await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+}

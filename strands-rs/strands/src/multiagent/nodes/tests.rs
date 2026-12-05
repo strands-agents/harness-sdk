@@ -467,3 +467,38 @@ fn exposes_the_wrapped_orchestrator_instance() {
     let node = MultiAgentNode::from_arc(orchestrator.clone());
     assert!(Arc::ptr_eq(node.orchestrator(), &orchestrator));
 }
+
+// --- options builders, as on `AgentAsToolOptions` -----------------------------------------------
+
+#[test]
+fn builds_agent_node_options_through_their_builder() {
+    let options = AgentNodeOptions::builder()
+        .timeout(NodeTimeout::After(Duration::from_secs(30)))
+        .preserve_context(true)
+        .build();
+    assert_eq!(
+        options,
+        AgentNodeOptions {
+            timeout: NodeTimeout::After(Duration::from_secs(30)),
+            preserve_context: true,
+        }
+    );
+    assert_eq!(AgentNodeOptions::builder().build(), AgentNodeOptions::default());
+    let node = AgentNode::with_options(agent(), options).unwrap();
+    assert!(node.preserve_context());
+}
+
+#[test]
+fn builds_node_input_options_through_their_builder() {
+    let state = InvocationState::new();
+    state.insert(7_u32);
+    let options = NodeInputOptions::builder()
+        .invocation_state(state)
+        .buffer_output(true)
+        .build();
+    assert!(options.buffer_output);
+    assert_eq!(options.invocation_state.get::<u32>(), Some(7));
+    assert!(options.cancel_signal.is_none() && options.invocation_context.is_none());
+    let empty = NodeInputOptions::builder().build();
+    assert!(!empty.buffer_output && empty.interrupted_snapshot.is_none());
+}
