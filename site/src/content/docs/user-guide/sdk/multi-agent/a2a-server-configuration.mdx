@@ -3,13 +3,15 @@ title: A2A Server Configuration
 description: 'Reference for configuring a Strands A2A server: constructor options, custom task stores and request-handler components, and path-based mounting for load-balanced deployments.'
 sidebar:
   label: 'A2A server configuration'
-unsupportedLanguages: Rust
 tags: [multi-agent]
 sourceLinks:
   - path: strands-py/src/strands/multiagent/a2a/server.py
   - path: strands-py/src/strands/multiagent/a2a/executor.py
   - path: strands-ts/src/a2a/server.ts
   - path: strands-ts/src/a2a/express-server.ts
+  - path: strands-rs/strands/src/a2a/server.rs
+  - path: strands-rs/strands/src/a2a/executor.rs
+  - path: strands-rs/strands/src/a2a/task_store.rs
 ---
 
 Once you have an A2A server running (see [Agent-to-Agent (A2A) Protocol](agent-to-agent.md#creating-an-a2a-server)), this page is the reference for tuning it: every constructor option, the custom task stores and request-handler components you can plug in, and path-based mounting for deployments behind a load balancer.
@@ -66,6 +68,30 @@ Provide exactly one of `agentFactory` or `agent`, recommend `agentFactory`.
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.ts:server_config"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+`A2AServer::new` takes an `A2AServerConfig`, built with `A2AServerConfig::builder()`:
+
+- `agent_factory` (required): Callable that takes a context id and returns a fresh
+  agent per context. It is also called once at construction to read the card's
+  description.
+- `name` (required): Human-readable name for the agent
+- `max_contexts`: Maximum number of per context agents to retain concurrently (default:
+  1000, must be at least 1)
+- `description`: Description for the agent card (default: the factory agent's
+  description, else empty)
+- `http_url`: The URL that takes JSON-RPC requests, written to the agent card (default:
+  empty)
+- `version`: Version string for the agent card (default: `"0.0.1"`)
+- `skills`: Skills to advertise in the agent card, as `AgentSkill` values
+- `task_store`: Task store for persisting task state, an `Arc<dyn TaskStore>` (default:
+  `InMemoryTaskStore`)
+
+There is no single-agent option. The server opens no socket, so it has no host or port:
+bind a listener in your HTTP framework and set `http_url` to the address clients reach.
+The card advertises `protocolVersion` `0.2.0` and the streaming capability.
 
 </Tab>
 </Tabs>
@@ -125,6 +151,32 @@ You can also use an `AbortSignal` for graceful shutdown:
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.ts:abort_signal"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+The `A2AServer` is a transport-agnostic handler, so you customize the HTTP server
+around it. Serve `agent_card()` as JSON at `AGENT_CARD_PATH` and send each `POST` body
+to `handle_json_rpc`, which takes every JSON-RPC method on one URL. A
+`JsonRpcResponse::Json` is one `application/json` body; a `JsonRpcResponse::Stream`
+(for `message/stream` and `tasks/resubscribe`) is sent as `text/event-stream`, each
+item framed by `format_sse_event`. Middleware, authentication and shutdown belong to
+your framework. `A2AServer` is cheap to clone, and clones share the executor, the task
+store and the card.
+
+The handler follows the A2A 0.3 request handler of the other SDKs, with these
+differences:
+
+- A `message/send` with `configuration.blocking` set to `false` still waits for the
+  result.
+- `tasks/resubscribe` streams the stored task once and ends.
+- Dropping a `message/stream` response, for example when the client disconnects,
+  cancels the agent's invocation.
+- `tasks/cancel` cancels a stored task that is not running and not finished. A task
+  that is still running answers with an unsupported-operation error.
+- The push notification methods answer with the push-notification-not-supported error.
+- A file part whose MIME type maps to a media format the SDK cannot represent, such as
+  `application/octet-stream`, is skipped with a warning.
 
 </Tab>
 </Tabs>
@@ -191,6 +243,14 @@ const server = new A2AExpressServer({
 ```
 
 </Tab>
+<Tab label="Rust">
+
+Implement the `TaskStore` trait to keep tasks somewhere other than memory, and pass it
+as `task_store`. The trait has two async methods: `save` replaces any task with the
+same id, and `load` returns the task with an id, if any. The default
+`InMemoryTaskStore` never evicts tasks.
+
+</Tab>
 </Tabs>
 
 ### Path-Based Mounting for Containerized Deployments
@@ -247,6 +307,13 @@ const app = express()
 app.use('/calculator', server.createMiddleware())
 app.listen(9000)
 ```
+
+</Tab>
+<Tab label="Rust">
+
+Set `http_url` to the public URL of the agent, path included, and route the handler
+under that path in your HTTP framework. When a load balancer strips the prefix, route
+the handler at the root and keep the public path in `http_url`.
 
 </Tab>
 </Tabs>

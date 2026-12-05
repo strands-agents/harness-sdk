@@ -1,11 +1,11 @@
 ---
 title: A2A Client
 description: "Let a Strands agent discover remote A2A protocol agents and send them messages, limited to an endpoint allowlist with optional per-endpoint authentication."
-unsupportedLanguages: Rust
 tags: [tool-authoring]
 sourceLinks:
   - path: strands-ts/src/vended-tools/a2a-client/a2a-client.ts
   - path: strands-py/src/strands/vended_tools/a2a_client/a2a_client.py
+  - path: strands-rs/strands/src/vended_tools/a2a_client.rs
 ---
 
 Lets your agent discover and communicate with remote [A2A (Agent-to-Agent) protocol](https://google.github.io/A2A/) agents.
@@ -18,7 +18,7 @@ The tool is stateless: a fresh `A2AAgent` is created on every call using the
 per-endpoint configuration. Use `make_a2a_client` / `makeA2AClient` to control which endpoints the model may contact, with
 per-endpoint authentication, and to tune size limits.
 
-_Supported in: Python, TypeScript (Node.js, browsers)._
+_Supported in: Python, Rust, TypeScript (Node.js, browsers)._
 
 :::note[Install required]
 <Tabs>
@@ -35,6 +35,16 @@ Requires the optional `@a2a-js/sdk` peer dependency:
 ```bash
 npm install @a2a-js/sdk
 ```
+</Tab>
+<Tab label="Rust">
+`a2a_client` requires the `a2a` feature:
+
+```bash
+cargo add strands --features a2a
+```
+
+Each allowed endpoint is a URL or an `A2AAgentConfig`, whose `headers` authenticate
+that endpoint.
 </Tab>
 </Tabs>
 :::
@@ -77,6 +87,13 @@ a2a_client = make_a2a_client(
 agent = Agent(tools=[a2a_client])
 agent("What has the research agent found recently?")
 ```
+
+</Tab>
+<Tab label="Rust">
+
+Build the tool with `make_a2a_client` and `MakeA2AClientOptions`, listing the allowed
+endpoints as URLs or as `A2AAgentConfig` values with their own headers, then pass it
+to the agent's tools.
 
 </Tab>
 </Tabs>

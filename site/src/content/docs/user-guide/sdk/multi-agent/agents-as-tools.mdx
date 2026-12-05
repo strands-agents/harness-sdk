@@ -11,6 +11,7 @@ sourceLinks:
   - path: strands-ts/src/agent/agent-delegation.ts
   - path: strands-rs/strands/src/agent/agent_as_tool.rs
   - path: strands-rs/strands/src/agent/agent_delegation.rs
+  - path: strands-rs/strands/src/vended_tools/a2a_client.rs
 ---
 
 import Diagram from '@components/Diagram.astro'
@@ -491,7 +492,28 @@ Limitations to be aware of:
 
 ## Remote agents with A2A
 
-You can also use remote agents as tools through the [Agent-to-Agent (A2A) protocol](agent-to-agent.md). The `A2AAgent` class lets you wrap a remote A2A-compatible agent as a tool in your orchestrator, following the same pattern described above but communicating over the network. See [A2AAgent as a Tool](agent-to-agent.md#as-a-tool) for details.
+You can also use remote agents as tools through the [Agent-to-Agent (A2A) protocol](agent-to-agent.md).
+
+<Tabs>
+<Tab label="Python">
+
+The `A2AAgent` class lets you wrap a remote A2A-compatible agent as a tool in your orchestrator, following the same pattern described above but communicating over the network. See [A2AAgent as a Tool](agent-to-agent.md#as-a-tool) for details.
+
+</Tab>
+<Tab label="TypeScript">
+
+The `A2AAgent` class lets you wrap a remote A2A-compatible agent as a tool in your orchestrator, following the same pattern described above but communicating over the network. See [A2AAgent as a Tool](agent-to-agent.md#as-a-tool) for details.
+
+</Tab>
+<Tab label="Rust">
+
+Give the orchestrator the vended `a2a_client` tool, with the `a2a` feature enabled. The
+model discovers and messages the remote agents you list in its allowed endpoints, over
+the network, and calls to any other endpoint are refused. See
+[As a Tool](agent-to-agent.md#as-a-tool) for details.
+
+</Tab>
+</Tabs>
 
 ## Best practices
 
