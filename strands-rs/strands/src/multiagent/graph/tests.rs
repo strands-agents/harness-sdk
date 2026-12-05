@@ -1061,3 +1061,221 @@ async fn respects_conditional_edges_on_resume() {
             .any(|result| result.node_id == "c" && result.status == Status::Completed)
     );
 }
+
+// --- prototype scenarios (strands-agents-rust `tests/multiagent_graph_unit.rs`) ----------------
+
+/// Sleeps, then answers `<id>-done`, recording how many nodes of its kind run at once.
+struct SleepyNode {
+    id: &'static str,
+    running: Arc<AtomicUsize>,
+    peak: Arc<AtomicUsize>,
+}
+
+#[async_trait::async_trait]
+impl crate::multiagent::Node for SleepyNode {
+    fn id(&self) -> &str {
+        self.id
+    }
+
+    async fn handle(
+        &self,
+        _input: MultiAgentInput,
+        _options: crate::multiagent::NodeInputOptions,
+        _events: &crate::multiagent::NodeEvents,
+    ) -> Result<NodeResultUpdate> {
+        let now = self.running.fetch_add(1, Ordering::SeqCst) + 1;
+        self.peak.fetch_max(now, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        self.running.fetch_sub(1, Ordering::SeqCst);
+        Ok(NodeResultUpdate::content(vec![ContentBlock::text(format!(
+            "{}-done",
+            self.id
+        ))]))
+    }
+}
+
+#[tokio::test(start_paused = true)]
+async fn runs_the_branches_of_a_fork_join_concurrently_and_joins_both_outputs() {
+    let (running, peak) = (Arc::new(AtomicUsize::new(0)), Arc::new(AtomicUsize::new(0)));
+    let sleepy = |id| SleepyNode {
+        id,
+        running: running.clone(),
+        peak: peak.clone(),
+    };
+    let model = MockModel::new().with_turn("d-reply");
+    let graph = graph(
+        Graph::builder()
+            .node(make_agent("a", "a-reply"))
+            .node(sleepy("b"))
+            .node(sleepy("c"))
+            .node(agent_with("d", model.clone()))
+            .edges([("a", "b"), ("a", "c"), ("b", "d"), ("c", "d")]),
+    );
+    let result = invoke(&graph, "go").await.unwrap();
+    assert_eq!(result.status, Status::Completed);
+    assert_eq!(peak.load(Ordering::SeqCst), 2, "b and c did not overlap");
+    let input = last_input(&model);
+    assert!(input.iter().any(|text| text.contains("b-done")), "{input:?}");
+    assert!(input.iter().any(|text| text.contains("c-done")), "{input:?}");
+}
+
+#[tokio::test]
+async fn fires_invocation_hooks_once_and_node_hooks_once_per_node() {
+    let graph = graph(
+        Graph::builder()
+            .nodes([make_agent("a", "a-reply"), make_agent("b", "b-reply")])
+            .edge("a", "b"),
+    );
+    let counts: Arc<Mutex<Vec<&'static str>>> = Arc::default();
+    let seen = counts.clone();
+    graph.add_hook(move |_: &mut BeforeMultiAgentInvocationEvent<'_>| seen.lock().unwrap().push("beforeInvocation"));
+    let seen = counts.clone();
+    graph.add_hook(move |_: &mut AfterMultiAgentInvocationEvent<'_>| seen.lock().unwrap().push("afterInvocation"));
+    let seen = counts.clone();
+    graph.add_hook(move |_: &mut BeforeNodeCallEvent<'_>| seen.lock().unwrap().push("beforeNode"));
+    let seen = counts.clone();
+    graph.add_hook(move |_: &mut AfterNodeCallEvent<'_>| seen.lock().unwrap().push("afterNode"));
+    assert_eq!(invoke(&graph, "go").await.unwrap().status, Status::Completed);
+    assert_eq!(
+        *counts.lock().unwrap(),
+        [
+            "beforeInvocation",
+            "beforeNode",
+            "afterNode",
+            "beforeNode",
+            "afterNode",
+            "afterInvocation"
+        ]
+    );
+}
+
+#[tokio::test]
+async fn a_hook_cancels_a_downstream_node_after_its_dependency_completed() {
+    let graph = graph(
+        Graph::builder()
+            .nodes([make_agent("a", "a-reply"), make_agent("b", "b-reply")])
+            .edge("a", "b"),
+    );
+    graph.add_hook(|event: &mut BeforeNodeCallEvent<'_>| {
+        if event.node_id() == "b" {
+            event.set_cancel("hook veto");
+        }
+    });
+    let (events, result) = collect(&graph, "go", options()).await;
+    let result = result.unwrap();
+    let statuses: Vec<(&str, Status)> = result
+        .results
+        .iter()
+        .map(|result| (result.node_id.as_str(), result.status))
+        .collect();
+    assert_eq!(statuses, [("a", Status::Completed), ("b", Status::Cancelled)]);
+    assert_eq!(result.status, Status::Cancelled);
+    assert_eq!(cancel_message(&events), Some(("b".to_owned(), "hook veto".to_owned())));
+}
+
+#[tokio::test]
+async fn skips_a_false_conditional_branch_while_its_unconditional_sibling_runs() {
+    let graph = graph(
+        Graph::builder()
+            .nodes(abc())
+            .conditional_edge("a", "b", |state| {
+                state
+                    .node("a")
+                    .is_some_and(|node| node.content().iter().any(|block| block.as_text() == Some("skipme")))
+            })
+            .edge("a", "c"),
+    );
+    let result = invoke(&graph, "go").await.unwrap();
+    assert_eq!(result.status, Status::Completed);
+    assert_eq!(node_ids(&result), ["a", "c"]);
+}
+
+#[tokio::test]
+async fn stops_a_cycle_at_max_steps() {
+    let graph = graph(
+        Graph::builder()
+            .node(agent_with("a", MockModel::from_turns(["a1", "a2", "a3"])))
+            .node(agent_with("b", MockModel::from_turns(["b1", "b2", "b3"])))
+            .edge("a", "b")
+            .conditional_edge("b", "a", |_| true)
+            .sources(["a"])
+            .max_steps(4),
+    );
+    let error = invoke(&graph, "go").await.unwrap_err();
+    assert_eq!(error.to_string(), "steps=<4> | max steps reached");
+}
+
+#[tokio::test]
+async fn saves_the_session_snapshot_when_a_streamed_run_completes() {
+    let storage = Arc::new(InMemoryStorage::new());
+    let manager = session_manager(&storage);
+    let graph = graph(
+        Graph::builder()
+            .id("my-graph")
+            .nodes([make_agent("a", "a-reply"), make_agent("b", "b-reply")])
+            .edge("a", "b")
+            .session_manager(manager.clone()),
+    );
+    let mut stream = graph.stream("hello".into(), options());
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    drop(stream);
+    let mut state = MultiAgentState::new(["a", "b"]);
+    assert!(
+        manager
+            .restore_multi_agent_snapshot(&graph, Some(&mut state), None)
+            .await
+            .unwrap()
+    );
+    for id in ["a", "b"] {
+        assert_eq!(state.node(id).unwrap().status, Status::Completed, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn dropping_a_stream_early_keeps_the_last_saved_snapshot_and_a_later_run_resumes_from_it() {
+    let storage = Arc::new(InMemoryStorage::new());
+    let build = || {
+        graph(
+            Graph::builder()
+                .id("my-graph")
+                .nodes([make_agent("a", "a-reply"), make_agent("b", "b-reply")])
+                .edge("a", "b")
+                .session_manager(session_manager(&storage)),
+        )
+    };
+    let first = build();
+    {
+        let mut stream = first.stream("start".into(), options());
+        while let Some(event) = stream.next().await {
+            if let MultiAgentStreamEvent::AfterNodeCall(data) = event.unwrap()
+                && data.node_id == "a"
+            {
+                break;
+            }
+        }
+    }
+
+    let manager = session_manager(&storage);
+    let mut state = MultiAgentState::new(["a", "b"]);
+    assert!(
+        manager
+            .restore_multi_agent_snapshot(&first, Some(&mut state), None)
+            .await
+            .unwrap()
+    );
+    assert_eq!(state.node("a").unwrap().status, Status::Completed);
+    assert_ne!(state.node("b").unwrap().status, Status::Completed);
+
+    // `a`'s model has no second turn, so re-running it would fail the node.
+    let result = invoke(&build(), "start").await.unwrap();
+    assert_eq!(result.status, Status::Completed);
+    let completed: Vec<&str> = result
+        .results
+        .iter()
+        .filter(|result| result.status == Status::Completed)
+        .map(|result| result.node_id.as_str())
+        .collect();
+    assert_eq!(completed, ["a", "b"]);
+}
