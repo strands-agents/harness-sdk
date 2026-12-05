@@ -6,6 +6,7 @@ import {
   groupKey,
   groupLabel,
   headingsBefore,
+  headingCovers,
   pageEnd,
   summarizeNames,
   postCountLabel,
@@ -69,6 +70,21 @@ describe('grouping', () => {
   it('labels month and year keys', () => {
     expect(groupLabel('2026-11')).toBe('November 2026')
     expect(groupLabel('2025')).toBe('2025')
+  })
+})
+
+describe('headingCovers', () => {
+  it('covers the posts of its month or year', () => {
+    expect(headingCovers('month', '2026-11', '2026-11', '2026-01')).toBe(true)
+    expect(headingCovers('month', '2026-11', '2026-10', '2026-01')).toBe(false)
+    expect(headingCovers('year', '2026', '2026-03', '2026-06')).toBe(true)
+    expect(headingCovers('year', '2026', '2025-12', '2026-06')).toBe(false)
+  })
+
+  it('limits an older heading to the months before the recent window', () => {
+    expect(headingCovers('older', '2026', '2026-03', '2026-06')).toBe(true)
+    expect(headingCovers('older', '2026', '2026-07', '2026-06')).toBe(false)
+    expect(headingCovers('older', '2025', '2026-03', '2026-06')).toBe(false)
   })
 })
 

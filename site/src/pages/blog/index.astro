@@ -525,12 +525,14 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
     PAGE_SIZE,
     SEARCH_PAGE_SIZE,
     groupKey,
+    headingCovers,
     matchesPost,
     pageEnd,
     postCountLabel,
     queryToState,
     stateToQuery,
     type BlogCardData,
+    type GroupHeading,
   } from '../../util/blog-index'
 
   type Mode = 'default' | 'filtered' | 'search'
@@ -585,15 +587,11 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
     return (heading.dataset.blogHeading === 'year') === (current === 'filtered')
   }
 
-  function headingCovers(heading: HTMLElement, card: HTMLElement): boolean {
-    const month = card.dataset.month ?? ''
-    if (!month.startsWith(heading.dataset.group ?? '')) return false
-    return heading.dataset.blogHeading !== 'older' || month < recentFrom
-  }
-
   function updateHeadings(current: Mode, matching: HTMLElement[], visible: Set<HTMLElement>) {
     for (const heading of headings) {
-      const inGroup = matching.filter((card) => headingCovers(heading, card))
+      const kind = heading.dataset.blogHeading as GroupHeading['kind']
+      const group = heading.dataset.group ?? ''
+      const inGroup = matching.filter((card) => headingCovers(kind, group, card.dataset.month ?? '', recentFrom))
       heading.hidden = !inGroup.some((card) => visible.has(card)) || !headingApplies(heading, current)
       const label = heading.querySelector('[data-blog-heading-count]')
       if (label) label.textContent = postCountLabel(inGroup.length)
