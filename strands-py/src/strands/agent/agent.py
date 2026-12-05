@@ -2359,6 +2359,9 @@ class Agent(AgentBase, LocalAgent):
             return
 
         last_user_message["content"] = self._redact_user_content(last_user_message["content"], redact_message)
+        if self.context_manager is not None and self.context_manager.archive is not None:
+            archive = self.context_manager.archive
+            run_async(lambda: archive.redact_message(last_user_message))
         if self._session_manager:
             self._session_manager.redact_latest_message(last_user_message, self)
 
