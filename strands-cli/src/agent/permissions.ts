@@ -183,6 +183,8 @@ interface CedarPermissionsOptions {
   broker: ToolPermissionBroker
   config?: PermissionConfig
   cwd: string
+  /** Auto-allow `read` inside `cwd`. Off when files live in a remote sandbox, where local path checks don't apply. */
+  autoAllowWorkspaceReads?: boolean
   policies?: string
   configurationPreview?: () => ChatDiffPreview | undefined
   configurationDenied?: (revision: number) => void
@@ -207,6 +209,7 @@ export class CedarPermissions extends InterventionHandler {
     this._configurationDenied = options.configurationDenied
     const workspace = canonicalPath(options.cwd)
     this._workspace = workspace
+    const autoAllowReads = options.autoAllowWorkspaceReads ?? true
     this._cedar = new CedarAuthorization({
       policies: options.policies ?? DEFAULT_CEDAR_POLICIES,
       onError: 'deny',
@@ -215,7 +218,7 @@ export class CedarPermissions extends InterventionHandler {
         toolInput,
       }): { workspace: string; path_in_workspace: boolean; configuration_draft: boolean } => ({
         workspace,
-        path_in_workspace: toolName === 'read' && pathIsWithinWorkspace(toolInput.path, workspace),
+        path_in_workspace: autoAllowReads && toolName === 'read' && pathIsWithinWorkspace(toolInput.path, workspace),
         configuration_draft:
           toolName === 'strands_config' &&
           (toolInput.action === 'inspect' || toolInput.action === 'models' || toolInput.action === 'update'),
