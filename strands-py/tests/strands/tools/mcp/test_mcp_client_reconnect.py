@@ -135,6 +135,30 @@ def test_session_terminated_error_triggers_reconnect(mock_transport, mock_sessio
     assert mock_transport["transport_callable"].call_count == 2
 
 
+def test_ts_session_not_found_error_triggers_reconnect(mock_transport, mock_session):
+    """TypeScript MCP SDK servers return -32001 ('Session not found') when a session is lost."""
+    mock_session.call_tool.side_effect = [make_mcp_error(-32001, "Session not found"), _ok_result("retried")]
+
+    with MCPClient(mock_transport["transport_callable"], auto_reconnect=True) as client:
+        result = _call(client)
+
+    assert result == _success(text="retried")
+    assert mock_session.call_tool.call_count == 2
+    assert mock_transport["transport_callable"].call_count == 2
+
+
+def test_request_timeout_32001_does_not_trigger_reconnect(mock_transport, mock_session):
+    """Request timeouts also use -32001 but do not match session-lost patterns and must not reconnect."""
+    mock_session.call_tool.side_effect = make_mcp_error(-32001, "Request 'tools/call' timed out")
+
+    with MCPClient(mock_transport["transport_callable"], auto_reconnect=True) as client:
+        result = _call(client)
+
+    assert result == _failure("Request 'tools/call' timed out")
+    mock_session.call_tool.assert_called_once()
+    assert mock_transport["transport_callable"].call_count == 1
+
+
 def test_retries_at_most_once(mock_transport, mock_session):
     mock_session.call_tool.side_effect = make_mcp_error(-32600, "Session terminated")
 
