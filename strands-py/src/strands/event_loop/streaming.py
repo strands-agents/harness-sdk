@@ -426,12 +426,15 @@ def handle_redact_content(event: RedactContentEvent, state: dict[str, Any]) -> N
         state["message"]["content"] = [{"text": event["redactAssistantContentMessage"]}]
 
 
-def extract_usage_metrics(event: MetadataEvent, time_to_first_byte_ms: int | None = None) -> tuple[Usage, Metrics]:
+def extract_usage_metrics(
+    event: MetadataEvent, time_to_first_byte_ms: int | None = None, latency_ms: int | None = None
+) -> tuple[Usage, Metrics]:
     """Extracts usage metrics from the metadata chunk.
 
     Args:
         event: metadata.
         time_to_first_byte_ms: time to get the first byte from the model in milliseconds
+        latency_ms: fallback total request duration in milliseconds when the model omits or reports 0 latency
 
     Returns:
         The extracted usage metrics and latency.
@@ -441,6 +444,8 @@ def extract_usage_metrics(event: MetadataEvent, time_to_first_byte_ms: int | Non
     # provide usage/metrics (e.g., when latency info is unavailable).
     usage = Usage(**{"inputTokens": 0, "outputTokens": 0, "totalTokens": 0, **event.get("usage", {})})
     metrics = Metrics(**{"latencyMs": 0, **event.get("metrics", {})})
+    if not metrics["latencyMs"] and latency_ms is not None:
+        metrics["latencyMs"] = latency_ms
     if time_to_first_byte_ms:
         metrics["timeToFirstByteMs"] = time_to_first_byte_ms
 
@@ -519,7 +524,8 @@ async def process_stream(
             time_to_first_byte_ms = (
                 int(1000 * (first_byte_time - start_time)) if (start_time and first_byte_time) else None
             )
-            usage, metrics = extract_usage_metrics(chunk["metadata"], time_to_first_byte_ms)
+            latency_ms = max(0, int(1000 * (time.time() - start_time))) if start_time is not None else None
+            usage, metrics = extract_usage_metrics(chunk["metadata"], time_to_first_byte_ms, latency_ms)
         elif "redactContent" in chunk:
             handle_redact_content(chunk["redactContent"], state)
 
