@@ -147,6 +147,10 @@ name = "telemetry"
 required-features = ["otel", "bedrock"]
 
 [[example]]
+name = "a2a"
+required-features = ["a2a", "bedrock"]
+
+[[example]]
 name = "mcp_test_server"
 required-features = ["mcp"]
 
