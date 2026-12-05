@@ -32,7 +32,7 @@ use super::state::{MultiAgentResult, MultiAgentState, NodeResult, Status, now_mi
 use crate::agent::{InvocationContext, InvocationState};
 use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
 use crate::error::{Error, Result};
-use crate::hooks::{ErrorData, HookCleanup, HookEvent, HookRegistry, IntoAsyncHook, IntoSyncHook};
+use crate::hooks::{ErrorData, HookCleanup, HookEvent, HookRegistry, IntoAsyncHook, IntoHookImpl, IntoSyncHook};
 use crate::session::SessionManager;
 use crate::telemetry::{
     AttributeValue, EndMultiAgentSpanOptions, EndNodeSpanOptions, StartMultiAgentSpanOptions, StartNodeSpanOptions,
@@ -47,16 +47,18 @@ static UNBOUNDED_WARNING: Once = Once::new();
 
 /// Runtime limits of a swarm (`SwarmConfig`). The limits default to none and repetitive-handoff
 /// detection to off.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, bon::Builder)]
 pub struct SwarmConfig {
     /// The most agent executions, the start agent's included.
     pub max_steps: Option<u64>,
     /// How many of the latest completed executions repetitive-handoff detection looks at
     /// (`repetitiveHandoffDetectionWindow`); 0 turns it off. Set together with
     /// `repetitive_handoff_min_unique_agents`.
+    #[builder(default)]
     pub repetitive_handoff_detection_window: usize,
     /// How many different agents the detection window must hold
     /// (`repetitiveHandoffMinUniqueAgents`); 0 turns detection off.
+    #[builder(default)]
     pub repetitive_handoff_min_unique_agents: usize,
     /// The wall-clock ceiling of a run; a node still running when it passes is cancelled
     /// cooperatively.
@@ -392,6 +394,12 @@ impl Swarm {
     /// Registers an async closure for a multi-agent event; name the event type.
     pub fn add_async_hook<K: HookEvent>(&self, callback: impl IntoAsyncHook<K>) -> HookCleanup {
         self.hooks.add_async_hook::<K>(callback)
+    }
+
+    /// Registers a [`Hook`](crate::hooks::Hook) implementation for a multi-agent event; name the
+    /// event type.
+    pub fn add_hook_impl<K: HookEvent>(&self, hook: impl IntoHookImpl<K>) -> HookCleanup {
+        self.hooks.add_hook_impl(hook)
     }
 
     /// Initializes the plugins and fires [`MultiAgentInitializedEvent`], once. Invoking the swarm

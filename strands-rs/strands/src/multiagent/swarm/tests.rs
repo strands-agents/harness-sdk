@@ -908,3 +908,58 @@ async fn dropping_a_stream_early_keeps_the_last_saved_snapshot_and_a_later_run_r
     assert_eq!(node_ids(&result), ["a", "b"]);
     assert_eq!(result.content, [ContentBlock::text("done by b")]);
 }
+
+// --- options and hook registration, as on `Agent` ------------------------------------------------
+
+#[test]
+fn builds_a_swarm_config_through_its_builder() {
+    let config = SwarmConfig::builder()
+        .max_steps(6)
+        .repetitive_handoff_detection_window(4)
+        .repetitive_handoff_min_unique_agents(2)
+        .timeout(Duration::from_secs(60))
+        .node_timeout(Duration::from_secs(10))
+        .build();
+    assert_eq!(
+        config,
+        SwarmConfig {
+            max_steps: Some(6),
+            repetitive_handoff_detection_window: 4,
+            repetitive_handoff_min_unique_agents: 2,
+            timeout: Some(Duration::from_secs(60)),
+            node_timeout: Some(Duration::from_secs(10)),
+        }
+    );
+    assert_eq!(SwarmConfig::builder().build(), SwarmConfig::default());
+    let swarm = swarm(
+        Swarm::builder()
+            .nodes([final_agent("a", "hi"), final_agent("b", "hi")])
+            .config(config),
+    );
+    assert_eq!(swarm.config(), &config);
+}
+
+struct CountNodes(Arc<AtomicUsize>);
+
+#[async_trait::async_trait]
+impl<'a> crate::hooks::Hook<BeforeNodeCallEvent<'a>> for CountNodes {
+    async fn handle(&self, _event: &mut BeforeNodeCallEvent<'a>) -> std::result::Result<(), crate::BoxError> {
+        self.0.fetch_add(1, Ordering::SeqCst);
+        Ok(())
+    }
+}
+
+#[tokio::test]
+async fn registers_a_hook_implementation_and_removes_it_through_its_cleanup() {
+    let swarm = swarm(Swarm::builder().nodes([
+        handoff_agent("a", json!({"agentId": "b", "message": "go to b"})),
+        final_agent("b", "done by b"),
+    ]));
+    let count = Arc::new(AtomicUsize::new(0));
+    let cleanup = swarm.add_hook_impl::<BeforeNodeCallEvent<'_>>(CountNodes(count.clone()));
+    assert_eq!(invoke(&swarm, "go").await.unwrap().status, Status::Completed);
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+    cleanup.remove();
+    invoke(&swarm, "again").await.unwrap();
+    assert_eq!(count.load(Ordering::SeqCst), 2);
+}
