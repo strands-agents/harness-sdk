@@ -53,7 +53,7 @@ fn rpc(method: &str, params: &JsonValue) -> JsonValue {
 fn builds_agent_card_with_provided_values() {
     let server = A2AServer::new(
         A2AServerConfig::builder()
-            .agent(agent(MockModel::from_turns(["Hello"])))
+            .agent_factory(|_| Ok(agent(MockModel::from_turns(["Hello"]))))
             .name("Base Agent")
             .description("A base agent")
             .http_url("http://example.com")
@@ -82,7 +82,7 @@ fn builds_agent_card_with_provided_values() {
 fn uses_default_values_when_optional_config_is_omitted() {
     let server = A2AServer::new(
         A2AServerConfig::builder()
-            .agent(agent(MockModel::from_turns(["Hello"])))
+            .agent_factory(|_| Ok(agent(MockModel::from_turns(["Hello"]))))
             .name("Minimal Agent")
             .build(),
     )
@@ -117,7 +117,7 @@ async fn accepts_custom_task_store() {
     let store = Arc::new(RecordingStore::default());
     let server = A2AServer::new(
         A2AServerConfig::builder()
-            .agent(agent(MockModel::from_turns(["Hello"])))
+            .agent_factory(|_| Ok(agent(MockModel::from_turns(["Hello"]))))
             .name("Agent")
             .task_store(store.clone())
             .build(),
@@ -149,25 +149,6 @@ fn builds_an_agent_card_from_a_factory_built_representative_agent() {
     assert_eq!(built.lock().unwrap().len(), 1);
     assert_eq!(server.agent_card().name, "Factory Agent");
     assert_eq!(server.agent_card().description, "Built by the factory");
-}
-
-#[test]
-fn throws_when_neither_agent_nor_agent_factory_is_provided() {
-    let error = A2AServer::new(A2AServerConfig::builder().name("No Agent").build()).unwrap_err();
-    assert_eq!(error.to_string(), "Provide exactly one of 'agent' or 'agentFactory'.");
-}
-
-#[test]
-fn throws_when_both_agent_and_agent_factory_are_provided() {
-    let error = A2AServer::new(
-        A2AServerConfig::builder()
-            .agent(agent(MockModel::new()))
-            .agent_factory(|_| Ok(agent(MockModel::new())))
-            .name("Both")
-            .build(),
-    )
-    .unwrap_err();
-    assert_eq!(error.to_string(), "Provide exactly one of 'agent' or 'agentFactory'.");
 }
 
 #[tokio::test]

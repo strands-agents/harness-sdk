@@ -39,17 +39,14 @@ pub const SSE_CONTENT_TYPE: &str = "text/event-stream";
 /// The context id the factory is called with once at construction, to describe the agent.
 const AGENT_CARD_CONTEXT_ID: &str = "__agent_card__";
 
-/// Configuration of an [`A2AServer`] (`A2AServerConfig`). Set exactly one of `agent` and
-/// `agent_factory`.
-#[derive(Default, bon::Builder)]
+/// Configuration of an [`A2AServer`] (`A2AServerConfig`).
+#[derive(bon::Builder)]
 pub struct A2AServerConfig {
-    /// The agent to serve, shared by every context. Deprecated: prefer `agent_factory`.
-    pub agent: Option<Agent>,
     /// Builds a dedicated agent per A2A `contextId`. It is also called once at construction with
     /// a placeholder context id to read the card's description, so it should not allocate
     /// expensive resources unconditionally.
     #[builder(setters(name = agent_factory_arc))]
-    pub agent_factory: Option<AgentFactory>,
+    pub agent_factory: AgentFactory,
     /// Maximum per-context agents to keep; the least recently used is evicted beyond it.
     pub max_contexts: Option<usize>,
     /// The agent's name on the card.
@@ -87,8 +84,6 @@ impl<S: a2_a_server_config_builder::State> A2AServerConfigBuilder<S> {
 impl fmt::Debug for A2AServerConfig {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("A2AServerConfig")
-            .field("agent", &self.agent.as_ref().map(Agent::name))
-            .field("agent_factory", &self.agent_factory.is_some())
             .field("name", &self.name)
             .field("http_url", &self.http_url)
             .finish_non_exhaustive()
@@ -172,18 +167,13 @@ impl A2AServer {
     ///
     /// # Errors
     ///
-    /// Not exactly one of `agent` and `agent_factory` is set, the factory fails for the card, or
-    /// the executor rejects the options ([`A2AExecutor::new`]).
+    /// The factory fails for the card, or the executor rejects the options
+    /// ([`A2AExecutor::new`]).
     pub fn new(config: A2AServerConfig) -> Result<Self> {
-        if config.agent.is_some() == config.agent_factory.is_some() {
-            return Err(Error::other("Provide exactly one of 'agent' or 'agentFactory'."));
-        }
         log_experimental_warning();
-        let agent_description = match (&config.agent, &config.agent_factory) {
-            (Some(agent), _) => agent.description().map(str::to_owned),
-            (None, Some(factory)) => factory(AGENT_CARD_CONTEXT_ID)?.description().map(str::to_owned),
-            (None, None) => None,
-        };
+        let agent_description = (config.agent_factory)(AGENT_CARD_CONTEXT_ID)?
+            .description()
+            .map(str::to_owned);
         let card = AgentCard {
             name: config.name,
             description: config.description.or(agent_description).unwrap_or_default(),
@@ -200,7 +190,6 @@ impl A2AServer {
             ..AgentCard::default()
         };
         let executor = A2AExecutor::new(A2AExecutorOptions {
-            agent: config.agent,
             agent_factory: config.agent_factory,
             max_contexts: config.max_contexts,
         })?;

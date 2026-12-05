@@ -12,10 +12,10 @@ use super::error::A2AError;
 use super::types::{
     A2AEventData, Artifact, Message, Part, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus, TaskStatusUpdateEvent,
 };
-use crate::agent::{Agent, AgentResult, InvocationState, InvokeOptions, TakeSnapshotOptions};
+use crate::agent::{Agent, AgentResult, InvocationState, InvokeOptions};
 use crate::error::{Error, Result};
 use crate::hooks::AgentStreamEvent;
-use crate::types::{ContentBlock, Snapshot};
+use crate::types::ContentBlock;
 
 /// Default cap on the A2A contexts an executor keeps (`DEFAULT_MAX_CONTEXTS`).
 pub const DEFAULT_MAX_CONTEXTS: usize = 1000;
@@ -68,16 +68,12 @@ impl RequestContext {
     }
 }
 
-/// Options for [`A2AExecutor::new`] (`A2AExecutorOptions`). Set exactly one of `agent` and
-/// `agent_factory`.
-#[derive(Default, bon::Builder)]
+/// Options for [`A2AExecutor::new`] (`A2AExecutorOptions`).
+#[derive(bon::Builder)]
 pub struct A2AExecutorOptions {
-    /// One agent reused across contexts, each context's state swapped on and off it. Deprecated:
-    /// it serializes every request; prefer `agent_factory`.
-    pub agent: Option<Agent>,
-    /// Builds a dedicated agent per `contextId`. Recommended.
+    /// Builds a dedicated agent per `contextId`.
     #[builder(setters(name = agent_factory_arc))]
-    pub agent_factory: Option<AgentFactory>,
+    pub agent_factory: AgentFactory,
     /// Maximum contexts to keep; the least recently used is evicted beyond it. At least 1;
     /// defaults to [`DEFAULT_MAX_CONTEXTS`].
     pub max_contexts: Option<usize>,
@@ -99,29 +95,12 @@ impl<S: a2_a_executor_options_builder::State> A2AExecutorOptionsBuilder<S> {
 impl fmt::Debug for A2AExecutorOptions {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         f.debug_struct("A2AExecutorOptions")
-            .field("agent", &self.agent.as_ref().map(Agent::name))
-            .field("agent_factory", &self.agent_factory.is_some())
             .field("max_contexts", &self.max_contexts)
-            .finish()
+            .finish_non_exhaustive()
     }
 }
 
 type SharedAgent = Arc<tokio::sync::Mutex<Agent>>;
-
-#[allow(clippy::large_enum_variant, reason = "one per executor")]
-enum Mode {
-    /// A dedicated agent per context, each behind its own lock.
-    Factory {
-        factory: AgentFactory,
-        contexts: Mutex<IndexMap<String, SharedAgent>>,
-    },
-    /// One agent; each context's session snapshot is loaded before and saved after a request.
-    Shared {
-        agent: tokio::sync::Mutex<Agent>,
-        template: Snapshot,
-        snapshots: Mutex<IndexMap<String, Snapshot>>,
-    },
-}
 
 /// Serves a Strands [`Agent`] over A2A (`A2AExecutor`).
 ///
@@ -129,9 +108,9 @@ enum Mode {
 /// deltas as chunks of one text artifact, non-text content blocks as their own artifacts, and a
 /// final `completed` status.
 ///
-/// Conversation state is kept per A2A `contextId`. With `agent_factory` each context owns an
-/// agent under its own lock, so contexts run concurrently. With the deprecated single `agent`,
-/// every request takes one lock and swaps the context's session snapshot onto the agent.
+/// Conversation state is kept per A2A `contextId`: the agent factory builds a dedicated agent for
+/// each context, under its own lock, so contexts run concurrently while one context's requests
+/// run one after another.
 ///
 /// `contextId` is client-supplied and is not an authentication boundary: a caller that knows
 /// another caller's `contextId` can join that conversation. Authenticate at the transport.
@@ -150,7 +129,8 @@ enum Mode {
 /// # Ok::<(), strands::Error>(())
 /// ```
 pub struct A2AExecutor {
-    mode: Mode,
+    factory: AgentFactory,
+    contexts: Mutex<IndexMap<String, SharedAgent>>,
     max_contexts: usize,
 }
 
@@ -159,8 +139,7 @@ impl A2AExecutor {
     ///
     /// # Errors
     ///
-    /// Not exactly one of `agent` and `agent_factory` is set, `max_contexts` is 0, or the single
-    /// agent has a session manager or cannot be snapshotted.
+    /// `max_contexts` is 0.
     pub fn new(options: A2AExecutorOptions) -> Result<Self> {
         let max_contexts = options.max_contexts.unwrap_or(DEFAULT_MAX_CONTEXTS);
         if max_contexts < 1 {
@@ -168,30 +147,11 @@ impl A2AExecutor {
                 "maxContexts must be at least 1, got {max_contexts}"
             )));
         }
-        let mode = match (options.agent, options.agent_factory) {
-            (None, Some(factory)) => Mode::Factory {
-                factory,
-                contexts: Mutex::default(),
-            },
-            (Some(agent), None) => {
-                if agent.session_manager().is_some() {
-                    return Err(Error::other(
-                        "A single 'agent' with a sessionManager is not supported: the session manager persists every context's messages into one interleaved session. Use 'agentFactory' to build a per-context agent with its own sessionManager.",
-                    ));
-                }
-                tracing::warn!(
-                    "Passing a single 'agent' to A2AExecutor is deprecated and will be removed in a future version. A single agent serializes all requests; pass an agentFactory (a callable taking the contextId) instead to isolate conversations per context."
-                );
-                let template = agent.take_snapshot(TakeSnapshotOptions::session())?;
-                Mode::Shared {
-                    agent: tokio::sync::Mutex::new(agent),
-                    template,
-                    snapshots: Mutex::default(),
-                }
-            }
-            _ => return Err(Error::other("Provide exactly one of 'agent' or 'agentFactory'.")),
-        };
-        Ok(Self { mode, max_contexts })
+        Ok(Self {
+            factory: options.agent_factory,
+            contexts: Mutex::default(),
+            max_contexts,
+        })
     }
 
     /// Runs the agent for an A2A request, publishing its events to `event_bus` (`execute`).
@@ -214,42 +174,9 @@ impl A2AExecutor {
             )
             .into(),
         );
-        match &self.mode {
-            Mode::Factory { factory, contexts } => {
-                let agent = self.context_agent(factory, contexts, &context.context_id)?;
-                let mut agent = agent.lock().await;
-                stream_agent(&mut agent, context, blocks, event_bus).await
-            }
-            Mode::Shared {
-                agent,
-                template,
-                snapshots,
-            } => {
-                let mut agent = agent.lock().await;
-                let saved = lock(snapshots).get(&context.context_id).cloned();
-                agent.load_snapshot(saved.as_ref().unwrap_or(template))?;
-                let outcome = stream_agent(&mut agent, context, blocks, event_bus).await;
-                // The updated history is kept even when the run failed.
-                match agent.take_snapshot(TakeSnapshotOptions::session()) {
-                    Ok(snapshot) => {
-                        let mut snapshots = lock(snapshots);
-                        snapshots.shift_remove(&context.context_id);
-                        snapshots.insert(context.context_id.clone(), snapshot);
-                        self.evict(&mut snapshots);
-                    }
-                    Err(error) => {
-                        tracing::warn!(
-                            "context_id=<{}>, error=<{error}> | failed to save the A2A context",
-                            context.context_id
-                        );
-                    }
-                }
-                if let Err(error) = agent.load_snapshot(template) {
-                    tracing::warn!("error=<{error}> | failed to reset the shared A2A agent");
-                }
-                outcome
-            }
-        }
+        let agent = self.context_agent(&context.context_id)?;
+        let mut agent = agent.lock().await;
+        stream_agent(&mut agent, context, blocks, event_bus).await
     }
 
     /// Cancels a running task. Not supported (`cancelTask`).
@@ -262,42 +189,29 @@ impl A2AExecutor {
     }
 
     /// The context's agent, built on first use and moved to the most recently used end.
-    fn context_agent(
-        &self,
-        factory: &AgentFactory,
-        contexts: &Mutex<IndexMap<String, SharedAgent>>,
-        context_id: &str,
-    ) -> Result<SharedAgent> {
-        if let Some(agent) = touch(&mut lock(contexts), context_id) {
+    fn context_agent(&self, context_id: &str) -> Result<SharedAgent> {
+        if let Some(agent) = touch(&mut lock(&self.contexts), context_id) {
             return Ok(agent);
         }
-        let built = Arc::new(tokio::sync::Mutex::new(factory(context_id)?));
-        let mut contexts = lock(contexts);
+        let built = Arc::new(tokio::sync::Mutex::new((self.factory)(context_id)?));
+        let mut contexts = lock(&self.contexts);
         if let Some(agent) = touch(&mut contexts, context_id) {
             return Ok(agent);
         }
         contexts.insert(context_id.to_owned(), built.clone());
-        self.evict(&mut contexts);
-        Ok(built)
-    }
-
-    fn evict<T>(&self, contexts: &mut IndexMap<String, T>) {
         while contexts.len() > self.max_contexts {
             if let Some((evicted, _)) = contexts.shift_remove_index(0) {
                 tracing::debug!("context_id=<{evicted}> | evicted least-recently-used A2A context");
             }
         }
+        Ok(built)
     }
 }
 
 impl fmt::Debug for A2AExecutor {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        let mode = match self.mode {
-            Mode::Factory { .. } => "agentFactory",
-            Mode::Shared { .. } => "agent",
-        };
         f.debug_struct("A2AExecutor")
-            .field("mode", &mode)
+            .field("contexts", &lock(&self.contexts).len())
             .field("max_contexts", &self.max_contexts)
             .finish_non_exhaustive()
     }

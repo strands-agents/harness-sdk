@@ -11,8 +11,6 @@ use crate::models::streaming::{
     ModelMessageStartEvent, ModelMessageStopEvent, ModelStreamEvent, TextDelta,
 };
 use crate::models::{BaseModelConfig, Model, ModelRequest};
-use crate::session::{SessionManager, SessionManagerConfig};
-use crate::storage::InMemoryStorage;
 use crate::testing::{MockModel, MockTurn};
 use crate::types::{ImageBlock, ImageFormat, ImageSource, JsonValue, Role, StopReason};
 
@@ -76,8 +74,14 @@ fn agent(model: MockModel) -> Agent {
     Agent::builder().model(model).printer(false).build().unwrap()
 }
 
-fn shared(agent: Agent) -> A2AExecutor {
-    A2AExecutor::new(A2AExecutorOptions::builder().agent(agent).build()).unwrap()
+/// An executor whose agents all run on `model`.
+fn executor(model: MockModel) -> A2AExecutor {
+    A2AExecutor::new(
+        A2AExecutorOptions::builder()
+            .agent_factory(move |_| Ok(agent(model.clone())))
+            .build(),
+    )
+    .unwrap()
 }
 
 /// Echoes the latest user text as `ECHO[<history length>]: <text>`, so history growth shows.
@@ -120,7 +124,7 @@ fn echo_agent() -> Result<Agent> {
 
 #[tokio::test]
 async fn streams_text_deltas_as_artifact_chunks_and_publishes_completed_status() {
-    let executor = shared(agent(MockModel::from_turns(["Agent response"])));
+    let executor = executor(MockModel::from_turns(["Agent response"]));
     let bus = RecordingBus::default();
     executor
         .execute(&request_context("Hello agent", "task-1"), &bus)
@@ -163,7 +167,7 @@ async fn streams_text_deltas_as_artifact_chunks_and_publishes_completed_status()
 #[tokio::test]
 async fn sets_append_to_true_for_subsequent_chunks_after_the_first() {
     let turn = MockTurn::content([ContentBlock::text("First"), ContentBlock::text("Second")]);
-    let executor = shared(agent(MockModel::from_turns([turn])));
+    let executor = executor(MockModel::from_turns([turn]));
     let bus = RecordingBus::default();
     executor
         .execute(&request_context("Hello", "task-1"), &bus)
@@ -180,7 +184,7 @@ async fn sets_append_to_true_for_subsequent_chunks_after_the_first() {
 #[tokio::test]
 async fn converts_a2a_parts_to_content_blocks_and_passes_to_stream() {
     let model = MockModel::from_turns(["Response"]);
-    let executor = shared(agent(model.clone()));
+    let executor = executor(model.clone());
     let message = Message::new(
         "msg-1",
         A2ARole::User,
@@ -211,13 +215,21 @@ async fn converts_a2a_parts_to_content_blocks_and_passes_to_stream() {
 
 #[tokio::test]
 async fn forwards_the_a2a_request_context_to_the_agent_via_invocation_state() {
-    let agent = agent(MockModel::from_turns(["Response"]));
     let seen = Arc::new(StdMutex::new(None));
     let recorded = seen.clone();
-    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
-        *recorded.lock().unwrap() = event.invocation_state().get::<RequestContext>();
-    });
-    let executor = shared(agent);
+    let executor = A2AExecutor::new(
+        A2AExecutorOptions::builder()
+            .agent_factory(move |_| {
+                let agent = agent(MockModel::from_turns(["Response"]));
+                let recorded = recorded.clone();
+                agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+                    *recorded.lock().unwrap() = event.invocation_state().get::<RequestContext>();
+                });
+                Ok(agent)
+            })
+            .build(),
+    )
+    .unwrap();
     let context = request_context("hello", "task-42");
     executor.execute(&context, &RecordingBus::default()).await.unwrap();
     assert_eq!(seen.lock().unwrap().as_ref(), Some(&context));
@@ -226,7 +238,7 @@ async fn forwards_the_a2a_request_context_to_the_agent_via_invocation_state() {
 #[tokio::test]
 async fn re_throws_when_agent_throws_publishing_only_the_initial_task_event() {
     let turn = MockTurn::error(|| Error::other("Agent failed"));
-    let executor = shared(agent(MockModel::from_turns([turn])));
+    let executor = executor(MockModel::from_turns([turn]));
     let bus = RecordingBus::default();
     let error = executor
         .execute(&request_context("Hello", "task-1"), &bus)
@@ -283,7 +295,7 @@ fn publishes_image_content_blocks_as_separate_file_artifacts() {
 
 #[tokio::test]
 async fn throws_invalid_request_when_parts_produce_no_content_blocks() {
-    let executor = shared(agent(MockModel::from_turns(["Response"])));
+    let executor = executor(MockModel::from_turns(["Response"]));
     let bus = RecordingBus::default();
     let context = RequestContext::new("task-1", "ctx-1", Message::new("msg-1", A2ARole::User, Vec::new()));
     let error = executor.execute(&context, &bus).await.unwrap_err();
@@ -295,7 +307,7 @@ async fn throws_invalid_request_when_parts_produce_no_content_blocks() {
 
 #[tokio::test]
 async fn cancel_task_throws_unsupported_operation() {
-    let executor = shared(agent(MockModel::from_turns([""])));
+    let executor = executor(MockModel::from_turns([""]));
     let bus = RecordingBus::default();
     let error = executor.cancel_task("task-1", &bus).await.unwrap_err();
     assert_eq!(
@@ -303,22 +315,6 @@ async fn cancel_task_throws_unsupported_operation() {
         "Unsupported operation: Task cancellation is not supported"
     );
     assert!(bus.events().is_empty());
-}
-
-#[test]
-fn throws_when_neither_agent_nor_agent_factory_is_provided() {
-    let error = A2AExecutor::new(A2AExecutorOptions::default()).unwrap_err();
-    assert_eq!(error.to_string(), "Provide exactly one of 'agent' or 'agentFactory'.");
-}
-
-#[test]
-fn throws_when_both_agent_and_agent_factory_are_provided() {
-    let options = A2AExecutorOptions::builder()
-        .agent(agent(MockModel::new()))
-        .agent_factory(|_| echo_agent())
-        .build();
-    let error = A2AExecutor::new(options).unwrap_err();
-    assert_eq!(error.to_string(), "Provide exactly one of 'agent' or 'agentFactory'.");
 }
 
 #[test]
@@ -419,29 +415,6 @@ async fn evicts_the_least_recently_used_context_beyond_max_contexts() {
             .unwrap();
     }
     assert_eq!(*built.lock().unwrap(), ["ctx-A", "ctx-B", "ctx-C", "ctx-B"]);
-}
-
-#[tokio::test]
-async fn isolates_history_across_contexts_via_snapshot_swapping() {
-    let executor = shared(echo_agent().unwrap());
-    assert_isolates_contexts(&executor).await;
-}
-
-#[test]
-fn throws_when_a_single_agent_has_a_session_manager() {
-    let manager = SessionManager::new(SessionManagerConfig {
-        storage: Some(Arc::new(InMemoryStorage::new())),
-        ..SessionManagerConfig::default()
-    })
-    .unwrap();
-    let agent = Agent::builder()
-        .model(EchoModel)
-        .printer(false)
-        .session_manager(manager)
-        .build()
-        .unwrap();
-    let error = A2AExecutor::new(A2AExecutorOptions::builder().agent(agent).build()).unwrap_err();
-    assert!(error.to_string().contains("sessionManager is not supported"), "{error}");
 }
 
 #[tokio::test(start_paused = true)]
