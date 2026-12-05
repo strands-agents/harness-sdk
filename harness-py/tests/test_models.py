@@ -762,6 +762,35 @@ def test_google_no_web_search_has_no_gemini_tools():
     assert "gemini_tools" not in model.config
 
 
+@pytest.mark.parametrize(
+    ("spec", "effort", "expected_budget"),
+    [
+        ("google/gemini-2.5-pro", "auto", 16_384),
+        ("google/gemini-2.5-pro", "low", 2_048),
+        ("google/gemini-2.5-pro", "medium", 8_192),
+        ("google/gemini-2.5-pro", "high", 16_384),
+        ("google/gemini-2.5-flash", "auto", 16_384),
+        ("google/gemini-2.5-flash", "low", 2_048),
+        ("google/gemini-2.5-flash-lite", "medium", 8_192),
+    ],
+)
+def test_gemini_2_5_maps_effort_to_thinking_budget(spec, effort, expected_budget):
+    config = resolve(spec, effort=effort).config
+    assert config["params"] == {"thinking_config": {"thinking_budget": expected_budget}}
+
+
+def test_gemini_2_5_effort_off_drops_thinking_config():
+    config = resolve("google/gemini-2.5-pro", effort="off").config
+    assert "params" not in config
+
+
+@pytest.mark.parametrize("spec", ["google/gemini-2.5-pro", "google/gemini-2.5-flash", "google/gemini-2.5-flash-lite"])
+def test_gemini_2_5_omits_google_search_gemini_tools(spec):
+    assert supports_web_search(spec) is False
+    config = resolve(spec, web_search=True).config
+    assert "gemini_tools" not in config
+
+
 def test_anthropic_web_search_adds_direct_server_tool():
     model = resolve("anthropic/claude-opus-4-8", web_search=True)
     assert model.config["anthropic_tools"] == [
