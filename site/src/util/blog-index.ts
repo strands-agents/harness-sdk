@@ -53,6 +53,11 @@ export interface GroupHeading {
   count: number
 }
 
+/** Whether a heading counts a post from `month`. An older heading stops at the recent window. */
+export function headingCovers(kind: GroupHeading['kind'], group: string, month: string, recentFrom: string): boolean {
+  return month.startsWith(group) && (kind !== 'older' || month < recentFrom)
+}
+
 /**
  * The headings to render before each post, for posts sorted newest first.
  * `listed` is false for posts the default view shows in the featured panel,
@@ -61,8 +66,8 @@ export interface GroupHeading {
 export function headingsBefore(posts: { month: string; listed: boolean }[], recentFrom: string): GroupHeading[][] {
   const yearOf = (month: string) => month.slice(0, 4)
   const isRecent = (month: string) => month >= recentFrom
-  const listedCount = (matches: (month: string) => boolean) =>
-    posts.filter((post) => post.listed && matches(post.month)).length
+  const count = (kind: GroupHeading['kind'], group: string, listedOnly: boolean) =>
+    posts.filter((post) => (post.listed || !listedOnly) && headingCovers(kind, group, post.month, recentFrom)).length
 
   return posts.map(({ month }, index) => {
     const previous = posts[index - 1]?.month
@@ -75,7 +80,7 @@ export function headingsBefore(posts: { month: string; listed: boolean }[], rece
         kind: 'year',
         group: year,
         label: year,
-        count: posts.filter((post) => yearOf(post.month) === year).length,
+        count: count('year', year, false),
       })
     }
     if (isRecent(month) && previous !== month) {
@@ -83,7 +88,7 @@ export function headingsBefore(posts: { month: string; listed: boolean }[], rece
         kind: 'month',
         group: month,
         label: groupLabel(month),
-        count: listedCount((other) => other === month),
+        count: count('month', month, true),
       })
     }
     if (!isRecent(month) && (startsYear || isRecent(previous!))) {
@@ -92,7 +97,7 @@ export function headingsBefore(posts: { month: string; listed: boolean }[], rece
         kind: 'older',
         group: year,
         label: splitYear ? `Earlier in ${year}` : year,
-        count: listedCount((other) => yearOf(other) === year && !isRecent(other)),
+        count: count('older', year, true),
       })
     }
     return headings
