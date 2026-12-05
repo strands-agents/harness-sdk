@@ -47,7 +47,7 @@ import { evalsWorkspaceReady } from '../runs/layout-migration.js'
 import { readEvalsExperimentFile, evalsCaseCount, evalsJudgeEvaluatorCount } from '../runs/experiment.js'
 import { EvalsExperiments } from './experiments-session.js'
 import { announce, plural, evalsLinkText, type EvalsHost } from '../host.js'
-import { Store, type EvalsTail } from '../jobs.js'
+import { evalsTokenText, evalsTokenTrend, Store, type EvalsTail } from '../jobs.js'
 import {
   readEvalsKnobs,
   evalsKnobChanges,
@@ -206,6 +206,15 @@ const scoreChange = (state: OptimizeRunState): string | undefined => {
 const runTitle = (run: Pick<OptimizeRun, 'experiment' | 'fromAutoOptimize'>, name: string): string =>
   run.fromAutoOptimize ? `auto-optimize 2/2 · ${run.experiment}` : name
 
+/** The tokens so far, with those of auto-optimize's experiment, and their trend by iteration. */
+const tokenPart = ({ tokens = 0, tokensByIteration = [] }: OptimizeProgress, experiment = 0): string[] => {
+  const total = tokens + experiment
+  if (total === 0) return []
+  const made = experiment > 0 ? ` (incl. ${evalsTokenText(experiment)} experiment)` : ''
+  const trend = tokensByIteration.length > 0 ? ` ${evalsTokenTrend(tokensByIteration)}` : ''
+  return [`${evalsTokenText(total)} tokens${made}${trend}`]
+}
+
 /** A finished run stays listed while an edit of it waits for an answer on screen; with nothing waiting, it goes. */
 export const evalsOptimizeJobs = ({ runs = [] }: OptimizeState): DevChatJob[] =>
   runs.flatMap((run) => {
@@ -217,6 +226,7 @@ export const evalsOptimizeJobs = ({ runs = [] }: OptimizeState): DevChatJob[] =>
         runTitle(run, state.progress.run),
         ...(phase ? [EVALS_RUN_PHASES[phase]] : []),
         `${rollouts.done}/${rollouts.total} rollouts`,
+        ...tokenPart(state.progress, run.experimentTokens),
       ]
       return [{ id, label: parts.join(' · ') }]
     }
@@ -248,6 +258,8 @@ interface RunEntry {
   sources: FSWatcher | undefined
   /** Auto-optimize started the run, so its line and its notices say so. */
   fromAutoOptimize: boolean
+  /** The tokens that auto-optimize spent to make the experiment of the run. */
+  experimentTokens?: number
   /** The notice that a review came back with strands dev, kept so it stops asking once the review is over. */
   reminder?: DevChatNotice | undefined
 }
@@ -432,7 +444,10 @@ export class EvalsOptimize extends Store<OptimizeState> {
     )
   }
 
-  start({ fromAutoOptimize = false }: { fromAutoOptimize?: boolean } = {}): string | undefined {
+  start({
+    fromAutoOptimize = false,
+    experimentTokens,
+  }: { fromAutoOptimize?: boolean; experimentTokens?: number } = {}): string | undefined {
     const page = this.page
     if (page.step !== 'setup' || page.plan.objectiveProblem || page.plan.budgetProblem || page.plan.splitProblem)
       return undefined
@@ -448,6 +463,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
       progress: startingProgress(page.plan),
     })
     entry.fromAutoOptimize = fromAutoOptimize
+    if (experimentTokens !== undefined) entry.experimentTokens = experimentTokens
     this.showPage(entry.state, entry.id)
     recordDevEvent('optimize_run_started')
     void this.run(entry, page.plan, knobs, variables)
@@ -585,11 +601,12 @@ export class EvalsOptimize extends Store<OptimizeState> {
   private publish(): void {
     const runs = [...this.entries.values()]
       .sort((left, right) => right.startedAt - left.startedAt)
-      .map(({ id, experiment, record, fromAutoOptimize, state }) => ({
+      .map(({ id, experiment, record, fromAutoOptimize, experimentTokens, state }) => ({
         id,
         experiment,
         ...(record ? { record } : {}),
         ...(fromAutoOptimize ? { fromAutoOptimize } : {}),
+        ...(experimentTokens === undefined ? {} : { experimentTokens }),
         state,
       }))
     this.set({ ...this.page, runs })
@@ -748,6 +765,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
       })
       entry.record = saved.record
       entry.fromAutoOptimize = saved.fromAutoOptimize ?? false
+      if (saved.experimentTokens !== undefined) entry.experimentTokens = saved.experimentTokens
       this.publish()
       if (saved.awaitsReview) return await this.restoreReview(entry, saved, knobs)
       if (await isEvalsOptimizeAlive(saved)) return await this.follow(entry, plan, knobs, saved)
@@ -921,6 +939,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
               ...(plan.passed ? { passed: plan.passed } : {}),
               startedAt,
               ...(entry.fromAutoOptimize ? { fromAutoOptimize: true } : {}),
+              ...(entry.experimentTokens === undefined ? {} : { experimentTokens: entry.experimentTokens }),
             })
             tail = this.track(entry, plan, path)
           },

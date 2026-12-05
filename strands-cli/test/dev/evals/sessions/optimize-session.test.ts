@@ -14,12 +14,14 @@ import { evalsDevChatPart, evalsDevCommands } from '../../../../src/dev/evals/ch
 import { EvalsExperiments } from '../../../../src/dev/evals/sessions/experiments-session.js'
 import type { EvalsSessionHost } from '../../../../src/dev/evals/host.js'
 import type { AutoOptimizeRun, AutoOptimizeWorker } from '../../../../src/dev/evals/sessions/auto-optimize.js'
+import type { UsedChatMessages } from '../../../../src/dev/evals/sessions/session-converter.js'
 import {
   answerOptimizeReview,
   applyOptimizeEdits,
   optimizeReviewContext,
 } from '../../../../src/dev/evals/sessions/review-run.js'
 import { EvalsOptimize, evalsOptimizeJobs } from '../../../../src/dev/evals/sessions/optimize-session.js'
+import { evalsTokenText } from '../../../../src/dev/evals/jobs.js'
 import { evalsDevSessions } from '../../../../src/dev/evals/sessions/sessions.js'
 import type { DevWorkspace } from '../../../../src/dev/workspace.js'
 import { watchAgentProject } from '../../../../src/project/watch.js'
@@ -550,6 +552,17 @@ describe('optimization session', () => {
     expect(flagValue(args, '--max-workers')).toBe('2')
     expect(args).not.toContain('--runs-per-candidate')
     expect(args).not.toContain('--proposals-per-iteration')
+  })
+
+  it('shouldKeepTheExperimentTokensOfAutoOptimizeOnTheRunAndInItsRecordWhenItStarts', async () => {
+    const { optimizing, recorded } = recordingOptimizer()
+    const { sessions } = await plannedSessions({ spawnOptimizer: optimizing })
+
+    sessions.optimize.start({ fromAutoOptimize: true, experimentTokens: 41_000 })
+
+    await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'))
+    expect(recorded()).toMatchObject({ fromAutoOptimize: true, experimentTokens: 41_000 })
+    expect(sessions.optimize.snapshot().runs?.[0]).toMatchObject({ fromAutoOptimize: true, experimentTokens: 41_000 })
   })
 
   it('shouldGiveTheOptimizerTheSplitAndRecordItWhenARunStartsSoThatItCanResumeWithIt', async () => {
@@ -1094,6 +1107,64 @@ describe('optimization session', () => {
       },
     ])
     expect(starting).toEqual([{ id: 'run-1', label: 'r1 · 2/101 rollouts' }])
+  })
+
+  it('shouldShowTheTokensSoFarAndTheirTrendByIterationOnTheJobLineWhenTheRunUsedSome', () => {
+    const progress = {
+      run: 'r1',
+      record: 'r1',
+      planned: 17,
+      tried: 2,
+      rollouts: { done: 40, total: 101 },
+      tokens: 612_400,
+      tokensByIteration: [100_000, 300_000, 212_400],
+    }
+    const jobs = evalsOptimizeJobs({
+      step: 'pick',
+      runs: [{ id: 'run-1', experiment: 'capital', state: { step: 'running', progress } }],
+    })
+
+    expect(jobs).toEqual([{ id: 'run-1', label: 'r1 · 40/101 rollouts · 612k tokens ▁█▅' }])
+  })
+
+  it('shouldCountTheTokensOfTheExperimentThatAutoOptimizeMadeOnTheJobLine', () => {
+    const progress = {
+      run: 'r1',
+      record: 'r1',
+      planned: 17,
+      tried: 0,
+      rollouts: { done: 2, total: 101 },
+      tokens: 1_000,
+      tokensByIteration: [1_000],
+    }
+    const jobs = evalsOptimizeJobs({
+      step: 'pick',
+      runs: [
+        {
+          id: 'run-1',
+          experiment: 'chat-history',
+          fromAutoOptimize: true,
+          experimentTokens: 41_000,
+          state: { step: 'running', progress },
+        },
+      ],
+    })
+
+    expect(jobs).toEqual([
+      {
+        id: 'run-1',
+        label: 'auto-optimize 2/2 · chat-history · 2/101 rollouts · 42k tokens (incl. 41k experiment) ▁',
+      },
+    ])
+  })
+
+  it.each([
+    [950, '950'],
+    [12_345, '12k'],
+    [1_234_567, '1.2M'],
+    [12_000_000, '12M'],
+  ])('shouldWriteTokensShortWhenThereAre%s', (tokens, text) => {
+    expect(evalsTokenText(tokens)).toBe(text)
   })
 
   it('shouldShowTheTestCheckWithItsConfidenceRangeWhenTheRunReportsOne', async () => {
@@ -1732,22 +1803,45 @@ describe('optimization session', () => {
   })
 
   describe('an optimization that starts by itself every so many chat turns', () => {
+    const AUTO_OUTCOME = {
+      experiment: 'chat-history',
+      cases: 4,
+      chats: 1,
+      used: {},
+      cost: { rollouts: 10 },
+      recipe: false,
+    }
     const everyFive: Pick<EvalsSessionHost, 'settings'> = {
       settings: () => ({ autoAcceptOptimizationResults: false, autoOptimize: 5 }),
     }
     const FIVE = ['one', 'two', 'three', 'four', 'five']
 
-    it('shouldMakeAnExperimentAwayFromTheChatAndStartTheOptimizerOnItWhenThatManyTurnsEnd', async () => {
+    const autoSetup = async (recipe?: readonly string[], decide?: readonly string[], decided?: readonly string[]) => {
       const optimizer = optimizingProcess()
       const { workspace, sessions } = await sessionsFor({ spawnOptimizer: optimizer }, everyFive)
+      if (recipe)
+        await writeFileAt(
+          join(workspace.directory!, 'auto-optimize.json'),
+          JSON.stringify({
+            version: 1,
+            flags: recipe,
+            ...(decide ? { decide } : {}),
+            approvedAt: '2026-11-23T15:00:00.000Z',
+          })
+        )
       const order: string[] = []
-      // The agent in a process of its own, played here: it saves the experiment it is asked for.
-      const worker = vi.fn<AutoOptimizeWorker>(async ({ prompt }) => {
+      const staged: UsedChatMessages[] = []
+      // The agent in a process of its own, played here: it saves the experiment it is asked for and its usage.
+      const worker = vi.fn<AutoOptimizeWorker>(async ({ prompt, usage }) => {
         order.push('agent')
         await savedExperiment(workspace, ['c0', 'c1', 'c2', 'c3'], /save it as (\S+)/u.exec(prompt)![1])
+        await writeFileAt(usage, JSON.stringify({ totalTokens: 30_000 }))
+        const decisionFile = /write (\S+\.decided\.json) as JSON/u.exec(prompt)?.[1]
+        if (decisionFile && decided)
+          await writeFileAt(decisionFile, JSON.stringify({ flags: decided, reasons: { budget: 'few new cases' } }))
         return { code: 0 }
       })
-      optimizer.mockImplementationOnce(async (process) => {
+      optimizer.mockImplementation(async (process) => {
         order.push('optimizer')
         return optimizingProcess()(process)
       })
@@ -1758,40 +1852,106 @@ describe('optimization session', () => {
         everyFive.settings,
         {
           worker,
-          history: { unattendedConverter: async ({ name }) => `save it as ${name}` },
+          history: {
+            unattendedConverter: async ({ name }) => `save it as ${name}`,
+            stageNewChats: async (used) => {
+              staged.push(used)
+              return { chats: 2, prompts: 2, used: { [`chat-${staged.length}/agent/agent`]: 4 } }
+            },
+          },
           now: () => new Date(2026, 10, 23, 15, 2),
         }
-      ).find(({ spec }) => spec.name === 'optimize')!
+      ).find(({ spec }) => spec.name === 'auto-optimize')!
       const { context, notices } = chat()
+      const turns = async (prompts: readonly string[]): Promise<void> => {
+        for (const prompt of prompts) optimize.turnEnded?.(context, { prompt })
+        await new Promise((done) => setTimeout(done, 20))
+      }
+      return { workspace, sessions, optimizer, worker, order, staged, optimize, notices, turns }
+    }
+
+    it('shouldMakeAnExperimentAwayFromTheChatAndStartTheOptimizerOnItWhenThatManyTurnsEnd', async () => {
+      const { sessions, optimizer, worker, order, notices, turns } = await autoSetup()
 
       // The turn that set the cadence is not counted.
-      for (const prompt of ['optimize every 5 turns', ...FIVE.slice(0, 4)]) optimize.turnEnded?.(context, { prompt })
-      await new Promise((done) => setTimeout(done, 20))
+      await turns(['optimize every 5 turns', ...FIVE.slice(0, 4)])
       const before = worker.mock.calls.length
-      optimize.turnEnded?.(context, { prompt: 'five' })
+      await turns(['five'])
       await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'), { timeout: 5000 })
 
       expect(before).toBe(0)
       expect(order).toEqual(['agent', 'optimizer'])
-      expect(recordOf(optimizer.mock.calls[0]![0].args)).toContain(join('experiments', 'history-20261123-1502'))
+      expect(recordOf(optimizer.mock.calls[0]![0].args)).toContain(join('experiments', 'chat-history'))
       // The chat is told of the work in one notice, and of the run's end in a second one, which alone has the tick.
       await vi.waitFor(() =>
         expect(notices.filter(({ text }) => text.startsWith('auto-optimize'))).toEqual([
           {
             status: 'delivered',
-            text: 'auto-optimize 1/2 done · history-20261123-1502 (4 cases) · 2/2 optimizing now · agent unchanged so far',
+            text: expect.stringMatching(
+              /^auto-optimize 1\/2 done · chat-history \(4 cases from 2 chats, 30k tokens\) · 2\/2 optimizing now · up to \d+ rollouts · no token estimate yet · no recipe, using defaults · paid · agent unchanged so far$/u
+            ),
           },
           {
             status: 'success',
-            text: 'auto-optimize 2/2 · history-20261123-1502 finished · score 0.50 → 0.90 on the training cases · showing 1 edit',
+            text: 'auto-optimize 2/2 · chat-history finished · score 0.50 → 0.90 on the training cases · showing 1 edit',
           },
         ])
       )
     })
 
+    it('shouldStartTheOptimizerWithTheRecipeAndCountTheTokensOfTheExperimentWithTheRun', async () => {
+      const { sessions, optimizer, turns } = await autoSetup([
+        '--max-iterations',
+        '1',
+        '--proposals-per-iteration',
+        '2',
+      ])
+
+      await turns(['optimize every 5 turns', ...FIVE])
+      await vi.waitFor(() => expect(optimizer).toHaveBeenCalled(), { timeout: 5000 })
+
+      const { args } = optimizer.mock.calls[0]![0]
+      expect([flagValue(args, '--max-iterations'), flagValue(args, '--proposals-per-iteration')]).toEqual(['1', '2'])
+      expect(sessions.optimize.snapshot().runs?.[0]).toMatchObject({ fromAutoOptimize: true, experimentTokens: 30_000 })
+    })
+
+    it('shouldStartTheOptimizerWithTheBudgetThatTheAgentDecidedForThisRun', async () => {
+      const { optimizer, notices, turns } = await autoSetup(
+        [],
+        ['budget'],
+        ['--max-iterations', '1', '--proposals-per-iteration', '2']
+      )
+
+      await turns(['optimize every 5 turns', ...FIVE])
+      await vi.waitFor(() => expect(optimizer).toHaveBeenCalled(), { timeout: 5000 })
+
+      const { args } = optimizer.mock.calls[0]![0]
+      expect([flagValue(args, '--max-iterations'), flagValue(args, '--proposals-per-iteration')]).toEqual(['1', '2'])
+      await vi.waitFor(() =>
+        expect(
+          notices.some(({ text }) =>
+            text.includes('your agent picked --max-iterations 1 --proposals-per-iteration 2 · few new cases')
+          )
+        ).toBe(true)
+      )
+    })
+
+    it('shouldGiveTheNextRunOnlyTheTurnsAfterThoseTheLastRunUsed', async () => {
+      const { sessions, staged, turns } = await autoSetup()
+
+      await turns(['optimize every 5 turns', ...FIVE])
+      await vi.waitFor(() => expect(sessions.optimize.snapshot().step).toBe('review'), { timeout: 5000 })
+      sessions.ask.respond(sessions.ask.pending()!.id, { verdict: 'reject' })
+      await vi.waitFor(() => expect(sessions.optimize.snapshot()).toMatchObject({ review: { reviewed: true } }))
+      await turns(FIVE)
+      await vi.waitFor(() => expect(staged).toHaveLength(2), { timeout: 5000 })
+
+      expect(staged).toEqual([{}, { 'chat-1/agent/agent': 4 }])
+    })
+
     it('shouldWaitUntilTheEditsOfAFinishedRunHaveTheirAnswer', async () => {
       const { sessions } = await reviewOnScreen(optimizingProcess(), everyFive)
-      const work = vi.fn<AutoOptimizeRun>(async () => ({ experiment: 'history-20261123-1502', cases: 4 }))
+      const work = vi.fn<AutoOptimizeRun>(async () => AUTO_OUTCOME)
 
       for (const prompt of ['optimize every 5 turns', ...FIVE]) await sessions.auto.turnEnded({ prompt }, work)
       const whileTheDiffWaits = work.mock.calls.length
@@ -1818,7 +1978,7 @@ describe('optimization session', () => {
         reached.push('waited')
         sessions.ask.respond(sessions.ask.pending()!.id, { verdict: 'reject' })
         await vi.waitFor(() => expect(reached).toContain('idle'))
-        return { experiment: 'history-20261123-1502', cases: 4 }
+        return AUTO_OUTCOME
       })
 
       for (const prompt of ['optimize every 5 turns', ...FIVE]) await sessions.auto.turnEnded({ prompt }, work)

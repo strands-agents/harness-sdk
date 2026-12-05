@@ -5,6 +5,7 @@ import { describe, expect, it, vi } from 'vitest'
 
 import { ChatController } from '../../src/ui/chat/controller.js'
 import type { DevChatCommand, DevChatCommandContext, DevChatPanelView } from '../../src/ui/chat/controller.js'
+import type { DevChatTurnEnd } from '../../src/ui/chat/types.js'
 import { ConversationManager } from '../../src/ui/chat/conversations.js'
 import {
   type ChatBackend,
@@ -4419,6 +4420,26 @@ describe('what a dev command hears and can change', () => {
     await controller.submit('second message')
 
     expect(heard).toEqual(['first message', 'second message'])
+  })
+
+  it('shouldTellACommandWhichToolsTheAgentCalledInTheTurn', async () => {
+    const heard: DevChatTurnEnd[] = []
+    const command: DevChatCommand = { ...devCommand(), turnEnded: (_context, turn) => void heard.push(turn) }
+    const controller = new ChatController(
+      idleBackend({
+        async *stream() {
+          yield { type: 'toolStart', toolUseId: 't1', name: 'strands_dev_single_select', input: {} } as const
+          yield { type: 'toolResult', toolUseId: 't1', status: 'success', content: [] } as const
+          yield { type: 'textDelta', text: 'done' } as const
+          return { stopReason: 'endTurn' }
+        },
+      }),
+      { devCommands: [command] }
+    )
+
+    await controller.submit('approve')
+
+    expect(heard).toEqual([{ prompt: 'approve', tools: ['strands_dev_single_select'] }])
   })
 
   it('shouldNotTellACommandOfATurnThatFailed', async () => {

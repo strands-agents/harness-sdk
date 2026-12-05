@@ -140,6 +140,15 @@ const parseTest = (report: unknown): TestReport | undefined => {
   }
 }
 
+const usedTokens = (usage: unknown): number => (isRecord(usage) ? (finite(usage.tokens) ?? 0) : 0)
+
+const eventTokens = ({ event, usage, record }: Event): number => {
+  if (event === 'proposer_usage') return usedTokens(usage)
+  if (event !== 'trial' || !isRecord(record)) return 0
+  const judges = isRecord(record.judge_usage) ? Object.values(record.judge_usage) : []
+  return judges.reduce<number>((sum, judge) => sum + usedTokens(judge), usedTokens(record.usage))
+}
+
 class RunState {
   private baselineId: string | undefined
   private bestAfter: readonly string[] = []
@@ -156,6 +165,10 @@ class RunState {
   private runs = 1
   private finalists: readonly string[] | undefined
   private tested = false
+  private tokens = 0
+  /** The tokens of each finished iteration, then those of the one that goes. */
+  private readonly iterationTokens: number[] = []
+  private openTokens = 0
 
   private readonly handlers = new Map<string, (event: Event) => void>([
     ['config', (event): void => this.readConfig(event)],
@@ -173,7 +186,18 @@ class RunState {
 
   push(line: string): void {
     const event = parseEvent(line)
-    if (event) this.handlers.get(String(event.event))?.(event)
+    if (!event) return
+    this.countTokens(event)
+    this.handlers.get(String(event.event))?.(event)
+  }
+
+  private countTokens(event: Event): void {
+    const tokens = eventTokens(event)
+    this.tokens += tokens
+    this.openTokens += tokens
+    if (event.event !== 'iteration_end') return
+    this.iterationTokens.push(this.openTokens)
+    this.openTokens = 0
   }
 
   absorbResult({ baseline_id, validation, test }: Event): void {
@@ -195,6 +219,8 @@ class RunState {
       tried: [...this.candidates.keys()].filter((id) => id !== this.baselineId && this.isScored(id)).length,
       ...(step ? { phase: step.kind } : {}),
       rollouts: this.rollouts(step, planned),
+      tokens: this.tokens,
+      tokensByIteration: this.openTokens > 0 ? [...this.iterationTokens, this.openTokens] : [...this.iterationTokens],
     }
   }
 
@@ -457,15 +483,6 @@ export interface EvalsUsageProfile {
 
 const USAGE_RUNS = 3
 const MILLISECONDS_PER_SECOND = 1000
-
-const usedTokens = (usage: unknown): number => (isRecord(usage) ? (finite(usage.tokens) ?? 0) : 0)
-
-const eventTokens = ({ event, usage, record }: Event): number => {
-  if (event === 'proposer_usage') return usedTokens(usage)
-  if (event !== 'trial' || !isRecord(record)) return 0
-  const judges = isRecord(record.judge_usage) ? Object.values(record.judge_usage) : []
-  return judges.reduce<number>((sum, judge) => sum + usedTokens(judge), usedTokens(record.usage))
-}
 
 const eventTime = ({ time }: Event): number[] => {
   const at = typeof time === 'string' ? Date.parse(time) : Number.NaN
