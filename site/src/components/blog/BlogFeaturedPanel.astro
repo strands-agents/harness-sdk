@@ -1,0 +1,211 @@
+---
+import BlogProductSlugs from './BlogProductSlugs.astro'
+import type { BlogPost, Author } from '../../util/blog'
+import { formatDate, postProducts } from '../../util/blog'
+import { summarizeNames } from '../../util/blog-index'
+import { pathWithBase } from '../../util/links'
+
+interface Props {
+  featured: BlogPost
+  featuredAuthors: Author[]
+  alsoNew: BlogPost[]
+}
+
+const { featured, featuredAuthors, alsoNew } = Astro.props
+const { title, description, date, coverImage } = featured.data
+const products = postProducts(featured)
+const lead = products[0]
+const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
+---
+
+<div class="blog-featured-panel" data-blog-featured>
+  <a href={postHref(featured)} class="blog-featured" data-accent={lead?.accent}>
+    {coverImage ? (
+      <img src={coverImage} alt="" class="blog-featured-cover" />
+    ) : (
+      <div class="blog-featured-cover blog-featured-cover--generated" aria-hidden="true">
+        <span>{lead?.slug}</span>
+      </div>
+    )}
+    <div class="blog-featured-body">
+      <BlogProductSlugs products={products} />
+      <h2 class="blog-featured-title">{title}</h2>
+      <p class="blog-featured-description">{description}</p>
+      <p class="blog-featured-meta">
+        <time datetime={date.toISOString()}>{formatDate(date)}</time> · {summarizeNames(featuredAuthors.map((author) => author.data.name))}
+      </p>
+    </div>
+  </a>
+
+  {alsoNew.length > 0 && (
+    <div class="blog-also-new" style={`--also-new-count: ${alsoNew.length}`}>
+      <p class="blog-also-new-label">Also new</p>
+      {alsoNew.map((post) => (
+        <a href={postHref(post)} class="blog-also-new-item" data-accent={postProducts(post)[0]?.accent}>
+          <span class="blog-also-new-dot" aria-hidden="true" />
+          <span class="blog-also-new-title">{post.data.title}</span>
+        </a>
+      ))}
+    </div>
+  )}
+</div>
+
+<style>
+  .blog-featured-panel {
+    margin-bottom: 3rem;
+  }
+
+  .blog-featured {
+    display: grid;
+    grid-template-columns: 5fr 7fr;
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    overflow: hidden;
+    text-decoration: none;
+    color: inherit;
+  }
+
+  .blog-featured-cover {
+    width: 100%;
+    height: 100%;
+    min-height: 250px;
+    object-fit: cover;
+  }
+
+  .blog-featured-cover--generated {
+    position: relative;
+    display: flex;
+    align-items: flex-end;
+    padding: 1.5rem 1.75rem;
+    overflow: hidden;
+    background: color-mix(in srgb, var(--post-accent, var(--accent-green)) 8%, var(--bg));
+  }
+
+  .blog-featured-cover--generated::before {
+    content: '';
+    position: absolute;
+    inset: 0;
+    background-image: radial-gradient(var(--post-accent, var(--accent-green)) 1.3px, transparent 1.7px);
+    background-size: 11px 11px;
+    -webkit-mask-image: linear-gradient(115deg, transparent 20%, black 100%);
+    mask-image: linear-gradient(115deg, transparent 20%, black 100%);
+    opacity: 0.6;
+  }
+
+  .blog-featured-cover--generated span {
+    position: relative;
+    font-family: 'Pixelify Sans', var(--sl-font-mono);
+    font-size: clamp(2rem, 4vw, 3rem);
+    font-weight: 700;
+    line-height: 1;
+    color: var(--post-accent, var(--accent-green));
+  }
+
+  .blog-featured-body {
+    display: flex;
+    flex-direction: column;
+    justify-content: center;
+    gap: 0.7rem;
+    padding: 2.25rem;
+  }
+
+  .blog-featured-title {
+    font-family: var(--sl-font-mono);
+    font-size: clamp(1.4rem, 2.6vw, 1.85rem);
+    font-weight: 700;
+    line-height: 1.2;
+    margin: 0;
+    color: var(--sl-color-white);
+  }
+
+  .blog-featured:hover .blog-featured-title,
+  .blog-also-new-item:hover .blog-also-new-title {
+    text-decoration: underline;
+    text-decoration-color: var(--post-accent, var(--accent-green));
+    text-underline-offset: 4px;
+  }
+
+  .blog-featured-description {
+    font-family: var(--sl-font);
+    font-size: 1.05rem;
+    line-height: 1.55;
+    color: var(--sl-color-gray-2);
+    margin: 0;
+  }
+
+  .blog-featured-meta {
+    font-family: var(--sl-font);
+    font-size: 0.85rem;
+    color: var(--sl-color-gray-3);
+    margin: 0;
+  }
+
+  .blog-also-new {
+    display: grid;
+    grid-template-columns: auto repeat(var(--also-new-count), minmax(0, 1fr));
+    align-items: baseline;
+    gap: 0.6rem 2rem;
+    margin-top: 1.1rem;
+    padding-inline: 0.25rem;
+  }
+
+  .blog-also-new-label {
+    margin: 0;
+    font-family: var(--sl-font-mono);
+    font-size: 0.72rem;
+    letter-spacing: 0.14em;
+    text-transform: uppercase;
+    color: var(--sl-color-gray-3);
+  }
+
+  .blog-also-new-item {
+    display: flex;
+    align-items: baseline;
+    gap: 0.55rem;
+    font-family: var(--sl-font);
+    font-size: 0.95rem;
+    line-height: 1.4;
+    text-decoration: none;
+    color: var(--sl-color-white);
+  }
+
+  .blog-also-new-dot {
+    width: 8px;
+    height: 8px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--post-accent, var(--accent-green));
+    transform: translateY(-1px);
+  }
+
+  @media (max-width: 49.9375rem) {
+    .blog-featured-panel {
+      margin-bottom: 2rem;
+    }
+
+    .blog-featured {
+      grid-template-columns: 1fr;
+    }
+
+    .blog-featured-cover {
+      min-height: 120px;
+    }
+
+    .blog-featured-cover--generated {
+      padding: 1rem 1.1rem;
+    }
+
+    .blog-featured-body {
+      gap: 0.5rem;
+      padding: 1.1rem 1.1rem 1.3rem;
+    }
+
+    .blog-featured-description {
+      font-size: 0.95rem;
+    }
+
+    .blog-also-new {
+      grid-template-columns: 1fr;
+    }
+  }
+</style>

@@ -1141,10 +1141,13 @@ date: 2026-02-20T00:00:00.000Z
 description: "Short description for cards and meta tags."
 authors: ["strands-team"]     # References author file IDs
 tags: ["Open Source"]
+product: ["harness-sdk"]      # Required. One or more product keys; the first sets the color
 draft: false                  # Excluded from production builds
 coverImage: "/path/to/image"  # Optional
 ---
 ```
+
+`product` drives the product pills and colored slugs on the blog index. Known keys come from `products` in `src/config/navigation.yml` (the slug without its slash, such as `harness-sdk` or `box`). `labs` and `community` are blog-only keys. Any other lowercase kebab-case key gets its own pill in the default color.
 
 The `readingTime` field is injected automatically by the remark plugin (see below).
 
@@ -1169,6 +1172,8 @@ Helper functions used across all blog pages:
 | `resolveAuthors(ids)` | Looks up author collection entries by ID |
 | `tagToSlug(tag)` / `slugToTag(slug)` | Bidirectional tag↔URL conversion |
 | `formatDate(date)` | Human-readable date (e.g., "February 20, 2026") |
+| `postProducts(post)` | Resolves a post's `product` keys to label, slug and accent |
+| `CUSTOMER_STORY_TAG` | Tag that puts a post on the blog index "Built with Strands" shelf |
 
 ### Announcement Banner
 
@@ -1194,7 +1199,9 @@ blog post visible.
 
 | Component | Purpose |
 |-----------|---------|
-| `BlogCard.astro` | Card for listing pages (cover, title, description, meta, tags). Glassmorphism styling matching landing page. |
+| `BlogCard.astro` | Card for listing pages (product slugs, title, description, date and first author). |
+| `BlogFeaturedPanel.astro` | Newest post with its cover in an outlined box, with an "Also new" row under it linking up to three other posts from the 30 days before it. |
+| `BlogProductSlugs.astro` | Colored `/product` slugs for a post, resolved from its `product` frontmatter. |
 | `BlogAuthorByline.astro` | Author avatar + name + role, links to `/blog/authors/[id]/` |
 | `BlogTagList.astro` | Tag chips linking to `/blog/tags/[tagSlug]/` |
 | `BlogPostGrid.astro` | Reusable card grid (auto-fill, 320px min, 1200px max). Resolves authors for all posts. |
@@ -1203,7 +1210,7 @@ blog post visible.
 
 | Route | File | Description |
 |-------|------|-------------|
-| `/blog/` | `src/pages/blog/index.astro` | Index with tag filter bar + post grid |
+| `/blog/` | `src/pages/blog/index.astro` | Featured panel, product pills, search, posts grouped by month for the 12 months up to the newest post and by year before that, with "Show more", and a shelf of posts tagged `Customer Story`. The page wraps each card in an element carrying the filter data. Selection, grouping, matching and URL state live in `src/util/blog-index.ts`; the page script only toggles visibility. |
 | `/blog/[slug]` | `src/pages/blog/[slug].astro` | Individual post (via `getStaticPaths`) |
 | `/blog/tags/[tag]/` | `src/pages/blog/tags/[tag].astro` | Posts filtered by tag |
 | `/blog/authors/[author]/` | `src/pages/blog/authors/[author].astro` | Author page with bio + their posts |
