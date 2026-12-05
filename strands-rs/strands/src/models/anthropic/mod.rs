@@ -60,7 +60,7 @@ use self::anthropic_model_options_builder::IsComplete;
 #[cfg(feature = "bedrock")]
 pub use self::bedrock::AnthropicBedrockConfig;
 use self::client::{
-    AnthropicClient, ApiVersion, ClientRequest, HttpAnthropicClient, header_values, resolve_api_version,
+    AnthropicClient, ApiVersion, ClientRequest, Credentials, HttpAnthropicClient, header_values, resolve_api_version,
 };
 use self::format::{FormatOptions, Formatter, from_last_compaction, is_tool_forced, validate_anthropic_tools};
 use self::stream::{MessageAccumulator, ResponseState, UsageCounters, format_compaction_usage, stream_usage};
@@ -270,9 +270,14 @@ pub struct AnthropicModelOptions {
     pub use_native_token_count: Option<bool>,
     /// See [`AnthropicModelConfig::cache_config`].
     pub cache_config: Option<CacheConfig>,
-    /// The API key. Defaults to `ANTHROPIC_API_KEY`.
+    /// The API key, sent as `x-api-key`. Defaults to `ANTHROPIC_API_KEY`.
     #[builder(into)]
     pub api_key: Option<String>,
+    /// A bearer token, sent as `Authorization: Bearer`, such as an OAuth access token or one from
+    /// Workload Identity Federation. Defaults to `ANTHROPIC_AUTH_TOKEN`. When an API key is also
+    /// set, both are sent, as the official Anthropic SDKs do.
+    #[builder(into)]
+    pub auth_token: Option<String>,
     /// How the client reaches the API.
     pub client_config: Option<AnthropicClientConfig>,
 }
@@ -282,6 +287,7 @@ impl fmt::Debug for AnthropicModelOptions {
         f.debug_struct("AnthropicModelOptions")
             .field("config", &self.clone().into_parts().0)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("auth_token", &self.auth_token.as_ref().map(|_| "<redacted>"))
             .field("client_config", &self.client_config)
             .finish()
     }
@@ -395,27 +401,34 @@ impl AnthropicModel {
     /// # Errors
     ///
     /// Fails when `params` is not a JSON object, when `anthropic_tools` holds anything but server
-    /// tool objects, when there is no API key in the options or `ANTHROPIC_API_KEY`, or when the
+    /// tool objects, when there is no API key or bearer token in the options or the environment
+    /// (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`), or when the
     /// HTTP client cannot be built (an invalid base URL or header).
     pub fn new(options: impl Into<AnthropicModelOptions>) -> Result<Self> {
         Self::with_env(options.into(), &|name| std::env::var(name).ok())
     }
 
-    fn with_env(options: AnthropicModelOptions, env: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
+    fn with_env(mut options: AnthropicModelOptions, env: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
         let env = |name: &str| read_env(env, name);
+        let auth_token = options.auth_token.take();
         let (config, api_key, client_config) = options.into_parts();
         let config = prepare_config(config)?;
-        let api_key = api_key
-            .filter(|key| !key.is_empty())
-            .or_else(|| env("ANTHROPIC_API_KEY"))
-            .ok_or_else(|| {
-                Error::other(
-                    "Anthropic API key is required. Provide it via the 'api_key' option or set the ANTHROPIC_API_KEY environment variable.",
-                )
-            })?;
+        let credentials = Credentials {
+            api_key: api_key
+                .filter(|key| !key.is_empty())
+                .or_else(|| env("ANTHROPIC_API_KEY")),
+            auth_token: auth_token
+                .filter(|token| !token.is_empty())
+                .or_else(|| env("ANTHROPIC_AUTH_TOKEN")),
+        };
+        if credentials.api_key.is_none() && credentials.auth_token.is_none() {
+            return Err(Error::other(
+                "Anthropic API key is required. Provide it via the 'api_key' option or set the ANTHROPIC_API_KEY environment variable, or give a bearer token via the 'auth_token' option or ANTHROPIC_AUTH_TOKEN.",
+            ));
+        }
         let custom_headers = env("ANTHROPIC_CUSTOM_HEADERS");
         let client = HttpAnthropicClient::new(
-            &api_key,
+            &credentials,
             &client_config,
             env("ANTHROPIC_BASE_URL"),
             custom_headers.as_deref(),
