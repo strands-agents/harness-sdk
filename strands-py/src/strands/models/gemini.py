@@ -84,6 +84,19 @@ def _map_client_errors() -> Iterator[None]:
         raise
 
 
+def _split_function_responses(parts: list[genai.types.Part], role: str) -> list[genai.types.Content]:
+    """One content for ``parts``, or two when a user turn holds function responses alongside other parts.
+
+    Vertex AI rejects a user turn whose function responses are followed by text, so the function responses go in a
+    turn of their own, right after the model's function calls, and the other parts follow in a second user turn.
+    """
+    responses = [part for part in parts if part.function_response is not None]
+    others = [part for part in parts if part.function_response is None]
+    if role != "user" or not responses or not others:
+        return [genai.types.Content(parts=parts, role=role)]
+    return [genai.types.Content(parts=responses, role=role), genai.types.Content(parts=others, role=role)]
+
+
 class GeminiModel(Model):
     """Google Gemini model provider implementation.
 
@@ -356,12 +369,7 @@ class GeminiModel(Model):
                     continue
                 parts.append(self._format_request_content_part(content, tool_use_id_to_name, skipped))
 
-            contents.append(
-                genai.types.Content(
-                    parts=parts,
-                    role="user" if message["role"] == "user" else "model",
-                )
-            )
+            contents.extend(_split_function_responses(parts, role="user" if message["role"] == "user" else "model"))
 
         _log_skipped_blocks(logger, skipped)
         return contents
