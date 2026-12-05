@@ -125,6 +125,16 @@ Call `Graph::builder()` to add nodes, edges, entry points, and limits, then
 `Agent::builder().id()`, is its node id. Run the graph with
 `MultiAgent::invoke`, which takes the task and a `MultiAgentInvokeOptions`.
 
+The Rust examples on this page use the `futures` and `async-trait` crates:
+
+```bash
+cargo add futures async-trait
+```
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:create_graph"
+```
+
 </Tab>
 </Tabs>
 
@@ -161,6 +171,10 @@ builder.add_edge("research", "analysis", condition=only_if_research_successful)
 Add a conditional edge with `.conditional_edge(source, target, condition)`. The
 condition is a synchronous closure that receives the `MultiAgentState` and
 returns `bool`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:conditional_edge"
+```
 
 </Tab>
 </Tabs>
@@ -286,6 +300,10 @@ print(f"\n{result}")
 Pass a `Graph` to `.node()` to nest it; it becomes a `MultiAgentNode` whose id
 is the nested graph's id. Swarm is not available, so only a Graph can be
 nested.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:nested"
+```
 
 </Tab>
 </Tabs>
@@ -427,6 +445,10 @@ Extend `Node` and implement the `handle` method:
 Implement the `Node` trait. Its `handle` method returns a `NodeResultUpdate`,
 and an error it returns gives the node a `Status::Failed` result.
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:custom_node"
+```
+
 </Tab>
 </Tabs>
 
@@ -482,6 +504,10 @@ result = graph(content_blocks)
 
 Pass a `Vec<ContentBlock>` as the task; it converts into a
 `MultiAgentInput`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:multimodal"
+```
 
 </Tab>
 </Tabs>
@@ -543,6 +569,10 @@ async for event in graph.stream_async("Research and analyze market trends"):
 Call `MultiAgent::stream` and match each `MultiAgentStreamEvent`. Agent events
 inside a node arrive as `MultiAgentStreamEvent::NodeStreamUpdate`.
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:streaming"
+```
+
 </Tab>
 </Tabs>
 
@@ -589,6 +619,10 @@ print(f"Token usage: {result.accumulated_usage}")
 `NodeResult` in completion order in `results`, the `duration` in milliseconds,
 the summed token `usage`, and in `content` the output of the nodes where an
 execution path ended.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:results"
+```
 
 </Tab>
 </Tabs>
@@ -645,6 +679,10 @@ builder.add_edge("review", "report")
 
 Chain the nodes with `.edges()`.
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:topology_sequential"
+```
+
 </Tab>
 </Tabs>
 
@@ -684,6 +722,10 @@ builder.add_edge("worker3", "aggregator")
 
 Fan out from the coordinator and back into the aggregator. The aggregator
 runs once all three workers have completed.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:topology_parallel"
+```
 
 </Tab>
 </Tabs>
@@ -735,6 +777,10 @@ builder.add_edge("business_specialist", "business_report")
 <Tab label="Rust">
 
 Route on the classifier's output with `.conditional_edge()`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:topology_branching"
+```
 
 </Tab>
 </Tabs>
@@ -794,6 +840,10 @@ graph = builder.build()
 
 Loop back with a conditional edge, set the entry point with `.sources()`, and
 bound the loop with `.max_steps()`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:topology_feedback"
+```
 
 </Tab>
 </Tabs>

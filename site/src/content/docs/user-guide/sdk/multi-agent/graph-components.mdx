@@ -140,6 +140,10 @@ To bound an individual `AgentNode`, build it with `AgentNode::with_options(agent
 - **`NodeTimeout::After(Duration)`**: overrides `.node_timeout()` for that node; must be at least 1 ms
 - **`NodeTimeout::Unlimited`**: no ceiling, even when the graph sets `.node_timeout()`
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph-components.rs:agent_node_options"
+```
+
 Each `AgentNode` captures the wrapped agent's state before execution and restores it afterward, so a node visited multiple times runs from a clean slate.
 
 Set `preserve_context: true` in `AgentNodeOptions` to opt out. The wrapped agent then accumulates messages, app state, and model state across executions, which suits revisited nodes that build on prior work like iterative refinement.

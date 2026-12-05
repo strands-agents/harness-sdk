@@ -367,7 +367,15 @@ else:
 
 The supervisor is a `Graph` with `.node_timeout()`, `.timeout()`, a
 `NodeCancelEvent` hook, and a `BeforeNodeCallEvent` approval gate. Each
-guardrail is described below.
+guardrail is described below. The example uses `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/multi-agent-patterns.rs:supervisor"
+```
 
 </Tab>
 </Tabs>
@@ -553,15 +561,27 @@ typed map that holds one value per type and is shared by reference, so one
 node's hooks and tools can read values written by a previous node. It is never
 serialized or shown to the model.
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/multi-agent-patterns.rs:invocation_state_graph"
+```
+
 The `invocation_state` is forwarded to each node's agent, to tools through
 `ToolContext::invocation_state()`, and to the hook events of both the
 orchestrator and the individual agents.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/multi-agent-patterns.rs:invocation_state_tool"
+```
 
 Alongside `invocation_state`, the orchestrator's `MultiAgentState` exposes
 execution progress (`results`, `nodes()`, `steps`) and a `StateStore` (`app`)
 for custom shared data. Orchestrator hooks read it through `event.state()` and
 write it through `event.state_mut()`; edge conditions receive it as their
 argument.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/multi-agent-patterns.rs:multi_agent_state"
+```
 
 Use shared state for context and configuration that should not appear in
 prompts. Use each pattern's own data flow for data the model should reason
