@@ -355,3 +355,64 @@ async fn live_swarm_resumes_from_the_pending_handoff_target_after_max_steps_stop
         text_of(&result)
     );
 }
+
+// --- prototype `integration_multiagent_bedrock.rs` ------------------------------------------------
+
+/// Ports the prototype's `bedrock_graph_containing_swarm`: a Graph whose first node is a Swarm
+/// that really hands off from the researcher to the writer, then a critic node that reads the
+/// swarm's answer.
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_swarm_runs_inside_a_graph() {
+    use strands::multiagent::{Graph, NodeStreamUpdateInner};
+
+    require_credentials!();
+    let research_team = Swarm::builder()
+        .id("research_team")
+        .nodes(researcher_writer())
+        .start("researcher")
+        .max_steps(4)
+        .build()
+        .unwrap();
+    let critic = agent(
+        "critic",
+        "Critiques a paragraph.",
+        "You are a critic. Given a paragraph, reply with one line that starts with 'CRITIQUE:'.",
+    );
+    let graph = Graph::builder()
+        .id("outer_graph")
+        .node(research_team)
+        .node(critic)
+        .edge("research_team", "critic")
+        .build()
+        .unwrap();
+
+    let mut stream = graph.stream(
+        "Why is async/await well suited to networked services?".into(),
+        options(),
+    );
+    let mut inner_handoffs = Vec::new();
+    while let Some(event) = stream.next().await {
+        if let MultiAgentStreamEvent::NodeStreamUpdate(update) = event.unwrap()
+            && update.node_id == "research_team"
+            && let NodeStreamUpdateInner::MultiAgent(inner) = &update.inner
+            && let MultiAgentStreamEvent::MultiAgentHandoff(handoff) = inner.as_ref()
+        {
+            inner_handoffs.push((handoff.source.clone(), handoff.targets.clone()));
+        }
+    }
+    let result = stream.into_result().unwrap();
+
+    assert_eq!(result.status, Status::Completed);
+    assert_eq!(ids(&result), ["research_team", "critic"]);
+    assert_eq!(inner_handoffs, [("researcher".to_owned(), vec!["writer".to_owned()])]);
+    let team_text: String = result.results[0]
+        .content
+        .iter()
+        .filter_map(ContentBlock::as_text)
+        .collect();
+    assert!(team_text.len() > 30, "swarm answer too short: {team_text:?}");
+    let critique = text_of(&result);
+    assert!(critique.to_uppercase().contains("CRITIQUE"), "{critique}");
+    println!("handoffs={inner_handoffs:?} swarm_answer={team_text:?} critique={critique:?}");
+}

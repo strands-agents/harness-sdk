@@ -4,6 +4,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use futures::StreamExt;
 use serde_json::json;
 
 use super::*;
@@ -832,4 +833,78 @@ async fn nests_a_swarm_in_a_graph() {
         .unwrap();
     assert_eq!(result.status, Status::Completed);
     assert_eq!(result.content, [ContentBlock::text("inner answer")]);
+}
+
+// --- prototype scenarios (strands-agents-rust `tests/multiagent_swarm_unit.rs`) ----------------
+
+#[tokio::test]
+async fn rejects_a_handoff_to_an_agent_outside_the_swarm_and_fails_the_run() {
+    // The decision schema limits `agentId` to the other agents, so the structured output tool
+    // rejects `ghost` and returns the validation error to the model. This model repeats the
+    // mistake, then has no turn left, so the node fails and no handoff happens.
+    let ghost = json!({"agentId": "ghost", "message": "hi"});
+    let model = MockModel::from_turns([decision("tool-1", ghost.clone()), decision("tool-2", ghost)]);
+    let swarm = swarm(Swarm::builder().nodes([handoff_agent_on("a", model.clone()), final_agent("b", "done")]));
+    let (events, result) = collect(&swarm, "go", MultiAgentInvokeOptions::default()).await;
+    let result = result.unwrap();
+    assert_eq!(result.status, Status::Failed);
+    assert_eq!(node_ids(&result), ["a"]);
+    assert_eq!(result.results[0].status, Status::Failed);
+    assert!(!event_types(&events).contains(&"multiAgentHandoffEvent"));
+    let requests = model.requests();
+    assert_eq!(requests.len(), 3);
+    let rejection = requests[1].messages.last().unwrap();
+    let rejection = serde_json::to_string(rejection).unwrap();
+    assert!(rejection.contains(r#"\"ghost\" is not one of \"b\""#), "{rejection}");
+}
+
+#[tokio::test]
+async fn saves_the_session_snapshot_when_a_streamed_run_completes() {
+    let storage = Arc::new(InMemoryStorage::new());
+    let swarm = resume_swarm(&storage, None);
+    let mut stream = swarm.stream("hello".into(), MultiAgentInvokeOptions::default());
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+    }
+    drop(stream);
+    let mut state = MultiAgentState::new(["a", "b"]);
+    let restored = session_manager(&storage)
+        .restore_multi_agent_snapshot(&swarm, Some(&mut state), None)
+        .await
+        .unwrap();
+    assert!(restored);
+    for id in ["a", "b"] {
+        assert_eq!(state.node(id).unwrap().status, Status::Completed, "{id}");
+    }
+}
+
+#[tokio::test]
+async fn dropping_a_stream_early_keeps_the_last_saved_snapshot_and_a_later_run_resumes_from_it() {
+    let storage = Arc::new(InMemoryStorage::new());
+    let first = resume_swarm(&storage, None);
+    {
+        let mut stream = first.stream("start".into(), MultiAgentInvokeOptions::default());
+        while let Some(event) = stream.next().await {
+            if let MultiAgentStreamEvent::AfterNodeCall(data) = event.unwrap()
+                && data.node_id == "a"
+            {
+                break;
+            }
+        }
+    }
+
+    let mut state = MultiAgentState::new(["a", "b"]);
+    let restored = session_manager(&storage)
+        .restore_multi_agent_snapshot(&first, Some(&mut state), None)
+        .await
+        .unwrap();
+    assert!(restored);
+    assert_eq!(state.node("a").unwrap().status, Status::Completed);
+    assert_ne!(state.node("b").unwrap().status, Status::Completed);
+
+    // `a`'s model has no second turn, so re-running it would fail the node.
+    let result = invoke(&resume_swarm(&storage, None), "start").await.unwrap();
+    assert_eq!(result.status, Status::Completed);
+    assert_eq!(node_ids(&result), ["a", "b"]);
+    assert_eq!(result.content, [ContentBlock::text("done by b")]);
 }
