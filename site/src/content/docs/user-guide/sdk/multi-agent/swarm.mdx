@@ -101,6 +101,16 @@ receives the initial input. Use `.start()` to override this. Each agent's id,
 set with `Agent::builder().id()`, identifies it in the swarm, and its
 `description` helps the swarm make informed routing decisions.
 
+The Rust streaming example on this page uses the `futures` crate:
+
+```bash
+cargo add futures
+```
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/swarm.rs:swarm_team"
+```
+
 </Tab>
 </Tabs>
 
@@ -251,6 +261,10 @@ result = swarm(content_blocks)
 Pass a `Vec<ContentBlock>` as the task; it converts into a
 `MultiAgentInput`.
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/swarm.rs:multimodal"
+```
+
 </Tab>
 </Tabs>
 
@@ -395,6 +409,10 @@ async for event in swarm.stream_async("Design and implement a REST API"):
 Call `MultiAgent::stream` and match each `MultiAgentStreamEvent`. A handoff
 arrives as `MultiAgentStreamEvent::MultiAgentHandoff`.
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/swarm.rs:streaming"
+```
+
 </Tab>
 </Tabs>
 
@@ -440,6 +458,10 @@ print(f"Token usage: {result.accumulated_usage}")
 `invoke` returns a `MultiAgentResult` with the overall `status`, every
 `NodeResult` in completion order in `results`, the `duration` in milliseconds,
 the summed token `usage`, and in `content` the final agent's `message`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/swarm.rs:results"
+```
 
 </Tab>
 </Tabs>

@@ -88,7 +88,16 @@ print(f"MESSAGE: {json.dumps(result.results['cleanup'].result.message, indent=2)
 <Tab label="Rust">
 
 Register the approval gate with `swarm.add_hook` on `BeforeNodeCallEvent`, and
-resume by invoking the same swarm with the interrupt responses.
+resume by invoking the same swarm with the interrupt responses. The example
+uses `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+--8<-- "user-guide/sdk/interrupts-multi-agent.rs:multiagent_swarm"
+```
 
 </Tab>
 </Tabs>
