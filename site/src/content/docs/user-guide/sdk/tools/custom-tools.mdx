@@ -304,6 +304,45 @@ Return any serializable value for automatic conversion, a
 For the full structure, see [Tool result format](tool-results.md).
 
 
+### Typed Input
+
+<Tabs>
+<Tab label="Python">
+
+By default, the decorator validates each argument against its type hint and then passes Pydantic models and dataclasses to your function as plain dicts, including ones nested in lists or optional types. Pass `typed_input=True` to receive them as instances of the annotated type instead:
+
+```python
+from pydantic import BaseModel
+from strands import tool
+
+class Payload(BaseModel):
+    name: str
+    count: int
+
+# Default: payload is a dict
+@tool
+def greet(payload: Payload) -> str:
+    """Greet by name."""
+    return f"Hello, {payload['name']}"
+
+# Opt in: payload is a Payload
+@tool(typed_input=True)
+def greet_typed(payload: Payload) -> str:
+    """Greet by name."""
+    return f"Hello, {payload.name}"
+```
+
+`typed_input` is keyword-only. With it on, the tool gets its own copy of each dict, list, model, or dataclass argument, so changes inside the tool don't modify the original tool input.
+</Tab>
+<Tab label="TypeScript">
+
+```ts
+// Not applicable: Zod schemas already return typed values
+```
+</Tab>
+</Tabs>
+
+
 ### Async Invocation
 
 Function tools can also be async. The default executor runs tool calls from the
