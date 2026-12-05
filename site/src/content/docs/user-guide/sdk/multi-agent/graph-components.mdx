@@ -1,13 +1,15 @@
 ---
 title: Graph Components
-description: "Reference for the Strands Graph building blocks: GraphNode, GraphEdge, and GraphBuilder in Python, and the node, edge, and constructor types in TypeScript."
+description: "Reference for the Strands Graph building blocks: GraphNode, GraphEdge, and GraphBuilder in Python, and the node, edge, and graph construction types in TypeScript and Rust."
 sidebar:
   label: "Graph components"
-unsupportedLanguages: Rust
 tags: [multi-agent]
 sourceLinks:
   - path: strands-py/src/strands/multiagent/graph.py
   - path: strands-ts/src/multiagent/graph.ts
+  - path: strands-rs/strands/src/multiagent/graph.rs
+  - path: strands-rs/strands/src/multiagent/nodes.rs
+  - path: strands-rs/strands/src/multiagent/edge.rs
 ---
 
 A [Graph](./graph.md) is assembled from nodes and edges. This page is the reference for those building blocks: the fields on each type, the builder or constructor that assembles them, and the options that bound execution. To build and run a graph, see [Graph](./graph.md).
@@ -90,6 +92,65 @@ Set `preserveContext: true` on the node to opt out: `new AgentNode({ agent: anal
 If neither `maxSteps` nor `timeout` is set, the SDK emits a one-time warning at construction since a graph with cyclic edges and no bound can run indefinitely.
 
 Timeouts are enforced via `AbortSignal` and are cooperative. A tool that neither polls its cancel signal nor forwards it to a cancellable API can run past the deadline.
+
+</Tab>
+<Tab label="Rust">
+
+**Nodes**
+
+Nodes wrap agents or other orchestrators for execution within the graph. Every node implements the `Node` trait, and the SDK provides two built-in node types:
+
+- **AgentNode**: Wraps an `Agent`. Created automatically when you pass an agent to `.node()`. Uses the agent's id (set with `Agent::builder().id()`) as the node identifier and its description as the node description.
+- **MultiAgentNode**: Wraps an orchestrator, such as another `Graph`. Created automatically when you pass a `Graph` to `.node()`. Uses the orchestrator's id as the node identifier. Use `MultiAgentNode::new(orchestrator).with_description(...)` to describe it.
+
+To write your own node type, implement `Node` with `#[async_trait]` (the `async-trait` crate). The `handle` method receives the node input, a `NodeInputOptions`, and a `NodeEvents` sink for streaming, and returns a `NodeResultUpdate`. A node does not receive the live `MultiAgentState`; the orchestrator applies each node's result to the state, so parallel nodes never share a mutable borrow of it.
+
+**Edges**
+
+Edges define directed connections between nodes. Add them on the builder:
+
+- **`.edge(source, target)`**: an unconditional edge
+- **`.edges([(source, target), ...])`**: several unconditional edges
+- **`.conditional_edge(source, target, condition)`**: an edge traversed only when `condition` returns `true`. The condition is a synchronous `Fn(&MultiAgentState) -> bool`, so it can borrow the state but cannot await.
+
+A node with several incoming edges runs only once every one of those edges has a completed source and, for a conditional edge, a condition that returns `true`.
+
+**GraphBuilder**
+
+`Graph::builder()` returns a `GraphBuilder`:
+
+- **`.id()`**: The graph id, used as the node id when the graph is nested. Defaults to `graph`.
+- **`.node()`** / **`.nodes()`**: An `Agent`, a `Graph`, an `AgentNode`, a `MultiAgentNode`, or any other `Node`
+- **`.edge()`**, **`.edges()`**, **`.conditional_edge()`**: Edge definitions
+- **`.sources()`**: Entry point node IDs (auto-detected from nodes with no incoming edges)
+- **`.max_steps(u64)`**: Maximum total node executions (useful for cyclic graphs). No limit by default.
+- **`.max_concurrency(usize)`**: Maximum nodes executing in parallel. No limit by default.
+- **`.timeout(Duration)`**: Wall-clock ceiling for the entire graph invocation. No limit by default. Does not propagate into nested orchestrators wrapped in a `MultiAgentNode`; a nested `Graph` runs under its own limits.
+- **`.node_timeout(Duration)`**: Fallback per-node wall-clock ceiling. Applied to any `AgentNode` that does not set its own timeout. No limit by default. Does not apply to `MultiAgentNode`.
+- **`.config(GraphConfig)`**: Sets all four limits at once from a `GraphConfig` struct
+- **`.plugin()`** / **`.plugins()`**: Plugins for event-driven extensibility
+- **`.session_manager()`**: A `SessionManager` that persists and restores the run
+- **`.build()`**: Validates the graph and returns `Result<Graph>`
+
+`build()` returns an error for a limit under one (`max_steps=<0> | must be at least 1`), a repeated node id, an edge or source naming an unknown node, a graph with no source node, or a node that no source reaches.
+
+To bound an individual `AgentNode`, build it with `AgentNode::with_options(agent, AgentNodeOptions { timeout, .. })` instead of relying on the graph's `.node_timeout()`. The `timeout` field is a `NodeTimeout`:
+
+- **`NodeTimeout::Inherit`**: the graph's `.node_timeout()` applies (the default)
+- **`NodeTimeout::After(Duration)`**: overrides `.node_timeout()` for that node; must be at least 1 ms
+- **`NodeTimeout::Unlimited`**: no ceiling, even when the graph sets `.node_timeout()`
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph-components.rs:agent_node_options"
+```
+
+Each `AgentNode` captures the wrapped agent's state before execution and restores it afterward, so a node visited multiple times runs from a clean slate.
+
+Set `preserve_context: true` in `AgentNodeOptions` to opt out. The wrapped agent then accumulates messages, app state, and model state across executions, which suits revisited nodes that build on prior work like iterative refinement.
+
+If neither `.max_steps()` nor `.timeout()` is set, the SDK logs a one-time `tracing` warning at build time since a graph with cyclic edges and no bound can run indefinitely.
+
+Timeouts are enforced through the node's `CancelSignal` and are cooperative. A tool that neither polls its cancel signal nor forwards it to a cancellable API can run past the deadline.
 
 </Tab>
 </Tabs>
