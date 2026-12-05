@@ -88,6 +88,23 @@ export function formatResponsesRequest(
   modelInfo: ModelInfo,
   replayReasoning = true
 ): ResponseCreateParamsStreaming {
+  const responseId = stateful ? (options?.modelState?.get('responseId') as string | undefined) : undefined
+  let messagesToFormat = messages
+  if (responseId) {
+    // When chaining on previous_response_id, the server already holds everything
+    // through the last assistant response; send only the new messages after it.
+    let lastAssistantIdx = -1
+    for (let i = messages.length - 1; i >= 0; i--) {
+      if (messages[i]?.role === 'assistant') {
+        lastAssistantIdx = i
+        break
+      }
+    }
+    if (lastAssistantIdx !== -1) {
+      messagesToFormat = messages.slice(lastAssistantIdx + 1)
+    }
+  }
+
   const { cacheConfig } = config
   const modelId = config.modelId ?? DEFAULT_RESPONSES_MODEL_ID
   // A stored conversation already has its reasoning, so only a stateless request replays it.
@@ -96,12 +113,12 @@ export function formatResponsesRequest(
   const cacheMessages = cachePoints && cacheConfig !== undefined && cacheConfig.messagesTTL !== false
   const { input, explicitCache } = cacheMessages
     ? formatCacheableResponsesMessages(
-        messages,
+        messagesToFormat,
         options?.dynamicTrailingBlocks,
         cacheConfig.messagesTTL,
         reasoningModelId
       )
-    : { input: formatResponsesMessages(messages, reasoningModelId), explicitCache: false }
+    : { input: formatResponsesMessages(messagesToFormat, reasoningModelId), explicitCache: false }
 
   // User `params` are spread first so provider-managed fields (asserted
   // required by `ResponseCreateParamsStreaming` below) always win. The
@@ -115,7 +132,6 @@ export function formatResponsesRequest(
   } as ResponseCreateParamsStreaming
 
   if (stateful) {
-    const responseId = options?.modelState?.get('responseId') as string | undefined
     if (responseId) {
       request.previous_response_id = responseId
     }
