@@ -31,6 +31,7 @@ Features of `strands`:
 | `openai` | `OpenAIModel`; independent of `bedrock` |
 | `mantle` | `OpenAIModel::bedrock_mantle` and `BedrockMantleConfig`; turns on `openai` and the AWS signing crates |
 | `mcp` | `McpClient` and the `mcp_router` tool |
+| `a2a` | `A2AAgent`, `A2AServer`, `A2AExecutor` and the `a2a_client` tool |
 | `otel` | OpenTelemetry export (`telemetry::setup_tracer`, `setup_meter`); its OpenTelemetry crate versions are public API |
 | `cedar` | `CedarAuthorization` |
 | `dogwood` | `DogwoodAuthorization`; shares `cedar-policy` 4.14.0 with `cedar` |

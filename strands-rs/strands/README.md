@@ -99,6 +99,7 @@ the model, and a region (`AWS_REGION`, `us-west-2` when unset).
 | `openai` | | `OpenAIModel` (Responses and Chat Completions); it does not need `bedrock` |
 | `mantle` | | `OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint; turns on `openai` and does not need `bedrock` |
 | `mcp` | | `McpClient` over stdio, streamable HTTP and SSE, and the `mcp_router` tool |
+| `a2a` | | Agent-to-Agent (A2A 0.3): `A2AAgent`, `A2AServer` and the `a2a_client` tool |
 | `otel` | | OpenTelemetry export of spans and metrics (OTLP and console) |
 | `cedar` | | `CedarAuthorization`, Cedar policy authorization of tool calls |
 | `dogwood` | | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls |
@@ -399,6 +400,7 @@ agent.invoke("Fetch https://strandsagents.com and save a one-paragraph summary t
 | Stop | `stop::stop`, `stop::make_stop` | End the agent loop when the task is done |
 | Subagent | `subagent::subagent`, `subagent::make_subagent` | Delegate a self-contained task to a child agent |
 | MCP router | `mcp_router::make_mcp_router` | Connect to MCP servers on an allowlist you set (feature `mcp`) |
+| A2A client | `a2a_client::make_a2a_client` | Discover and message A2A agents on an allowlist you set (feature `a2a`) |
 
 The `make_*` factories take options, for example to bind a sandbox or change a tool's name. Shell, read, write,
 edit, file editor and Python REPL run through a `Sandbox`; without one on the agent (`.sandbox(..)`) they run on the
@@ -681,6 +683,7 @@ add `--features <feature>` where the table lists a feature other than `bedrock`:
 | `hooks` | Sync and async hooks, and a `Hook` implementation | `bedrock` |
 | `structured_output` | A typed final answer through `serde` and `schemars` | `bedrock` |
 | `mcp` | An MCP client over stdio, tool filters and direct calls; needs no model | `mcp` |
+| `a2a` | An agent served over A2A on localhost, invoked and streamed through `A2AAgent` | `a2a`, `bedrock` |
 | `sessions` | `SessionManager` with `LocalFileStorage`, restored by a second agent | `bedrock` |
 | `bedrock` | `BedrockModel` with an explicit model, region and settings | `bedrock` |
 | `anthropic` | `AnthropicModel` | `anthropic` |
