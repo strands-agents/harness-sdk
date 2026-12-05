@@ -1,6 +1,7 @@
 //! The [`Graph`] orchestration pattern: agents as nodes of a directed graph, with fixed, parallel
 //! and conditional edges.
 
+use std::collections::BTreeMap;
 use std::fmt;
 use std::sync::{Arc, Mutex as StdMutex, Once, PoisonError};
 use std::time::Duration;
@@ -9,6 +10,7 @@ use futures::StreamExt;
 use futures::stream::FuturesUnordered;
 use indexmap::{IndexMap, IndexSet};
 use tokio::sync::mpsc;
+use tracing::{Instrument, Span};
 
 use super::edge::Edge;
 use super::events::{
@@ -32,6 +34,10 @@ use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
 use crate::error::{Error, Result};
 use crate::hooks::{ErrorData, HookCleanup, HookEvent, HookRegistry, IntoAsyncHook, IntoSyncHook};
 use crate::session::SessionManager;
+use crate::telemetry::{
+    AttributeValue, EndMultiAgentSpanOptions, EndNodeSpanOptions, StartMultiAgentSpanOptions, StartNodeSpanOptions,
+    Tracer,
+};
 use crate::tools::STRUCTURED_OUTPUT_TOOL_NAME;
 use crate::types::{ContentBlock, InterruptResponseContent};
 
@@ -65,6 +71,7 @@ pub struct GraphBuilder {
     config: GraphConfig,
     session_manager: Option<SessionManager>,
     plugins: Vec<Arc<dyn MultiAgentPlugin>>,
+    trace_attributes: BTreeMap<String, AttributeValue>,
 }
 
 impl GraphBuilder {
@@ -153,6 +160,16 @@ impl GraphBuilder {
         self
     }
 
+    /// Adds attributes to every span the graph opens (`traceAttributes`).
+    pub fn trace_attributes(
+        mut self,
+        attributes: impl IntoIterator<Item = (impl Into<String>, AttributeValue)>,
+    ) -> Self {
+        self.trace_attributes
+            .extend(attributes.into_iter().map(|(key, value)| (key.into(), value)));
+        self
+    }
+
     /// Adds a plugin, by value or as an `Arc`.
     pub fn plugin(mut self, plugin: impl MultiAgentPlugin) -> Self {
         self.plugins.push(Arc::new(plugin));
@@ -233,6 +250,7 @@ impl GraphBuilder {
             can_run_concurrently,
             session_manager: self.session_manager,
             pending_interrupt_state: StdMutex::new(None),
+            tracer: Tracer::new(self.trace_attributes, BTreeMap::new()),
         })
     }
 }
@@ -367,6 +385,7 @@ pub struct Graph {
     can_run_concurrently: bool,
     session_manager: Option<SessionManager>,
     pending_interrupt_state: StdMutex<Option<MultiAgentState>>,
+    tracer: Tracer,
 }
 
 impl Graph {
@@ -380,6 +399,7 @@ impl Graph {
             config: GraphConfig::default(),
             session_manager: None,
             plugins: Vec::new(),
+            trace_attributes: BTreeMap::new(),
         }
     }
 
@@ -454,6 +474,7 @@ impl Graph {
         emitter: &Emitter,
     ) -> Result<MultiAgentResult> {
         self.initialize().await?;
+        let span_input = span_input(&input);
         let invocation_state = options.invocation_state.unwrap_or_default();
         let invocation_context = InvocationContext::resolve(options.limits, options.invocation_context.as_ref())?;
         let pending = self
@@ -463,6 +484,11 @@ impl Graph {
             .take();
         let mut state = pending.unwrap_or_else(|| MultiAgentState::new(self.nodes.keys()));
         state.bind_invocation_context(invocation_context.clone());
+        let multi_agent_span = self.tracer.start_multi_agent_span(StartMultiAgentSpanOptions {
+            orchestrator_id: &self.id,
+            orchestrator_type: "graph",
+            input: span_input.as_deref(),
+        });
 
         let mut before = BeforeMultiAgentInvocationEvent::new(self, &mut state, invocation_state.clone());
         self.hooks.invoke(&mut before).await?;
@@ -510,6 +536,7 @@ impl Graph {
 
         let mut run = Run {
             graph: self,
+            multi_agent_span: multi_agent_span.clone(),
             emitter,
             invocation_state: invocation_state.clone(),
             invocation_context: invocation_context.clone(),
@@ -522,8 +549,20 @@ impl Graph {
         };
         let (sender, receiver) = mpsc::channel(1);
         let mut running = FuturesUnordered::new();
-        let outcome = run.execute(&mut state, targets, sender, receiver, &mut running).await;
+        let outcome = run
+            .execute(&mut state, targets, sender, receiver, &mut running)
+            .instrument(multi_agent_span.clone())
+            .await;
         while running.next().await.is_some() {}
+        let error = outcome.as_ref().err().map(ToString::to_string);
+        self.tracer.end_multi_agent_span(
+            &multi_agent_span,
+            EndMultiAgentSpanOptions {
+                duration: Some(now_millis().saturating_sub(state.start_time())),
+                usage: outcome.as_ref().ok().map(|result| &result.usage),
+                error: error.as_deref(),
+            },
+        );
         if outcome
             .as_ref()
             .is_ok_and(|result| result.status != Status::Interrupted)
@@ -711,6 +750,7 @@ type NodeFuture<'a> = futures::future::BoxFuture<'a, ()>;
 /// One run's scheduling state.
 struct Run<'g> {
     graph: &'g Graph,
+    multi_agent_span: Span,
     emitter: &'g Emitter,
     invocation_state: InvocationState,
     invocation_context: InvocationContext,
@@ -771,11 +811,18 @@ impl<'g> Run<'g> {
                 }
                 state.steps += 1;
                 let node_input = self.resolve_input_for_scheduling(node.id(), state)?;
-                if let Some(result) = self.run_before_node_call(node.as_ref(), state).await? {
+                let node_span = graph.tracer.start_node_span(
+                    &self.multi_agent_span,
+                    StartNodeSpanOptions {
+                        node_id: node.id(),
+                        node_type: node.node_type(),
+                    },
+                );
+                if let Some(result) = self.run_before_node_call(node.as_ref(), state, &node_span).await? {
                     gated.push(result);
                     continue;
                 }
-                running.push(self.launch(node, node_input, state, NodeEvents::new(sender.clone())));
+                running.push(self.launch(node, node_input, state, NodeEvents::new(sender.clone()), node_span));
             }
             if !gated.is_empty() {
                 for result in gated {
@@ -837,7 +884,12 @@ impl<'g> Run<'g> {
 
     /// Fires `BeforeNodeCallEvent` and returns the node's result when a hook interrupted or
     /// cancelled it, after emitting the events a finished node emits.
-    async fn run_before_node_call(&self, node: &dyn Node, state: &mut MultiAgentState) -> Result<Option<NodeResult>> {
+    async fn run_before_node_call(
+        &self,
+        node: &dyn Node,
+        state: &mut MultiAgentState,
+        node_span: &Span,
+    ) -> Result<Option<NodeResult>> {
         let graph = self.graph;
         let node_id = node.id();
         let mut event = BeforeNodeCallEvent::new(graph, state, node_id, self.invocation_state.clone());
@@ -857,6 +909,14 @@ impl<'g> Run<'g> {
                 self.emitter.emit(before).await;
                 self.emit_node_result(node, result.clone(), state).await?;
                 self.emit_after_node_call(node_id, None, state).await?;
+                graph.tracer.end_node_span(
+                    node_span,
+                    EndNodeSpanOptions {
+                        status: Some(Status::Interrupted.as_str()),
+                        duration: Some(result.duration),
+                        ..EndNodeSpanOptions::default()
+                    },
+                );
                 return Ok(Some(result));
             }
             Err(error) => return Err(error),
@@ -880,6 +940,14 @@ impl<'g> Run<'g> {
             )))
             .await;
         self.emit_after_node_call(node_id, None, state).await?;
+        graph.tracer.end_node_span(
+            node_span,
+            EndNodeSpanOptions {
+                status: Some(Status::Cancelled.as_str()),
+                duration: Some(0),
+                ..EndNodeSpanOptions::default()
+            },
+        );
         Ok(Some(result))
     }
 
@@ -890,6 +958,7 @@ impl<'g> Run<'g> {
         input: MultiAgentInput,
         state: &mut MultiAgentState,
         events: NodeEvents,
+        node_span: Span,
     ) -> NodeFuture<'g> {
         let graph = self.graph;
         let node_id = node.id().to_owned();
@@ -916,7 +985,8 @@ impl<'g> Run<'g> {
             invocation_context: Some(self.invocation_context.clone()),
             interrupted_snapshot,
         };
-        Box::pin(async move {
+        let instrument_span = node_span.clone();
+        let future = async move {
             let execution = run_node(node.as_ref(), input, options, &events);
             let ((result, interrupted_snapshot), timed_out) = match timeout {
                 None => (execution.await, false),
@@ -938,6 +1008,20 @@ impl<'g> Run<'g> {
                     graph.id
                 ))
             });
+            let failure_text = failure.as_ref().map(ToString::to_string);
+            let end = match &failure_text {
+                Some(failure) => EndNodeSpanOptions {
+                    error: Some(failure),
+                    ..EndNodeSpanOptions::default()
+                },
+                None => EndNodeSpanOptions {
+                    status: Some(result.status.as_str()),
+                    duration: Some(result.duration),
+                    usage: result.usage.as_ref(),
+                    error: None,
+                },
+            };
+            graph.tracer.end_node_span(&node_span, end);
             events
                 .finish(NodeMessage::Done {
                     node_id,
@@ -946,7 +1030,8 @@ impl<'g> Run<'g> {
                     failure,
                 })
                 .await;
-        })
+        };
+        Box::pin(future.instrument(instrument_span))
     }
 
     async fn handle_message(
@@ -1083,6 +1168,17 @@ impl<'g> Run<'g> {
     }
 }
 
+/// The run's input as the span records it (`JSON.stringify(input)`); none for empty text.
+fn span_input(input: &MultiAgentInput) -> Option<String> {
+    let json = match input {
+        MultiAgentInput::Text(text) if text.is_empty() => return None,
+        MultiAgentInput::Text(text) => serde_json::to_string(text),
+        MultiAgentInput::ContentBlocks(blocks) => serde_json::to_string(blocks),
+        MultiAgentInput::InterruptResponses(responses) => serde_json::to_string(responses),
+    };
+    json.ok()
+}
+
 async fn sleep_until(deadline: Option<tokio::time::Instant>) {
     match deadline {
         Some(deadline) => tokio::time::sleep_until(deadline).await,
@@ -1095,3 +1191,6 @@ mod tests;
 
 #[cfg(test)]
 mod run_tests;
+
+#[cfg(all(test, feature = "otel"))]
+mod tracer_tests;
