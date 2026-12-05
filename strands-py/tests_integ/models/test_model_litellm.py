@@ -303,7 +303,7 @@ def test_gemini_thinking_model_tool_call(tools):
 
     Regression test for https://github.com/strands-agents/harness-sdk/issues/1764
     """
-    model = LiteLLMModel(model_id="gemini/gemini-2.5-flash", client_args={"api_key": os.environ.get("GOOGLE_API_KEY")})
+    model = LiteLLMModel(model_id="gemini/gemini-3.8-flash", client_args={"api_key": os.environ.get("GOOGLE_API_KEY")})
     agent = Agent(model=model, tools=tools)
     # Direct the model to use the tools: an open-ended question lets Gemini decline
     # (e.g. "I can only report my own location"), which is unrelated to what we test here.

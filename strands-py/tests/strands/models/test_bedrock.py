@@ -3746,6 +3746,82 @@ def test_format_request_filters_document_content_blocks(model, model_id):
     assert "metadata" not in document_block
 
 
+@pytest.mark.parametrize("citations", [{"citations": {"enabled": True}}, {}], ids=["citations", "no_citations"])
+@pytest.mark.parametrize("in_tool_result", [False, True], ids=["message", "tool_result"])
+def test_format_request_filters_search_result_content_blocks(model, in_tool_result, citations):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days.", "extraField": "should be removed"}],
+            "metadata": {"score": 0.9},
+            **citations,
+        }
+    }
+    content = [{"toolResult": {"toolUseId": "t1", "content": [search_result]}}] if in_tool_result else [search_result]
+
+    tru_content = model.format_request([{"role": "user", "content": content}])["messages"][0]["content"]
+    exp_search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            **citations,
+        }
+    }
+    exp_content = (
+        [{"toolResult": {"toolUseId": "t1", "content": [exp_search_result]}}] if in_tool_result else [exp_search_result]
+    )
+    assert tru_content == exp_content
+
+
+def test_format_request_citations_content_sends_nonempty_sources(model):
+    """Search result citations keep the source Bedrock requires on replay (#5609); an empty source is not sent."""
+    messages = [
+        {"role": "user", "content": [{"text": "Can I return an opened item?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {
+                    "citationsContent": {
+                        "content": [{"text": "Yes, within 14 days."}],
+                        "citations": [
+                            {
+                                "location": {"searchResultLocation": {"searchResultIndex": 0, "start": 0, "end": 0}},
+                                "source": "https://example.com/returns",
+                                "sourceContent": [{"text": "Opened items: 14 days."}],
+                                "title": "Returns",
+                            },
+                            {
+                                "location": {"documentPage": {"documentIndex": 0, "start": 1, "end": 2}},
+                                "source": "",
+                                "sourceContent": [{"text": "Opened items: 14 days."}],
+                                "title": "Policy",
+                            },
+                        ],
+                    }
+                }
+            ],
+        },
+    ]
+
+    tru_citations = model.format_request(messages)["messages"][1]["content"][0]["citationsContent"]["citations"]
+    exp_citations = [
+        {
+            "location": {"searchResultLocation": {"searchResultIndex": 0, "start": 0, "end": 0}},
+            "source": "https://example.com/returns",
+            "sourceContent": [{"text": "Opened items: 14 days."}],
+            "title": "Returns",
+        },
+        {
+            "location": {"documentPage": {"documentIndex": 0, "start": 1, "end": 2}},
+            "sourceContent": [{"text": "Opened items: 14 days."}],
+            "title": "Policy",
+        },
+    ]
+    assert tru_citations == exp_citations
+
+
 def test_format_request_filters_nested_reasoning_content(model, model_id):
     """Test deep filtering of nested reasoningText fields."""
     messages = [
@@ -6584,6 +6660,7 @@ async def test_non_streaming_citations_with_missing_optional_fields(bedrock_clie
     assert "location" in citation
     # sourceContent should NOT be present since the source didn't have it
     assert "sourceContent" not in citation
+    assert "source" not in citation
 
 
 @pytest.mark.asyncio
@@ -6606,6 +6683,7 @@ async def test_non_streaming_citations_with_all_fields_present(bedrock_client, m
                                             "domain": "example.com",
                                         }
                                     },
+                                    "source": "https://example.com/shoes",
                                     "sourceContent": [{"text": "Nike is a leading brand"}],
                                 },
                             ],
@@ -6628,6 +6706,7 @@ async def test_non_streaming_citations_with_all_fields_present(bedrock_client, m
     citation = citation_deltas[0]["contentBlockDelta"]["delta"]["citation"]
     assert citation["title"] == "Top Shoe Brands"
     assert citation["location"] == {"web": {"url": "https://example.com/shoes", "domain": "example.com"}}
+    assert citation["source"] == "https://example.com/shoes"
     assert citation["sourceContent"] == [{"text": "Nike is a leading brand"}]
 
 

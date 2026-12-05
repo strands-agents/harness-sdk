@@ -130,6 +130,9 @@ export default defineConfig({
       cacheExternalLinks: false,      // Optional: cache verified external links to disk (default: true)
       throwError: true,               // Optional: fail the build if broken links are found (default: false)
       linkCheckerDir: '.link-checker', // Optional: directory for cache and log files (default: '.link-checker')
+      // rustdoc owns and validates links within its generated HTML. Site-authored
+      // links into this tree are checked by scripts/rust-api-links.ts.
+      exclude: ['docs/api/rust/reference/**/*.html'],
     }),
    AutoImport({
       imports: [

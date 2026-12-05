@@ -733,6 +733,19 @@
         "deferredToolLoading": "unsupported"
       }
     },
+    "amazon.ergo-1.0": {
+      "limits": {
+        "contextWindow": 1048568,
+        "maxOutputTokens": 131072
+      },
+      "capabilities": {
+        "promptCaching": "auto",
+        "forcedToolChoice": true,
+        "nativeStructuredOutput": true,
+        "defaultEffort": "medium",
+        "acceptedMimeTypes": []
+      }
+    },
     "zai.glm-4.7": {
       "limits": {
         "contextWindow": 203000
@@ -920,6 +933,22 @@
       }
     },
     "openai.gpt-5.6-cyber": {
+      "limits": {
+        "contextWindow": 1050000
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
+      }
+    },
+    "openai.gpt-daybreak-blue-6-sol": {
+      "limits": {
+        "contextWindow": 1050000
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
+      }
+    },
+    "openai.gpt-daybreak-blue-6-luna": {
       "limits": {
         "contextWindow": 1050000
       },

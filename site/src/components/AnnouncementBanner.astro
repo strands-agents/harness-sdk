@@ -27,22 +27,19 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
 {
   announcement && (
     <>
-      <aside class="announcement" aria-label="Announcement" data-expires={announcement.expires}>
+      <aside class="announcement print:hidden" aria-label="Announcement" data-expires={announcement.expires}>
         {announcement.links ? (
           <div class="announcement__links" role="group" aria-label={announcement.title}>
-            <span class="announcement__frog" set:html={frog} aria-hidden="true" />
             {announcement.links.map((link, i) => (
-              <>
-                {i > 0 && <span class="announcement__sep" aria-hidden="true">·</span>}
-                <a class="announcement__item" href={linkHref(link.href)} {...(linkIsExternal(link.href) && {
-                    target: '_blank',
-                    rel: 'noopener',
-                    'aria-label': `${link.title} (opens in a new tab)`,
-                  })}>
-                  {link.title}
-                  <span class="announcement__arrow" set:html={arrow} aria-hidden="true" />
-                </a>
-              </>
+              <a class:list={['announcement__item', i === 0 && 'is-active']} href={linkHref(link.href)} {...(linkIsExternal(link.href) && {
+                  target: '_blank',
+                  rel: 'noopener',
+                  'aria-label': `${link.title} (opens in a new tab)`,
+                })}>
+                <span class="announcement__frog" set:html={frog} aria-hidden="true" />
+                <span class="announcement__item-title">{link.title}</span>
+                <span class="announcement__arrow" set:html={arrow} aria-hidden="true" />
+              </a>
             ))}
           </div>
         ) : (
@@ -80,14 +77,18 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
 
 <script>
   import { expireAnnouncement } from '../util/expire-announcement';
+  import { rotateAnnouncement } from '../util/rotate-announcement';
 
   expireAnnouncement(document, new Date().toISOString().slice(0, 10));
+  rotateAnnouncement(document);
 </script>
 
 <style>
   .announcement {
     background: var(--strands-green);
     color: var(--strands-black);
+    /* Starlight antialiases body text, which thins the banner on docs pages. */
+    -webkit-font-smoothing: auto;
   }
 
   .announcement__link {
@@ -105,30 +106,77 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
     text-decoration: none;
   }
 
+  /* Global docs `a:hover` is green, the same as the banner. */
+  .announcement__link:hover,
+  .announcement__item:hover {
+    color: inherit;
+  }
+
+  /* Items share one cell so the banner keeps the height of the tallest. */
   .announcement__links {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: center;
-    gap: 4px 12px;
+    display: grid;
     max-width: 1442px;
     margin: 0 auto;
     padding: 8px clamp(16px, 5vw, 96px);
+    overflow: hidden;
     font-family: 'JetBrains Mono', ui-monospace, monospace;
     font-size: 14px;
     line-height: 1.4;
+    text-align: center;
   }
 
-  /* Inline (not flex) so the arrow stays after the last word when the title wraps. */
   .announcement__item {
-    display: inline;
+    --announcement-shift: 100%;
+    grid-area: 1 / 1;
+    align-self: center;
     color: inherit;
     font-weight: 600;
+    text-decoration: none;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .announcement__item.is-active {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .announcement__links[data-rotating] .announcement__item.is-active {
+    animation: announcement-in 0.4s ease;
+  }
+
+  .announcement__item.is-leaving {
+    animation: announcement-out 0.4s ease;
+  }
+
+  @keyframes announcement-in {
+    from {
+      opacity: 0;
+      transform: translateY(var(--announcement-shift));
+    }
+  }
+
+  @keyframes announcement-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      transform: translateY(calc(-1 * var(--announcement-shift)));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .announcement__item {
+      --announcement-shift: 0%;
+    }
+  }
+
+  .announcement__item-title {
     text-decoration: underline;
     text-underline-offset: 3px;
   }
 
-  .announcement__item:hover {
+  .announcement__item:hover .announcement__item-title {
     text-decoration-thickness: 2px;
   }
 
@@ -137,6 +185,11 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
     flex: none;
     width: 20px;
     height: 20px;
+  }
+
+  .announcement__item .announcement__frog {
+    margin-right: 10px;
+    vertical-align: middle;
   }
 
   .announcement__frog :global(svg),
@@ -175,10 +228,6 @@ const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWith
       flex-wrap: wrap;
       font-size: 13px;
       text-align: center;
-    }
-
-    .announcement__sep {
-      display: none;
     }
 
     .announcement__frog {
