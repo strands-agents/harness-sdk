@@ -654,3 +654,7 @@ mod tests;
 #[cfg(test)]
 #[path = "session_manager/archive_tests.rs"]
 mod archive_tests;
+
+#[cfg(test)]
+#[path = "session_manager/multi_agent_tests.rs"]
+mod multi_agent_tests;
