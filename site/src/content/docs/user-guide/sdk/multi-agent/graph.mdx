@@ -297,9 +297,8 @@ print(f"\n{result}")
 </Tab>
 <Tab label="Rust">
 
-Pass a `Graph` to `.node()` to nest it; it becomes a `MultiAgentNode` whose id
-is the nested graph's id. Swarm is not available, so only a Graph can be
-nested.
+Pass a `Graph` or a `Swarm` to `.node()` to nest it; it becomes a
+`MultiAgentNode` whose id is the nested orchestrator's id.
 
 ```rust
 --8<-- "user-guide/sdk/multi-agent/graph.rs:nested"

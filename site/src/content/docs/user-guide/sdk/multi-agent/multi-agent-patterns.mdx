@@ -12,6 +12,7 @@ sourceLinks:
   - path: strands-ts/src/multiagent/swarm.ts
   - path: strands-rs/strands/src/agent/agent_as_tool.rs
   - path: strands-rs/strands/src/multiagent/graph.rs
+  - path: strands-rs/strands/src/multiagent/swarm.rs
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components'
@@ -446,7 +447,8 @@ interrupts, plus its own node and execution timeouts.
   stream instead, match `MultiAgentStreamEvent::MultiAgentHandoff` in
   `stream()` (see [Graph](./graph.md#streaming-events)).
 
-Swarm is not available.
+A [Swarm](./swarm.md) supports the same `BeforeNodeCallEvent` hook and
+interrupts, plus its own node and execution timeouts.
 
 </Tab>
 </Tabs>
@@ -555,7 +557,7 @@ about.
 </Tab>
 <Tab label="Rust">
 
-A Graph passes per-invocation state to every node through the
+Both Graph and Swarm pass per-invocation state to every node through the
 `invocation_state` field of `MultiAgentInvokeOptions`. `InvocationState` is a
 typed map that holds one value per type and is shared by reference, so one
 node's hooks and tools can read values written by a previous node. It is never
@@ -586,9 +588,6 @@ argument.
 Use shared state for context and configuration that should not appear in
 prompts. Use each pattern's own data flow for data the model should reason
 about.
-
-Swarm is not available. For agents used as tools, pass per-invocation
-application data through `InvokeOptions` and read it from `ToolContext`.
 
 </Tab>
 </Tabs>

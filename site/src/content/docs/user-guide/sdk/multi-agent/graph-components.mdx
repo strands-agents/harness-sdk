@@ -101,7 +101,7 @@ Timeouts are enforced via `AbortSignal` and are cooperative. A tool that neither
 Nodes wrap agents or other orchestrators for execution within the graph. Every node implements the `Node` trait, and the SDK provides two built-in node types:
 
 - **AgentNode**: Wraps an `Agent`. Created automatically when you pass an agent to `.node()`. Uses the agent's id (set with `Agent::builder().id()`) as the node identifier and its description as the node description.
-- **MultiAgentNode**: Wraps an orchestrator, such as another `Graph`. Created automatically when you pass a `Graph` to `.node()`. Uses the orchestrator's id as the node identifier. Use `MultiAgentNode::new(orchestrator).with_description(...)` to describe it.
+- **MultiAgentNode**: Wraps an orchestrator, such as another `Graph` or a `Swarm`. Created automatically when you pass a `Graph` or `Swarm` to `.node()`. Uses the orchestrator's id as the node identifier. Use `MultiAgentNode::new(orchestrator).with_description(...)` to describe it.
 
 To write your own node type, implement `Node` with `#[async_trait]` (the `async-trait` crate). The `handle` method receives the node input, a `NodeInputOptions`, and a `NodeEvents` sink for streaming, and returns a `NodeResultUpdate`. A node does not receive the live `MultiAgentState`; the orchestrator applies each node's result to the state, so parallel nodes never share a mutable borrow of it.
 
@@ -120,12 +120,12 @@ A node with several incoming edges runs only once every one of those edges has a
 `Graph::builder()` returns a `GraphBuilder`:
 
 - **`.id()`**: The graph id, used as the node id when the graph is nested. Defaults to `graph`.
-- **`.node()`** / **`.nodes()`**: An `Agent`, a `Graph`, an `AgentNode`, a `MultiAgentNode`, or any other `Node`
+- **`.node()`** / **`.nodes()`**: An `Agent`, a `Graph`, a `Swarm`, an `AgentNode`, a `MultiAgentNode`, or any other `Node`
 - **`.edge()`**, **`.edges()`**, **`.conditional_edge()`**: Edge definitions
 - **`.sources()`**: Entry point node IDs (auto-detected from nodes with no incoming edges)
 - **`.max_steps(u64)`**: Maximum total node executions (useful for cyclic graphs). No limit by default.
 - **`.max_concurrency(usize)`**: Maximum nodes executing in parallel. No limit by default.
-- **`.timeout(Duration)`**: Wall-clock ceiling for the entire graph invocation. No limit by default. Does not propagate into nested orchestrators wrapped in a `MultiAgentNode`; a nested `Graph` runs under its own limits.
+- **`.timeout(Duration)`**: Wall-clock ceiling for the entire graph invocation. No limit by default. Does not propagate into nested orchestrators wrapped in a `MultiAgentNode`; a nested `Swarm` or `Graph` runs under its own limits.
 - **`.node_timeout(Duration)`**: Fallback per-node wall-clock ceiling. Applied to any `AgentNode` that does not set its own timeout. No limit by default. Does not apply to `MultiAgentNode`.
 - **`.config(GraphConfig)`**: Sets all four limits at once from a `GraphConfig` struct
 - **`.plugin()`** / **`.plugins()`**: Plugins for event-driven extensibility
