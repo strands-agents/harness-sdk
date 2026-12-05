@@ -164,6 +164,7 @@ async fn includes_archive_data_in_immutable_snapshots_from_the_trigger() {
             session_id: Some(SESSION.to_owned()),
             save_latest_on: Some(SaveLatestStrategy::Trigger),
             snapshot_trigger: Some(SnapshotTriggerCallback::new(|_: &SnapshotTriggerParams<'_>| true)),
+            multi_agent_save_latest_on: None,
         },
         UuidV7Source::sequence(),
     )

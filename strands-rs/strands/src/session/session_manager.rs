@@ -1,8 +1,9 @@
 //! The session manager: saves an agent's snapshots to a [`Storage`] and restores them when the
 //! agent initializes.
 
+use std::collections::HashSet;
 use std::fmt;
-use std::sync::{Arc, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, PoisonError, RwLock};
 
 use async_trait::async_trait;
 
@@ -14,6 +15,10 @@ use crate::agent::{LocalAgent, TakeSnapshotOptions};
 use crate::context_manager::{AgentArchive, Archive};
 use crate::error::{Error, Result};
 use crate::hooks::{AfterInvocationEvent, AfterModelCallEvent, InitializedEvent, MessageAddedEvent};
+use crate::multiagent::{
+    AfterMultiAgentInvocationEvent, AfterNodeCallEvent, BeforeMultiAgentInvocationEvent, MultiAgent, MultiAgentPlugin,
+    MultiAgentState, snapshot as multi_agent_snapshot,
+};
 use crate::plugins::Plugin;
 use crate::storage::{NamespacedStorage, Storage};
 use crate::types::{JsonObject, JsonValue, Scope, Snapshot};
@@ -24,6 +29,7 @@ const SESSION_NAMESPACE: &str = "session";
 const LATEST_SNAPSHOT_ID: &str = "latest";
 const NO_STORAGE_ERROR: &str =
     "SessionManager requires a storage backend. Provide storage in SessionManagerConfig or set storage on the Agent.";
+const NO_MULTI_AGENT_STORAGE_ERROR: &str = "SessionManager requires a storage backend. Provide storage in SessionManagerConfig when using with multi-agent orchestrators.";
 
 /// When `snapshot_latest` is saved automatically (`SaveLatestStrategy`).
 ///
@@ -46,6 +52,18 @@ pub enum SaveLatestStrategy {
     /// Only when the snapshot trigger fires, or through
     /// [`SessionManager::save_snapshot`] (`'trigger'`).
     Trigger,
+}
+
+/// When `snapshot_latest` is saved for a multi-agent orchestrator (`MultiAgentSaveLatestStrategy`).
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Hash)]
+#[non_exhaustive]
+pub enum MultiAgentSaveLatestStrategy {
+    /// After every node and when an invocation completes (`'node'`, the default): resumes from
+    /// the last finished node.
+    #[default]
+    Node,
+    /// After every invocation (`'invocation'`): less I/O, state only at invocation boundaries.
+    Invocation,
 }
 
 /// Configuration for a [`SessionManager`] (`SessionManagerConfig`).
@@ -73,6 +91,9 @@ pub struct SessionManagerConfig {
     /// takes a [`SnapshotTriggerCallback`] or a closure with annotated arguments.
     #[builder(into)]
     pub snapshot_trigger: Option<SnapshotTriggerCallback>,
+    /// When to save `snapshot_latest` for a multi-agent orchestrator. Defaults to
+    /// [`MultiAgentSaveLatestStrategy::Node`].
+    pub multi_agent_save_latest_on: Option<MultiAgentSaveLatestStrategy>,
 }
 
 impl<S: session_manager_builder::IsComplete> SessionManagerBuilder<S> {
@@ -93,6 +114,7 @@ impl fmt::Debug for SessionManagerConfig {
             .field("session_id", &self.session_id)
             .field("save_latest_on", &self.save_latest_on)
             .field("snapshot_trigger", &self.snapshot_trigger.is_some())
+            .field("multi_agent_save_latest_on", &self.multi_agent_save_latest_on)
             .finish()
     }
 }
@@ -152,6 +174,8 @@ struct Inner {
     snapshot_trigger: Option<SnapshotTriggerCallback>,
     ids: UuidV7Source,
     agent_archive: RwLock<Option<Archive>>,
+    multi_agent_save_latest_on: MultiAgentSaveLatestStrategy,
+    multi_agent_restored_ids: Mutex<HashSet<String>>,
 }
 
 impl SessionManager {
@@ -184,6 +208,8 @@ impl SessionManager {
                 snapshot_trigger: config.snapshot_trigger,
                 ids,
                 agent_archive: RwLock::new(None),
+                multi_agent_save_latest_on: config.multi_agent_save_latest_on.unwrap_or_default(),
+                multi_agent_restored_ids: Mutex::new(HashSet::new()),
             }),
         })
     }
@@ -233,6 +259,43 @@ impl SessionManager {
             .await
     }
 
+    /// Saves a snapshot of an orchestrator's execution state as `snapshot_latest`, or as a new
+    /// immutable snapshot. Without `state` the snapshot holds only the orchestrator id.
+    ///
+    /// # Errors
+    ///
+    /// No storage, an orchestrator id that is not a valid identifier, or a failed write.
+    pub async fn save_multi_agent_snapshot(
+        &self,
+        orchestrator: &dyn MultiAgent,
+        state: Option<&MultiAgentState>,
+        is_latest: bool,
+    ) -> Result<()> {
+        self.inner
+            .save_multi_agent_snapshot(orchestrator.id(), state, is_latest)
+            .await
+    }
+
+    /// Loads an orchestrator's `snapshot_latest`, or the immutable snapshot `snapshot_id`, into
+    /// `state`. Returns `false` when the snapshot does not exist.
+    ///
+    /// # Errors
+    ///
+    /// No storage, an invalid id, a failed read, or a snapshot of another scope or orchestrator.
+    pub async fn restore_multi_agent_snapshot(
+        &self,
+        orchestrator: &dyn MultiAgent,
+        state: Option<&mut MultiAgentState>,
+        snapshot_id: Option<&str>,
+    ) -> Result<bool> {
+        let location = self.inner.multi_agent_location(orchestrator.id());
+        let Some(snapshot) = self.inner.adapter()?.load_snapshot(&location, snapshot_id).await? else {
+            return Ok(false);
+        };
+        multi_agent_snapshot::load_snapshot(orchestrator.id(), &snapshot, state)?;
+        Ok(true)
+    }
+
     /// Deletes every snapshot, manifest and archive entry of the session. An archive
     /// rooted at a caller-scoped view is shared beyond the session and is kept.
     ///
@@ -255,6 +318,54 @@ impl SessionManager {
 }
 
 impl Inner {
+    fn multi_agent_location(&self, orchestrator_id: &str) -> SnapshotLocation {
+        SnapshotLocation::new(&self.session_id, Scope::MultiAgent, orchestrator_id)
+    }
+
+    async fn save_multi_agent_snapshot(
+        &self,
+        orchestrator_id: &str,
+        state: Option<&MultiAgentState>,
+        is_latest: bool,
+    ) -> Result<()> {
+        let snapshot = multi_agent_snapshot::take_snapshot(orchestrator_id, state, None)?;
+        let snapshot_id = if is_latest {
+            LATEST_SNAPSHOT_ID.to_owned()
+        } else {
+            self.ids.next_id()
+        };
+        self.adapter()?
+            .save_snapshot(
+                &self.multi_agent_location(orchestrator_id),
+                &snapshot_id,
+                is_latest,
+                &snapshot,
+            )
+            .await
+    }
+
+    /// Restores an orchestrator's state on its first invocation; once storage confirmed there is a
+    /// snapshot or none, later invocations start fresh. A failed read is retried next time.
+    async fn on_before_multi_agent_invocation(&self, orchestrator_id: &str, state: &mut MultiAgentState) -> Result<()> {
+        let restored = self
+            .multi_agent_restored_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .contains(orchestrator_id);
+        if restored {
+            return Ok(());
+        }
+        let location = self.multi_agent_location(orchestrator_id);
+        if let Some(snapshot) = self.adapter()?.load_snapshot(&location, None).await? {
+            multi_agent_snapshot::load_snapshot(orchestrator_id, &snapshot, Some(state))?;
+        }
+        self.multi_agent_restored_ids
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .insert(orchestrator_id.to_owned());
+        Ok(())
+    }
+
     fn adapter(&self) -> Result<SnapshotStorageAdapter> {
         self.storage
             .read()
@@ -471,6 +582,58 @@ impl Plugin for SessionManager {
         agent.add_async_hook::<AfterInvocationEvent<'_>>(move |event| {
             let inner = inner.clone();
             Box::pin(async move { inner.on_after_invocation(event.agent()).await })
+        });
+        Ok(())
+    }
+}
+
+#[async_trait]
+impl MultiAgentPlugin for SessionManager {
+    fn name(&self) -> &str {
+        SESSION_MANAGER_NAME
+    }
+
+    /// Registers the restore hook and the save hooks on the orchestrator.
+    async fn init_multi_agent(&self, orchestrator: &dyn MultiAgent) -> Result<()> {
+        if self
+            .inner
+            .storage
+            .read()
+            .unwrap_or_else(PoisonError::into_inner)
+            .is_none()
+        {
+            return Err(Error::other(NO_MULTI_AGENT_STORAGE_ERROR));
+        }
+        let hooks = orchestrator.hook_registry();
+        let inner = self.inner.clone();
+        hooks.add_async_hook::<BeforeMultiAgentInvocationEvent<'_>>(move |event| {
+            let inner = inner.clone();
+            Box::pin(async move {
+                let orchestrator_id = event.orchestrator().id().to_owned();
+                inner
+                    .on_before_multi_agent_invocation(&orchestrator_id, event.state_mut())
+                    .await
+            })
+        });
+        if self.inner.multi_agent_save_latest_on == MultiAgentSaveLatestStrategy::Node {
+            let inner = self.inner.clone();
+            hooks.add_async_hook::<AfterNodeCallEvent<'_>>(move |event| {
+                let inner = inner.clone();
+                Box::pin(async move {
+                    inner
+                        .save_multi_agent_snapshot(event.orchestrator().id(), Some(event.state()), true)
+                        .await
+                })
+            });
+        }
+        let inner = self.inner.clone();
+        hooks.add_async_hook::<AfterMultiAgentInvocationEvent<'_>>(move |event| {
+            let inner = inner.clone();
+            Box::pin(async move {
+                inner
+                    .save_multi_agent_snapshot(event.orchestrator().id(), Some(event.state()), true)
+                    .await
+            })
         });
         Ok(())
     }
