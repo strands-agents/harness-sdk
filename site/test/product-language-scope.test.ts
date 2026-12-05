@@ -13,6 +13,7 @@ const OPENAI_COMPATIBLE_PROVIDERS = [
   'cohere',
   'crusoe',
   'fireworksai',
+  'friendliai',
   'nebius-token-factory',
   'openrouter',
   'orcarouter',
