@@ -467,3 +467,26 @@ fn exposes_the_wrapped_orchestrator_instance() {
     let node = MultiAgentNode::from_arc(orchestrator.clone());
     assert!(Arc::ptr_eq(node.orchestrator(), &orchestrator));
 }
+
+#[tokio::test]
+async fn passes_structured_output_schema_from_options_to_the_agent() {
+    let model = MockModel::from_turns([
+        crate::testing::MockTurn::content([ContentBlock::ToolUse(crate::types::ToolUseBlock::new(
+            "strands_structured_output",
+            "tool-1",
+            json!({"message": "hello"}),
+        ))]),
+        crate::testing::MockTurn::text("Done"),
+    ]);
+    let node = AgentNode::new(agent_with("schema-agent", model));
+    let options = NodeInputOptions {
+        structured_output_schema: Some(json!({
+            "type": "object",
+            "properties": {"agentName": {"type": "string"}, "message": {"type": "string"}},
+            "required": ["message"],
+        })),
+        ..NodeInputOptions::default()
+    };
+    let (_, result, _) = run(&node, "test", options).await;
+    assert_eq!(result.structured_output, Some(json!({"message": "hello"})));
+}

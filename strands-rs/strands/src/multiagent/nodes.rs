@@ -16,7 +16,7 @@ use super::state::{NodeResult, NodeResultUpdate, Status, now_millis};
 use crate::agent::{Agent, AgentPrinter, InvocationContext, InvocationState, InvokeOptions, TakeSnapshotOptions};
 use crate::cancel::CancelSignal;
 use crate::error::{Error, Result};
-use crate::types::{Snapshot, StopReason};
+use crate::types::{JsonSchema, Snapshot, StopReason};
 
 /// The `nodeType` of an [`AgentNode`].
 pub const AGENT_NODE_TYPE: &str = "agentNode";
@@ -39,6 +39,9 @@ pub enum NodeTimeout {
 /// What an orchestrator passes a node for one execution (`NodeInputOptions`).
 #[derive(Debug, Clone, Default)]
 pub struct NodeInputOptions {
+    /// The structured output schema of this execution, overriding the agent's
+    /// (`structuredOutputSchema`); a swarm sets its handoff schema here.
+    pub structured_output_schema: Option<JsonSchema>,
     /// The run's invocation state, shared by every node.
     pub invocation_state: InvocationState,
     /// Cancels the node: the orchestrator's timeouts and the caller's signal. Cooperative.
@@ -260,6 +263,7 @@ impl AgentNode {
         events: &NodeEvents,
     ) -> Result<NodeResultUpdate> {
         let invoke_options = InvokeOptions {
+            structured_output_schema: options.structured_output_schema,
             invocation_state: Some(options.invocation_state),
             cancel_signal: options.cancel_signal,
             invocation_context: options.invocation_context,

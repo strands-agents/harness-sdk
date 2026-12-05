@@ -97,7 +97,7 @@
 //! | [`sandbox`] | The [`Sandbox`] trait, where tools run commands and touch files, and `NotASandboxLocalEnvironment` |
 //! | [`vended_tools`] | Shell, file, HTTP, notebook, agent-loop and subagent tools, and `mcp_router` (feature `mcp`) |
 //! | [`vended_plugins`] | The context injector and [`AgentSkills`](vended_plugins::skills::AgentSkills) |
-//! | [`multiagent`] | The [`multiagent::Graph`] pattern, the [`multiagent::MultiAgent`] interface, nodes, edges, the multi-agent hook events, state and results, and the authority-mode policies child agents are specified with |
+//! | [`multiagent`] | The [`multiagent::Graph`] and [`multiagent::Swarm`] patterns, the [`multiagent::MultiAgent`] interface, nodes, edges, the multi-agent hook events, state and results, and the authority-mode policies child agents are specified with |
 //! | [`background_tasks`] | Running tool calls detached from the turn that requested them |
 //! | [`retry`] | [`DefaultModelRetryStrategy`] and the backoff strategies |
 //! | [`state_store`] | [`StateStore`], JSON state shared with tools and providers |

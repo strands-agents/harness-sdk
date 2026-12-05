@@ -22,7 +22,7 @@ use super::events::{
 };
 use super::multiagent::{
     Emitter, MultiAgent, MultiAgentInput, MultiAgentInvokeOptions, MultiAgentStream, apply_orchestrator_hook_responses,
-    drop_stale_interrupted_result, group_interrupt_responses_by_node, record_hook_interrupt,
+    drop_stale_interrupted_result, group_interrupt_responses_by_node, record_hook_interrupt, sleep_until, span_input,
 };
 use super::nodes::{
     MultiAgentNode, Node, NodeDefinition, NodeEvents, NodeInputOptions, NodeMessage, NodeTimeout, run_node,
@@ -979,6 +979,7 @@ impl<'g> Run<'g> {
             None => self.cancel_signal(),
         };
         let options = NodeInputOptions {
+            structured_output_schema: None,
             invocation_state: self.invocation_state.clone(),
             cancel_signal: Some(cancel_signal),
             buffer_output: graph.can_run_concurrently,
@@ -1168,29 +1169,12 @@ impl<'g> Run<'g> {
     }
 }
 
-/// The run's input as the span records it (`JSON.stringify(input)`); none for empty text.
-fn span_input(input: &MultiAgentInput) -> Option<String> {
-    let json = match input {
-        MultiAgentInput::Text(text) if text.is_empty() => return None,
-        MultiAgentInput::Text(text) => serde_json::to_string(text),
-        MultiAgentInput::ContentBlocks(blocks) => serde_json::to_string(blocks),
-        MultiAgentInput::InterruptResponses(responses) => serde_json::to_string(responses),
-    };
-    json.ok()
-}
-
-async fn sleep_until(deadline: Option<tokio::time::Instant>) {
-    match deadline {
-        Some(deadline) => tokio::time::sleep_until(deadline).await,
-        None => std::future::pending().await,
-    }
-}
-
 #[cfg(test)]
 mod tests;
 
 #[cfg(test)]
 mod run_tests;
 
-#[cfg(all(test, feature = "otel"))]
+#[cfg(test)]
+#[cfg(feature = "otel")]
 mod tracer_tests;

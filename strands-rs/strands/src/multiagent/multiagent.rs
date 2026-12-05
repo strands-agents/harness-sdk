@@ -338,3 +338,21 @@ pub(crate) fn apply_orchestrator_hook_responses(
     }
     forwarded
 }
+
+/// The run's input as the span records it (`JSON.stringify(input)`); none for empty text.
+pub(crate) fn span_input(input: &MultiAgentInput) -> Option<String> {
+    let json = match input {
+        MultiAgentInput::Text(text) if text.is_empty() => return None,
+        MultiAgentInput::Text(text) => serde_json::to_string(text),
+        MultiAgentInput::ContentBlocks(blocks) => serde_json::to_string(blocks),
+        MultiAgentInput::InterruptResponses(responses) => serde_json::to_string(responses),
+    };
+    json.ok()
+}
+
+pub(crate) async fn sleep_until(deadline: Option<tokio::time::Instant>) {
+    match deadline {
+        Some(deadline) => tokio::time::sleep_until(deadline).await,
+        None => std::future::pending().await,
+    }
+}

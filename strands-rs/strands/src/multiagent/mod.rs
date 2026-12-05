@@ -1,4 +1,4 @@
-//! Multi-agent orchestration: the [`MultiAgent`] interface, the [`Graph`] pattern, its nodes,
+//! Multi-agent orchestration: the [`MultiAgent`] interface, the [`Graph`] and [`Swarm`] patterns, their nodes,
 //! edges, hook events, state and results, and the authority-mode policies of the agent spec that
 //! the [`subagent`](crate::vended_tools::subagent) tool uses.
 //!
@@ -7,6 +7,9 @@
 //! and a conditional edge back to an earlier node makes a loop. A run can pause for human input
 //! ([`BeforeNodeCallEvent::interrupt`] or an agent's own interrupts) and resume from the
 //! interrupt responses, on the same graph or through a [`SessionManager`](crate::SessionManager).
+//!
+//! A [`Swarm`] runs one agent at a time; each answers with a structured decision that hands the
+//! work to another agent, with a message and optional context, or ends the run with the answer.
 //!
 //! ```
 //! use strands::Agent;
@@ -44,6 +47,7 @@ mod plugins;
 pub(crate) mod snapshot;
 pub(crate) mod spec;
 mod state;
+mod swarm;
 #[cfg(test)]
 pub(crate) mod test_support;
 
@@ -64,3 +68,4 @@ pub use nodes::{
 pub use plugins::MultiAgentPlugin;
 pub use spec::{AgentSpec, Axis, ChildAgentBuilder, Choice, ChoiceOption, Fixed, Inherit, Open, Preset, SpecValue};
 pub use state::{MultiAgentResult, MultiAgentState, NodeResult, NodeResultUpdate, NodeState, Status};
+pub use swarm::{Swarm, SwarmBuilder, SwarmConfig};
