@@ -360,3 +360,95 @@ class TestLocalFileStorage:
         assert bound._search_strategy is None
         assert len(caught) == 1
         assert "requires host filesystem access" in str(caught[0].message)
+
+    @pytest.mark.asyncio
+    @pytest.mark.skipif(os.name == "nt", reason="POSIX file modes are not enforced on Windows")
+    async def test_write_creates_private_directories_and_files(self, tmp_path):
+        import stat
+
+        root = tmp_path / "sessions"
+        storage = LocalFileStorage(str(root))
+        old_umask = os.umask(0o022)
+        try:
+            await storage.write("s1/nested/snapshot.json", b"{}")
+        finally:
+            os.umask(old_umask)
+
+        assert stat.S_IMODE(os.stat(root).st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(root / "s1").st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(root / "s1" / "nested").st_mode) == 0o700
+        assert stat.S_IMODE(os.stat(root / "s1" / "nested" / "snapshot.json").st_mode) == 0o600
+
+    @pytest.mark.asyncio
+    async def test_write_creates_intermediate_directories_with_0700(self, tmp_path, monkeypatch):
+        root = tmp_path / "sessions"
+        storage = LocalFileStorage(str(root))
+        mkdir_calls: list[tuple[str, int]] = []
+        real_mkdir = os.mkdir
+
+        def spy_mkdir(path, mode=0o777, *args, **kwargs):
+            mkdir_calls.append((os.path.normpath(str(path)), mode))
+            return real_mkdir(path, mode, *args, **kwargs)
+
+        monkeypatch.setattr(os, "mkdir", spy_mkdir)
+        await storage.write("s1/nested/snapshot.json", b"{}")
+
+        assert mkdir_calls == [
+            (os.path.normpath(str(root)), 0o700),
+            (os.path.normpath(str(root / "s1")), 0o700),
+            (os.path.normpath(str(root / "s1" / "nested")), 0o700),
+        ]
+
+    @pytest.mark.asyncio
+    async def test_write_creates_temp_file_exclusively_with_0600(self, tmp_path, monkeypatch):
+        storage = LocalFileStorage(str(tmp_path))
+        open_calls: list[tuple[str, int, int]] = []
+        real_open = os.open
+
+        def spy_open(path, flags, mode=0o777, *args, **kwargs):
+            open_calls.append((str(path), flags, mode))
+            return real_open(path, flags, mode, *args, **kwargs)
+
+        monkeypatch.setattr(os, "open", spy_open)
+        await storage.write("secret.json", b"token")
+
+        assert len(open_calls) == 1
+        tmp_path_used, flags, mode = open_calls[0]
+        assert "__strands_tmp_" in tmp_path_used
+        assert flags & os.O_CREAT
+        assert flags & os.O_EXCL
+        assert flags & os.O_WRONLY
+        assert mode == 0o600
+
+    @pytest.mark.asyncio
+    async def test_read_refuses_symlink(self, tmp_path, monkeypatch):
+        storage = LocalFileStorage(str(tmp_path))
+        await storage.write("real.txt", b"secret")
+        target = os.path.join(str(tmp_path), "real.txt")
+        monkeypatch.setattr(os.path, "islink", lambda p: os.path.normpath(str(p)) == os.path.normpath(target))
+
+        with pytest.raises(StorageError, match="symlink"):
+            await storage.read("real.txt")
+
+    @pytest.mark.asyncio
+    async def test_write_refuses_symlink(self, tmp_path, monkeypatch):
+        storage = LocalFileStorage(str(tmp_path))
+        target = os.path.join(str(tmp_path), "linked.txt")
+        monkeypatch.setattr(os.path, "islink", lambda p: os.path.normpath(str(p)) == os.path.normpath(target))
+
+        with pytest.raises(StorageError, match="symlink"):
+            await storage.write("linked.txt", b"overwrite")
+
+    @pytest.mark.asyncio
+    async def test_read_handles_eloop_from_nofollow(self, tmp_path, monkeypatch):
+        import errno
+
+        storage = LocalFileStorage(str(tmp_path))
+        await storage.write("race.txt", b"data")
+
+        def raise_eloop(path, flags, *args, **kwargs):
+            raise OSError(errno.ELOOP, "Too many levels of symbolic links")
+
+        monkeypatch.setattr(os, "open", raise_eloop)
+        with pytest.raises(StorageError, match="symlink"):
+            await storage.read("race.txt")
