@@ -1,9 +1,12 @@
 """Tests for request-wide limits and usage accounting via ``InvocationContext``."""
 
+import asyncio
+
 import pytest
 from pydantic import BaseModel
 
 from strands import Agent, tool
+from strands.agent import ModelRetryStrategy
 from strands.agent.conversation_manager import NullConversationManager
 from strands.agent.invocation_context import (
     InvocationContext,
@@ -11,8 +14,17 @@ from strands.agent.invocation_context import (
     _create_auxiliary_invocation_context,
     _create_invocation_context,
 )
-from strands.hooks import AfterInvocationEvent, BeforeInvocationEvent, BeforeModelCallEvent, MessageAddedEvent
+from strands.hooks import (
+    AfterInvocationEvent,
+    AfterModelCallEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    MessageAddedEvent,
+)
+from strands.middleware.stages import InvokeModelStage
 from strands.tools.executors import SequentialToolExecutor
+from strands.types._events import ModelStopReason
+from strands.types.exceptions import ModelThrottledException
 from strands.types.tools import ToolContext
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
@@ -332,6 +344,165 @@ async def test_invoke_async_records_nothing_when_model_call_raises():
 
     context = before_invocation[0].invocation_context
     assert context.usage == {"turns_taken": 1, "inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+
+
+class _ThrottledAfterMetadataModel(MockedModelProvider):
+    """Streams a metadata chunk on its first call, then fails it with a throttle."""
+
+    def __init__(self, failed_usage, *args, **kwargs):
+        super().__init__(*args, **kwargs)
+        self.failed_usage = failed_usage
+        self.failed = False
+
+    async def stream(self, *args, **kwargs):
+        if not self.failed:
+            self.failed = True
+            yield {"metadata": {"usage": self.failed_usage, "metrics": {"latencyMs": 0}}}
+            raise ModelThrottledException("throttled")
+        async for event in super().stream(*args, **kwargs):
+            yield event
+
+
+def _no_delay_retry():
+    return ModelRetryStrategy(max_attempts=2, initial_delay=0, max_delay=0)
+
+
+async def _retry_on_throttle(context, next_fn):
+    try:
+        async for event in next_fn(context):
+            yield event
+    except ModelThrottledException:
+        async for event in next_fn(context):
+            yield event
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("retry_in", ["retry_strategy", "wrap_middleware"])
+async def test_invoke_async_records_usage_streamed_before_a_retried_failure(retry_in):
+    model = _ThrottledAfterMetadataModel(_usage(3, 4), [_text("done")], [_usage(10, 17)])
+    if retry_in == "retry_strategy":
+        agent = Agent(model=model, retry_strategy=_no_delay_retry(), callback_handler=None)
+    else:
+        agent = Agent(model=model, retry_strategy=None, callback_handler=None)
+        agent.add_middleware(InvokeModelStage.Wrap, _retry_on_throttle)
+
+    streamed = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+    result = None
+    async for event in agent.stream_async("go"):
+        if "metadata" in event.get("event", {}):
+            for key in streamed:
+                streamed[key] += event["event"]["metadata"]["usage"][key]
+        result = event.get("result", result)
+
+    assert streamed == {"inputTokens": 13, "outputTokens": 21, "totalTokens": 34}
+    assert result.invocation_context.usage == {"turns_taken": 1, **streamed}
+    assert result.metrics.accumulated_usage == streamed
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_counts_usage_streamed_before_a_retried_failure_toward_token_limits():
+    model = _ThrottledAfterMetadataModel(
+        _usage(20, 30), [_tool_use("loop", "tu-1"), _text("done")], [_usage(5, 5), _usage(5, 5)]
+    )
+    agent = Agent(model=model, tools=[loop], retry_strategy=_no_delay_retry(), callback_handler=None)
+
+    result = await agent.invoke_async("go", limits={"total_tokens": 40})
+
+    assert result.stop_reason == "limit_total_tokens"
+    assert result.invocation_context.usage == {"turns_taken": 1, **_usage(25, 35)}
+
+
+async def _hold_the_result_and_raise(context, next_fn):
+    async for event in next_fn(context):
+        if not isinstance(event, ModelStopReason):
+            yield event
+    raise RuntimeError("failed after the call")
+
+
+def _raise_after_the_call(_result_or_event):
+    raise RuntimeError("failed after the call")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("raise_in", ["wrap_middleware", "output_handler", "after_model_call_hook"])
+async def test_invoke_async_meters_a_finished_call_when_a_later_step_raises(raise_in):
+    model = MockedModelProvider([_text("done")], [_usage(3, 4)])
+    agent = Agent(model=model, retry_strategy=None, callback_handler=None)
+    if raise_in == "wrap_middleware":
+        agent.add_middleware(InvokeModelStage.Wrap, _hold_the_result_and_raise)
+    elif raise_in == "output_handler":
+        agent.add_middleware(InvokeModelStage.Output, _raise_after_the_call)
+    else:
+        agent.hooks.add_callback(AfterModelCallEvent, _raise_after_the_call)
+    before_invocation = []
+    agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
+
+    with pytest.raises(RuntimeError, match="failed after the call"):
+        await agent.invoke_async("go")
+
+    assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
+    assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)
+
+
+class _HangsAfterMetadataModel(MockedModelProvider):
+    """Streams a metadata chunk, then waits until its task is cancelled."""
+
+    async def stream(self, *args, **kwargs):
+        yield {"metadata": {"usage": _usage(3, 4), "metrics": {"latencyMs": 0}}}
+        await asyncio.Event().wait()
+
+
+async def _wait_forever(_event):
+    await asyncio.Event().wait()
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cancel_in", ["model_stream", "after_model_call_hook"])
+async def test_invoke_async_records_usage_reported_before_the_task_is_cancelled(cancel_in):
+    if cancel_in == "model_stream":
+        agent = Agent(model=_HangsAfterMetadataModel([]), callback_handler=None)
+    else:
+        agent = Agent(model=MockedModelProvider([_text("done")], [_usage(3, 4)]), callback_handler=None)
+        agent.hooks.add_callback(AfterModelCallEvent, _wait_forever)
+    before_invocation = []
+    agent.hooks.add_callback(BeforeInvocationEvent, before_invocation.append)
+
+    with pytest.raises(asyncio.TimeoutError):
+        await asyncio.wait_for(agent.invoke_async("go"), timeout=0.1)
+
+    assert before_invocation[0].invocation_context.usage == {"turns_taken": 1, **_usage(3, 4)}
+    assert agent.event_loop_metrics.accumulated_usage == _usage(3, 4)
+
+
+class _ThrottledOnSecondCallModel(MockedModelProvider):
+    """Fails its second call with a throttle before streaming anything."""
+
+    calls = 0
+
+    async def stream(self, *args, **kwargs):
+        self.calls += 1
+        if self.calls == 2:
+            raise ModelThrottledException("throttled")
+        async for event in super().stream(*args, **kwargs):
+            yield event
+
+
+@pytest.mark.asyncio
+async def test_invoke_async_meters_each_call_once_across_a_hook_retry_and_a_throttle_retry():
+    model = _ThrottledOnSecondCallModel([_text("first"), _text("done")], [_usage(1, 2), _usage(4, 7)])
+    retry = ModelRetryStrategy(max_attempts=3, initial_delay=0, max_delay=0)
+    agent = Agent(model=model, retry_strategy=retry, callback_handler=None)
+
+    def retry_first_reply(event):
+        if event.stop_response is not None and event.stop_response.message["content"][0]["text"] == "first":
+            event.retry = True
+
+    agent.hooks.add_callback(AfterModelCallEvent, retry_first_reply)
+
+    result = await agent.invoke_async("go")
+
+    assert result.invocation_context.usage == {"turns_taken": 1, **_usage(5, 9)}
+    assert result.metrics.accumulated_usage == _usage(5, 9)
 
 
 @pytest.mark.asyncio

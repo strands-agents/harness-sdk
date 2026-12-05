@@ -8,11 +8,13 @@ The event loop allows agents to:
 4. Manage recursive execution cycles
 """
 
+import asyncio
 import copy
 import logging
 import uuid
 import warnings
 from collections.abc import AsyncGenerator, Callable
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry import trace as trace_api
@@ -38,6 +40,7 @@ from ..types._events import (
     ForceStopEvent,
     ModelMessageEvent,
     ModelStopReason,
+    ModelStreamChunkEvent,
     StartEvent,
     StartEventLoopEvent,
     StructuredOutputEvent,
@@ -55,10 +58,11 @@ from ..types.exceptions import (
     MaxTokensReachedException,
     StructuredOutputException,
 )
-from ..types.streaming import StopReason
+from ..types.streaming import MetadataEvent, StopReason
 from ..types.tools import ToolChoiceToolDict, ToolResult, ToolSpec, ToolUse
 from ._recover_message_on_max_tokens_reached import recover_message_on_max_tokens_reached
 from ._retry import ModelRetryStrategy
+from .streaming import extract_usage_metrics
 
 if TYPE_CHECKING:
     from pydantic import BaseModel
@@ -636,6 +640,7 @@ async def _handle_model_execution(
             yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
             break
 
+        finished_call = _FinishedCall()
         try:
             # Estimate input tokens for the upcoming model call (non-fatal)
             projected_input_tokens: int | None = None
@@ -748,7 +753,9 @@ async def _handle_model_execution(
             async for event in agent._middleware_registry.invoke(
                 InvokeModelStage,
                 middleware_context,
-                _make_invoke_model_terminal(agent, cycle_span, tracer, model_state_snapshot, invocation_context),
+                _make_invoke_model_terminal(
+                    agent, cycle_span, tracer, model_state_snapshot, invocation_context, finished_call
+                ),
             ):
                 if isinstance(event, ModelStopReason):
                     stop_event = event
@@ -826,7 +833,11 @@ async def _handle_model_execution(
 
         except InterruptException:
             raise
+        except asyncio.CancelledError:
+            finished_call.meter(agent)
+            raise
         except Exception as e:
+            finished_call.meter(agent)
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
@@ -886,6 +897,18 @@ async def _handle_model_execution(
         raise EventLoopException(e, invocation_state["request_state"]) from e
 
 
+@dataclass
+class _FinishedCall:
+    """The call the terminal finished in one retry-loop pass, metered by the loop if something above it raises."""
+
+    stop_event: ModelStopReason | None = None
+
+    def meter(self, agent: "Agent") -> None:
+        if self.stop_event is not None:
+            agent.event_loop_metrics.update_usage(self.stop_event["stop"][2])
+            agent.event_loop_metrics.update_metrics(self.stop_event["stop"][3])
+
+
 def _structured_output_request(ctx: InvokeModelContext) -> "tuple[list[ToolSpec], type[BaseModel] | None]":
     """The tool specs and structured output model to send to the model serving this call.
 
@@ -906,14 +929,16 @@ def _make_invoke_model_terminal(
     tracer: Tracer,
     model_state: dict[str, Any],
     invocation_context: InvocationContext,
+    finished_call: _FinishedCall,
 ) -> "Callable[[InvokeModelContext], AsyncGenerator[Any, None]]":
     """Create the terminal function for InvokeModelStage middleware.
 
     Streams against ``model_state`` (a snapshot owned by the caller) rather than
     ``agent._model_state`` directly, so middleware cannot influence model state. The
     caller writes this dict back to the agent after the chain completes successfully.
-    A call that returns normally adds its reported usage to ``invocation_context``; a
-    middleware short-circuit or a raised error adds nothing.
+    A call adds the usage its stream reported to ``invocation_context``, even if it then raises or its consumer
+    stops; such a call is also metered here, since the retry loop sees no result for it. A finished call is left in
+    ``finished_call`` for the loop.
     """
 
     async def terminal(ctx: InvokeModelContext) -> AsyncGenerator[Any, None]:
@@ -933,6 +958,7 @@ def _make_invoke_model_terminal(
             system_prompt=system_prompt_str,
             system_prompt_content=system_prompt_content,
         )
+        streamed_metadata: MetadataEvent | None = None
         with trace_api.use_span(model_invoke_span, end_on_exit=False):
             try:
                 async for event in ModelProxy(ctx.model, agent).stream(
@@ -949,6 +975,11 @@ def _make_invoke_model_terminal(
                     structured_output_model=structured_output_model,
                     invocation_context=invocation_context,
                 ):
+                    if isinstance(event, ModelStreamChunkEvent) and "metadata" in event.chunk:
+                        streamed_metadata = event.chunk["metadata"]
+                    elif isinstance(event, ModelStopReason):
+                        streamed_metadata = None
+                        finished_call.stop_event = event
                     yield event
 
                 stop_reason, message, usage, metrics = event["stop"]
@@ -956,6 +987,12 @@ def _make_invoke_model_terminal(
             except Exception as e:
                 tracer.end_span_with_error(model_invoke_span, str(e), e)
                 raise
+            finally:
+                # Set only for a call that reported usage and did not finish: the provider already spent it.
+                if streamed_metadata is not None:
+                    usage, metrics = extract_usage_metrics(streamed_metadata)
+                    agent.event_loop_metrics.update_usage(usage)
+                    agent.event_loop_metrics.update_metrics(metrics)
 
     return terminal
 
