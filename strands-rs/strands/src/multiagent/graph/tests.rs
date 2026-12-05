@@ -379,6 +379,64 @@ async fn forwards_a_dependency_structured_output_as_a_json_text_block_not_a_tool
 }
 
 #[tokio::test]
+async fn strips_a_parallel_regular_tool_use_emitted_alongside_the_structured_output_tool() {
+    let specialist = MockModel::new().with_turn("reply");
+    let turn = MockTurn::content([
+        ContentBlock::ToolUse(ToolUseBlock::new("search", "s1", json!({}))),
+        structured_call("t1", "billing"),
+    ]);
+    let classifier = Agent::builder()
+        .id("classifier")
+        .model(MockModel::from_turns([turn]))
+        .tools([crate::test_support::MockTool::new("search")])
+        .structured_output_schema::<Category>()
+        .printer(false)
+        .build()
+        .unwrap();
+    let graph = graph(
+        Graph::builder()
+            .node(classifier)
+            .node(agent_with("billing", specialist.clone()))
+            .edge("classifier", "billing"),
+    );
+    invoke(&graph, "I was double charged").await.unwrap();
+    assert_eq!(
+        last_input(&specialist),
+        [
+            "I was double charged",
+            "[node: classifier]",
+            r#"{"category":"billing"}"#
+        ]
+    );
+}
+
+#[tokio::test]
+async fn does_not_duplicate_the_structured_output_when_the_forced_retry_returned_it_as_text() {
+    let specialist = MockModel::new().with_turn("reply");
+    let graph = graph(
+        Graph::builder()
+            .node(classifier(
+                "classifier",
+                vec![
+                    MockTurn::text("thinking out loud"),
+                    MockTurn::text(r#"{"category":"billing"}"#),
+                ],
+            ))
+            .node(agent_with("billing", specialist.clone()))
+            .edge("classifier", "billing"),
+    );
+    invoke(&graph, "I was double charged").await.unwrap();
+    assert_eq!(
+        last_input(&specialist),
+        [
+            "I was double charged",
+            "[node: classifier]",
+            r#"{"category":"billing"}"#
+        ]
+    );
+}
+
+#[tokio::test]
 async fn emits_the_structured_output_only_once_when_the_turn_contains_multiple_structured_output_calls() {
     let specialist = MockModel::new().with_turn("reply");
     let turn = MockTurn::content([structured_call("t1", "billing"), structured_call("t2", "other")]);
@@ -389,9 +447,14 @@ async fn emits_the_structured_output_only_once_when_the_turn_contains_multiple_s
             .edge("classifier", "billing"),
     );
     invoke(&graph, "I was double charged").await.unwrap();
-    let input = last_input(&specialist);
-    assert_eq!(input.len(), 3);
-    assert_eq!(input[..2], ["I was double charged", "[node: classifier]"]);
+    assert_eq!(
+        last_input(&specialist),
+        [
+            "I was double charged",
+            "[node: classifier]",
+            r#"{"category":"billing"}"#
+        ]
+    );
 }
 
 #[tokio::test]
