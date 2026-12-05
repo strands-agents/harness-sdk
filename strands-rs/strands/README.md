@@ -698,8 +698,9 @@ applications, see the [samples](https://github.com/strands-agents/samples) repos
 
 This is a developer preview. It covers the agent loop; Bedrock, Bedrock Mantle, Anthropic and OpenAI models; tools,
 vended tools, hooks, interventions, plugins, middleware and interrupts; agents as tools and the subagent tool; MCP,
-sessions, memory, conversation and context management, the sandbox seam, telemetry and the Graph multi-agent pattern.
-Swarm, A2A, bidirectional streaming, and the Google, Ollama and LiteLLM providers are not included in this version.
+sessions, memory, conversation and context management, the sandbox seam, telemetry and the Graph and Swarm
+multi-agent patterns. A2A, bidirectional streaming, and the Google, Ollama and LiteLLM providers are not included in
+this version.
 
 **Versions.** `strands` follows semver for 0.x crates: a minor release (0.1 to 0.2) may break the API, and a patch
 release does not.
