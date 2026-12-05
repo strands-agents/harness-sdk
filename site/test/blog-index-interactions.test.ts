@@ -246,6 +246,14 @@ describe('blog index markup', () => {
     }
   })
 
+  it('lists the also-new posts as plain links under the featured box', () => {
+    const items = Array.from(document.querySelectorAll('[data-blog-featured] .blog-also-new-item'))
+
+    expect(items.length).toBeGreaterThan(0)
+    expect(document.querySelector('.blog-featured .blog-also-new-item')).toBeNull()
+    expect(items.every((item) => item.querySelector('.blog-product-slug, time') === null)).toBe(true)
+  })
+
   it('hides the search box and pills when scripts are disabled', () => {
     const noscript = Array.from(document.head.querySelectorAll('noscript')).map((element) => element.textContent)
 

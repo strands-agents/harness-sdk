@@ -1,7 +1,7 @@
 ---
 import BlogProductSlugs from './BlogProductSlugs.astro'
 import type { BlogPost, Author } from '../../util/blog'
-import { formatDate, formatShortDate, postProducts } from '../../util/blog'
+import { formatDate, postProducts } from '../../util/blog'
 import { summarizeNames } from '../../util/blog-index'
 import { pathWithBase } from '../../util/links'
 
@@ -16,11 +16,10 @@ const { title, description, date, coverImage } = featured.data
 const products = postProducts(featured)
 const lead = products[0]
 const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
-const alsoNewItems = alsoNew.map((post) => ({ post, products: postProducts(post) }))
 ---
 
-<div class="blog-featured" data-blog-featured>
-  <a href={postHref(featured)} class="blog-featured-main" data-accent={lead?.accent}>
+<div class="blog-featured-panel" data-blog-featured>
+  <a href={postHref(featured)} class="blog-featured" data-accent={lead?.accent}>
     {coverImage ? (
       <img src={coverImage} alt="" class="blog-featured-cover" />
     ) : (
@@ -41,12 +40,9 @@ const alsoNewItems = alsoNew.map((post) => ({ post, products: postProducts(post)
   {alsoNew.length > 0 && (
     <div class="blog-also-new" style={`--also-new-count: ${alsoNew.length}`}>
       <p class="blog-also-new-label">Also new</p>
-      {alsoNewItems.map(({ post, products }) => (
-        <a href={postHref(post)} class="blog-also-new-item" data-accent={products[0]?.accent}>
-          <span class="blog-also-new-meta">
-            <BlogProductSlugs products={products} />{' '}
-            <time datetime={post.data.date.toISOString()}>{formatShortDate(post.data.date)}</time>
-          </span>{' '}
+      {alsoNew.map((post) => (
+        <a href={postHref(post)} class="blog-also-new-item" data-accent={postProducts(post)[0]?.accent}>
+          <span class="blog-also-new-dot" aria-hidden="true" />
           <span class="blog-also-new-title">{post.data.title}</span>
         </a>
       ))}
@@ -55,16 +51,16 @@ const alsoNewItems = alsoNew.map((post) => ({ post, products: postProducts(post)
 </div>
 
 <style>
-  .blog-featured {
-    border: 1px solid var(--card-border);
-    border-radius: 16px;
-    overflow: hidden;
+  .blog-featured-panel {
     margin-bottom: 3rem;
   }
 
-  .blog-featured-main {
+  .blog-featured {
     display: grid;
     grid-template-columns: 5fr 7fr;
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    overflow: hidden;
     text-decoration: none;
     color: inherit;
   }
@@ -122,7 +118,7 @@ const alsoNewItems = alsoNew.map((post) => ({ post, products: postProducts(post)
     color: var(--sl-color-white);
   }
 
-  .blog-featured-main:hover .blog-featured-title,
+  .blog-featured:hover .blog-featured-title,
   .blog-also-new-item:hover .blog-also-new-title {
     text-decoration: underline;
     text-decoration-color: var(--post-accent, var(--accent-green));
@@ -147,60 +143,47 @@ const alsoNewItems = alsoNew.map((post) => ({ post, products: postProducts(post)
   .blog-also-new {
     display: grid;
     grid-template-columns: auto repeat(var(--also-new-count), minmax(0, 1fr));
-    border-top: 1px solid var(--border);
+    align-items: baseline;
+    gap: 0.6rem 2rem;
+    margin-top: 1.1rem;
+    padding-inline: 0.25rem;
   }
 
   .blog-also-new-label {
-    display: flex;
-    align-items: center;
     margin: 0;
-    padding: 1rem 1.5rem;
     font-family: var(--sl-font-mono);
     font-size: 0.72rem;
     letter-spacing: 0.14em;
     text-transform: uppercase;
     color: var(--sl-color-gray-3);
-    border-inline-end: 1px solid var(--border);
   }
 
   .blog-also-new-item {
     display: flex;
-    flex-direction: column;
-    gap: 0.2rem;
-    padding: 1rem 1.25rem;
-    text-decoration: none;
-    color: inherit;
-    border-inline-end: 1px solid var(--border);
-  }
-
-  .blog-also-new-item:last-child {
-    border-inline-end: 0;
-  }
-
-  .blog-also-new-meta {
-    display: flex;
-    flex-wrap: wrap;
     align-items: baseline;
-    gap: 0.15rem 0.6rem;
+    gap: 0.55rem;
     font-family: var(--sl-font);
-    font-size: 0.8rem;
-    color: var(--sl-color-gray-3);
-  }
-
-  .blog-also-new-title {
-    font-family: var(--sl-font-mono);
-    font-size: 0.88rem;
-    font-weight: 600;
-    line-height: 1.35;
+    font-size: 0.95rem;
+    line-height: 1.4;
+    text-decoration: none;
     color: var(--sl-color-white);
   }
 
+  .blog-also-new-dot {
+    width: 8px;
+    height: 8px;
+    flex: none;
+    border-radius: 50%;
+    background: var(--post-accent, var(--accent-green));
+    transform: translateY(-1px);
+  }
+
   @media (max-width: 49.9375rem) {
-    .blog-featured {
+    .blog-featured-panel {
       margin-bottom: 2rem;
     }
 
-    .blog-featured-main {
+    .blog-featured {
       grid-template-columns: 1fr;
     }
 
@@ -223,22 +206,6 @@ const alsoNewItems = alsoNew.map((post) => ({ post, products: postProducts(post)
 
     .blog-also-new {
       grid-template-columns: 1fr;
-    }
-
-    .blog-also-new-label {
-      padding: 0.6rem 1.1rem;
-      border-inline-end: 0;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .blog-also-new-item {
-      padding: 0.75rem 1.1rem;
-      border-inline-end: 0;
-      border-bottom: 1px solid var(--border);
-    }
-
-    .blog-also-new-item:last-child {
-      border-bottom: 0;
     }
   }
 </style>
