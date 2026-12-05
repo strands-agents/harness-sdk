@@ -112,6 +112,10 @@ import { A2AAgent } from '@strands-agents/sdk/a2a'
 `A2AAgent::new` takes the base URL of the remote agent, or an `A2AAgentConfig`.
 `invoke` is async and returns an `AgentResult` whose text is the remote agent's answer.
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:basic_usage"
+```
+
 </Tab>
 </Tabs>
 
@@ -249,7 +253,12 @@ asyncio.run(main())
 
 `stream` returns a stream of `A2AStreamEvent` items: an `A2AStreamUpdate` for each
 protocol event (a message, a task, a task status update or an artifact update), then
-one `A2AResult` carrying the final `AgentResult`.
+one `A2AResult` carrying the final `AgentResult`. Reading the stream uses `StreamExt`
+from the `futures` crate (`cargo add futures`).
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:streaming"
+```
 
 </Tab>
 </Tabs>
@@ -286,6 +295,10 @@ The agent card is fetched and cached internally on the first `invoke()` or `stre
 `get_agent_card` connects on the first call and returns the cached `AgentCard`. Once
 connected, `name()` and `description()` fall back to the card's values when the
 configuration does not set them.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:agent_card"
+```
 
 </Tab>
 </Tabs>
@@ -338,6 +351,10 @@ receive the answer. Only the endpoints listed in `allowed_endpoints` are reachab
 call to any other endpoint is refused before a connection is made. Each entry is a URL
 or an `A2AAgentConfig`, so one endpoint can carry its own headers. See
 [A2A Client](../tools/vended-tools/a2a-client.mdx) for the tool's input.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:as_tool"
+```
 
 </Tab>
 </Tabs>
@@ -424,6 +441,18 @@ JSON at `AGENT_CARD_PATH` (`/.well-known/agent-card.json`) and pass the body of 
 `format_sse_event`. Set `http_url` to the URL clients reach; the card's `url` is empty
 otherwise.
 
+This server mounts the handler in Axum and runs on Tokio:
+
+```bash
+cargo add strands --features a2a
+cargo add axum futures
+cargo add tokio --features macros,net,rt-multi-thread
+```
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:basic_server"
+```
+
 </Tab>
 </Tabs>
 
@@ -471,7 +500,11 @@ import { A2AExpressServer } from '@strands-agents/sdk/a2a/express'
 The agent factory is required, and the single-agent mode is not available. A factory
 is any `Fn(&str) -> strands::Result<Agent>` that takes the context id. The server calls
 it once at construction, with a placeholder context id, to read the card's
-description.
+description. Serve the returned server as in [Basic Server Setup](#basic-server-setup).
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/agent-to-agent.rs:factory_server"
+```
 
 </Tab>
 </Tabs>

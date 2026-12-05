@@ -93,6 +93,10 @@ There is no single-agent option. The server opens no socket, so it has no host o
 bind a listener in your HTTP framework and set `http_url` to the address clients reach.
 The card advertises `protocolVersion` `0.2.0` and the streaming capability.
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:server_config"
+```
+
 </Tab>
 </Tabs>
 
@@ -163,6 +167,13 @@ to `handle_json_rpc`, which takes every JSON-RPC method on one URL. A
 item framed by `format_sse_event`. Middleware, authentication and shutdown belong to
 your framework. `A2AServer` is cheap to clone, and clones share the executor, the task
 store and the card.
+
+This app adds a health route beside the A2A routes. It uses Axum, `futures` and Tokio
+(`cargo add axum futures` and `cargo add tokio --features macros,net,rt-multi-thread`):
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:axum_router"
+```
 
 The handler follows the A2A 0.3 request handler of the other SDKs, with these
 differences:
@@ -250,6 +261,10 @@ as `task_store`. The trait has two async methods: `save` replaces any task with 
 same id, and `load` returns the task with an id, if any. The default
 `InMemoryTaskStore` never evicts tasks.
 
+```rust
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:task_store"
+```
+
 </Tab>
 </Tabs>
 
@@ -313,7 +328,12 @@ app.listen(9000)
 
 Set `http_url` to the public URL of the agent, path included, and route the handler
 under that path in your HTTP framework. When a load balancer strips the prefix, route
-the handler at the root and keep the public path in `http_url`.
+the handler at the root and keep the public path in `http_url`. This router builds on the
+handlers from the Axum example above:
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/a2a-server-configuration.rs:path_mounting"
+```
 
 </Tab>
 </Tabs>
