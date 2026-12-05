@@ -16,10 +16,11 @@ import {
 } from '../../util/blog'
 import {
   blogProductMeta,
-  groupLabel,
+  headingsBefore,
   monthKey,
   orderProductKeys,
   postCountLabel,
+  recentMonthsFrom,
   splitFeatured,
   summarizeNames,
 } from '../../util/blog-index'
@@ -30,7 +31,7 @@ const posts = await getPublishedPosts()
 const { featured, alsoNew } = splitFeatured(posts, (post) => post.data.date)
 const inFeatured = new Set([featured, ...alsoNew])
 const featuredAuthors = featured ? await resolveAuthors(featured.data.authors) : []
-const latestYear = featured ? monthKey(featured.data.date).slice(0, 4) : ''
+const recentFrom = featured ? recentMonthsFrom(monthKey(featured.data.date)) : ''
 
 const pills = orderProductKeys(
   posts.flatMap((post) => post.data.product),
@@ -45,7 +46,6 @@ const entries = await Promise.all(
       post,
       authors,
       month: monthKey(post.data.date),
-      year: monthKey(post.data.date).slice(0, 4),
       inFeatured: inFeatured.has(post),
       productKeys: productMeta.map((product) => product.key).join(' '),
       search: [
@@ -53,6 +53,7 @@ const entries = await Promise.all(
         post.data.description,
         ...authors.map((author) => author.data.name),
         ...productMeta.flatMap((product) => [product.label, product.slug]),
+        ...post.data.tags,
       ]
         .join(' ')
         .toLowerCase(),
@@ -60,20 +61,11 @@ const entries = await Promise.all(
   })
 )
 
-// Headings count only the posts listed below them in the default view.
-const listed = entries.filter((entry) => !entry.inFeatured)
-const countOf = (matches: (entry: (typeof entries)[number]) => boolean) => listed.filter(matches).length
-
-const rows = entries.map((entry, index) => {
-  const previous = entries[index - 1]
-  return {
-    ...entry,
-    startsYear: previous?.year !== entry.year,
-    startsMonth: entry.year === latestYear && previous?.month !== entry.month,
-    yearCount: countOf((other) => other.year === entry.year),
-    monthCount: countOf((other) => other.month === entry.month),
-  }
-})
+const headings = headingsBefore(
+  entries.map((entry) => ({ month: entry.month, listed: !entry.inFeatured })),
+  recentFrom
+)
+const rows = entries.map((entry, index) => ({ ...entry, headings: headings[index] ?? [] }))
 
 const stories = await Promise.all(
   (await getPostsByTag(CUSTOMER_STORY_TAG)).slice(0, 3).map(async (post) => ({
@@ -88,7 +80,7 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
 ---
 
 <BlogLayout title="Blog" description="News and updates from the Strands Agents team." extraHead={[noScriptStyle]}>
-  <div class="blog-index not-content" data-blog-index data-blog-mode="default" data-latest-year={latestYear}>
+  <div class="blog-index not-content" data-blog-index data-blog-mode="default" data-recent-from={recentFrom}>
     <header class="blog-index-header">
       <h1>Blog</h1>
       <div class="blog-tools">
@@ -124,24 +116,17 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
       <div class="blog-list">
         {rows.map((row) => (
           <>
-            {row.startsYear && (
+            {row.headings.map((heading) => (
               <h2
                 class="blog-group-heading"
-                data-blog-heading="year"
-                data-group={row.year}
-                data-latest={row.year === latestYear || undefined}
-                hidden={row.yearCount === 0}
+                data-blog-heading={heading.kind}
+                data-group={heading.group}
+                hidden={heading.kind !== 'year' && heading.count === 0}
               >
-                {row.year}{' '}
-                <span data-blog-heading-count>{postCountLabel(row.yearCount)}</span>
+                {heading.label}{' '}
+                <span data-blog-heading-count>{postCountLabel(heading.count)}</span>
               </h2>
-            )}
-            {row.startsMonth && (
-              <h2 class="blog-group-heading" data-blog-heading="month" data-group={row.month} hidden={row.monthCount === 0}>
-                {groupLabel(row.month)}{' '}
-                <span data-blog-heading-count>{postCountLabel(row.monthCount)}</span>
-              </h2>
-            )}
+            ))}
             <div
               data-blog-card
               data-products={row.productKeys}
@@ -362,8 +347,8 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
     color: var(--sl-color-gray-3);
   }
 
-  /* The latest year is headed by its months in the default view. */
-  [data-blog-mode='default'] [data-blog-heading='year'][data-latest],
+  /* Year headings belong to filtered views; the default view uses month and older headings. */
+  [data-blog-mode='default'] [data-blog-heading='year'],
   [data-blog-mode='default'] [data-in-featured] {
     display: none;
   }
@@ -551,7 +536,7 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
   type Mode = 'default' | 'filtered' | 'search'
 
   const root = document.querySelector<HTMLElement>('[data-blog-index]')
-  const latestYear = root?.dataset.latestYear ?? ''
+  const recentFrom = root?.dataset.recentFrom ?? ''
   const cards = Array.from(document.querySelectorAll<HTMLElement>('[data-blog-card]'))
   const headings = Array.from(document.querySelectorAll<HTMLElement>('[data-blog-heading]'))
   const pills = Array.from(document.querySelectorAll<HTMLElement>('[data-blog-product]'))
@@ -591,20 +576,24 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
 
   function visibleCount(current: Mode, matching: HTMLElement[]): number {
     if (current === 'search') return Math.min(target, matching.length)
-    const keys = matching.map((card) => groupKey(card.dataset.month ?? '', latestYear, current === 'filtered'))
+    const keys = matching.map((card) => groupKey(card.dataset.month ?? '', recentFrom, current === 'filtered'))
     return pageEnd(keys, target)
   }
 
   function headingApplies(heading: HTMLElement, current: Mode): boolean {
     if (current === 'search') return false
-    if (heading.dataset.blogHeading === 'month') return current === 'default'
-    return current === 'filtered' || heading.dataset.group !== latestYear
+    return (heading.dataset.blogHeading === 'year') === (current === 'filtered')
+  }
+
+  function headingCovers(heading: HTMLElement, card: HTMLElement): boolean {
+    const month = card.dataset.month ?? ''
+    if (!month.startsWith(heading.dataset.group ?? '')) return false
+    return heading.dataset.blogHeading !== 'older' || month < recentFrom
   }
 
   function updateHeadings(current: Mode, matching: HTMLElement[], visible: Set<HTMLElement>) {
     for (const heading of headings) {
-      const group = heading.dataset.group ?? ''
-      const inGroup = matching.filter((card) => (card.dataset.month ?? '').startsWith(group))
+      const inGroup = matching.filter((card) => headingCovers(heading, card))
       heading.hidden = !inGroup.some((card) => visible.has(card)) || !headingApplies(heading, current)
       const label = heading.querySelector('[data-blog-heading-count]')
       if (label) label.textContent = postCountLabel(inGroup.length)

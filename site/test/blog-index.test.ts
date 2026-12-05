@@ -2,8 +2,10 @@ import { describe, it, expect } from 'vitest'
 import {
   splitFeatured,
   monthKey,
+  recentMonthsFrom,
   groupKey,
   groupLabel,
+  headingsBefore,
   pageEnd,
   summarizeNames,
   postCountLabel,
@@ -47,15 +49,68 @@ describe('grouping', () => {
     expect(monthKey(new Date('2026-12-01T00:00:00Z'))).toBe('2026-12')
   })
 
-  it('groups the latest year by month and earlier years by year', () => {
-    expect(groupKey('2026-11', '2026', false)).toBe('2026-11')
-    expect(groupKey('2025-12', '2026', false)).toBe('2025')
-    expect(groupKey('2026-11', '2026', true)).toBe('2026')
+  it('starts the recent window eleven months before the newest month', () => {
+    expect(recentMonthsFrom('2026-12')).toBe('2026-01')
+    expect(recentMonthsFrom('2027-01')).toBe('2026-02')
+    expect(recentMonthsFrom('2027-06')).toBe('2026-07')
+  })
+
+  it('groups recent months by month and older posts by year', () => {
+    expect(groupKey('2026-11', '2026-01', false)).toBe('2026-11')
+    expect(groupKey('2025-12', '2026-01', false)).toBe('2025')
+    expect(groupKey('2026-11', '2026-01', true)).toBe('2026')
+  })
+
+  it('keeps month groups for the previous year after a January post', () => {
+    expect(groupKey('2026-11', '2026-02', false)).toBe('2026-11')
+    expect(groupKey('2026-01', '2026-02', false)).toBe('2026')
   })
 
   it('labels month and year keys', () => {
     expect(groupLabel('2026-11')).toBe('November 2026')
     expect(groupLabel('2025')).toBe('2025')
+  })
+})
+
+describe('headingsBefore', () => {
+  const post = (month: string, listed = true) => ({ month, listed })
+  const summary = (headings: ReturnType<typeof headingsBefore>) =>
+    headings.map((group) => group.map((heading) => `${heading.kind}:${heading.label}:${heading.count}`))
+
+  it('heads recent posts by month and older years by year', () => {
+    const posts = [
+      post('2026-12', false),
+      post('2026-11'),
+      post('2026-11'),
+      post('2026-10'),
+      post('2025-12'),
+      post('2025-09'),
+    ]
+
+    expect(summary(headingsBefore(posts, '2026-01'))).toEqual([
+      ['year:2026:4', 'month:December 2026:0'],
+      ['month:November 2026:2'],
+      [],
+      ['month:October 2026:1'],
+      ['year:2025:2', 'older:2025:2'],
+      [],
+    ])
+  })
+
+  it('labels the part of a year that fell out of the recent window', () => {
+    const posts = [post('2027-01', false), post('2026-12'), post('2026-02'), post('2026-01'), post('2025-11')]
+
+    expect(summary(headingsBefore(posts, '2026-02'))).toEqual([
+      ['year:2027:1', 'month:January 2027:0'],
+      ['year:2026:3', 'month:December 2026:1'],
+      ['month:February 2026:1'],
+      ['older:Earlier in 2026:1'],
+      ['year:2025:1', 'older:2025:1'],
+    ])
+  })
+
+  it('returns nothing for no posts', () => {
+    expect(headingsBefore([], '2026-01')).toEqual([])
   })
 })
 
