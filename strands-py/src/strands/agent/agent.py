@@ -2347,20 +2347,33 @@ class Agent(AgentBase, LocalAgent):
             self._background_tasks.load_state()
 
     def _redact_last_user_message(self, redact_message: str) -> None:
-        """Redact the last user message in history and in the session.
+        """Redact the last user turn in history and in the session.
+
+        Redacts the entire contiguous run of trailing user-role messages so that
+        an injected message (such as an intervention ``Guide`` or structured-output
+        prompt) does not absorb the redaction and leave the blocked user prompt
+        unredacted.
 
         Args:
             redact_message: redact message to be replaced
         """
-        # Session managers and hooks may append other messages after the user turn.
-        last_user_message = next((message for message in reversed(self.messages) if message["role"] == "user"), None)
-        if last_user_message is None:
+        last_user_idx = next(
+            (idx for idx in range(len(self.messages) - 1, -1, -1) if self.messages[idx]["role"] == "user"),
+            None,
+        )
+        if last_user_idx is None:
             logger.warning("no user message found to redact | guardrail redaction skipped")
             return
 
-        last_user_message["content"] = self._redact_user_content(last_user_message["content"], redact_message)
+        first_user_idx = last_user_idx
+        while first_user_idx > 0 and self.messages[first_user_idx - 1]["role"] == "user":
+            first_user_idx -= 1
+
+        user_messages = self.messages[first_user_idx : last_user_idx + 1]
+        for message in user_messages:
+            message["content"] = self._redact_user_content(message["content"], redact_message)
         if self._session_manager:
-            self._session_manager.redact_latest_message(last_user_message, self)
+            self._session_manager.redact_latest_message(user_messages[0], self)
 
     def _redact_user_content(self, content: list[ContentBlock], redact_message: str) -> list[ContentBlock]:
         """Redact user content preserving toolResult blocks.
