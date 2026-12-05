@@ -37,17 +37,19 @@ pub enum NodeTimeout {
 }
 
 /// What an orchestrator passes a node for one execution (`NodeInputOptions`).
-#[derive(Debug, Clone, Default)]
+#[derive(Debug, Clone, Default, bon::Builder)]
 pub struct NodeInputOptions {
     /// The structured output schema of this execution, overriding the agent's
     /// (`structuredOutputSchema`); a swarm sets its handoff schema here.
     pub structured_output_schema: Option<JsonSchema>,
     /// The run's invocation state, shared by every node.
+    #[builder(default)]
     pub invocation_state: InvocationState,
     /// Cancels the node: the orchestrator's timeouts and the caller's signal. Cooperative.
     pub cancel_signal: Option<CancelSignal>,
     /// Buffer the agent's printer output and write it when the node finishes, so parallel
     /// siblings do not interleave on stdout.
+    #[builder(default)]
     pub buffer_output: bool,
     /// The request the node runs in.
     pub invocation_context: Option<InvocationContext>,
@@ -189,14 +191,16 @@ pub(crate) async fn run_node(
 }
 
 /// Options for an [`AgentNode`] (`AgentNodeOptions`).
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, bon::Builder)]
 pub struct AgentNodeOptions {
     /// The node's wall-clock ceiling, overriding the orchestrator's node timeout. Cancellation is
     /// cooperative: a tool that neither checks its cancel signal nor forwards it can run past it.
+    #[builder(default)]
     pub timeout: NodeTimeout,
     /// Keep the agent's messages and state across executions (`preserveContext`). By default the
     /// agent is snapshotted before each execution and restored after, so a revisited node starts
     /// from the same state.
+    #[builder(default)]
     pub preserve_context: bool,
 }
 
