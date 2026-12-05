@@ -8,6 +8,7 @@ import type { DetectedProviderEnvironment } from './environment.js'
 
 const CLAUDE_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const OPENAI_EFFORTS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh'] as const
+const OPENAI_NO_NONE_MINIMAL_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const GOOGLE_EFFORTS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const
 // Per-model levels by provider; mirrors MODEL_LEVELS in harness-ts src/models.ts.
@@ -18,6 +19,11 @@ const MODEL_EFFORTS: Record<string, [string, readonly string[]][]> = {
     ['gemini-3.5-flash', GOOGLE_MINIMAL_EFFORTS],
     ['gemini-3-flash-preview', GOOGLE_MINIMAL_EFFORTS],
     ['gemini-robotics-er-2-preview', GOOGLE_MINIMAL_EFFORTS],
+  ],
+  openai: [
+    ['gpt-6-astra', OPENAI_NO_NONE_MINIMAL_EFFORTS],
+    ['gpt-6.1-sol', OPENAI_NO_NONE_MINIMAL_EFFORTS],
+    ['gpt-6.2-', OPENAI_NO_NONE_MINIMAL_EFFORTS],
   ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }

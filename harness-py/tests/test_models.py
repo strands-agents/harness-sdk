@@ -543,6 +543,16 @@ def test_google_auto_maps_to_high_thinking_level():
         ("bedrock-mantle/google.gemma-4-31b", "auto", "high"),
         ("bedrock-mantle/google.gemma-4-31b", "off", "none"),
         ("bedrock-mantle/google.gemma-4-31b", "low", "Supported levels: high"),
+        ("openai/gpt-6-astra", "max", "max"),
+        ("openai/gpt-6-astra-healthcare", "max", "max"),
+        ("openai/gpt-6.1-sol", "max", "max"),
+        ("openai/gpt-6.1-sol-healthcare", "max", "max"),
+        ("openai/gpt-6.2-sol", "max", "max"),
+        ("openai/gpt-6.2-sol-healthcare", "max", "max"),
+        ("openai/gpt-6.2-astra-healthcare", "max", "max"),
+        ("openai/gpt-6-astra", "minimal", "Supported levels: low, medium, high, xhigh, max"),
+        ("openai/gpt-6.1-sol-healthcare", "minimal", "Supported levels: low, medium, high, xhigh, max"),
+        ("openai/gpt-6.2-sol-healthcare", "minimal", "Supported levels: low, medium, high, xhigh, max"),
     ],
 )
 def test_per_model_levels(model, effort, expected):
@@ -553,10 +563,26 @@ def test_per_model_levels(model, effort, expected):
     params = resolve(model, effort=effort).config["params"]
     sent = (
         params["reasoning"]["effort"]
-        if model.startswith("bedrock-mantle/")
+        if model.startswith(("bedrock-mantle/", "openai/"))
         else params["thinking_config"]["thinking_level"]
     )
     assert sent == expected
+
+
+@pytest.mark.parametrize(
+    "spec",
+    [
+        "openai/gpt-6-astra",
+        "openai/gpt-6-astra-healthcare",
+        "openai/gpt-6.1-sol",
+        "openai/gpt-6.1-sol-healthcare",
+        "openai/gpt-6.2-sol",
+        "openai/gpt-6.2-sol-healthcare",
+        "openai/gpt-6.2-astra-healthcare",
+    ],
+)
+def test_openai_gpt_6_and_healthcare_effort_off_drops_reasoning(spec):
+    assert "params" not in resolve(spec, effort="off").config
 
 
 def test_google_uses_model_id_directly():

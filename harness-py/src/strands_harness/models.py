@@ -98,6 +98,8 @@ _BEDROCK_WEB_FETCH_FAMILY_MODELS = {
 # provider's set so an unsupported level fails here rather than as a request error.
 _ANTHROPIC_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _OPENAI_LEVELS = ("minimal", "low", "medium", "high", "xhigh", "none")
+# OpenAI rejects none and minimal on GPT-6 Astra, GPT-6.1 Sol, GPT-6.2, and their healthcare variants, and accepts max.
+_OPENAI_NO_NONE_MINIMAL_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _BEDROCK_GPT_LEVELS = ("none", "low", "medium", "high", "xhigh", "max")
 # Converse rejects max on GPT-5.4/5.5 and none on GPT-6 Astra/6.1 Sol.
 _BEDROCK_GPT_NO_MAX_LEVELS = ("none", "low", "medium", "high", "xhigh")
@@ -118,6 +120,11 @@ _MODEL_LEVELS = {
         ("gemini-3.5-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3-flash-preview", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-robotics-er-2-preview", _GOOGLE_MINIMAL_LEVELS),
+    ),
+    "openai": (
+        ("gpt-6-astra", _OPENAI_NO_NONE_MINIMAL_LEVELS),
+        ("gpt-6.1-sol", _OPENAI_NO_NONE_MINIMAL_LEVELS),
+        ("gpt-6.2-", _OPENAI_NO_NONE_MINIMAL_LEVELS),
     ),
     "bedrock-mantle": (("google.gemma-4-", ("none", "high")),),
 }
