@@ -175,7 +175,7 @@ describe('MCP Integration', () => {
       expect(vi.mocked(Client).mock.calls.at(-1)![1]).not.toHaveProperty('listMaxPages')
     })
 
-    it('injects trace context into tool arguments when active span exists', async () => {
+    it('injects trace context into params._meta without modifying tool arguments when active span exists', async () => {
       mockActiveSpan()
       const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client })
       sdkClientMock.callTool.mockResolvedValue({ content: [] })
@@ -183,40 +183,47 @@ describe('MCP Integration', () => {
       await client.callTool(tool, { op: 'add' })
 
       const callArgs = sdkClientMock.callTool.mock.calls[0]![0]
-      expect(callArgs.arguments).toStrictEqual({
-        op: 'add',
+      expect(callArgs).toStrictEqual({
+        name: 'calc',
+        arguments: { op: 'add' },
         _meta: { traceparent: '00-1234567890abcdef1234567890abcdef-1234567890abcdef-01' },
       })
     })
 
-    it('merges trace context with existing _meta field', async () => {
-      mockActiveSpan()
-      const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client })
-      sdkClientMock.callTool.mockResolvedValue({ content: [] })
-
-      await client.callTool(tool, { op: 'add', _meta: { progressToken: 'tok-1' } })
-
-      const callArgs = sdkClientMock.callTool.mock.calls[0]![0]
-      expect(callArgs.arguments).toStrictEqual({
-        op: 'add',
-        _meta: {
-          progressToken: 'tok-1',
-          traceparent: '00-1234567890abcdef1234567890abcdef-1234567890abcdef-01',
-        },
-      })
-    })
-
-    it('passes args unchanged when no active span exists', async () => {
+    it('omits _meta when propagator injects no headers', async () => {
+      const mockSpan = {
+        spanContext: () =>
+          ({
+            traceId: '1234567890abcdef1234567890abcdef',
+            spanId: '1234567890abcdef',
+            traceFlags: TraceFlags.SAMPLED,
+          }) as SpanContext,
+      }
+      vi.spyOn(trace, 'getSpan').mockReturnValue(mockSpan as unknown as ReturnType<typeof trace.getSpan>)
+      vi.spyOn(propagation, 'inject').mockImplementation(() => {})
       const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client })
       sdkClientMock.callTool.mockResolvedValue({ content: [] })
 
       await client.callTool(tool, { op: 'add' })
 
       const callArgs = sdkClientMock.callTool.mock.calls[0]![0]
-      expect(callArgs.arguments).toStrictEqual({ op: 'add' })
+      expect(callArgs).toStrictEqual({
+        name: 'calc',
+        arguments: { op: 'add' },
+      })
     })
 
-    it('passes args unchanged when span has empty trace ID', async () => {
+    it('passes args unchanged and omits _meta when no active span exists', async () => {
+      const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client })
+      sdkClientMock.callTool.mockResolvedValue({ content: [] })
+
+      await client.callTool(tool, { op: 'add' })
+
+      const callArgs = sdkClientMock.callTool.mock.calls[0]![0]
+      expect(callArgs).toStrictEqual({ name: 'calc', arguments: { op: 'add' } })
+    })
+
+    it('passes args unchanged and omits _meta when span has empty trace ID', async () => {
       mockActiveSpan('', TraceFlags.NONE)
       const tool = new McpTool({ name: 'calc', description: '', inputSchema: {}, client })
       sdkClientMock.callTool.mockResolvedValue({ content: [] })
@@ -224,10 +231,10 @@ describe('MCP Integration', () => {
       await client.callTool(tool, { op: 'add' })
 
       const callArgs = sdkClientMock.callTool.mock.calls[0]![0]
-      expect(callArgs.arguments).toStrictEqual({ op: 'add' })
+      expect(callArgs).toStrictEqual({ name: 'calc', arguments: { op: 'add' } })
     })
 
-    it('passes args unchanged when context injection fails', async () => {
+    it('passes args unchanged and omits _meta when context injection fails', async () => {
       vi.spyOn(context, 'active').mockImplementation(() => {
         throw new Error('Context error')
       })
@@ -237,7 +244,7 @@ describe('MCP Integration', () => {
       await client.callTool(tool, { op: 'add' })
 
       const callArgs = sdkClientMock.callTool.mock.calls[0]![0]
-      expect(callArgs.arguments).toStrictEqual({ op: 'add' })
+      expect(callArgs).toStrictEqual({ name: 'calc', arguments: { op: 'add' } })
     })
 
     it('skips trace context injection when disableMcpInstrumentation is true', async () => {
@@ -255,7 +262,7 @@ describe('MCP Integration', () => {
       await noInstrClient.callTool(tool, { op: 'add' })
 
       const callArgs = noInstrSdkMock.callTool.mock.calls[0]![0]
-      expect(callArgs.arguments).toStrictEqual({ op: 'add' })
+      expect(callArgs).toStrictEqual({ name: 'calc', arguments: { op: 'add' } })
     })
 
     it('manages connection state lazily', async () => {

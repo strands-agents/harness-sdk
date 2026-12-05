@@ -1102,11 +1102,12 @@ export class McpClient {
         `MCP Protocol Error: Tool arguments must be a JSON Object (named parameters). Received: ${Array.isArray(args) ? 'Array' : typeof args}`
       )
     }
-    // Inject OpenTelemetry trace context into tool arguments for distributed tracing
-    const enhancedArgs = this._disableMcpInstrumentation ? args : injectTraceContext(args)
+    // Inject OpenTelemetry trace context into request _meta for distributed tracing
+    const meta = this._disableMcpInstrumentation ? undefined : injectTraceContext()
     return {
       name: this._serverToolNames.get(tool) ?? tool.name,
-      arguments: enhancedArgs as Record<string, unknown>,
+      arguments: args as Record<string, unknown>,
+      ...(meta !== undefined && { _meta: meta }),
     }
   }
 
@@ -1133,6 +1134,7 @@ export class McpClient {
       signal: operation.signal,
       requestTimeoutMs: remainingTime(operation.deadline, requestTimeoutMs),
       resetTimeoutOnProgress: true,
+      ...(params._meta !== undefined && { metadata: params._meta as Record<string, JsonValue> }),
       ...(!isBrowserRuntime() && { headers: buildMcpParamHeaders(definition.inputSchema, params.arguments ?? {}) }),
     })
     try {
@@ -1657,37 +1659,27 @@ interface ContextCarrier {
 }
 
 /**
- * Injects OpenTelemetry trace context into MCP tool call arguments.
- * Returns the args with a `_meta` field containing W3C traceparent headers.
- * If no active span exists or injection fails, returns the original args unchanged.
+ * Injects OpenTelemetry trace context into MCP request metadata (`_meta`).
+ * Returns a metadata object containing W3C trace context headers, or `undefined`
+ * if no active span exists, no headers are injected, or injection fails.
  *
- * @param args - The tool call arguments (must be a non-null object)
- * @returns The args with trace context injected, or the original args on failure
+ * @returns Request `_meta` entries for distributed tracing, or `undefined`
  */
-function injectTraceContext(args: JSONValue): JSONValue {
+function injectTraceContext(): Record<string, unknown> | undefined {
   try {
     const currentContext = context.active()
     const currentSpan = trace.getSpan(currentContext)
 
     if (!currentSpan || !currentSpan.spanContext().traceId) {
-      return args
+      return undefined
     }
 
     const carrier: ContextCarrier = {}
     propagation.inject(currentContext, carrier)
 
-    const existingMeta = (args as Record<string, unknown>)._meta
-    const mergedMeta =
-      existingMeta && typeof existingMeta === 'object' && !Array.isArray(existingMeta)
-        ? { ...existingMeta, ...carrier }
-        : carrier
-
-    return {
-      ...(args as Record<string, unknown>),
-      _meta: mergedMeta as unknown as JSONValue,
-    }
+    return Object.keys(carrier).length > 0 ? carrier : undefined
   } catch (error) {
-    logger.warn(`error=<${error}> | failed to inject trace context into mcp tool call args`)
-    return args
+    logger.warn(`error=<${error}> | failed to inject trace context into mcp request meta`)
+    return undefined
   }
 }
