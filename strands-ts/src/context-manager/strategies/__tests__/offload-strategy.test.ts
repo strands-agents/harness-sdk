@@ -1084,12 +1084,14 @@ function resultMethods(messages: Message[]): (string | undefined)[] {
 
 describe('parseCondition', () => {
   const EXPECTED_FORMS = {
-    contextUtilization: 'a "N%" string up to "100%" or a whole token count of at least 1000',
+    contextUtilization: 'a number above 0 up to 1, a "N%" string up to "100%", or a whole token count of at least 1000',
     preserveRecent: 'a "N%" string below "100%" or a whole message count',
   }
 
   it.each([
     ['contextUtilization', '70%', { value: 70, isShare: true }],
+    ['contextUtilization', 0.7, { value: 70, isShare: true }],
+    ['contextUtilization', 1, { value: 100, isShare: true }],
     ['contextUtilization', 50_000, { value: 50_000, isShare: false }],
     ['contextUtilization', 1000, { value: 1000, isShare: false }],
     ['blockThreshold', 2500, { value: 2500, isShare: false }],
@@ -1102,9 +1104,10 @@ describe('parseCondition', () => {
 
   it.each([
     ['contextUtilization', 0, '0'],
-    ['contextUtilization', 0.5, '0.5'],
-    ['contextUtilization', 1, '1'],
+    ['contextUtilization', -0.5, '-0.5'],
     ['contextUtilization', 1.5, '1.5'],
+    ['contextUtilization', Number.NaN, 'NaN'],
+    ['contextUtilization', Number.POSITIVE_INFINITY, 'Infinity'],
     ['contextUtilization', '101%', '"101%"'],
     ['contextUtilization', '70', '"70"'],
     ['blockThreshold', -1, '-1'],
@@ -1119,9 +1122,8 @@ describe('parseCondition', () => {
   })
 
   it.each([
-    ['contextUtilization', 80, '; for 80%, write "80%"'],
-    ['contextUtilization', 0.8, '; for 80%, write "80%"'],
-    ['contextUtilization', 1, '; for 100%, write "100%"'],
+    ['contextUtilization', 80, '; for 80%, write 0.8 or "80%"'],
+    ['contextUtilization', 1.5, ''],
     ['contextUtilization', 999, ''],
     ['preserveRecent', 0.07, '; for 7%, write "7%"'],
   ] as const)('rejects %s=%s and suggests a percent when it reads as one', (name, raw, hint) => {
@@ -1141,6 +1143,10 @@ describe('condition resolution', () => {
   it.each([
     [{ contextUtilization: '70%' }, undefined, 0.7, true],
     [{ contextUtilization: '70%' }, undefined, 0.69, false],
+    [{ contextUtilization: 0.7 }, undefined, 0.7, true],
+    [{ contextUtilization: 0.7 }, undefined, 0.69, false],
+    [{ contextUtilization: 1 }, undefined, 1.0, true],
+    [{ contextUtilization: 1 }, undefined, 0.99, false],
     [{ contextUtilization: 50_000 }, 100_000, 0.5, true],
     [{ contextUtilization: 50_000 }, 100_000, 0.49, false],
   ] as [OffloadConditions, number | undefined, number, boolean][])(
