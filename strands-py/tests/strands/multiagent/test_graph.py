@@ -3160,6 +3160,52 @@ class TestInvocationStatePropagation:
         input_text = " ".join(str(block) for block in node_input)
         assert "result from A" in input_text
 
+    # Guards against the "Original Task:" prefix on child node input (#6747)
+    @pytest.mark.parametrize(
+        "task, exp_prefix",
+        [
+            (
+                [{"text": "Document to analyze"}, {"cachePoint": {"type": "default"}}],
+                [{"text": "Document to analyze"}, {"cachePoint": {"type": "default"}}],
+            ),
+            ("Document to analyze", [{"text": "Document to analyze"}]),
+        ],
+    )
+    def test_build_node_input_child_keeps_original_task(self, task, exp_prefix):
+        """Verify a child node input starts with the exact task blocks, no label."""
+        node_a = GraphNode(node_id="A", executor=create_mock_agent("A"))
+        node_b = GraphNode(node_id="B", executor=create_mock_agent("B"))
+        node_b.dependencies.add(node_a)
+
+        mock_result = AgentResult(
+            message={"role": "assistant", "content": [{"text": "result from A"}]},
+            stop_reason="end_turn",
+            state={},
+            metrics=Mock(
+                accumulated_usage={"inputTokens": 10, "outputTokens": 20, "totalTokens": 30},
+                accumulated_metrics={"latencyMs": 100.0},
+            ),
+        )
+
+        graph = _make_graph(
+            nodes={"A": node_a, "B": node_b},
+            edges={GraphEdge(from_node=node_a, to_node=node_b)},
+            state=GraphState(
+                task=task,
+                completed_nodes={node_a},
+                results={"A": NodeResult(result=mock_result)},
+            ),
+        )
+
+        tru_input = graph._build_node_input(node_b)
+        exp_input = [
+            *exp_prefix,
+            {"text": "\nInputs from previous nodes:"},
+            {"text": "\nFrom A:"},
+            {"text": "  - Agent: result from A\n"},
+        ]
+        assert tru_input == exp_input
+
 
 class TestResumeDeadlockFix:
     """Tests for the _compute_ready_nodes_for_resume deadlock fix with conditional edges."""

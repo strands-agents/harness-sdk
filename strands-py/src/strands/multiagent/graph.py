@@ -1245,7 +1245,7 @@ class Graph(MultiAgentBase):
 
         Example formatted output:
         ```
-        Original Task: Analyze the quarterly sales data and create a summary report
+        Analyze the quarterly sales data and create a summary report
 
         Inputs from previous nodes:
 
@@ -1304,10 +1304,8 @@ class Graph(MultiAgentBase):
 
         # Add original task
         if isinstance(self.state.task, str):
-            node_input.append(ContentBlock(text=f"Original Task: {self.state.task}"))
+            node_input.append(ContentBlock(text=self.state.task))
         else:
-            # Add task content blocks with a prefix
-            node_input.append(ContentBlock(text="Original Task:"))
             node_input.extend(cast(list[ContentBlock], self.state.task))
 
         # Add dependency outputs
