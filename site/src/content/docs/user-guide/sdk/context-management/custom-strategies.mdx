@@ -114,7 +114,7 @@ from strands.context_manager import Offload
 Offload.truncate(
     "tool_results",
     {"preview_tokens": 750},
-).when(threshold=1500)
+).when(block_threshold=1500)
 ```
 
 </Tab>
@@ -351,7 +351,7 @@ Fire eagerly on individual blocks over 2,000 tokens:
 ```python
 from strands.context_manager import Offload
 
-Offload.truncate("tool_results").when(threshold=2000)
+Offload.truncate("tool_results").when(block_threshold=2000)
 ```
 
 </Tab>
