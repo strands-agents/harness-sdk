@@ -595,6 +595,12 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
         /defaultMinConfidence must be in \[0.0, 1.0\]/
       )
     })
+
+    it.each(['', '   '])('rejects an empty or whitespace-only modelId (%j)', (badModelId) => {
+      expect(() => create({ apiKey: 'test-key', modelId: badModelId, fetch: fakeFetch({}) })).toThrow(
+        /modelId must be a non-empty string/
+      )
+    })
   })
 })
 
