@@ -242,6 +242,10 @@ def _suppress_task_exception(task: "asyncio.Task[None]") -> None:
         task.exception()
 
 
+def _is_set(event: threading.Event | None) -> bool:
+    return event is not None and event.is_set()
+
+
 async def _poll_cancel_signal(cancel_signal: threading.Event) -> None:
     """Complete once the cancellation signal is set."""
     # threading.Event has no async notification hook. Poll on this loop rather than running
@@ -1871,7 +1875,8 @@ class BedrockModel(Model):
             system_prompt_content: System prompt content blocks to provide context to the model.
             cancel_signal: Event that aborts an in-flight streaming request. The caller stops
                 receiving events as soon as it is set, and the HTTP response is closed at the next
-                chunk boundary. A non-streaming request (``streaming=False``) is not abortable.
+                chunk boundary. A non-streaming request (``streaming=False``) is not abortable. Closing this
+                generator early closes the HTTP response the same way.
             structured_output_model: Output model the call must produce; the request is then sent with the strongest
                 structured output mechanism the model supports.
             **kwargs: Additional keyword arguments for future extensibility.
@@ -1896,6 +1901,8 @@ class BedrockModel(Model):
         if system_prompt and system_prompt_content is None:
             system_prompt_content = [{"text": system_prompt}]
 
+        # Owned by this call: the caller may clear cancel_signal before the worker reaches its next chunk.
+        stop_reading = threading.Event()
         thread = asyncio.to_thread(
             self._stream,
             callback,
@@ -1906,6 +1913,7 @@ class BedrockModel(Model):
             kwargs.get("dynamic_trailing_blocks", 0),
             cancel_signal,
             structured_output_model,
+            stop_reading,
         )
         task = asyncio.create_task(thread)
         cancel_poll = asyncio.ensure_future(_poll_cancel_signal(cancel_signal)) if cancel_signal else None
@@ -1929,6 +1937,7 @@ class BedrockModel(Model):
             task.add_done_callback(_suppress_task_exception)
             raise
         finally:
+            stop_reading.set()
             if cancel_poll is not None:
                 cancel_poll.cancel()
 
@@ -1942,6 +1951,7 @@ class BedrockModel(Model):
         dynamic_trailing_blocks: int = 0,
         cancel_signal: threading.Event | None = None,
         structured_output_model: type[BaseModel] | None = None,
+        stop_reading: threading.Event | None = None,
     ) -> None:
         """Stream conversation with the Bedrock model.
 
@@ -1959,6 +1969,8 @@ class BedrockModel(Model):
             cancel_signal: Event that stops the transfer at the next chunk boundary.
             structured_output_model: Output model the call must produce; the request is then sent with the
                 strongest structured output mechanism the model supports.
+            stop_reading: Event set once the caller stops consuming; stops the transfer at the next chunk
+                boundary like cancel_signal.
 
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
@@ -2007,7 +2019,7 @@ class BedrockModel(Model):
                 saw_guardrail_trace = False
                 last_stop_reason: str | None = None
                 for chunk in response["stream"]:
-                    if cancel_signal is not None and cancel_signal.is_set():
+                    if _is_set(cancel_signal) or _is_set(stop_reading):
                         # Closing from this thread only: botocore's teardown is not safe against a
                         # read in flight, and this thread is the one reading.
                         response["stream"].close()
