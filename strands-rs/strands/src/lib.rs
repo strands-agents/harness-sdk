@@ -292,7 +292,8 @@ pub use types::{
     GuardImageSource, GuardQualifier, ImageBlock, ImageFormat, ImageSource, InjectedBlock, InterruptParams,
     InterruptResponse, InterruptResponseContent, JsonBlock, JsonObject, JsonValue, Message, MessageMetadata,
     OffloadMethod, Offloaded, ReasoningBlock, ReasoningProviderData, Role, S3Location, SNAPSHOT_SCHEMA_VERSION, Scope,
-    SearchResultLocation, Snapshot, StopReason, SummaryBlock, SystemContentBlock, SystemPrompt, TextBlock, Toggle,
-    ToolChoice, ToolReferenceBlock, ToolResultBlock, ToolResultContent, ToolResultError, ToolResultStatus, ToolSpec,
-    ToolUse, ToolUseBlock, UnknownBlock, UnknownStopReason, VideoBlock, VideoFormat, VideoSource, WebLocation,
+    SearchResultLocation, Snapshot, StopDetails, StopReason, SummaryBlock, SystemContentBlock, SystemPrompt, TextBlock,
+    Toggle, ToolChoice, ToolReferenceBlock, ToolResultBlock, ToolResultContent, ToolResultError, ToolResultStatus,
+    ToolSpec, ToolUse, ToolUseBlock, UnknownBlock, UnknownStopReason, VideoBlock, VideoFormat, VideoSource,
+    WebLocation,
 };

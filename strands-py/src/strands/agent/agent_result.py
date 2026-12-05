@@ -11,8 +11,10 @@ from pydantic import BaseModel
 
 from ..experimental.checkpoint import Checkpoint
 from ..interrupt import Interrupt
+from ..models._stop_details import to_stop_details
 from ..telemetry.metrics import EventLoopMetrics
 from ..types.content import Message
+from ..types.event_loop import StopDetails
 from ..types.session import decode_bytes_values, encode_bytes_values
 from ..types.streaming import StopReason
 
@@ -38,6 +40,9 @@ class AgentResult:
             request, while ``metrics`` covers this agent only. It is live: background work the
             request started still adds to it. Pass it as ``invocation_context`` to a later call
             to continue on the same limits and usage.
+        stop_details: Why the model stopped, when the provider reports more than the stop reason.
+            Set on a ``content_filtered`` (or Anthropic ``refusal``) stop when the provider names the
+            policy that fired.
     """
 
     stop_reason: StopReason
@@ -48,6 +53,7 @@ class AgentResult:
     structured_output: BaseModel | None = None
     checkpoint: Checkpoint | None = None
     invocation_context: "InvocationContext | None" = field(default=None, repr=False, compare=False)
+    stop_details: StopDetails | None = None
 
     @property
     def context_size(self) -> int | None:
@@ -126,6 +132,7 @@ class AgentResult:
             metrics=EventLoopMetrics(),
             state={},
             checkpoint=checkpoint,
+            stop_details=to_stop_details(data.get("stop_details")),
         )
 
     def to_dict(self) -> dict[str, Any]:
@@ -141,5 +148,6 @@ class AgentResult:
             "type": "agent_result",
             "message": encode_bytes_values(self.message),
             "stop_reason": self.stop_reason,
+            **({"stop_details": self.stop_details} if self.stop_details is not None else {}),
             "checkpoint": self.checkpoint.to_dict() if self.checkpoint else None,
         }

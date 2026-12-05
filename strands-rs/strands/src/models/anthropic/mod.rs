@@ -919,7 +919,11 @@ impl Inner {
                     continue;
                 }
                 yield Ok(ModelMetadataEvent::new().with_usage(stream_usage(total)).into());
-                yield Ok(ModelMessageStopEvent::new(state.stop_reason).into());
+                let mut stop = ModelMessageStopEvent::new(state.stop_reason);
+                if let Some(details) = state.stop_details {
+                    stop = stop.with_stop_details(details);
+                }
+                yield Ok(stop.into());
                 return;
             }
         })

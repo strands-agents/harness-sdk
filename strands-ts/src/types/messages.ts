@@ -1070,6 +1070,22 @@ export type StopReason =
   | (string & {}) // Allow any string while preserving autocomplete for known values
 
 /**
+ * Extra detail a provider reports about why the model stopped.
+ *
+ * Providers set it on a `refusal` or `contentFiltered` stop when they name the policy that fired.
+ * Anthropic returns it as `stop_details`; on Amazon Bedrock it arrives through
+ * `additionalModelResponseFields`.
+ */
+export interface StopDetails {
+  /** Kind of detail, for example `refusal`. */
+  type: string
+  /** Policy category that fired, for example `cyber`. `null` when the provider names none. */
+  category?: string | null
+  /** Human-readable explanation. Not stable across releases. `null` when unavailable. */
+  explanation?: string | null
+}
+
+/**
  * Stop reasons for a call that stopped because a limit ({@link InvokeOptions.limits}) was reached.
  *
  * @internal

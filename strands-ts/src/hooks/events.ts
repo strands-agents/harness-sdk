@@ -1,5 +1,5 @@
 import type { LocalAgent, AgentResult, InvocationState, InvokeArgs } from '../types/agent.js'
-import type { ContentBlock, Message, StopReason, ToolResultBlock } from '../types/messages.js'
+import type { ContentBlock, Message, StopDetails, StopReason, ToolResultBlock } from '../types/messages.js'
 import { type Tool, ToolStreamEvent } from '../tools/tool.js'
 import type { JSONValue } from '../types/json.js'
 import type { ModelStreamEvent } from '../models/streaming.js'
@@ -484,6 +484,10 @@ export interface ModelStopData {
    * The reason the model stopped generating.
    */
   readonly stopReason: StopReason
+  /**
+   * Why the model stopped, when the provider reports more than the stop reason.
+   */
+  readonly stopDetails?: StopDetails
   /**
    * Optional redaction info when guardrails blocked input.
    * When present, indicates the last user message was redacted.

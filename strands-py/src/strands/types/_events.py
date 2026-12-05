@@ -15,7 +15,7 @@ from ..interrupt import Interrupt
 from ..telemetry import EventLoopMetrics
 from .citations import Citation
 from .content import Message
-from .event_loop import StopReason
+from .event_loop import StopDetails, StopReason
 from .events import ModelStopReason as ModelStopReason  # re-exported: SDK modules import it from here
 from .events import ToolResultEvent as ToolResultEvent  # re-exported: SDK modules import it from here
 from .events import TypedEvent
@@ -177,6 +177,8 @@ class EventLoopStopEvent(TypedEvent):
         interrupts: Sequence[Interrupt] | None = None,
         structured_output: BaseModel | None = None,
         checkpoint: "Checkpoint | None" = None,
+        *,
+        stop_details: StopDetails | None = None,
     ) -> None:
         """Initialize with the final execution results.
 
@@ -188,10 +190,12 @@ class EventLoopStopEvent(TypedEvent):
             interrupts: Interrupts raised by user during agent execution.
             structured_output: Optional structured output result
             checkpoint: Optional checkpoint when stop_reason == "checkpoint".
+            stop_details: Why the model stopped, when the provider reports more than the stop reason.
         """
         super().__init__(
             {"stop": (stop_reason, message, metrics, request_state, interrupts, structured_output, checkpoint)}
         )
+        self.stop_details = stop_details
 
     @property
     @override

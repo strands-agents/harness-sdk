@@ -67,6 +67,7 @@ export type { JSONSchema, JSONValue } from './types/json.js'
 export type {
   Role,
   StopReason,
+  StopDetails,
   TextBlockData,
   OffloadedBlockData,
   ToolUseBlockData,

@@ -26,7 +26,13 @@ from strands.agent.conversation_manager.null_conversation_manager import NullCon
 from strands.agent.conversation_manager.sliding_window_conversation_manager import SlidingWindowConversationManager
 from strands.agent.state import AgentState
 from strands.handlers.callback_handler import PrintingCallbackHandler, null_callback_handler
-from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent, MessageAddedEvent
+from strands.hooks import (
+    AfterModelCallEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    BeforeToolCallEvent,
+    MessageAddedEvent,
+)
 from strands.interrupt import Interrupt, PendingToolExecution
 from strands.memory import MemoryManager, MemoryManagerConfig
 from strands.models.bedrock import DEFAULT_BEDROCK_MODEL_ID, BedrockModel
@@ -4417,3 +4423,105 @@ def test_agent_sends_an_injected_block_to_the_model_as_text_and_keeps_it_in_agen
         {"text": "Refactor the tokenizer."},
         {"injected": {"text": "reminder", "source": "test"}},
     ]
+
+
+class _FilteredThenOkModel(MockedModelProvider):
+    def __init__(self, agent_responses, stop_reason="content_filtered"):
+        super().__init__(agent_responses)
+        self.first_stop_reason = stop_reason
+
+    def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
+        for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
+            if "messageStop" in event and self.index == 0:
+                yield {"messageStop": {"stopReason": self.first_stop_reason}}
+            else:
+                yield event
+
+
+@pytest.mark.parametrize("stop_reason", ["content_filtered", "refusal"])
+def test_agent_keeps_content_filtered_partial_output_out_of_history_and_next_request(stop_reason):
+    partial = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "partial thought", "signature": "sig"}}},
+            {"text": "half an ans"},
+        ],
+    }
+    model = _FilteredThenOkModel([partial, {"role": "assistant", "content": [{"text": "ok"}]}], stop_reason)
+    stream_spy = unittest.mock.Mock(wraps=model.stream)
+    model.stream = stream_spy
+    agent = Agent(model=model, callback_handler=None)
+
+    first = agent("first")
+    agent("second")
+
+    sent_messages = stream_spy.call_args_list[1].args[0]
+    assert {
+        "stop_reason": first.stop_reason,
+        "last_message": first.message["content"][-1],
+        "stored": agent.messages[1]["content"],
+        "same_tracking_id": agent.messages[1]["tracking_id"] == first.message["tracking_id"],
+        "sent_partial": "half an ans" in json.dumps(sent_messages) or "partial thought" in json.dumps(sent_messages),
+    } == {
+        "stop_reason": stop_reason,
+        "last_message": {"text": "half an ans"},
+        "stored": [
+            {
+                "text": f"[This response was stopped by a safety filter (stop reason: {stop_reason}). "
+                "Its partial output was removed from the conversation.]"
+            }
+        ],
+        "same_tracking_id": True,
+        "sent_partial": False,
+    }
+
+
+class _CyberFilteredModel(MockedModelProvider):
+    def map_agent_message_to_events(self, agent_message, usage=None, metrics=None):
+        for event in super().map_agent_message_to_events(agent_message, usage=usage, metrics=metrics):
+            if "messageStop" in event:
+                yield {
+                    "messageStop": {
+                        "stopReason": "content_filtered",
+                        "stopDetails": {"type": "refusal", "category": "cyber", "explanation": "Could enable harm."},
+                    }
+                }
+            else:
+                yield event
+
+
+def test_agent_reports_stop_details_and_names_category_in_placeholder_when_model_reports_them():
+    model = _CyberFilteredModel([{"role": "assistant", "content": [{"text": "half an ans"}]}])
+    agent = Agent(model=model, callback_handler=None)
+    hook_stop_details = []
+    agent.add_hook(lambda event: hook_stop_details.append(event.stop_response.stop_details), AfterModelCallEvent)
+
+    result = agent("first")
+
+    stop_details = {"type": "refusal", "category": "cyber", "explanation": "Could enable harm."}
+    assert {
+        "result": result.stop_details,
+        "hook": hook_stop_details,
+        "serialized": AgentResult.from_dict(result.to_dict()).stop_details,
+        "stored": agent.messages[1]["content"],
+    } == {
+        "result": stop_details,
+        "hook": [stop_details],
+        "serialized": stop_details,
+        "stored": [
+            {
+                "text": "[This response was stopped by a safety filter "
+                "(stop reason: content_filtered, category: cyber). "
+                "Its partial output was removed from the conversation.]"
+            }
+        ],
+    }
+
+
+def test_agent_result_has_no_stop_details_when_model_reports_none():
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}])
+    agent = Agent(model=model, callback_handler=None)
+
+    result = agent("first")
+
+    assert (result.stop_details, "stop_details" in result.to_dict()) == (None, False)

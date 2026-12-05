@@ -20,8 +20,8 @@ use crate::logging::warn_once;
 use crate::state_store::StateStore;
 use crate::types::{
     AgentMetadata, Citation, CitationGeneratedContent, CitationsBlock, ContentBlock, JsonValue, Message,
-    MessageMetadata, ReasoningBlock, Role, StopReason, SystemContentBlock, SystemPrompt, TextBlock, ToolChoice,
-    ToolResultContent, ToolSpec, ToolUseBlock,
+    MessageMetadata, ReasoningBlock, Role, StopDetails, StopReason, SystemContentBlock, SystemPrompt, TextBlock,
+    ToolChoice, ToolResultContent, ToolSpec, ToolUseBlock,
 };
 
 /// A pinned, boxed, `Send` stream, as returned by [`Model::stream`].
@@ -177,6 +177,8 @@ pub struct StreamAggregatedResult {
     pub metadata: Option<ModelMetadataEvent>,
     /// Input redaction when a guardrail blocked the input. Output redaction replaces the message.
     pub redaction: Option<Redaction>,
+    /// Why the model stopped, when the provider reports more than the stop reason.
+    pub stop_details: Option<StopDetails>,
 }
 
 impl StreamAggregatedResult {
@@ -187,6 +189,7 @@ impl StreamAggregatedResult {
             stop_reason,
             metadata: None,
             redaction: None,
+            stop_details: None,
         }
     }
 
@@ -201,6 +204,13 @@ impl StreamAggregatedResult {
     #[must_use]
     pub fn with_redaction(mut self, redaction: Redaction) -> Self {
         self.redaction = Some(redaction);
+        self
+    }
+
+    /// Sets the stop details.
+    #[must_use]
+    pub fn with_stop_details(mut self, stop_details: StopDetails) -> Self {
+        self.stop_details = Some(stop_details);
         self
     }
 }
@@ -628,6 +638,7 @@ struct Aggregator {
     citation_content: Vec<CitationGeneratedContent>,
     stopped: Option<Message>,
     stop_reason: Option<StopReason>,
+    stop_details: Option<StopDetails>,
     metadata: Option<ModelMetadataEvent>,
     redaction: Option<String>,
     parse_error: Option<serde_json::Error>,
@@ -652,6 +663,7 @@ impl Aggregator {
                     .collect();
                 self.stopped = Some(Message::new(self.role.unwrap_or(Role::Assistant), content));
                 self.stop_reason = Some(stop.stop_reason.clone());
+                self.stop_details.clone_from(&stop.stop_details);
             }
             ModelStreamEvent::Metadata(metadata) => self.metadata = Some(metadata.clone()),
             ModelStreamEvent::Redaction(redaction) => self.redact(redaction),
@@ -802,6 +814,7 @@ impl Aggregator {
             stop_reason,
             metadata: self.metadata,
             redaction: self.redaction.map(Redaction::new),
+            stop_details: self.stop_details,
         })
     }
 }

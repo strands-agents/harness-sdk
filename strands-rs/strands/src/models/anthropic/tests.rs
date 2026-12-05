@@ -626,6 +626,28 @@ mod stream_event_handling {
     }
 
     #[tokio::test]
+    async fn carries_stop_details_on_the_stop_event() {
+        let client = MockClient::replying(vec![
+            message_start(10),
+            json!({"type": "message_delta", "delta": {"stop_reason": "refusal", "stop_details": {"type": "refusal", "category": "cyber", "explanation": "why"}}, "usage": {"output_tokens": 1}}),
+            json!({"type": "message_stop"}),
+        ]);
+
+        let events = collect(&model(&client, AnthropicModelConfig::default()), hi())
+            .await
+            .unwrap();
+
+        assert_eq!(
+            events.last(),
+            Some(&json!({
+                "type": "modelMessageStopEvent",
+                "stopReason": "refusal",
+                "stopDetails": {"type": "refusal", "category": "cyber", "explanation": "why"}
+            }))
+        );
+    }
+
+    #[tokio::test]
     async fn reports_a_total_that_includes_cache_reads_and_writes() {
         let [delta, stop] = message_end("end_turn", 7);
         let client = MockClient::replying(vec![

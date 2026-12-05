@@ -20,7 +20,7 @@ use crate::models::streaming::{
     TextDelta, ToolUseInputDelta, ToolUseStart, Usage,
 };
 use crate::models::{BaseModelConfig, BoxStream, Model, ModelRequest};
-use crate::types::{ContentBlock, Role, StopReason};
+use crate::types::{ContentBlock, Role, StopDetails, StopReason};
 
 pub use agents::{
     HookRecorder, execute_tool_context, injection_context, invoke_model_context, test_agent, tool_context,
@@ -33,6 +33,7 @@ enum Script {
     Content {
         blocks: Vec<ContentBlock>,
         stop_reason: Option<StopReason>,
+        stop_details: Option<StopDetails>,
         usage: Option<Usage>,
     },
     Events(Vec<ModelStreamEvent>),
@@ -56,6 +57,7 @@ impl MockTurn {
         Self::from_script(Script::Content {
             blocks: blocks.into_iter().map(Into::into).collect(),
             stop_reason: None,
+            stop_details: None,
             usage: None,
         })
     }
@@ -97,6 +99,15 @@ impl MockTurn {
         self
     }
 
+    /// Sets the stop details of a content turn, carried on its stop event.
+    #[must_use]
+    pub fn with_stop_details(mut self, stop_details: StopDetails) -> Self {
+        if let Script::Content { stop_details: slot, .. } = &mut self.script {
+            *slot = Some(stop_details);
+        }
+        self
+    }
+
     /// Adds a metadata event with `usage` after the message of a content turn.
     #[must_use]
     pub fn with_usage(mut self, usage: Usage) -> Self {
@@ -128,8 +139,9 @@ impl MockTurn {
             Script::Content {
                 blocks,
                 stop_reason,
+                stop_details,
                 usage,
-            } => content_events(blocks, stop_reason.clone(), *usage),
+            } => content_events(blocks, stop_reason.clone(), stop_details.clone(), *usage),
         }
     }
 }
@@ -171,6 +183,7 @@ impl From<String> for MockTurn {
 fn content_events(
     blocks: &[ContentBlock],
     stop_reason: Option<StopReason>,
+    stop_details: Option<StopDetails>,
     usage: Option<Usage>,
 ) -> Vec<ModelStreamEvent> {
     let stop_reason = stop_reason.unwrap_or_else(|| {
@@ -184,7 +197,11 @@ fn content_events(
     for block in blocks {
         events.extend(block_events(block));
     }
-    events.push(ModelMessageStopEvent::new(stop_reason).into());
+    let mut stop = ModelMessageStopEvent::new(stop_reason);
+    if let Some(stop_details) = stop_details {
+        stop = stop.with_stop_details(stop_details);
+    }
+    events.push(stop.into());
     if let Some(usage) = usage {
         events.push(ModelMetadataEvent::new().with_usage(usage).into());
     }

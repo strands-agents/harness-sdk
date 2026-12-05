@@ -2,6 +2,7 @@
 
 use std::collections::{HashMap, HashSet};
 
+use crate::models::stop_details::to_stop_details;
 use crate::models::streaming::{
     CitationsDelta, ModelContentBlockDeltaEvent, ModelContentBlockStartEvent, ModelContentBlockStopEvent,
     ModelMessageStartEvent, ModelStreamEvent, ReasoningContentDelta, TextDelta, ToolUseInputDelta, ToolUseStart, Usage,
@@ -9,7 +10,7 @@ use crate::models::streaming::{
 use crate::types::media::base64_bytes;
 use crate::types::{
     Citation, CitationLocation, CitationSourceContent, DocumentCharLocation, DocumentChunkLocation,
-    DocumentPageLocation, JsonObject, JsonValue, Role, SearchResultLocation, StopReason, WebLocation,
+    DocumentPageLocation, JsonObject, JsonValue, Role, SearchResultLocation, StopDetails, StopReason, WebLocation,
 };
 
 /// Content blocks for tools Anthropic runs server side. They have no tool use or tool result
@@ -271,6 +272,7 @@ impl MessageAccumulator {
 #[derive(Debug)]
 pub(super) struct ResponseState {
     pub(super) stop_reason: StopReason,
+    pub(super) stop_details: Option<StopDetails>,
     pub(super) stopped: bool,
     pub(super) usage: UsageCounters,
     pub(super) message: MessageAccumulator,
@@ -281,6 +283,7 @@ impl Default for ResponseState {
     fn default() -> Self {
         Self {
             stop_reason: StopReason::EndTurn,
+            stop_details: None,
             stopped: false,
             usage: UsageCounters::default(),
             message: MessageAccumulator::default(),
@@ -326,8 +329,15 @@ impl ResponseState {
                 if let Some(usage) = event.get("usage") {
                     self.usage.merge(usage);
                 }
-                if let Some(reason) = event.get("delta").and_then(|delta| str_field(delta, "stop_reason")) {
+                let delta = event.get("delta");
+                if let Some(reason) = delta.and_then(|delta| str_field(delta, "stop_reason")) {
                     self.stop_reason = map_stop_reason(reason);
+                }
+                if let Some(details) = delta
+                    .and_then(|delta| delta.get("stop_details"))
+                    .and_then(to_stop_details)
+                {
+                    self.stop_details = Some(details);
                 }
                 Vec::new()
             }

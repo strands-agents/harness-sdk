@@ -9,7 +9,7 @@ from typing_extensions import NotRequired, TypedDict
 
 from .citations import CitationLocation
 from .content import ContentBlockStart, ReasoningProviderData, Role
-from .event_loop import Metrics, StopReason, Usage
+from .event_loop import Metrics, StopDetails, StopReason, Usage
 from .guardrails import Trace
 
 
@@ -161,10 +161,12 @@ class MessageStopEvent(TypedDict, total=False):
     Attributes:
         additionalModelResponseFields: Additional fields to include in model response.
         stopReason: The reason why the model stopped generating content.
+        stopDetails: Why the model stopped, when the provider reports more than the stop reason.
     """
 
     additionalModelResponseFields: dict | list | int | float | str | bool | None | None
     stopReason: StopReason
+    stopDetails: StopDetails
 
 
 class MetadataEvent(TypedDict, total=False):

@@ -44,6 +44,7 @@ from ._native_output import (
     structured_output_mechanisms,
     unsupported_mechanisms,
 )
+from ._stop_details import to_stop_details
 from ._summarize import SummarizeResult
 from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
 from ._validation import (
@@ -1188,8 +1189,14 @@ class AnthropicModel(Model):
 
             case "message_stop":
                 message = event["message"]
+                stop_details = to_stop_details(message.get("stop_details"))
 
-                return {"messageStop": {"stopReason": message["stop_reason"]}}
+                return {
+                    "messageStop": {
+                        "stopReason": message["stop_reason"],
+                        **({"stopDetails": stop_details} if stop_details is not None else {}),
+                    }
+                }
 
             case "metadata":
                 return {
@@ -1321,6 +1328,7 @@ class AnthropicModel(Model):
                     server_tool_block_indexes: set[int] = set()
                     next_block_index = block_index_offset
                     stop_reason: str | None = None
+                    stop_details: dict[str, Any] | None = None
                     async for event in stream:
                         if event.type not in AnthropicModel.EVENT_TYPES:
                             continue
@@ -1330,6 +1338,10 @@ class AnthropicModel(Model):
                             continue
                         if event.type == "message_stop":
                             stop_reason = event.message.stop_reason
+                            raw_stop_details = getattr(event.message, "stop_details", None)
+                            stop_details = (
+                                raw_stop_details.model_dump() if isinstance(raw_stop_details, BaseModel) else None
+                            )
                             continue
                         if event.type == "content_block_start" and event.content_block.type in _SERVER_TOOL_BLOCK_TYPES:
                             server_tool_block_indexes.add(event.index)
@@ -1386,7 +1398,9 @@ class AnthropicModel(Model):
                 if stop_reason is not None:
                     # Build dict directly to avoid Pydantic serialization warnings
                     # when the message contains ParsedTextBlock objects (issue #1746)
-                    yield self.format_chunk({"type": "message_stop", "message": {"stop_reason": stop_reason}})
+                    yield self.format_chunk(
+                        {"type": "message_stop", "message": {"stop_reason": stop_reason, "stop_details": stop_details}}
+                    )
                 if usage:
                     yield self.format_chunk({"type": "metadata", "usage": usage})
                 break

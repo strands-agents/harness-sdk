@@ -16,7 +16,9 @@ use common::{MockTool, collect, text_model, tool_use_turn, types};
 use futures::StreamExt;
 use serde_json::json;
 use strands::context_manager::ContextManagerStrategy;
-use strands::hooks::{AfterInvocationEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent, InterruptEvent};
+use strands::hooks::{
+    AfterInvocationEvent, AfterModelCallEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent, InterruptEvent,
+};
 use strands::models::{BaseModelConfig, BoxStream, CountTokensOptions, ModelRequest};
 use strands::storage::{InMemoryStorage, Storage};
 use strands::testing::{MockModel, MockTurn};
@@ -28,9 +30,69 @@ use strands::{
 };
 use strands::{
     Agent, AgentResult, AgentStreamEvent, ContentBlock, Error, InterruptResponse, InvokeArgs, InvokeLimits,
-    InvokeOptions, JsonValue, Message, Model, ModelStreamEvent, Role, StopReason, SystemPrompt, ToolResultBlock,
-    ToolSource, Usage,
+    InvokeOptions, JsonValue, Message, Model, ModelStreamEvent, Role, StopDetails, StopReason, SystemPrompt,
+    ToolResultBlock, ToolSource, Usage,
 };
+
+#[tokio::test]
+async fn keeps_refused_partial_output_out_of_history_and_the_next_request() {
+    for stop_reason in [StopReason::ContentFiltered, StopReason::Refusal] {
+        let partial: Vec<ContentBlock> = vec![
+            strands::ReasoningBlock::new()
+                .with_text("partial thought")
+                .with_signature("sig")
+                .into(),
+            ContentBlock::text("half an ans"),
+        ];
+        let model = MockModel::new()
+            .with_turn(MockTurn::content(partial.clone()).with_stop_reason(stop_reason.clone()))
+            .with_turn(MockTurn::text("ok"));
+        let mut agent = agent(model.clone());
+
+        let first = agent.invoke("first").await.unwrap();
+        agent.invoke("second").await.unwrap();
+
+        let placeholder = format!(
+            "[This response was stopped by a safety filter (stop reason: {}). Its partial output was removed from the conversation.]",
+            stop_reason.as_str()
+        );
+        let sent = serde_json::to_string(&model.requests()[1].messages).unwrap();
+        let stored = &agent.messages()[1];
+        assert_eq!(first.stop_reason(), stop_reason);
+        assert_eq!(first.last_message().content, partial);
+        assert_eq!(stored.text(), placeholder);
+        assert_eq!(stored.tracking_id(), first.last_message().tracking_id());
+        assert!(sent.contains(&placeholder));
+        assert!(!sent.contains("half an ans") && !sent.contains("partial thought"));
+    }
+}
+
+#[tokio::test]
+async fn puts_stop_details_on_the_result_and_names_the_category_in_the_stored_placeholder() {
+    let stop_details = StopDetails::new("refusal")
+        .with_category("cyber")
+        .with_explanation("Could enable cyber harm.");
+    let model = MockModel::new().with_turn(
+        MockTurn::text("half an ans")
+            .with_stop_reason(StopReason::Refusal)
+            .with_stop_details(stop_details.clone()),
+    );
+    let mut agent = agent(model);
+    let stop_data = Arc::new(Mutex::new(None));
+    let seen = stop_data.clone();
+    agent.add_hook(move |event: &mut AfterModelCallEvent<'_>| {
+        *seen.lock().unwrap() = event.stop_data().and_then(|data| data.stop_details.clone());
+    });
+
+    let result = agent.invoke("first").await.unwrap();
+
+    assert_eq!(result.stop_details(), Some(&stop_details));
+    assert_eq!(*stop_data.lock().unwrap(), Some(stop_details));
+    assert_eq!(
+        agent.messages()[1].text(),
+        "[This response was stopped by a safety filter (stop reason: refusal, category: cyber). Its partial output was removed from the conversation.]"
+    );
+}
 
 fn agent(model: MockModel) -> Agent {
     Agent::builder().model(model).printer(false).build().unwrap()
@@ -1203,6 +1265,18 @@ mod structured_output {
             error.to_string(),
             "The model did not produce structured output: it neither called the structured output tool nor returned a JSON object."
         );
+    }
+
+    #[tokio::test]
+    async fn keeps_a_refused_reply_out_of_history_when_the_attempt_limit_ends_the_turn() {
+        let model = MockModel::new()
+            .with_turn(MockTurn::content([text_reply()]))
+            .with_turn(MockTurn::text("half an ans").with_stop_reason(StopReason::ContentFiltered));
+        let mut agent = so_agent(model);
+        let result = agent.invoke_with("Plan a review", attempts(1)).await.unwrap();
+        assert_eq!(result.stop_reason(), StopReason::LimitStructuredOutputAttempts);
+        let stored = serde_json::to_string(agent.messages()).unwrap();
+        assert!(!stored.contains("half an ans"));
     }
 
     #[tokio::test]

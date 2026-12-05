@@ -47,8 +47,8 @@ use crate::tools::executors::{ExecutorItem, ToolBatch, ToolPipelineFn};
 use crate::tools::{STRUCTURED_OUTPUT_TOOL_NAME, StructuredOutputTool, is_valid_tool_name};
 use crate::types::AgentMetadata;
 use crate::types::{
-    ContentBlock, JsonSchema, JsonValue, Message, Role, StopReason, TextBlock, ToolChoice, ToolResultBlock,
-    ToolResultContent, ToolSpec, ToolUseBlock,
+    ContentBlock, JsonSchema, JsonValue, Message, Role, StopDetails, StopReason, TextBlock, ToolChoice,
+    ToolResultBlock, ToolResultContent, ToolSpec, ToolUseBlock,
 };
 
 const CANCELLED_BY_USER: &str = "Cancelled by user";
@@ -791,8 +791,21 @@ impl Agent {
             );
             return Ok(Step::Continue);
         };
-        self.append_message(run, model_result.message.clone()).await?;
-        let result = self.result(run, stop_reason, model_result.message);
+        let StreamAggregatedResult {
+            message,
+            stop_reason: model_stop_reason,
+            stop_details,
+            ..
+        } = model_result;
+        self.append_message(
+            run,
+            without_refused_output(&message, &model_stop_reason, stop_details.as_ref()),
+        )
+        .await?;
+        let mut result = self.result(run, stop_reason, message);
+        if let Some(stop_details) = stop_details {
+            result = result.with_stop_details(stop_details);
+        }
         Ok(Step::Done(Box::new(with_structured_output(result, structured_output))))
     }
 
@@ -985,6 +998,7 @@ impl Agent {
                     }
                     let mut stop_data = ModelStopResponse::new(result.message.clone(), result.stop_reason.clone());
                     stop_data.redaction.clone_from(&result.redaction);
+                    stop_data.stop_details.clone_from(&result.stop_details);
                     let (retry, _) = self.after_model_call(run, model, attempt_count, Ok(stop_data)).await?;
                     if retry {
                         attempt_count = self.next_attempt_count(&routed, attempt_count);
@@ -1675,5 +1689,23 @@ pub(crate) fn fill_empty_assistant_messages(mut messages: Vec<Message>) -> Vec<M
 }
 
 /// Last-message redaction, tool-use name normalization and input normalization.
+// A refused response must not be replayed: the partial output re-triggers the classifier on
+// every later turn. Keep a placeholder so the history still alternates user and assistant.
+fn without_refused_output(message: &Message, stop_reason: &StopReason, stop_details: Option<&StopDetails>) -> Message {
+    if !matches!(stop_reason, StopReason::ContentFiltered | StopReason::Refusal) {
+        return message.clone();
+    }
+    let category = stop_details
+        .and_then(|details| details.category.as_deref())
+        .filter(|category| !category.is_empty())
+        .map(|category| format!(", category: {category}"))
+        .unwrap_or_default();
+    let placeholder = format!(
+        "[This response was stopped by a safety filter (stop reason: {}{category}). Its partial output was removed from the conversation.]",
+        stop_reason.as_str()
+    );
+    Message::new(Role::Assistant, vec![ContentBlock::text(placeholder)]).with_tracking_id(message.tracking_id())
+}
+
 #[cfg(test)]
 mod tests;

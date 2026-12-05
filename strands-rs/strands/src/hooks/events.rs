@@ -21,7 +21,8 @@ use crate::models::streaming::ModelStreamEvent;
 use crate::models::{Model, Redaction};
 use crate::tools::{Tool, ToolStreamEvent};
 use crate::types::{
-    ContentBlock, InterruptParams, JsonValue, Message, StopReason, ToolResultBlock, ToolResultError, ToolUse,
+    ContentBlock, InterruptParams, JsonValue, Message, StopDetails, StopReason, ToolResultBlock, ToolResultError,
+    ToolUse,
 };
 
 /// The tool-use descriptor on tool-call events (`ToolUseData`): the shape of the model's tool use.
@@ -132,6 +133,9 @@ pub struct ModelStopResponse {
     pub message: Message,
     /// Why the model stopped.
     pub stop_reason: StopReason,
+    /// Why the model stopped, when the provider reports more than the stop reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_details: Option<StopDetails>,
     /// Set when guardrails redacted the last user message; the redacted message is the last one
     /// in the agent's history.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -144,8 +148,16 @@ impl ModelStopResponse {
         Self {
             message,
             stop_reason,
+            stop_details: None,
             redaction: None,
         }
+    }
+
+    /// Sets the stop details.
+    #[must_use]
+    pub fn with_stop_details(mut self, stop_details: StopDetails) -> Self {
+        self.stop_details = Some(stop_details);
+        self
     }
 
     /// Sets the redaction.

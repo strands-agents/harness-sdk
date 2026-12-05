@@ -16,6 +16,7 @@ import {
   type ContentBlockData,
   Message,
   type MessageData,
+  type StopDetails,
   type StopReason,
   type SystemPrompt,
   type SystemPromptData,
@@ -400,6 +401,13 @@ const DEFAULT_AGENT_NAME = 'Strands Agent'
 
 /** Default identifier assigned to agents when none is provided. */
 const DEFAULT_AGENT_ID = 'agent'
+
+const refusedOutputPlaceholder = (stopReason: StopReason, stopDetails?: StopDetails): string => {
+  const category = stopDetails?.category ? `, category: ${stopDetails.category}` : ''
+  return `[This response was stopped by a safety filter (stop reason: ${stopReason}${category}). Its partial output was removed from the conversation.]`
+}
+
+const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['contentFiltered', 'refusal'])
 
 /** Result returned by tool-execution generators, threading the AfterToolsEvent back to the main loop. */
 type ToolsExecutionResult = { message: Message; afterToolsEvent: AfterToolsEvent; toolsSkipped: boolean }
@@ -1930,11 +1938,12 @@ export class Agent implements LocalAgent, InvokableAgent {
               }
 
               // End of turn, carrying any structured output the retry returned as text.
-              yield this._appendMessage(modelResult.message, invocationState, invocationContext)
+              yield this._appendMessage(this._withoutRefusedOutput(modelResult), invocationState, invocationContext)
               result = new AgentResult({
                 invocationContext,
                 stopReason: textTurn.stopReason,
                 lastMessage: modelResult.message,
+                ...(modelResult.stopDetails !== undefined && { stopDetails: modelResult.stopDetails }),
                 traces: this._tracer.localTraces,
                 ...(textTurn.structuredOutput !== undefined && { structuredOutput: textTurn.structuredOutput }),
                 metrics: this._meter.metrics,
@@ -2602,6 +2611,7 @@ export class Agent implements LocalAgent, InvokableAgent {
         const stopData: ModelStopData = {
           message: result.message,
           stopReason: result.stopReason,
+          ...(result.stopDetails && { stopDetails: result.stopDetails }),
           ...(result.redaction && { redaction: result.redaction }),
         }
 
@@ -2950,6 +2960,21 @@ export class Agent implements LocalAgent, InvokableAgent {
           content: [new TextBlock(message)],
         })
     )
+  }
+
+  // A refused response must not be replayed: the partial output re-triggers the classifier on
+  // every later turn. Keep a placeholder so the history still alternates user and assistant.
+  private _withoutRefusedOutput(modelResult: {
+    message: Message
+    stopReason: StopReason
+    stopDetails?: StopDetails
+  }): Message {
+    if (!REFUSAL_STOP_REASONS.has(modelResult.stopReason)) return modelResult.message
+    return new Message({
+      role: 'assistant',
+      content: [new TextBlock(refusedOutputPlaceholder(modelResult.stopReason, modelResult.stopDetails))],
+      trackingId: modelResult.message.trackingId,
+    })
   }
 
   /**

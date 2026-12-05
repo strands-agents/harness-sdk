@@ -5,6 +5,7 @@ import {
   ReasoningBlock,
   type ReasoningProviderData,
   type Role,
+  type StopDetails,
   type StopReason,
   type SystemPrompt,
   TextBlock,
@@ -373,6 +374,11 @@ export interface StreamAggregatedResult {
   stopReason: StopReason
 
   /**
+   * Why the model stopped, when the provider reports more than the stop reason.
+   */
+  stopDetails?: StopDetails
+
+  /**
    * Optional metadata about the model invocation, including usage statistics and metrics.
    */
   metadata?: ModelMetadataEvent
@@ -613,6 +619,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
       let finalStopReason: StopReason | null = null
       let metadata: ModelMetadataEvent | undefined = undefined
       let redactionMessage: string | undefined = undefined
+      let stopDetails: StopDetails | undefined = undefined
       let toolInputParseError: SyntaxError | undefined = undefined
 
       for await (const event_data of this.stream(messages, options)) {
@@ -713,6 +720,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
               content: contentBlocks.filter((block) => !(block instanceof TextBlock && block.text.trim() === '')),
             })
             finalStopReason = event.stopReason!
+            stopDetails = event.stopDetails
             break
 
           case 'modelMetadataEvent':
@@ -784,6 +792,9 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
       }
       if (redactionMessage !== undefined) {
         result.redaction = { userMessage: redactionMessage }
+      }
+      if (stopDetails !== undefined) {
+        result.stopDetails = stopDetails
       }
       return result
     } catch (error) {

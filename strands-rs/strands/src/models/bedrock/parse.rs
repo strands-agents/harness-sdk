@@ -10,6 +10,7 @@ use serde_json::json;
 use super::BedrockGuardrailConfig;
 use super::transport::BedrockError;
 use crate::error::{Error, ModelThrottledError, Result};
+use crate::models::stop_details::to_stop_details;
 use crate::models::streaming::{
     CitationsDelta, Metrics, ModelContentBlockDeltaEvent, ModelContentBlockStartEvent, ModelContentBlockStopEvent,
     ModelMessageStartEvent, ModelMessageStopEvent, ModelMetadataEvent, ModelRedactionEvent, ModelStreamEvent,
@@ -280,13 +281,8 @@ fn map_stream_chunk(chunk: &JsonObject) -> Result<MappedChunk> {
         "contentBlockStop" => events.push(ModelContentBlockStopEvent::new().into()),
         "messageStop" => {
             let raw = defined_str(data.get("stopReason"), "messageStop.stopReason")?;
-            let mut event = ModelMessageStopEvent::new(transform_stop_reason(raw, None));
-            if let Some(fields) = data
-                .get("additionalModelResponseFields")
-                .filter(|fields| !fields.is_null())
-            {
-                event = event.with_additional_model_response_fields(fields.clone());
-            }
+            let fields = data.get("additionalModelResponseFields");
+            let event = message_stop_event(transform_stop_reason(raw, None), fields);
             stop_reason = Some(raw.to_owned());
             events.push(event.into());
         }
@@ -475,6 +471,20 @@ impl<'a> StreamState<'a> {
     }
 }
 
+/// The stop event, with the response's `additionalModelResponseFields` and the Claude
+/// `stop_details` they carry.
+fn message_stop_event(stop_reason: StopReason, fields: Option<&JsonValue>) -> ModelMessageStopEvent {
+    let event = ModelMessageStopEvent::new(stop_reason);
+    let Some(fields) = fields.filter(|fields| !fields.is_null()) else {
+        return event;
+    };
+    let event = event.with_additional_model_response_fields(fields.clone());
+    match fields.get("stop_details").and_then(to_stop_details) {
+        Some(details) => event.with_stop_details(details),
+        None => event,
+    }
+}
+
 /// Maps a Converse (non-streaming) output to stream events.
 pub(super) fn map_converse_output(
     output: &JsonObject,
@@ -490,7 +500,11 @@ pub(super) fn map_converse_output(
         }
     }
     let raw_stop_reason = defined_str(output.get("stopReason"), "event.stopReason")?;
-    events.push(ModelMessageStopEvent::new(transform_stop_reason(raw_stop_reason, Some(output))).into());
+    let stop = message_stop_event(
+        transform_stop_reason(raw_stop_reason, Some(output)),
+        output.get("additionalModelResponseFields"),
+    );
+    events.push(stop.into());
     let metadata = map_metadata(&JsonValue::Object(output.clone()), Some("output.usage"))?;
     if let Some(guardrail) = guardrail.filter(|_| raw_stop_reason == GUARDRAIL_INTERVENED) {
         let trace = output

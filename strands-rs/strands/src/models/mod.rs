@@ -17,6 +17,8 @@ pub(crate) mod native_output;
 #[cfg(feature = "openai")]
 pub mod openai;
 pub mod routing;
+#[cfg(any(feature = "anthropic", feature = "bedrock"))]
+pub(crate) mod stop_details;
 pub mod streaming;
 pub(crate) mod strict_schema;
 mod summarize;

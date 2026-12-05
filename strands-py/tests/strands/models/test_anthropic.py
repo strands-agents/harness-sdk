@@ -1072,6 +1072,52 @@ def test_format_chunk_message_stop(model):
     assert tru_chunk == exp_chunk
 
 
+def test_format_chunk_message_stop_carries_stop_details_when_message_has_them(model):
+    event = {
+        "type": "message_stop",
+        "message": {
+            "stop_reason": "refusal",
+            "stop_details": {"type": "refusal", "category": "cyber", "explanation": None},
+        },
+    }
+
+    tru_chunk = model.format_chunk(event)
+    exp_chunk = {
+        "messageStop": {
+            "stopReason": "refusal",
+            "stopDetails": {"type": "refusal", "category": "cyber", "explanation": None},
+        }
+    }
+
+    assert tru_chunk == exp_chunk
+
+
+@pytest.mark.asyncio
+async def test_stream_puts_stop_details_on_message_stop_when_anthropic_reports_them(anthropic_client, model, alist):
+    message_stop = unittest.mock.Mock(
+        type="message_stop",
+        message=unittest.mock.Mock(
+            stop_reason="refusal",
+            stop_details=anthropic.types.RefusalStopDetails(type="refusal", category="cyber", explanation="why"),
+        ),
+    )
+    final_message = unittest.mock.Mock(
+        usage=unittest.mock.Mock(model_dump=lambda: {"input_tokens": 1, "output_tokens": 1})
+    )
+    anthropic_client.messages.stream.return_value = generate_mock_stream_context(
+        [message_stop], final_message=final_message
+    )
+
+    events = await alist(model.stream([{"role": "user", "content": [{"text": "hi"}]}]))
+
+    assert {
+        "messageStop": {
+            "stopReason": "refusal",
+            "stopDetails": {"type": "refusal", "category": "cyber", "explanation": "why"},
+        }
+    } in events
+
+
 def test_format_chunk_metadata(model):
     event = {
         "type": "metadata",

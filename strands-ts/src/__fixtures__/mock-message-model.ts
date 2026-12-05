@@ -6,7 +6,7 @@
  */
 
 import { Model } from '../models/model.js'
-import type { Message, StopReason } from '../types/messages.js'
+import type { Message, StopDetails, StopReason } from '../types/messages.js'
 import type { ModelStreamEvent, Usage } from '../models/streaming.js'
 import type { BaseModelConfig, StreamOptions } from '../models/model.js'
 import type { PlainContentBlock } from './slim-types.js'
@@ -21,7 +21,7 @@ type ContentBlockInput = PlainContentBlock | PlainContentBlock[] | Error
  * Can be either content blocks with stopReason, or an Error to throw.
  */
 type Turn =
-  | { type: 'content'; content: PlainContentBlock[]; stopReason: StopReason; usage?: Usage }
+  | { type: 'content'; content: PlainContentBlock[]; stopReason: StopReason; usage?: Usage; stopDetails?: StopDetails }
   | { type: 'error'; error: Error }
 
 /**
@@ -69,8 +69,11 @@ export class MockMessageModel extends Model<BaseModelConfig> {
    *   .addTurn(new Error('Failed'))  // Error turn
    * ```
    */
-  addTurn(turn: ContentBlockInput, options?: { stopReason?: StopReason; usage?: Usage }): this {
-    this._turns.push(this._createTurn(turn, options?.stopReason, options?.usage))
+  addTurn(
+    turn: ContentBlockInput,
+    options?: { stopReason?: StopReason; usage?: Usage; stopDetails?: StopDetails }
+  ): this {
+    this._turns.push(this._createTurn(turn, options?.stopReason, options?.usage, options?.stopDetails))
     return this
   }
 
@@ -128,7 +131,7 @@ export class MockMessageModel extends Model<BaseModelConfig> {
     }
 
     // Generate events for content turn
-    yield* this._generateEventsForContent(turn.content, turn.stopReason, turn.usage)
+    yield* this._generateEventsForContent(turn.content, turn.stopReason, turn.usage, turn.stopDetails)
   }
 
   /**
@@ -138,7 +141,8 @@ export class MockMessageModel extends Model<BaseModelConfig> {
   private async *_generateEventsForContent(
     content: PlainContentBlock[],
     stopReason: StopReason,
-    usage?: Usage
+    usage?: Usage,
+    stopDetails?: StopDetails
   ): AsyncGenerator<ModelStreamEvent> {
     // Yield message start event (always assistant role)
     yield { type: 'modelMessageStartEvent', role: 'assistant' }
@@ -150,7 +154,7 @@ export class MockMessageModel extends Model<BaseModelConfig> {
     }
 
     // Yield message stop event
-    yield { type: 'modelMessageStopEvent', stopReason }
+    yield { type: 'modelMessageStopEvent', stopReason, ...(stopDetails !== undefined && { stopDetails }) }
 
     // Yield metadata event with token usage when provided
     if (usage) {
@@ -161,7 +165,12 @@ export class MockMessageModel extends Model<BaseModelConfig> {
   /**
    * Creates a Turn object from ContentBlock(s) or Error.
    */
-  private _createTurn(turn: ContentBlockInput, explicitStopReason?: StopReason, usage?: Usage): Turn {
+  private _createTurn(
+    turn: ContentBlockInput,
+    explicitStopReason?: StopReason,
+    usage?: Usage,
+    stopDetails?: StopDetails
+  ): Turn {
     if (turn instanceof Error) {
       return { type: 'error', error: turn }
     }
@@ -174,6 +183,7 @@ export class MockMessageModel extends Model<BaseModelConfig> {
       content,
       stopReason: explicitStopReason ?? this._deriveStopReason(content),
       ...(usage !== undefined && { usage }),
+      ...(stopDetails !== undefined && { stopDetails }),
     }
   }
 

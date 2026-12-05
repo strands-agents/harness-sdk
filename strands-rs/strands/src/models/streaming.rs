@@ -8,7 +8,7 @@ use serde::{Deserialize, Serialize};
 use crate::types::json::present;
 use crate::types::media::base64_bytes;
 use crate::types::{
-    Citation, CitationGeneratedContent, JsonObject, JsonValue, ReasoningProviderData, Role, StopReason,
+    Citation, CitationGeneratedContent, JsonObject, JsonValue, ReasoningProviderData, Role, StopDetails, StopReason,
 };
 
 /// Token usage of a model response (`Usage`).
@@ -467,6 +467,9 @@ pub struct ModelMessageStopEvent {
     /// Provider-specific response fields. A present `null` stays `Some(JsonValue::Null)`.
     #[serde(default, deserialize_with = "present", skip_serializing_if = "Option::is_none")]
     pub additional_model_response_fields: Option<JsonValue>,
+    /// Why the model stopped, when the provider reports more than the stop reason.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub stop_details: Option<StopDetails>,
 }
 
 impl ModelMessageStopEvent {
@@ -475,7 +478,15 @@ impl ModelMessageStopEvent {
         Self {
             stop_reason,
             additional_model_response_fields: None,
+            stop_details: None,
         }
+    }
+
+    /// Sets the stop details.
+    #[must_use]
+    pub fn with_stop_details(mut self, stop_details: StopDetails) -> Self {
+        self.stop_details = Some(stop_details);
+        self
     }
 
     /// Sets the provider-specific response fields.

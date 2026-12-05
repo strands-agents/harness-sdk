@@ -68,6 +68,50 @@ impl fmt::Display for UnknownStopReason {
     }
 }
 
+/// Extra detail a provider reports about why the model stopped (`StopDetails`).
+///
+/// Providers set it on a [`StopReason::Refusal`] or [`StopReason::ContentFiltered`] stop when they
+/// name the policy that fired. Anthropic returns it as `stop_details`; on Amazon Bedrock it arrives
+/// through `additionalModelResponseFields`. Serializes as `type`, `category` and `explanation`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[non_exhaustive]
+pub struct StopDetails {
+    /// Kind of detail, for example `refusal` (`type`).
+    #[serde(rename = "type")]
+    pub kind: String,
+    /// Policy category that fired, for example `cyber`. `None` when the provider names none.
+    #[serde(default)]
+    pub category: Option<String>,
+    /// Human-readable explanation. Not stable across releases. `None` when unavailable.
+    #[serde(default)]
+    pub explanation: Option<String>,
+}
+
+impl StopDetails {
+    /// Creates details of kind `kind`, without a category or explanation.
+    pub fn new(kind: impl Into<String>) -> Self {
+        Self {
+            kind: kind.into(),
+            category: None,
+            explanation: None,
+        }
+    }
+
+    /// Sets the policy category.
+    #[must_use]
+    pub fn with_category(mut self, category: impl Into<String>) -> Self {
+        self.category = Some(category.into());
+        self
+    }
+
+    /// Sets the explanation.
+    #[must_use]
+    pub fn with_explanation(mut self, explanation: impl Into<String>) -> Self {
+        self.explanation = Some(explanation.into());
+        self
+    }
+}
+
 /// Stop reasons for a call that stopped because an invocation limit was reached
 /// (`LIMIT_STOP_REASONS`).
 pub(crate) const LIMIT_STOP_REASONS: [StopReason; 4] = [
@@ -181,6 +225,23 @@ mod tests {
     fn known_strings_never_become_other() {
         assert_eq!(StopReason::from(String::from("endTurn")), StopReason::EndTurn);
         assert!(!matches!(StopReason::from("toolUse"), StopReason::Other(_)));
+    }
+
+    #[test]
+    fn stop_details_serialize_type_category_and_explanation() {
+        let details = StopDetails::new("refusal").with_category("cyber");
+
+        let json = serde_json::to_value(&details).unwrap();
+
+        assert_eq!(
+            json,
+            serde_json::json!({"type": "refusal", "category": "cyber", "explanation": null})
+        );
+        assert_eq!(serde_json::from_value::<StopDetails>(json).unwrap(), details);
+        assert_eq!(
+            serde_json::from_str::<StopDetails>(r#"{"type": "refusal"}"#).unwrap(),
+            StopDetails::new("refusal")
+        );
     }
 
     #[test]

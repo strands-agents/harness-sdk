@@ -3,7 +3,15 @@ import type { AgentMetadata } from '../agent/agent-metadata.js'
 import type { Storage } from '../storage/storage.js'
 import type { ContextManager } from '../context-manager/context-manager.js'
 import type { StateStore } from '../state-store.js'
-import type { ContentBlock, ContentBlockData, Message, MessageData, StopReason, SystemPrompt } from './messages.js'
+import type {
+  ContentBlock,
+  ContentBlockData,
+  Message,
+  MessageData,
+  StopDetails,
+  StopReason,
+  SystemPrompt,
+} from './messages.js'
 import type { Interrupt } from '../interrupt.js'
 import type { InterruptResponseContent, InterruptResponseContentData } from './interrupt.js'
 import type { Checkpoint, CheckpointResumeContent } from '../experimental/checkpoint.js'
@@ -520,6 +528,12 @@ export class AgentResult {
   readonly lastMessage: Message
 
   /**
+   * Why the model stopped, when the provider reports more than the stop reason.
+   * Set on a `refusal` or `contentFiltered` stop when the provider names the policy that fired.
+   */
+  readonly stopDetails?: StopDetails
+
+  /**
    * Local execution traces collected during the agent invocation.
    * Contains timing and hierarchy of operations within the agent loop.
    */
@@ -575,6 +589,7 @@ export class AgentResult {
     stopReason: StopReason
     lastMessage: Message
     invocationState: InvocationState
+    stopDetails?: StopDetails
     traces?: AgentTrace[]
     metrics?: AgentMetrics
     invocationContext?: InvocationContext
@@ -585,6 +600,9 @@ export class AgentResult {
     this.stopReason = data.stopReason
     this.lastMessage = data.lastMessage
     this.invocationState = data.invocationState
+    if (data.stopDetails !== undefined) {
+      this.stopDetails = data.stopDetails
+    }
     if (data.traces !== undefined) {
       this.traces = data.traces
     }
@@ -640,6 +658,7 @@ export class AgentResult {
       type: this.type,
       stopReason: this.stopReason,
       lastMessage: this.lastMessage,
+      ...(this.stopDetails !== undefined && { stopDetails: this.stopDetails }),
       ...(this.structuredOutput !== undefined && { structuredOutput: this.structuredOutput }),
       ...(this.checkpoint !== undefined && { checkpoint: this.checkpoint.toJSON() }),
     }

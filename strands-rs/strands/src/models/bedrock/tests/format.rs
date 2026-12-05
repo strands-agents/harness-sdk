@@ -47,7 +47,7 @@ async fn formats_the_request_to_bedrock_properly() {
         json!({
             "MyExtraArg": "ExtraArg",
             "additionalModelRequestFields": ["World!"],
-            "additionalModelResponseFieldPaths": ["Hello!"],
+            "additionalModelResponseFieldPaths": ["Hello!", "/stop_details"],
             "modelId": "anthropic.claude-sonnet-4-6",
             "messages": [{"role": "user", "content": [{"text": "Hello"}, {"cachePoint": {"type": "default"}}]}],
             "system": [{"text": "You are a helpful assistant"}, {"cachePoint": {"type": "default"}}],
@@ -65,6 +65,36 @@ async fn formats_the_request_to_bedrock_properly() {
             "inferenceConfig": {"maxTokens": 1024, "temperature": 0.7, "topP": 0.9, "stopSequences": ["STOP"]}
         })
     );
+}
+
+#[tokio::test]
+async fn should_request_stop_details_for_claude_models() {
+    let claude = "global.anthropic.claude-opus-5-5";
+    let nova = "amazon.nova-pro-v1:0";
+    let ten: Vec<String> = (0..10).map(|index| format!("/f{index}")).collect();
+    let paths = |paths: &[&str]| Some(paths.iter().map(|path| (*path).to_owned()).collect::<Vec<_>>());
+    let cases = [
+        (claude, None, Some(json!(["/stop_details"]))),
+        (claude, paths(&["/a"]), Some(json!(["/a", "/stop_details"]))),
+        (claude, paths(&["/stop_details"]), Some(json!(["/stop_details"]))),
+        (claude, Some(ten.clone()), Some(json!(ten))),
+        (nova, None, None),
+        (nova, paths(&["/a"]), Some(json!(["/a"]))),
+    ];
+    for (model_id, configured, expected) in cases {
+        let (model, transport) = provider(BedrockModelConfig {
+            additional_response_field_paths: configured.clone(),
+            ..with_model_id(model_id)
+        });
+
+        run(&model, request(hello(), Options::default())).await;
+
+        assert_eq!(
+            transport.last().get("additionalModelResponseFieldPaths").cloned(),
+            expected,
+            "{model_id} {configured:?}"
+        );
+    }
 }
 
 #[tokio::test]
@@ -99,6 +129,7 @@ async fn formats_tool_result_messages() {
     assert_eq!(
         transport.last(),
         json!({
+            "additionalModelResponseFieldPaths": ["/stop_details"],
             "inferenceConfig": {"maxTokens": 128_000},
             "messages": [{"content": [{"toolResult": {
                 "content": [{"text": "Result: 8"}, {"json": {"hello": "world"}}],
@@ -122,6 +153,7 @@ async fn skips_unknown_blocks() {
     assert_eq!(
         transport.last(),
         json!({
+            "additionalModelResponseFieldPaths": ["/stop_details"],
             "inferenceConfig": {"maxTokens": 128_000},
             "modelId": "global.anthropic.claude-sonnet-4-6",
             "messages": [{"role": "user", "content": [{"text": "Hello"}]}]
@@ -457,6 +489,7 @@ async fn formats_reasoning_messages_properly() {
     assert_eq!(
         transport.last(),
         json!({
+            "additionalModelResponseFieldPaths": ["/stop_details"],
             "inferenceConfig": {"maxTokens": 128_000},
             "messages": [{"role": "user", "content": [
                 {"reasoningContent": {"reasoningText": {"signature": "World", "text": "Hello"}}},
@@ -993,6 +1026,7 @@ mod blocks {
         assert_eq!(
             status_request(config, ToolResultStatus::Success).await,
             json!({
+                "additionalModelResponseFieldPaths": ["/stop_details"],
                 "inferenceConfig": {"maxTokens": 128_000},
                 "messages": [{"content": [{"toolResult": {"content": [{"text": "Result"}], "status": "success", "toolUseId": "tool-123"}}], "role": "user"}],
                 "toolConfig": noop_tool_config(),
@@ -1022,6 +1056,7 @@ mod blocks {
         assert_eq!(
             status_request(config, ToolResultStatus::Success).await,
             json!({
+                "additionalModelResponseFieldPaths": ["/stop_details"],
                 "inferenceConfig": {"maxTokens": 8192},
                 "messages": [{"content": [{"toolResult": {"content": [{"text": "Result"}], "status": "success", "toolUseId": "tool-123"}}], "role": "user"}],
                 "toolConfig": noop_tool_config(),
