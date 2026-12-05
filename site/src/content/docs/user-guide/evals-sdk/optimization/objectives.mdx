@@ -1,6 +1,7 @@
 ---
 title: Objectives, constraints, and budget
 description: Tell the optimizer what "better" means with objectives and constraints over evaluator scores and token usage, and size the rollout budget for a run.
+unsupportedLanguages: [TypeScript, Rust]
 tags: [token-management]
 sidebar:
   label: "Objectives and budget"
@@ -65,22 +66,53 @@ objective = Pareto(Maximize("Helpfulness"), Minimize("tokens", scale=1000))
 
 ## Rule candidates out with constraints
 
-A constraint is a line the champion must not cross:
+A constraint is a line the champion must not cross. Its limit is a fixed number, or is set
+from your current agent's score, which is usually what you want for a limit that keeps
+quality from dropping:
 
 ```python
 from strands_evals.optimization import AtLeast, AtMost
 
 constraints = [
     AtMost("seconds", 30),
-    AtLeast("Correctness", 0.8),
+    AtLeast("Correctness", 0.8),  # a hard requirement
+    AtLeast("Helpfulness", baseline_offset=-0.05),  # at most 0.05 below your agent today
+    AtMost("tokens", baseline_ratio=1.2),  # at most 20% more than your agent today
 ]
 ```
+
+Each constraint takes one of `bound` (a number, by position or keyword), `baseline_offset`
+(added to your current agent's mean; negative for below it), or `baseline_ratio`
+(multiplies its mean; above 0, for metrics whose mean is above 0).
 
 During the search, constraints only rank: candidates likely to meet every constraint come
 first, and the others become parents only when none is likely to meet them. At the end,
 only a candidate that meets every constraint on validation can be the champion, and
-"meets" means the model puts the chance of meeting it at 90% or more. When no candidate
+"meets" means the model puts the chance of meeting it, P(met), at `feasibility_threshold`
+or more (0.9 by default; `--feasibility-threshold` on the command line). When no candidate
 qualifies, your current agent stays the champion.
+
+### Set a limit from your current agent
+
+The search sets the limit from your current agent's mean on the train cases. The final
+pick sets it again from its mean on the validation cases, so the champion is compared with
+your current agent on the same cases. The run's summary shows each limit it set, such as
+`HelpfulnessEvaluator >= 0.75 (baseline 0.8 - 0.05)`, with an `On validation:` line when
+the final pick's limit differs.
+
+A constraint keeps the champion from getting worse; it doesn't make the search raise a
+score. A limit your current agent misses today, whether fixed or set from it like
+`baseline+0.1`, becomes a target instead: until a candidate meets it, the search ranks
+candidates by how far they miss it and ignores the objective, and when none meets it on
+validation, your current agent stays the champion though it misses the limit too. To raise
+a score, put it in the objective.
+
+Leave room for noise. A limit at your current agent's score gives it a P(met) of about
+0.5, below the threshold, so the model counts it as missing the limit, and a candidate has
+to clear the limit by a margin to reach the threshold. A limit within your current
+agent's noise of its score has the same problem, to a lesser degree. The optimizer warns
+at setup when a limit sits within your current agent's noise, or when your current agent
+misses it.
 
 Prefer a constraint over a cost term when you have a hard limit. A weighted cost term buys
 quality with tokens at a fixed rate; a constraint says "never above this".
@@ -181,11 +213,16 @@ strands-evals optimize run experiment.json --agent agent.py:create_agent \
   --objective maximize:Helpfulness:weight=2 \
   --objective minimize:tokens:scale=1000 \
   --constraint 'seconds<=30' \
+  --constraint 'Helpfulness>=baseline-0.05' \
   --max-rollouts 300 \
   --split 0.5,0.25,0.25
 ```
 
-Several `--objective` flags make a weighted sum; add `--pareto` for a front. Run
+Several `--objective` flags make a weighted sum; add `--pareto` for a front. A
+`--constraint` limit can be set from your current agent as `baseline`, `baseline-D`,
+`baseline+D`, or `baseline*R`, such as `'tokens<=baseline*1.2'`; `baseline` alone puts the
+limit at today's score, which needs room for noise (see
+[Set a limit from your current agent](#set-a-limit-from-your-current-agent)). Run
 `strands-evals optimize run --help` for every flag.
 
 To keep a long command in a file, see

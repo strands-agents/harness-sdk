@@ -42,6 +42,7 @@ describe('external docs workflows', () => {
     expect(config.products?.map(({ id, ref }) => ({ id, ref }))).toEqual([
       { id: 'strands-box', ref: 'main' },
       { id: 'strands-decider', ref: 'main' },
+      { id: 'strands-stash', ref: 'main' },
     ])
   })
 

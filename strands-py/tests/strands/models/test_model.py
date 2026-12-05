@@ -1058,3 +1058,20 @@ async def test_summarize_base_propagates_stream_errors():
 def test_heuristic_counts_summary_text():
     summary = _estimate_tokens_with_heuristic([{"role": "assistant", "content": [{"summary": {"text": "x" * 400}}]}])
     assert summary == _estimate_tokens_with_heuristic([{"role": "assistant", "content": [{"text": "x" * 400}]}])
+
+
+@pytest.mark.parametrize("in_tool_result", [False, True], ids=["message", "tool_result"])
+def test_heuristic_counts_search_result_text(in_tool_result):
+    def user_message(blocks):
+        content = (
+            [{"toolResult": {"toolUseId": "t1", "status": "success", "content": blocks}}] if in_tool_result else blocks
+        )
+        return [{"role": "user", "content": content}]
+
+    search_result = {"searchResult": {"source": "s" * 40, "title": "t" * 40, "content": [{"text": "x" * 400}]}}
+
+    tru_tokens = _estimate_tokens_with_heuristic(user_message([search_result]))
+    exp_tokens = _estimate_tokens_with_heuristic(
+        user_message([{"text": "s" * 40}, {"text": "t" * 40}, {"text": "x" * 400}])
+    )
+    assert tru_tokens == exp_tokens
