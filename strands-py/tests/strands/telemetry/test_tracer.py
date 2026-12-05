@@ -549,6 +549,38 @@ def test_end_model_invoke_span_latest_conventions_does_not_export_redacted_reaso
     assert parts == [{"type": "reasoningContent"}, {"type": "text", "content": "done"}]
 
 
+def test_start_model_invoke_span_stable_conventions_strips_reasoning_signature_and_redacted_content(
+    mock_span, monkeypatch
+):
+    monkeypatch.delenv("OTEL_SEMCONV_STABILITY_OPT_IN", raising=False)
+    tracer = Tracer()
+    messages = [
+        {"role": "user", "content": [{"text": "What is 17 * 23?"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"reasoningContent": {"reasoningText": {"text": "Multiply 17 by 23.", "signature": "sig-secret"}}},
+                {"reasoningContent": {"redactedContent": b"\x01\x02"}},
+                {"toolUse": {"toolUseId": "t1", "name": "calc", "input": {"expr": "17*23"}}},
+            ],
+        },
+    ]
+
+    tracer._add_event_messages(mock_span, messages)
+
+    assistant_calls = [
+        call for call in mock_span.add_event.call_args_list if call.args[0] == "gen_ai.assistant.message"
+    ]
+    assert len(assistant_calls) == 1
+    raw_content = assistant_calls[0].kwargs["attributes"]["content"]
+    assert "sig-secret" not in raw_content
+    assert "redactedContent" not in raw_content
+    assert json.loads(raw_content) == [
+        {"type": "reasoning", "text": "Multiply 17 by 23."},
+        {"toolUse": {"toolUseId": "t1", "name": "calc", "input": {"expr": "17*23"}}},
+    ]
+
+
 def test_start_tool_call_span(mock_tracer):
     """Test starting a tool call span."""
     with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):

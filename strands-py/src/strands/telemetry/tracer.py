@@ -1391,11 +1391,24 @@ class Tracer:
         else:
             for message in messages:
                 redact_key = "gen_ai.output.messages" if message.get("role") == "assistant" else "gen_ai.input.messages"
+                content = self._sanitize_stable_content(message["content"])
                 self._add_event(
                     span,
                     self._get_event_name_for_message(message),
-                    {"content": self._redact(redact_key, serialize(message["content"]))},
+                    {"content": self._redact(redact_key, serialize(content))},
                 )
+
+    def _sanitize_stable_content(self, content_blocks: list[ContentBlock]) -> list[dict[str, Any]]:
+        """Strip reasoning signatures and redacted reasoning blocks for stable GenAI conventions."""
+        sanitized: list[dict[str, Any]] = []
+        for block in cast(list[dict[str, Any]], content_blocks):
+            if "reasoningContent" in block:
+                text = (block["reasoningContent"].get("reasoningText") or {}).get("text")
+                if text:
+                    sanitized.append({"type": "reasoning", "text": text})
+            else:
+                sanitized.append(block)
+        return sanitized
 
     def _map_content_blocks_to_otel_parts(
         self, content_blocks: list[ContentBlock] | list[InterruptResponseContent]

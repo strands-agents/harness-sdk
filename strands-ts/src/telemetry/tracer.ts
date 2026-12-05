@@ -1118,8 +1118,9 @@ export class Tracer {
         )
       } else {
         for (const message of messages) {
+          const content = Tracer._sanitizeStableMessageContent(message.content)
           this._addEvent(span, this._getEventNameForMessage(message), {
-            content: JSON.stringify(message.content, jsonReplacer),
+            content: JSON.stringify(content, jsonReplacer),
           })
         }
       }
@@ -1358,6 +1359,19 @@ export class Tracer {
           return { type: block.type }
       }
     })
+  }
+
+  private static _sanitizeStableMessageContent(contentBlocks: ContentBlock[]): unknown[] {
+    if (!Array.isArray(contentBlocks)) return []
+    const sanitized: unknown[] = []
+    for (const block of contentBlocks) {
+      if (block && typeof block === 'object' && 'type' in block && block.type === 'reasoningBlock') {
+        if (block.text) sanitized.push({ type: 'reasoning', text: block.text })
+      } else {
+        sanitized.push(block)
+      }
+    }
+    return sanitized
   }
 
   /**
