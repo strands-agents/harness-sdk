@@ -527,6 +527,103 @@ async def test_executor_stream_hook_interrupt_resume(executor, agent, tool_resul
 
 
 @pytest.mark.asyncio
+async def test_executor_stream_with_trace_records_interrupt_resolution(
+    executor, tracer, agent, tool_results, cycle_trace, cycle_span, invocation_state, alist
+):
+    tool_use = {"name": "weather_tool", "toolUseId": "test_tool_id", "input": {}}
+
+    interrupt = Interrupt(
+        id="v1:before_tool_call:test_tool_id:78714d6c-613c-5cf4-bf25-7037569941f9",
+        name="test_name",
+        reason="test reason",
+        response="approved",
+    )
+    agent._interrupt_state.interrupts[interrupt.id] = interrupt
+
+    def interrupt_callback(event):
+        event.interrupt("test_name", reason="test reason")
+
+    agent.hooks.add_callback(BeforeToolCallEvent, interrupt_callback)
+
+    stream = executor._stream_with_trace(agent, tool_use, tool_results, cycle_trace, cycle_span, invocation_state)
+
+    await alist(stream)
+
+    tracer.trace_interrupt_resolution.assert_called_once_with(
+        tracer.start_tool_call_span.return_value, tool_use, interrupt
+    )
+
+
+@pytest.mark.asyncio
+async def test_executor_stream_with_trace_records_interrupt_resolution_before_tool_runs(
+    executor, tracer, agent, tool_results, cycle_trace, cycle_span, invocation_state, weather_tool, alist, agenerator
+):
+    """The resolution event must be recorded before the tool is dispatched.
+
+    The resolution was decided before the tool span opened, so the event's
+    own time has to precede the action it governs. Recording it when the
+    span ends would timestamp it after the tool has already run.
+    """
+    tool_use = {"name": "weather_tool", "toolUseId": "test_tool_id", "input": {}}
+
+    interrupt = Interrupt(
+        id="v1:before_tool_call:test_tool_id:78714d6c-613c-5cf4-bf25-7037569941f9",
+        name="test_name",
+        reason="test reason",
+        response="approved",
+    )
+    agent._interrupt_state.interrupts[interrupt.id] = interrupt
+
+    def interrupt_callback(event):
+        event.interrupt("test_name", reason="test reason")
+
+    agent.hooks.add_callback(BeforeToolCallEvent, interrupt_callback)
+
+    order = []
+    tracer.trace_interrupt_resolution.side_effect = lambda *args, **kwargs: order.append("resolution_recorded")
+
+    def _tool_stream(*args, **kwargs):
+        order.append("tool_dispatched")
+        return agenerator(
+            [{"toolUseId": "test_tool_id", "status": "success", "content": [{"text": "sunny"}]}]
+        )
+
+    weather_tool.stream = MagicMock(side_effect=_tool_stream)
+
+    stream = executor._stream_with_trace(agent, tool_use, tool_results, cycle_trace, cycle_span, invocation_state)
+
+    await alist(stream)
+
+    tracer.trace_interrupt_resolution.assert_called_once_with(
+        tracer.start_tool_call_span.return_value, tool_use, interrupt
+    )
+    assert order == ["resolution_recorded", "tool_dispatched"]
+
+
+@pytest.mark.asyncio
+async def test_executor_stream_with_trace_records_interrupt_resolution_on_denial(
+    executor, tracer, agent, tool_results, cycle_trace, cycle_span, invocation_state, alist
+):
+    tool_use = {"name": "interrupt_tool", "toolUseId": "test_tool_id", "input": {}}
+
+    interrupt = Interrupt(
+        id="v1:tool_call:test_tool_id:78714d6c-613c-5cf4-bf25-7037569941f9",
+        name="test_name",
+        reason="test reason",
+        response="denied",
+    )
+    agent._interrupt_state.interrupts[interrupt.id] = interrupt
+
+    stream = executor._stream_with_trace(agent, tool_use, tool_results, cycle_trace, cycle_span, invocation_state)
+
+    await alist(stream)
+
+    tracer.trace_interrupt_resolution.assert_called_once_with(
+        tracer.start_tool_call_span.return_value, tool_use, interrupt
+    )
+
+
+@pytest.mark.asyncio
 async def test_executor_stream_tool_interrupt(executor, agent, tool_results, invocation_state, alist):
     tool_use = {"name": "interrupt_tool", "toolUseId": "test_tool_id", "input": {}}
 
