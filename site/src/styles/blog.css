@@ -1,0 +1,24 @@
+/* Product accents shared by blog cards, pills and the featured panel. */
+:where(.blog-product-slug) { --post-accent: var(--accent-green); }
+[data-accent='orange'] { --post-accent: var(--card-accent-orange); }
+[data-accent='teal'] { --post-accent: var(--card-accent-teal); }
+[data-accent='yellow'] { --post-accent: var(--card-accent-yellow); }
+[data-accent='pink'] { --post-accent: var(--card-accent-pink); }
+[data-accent='blue'] { --post-accent: var(--card-accent-blue); }
+[data-accent='purple'] { --post-accent: var(--card-accent-purple); }
+[data-accent='red'] { --post-accent: var(--card-accent-red); }
+[data-accent='cyan'] { --post-accent: var(--card-accent-cyan); }
+
+.blog-product-slugs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 0.15rem 0.75rem;
+}
+
+.blog-product-slug {
+  font-family: var(--sl-font-mono);
+  font-size: 0.85rem;
+  font-weight: 700;
+  line-height: 1.4;
+  color: var(--post-accent);
+}
