@@ -1964,3 +1964,43 @@ describe('McpClient transport resolution', () => {
     )
   })
 })
+
+describe('McpClient startupTimeout', () => {
+  it.each([0, -10, Number.NaN, Number.POSITIVE_INFINITY])('rejects invalid startupTimeout (%s)', (badTimeout) => {
+    const transport = { start: vi.fn(), send: vi.fn(), close: vi.fn() }
+    expect(() => new McpClient({ transport, startupTimeout: badTimeout })).toThrow(
+      'startupTimeout must be a positive finite number'
+    )
+  })
+
+  it('rejects and closes client and transport when connect exceeds startupTimeout', async () => {
+    const transport = {
+      start: vi.fn().mockResolvedValue(undefined),
+      send: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }
+    const client = new McpClient({ transport, startupTimeout: 25 })
+    const sdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+    sdkClient.connect.mockImplementation(() => new Promise(() => undefined))
+
+    await expect(client.connect()).rejects.toThrow('MCP server startup timed out after 25ms')
+    expect(sdkClient.close).toHaveBeenCalledTimes(1)
+    expect(transport.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('transitions to failed state when startupTimeout expires under continueOnError', async () => {
+    const transport = {
+      start: vi.fn().mockResolvedValue(undefined),
+      send: vi.fn().mockResolvedValue(undefined),
+      close: vi.fn().mockResolvedValue(undefined),
+    }
+    const client = new McpClient({ transport, startupTimeout: 25, continueOnError: true })
+    const sdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+    sdkClient.connect.mockImplementation(() => new Promise(() => undefined))
+
+    await expect(client.connect()).resolves.toBeUndefined()
+    expect(client.connectionState).toBe('failed')
+    expect(sdkClient.close).toHaveBeenCalledTimes(1)
+    expect(transport.close).toHaveBeenCalledTimes(1)
+  })
+})
