@@ -23,6 +23,7 @@ from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
+    _search_results_as_text,
     validate_config_keys,
     warn_on_cache_config_not_supported,
     warn_on_tool_choice_not_supported,
@@ -245,7 +246,7 @@ class WriterModel(Model):
         formatted_messages = [{"role": "system", "content": system_prompt}] if system_prompt else []
         skipped: Counter[str] = Counter()
 
-        for message in messages:
+        for message in _search_results_as_text(messages):
             contents = message["content"]
 
             # Filter out location sources

@@ -609,3 +609,24 @@ def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     messages_logged = [record.getMessage() for record in caplog.records]
     assert len(messages_logged) == 1
     assert "count=<3> | Location sources are not supported by LlamaAPI" in messages_logged[0]
+
+
+def test_format_request_messages_sends_search_results_as_text(model):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            "citations": {"enabled": True},
+        }
+    }
+    tool_result = {"toolResult": {"toolUseId": "t1", "status": "success", "content": [search_result]}}
+    messages = [{"role": "user", "content": [tool_result, search_result]}]
+
+    tru_messages = model._format_request_messages(messages)
+    text = "Source: https://example.com/returns\nTitle: Returns\nOpened items: 14 days."
+    exp_messages = [
+        {"role": "user", "content": [{"text": text, "type": "text"}]},
+        {"role": "tool", "tool_call_id": "t1", "content": [{"text": text, "type": "text"}]},
+    ]
+    assert tru_messages == exp_messages
