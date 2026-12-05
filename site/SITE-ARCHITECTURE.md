@@ -1172,7 +1172,6 @@ Helper functions used across all blog pages:
 | `resolveAuthors(ids)` | Looks up author collection entries by ID |
 | `tagToSlug(tag)` / `slugToTag(slug)` | Bidirectional tag↔URL conversion |
 | `formatDate(date)` | Human-readable date (e.g., "February 20, 2026") |
-| `formatShortDate(date)` | Month and day (e.g., "Nov 30") for lists that already show the year |
 | `postProducts(post)` | Resolves a post's `product` keys to label, slug and accent |
 | `CUSTOMER_STORY_TAG` | Tag that puts a post on the blog index "Built with Strands" shelf |
 
@@ -1201,7 +1200,7 @@ blog post visible.
 | Component | Purpose |
 |-----------|---------|
 | `BlogCard.astro` | Card for listing pages (product slugs, title, description, date and first author). |
-| `BlogFeaturedPanel.astro` | Newest post with its cover, plus the "Also new" strip of up to three other posts from the 30 days before it. |
+| `BlogFeaturedPanel.astro` | Newest post with its cover in an outlined box, with an "Also new" row under it linking up to three other posts from the 30 days before it. |
 | `BlogProductSlugs.astro` | Colored `/product` slugs for a post, resolved from its `product` frontmatter. |
 | `BlogAuthorByline.astro` | Author avatar + name + role, links to `/blog/authors/[id]/` |
 | `BlogTagList.astro` | Tag chips linking to `/blog/tags/[tagSlug]/` |

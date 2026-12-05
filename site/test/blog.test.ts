@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { tagToSlug, slugToTag, formatDate, formatShortDate } from '../src/util/blog'
+import { tagToSlug, slugToTag, formatDate } from '../src/util/blog'
 import { blogSchema } from '../src/content.config'
 
 describe('tagToSlug', () => {
@@ -50,12 +50,6 @@ describe('formatDate', () => {
     const result = formatDate(date)
     expect(result).toContain('December')
     expect(result).toContain('2025')
-  })
-})
-
-describe('formatShortDate', () => {
-  it('formats month and day in UTC', () => {
-    expect(formatShortDate(new Date('2026-11-30T23:30:00Z'))).toBe('Nov 30')
   })
 })
 

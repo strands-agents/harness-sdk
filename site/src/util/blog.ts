@@ -90,17 +90,6 @@ export function formatDate(date: Date): string {
 }
 
 /**
- * Format a date as month and day, for lists that already show the year.
- */
-export function formatShortDate(date: Date): string {
-  return date.toLocaleDateString('en-US', {
-    month: 'short',
-    day: 'numeric',
-    timeZone: 'UTC',
-  })
-}
-
-/**
  * Resolve a post's product keys to their label, slug and accent.
  */
 export function postProducts(post: BlogPost): BlogProductMeta[] {
