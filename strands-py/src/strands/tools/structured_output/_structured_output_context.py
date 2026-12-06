@@ -60,6 +60,7 @@ class StructuredOutputContext:
         self.results: dict[str, BaseModel] = {}
         self.structured_output_model: type[BaseModel] | None = structured_output_model
         self.structured_output_tool: StructuredOutputTool | None = None
+        self._registered_tool: bool = False
         self.forced_mode: bool = False
         self.force_attempted: bool = False
         self.tool_choice: ToolChoice | None = None
@@ -186,19 +187,44 @@ class StructuredOutputContext:
     def register_tool(self, registry: "ToolRegistry") -> None:
         """Register the structured output tool with the registry.
 
+        Reuses a tool already in the registry when it is a structured output tool for the same model,
+        so a user-supplied tool is neither re-registered nor removed by cleanup.
+
         Args:
             registry: The tool registry to register the tool with.
+
+        Raises:
+            ValueError: If a different tool with the same name is already registered.
         """
-        if self.structured_output_tool and self.structured_output_tool.tool_name not in registry.dynamic_tools:
-            registry.register_dynamic_tool(self.structured_output_tool)
-            logger.debug("Registered structured output tool: %s", self.structured_output_tool.tool_name)
+        if not self.structured_output_tool:
+            return
+
+        tool_name = self.structured_output_tool.tool_name
+        existing_tool = registry.registry.get(tool_name)
+        if existing_tool is None:
+            existing_tool = registry.dynamic_tools.get(tool_name)
+        if existing_tool is not None:
+            if (
+                isinstance(existing_tool, StructuredOutputTool)
+                and existing_tool.structured_output_model is self.structured_output_model
+            ):
+                logger.debug("Reusing existing structured output tool: %s", tool_name)
+                return
+            raise ValueError(f"Tool '{tool_name}' already exists")
+
+        registry.register_dynamic_tool(self.structured_output_tool)
+        self._registered_tool = True
+        logger.debug("Registered structured output tool: %s", tool_name)
 
     def cleanup(self, registry: "ToolRegistry") -> None:
         """Clean up the registered structured output tool from the registry.
 
+        Only removes the tool when this context registered it for the call; a reused
+        user-supplied tool is left in place.
+
         Args:
             registry: The tool registry to clean up the tool from.
         """
-        if self.structured_output_tool:
+        if self.structured_output_tool and self._registered_tool:
             registry.remove(self.structured_output_tool.tool_name)
             logger.debug("Cleaned up structured output tool: %s", self.structured_output_tool.tool_name)
