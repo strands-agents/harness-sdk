@@ -81,7 +81,7 @@
 //! | [`types`] | Messages, the content blocks (Bedrock Converse JSON shape), media, citations, tool specs, stop reasons, snapshots and interrupt responses |
 //! | [`models`] | The [`Model`] trait with its [`ModelRequest`], stream aggregation, token counting and summarization, [`ModelInfo`], stream events, [`Usage`] and [`Metrics`], prompt caching, [`ModelRouter`], and the providers |
 //! | [`mod@tools`] | The [`Tool`] trait, [`ToolContext`], [`ToolError`], [`tools::FunctionTool`], the [`tools::ToolRegistry`], the executors and structured output |
-//! | [`hooks`] | The 17 hook events, [`hooks::HookRegistry`] and [`HookOrder`], and the [`AgentStreamEvent`] records an agent stream yields |
+//! | [`hooks`] | The 17 agent hook events, [`hooks::HookRegistry`] (which also holds the multi-agent events) and [`HookOrder`], and the [`AgentStreamEvent`] records an agent stream yields |
 //! | [`plugins`] | The [`plugins::Plugin`] trait |
 //! | [`middleware`] | Handlers around the model call and each tool execution |
 //! | [`interrupt`] | Human-in-the-loop [`Interrupt`]s |
@@ -97,7 +97,7 @@
 //! | [`sandbox`] | The [`Sandbox`] trait, where tools run commands and touch files, and `NotASandboxLocalEnvironment` |
 //! | [`vended_tools`] | Shell, file, HTTP, notebook, agent-loop and subagent tools, and `mcp_router` (feature `mcp`) |
 //! | [`vended_plugins`] | The context injector and [`AgentSkills`](vended_plugins::skills::AgentSkills) |
-//! | [`multiagent`] | The authority-mode policies child agents are specified with |
+//! | [`multiagent`] | The [`multiagent::Graph`] pattern, the [`multiagent::MultiAgent`] interface, nodes, edges, the multi-agent hook events, state and results, and the authority-mode policies child agents are specified with |
 //! | [`background_tasks`] | Running tool calls detached from the turn that requested them |
 //! | [`retry`] | [`DefaultModelRetryStrategy`] and the backoff strategies |
 //! | [`state_store`] | [`StateStore`], JSON state shared with tools and providers |
