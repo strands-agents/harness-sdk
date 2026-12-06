@@ -1,0 +1,111 @@
+---
+title: Gemini decision model
+description: "Answer decision model questions with Google's Gemini Decisions API, which scores yes/no and multiple-choice questions and returns calibrated probabilities."
+tags: [decision-models]
+languages: TypeScript
+sourceLinks:
+  - path: strands-ts/src/decisions/gemini-decision-model.ts
+---
+
+`GeminiDecisionModel` answers questions with Google's
+[Gemini Decisions API](https://ai.google.dev/gemini-api/docs/decisions-api)
+(`gemini-decision-1`), called through the `@google/genai` SDK. The API scores each
+question's choices instead of generating text, so every answer comes with a probability
+for each choice and a confidence. All the questions in one `ask` go in a single request.
+
+## Installation
+
+`GeminiDecisionModel` loads `@google/genai`, an optional peer dependency, and needs
+version 3.2.0 or later. Install it alongside the SDK:
+
+```bash
+npm install @strands-agents/sdk @google/genai@^3.2.0
+```
+
+Import the class from `@strands-agents/sdk/decisions/gemini`, not the package root. The
+package loads on the first `ask`, so a missing or older version raises an error then,
+not when you construct the decision model. A failed load isn't retried: install the
+package and construct a new decision model.
+
+## Configuration
+
+| Option | Description |
+| --- | --- |
+| `apiKey` | Your Gemini API key. Defaults to the `GEMINI_API_KEY` environment variable. |
+| `clientConfig` | Options for the `GoogleGenAI` client the decision model builds, except `apiKey`. |
+| `client` | A `GoogleGenAI` client you've built, used as is. |
+| `modelId` | The decision model. Defaults to `gemini-decision-1`. |
+| `defaultMinConfidence` | The minimum confidence for questions that don't set their own, in `[0.0, 1.0]`. Defaults to `0.75` for yes/no questions and `0.5` for multiple-choice questions. |
+
+A `client` can't be combined with `apiKey` or `clientConfig`: the constructor raises an
+error. A `defaultMinConfidence` you pass applies to both question types, so a value such
+as `0.75` makes most answers over many choices `Uncertain`.
+
+```typescript
+--8<-- "user-guide/sdk/decision-models/models/gemini_imports.ts:configuration_imports"
+
+--8<-- "user-guide/sdk/decision-models/models/gemini.ts:configuration"
+```
+
+The API key is a server-side credential, so when the decision model builds the client
+from a key, it refuses to run in a browser. A `client` you pass skips that check and the
+API key check.
+
+## Confidence
+
+The confidence is Gemini's own: the probability of the top answer. `metadata.confidence`
+reports it, and a [minimum confidence](../questions.mdx) is compared against it.
+
+| Question | Confidence | Range |
+| --- | --- | --- |
+| Yes/no | `max(p, 1 - p)`, where `p` is the probability of yes | `0.5` to `1` |
+| Multiple choice | The probability of the chosen option | `1 / number of choices` to `1` |
+
+The default of `0.75` makes a yes/no answer `Uncertain` when the probability of yes is
+between `0.25` and `0.75`. Multiple-choice questions default to `0.5`, so a clear
+favorite, such as `0.7` of four options, is still returned. Confidence scales differ
+between decision models, so retune your thresholds when you switch to Gemini from
+another decision model.
+
+Gemini rounds each probability to about two significant figures, so a multiple-choice
+answer's probabilities can sum to slightly more or less than 1. The decision model
+returns them as Gemini sent them.
+
+## Input
+
+A string is sent as the request's text input. Content blocks and messages are sent as
+JSON text, because the API doesn't accept conversation history. Image, audio, video, and
+document bytes aren't supported. The decision model doesn't limit the number of
+questions or choices; the API applies its own limits.
+
+## Timeouts and retries
+
+Requests use the `@google/genai` defaults: no timeout, and up to 4 retries with backoff
+for HTTP 408, 409, 429, and 5xx. Set a timeout with `clientConfig.httpOptions.timeout`,
+in milliseconds. The client's retry options don't apply to decision requests, so the
+retries can't be changed through the client.
+
+```typescript
+--8<-- "user-guide/sdk/decision-models/models/gemini_imports.ts:timeout_imports"
+
+--8<-- "user-guide/sdk/decision-models/models/gemini.ts:timeout"
+```
+
+A `cancelSignal` passed to `ask` aborts the request, and it also turns off the client's
+timeout for that request. To bound a call that has a signal, make the signal time out,
+such as with `AbortSignal.timeout`.
+
+## Errors
+
+Beyond the [validation errors](../questions.mdx#validation), `ask` raises:
+
+| Error | When |
+| --- | --- |
+| `ModelThrottledError` | Gemini returned HTTP 429, 503, or 529. Retry with backoff. |
+| `ContextWindowOverflowError` | Gemini returned HTTP 413. Shorten the input. |
+| `ModelError` | Any other failed request, such as a safety rejection, a network failure, or a cancelled call. |
+| `ModelError` | Gemini blocked the input (`prompt_feedback.block_reason`), or the response has no answer for a question. |
+
+For a failed request, the message includes Gemini's, and the error keeps the
+`@google/genai` error as its `cause`. A call whose `cancelSignal` was already aborted
+keeps the abort reason instead. Check for the two specific errors first.
