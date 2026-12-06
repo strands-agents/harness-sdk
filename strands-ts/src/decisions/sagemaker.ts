@@ -1,12 +1,24 @@
 import type { SageMakerRuntimeClient, SageMakerRuntimeClientConfig } from '@aws-sdk/client-sagemaker-runtime'
 
 import { ContextWindowOverflowError, ModelError, ModelThrottledError, normalizeError } from '../errors.js'
+import { Message, type ContentBlock, type ToolResultContent } from '../types/messages.js'
 import { DecisionModel } from './decision-model.js'
-import { askSystemOne, resolveDefaultMinConfidence, type SystemOneRequestConfig } from './system-one-http-adapter.js'
-import type { DecisionCallOptions, DecisionInput, DecisionResult, Question } from './types.js'
+import {
+  Uncertain,
+  type AnswerOf,
+  type DecisionCallOptions,
+  type DecisionInput,
+  type DecisionResult,
+  type Question,
+} from './types.js'
 
 const SAGEMAKER_PROVIDER_NAME = 'sagemaker'
 const SAGEMAKER_DEFAULT_MIN_CONFIDENCE = 0.5
+const MAX_CHOICE_COUNT = 255
+const PROBABILITY_TOLERANCE = 1e-6
+// System One servers such as strands-decider round each probability to 4 decimals,
+// so a distribution over N choices may sum to 1 within N * 5e-5.
+const PROBABILITY_ROUNDING_TOLERANCE = 5e-5
 
 /** Options for constructing a {@link SageMakerDecisionModel}. */
 export interface SageMakerDecisionModelOptions {
@@ -48,7 +60,7 @@ export interface SageMakerDecisionModelOptions {
 export class SageMakerDecisionModel extends DecisionModel {
   private readonly _endpointName: string
   private readonly _clientConfig: SageMakerRuntimeClientConfig
-  private readonly _requestConfig: SystemOneRequestConfig
+  private readonly _defaultMinConfidence: number
   private readonly _providedClient: SageMakerRuntimeClient | undefined
   private _runtime: Promise<SageMakerRuntime> | undefined
 
@@ -80,13 +92,10 @@ export class SageMakerDecisionModel extends DecisionModel {
       ...(options.region && { region: options.region }),
       customUserAgent,
     }
-    this._requestConfig = {
-      providerName: SAGEMAKER_PROVIDER_NAME,
-      defaultMinConfidence: resolveDefaultMinConfidence(
-        options.defaultMinConfidence ?? SAGEMAKER_DEFAULT_MIN_CONFIDENCE,
-        'SageMakerDecisionModel'
-      ),
-    }
+    this._defaultMinConfidence = resolveDefaultMinConfidence(
+      options.defaultMinConfidence ?? SAGEMAKER_DEFAULT_MIN_CONFIDENCE,
+      'SageMakerDecisionModel'
+    )
   }
 
   protected async _ask<const Q extends Record<string, Question>>(
@@ -94,16 +103,26 @@ export class SageMakerDecisionModel extends DecisionModel {
     questions: Q,
     options: DecisionCallOptions
   ): Promise<DecisionResult<Q>> {
-    // Load the SDK and build the client before the shared adapter starts its latency timer, so
+    // Load the SDK and build the client before the latency timer starts, so
     // `metadata.latencyMs` measures the request alone, not that one-time setup.
     const runtime = await this._getRuntime()
-    return askSystemOne(
-      this._requestConfig,
-      (body, cancelSignal) => this._invoke(runtime, body, cancelSignal),
-      state,
-      questions,
-      options.cancelSignal
-    )
+    const body = JSON.stringify({ state: toWireState(state), questions: toWireQuestions(questions) })
+
+    const startedAt = globalThis.performance.now()
+    const payload = await this._invoke(runtime, body, options.cancelSignal)
+
+    const result = parseResult(payload, questions, this._defaultMinConfidence)
+    return {
+      answers: result.answers,
+      ...(result.usage !== undefined && { usage: result.usage }),
+      metadata: {
+        latencyMs: Math.round(globalThis.performance.now() - startedAt),
+        providerName: SAGEMAKER_PROVIDER_NAME,
+        modelId: result.modelId,
+        probabilities: result.probabilities,
+        confidence: result.confidence,
+      },
+    }
   }
 
   private async _invoke(
@@ -206,4 +225,228 @@ function isContextOverflowMessage(originalMessage: unknown): boolean {
   } catch {
     return false
   }
+}
+
+function resolveDefaultMinConfidence(value: number, className: string): number {
+  if (!Number.isFinite(value) || value < 0 || value > 1) {
+    throw new Error(`${className} defaultMinConfidence must be in [0.0, 1.0]`)
+  }
+  return value
+}
+
+interface WireNoulQuestion {
+  type: 'noul'
+  instructions: string
+}
+
+interface WireChoiceQuestion {
+  type: 'choice'
+  instructions: string
+  criteria: Record<string, null>
+}
+
+type WireQuestion = WireNoulQuestion | WireChoiceQuestion
+
+interface ParsedAnswer {
+  answer: boolean | string
+  probabilities: Readonly<Record<string, number>>
+  confidence: number
+}
+
+function toWireState(state: DecisionInput): unknown {
+  if (typeof state === 'string' || state.length === 0) return state
+  if (state[0] instanceof Message) {
+    return (state as Message[]).map((message) => ({
+      role: message.role,
+      content: message.content.map(toWireContentBlock),
+    }))
+  }
+  return (state as ContentBlock[]).map(toWireContentBlock)
+}
+
+function toWireContentBlock(block: ContentBlock): unknown {
+  rejectBinaryContent(block)
+  return block.toJSON()
+}
+
+function rejectBinaryContent(block: ContentBlock | ToolResultContent): void {
+  if (block.type === 'toolResultBlock') {
+    block.content.forEach(rejectBinaryContent)
+    return
+  }
+  const hasBinarySource =
+    (block.type === 'audioBlock' && block.source.type === 'audioSourceBytes') ||
+    (block.type === 'imageBlock' && block.source.type === 'imageSourceBytes') ||
+    (block.type === 'videoBlock' && block.source.type === 'videoSourceBytes') ||
+    (block.type === 'documentBlock' && block.source.type === 'documentSourceBytes') ||
+    (block.type === 'guardContentBlock' && block.image !== undefined)
+  if (hasBinarySource) {
+    throw new Error('System One decision providers do not support binary ContentBlock state')
+  }
+}
+
+function toWireQuestions(questions: Record<string, Question>): Record<string, WireQuestion> {
+  return Object.fromEntries(
+    Object.entries(questions).map(([id, question]) => {
+      if (question.choices === 'boolean') {
+        return [id, { type: 'noul', instructions: question.question } satisfies WireNoulQuestion]
+      }
+      if (question.choices.length > MAX_CHOICE_COUNT) {
+        throw new Error(`question id=<${id}> | System One APIs allow at most ${MAX_CHOICE_COUNT} choices`)
+      }
+      const criteria = Object.fromEntries(question.choices.map((choice) => [choice, null]))
+      return [id, { type: 'choice', instructions: question.question, criteria } satisfies WireChoiceQuestion]
+    })
+  )
+}
+
+function parseResult<const Q extends Record<string, Question>>(
+  payload: unknown,
+  questions: Q,
+  defaultMinConfidence: number
+): {
+  modelId: string
+  answers: { [K in keyof Q]: AnswerOf<Q[K]> }
+  probabilities: { [K in keyof Q]: Readonly<Record<string, number>> }
+  confidence: { [K in keyof Q]: number }
+  usage?: { inputTokens: number; outputTokens: number; totalTokens: number }
+} {
+  const response = requireRecord(payload, 'decision provider response')
+  const modelId = requireNonEmptyString(response['model'], 'decision provider model')
+  const rawAnswers = requireRecord(response['answers'], 'decision provider answers')
+  const parsedAnswers = Object.keys(questions).map((id) => {
+    const question = questions[id]!
+    if (!Object.hasOwn(rawAnswers, id)) throw new ModelError(`decision provider omitted answer for question id=<${id}>`)
+    const parsed = parseAnswer(rawAnswers[id], question, id)
+    const minConfidence = resolveMinConfidence(question, defaultMinConfidence)
+    const answer = minConfidence !== undefined && parsed.confidence < minConfidence ? new Uncertain() : parsed.answer
+    return { id, answer, probabilities: parsed.probabilities, confidence: parsed.confidence }
+  })
+
+  const usage = parseUsage(response['usage'])
+  return {
+    modelId,
+    answers: Object.fromEntries(parsedAnswers.map(({ id, answer }) => [id, answer])) as {
+      [K in keyof Q]: AnswerOf<Q[K]>
+    },
+    probabilities: Object.fromEntries(parsedAnswers.map(({ id, probabilities }) => [id, probabilities])) as {
+      [K in keyof Q]: Readonly<Record<string, number>>
+    },
+    confidence: Object.fromEntries(parsedAnswers.map(({ id, confidence }) => [id, confidence])) as {
+      [K in keyof Q]: number
+    },
+    ...(usage !== undefined && { usage }),
+  }
+}
+
+function parseAnswer(rawAnswer: unknown, question: Question, id: string): ParsedAnswer {
+  const answer = requireRecord(rawAnswer, `answer for question id=<${id}>`)
+  if (question.choices === 'boolean') return parseNoulAnswer(answer, id)
+  return parseChoiceAnswer(answer, question.choices, id)
+}
+
+function parseNoulAnswer(answer: Record<string, unknown>, id: string): ParsedAnswer {
+  if (answer['type'] !== 'noul') {
+    throw new ModelError(`answer for boolean question id=<${id}> must have type 'noul'`)
+  }
+  const probability = requireProbability(answer['noul'], `noul for question id=<${id}>`)
+  return {
+    answer: probability >= 0.5,
+    probabilities: { true: probability, false: 1 - probability },
+    confidence: Math.abs(2 * probability - 1),
+  }
+}
+
+function parseChoiceAnswer(answer: Record<string, unknown>, choices: readonly string[], id: string): ParsedAnswer {
+  if (answer['type'] !== 'choice') {
+    throw new ModelError(`answer for choice question id=<${id}> must have type 'choice'`)
+  }
+  const selected = answer['choice']
+  if (typeof selected !== 'string' || !choices.includes(selected)) {
+    throw new ModelError(`answer for choice question id=<${id}> selected an unknown choice`)
+  }
+
+  const rawProbabilities = requireRecord(answer['probabilities'], `probabilities for question id=<${id}>`)
+  const probabilityKeys = Object.keys(rawProbabilities)
+  if (probabilityKeys.length !== choices.length || choices.some((choice) => !Object.hasOwn(rawProbabilities, choice))) {
+    throw new ModelError(`probabilities for question id=<${id}> must contain exactly the requested choices`)
+  }
+
+  const probabilities = Object.fromEntries(
+    choices.map((choice) => [
+      choice,
+      requireProbability(rawProbabilities[choice], `probability '${choice}' for id=<${id}>`),
+    ])
+  )
+  const probabilityValues = Object.values(probabilities)
+  const sum = probabilityValues.reduce((total, probability) => total + probability, 0)
+  const isRounded = probabilityValues.every((p) => Math.abs(p * 1e4 - Math.round(p * 1e4)) < 1e-6)
+  const tolerance = isRounded
+    ? choices.length * PROBABILITY_ROUNDING_TOLERANCE + PROBABILITY_TOLERANCE
+    : PROBABILITY_TOLERANCE
+  if (Math.abs(sum - 1) > tolerance) {
+    throw new ModelError(`probabilities for question id=<${id}> must sum to 1`)
+  }
+  const selectedProbability = probabilities[selected]!
+  const maxProbability = Math.max(...probabilityValues)
+  if (selectedProbability + PROBABILITY_TOLERANCE < maxProbability) {
+    throw new ModelError(`choice for question id=<${id}> must have the highest probability`)
+  }
+
+  const providerConfidence = requireProbability(answer['confidence'], `confidence for question id=<${id}>`)
+  return {
+    answer: selected,
+    probabilities,
+    confidence: providerConfidence,
+  }
+}
+
+function resolveMinConfidence(question: Question, providerDefault: number): number | undefined {
+  if (question.uncertainty === false) return undefined
+  if (typeof question.uncertainty === 'object' && question.uncertainty.minConfidence !== undefined) {
+    return question.uncertainty.minConfidence
+  }
+  return providerDefault
+}
+
+function parseUsage(value: unknown): { inputTokens: number; outputTokens: number; totalTokens: number } | undefined {
+  if (value === undefined || value === null) return undefined
+  const usage = requireRecord(value, 'decision provider usage')
+  const inputTokens = usage['input_tokens']
+  const outputTokens = usage['output_tokens']
+  if (!isTokenCount(inputTokens) || !isTokenCount(outputTokens)) return undefined
+  return { inputTokens, outputTokens, totalTokens: inputTokens + outputTokens }
+}
+
+function isTokenCount(value: unknown): value is number {
+  return Number.isSafeInteger(value) && (value as number) >= 0
+}
+
+function requireRecord(value: unknown, name: string): Record<string, unknown> {
+  if (!isRecord(value)) throw new ModelError(`${name} must be an object`)
+  return value
+}
+
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === 'object' && value !== null && !Array.isArray(value)
+}
+
+function requireNonEmptyString(value: unknown, name: string): string {
+  if (typeof value !== 'string' || value.trim().length === 0) {
+    throw new ModelError(`${name} must be a non-empty string`)
+  }
+  return value
+}
+
+function requireProbability(value: unknown, name: string): number {
+  const probability = requireNonNegativeNumber(value, name)
+  if (probability > 1) throw new ModelError(`${name} must be in [0.0, 1.0]`)
+  return probability
+}
+
+function requireNonNegativeNumber(value: unknown, name: string): number {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new ModelError(`${name} must be a non-negative finite number`)
+  }
+  return value
 }

@@ -3,9 +3,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 
 import { isNode } from '../../__fixtures__/environment.js'
 import { MockSpan } from '../../__fixtures__/mock-span.js'
-import { ModelError, ModelThrottledError } from '../../errors.js'
+import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../../errors.js'
+import { ImageBlock } from '../../types/media.js'
+import { Message, TextBlock, ToolResultBlock } from '../../types/messages.js'
 import { sigV4Auth, type HttpDecisionModelAuth } from '../http-decision-model.js'
-import { Uncertain } from '../types.js'
+import { Uncertain, type DecisionInput, type Question } from '../types.js'
 import {
   CREDENTIALS,
   LOCAL_ENDPOINT,
@@ -667,4 +669,424 @@ describe('HttpDecisionModel', () => {
       )
     })
   })
+
+  describe('request mapping', () => {
+    const choiceAnswer = {
+      type: 'choice',
+      choice: 'high',
+      probabilities: { low: 0.1, high: 0.9 },
+      confidence: 0.8,
+    }
+
+    it.each([
+      {
+        name: 'a string state and a boolean question',
+        state: 'Refund this today' as DecisionInput,
+        questions: QUESTIONS as Record<string, Question>,
+        response: { model: 'm', answers: { urgent: { type: 'noul', noul: 0.25 } } } as unknown,
+        body: {
+          state: 'Refund this today',
+          questions: { urgent: { type: 'noul', instructions: 'Is this urgent?' } },
+        },
+        result: {
+          answers: { urgent: false },
+          metadata: {
+            latencyMs: expect.any(Number),
+            providerName: 'http',
+            modelId: 'm',
+            probabilities: { urgent: { true: 0.25, false: 0.75 } },
+            confidence: { urgent: 0.5 },
+          },
+        },
+      },
+      {
+        name: 'a choice question, with usage',
+        state: 'state' as DecisionInput,
+        questions: { tier: { question: 'Which tier?', choices: ['low', 'high'] } } as Record<string, Question>,
+        response: { model: 'm', answers: { tier: choiceAnswer }, usage: { input_tokens: 7, output_tokens: 2 } },
+        body: {
+          state: 'state',
+          questions: { tier: { type: 'choice', instructions: 'Which tier?', criteria: { low: null, high: null } } },
+        },
+        result: {
+          answers: { tier: 'high' },
+          usage: { inputTokens: 7, outputTokens: 2, totalTokens: 9 },
+          metadata: {
+            latencyMs: expect.any(Number),
+            providerName: 'http',
+            modelId: 'm',
+            probabilities: { tier: { low: 0.1, high: 0.9 } },
+            confidence: { tier: 0.8 },
+          },
+        },
+      },
+      {
+        name: 'message state with per-question uncertainty',
+        state: [
+          new Message({
+            role: 'user',
+            content: [new TextBlock('hello')],
+            trackingId: 'internal-id',
+            metadata: { custom: { private: 'framework-value' } },
+          }),
+        ] as DecisionInput,
+        questions: {
+          strict: { question: 'Strict?', choices: 'boolean', uncertainty: { minConfidence: 0.9 } },
+          never: { question: 'Never?', choices: 'boolean', uncertainty: false },
+        } as Record<string, Question>,
+        response: {
+          model: 'm',
+          answers: { strict: { type: 'noul', noul: 0.9 }, never: { type: 'noul', noul: 0.5 } },
+          usage: { input_tokens: -1, output_tokens: 2 },
+        },
+        body: {
+          state: [{ role: 'user', content: [{ text: 'hello' }] }],
+          questions: {
+            strict: { type: 'noul', instructions: 'Strict?' },
+            never: { type: 'noul', instructions: 'Never?' },
+          },
+        },
+        result: {
+          answers: { strict: new Uncertain(), never: true },
+          metadata: {
+            latencyMs: expect.any(Number),
+            providerName: 'http',
+            modelId: 'm',
+            probabilities: {
+              strict: { true: 0.9, false: expect.closeTo(0.1) },
+              never: { true: 0.5, false: 0.5 },
+            },
+            confidence: { strict: expect.closeTo(0.8), never: 0 },
+          },
+        },
+      },
+      {
+        name: 'content block state, with null usage',
+        state: [new TextBlock('block')] as DecisionInput,
+        questions: QUESTIONS as Record<string, Question>,
+        response: { model: 'm', answers: { urgent: { type: 'noul', noul: 1 } }, usage: null },
+        body: {
+          state: [{ text: 'block' }],
+          questions: { urgent: { type: 'noul', instructions: 'Is this urgent?' } },
+        },
+        result: {
+          answers: { urgent: true },
+          metadata: {
+            latencyMs: expect.any(Number),
+            providerName: 'http',
+            modelId: 'm',
+            probabilities: { urgent: { true: 1, false: 0 } },
+            confidence: { urgent: 1 },
+          },
+        },
+      },
+    ])('maps $name', async ({ state, questions, response, body, result }) => {
+      const captured: CapturedRequest[] = []
+      const decision = create({ fetch: fakeFetch(response, { captured }) })
+
+      const actual = await decision.ask(state, questions)
+
+      expect(captured.map(({ url, headers, body }) => ({ url, headers, body }))).toEqual([
+        { url: LOCAL_ENDPOINT, headers: { 'content-type': 'application/json' }, body },
+      ])
+      expect(actual).toEqual(result)
+    })
+
+    it('accepts probabilities rounded to 4 decimals that sum to 1 only within the rounding tolerance', async () => {
+      const choices = ['a', 'b', 'c']
+      const decision = create({
+        fetch: fakeFetch({
+          model: 'm',
+          answers: {
+            pick: { type: 'choice', choice: 'a', probabilities: { a: 0.3334, b: 0.3333, c: 0.3334 }, confidence: 0 },
+          },
+        }),
+      })
+
+      const result = await decision.ask('state', { pick: { question: 'Pick?', choices, uncertainty: false } })
+
+      expect(result.answers).toEqual({ pick: 'a' })
+    })
+
+    it('sends 255 choices and rejects 256 before sending', async () => {
+      const choicesOf = (count: number): string[] => Array.from({ length: count }, (_, index) => `c${index}`)
+      const fetch = fakeFetch({
+        model: 'm',
+        answers: {
+          pick: {
+            type: 'choice',
+            choice: 'c0',
+            probabilities: Object.fromEntries(choicesOf(255).map((choice, index) => [choice, index === 0 ? 1 : 0])),
+            confidence: 1,
+          },
+        },
+      })
+      const decision = create({ fetch })
+
+      await expect(decision.ask('state', { pick: { question: 'Pick?', choices: choicesOf(255) } })).resolves.toEqual(
+        expect.objectContaining({ answers: { pick: 'c0' } })
+      )
+      const error = await decision
+        .ask('state', { pick: { question: 'Pick?', choices: choicesOf(256) } })
+        .catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(Error)
+      expect(error).not.toBeInstanceOf(ModelError)
+      expect((error as Error).message).toBe('question id=<pick> | System One APIs allow at most 255 choices')
+      expect(fetch).toHaveBeenCalledTimes(1)
+    })
+
+    it.each([
+      ['state', [new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1, 2, 3]) } })]],
+      [
+        'a tool result',
+        [
+          new ToolResultBlock({
+            toolUseId: 't',
+            status: 'success',
+            content: [new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1]) } })],
+          }),
+        ],
+      ],
+    ] as const)('rejects binary content in %s before sending', async (_name, state) => {
+      const fetch = fakeFetch()
+
+      await expect(create({ fetch }).ask([...state], QUESTIONS)).rejects.toThrow(
+        new Error('System One decision providers do not support binary ContentBlock state')
+      )
+      expect(fetch).not.toHaveBeenCalled()
+    })
+  })
+
+  describe('error mapping', () => {
+    const respond = (status: number, text: string | null): typeof globalThis.fetch =>
+      vi.fn(async () => new Response(text, { status })) as unknown as typeof globalThis.fetch
+
+    it.each([
+      [429, '{"error":"slow down"}', ModelThrottledError, 'slow down', { error: 'slow down' }],
+      [503, '{"message":"unavailable"}', ModelThrottledError, 'unavailable', { message: 'unavailable' }],
+      [529, '{"Message":"overloaded"}', ModelThrottledError, 'overloaded', { Message: 'overloaded' }],
+      [413, '{"detail":"too large"}', ContextWindowOverflowError, 'too large', { detail: 'too large' }],
+      [
+        413,
+        '{"error":{"message":"input too long"}}',
+        ContextWindowOverflowError,
+        'input too long',
+        { error: { message: 'input too long' } },
+      ],
+      [
+        413,
+        '{"error":{"error_type":"ContextOverflow"}}',
+        ContextWindowOverflowError,
+        'ContextOverflow',
+        { error: { error_type: 'ContextOverflow' } },
+      ],
+      [413, 'Payload Too Large', ContextWindowOverflowError, 'Payload Too Large', 'Payload Too Large'],
+      [413, null, ContextWindowOverflowError, undefined, undefined],
+      [401, '{"message":"Unauthorized"}', ModelError, 'Unauthorized', { message: 'Unauthorized' }],
+      [403, '{"Message":"Forbidden"}', ModelError, 'Forbidden', { Message: 'Forbidden' }],
+      [500, '{"message":"boom"}', ModelError, 'boom', { message: 'boom' }],
+      [400, '{"error":42,"message":"bad request"}', ModelError, 'bad request', { error: 42, message: 'bad request' }],
+      [502, '{"unrelated":"x"}', ModelError, undefined, { unrelated: 'x' }],
+      [500, '<html>bad gateway</html>', ModelError, '<html>bad gateway</html>', '<html>bad gateway</html>'],
+      [500, '[1,2]', ModelError, undefined, [1, 2]],
+    ] as const)('maps HTTP %i with body %s', async (status, text, type, detail, body) => {
+      const message = `http decision request failed with HTTP ${status}${detail ? `: ${detail}` : ''}`
+
+      const error = await create({ fetch: respond(status, text) })
+        .ask('state', QUESTIONS)
+        .catch((caught: unknown) => caught)
+
+      expect((error as Error).constructor).toBe(type)
+      expect({ message: (error as Error).message, cause: causeOf(error) }).toEqual({
+        message,
+        cause: { name: 'SystemOneHttpError', message, status, body },
+      })
+    })
+
+    it.each([401, 403])('adds a hint to HTTP %i when the request is authenticated', async (status) => {
+      const message = `http decision request failed with HTTP ${status}: denied`
+      const decision = create({ auth: (request) => request, fetch: respond(status, '{"message":"denied"}') })
+
+      const error = await decision.ask('state', QUESTIONS).catch((caught: unknown) => caught)
+
+      expect((error as Error).constructor).toBe(ModelError)
+      expect({ message: (error as Error).message, cause: causeOf(error) }).toEqual({
+        message: `${message} | check the credentials and endpoint permissions`,
+        cause: { name: 'SystemOneHttpError', message, status, body: { message: 'denied' } },
+      })
+    })
+
+    it.each([429, 413, 500])('adds no hint to HTTP %i when the request is authenticated', async (status) => {
+      const decision = create({ auth: (request) => request, fetch: respond(status, '{"message":"no"}') })
+
+      const error = await decision.ask('state', QUESTIONS).catch((caught: unknown) => caught)
+
+      expect((error as Error).message).toBe(`http decision request failed with HTTP ${status}: no`)
+    })
+
+    it('reports a non-JSON success response as a model error caused by the parse failure', async () => {
+      const error = await create({ fetch: respond(200, 'not json') })
+        .ask('state', QUESTIONS)
+        .catch((caught: unknown) => caught)
+
+      expect((error as Error).constructor).toBe(ModelError)
+      expect((error as Error).message).toBe('decision provider returned a non-JSON response')
+      expect((error as Error).cause).toBeInstanceOf(SyntaxError)
+    })
+
+    it('reports a failed fetch as a model error caused by the fetch error', async () => {
+      const failure = new TypeError('network down')
+      const fetch = vi.fn(async () => {
+        throw failure
+      }) as unknown as typeof globalThis.fetch
+
+      const error = await create({ fetch })
+        .ask('state', QUESTIONS)
+        .catch((caught: unknown) => caught)
+
+      expect((error as Error).constructor).toBe(ModelError)
+      expect((error as Error).message).toBe('http decision request failed: network down')
+      expect((error as Error).cause).toBe(failure)
+    })
+  })
+
+  describe('response validation', () => {
+    const boolean = { urgent: { question: 'Is this urgent?', choices: 'boolean' } } as const
+    const choice = { tier: { question: 'Which tier?', choices: ['low', 'high'] } } as const
+    const choiceAnswer = (overrides: Record<string, unknown>): unknown => ({
+      model: 'm',
+      answers: {
+        tier: { type: 'choice', choice: 'high', probabilities: { low: 0.1, high: 0.9 }, confidence: 0.8, ...overrides },
+      },
+    })
+
+    it.each([
+      ['a non-object response', [1], boolean, 'decision provider response must be an object'],
+      ['a missing model', { answers: {} }, boolean, 'decision provider model must be a non-empty string'],
+      ['a blank model', { model: ' ', answers: {} }, boolean, 'decision provider model must be a non-empty string'],
+      ['missing answers', { model: 'm' }, boolean, 'decision provider answers must be an object'],
+      [
+        'an omitted answer',
+        { model: 'm', answers: {} },
+        boolean,
+        'decision provider omitted answer for question id=<urgent>',
+      ],
+      [
+        'a non-object answer',
+        { model: 'm', answers: { urgent: 1 } },
+        boolean,
+        'answer for question id=<urgent> must be an object',
+      ],
+      [
+        'a boolean answer of the wrong type',
+        { model: 'm', answers: { urgent: { type: 'choice', noul: 0.5 } } },
+        boolean,
+        "answer for boolean question id=<urgent> must have type 'noul'",
+      ],
+      [
+        'a non-numeric noul',
+        { model: 'm', answers: { urgent: { type: 'noul', noul: '0.5' } } },
+        boolean,
+        'noul for question id=<urgent> must be a non-negative finite number',
+      ],
+      [
+        'a negative noul',
+        { model: 'm', answers: { urgent: { type: 'noul', noul: -0.1 } } },
+        boolean,
+        'noul for question id=<urgent> must be a non-negative finite number',
+      ],
+      [
+        'a noul above 1',
+        { model: 'm', answers: { urgent: { type: 'noul', noul: 1.1 } } },
+        boolean,
+        'noul for question id=<urgent> must be in [0.0, 1.0]',
+      ],
+      [
+        'a choice answer of the wrong type',
+        choiceAnswer({ type: 'noul' }),
+        choice,
+        "answer for choice question id=<tier> must have type 'choice'",
+      ],
+      [
+        'an unknown choice',
+        choiceAnswer({ choice: 'mid' }),
+        choice,
+        'answer for choice question id=<tier> selected an unknown choice',
+      ],
+      [
+        'non-object probabilities',
+        choiceAnswer({ probabilities: [0.1, 0.9] }),
+        choice,
+        'probabilities for question id=<tier> must be an object',
+      ],
+      [
+        'probabilities for other choices',
+        choiceAnswer({ probabilities: { low: 0.1, mid: 0.9 } }),
+        choice,
+        'probabilities for question id=<tier> must contain exactly the requested choices',
+      ],
+      [
+        'an extra probability',
+        choiceAnswer({ probabilities: { low: 0.1, high: 0.9, mid: 0 } }),
+        choice,
+        'probabilities for question id=<tier> must contain exactly the requested choices',
+      ],
+      [
+        'a non-numeric probability',
+        choiceAnswer({ probabilities: { low: null, high: 0.9 } }),
+        choice,
+        "probability 'low' for id=<tier> must be a non-negative finite number",
+      ],
+      [
+        'a probability above 1',
+        choiceAnswer({ probabilities: { low: 0, high: 1.5 } }),
+        choice,
+        "probability 'high' for id=<tier> must be in [0.0, 1.0]",
+      ],
+      [
+        'probabilities that do not sum to 1',
+        choiceAnswer({ probabilities: { low: 0.2, high: 0.9 } }),
+        choice,
+        'probabilities for question id=<tier> must sum to 1',
+      ],
+      [
+        'unrounded probabilities within the rounding tolerance only',
+        choiceAnswer({ probabilities: { low: 0.10001, high: 0.90002 } }),
+        choice,
+        'probabilities for question id=<tier> must sum to 1',
+      ],
+      [
+        'a choice without the highest probability',
+        choiceAnswer({ choice: 'low' }),
+        choice,
+        'choice for question id=<tier> must have the highest probability',
+      ],
+      [
+        'a missing confidence',
+        choiceAnswer({ confidence: undefined }),
+        choice,
+        'confidence for question id=<tier> must be a non-negative finite number',
+      ],
+      [
+        'a confidence above 1',
+        choiceAnswer({ confidence: 2 }),
+        choice,
+        'confidence for question id=<tier> must be in [0.0, 1.0]',
+      ],
+      [
+        'non-object usage',
+        { model: 'm', answers: { urgent: { type: 'noul', noul: 1 } }, usage: 'many' },
+        boolean,
+        'decision provider usage must be an object',
+      ],
+    ] as const)('rejects %s', async (_name, response, questions, message) => {
+      await expectModelError(create({ fetch: fakeFetch(response) }).ask('state', questions), message)
+    })
+  })
 })
+
+function causeOf(error: unknown): Record<string, unknown> {
+  const cause = (error as Error).cause as Error & { status?: unknown; body?: unknown }
+  return { name: cause.name, message: cause.message, status: cause.status, body: cause.body }
+}

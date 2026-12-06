@@ -3,6 +3,7 @@ import type { AddressInfo } from 'node:net'
 
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
+import { ModelError } from '../../errors.js'
 import { sigV4Auth, type HttpDecisionModelAuth, type HttpDecisionModelOptions } from '../http-decision-model.node.js'
 import {
   CREDENTIALS,
@@ -59,6 +60,27 @@ describe('HttpDecisionModel in Node.js', () => {
       decision.ask('state', QUESTIONS),
       'http decision request failed with HTTP 403: Forbidden | check the credentials and endpoint permissions'
     )
+  })
+
+  it.each([401, 403])('keeps the HTTP %i cause when it adds the hint for static headers', async (status) => {
+    const message = `http decision request failed with HTTP ${status}: denied`
+    const decision = create({
+      endpoint: LAMBDA_ENDPOINT,
+      headers: { 'x-api-key': 'key-1' },
+      fetch: fakeFetch({ message: 'denied' }, { status }),
+    })
+
+    const error = await decision.ask('state', QUESTIONS).catch((caught: unknown) => caught)
+
+    const cause = (error as Error).cause as Error & { status: number; body: unknown }
+    expect((error as Error).constructor).toBe(ModelError)
+    expect({
+      message: (error as Error).message,
+      cause: { name: cause.name, message: cause.message, status: cause.status, body: cause.body },
+    }).toEqual({
+      message: `${message} | check the credentials and endpoint permissions`,
+      cause: { name: 'SystemOneHttpError', message, status, body: { message: 'denied' } },
+    })
   })
 
   it('adds no hint without auth, or for other statuses', async () => {

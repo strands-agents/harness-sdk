@@ -499,6 +499,17 @@ describe.each(PROVIDERS)('$name', ({ create, endpoint, defaultModelId, providerN
       )
     })
 
+    it('rejects a server answer typed as refused instead of treating it as Uncertain', async () => {
+      const decision = create({
+        apiKey: 'test-key',
+        fetch: fakeFetch(responseBody({ q: { type: 'refused', reason: 'policy' } })),
+      })
+
+      await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toThrow(
+        /must have type 'noul'/
+      )
+    })
+
     it('rejects a Choice answer whose selection is not the most probable', async () => {
       const decision = create({
         apiKey: 'test-key',
@@ -765,6 +776,362 @@ describe('DecisionsAPIDecisionModel', () => {
       await expect(decision.ask('state', { q: { question: 'ok?', choices: 'boolean' } })).rejects.toBeInstanceOf(
         ContextWindowOverflowError
       )
+    })
+  })
+})
+
+describe('released System One providers wire contract', () => {
+  type ReleasedOptions = ProviderOptions
+  type ErrorClass = typeof ModelError | typeof ModelThrottledError | typeof ContextWindowOverflowError
+
+  interface HttpErrorCase {
+    label: string
+    status: number
+    text: string
+    errorClass: ErrorClass
+    detail: string | undefined
+    causeBody: unknown
+  }
+
+  const sharedHttpErrorCases: HttpErrorCase[] = [
+    {
+      label: '429',
+      status: 429,
+      text: '{"error":"retry later"}',
+      errorClass: ModelThrottledError,
+      detail: 'retry later',
+      causeBody: { error: 'retry later' },
+    },
+    {
+      label: '503',
+      status: 503,
+      text: '{"message":"unavailable"}',
+      errorClass: ModelThrottledError,
+      detail: 'unavailable',
+      causeBody: { message: 'unavailable' },
+    },
+    {
+      label: '529',
+      status: 529,
+      text: '{"Message":"overloaded"}',
+      errorClass: ModelThrottledError,
+      detail: 'overloaded',
+      causeBody: { Message: 'overloaded' },
+    },
+    {
+      label: '413',
+      status: 413,
+      text: '{"detail":"too large"}',
+      errorClass: ContextWindowOverflowError,
+      detail: 'too large',
+      causeBody: { detail: 'too large' },
+    },
+    {
+      label: '400 nested detail message',
+      status: 400,
+      text: '{"detail":{"message":"bad input","error_type":"invalid_request"}}',
+      errorClass: ModelError,
+      detail: 'bad input',
+      causeBody: { detail: { message: 'bad input', error_type: 'invalid_request' } },
+    },
+    {
+      label: '500 max_tokens_exceeded',
+      status: 500,
+      text: '{"detail":{"error_type":"max_tokens_exceeded"}}',
+      errorClass: ModelError,
+      detail: 'max_tokens_exceeded',
+      causeBody: { detail: { error_type: 'max_tokens_exceeded' } },
+    },
+    {
+      label: '500 non-JSON body',
+      status: 500,
+      text: 'upstream exploded',
+      errorClass: ModelError,
+      detail: 'upstream exploded',
+      causeBody: 'upstream exploded',
+    },
+    { label: '502 empty body', status: 502, text: '', errorClass: ModelError, detail: undefined, causeBody: undefined },
+    {
+      label: '401 unrecognized body',
+      status: 401,
+      text: '{"reason":"nope"}',
+      errorClass: ModelError,
+      detail: undefined,
+      causeBody: { reason: 'nope' },
+    },
+  ]
+
+  const overflow400: Omit<HttpErrorCase, 'errorClass'> = {
+    label: '400 max_tokens_exceeded',
+    status: 400,
+    text: '{"detail":{"error_type":"max_tokens_exceeded"}}',
+    detail: 'max_tokens_exceeded',
+    causeBody: { detail: { error_type: 'max_tokens_exceeded' } },
+  }
+
+  const RELEASED = [
+    {
+      name: 'TypeSafeDecisionModel',
+      className: 'TypeSafeDecisionModel',
+      providerName: 'typesafe',
+      endpoint: 'https://api.typesafe.ai/v1/systemone',
+      defaultModelId: 'jev-latest',
+      apiKeyEnvironmentVariable: 'TYPESAFE_API_KEY',
+      create: (options: ReleasedOptions): DecisionModel => new TypeSafeDecisionModel(options),
+      httpErrorCases: [...sharedHttpErrorCases, { ...overflow400, errorClass: ContextWindowOverflowError }],
+    },
+    {
+      name: 'DecisionsAPIDecisionModel',
+      className: 'DecisionsAPIDecisionModel',
+      providerName: 'decisionsApi',
+      endpoint: 'https://decisionapi.net/v1/systemone',
+      defaultModelId: '~typesafe/jev-latest',
+      apiKeyEnvironmentVariable: 'JEV_API_KEY',
+      create: (options: ReleasedOptions): DecisionModel => new DecisionsAPIDecisionModel(options),
+      httpErrorCases: [
+        ...sharedHttpErrorCases,
+        { ...overflow400, errorClass: ModelError },
+        {
+          label: '401 envelope',
+          status: 401,
+          text: '{"code":-1,"message":"Invalid API key."}',
+          errorClass: ModelError,
+          detail: 'Invalid API key.',
+          causeBody: { code: -1, message: 'Invalid API key.' },
+        },
+      ],
+    },
+  ]
+
+  function rawFetch(status: number, text: string): typeof globalThis.fetch {
+    return vi.fn(async (): Promise<Response> => new Response(text.length === 0 ? null : text, { status }))
+  }
+
+  async function caught(promise: Promise<unknown>): Promise<Error> {
+    return promise.then(
+      () => {
+        throw new Error('expected a rejection')
+      },
+      (error: unknown) => error as Error
+    )
+  }
+
+  const booleanQuestion = { q: { question: 'ok?', choices: 'boolean' } } satisfies Record<string, Question>
+
+  describe.each(RELEASED)(
+    '$name',
+    ({ className, providerName, endpoint, defaultModelId, apiKeyEnvironmentVariable, create, httpErrorCases }) => {
+      describe('ask', () => {
+        it('sends the exact request and returns the result with metadata', async () => {
+          const fetch = vi.fn(
+            async (): Promise<Response> =>
+              new Response(
+                JSON.stringify({
+                  model: 'served-model',
+                  answers: {
+                    urgent: { type: 'noul', noul: 0.8 },
+                    team: {
+                      type: 'choice',
+                      choice: 'billing',
+                      probabilities: { billing: 0.6, support: 0.4 },
+                      confidence: 0.2,
+                    },
+                  },
+                  usage: { input_tokens: 10, output_tokens: 2 },
+                })
+              )
+          )
+          const decision = create({ apiKey: ' test-key ', fetch })
+
+          const result = await decision.ask('Refund this today', {
+            urgent: { question: 'Is this urgent?', choices: 'boolean' },
+            team: { question: 'Which team?', choices: ['billing', 'support'] },
+          })
+
+          expect(fetch.mock.calls).toEqual([
+            [
+              endpoint,
+              {
+                method: 'POST',
+                headers: { Authorization: 'Bearer test-key', 'Content-Type': 'application/json' },
+                body:
+                  `{"state":"Refund this today","model":"${defaultModelId}","questions":` +
+                  '{"urgent":{"type":"noul","instructions":"Is this urgent?"},' +
+                  '"team":{"type":"choice","instructions":"Which team?","criteria":{"billing":null,"support":null}}}}',
+              },
+            ],
+          ])
+          expect(result).toEqual({
+            answers: { urgent: true, team: new Uncertain() },
+            usage: { inputTokens: 10, outputTokens: 2, totalTokens: 12 },
+            metadata: {
+              latencyMs: expect.any(Number),
+              providerName,
+              modelId: 'served-model',
+              probabilities: {
+                urgent: { true: 0.8, false: expect.closeTo(0.2) },
+                team: { billing: 0.6, support: 0.4 },
+              },
+              confidence: { urgent: expect.closeTo(0.6), team: 0.2 },
+            },
+          })
+        })
+
+        it.each(httpErrorCases)(
+          'maps HTTP $label to its error type, message and cause',
+          async ({ status, text, errorClass, detail, causeBody }) => {
+            const decision = create({ apiKey: 'test-key', fetch: rawFetch(status, text) })
+
+            const error = await caught(decision.ask('state', booleanQuestion))
+
+            const message = `${providerName} decision request failed with HTTP ${status}${detail ? `: ${detail}` : ''}`
+            expect(error.constructor).toBe(errorClass)
+            expect(error.message).toBe(message)
+            expect(error.cause).toBeInstanceOf(Error)
+            expect(error.cause).toMatchObject({ name: 'SystemOneHttpError', status, body: causeBody, message })
+          }
+        )
+
+        it.each([
+          {
+            label: 'non-JSON 200 body',
+            text: 'not json',
+            message: 'decision provider returned a non-JSON response',
+            causeName: 'SyntaxError',
+          },
+          {
+            label: 'empty 200 body',
+            text: '',
+            message: 'decision provider response must be an object',
+            causeName: undefined,
+          },
+          {
+            label: 'non-object answers',
+            text: '{"model":"m","answers":[]}',
+            message: 'decision provider answers must be an object',
+            causeName: undefined,
+          },
+          {
+            label: 'out-of-range noul',
+            text: '{"model":"m","answers":{"q":{"type":"noul","noul":2}}}',
+            message: 'noul for question id=<q> must be in [0.0, 1.0]',
+            causeName: undefined,
+          },
+          {
+            label: 'negative noul',
+            text: '{"model":"m","answers":{"q":{"type":"noul","noul":-1}}}',
+            message: 'noul for question id=<q> must be a non-negative finite number',
+            causeName: undefined,
+          },
+          {
+            label: 'non-object usage',
+            text: '{"model":"m","answers":{"q":{"type":"noul","noul":1}},"usage":3}',
+            message: 'decision provider usage must be an object',
+            causeName: undefined,
+          },
+        ])('rejects a malformed response ($label) with ModelError', async ({ text, message, causeName }) => {
+          const decision = create({ apiKey: 'test-key', fetch: rawFetch(200, text) })
+
+          const error = await caught(decision.ask('state', booleanQuestion))
+
+          expect(error.constructor).toBe(ModelError)
+          expect(error.message).toBe(message)
+          expect((error.cause as Error | undefined)?.name).toBe(causeName)
+        })
+
+        it('wraps a transport failure as ModelError with the original error as cause', async () => {
+          const offline = new Error('offline')
+          const fetch = vi.fn(async (): Promise<Response> => {
+            throw offline
+          })
+          const decision = create({ apiKey: 'test-key', fetch })
+
+          const error = await caught(decision.ask('state', booleanQuestion))
+
+          expect(error.constructor).toBe(ModelError)
+          expect(error.message).toBe(`${providerName} decision request failed: offline`)
+          expect(error.cause).toBe(offline)
+        })
+
+        it('rejects binary state and more than 255 choices with exact messages before sending', async () => {
+          const fetch = rawFetch(200, '{}')
+          const decision = create({ apiKey: 'test-key', fetch })
+          const image = new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1]) } })
+          const choices = Array.from({ length: 256 }, (_, index) => `c${index}`)
+
+          await expect(decision.ask([image], booleanQuestion)).rejects.toThrow(
+            new Error('System One decision providers do not support binary ContentBlock state')
+          )
+          await expect(decision.ask('state', { big: { question: 'pick?', choices } })).rejects.toThrow(
+            new Error('question id=<big> | System One APIs allow at most 255 choices')
+          )
+          expect(fetch).not.toHaveBeenCalled()
+        })
+      })
+
+      describe('construction', () => {
+        it('rejects invalid configuration with exact messages', () => {
+          vi.stubEnv(apiKeyEnvironmentVariable, '')
+          expect(() => create({})).toThrow(
+            new Error(`${className} requires an API key: pass apiKey or set ${apiKeyEnvironmentVariable}`)
+          )
+          expect(() => create({ apiKey: 'test-key', defaultMinConfidence: -0.1 })).toThrow(
+            new Error(`${className} defaultMinConfidence must be in [0.0, 1.0]`)
+          )
+          vi.stubGlobal('fetch', undefined)
+          expect(() => create({ apiKey: 'test-key' })).toThrow(
+            new Error(`${className} requires a fetch implementation`)
+          )
+          vi.stubGlobal('window', {})
+          expect(() => create({ apiKey: 'test-key' })).toThrow(
+            new Error(`${className} cannot run in a browser because that would expose its API key`)
+          )
+        })
+      })
+    }
+  )
+
+  describe('DecisionsAPIDecisionModel limits', () => {
+    it('rejects 9 questions with the exact message before sending', async () => {
+      const fetch = rawFetch(200, '{}')
+      const decision = new DecisionsAPIDecisionModel({ apiKey: 'test-key', fetch })
+      const questions = Object.fromEntries(
+        Array.from({ length: 9 }, (_, index) => [`q${index}`, { question: 'ok?', choices: 'boolean' as const }])
+      )
+
+      await expect(decision.ask('state', questions)).rejects.toThrow(
+        new Error('decisionsApi accepts at most 8 questions per request')
+      )
+      expect(fetch).not.toHaveBeenCalled()
+    })
+
+    it('accepts exactly 8 questions', async () => {
+      const ids = Array.from({ length: 8 }, (_, index) => `q${index}`)
+      const answers = Object.fromEntries(ids.map((id) => [id, { type: 'noul', noul: 1 }]))
+      const decision = new DecisionsAPIDecisionModel({
+        apiKey: 'test-key',
+        fetch: rawFetch(200, JSON.stringify(envelope({ answers }))),
+      })
+
+      const result = await decision.ask(
+        'state',
+        Object.fromEntries(ids.map((id) => [id, { question: 'ok?', choices: 'boolean' as const }]))
+      )
+
+      expect(result.answers).toEqual(Object.fromEntries(ids.map((id) => [id, true])))
+    })
+
+    it('rejects an enveloped error code with ModelError and no cause', async () => {
+      const decision = new DecisionsAPIDecisionModel({
+        apiKey: 'test-key',
+        fetch: rawFetch(200, '{"code":7,"message":"quota"}'),
+      })
+
+      const error = await caught(decision.ask('state', booleanQuestion))
+
+      expect(error.constructor).toBe(ModelError)
+      expect(error.message).toBe('decision provider returned error code 7: quota')
+      expect(error.cause).toBeUndefined()
     })
   })
 })
