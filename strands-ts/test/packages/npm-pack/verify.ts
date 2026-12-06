@@ -50,6 +50,7 @@ import { GoalLoop } from '@strands-agents/sdk/vended-plugins/goal'
 import { SageMakerDecisionModel } from '@strands-agents/sdk/decisions/sagemaker'
 import { HttpDecisionModel, sigV4Auth } from '@strands-agents/sdk/decisions/http'
 import { GeminiDecisionModel } from '@strands-agents/sdk/decisions/gemini'
+import { OpenAIDecisionModel } from '@strands-agents/sdk/decisions/openai'
 import * as sdk from '@strands-agents/sdk'
 
 import { z } from 'zod'
@@ -164,6 +165,16 @@ if ('GeminiDecisionModel' in sdk) {
   throw new Error('GeminiDecisionModel should not be exported from the package root')
 }
 console.log('[pack-test] decisions/gemini constructible without its optional peer')
+// decisions/openai loads its optional peer (openai) only on the first ask(), so importing and
+// constructing it must work without the peer installed.
+const openAIDecisions = new OpenAIDecisionModel({ apiKey: 'pack-test-key' })
+if (!(openAIDecisions instanceof OpenAIDecisionModel)) {
+  throw new Error('OpenAIDecisionModel construction failed')
+}
+if ('OpenAIDecisionModel' in sdk) {
+  throw new Error('OpenAIDecisionModel should only be exported from decisions/openai')
+}
+console.log('[pack-test] decisions/openai constructible without its optional peer')
 
 const ctxErr = new ContextWindowOverflowError('test')
 if (!(ctxErr instanceof Error)) {

@@ -53,6 +53,10 @@
       "node": "./dist/src/decisions/http-decision-model.node.js",
       "default": "./dist/src/decisions/http-decision-model.js"
     },
+    "./decisions/openai": {
+      "types": "./dist/src/decisions/openai-decision-model.d.ts",
+      "default": "./dist/src/decisions/openai-decision-model.js"
+    },
     "./models/vercel": {
       "types": "./dist/src/models/vercel.d.ts",
       "default": "./dist/src/models/vercel.js"

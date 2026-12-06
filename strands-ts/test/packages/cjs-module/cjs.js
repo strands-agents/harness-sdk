@@ -33,6 +33,7 @@ async function main() {
   const { SageMakerDecisionModel } = await import('@strands-agents/sdk/decisions/sagemaker')
   const { HttpDecisionModel } = await import('@strands-agents/sdk/decisions/http')
   const { GeminiDecisionModel } = await import('@strands-agents/sdk/decisions/gemini')
+  const { OpenAIDecisionModel } = await import('@strands-agents/sdk/decisions/openai')
 
   const { z } = await import('zod')
 
@@ -128,6 +129,13 @@ async function main() {
     throw new Error('GeminiDecisionModel should not be exported from the package root')
   }
   console.log('✓ decisions/gemini subpath export verified')
+  if (typeof OpenAIDecisionModel !== 'function') {
+    throw new Error('OpenAIDecisionModel should be exported from decisions/openai')
+  }
+  if ('OpenAIDecisionModel' in (await import('@strands-agents/sdk'))) {
+    throw new Error('OpenAIDecisionModel should only be exported from decisions/openai')
+  }
+  console.log('✓ decisions/openai subpath export verified')
 
   // Reference remaining imports so static analysis doesn't flag them unused.
   void OpenAIModel

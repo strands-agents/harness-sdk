@@ -1,8 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
 import { DecisionsAPIDecisionModel, TypeSafeDecisionModel } from '@strands-agents/sdk'
-// The '@strands-agents/sdk' alias maps subpaths to src/ paths, so the decisions/gemini subpath is imported by file.
+// The '@strands-agents/sdk' alias maps subpaths to src/ paths, so the decisions/gemini and decisions/openai subpaths are
+// imported by file.
 import { GeminiDecisionModel } from '$/sdk/decisions/gemini-decision-model.js'
+import { OpenAIDecisionModel } from '$/sdk/decisions/openai-decision-model.js'
 import { SageMakerDecisionModel } from '@strands-agents/sdk/decisions/sagemaker'
 import type { DecisionModel } from '@strands-agents/sdk'
 
@@ -31,6 +33,12 @@ const providers: readonly SystemOneProvider[] = [
     skip: !process.env['GEMINI_API_KEY'],
     providerName: 'gemini',
     create: () => new GeminiDecisionModel(),
+  },
+  {
+    name: 'OpenAIDecisionModel',
+    skip: !process.env['OPENAI_API_KEY'],
+    providerName: 'openai',
+    create: () => new OpenAIDecisionModel(),
   },
   {
     name: 'SageMakerDecisionModel',

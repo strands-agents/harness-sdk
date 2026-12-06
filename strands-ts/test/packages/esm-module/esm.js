@@ -31,6 +31,7 @@ import { GoogleModel } from '@strands-agents/sdk/models/google'
 import { SageMakerDecisionModel } from '@strands-agents/sdk/decisions/sagemaker'
 import { HttpDecisionModel } from '@strands-agents/sdk/decisions/http'
 import { GeminiDecisionModel } from '@strands-agents/sdk/decisions/gemini'
+import { OpenAIDecisionModel } from '@strands-agents/sdk/decisions/openai'
 
 import { z } from 'zod'
 
@@ -152,6 +153,13 @@ if ('GeminiDecisionModel' in sdk) {
   throw new Error('GeminiDecisionModel should not be exported from the package root')
 }
 console.log('✓ decisions/gemini subpath export verified')
+if (typeof OpenAIDecisionModel !== 'function') {
+  throw new Error('OpenAIDecisionModel should be exported from decisions/openai')
+}
+if ('OpenAIDecisionModel' in sdk) {
+  throw new Error('OpenAIDecisionModel should only be exported from decisions/openai')
+}
+console.log('✓ decisions/openai subpath export verified')
 
 // Verify barrel exports match individual subpath exports
 if (
