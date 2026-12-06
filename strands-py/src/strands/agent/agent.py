@@ -1994,7 +1994,7 @@ class Agent(AgentBase, LocalAgent):
                     and event.chunk.get("redactContent")
                     and event.chunk["redactContent"].get("redactUserContentMessage")
                 ):
-                    self._redact_last_user_message(str(event.chunk["redactContent"]["redactUserContentMessage"]))
+                    await self._redact_last_user_message(str(event.chunk["redactContent"]["redactUserContentMessage"]))
                 yield event
 
         return terminal
@@ -2346,8 +2346,8 @@ class Agent(AgentBase, LocalAgent):
         if self._background_tasks is not None and "state" in data:
             self._background_tasks.load_state()
 
-    def _redact_last_user_message(self, redact_message: str) -> None:
-        """Redact the last user message in history and in the session.
+    async def _redact_last_user_message(self, redact_message: str) -> None:
+        """Redact the last user message in history, the archive, and the session.
 
         Args:
             redact_message: redact message to be replaced
@@ -2359,6 +2359,8 @@ class Agent(AgentBase, LocalAgent):
             return
 
         last_user_message["content"] = self._redact_user_content(last_user_message["content"], redact_message)
+        if self._context_manager is not None and self._context_manager.archive is not None:
+            await self._context_manager.archive.redact_message(last_user_message)
         if self._session_manager:
             self._session_manager.redact_latest_message(last_user_message, self)
 
