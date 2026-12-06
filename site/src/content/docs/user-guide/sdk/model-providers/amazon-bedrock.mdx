@@ -528,6 +528,11 @@ For the full list of input types, see the
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock.ts:multimodal_full"
 ```
 
+To attach a JSON or XML file, use a `DocumentBlock` with `format: 'json'` or
+`format: 'xml'` and pass the file contents as text or UTF-8 bytes. `BedrockModel`
+sends these documents as `txt` in messages and tool results. Choose a model that
+accepts `txt` documents.
+
 For the full list of input types, see the
 [`ContentBlock` API reference](@api/typescript/ContentBlock).
 
