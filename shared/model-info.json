@@ -784,8 +784,8 @@
         "maxOutputTokens": 128000
       },
       "capabilities": {
-        "promptCaching": "auto",
-        "nativeStructuredOutput": true
+        "nativeStructuredOutput": true,
+        "acceptedMimeTypes": ["application/*", "text/*"]
       }
     },
     "gpt-6.2-astra": {
