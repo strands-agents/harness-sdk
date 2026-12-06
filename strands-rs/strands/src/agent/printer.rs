@@ -41,6 +41,11 @@ impl AgentPrinter {
         (self.appender)(content);
     }
 
+    /// Writes text as is, such as output a buffered printer collected.
+    pub(crate) fn write_text(&mut self, content: &str) {
+        self.write(content);
+    }
+
     /// Prints one record. `cancelled` is the hook decision of a
     /// `BeforeToolCallEvent` or `BeforeToolsEvent`, which records do not carry.
     pub(crate) fn process_event(&mut self, event: &AgentStreamEvent, cancelled: bool) {

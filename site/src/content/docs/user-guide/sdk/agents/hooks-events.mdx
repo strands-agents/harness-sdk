@@ -8,6 +8,7 @@ sourceLinks:
   - path: strands-py/src/strands/hooks/events.py
   - path: strands-ts/src/hooks/events.ts
   - path: strands-rs/strands/src/hooks/events.rs
+  - path: strands-rs/strands/src/multiagent/events.rs
 ---
 
 import Diagram from '@components/Diagram.astro'
@@ -108,8 +109,16 @@ The following diagram shows when multi-agent hook events are emitted during orch
 </Tab>
 <Tab label="Rust">
 
-Graph and Swarm orchestration are not available, so the SDK does not emit
-multi-agent lifecycle events.
+A Graph or Swarm emits these events in this order:
+
+1. `MultiAgentInitializedEvent` once, when the orchestrator initializes.
+2. `BeforeMultiAgentInvocationEvent` when an invocation starts.
+3. For every node it runs: `BeforeNodeCallEvent`, `NodeStreamUpdateEvent` while
+   the node streams, `NodeResultEvent`, and `AfterNodeCallEvent`. A
+   `NodeCancelEvent` fires instead of the node running when a hook cancels it.
+4. `MultiAgentHandoffEvent` when execution moves on to the next nodes.
+5. `AfterMultiAgentInvocationEvent`, then `MultiAgentResultEvent`, when the
+   invocation ends.
 
 </Tab>
 </Tabs>
@@ -194,6 +203,21 @@ All events extend `HookableEvent`, making them both streamable via `agent.stream
 | `ToolResultEvent`        | Wraps a completed tool result                   |
 | `AgentResultEvent`       | Wraps the final agent result                    |
 | `InterruptEvent`         | Fires for an unanswered interrupt               |
+
+**Multi-agent events** (in `strands::multiagent`):
+
+| Event                             | Description                                                    |
+| --------------------------------- | -------------------------------------------------------------- |
+| `MultiAgentInitializedEvent`      | Fires when a multi-agent orchestrator has finished initializing |
+| `BeforeMultiAgentInvocationEvent` | Fires before orchestrator execution starts                     |
+| `AfterMultiAgentInvocationEvent`  | Fires after orchestrator execution completes. Uses reverse callback ordering |
+| `BeforeNodeCallEvent`             | Fires before a node runs. Hooks can cancel the node or interrupt the run |
+| `NodeStreamUpdateEvent`           | Wraps an inner streaming event from a node with the node's identity |
+| `NodeCancelEvent`                 | Fires when a hook cancels a node through `BeforeNodeCallEvent::set_cancel` |
+| `AfterNodeCallEvent`              | Fires after a node completes. Uses reverse callback ordering   |
+| `NodeResultEvent`                 | Wraps a completed node result                                  |
+| `MultiAgentHandoffEvent`          | Fires when execution moves between nodes                       |
+| `MultiAgentResultEvent`           | Wraps the final multi-agent result                             |
 
 </Tab>
 </Tabs>

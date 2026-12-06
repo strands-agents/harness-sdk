@@ -21,6 +21,11 @@ use super::events::{
 use super::types::{HookCallbackOptions, HookCleanup};
 use crate::error::{BoxError, Error, Result};
 use crate::interrupt::{Interrupt, InterruptError};
+use crate::multiagent::{
+    AfterMultiAgentInvocationEvent, AfterNodeCallEvent, BeforeMultiAgentInvocationEvent, BeforeNodeCallEvent,
+    MultiAgentHandoffEvent, MultiAgentInitializedEvent, MultiAgentResultEvent, NodeCancelEvent, NodeResultEvent,
+    NodeStreamUpdateEvent,
+};
 
 type HookResult = std::result::Result<(), BoxError>;
 type SyncCallback<K> = Arc<dyn for<'a, 'b> Fn(&'b mut <K as HookEvent>::Event<'a>) -> HookResult + Send + Sync>;
@@ -394,12 +399,22 @@ hook_events! {
         AfterToolsEvent => after_tools, reverse;
         AgentResultEvent => agent_result;
         InterruptEvent => interrupt;
+        MultiAgentInitializedEvent => multi_agent_initialized;
+        BeforeMultiAgentInvocationEvent => before_multi_agent_invocation;
+        AfterMultiAgentInvocationEvent => after_multi_agent_invocation, reverse;
+        BeforeNodeCallEvent => before_node_call, interruptible;
+        AfterNodeCallEvent => after_node_call, reverse;
+        NodeStreamUpdateEvent => node_stream_update;
+        NodeResultEvent => node_result;
+        NodeCancelEvent => node_cancel;
+        MultiAgentHandoffEvent => multi_agent_handoff;
     }
     owned {
         BeforeToolCallEvent => before_tool_call, interruptible;
         AfterToolCallEvent => after_tool_call, reverse;
         ToolStreamUpdateEvent => tool_stream_update;
         ToolResultEvent => tool_result;
+        MultiAgentResultEvent => multi_agent_result;
     }
 }
 

@@ -3,12 +3,16 @@ title: Graph Multi-Agent Pattern
 description: 'Orchestrate multi-agent systems with the Strands Graph pattern: deterministic DAG or cyclic execution, conditional edges, and nested agents.'
 sidebar:
   label: "Graph"
-unsupportedLanguages: Rust
 tags: [multi-agent]
 sourceLinks:
   - path: strands-py/src/strands/multiagent/base.py
   - path: strands-py/src/strands/multiagent/graph.py
   - path: strands-ts/src/multiagent/graph.ts
+  - path: strands-rs/strands/src/multiagent/graph.rs
+  - path: strands-rs/strands/src/multiagent/nodes.rs
+  - path: strands-rs/strands/src/multiagent/edge.rs
+  - path: strands-rs/strands/src/multiagent/state.rs
+  - path: strands-rs/strands/src/multiagent/multiagent.rs
 ---
 
 import Diagram from '@components/Diagram.astro'
@@ -114,6 +118,24 @@ print(f"Execution order: {[node.node_id for node in result.execution_order]}")
 --8<-- "user-guide/sdk/multi-agent/graph.ts:create_graph"
 ```
 </Tab>
+<Tab label="Rust">
+
+Call `Graph::builder()` to add nodes, edges, entry points, and limits, then
+`.build()` to validate the graph. Each agent's id, set with
+`Agent::builder().id()`, is its node id. Run the graph with
+`MultiAgent::invoke`, which takes the task and a `MultiAgentInvokeOptions`.
+
+The Rust examples on this page use the `futures` and `async-trait` crates:
+
+```bash
+cargo add futures async-trait
+```
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:create_graph"
+```
+
+</Tab>
 </Tabs>
 
 ## Conditional Edges
@@ -143,6 +165,17 @@ builder.add_edge("research", "analysis", condition=only_if_research_successful)
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/graph.ts:conditional_edge"
 ```
+</Tab>
+<Tab label="Rust">
+
+Add a conditional edge with `.conditional_edge(source, target, condition)`. The
+condition is a synchronous closure that receives the `MultiAgentState` and
+returns `bool`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:conditional_edge"
+```
+
 </Tab>
 </Tabs>
 
@@ -262,6 +295,16 @@ print(f"\n{result}")
 --8<-- "user-guide/sdk/multi-agent/graph.ts:nested"
 ```
 </Tab>
+<Tab label="Rust">
+
+Pass a `Graph` or a `Swarm` to `.node()` to nest it; it becomes a
+`MultiAgentNode` whose id is the nested orchestrator's id.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:nested"
+```
+
+</Tab>
 </Tabs>
 
 ## Remote Agents with A2AAgent
@@ -332,6 +375,11 @@ asyncio.run(main())
 --8<-- "user-guide/sdk/multi-agent/graph.ts:remote_agents"
 ```
 </Tab>
+<Tab label="Rust">
+
+`A2AAgent` is not available, so remote A2A agents cannot be graph nodes.
+
+</Tab>
 </Tabs>
 
 ## Custom Node Types
@@ -391,6 +439,16 @@ Extend `Node` and implement the `handle` method:
 --8<-- "user-guide/sdk/multi-agent/graph.ts:custom_node"
 ```
 </Tab>
+<Tab label="Rust">
+
+Implement the `Node` trait. Its `handle` method returns a `NodeResultUpdate`,
+and an error it returns gives the node a `Status::Failed` result.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:custom_node"
+```
+
+</Tab>
 </Tabs>
 
 Custom nodes enable:
@@ -440,6 +498,16 @@ result = graph(content_blocks)
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/graph.ts:multimodal"
 ```
+</Tab>
+<Tab label="Rust">
+
+Pass a `Vec<ContentBlock>` as the task; it converts into a
+`MultiAgentInput`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:multimodal"
+```
+
 </Tab>
 </Tabs>
 
@@ -495,6 +563,16 @@ async for event in graph.stream_async("Research and analyze market trends"):
 --8<-- "user-guide/sdk/multi-agent/graph.ts:streaming"
 ```
 </Tab>
+<Tab label="Rust">
+
+Call `MultiAgent::stream` and match each `MultiAgentStreamEvent`. Agent events
+inside a node arrive as `MultiAgentStreamEvent::NodeStreamUpdate`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:streaming"
+```
+
+</Tab>
 </Tabs>
 
 See the [stream event types](../streaming/events.md#multi-agent-events) reference for details on all multi-agent event types.
@@ -533,6 +611,18 @@ print(f"Token usage: {result.accumulated_usage}")
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/graph.ts:results"
 ```
+</Tab>
+<Tab label="Rust">
+
+`invoke` returns a `MultiAgentResult` with the overall `status`, every
+`NodeResult` in completion order in `results`, the `duration` in milliseconds,
+the summed token `usage`, and in `content` the output of the nodes where an
+execution path ended.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:results"
+```
+
 </Tab>
 </Tabs>
 
@@ -584,6 +674,15 @@ builder.add_edge("review", "report")
 --8<-- "user-guide/sdk/multi-agent/graph.ts:topology_sequential"
 ```
 </Tab>
+<Tab label="Rust">
+
+Chain the nodes with `.edges()`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:topology_sequential"
+```
+
+</Tab>
 </Tabs>
 
 ### 2. Parallel Processing with Aggregation
@@ -617,6 +716,16 @@ builder.add_edge("worker3", "aggregator")
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/graph.ts:topology_parallel"
 ```
+</Tab>
+<Tab label="Rust">
+
+Fan out from the coordinator and back into the aggregator. The aggregator
+runs once all three workers have completed.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:topology_parallel"
+```
+
 </Tab>
 </Tabs>
 
@@ -663,6 +772,15 @@ builder.add_edge("business_specialist", "business_report")
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/graph.ts:topology_branching"
 ```
+</Tab>
+<Tab label="Rust">
+
+Route on the classifier's output with `.conditional_edge()`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:topology_branching"
+```
+
 </Tab>
 </Tabs>
 
@@ -717,6 +835,16 @@ graph = builder.build()
 --8<-- "user-guide/sdk/multi-agent/graph.ts:topology_feedback"
 ```
 </Tab>
+<Tab label="Rust">
+
+Loop back with a conditional edge, set the entry point with `.sources()`, and
+bound the loop with `.max_steps()`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/graph.rs:topology_feedback"
+```
+
+</Tab>
 </Tabs>
 
 ## SDK Differences
@@ -732,3 +860,9 @@ The Graph pattern is available in multiple SDKs. While the core concept is the s
 **Error handling**: Python node failures throw exceptions (fail-fast), while orchestrator-level limit violations return a FAILED result. TypeScript does the inverse: node failures produce a FAILED result, allowing parallel paths to continue, while orchestrator-level limits (`maxSteps`) throw exceptions to promote fail-fast behavior for global failures.
 
 **Node cancellation**: Both SDKs support cancelling a node before execution via hook callbacks. In TypeScript, a cancelled node produces a CANCELLED result status, allowing the orchestrator to distinguish cancellation from failure. In Python, a cancelled node results in a FAILED status.
+
+The Rust SDK follows the TypeScript behavior on each point above. It also differs from TypeScript in two places:
+
+**Edge conditions**: A Rust edge condition is a synchronous `Fn(&MultiAgentState) -> bool`. A TypeScript `EdgeHandler` may return a `Promise`.
+
+**Node input**: A Rust `Node::handle` receives `NodeInputOptions` (the invocation state, the cancel signal, and the snapshot of its last interrupt) instead of the live `MultiAgentState`, and returns its result for the orchestrator to apply. Orchestrator hooks and edge conditions still receive the state.

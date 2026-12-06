@@ -92,9 +92,10 @@ pub(crate) use span::InSpan;
 pub use tracer::AgentTrace;
 pub(crate) use tracer::{
     AgentSpan, AgentSpanContext, EndAgentSpanOptions, EndMemoryAddSpanOptions, EndMemoryExtractSpanOptions,
-    EndMemoryInjectSpanOptions, EndMemorySearchSpanOptions, EndModelSpanOptions, EndToolCallSpanOptions, ModelSpan,
-    StartAgentSpanOptions, StartMemoryAddSpanOptions, StartMemoryExtractSpanOptions, StartMemoryInjectSpanOptions,
-    StartMemorySearchSpanOptions, StartModelInvokeSpanOptions, ToolSpan, Tracer,
+    EndMemoryInjectSpanOptions, EndMemorySearchSpanOptions, EndModelSpanOptions, EndMultiAgentSpanOptions,
+    EndNodeSpanOptions, EndToolCallSpanOptions, ModelSpan, StartAgentSpanOptions, StartMemoryAddSpanOptions,
+    StartMemoryExtractSpanOptions, StartMemoryInjectSpanOptions, StartMemorySearchSpanOptions,
+    StartModelInvokeSpanOptions, StartMultiAgentSpanOptions, StartNodeSpanOptions, ToolSpan, Tracer,
 };
 pub use types::AttributeValue;
 
