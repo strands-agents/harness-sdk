@@ -297,7 +297,16 @@ def test_cleanup_removes_only_structured_output_tool(registration):
     context.cleanup(registry)
 
     tru_registries = (registry.registry, registry.dynamic_tools)
-    exp_registries = ({retained_tool.tool_name: retained_tool}, {retained_tool.tool_name: retained_tool})
+    exp_registry = {retained_tool.tool_name: retained_tool}
+    exp_dynamic_tools = {retained_tool.tool_name: retained_tool}
+    if registration == "regular":
+        # A user-supplied static tool is reused by register_tool, so cleanup leaves it in place.
+        exp_registry[output_tool.tool_name] = output_tool
+    elif registration == "dynamic":
+        # A user-supplied dynamic tool is reused by register_tool, so cleanup leaves it in place.
+        exp_registry[output_tool.tool_name] = output_tool
+        exp_dynamic_tools[output_tool.tool_name] = output_tool
+    exp_registries = (exp_registry, exp_dynamic_tools)
     assert tru_registries == exp_registries
 
 
@@ -312,6 +321,52 @@ def test_cleanup_when_disabled():
     tru_registries = (registry.registry, registry.dynamic_tools)
     exp_registries = ({retained_tool.tool_name: retained_tool}, {})
     assert tru_registries == exp_registries
+
+
+@pytest.mark.parametrize("registration", ["regular", "dynamic"])
+def test_register_tool_reuses_existing_tool_with_same_model(registration):
+    """Guards #6746: register_tool reuses a user-supplied structured output tool for the same model.
+
+    The registry keeps the user's tool object, and cleanup leaves it registered after the call.
+    """
+    context = StructuredOutputContext(structured_output_model=SampleModel)
+    registry = ToolRegistry()
+    existing_tool = StructuredOutputTool(SampleModel)
+    if registration == "dynamic":
+        existing_tool.mark_dynamic()
+    registry.register_tool(existing_tool)
+
+    context.register_tool(registry)
+
+    tru_tool = registry.registry[existing_tool.tool_name]
+    exp_tool = existing_tool
+    assert tru_tool is exp_tool
+
+    context.cleanup(registry)
+
+    tru_registries = (registry.registry, registry.dynamic_tools)
+    exp_registry = {existing_tool.tool_name: existing_tool}
+    exp_dynamic_tools = {existing_tool.tool_name: existing_tool} if registration == "dynamic" else {}
+    exp_registries = (exp_registry, exp_dynamic_tools)
+    assert tru_registries == exp_registries
+
+
+@pytest.mark.parametrize(
+    "existing_tool",
+    [
+        MockAgentTool("SampleModel"),
+        StructuredOutputTool(type("SampleModel", (BaseModel,), {"__annotations__": {"value": str}})),
+    ],
+    ids=["different_tool", "different_model"],
+)
+def test_register_tool_raises_for_different_tool_with_same_name(existing_tool):
+    """Guards #6746: register_tool still raises when a different tool shares the output tool name."""
+    context = StructuredOutputContext(structured_output_model=SampleModel)
+    registry = ToolRegistry()
+    registry.register_tool(existing_tool)
+
+    with pytest.raises(ValueError, match=f"Tool '{existing_tool.tool_name}' already exists"):
+        context.register_tool(registry)
 
 
 def _text_message(*texts):
