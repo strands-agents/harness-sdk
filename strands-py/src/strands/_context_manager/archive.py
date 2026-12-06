@@ -152,6 +152,16 @@ class Archive:
                         exc_info=True,
                     )
 
+    async def redact_message(self, message: Message) -> None:
+        """Replace the archived blocks for a message with its redacted content."""
+        owner_ids = [block["toolResult"]["toolUseId"] for block in message["content"] if "toolResult" in block]
+        if tracking_id := message.get("tracking_id"):
+            owner_ids.append(tracking_id)
+        for owner_id in owner_ids:
+            for key in await self.keys_of(owner_id):
+                await self.delete(key)
+        await self.store_message(message)
+
     async def retrieve(self, reference: str) -> object | None:
         """Retrieve an archived block by reference. Returns None if not found."""
         data = await self._storage.read(reference)
