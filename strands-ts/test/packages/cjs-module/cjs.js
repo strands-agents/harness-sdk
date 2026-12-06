@@ -5,7 +5,8 @@
  */
 
 async function main() {
-  const { Agent, BedrockModel, ModelRouter, tool, Tool } = await import('@strands-agents/sdk')
+  const sdk = await import('@strands-agents/sdk')
+  const { Agent, BedrockModel, ModelRouter, tool, Tool } = sdk
   const { ModelRouter: ModelRouterFromSubpath } = await import('@strands-agents/sdk/models/routing')
 
   const { notebook } = await import('@strands-agents/sdk/vended-tools/notebook')
@@ -31,6 +32,7 @@ async function main() {
   const { GoogleModel } = await import('@strands-agents/sdk/models/google')
   const { SageMakerDecisionModel } = await import('@strands-agents/sdk/decisions/sagemaker')
   const { HttpDecisionModel } = await import('@strands-agents/sdk/decisions/http')
+  const { GeminiDecisionModel } = await import('@strands-agents/sdk/decisions/gemini')
 
   const { z } = await import('zod')
 
@@ -118,6 +120,14 @@ async function main() {
     throw new Error('GoalLoop from subpath should match barrel export')
   }
   console.log('✓ GoalLoop subpath export verified')
+
+  if (typeof GeminiDecisionModel !== 'function') {
+    throw new Error('GeminiDecisionModel should be exported from decisions/gemini')
+  }
+  if ('GeminiDecisionModel' in sdk) {
+    throw new Error('GeminiDecisionModel should not be exported from the package root')
+  }
+  console.log('✓ decisions/gemini subpath export verified')
 
   // Reference remaining imports so static analysis doesn't flag them unused.
   void OpenAIModel

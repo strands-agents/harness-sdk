@@ -3,6 +3,7 @@
  * This script runs in a pure Node.js ES module environment.
  */
 
+import * as sdk from '@strands-agents/sdk'
 import { Agent, BedrockModel, ModelRouter, tool, Tool } from '@strands-agents/sdk'
 
 import { ModelRouter as ModelRouterFromSubpath } from '@strands-agents/sdk/models/routing'
@@ -29,6 +30,7 @@ import { AnthropicModel } from '@strands-agents/sdk/models/anthropic'
 import { GoogleModel } from '@strands-agents/sdk/models/google'
 import { SageMakerDecisionModel } from '@strands-agents/sdk/decisions/sagemaker'
 import { HttpDecisionModel } from '@strands-agents/sdk/decisions/http'
+import { GeminiDecisionModel } from '@strands-agents/sdk/decisions/gemini'
 
 import { z } from 'zod'
 
@@ -142,6 +144,14 @@ if (typeof HttpDecisionModel !== 'function') {
   throw new Error('HttpDecisionModel should be exported from decisions/http')
 }
 console.log('✓ decisions/http subpath export verified')
+
+if (typeof GeminiDecisionModel !== 'function') {
+  throw new Error('GeminiDecisionModel should be exported from decisions/gemini')
+}
+if ('GeminiDecisionModel' in sdk) {
+  throw new Error('GeminiDecisionModel should not be exported from the package root')
+}
+console.log('✓ decisions/gemini subpath export verified')
 
 // Verify barrel exports match individual subpath exports
 if (

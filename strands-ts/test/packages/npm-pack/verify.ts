@@ -49,6 +49,8 @@ import { ContextOffloader, InMemoryStorage } from '@strands-agents/sdk/vended-pl
 import { GoalLoop } from '@strands-agents/sdk/vended-plugins/goal'
 import { SageMakerDecisionModel } from '@strands-agents/sdk/decisions/sagemaker'
 import { HttpDecisionModel, sigV4Auth } from '@strands-agents/sdk/decisions/http'
+import { GeminiDecisionModel } from '@strands-agents/sdk/decisions/gemini'
+import * as sdk from '@strands-agents/sdk'
 
 import { z } from 'zod'
 
@@ -151,6 +153,17 @@ if (!(http instanceof HttpDecisionModel)) {
   throw new Error('HttpDecisionModel construction failed')
 }
 console.log('[pack-test] decisions/http constructible with sigv4 auth')
+
+// decisions/gemini loads its optional peer (@google/genai) only on the first ask(), so importing and
+// constructing it must work without the peer installed.
+const gemini = new GeminiDecisionModel({ apiKey: 'pack-test-key' })
+if (!(gemini instanceof GeminiDecisionModel)) {
+  throw new Error('GeminiDecisionModel construction failed')
+}
+if ('GeminiDecisionModel' in sdk) {
+  throw new Error('GeminiDecisionModel should not be exported from the package root')
+}
+console.log('[pack-test] decisions/gemini constructible without its optional peer')
 
 const ctxErr = new ContextWindowOverflowError('test')
 if (!(ctxErr instanceof Error)) {

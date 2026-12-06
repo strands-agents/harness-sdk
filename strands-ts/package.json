@@ -44,6 +44,10 @@
       "types": "./dist/src/decisions/sagemaker.d.ts",
       "default": "./dist/src/decisions/sagemaker.js"
     },
+    "./decisions/gemini": {
+      "types": "./dist/src/decisions/gemini-decision-model.d.ts",
+      "default": "./dist/src/decisions/gemini-decision-model.js"
+    },
     "./decisions/http": {
       "types": "./dist/src/decisions/http-decision-model.d.ts",
       "node": "./dist/src/decisions/http-decision-model.node.js",
