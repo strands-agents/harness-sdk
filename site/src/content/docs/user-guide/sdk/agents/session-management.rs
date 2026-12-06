@@ -193,3 +193,46 @@ mod multi_agent_save_latest_strategy {
     }
     // --8<-- [end:multi_agent_save_latest_strategy]
 }
+
+mod multi_agent_swarm_session {
+    // --8<-- [start:multi_agent_swarm_session]
+    use strands::multiagent::{MultiAgent, MultiAgentInvokeOptions, Swarm};
+    use strands::storage::LocalFileStorage;
+    use strands::{Agent, SessionManager};
+
+    async fn run() -> strands::Result<()> {
+        let session = SessionManager::builder()
+            .session_id("swarm-session")
+            .storage(LocalFileStorage::new("./sessions"))
+            .build()?;
+
+        let researcher = Agent::builder()
+            .id("researcher")
+            .description("Researches a topic and gathers key facts.")
+            .system_prompt("Research the answer, then hand off to the writer.")
+            .printer(false)
+            .build()?;
+        let writer = Agent::builder()
+            .id("writer")
+            .description("Writes a polished final answer.")
+            .system_prompt("Write the final answer. Do not hand off.")
+            .printer(false)
+            .build()?;
+
+        let swarm = Swarm::builder()
+            .nodes([researcher, writer])
+            .start("researcher")
+            .session_manager(session)
+            .build()?;
+
+        let result = swarm
+            .invoke(
+                "Explain quantum computing".into(),
+                MultiAgentInvokeOptions::default(),
+            )
+            .await?;
+        println!("Status: {}", result.status);
+        Ok(())
+    }
+    // --8<-- [end:multi_agent_swarm_session]
+}

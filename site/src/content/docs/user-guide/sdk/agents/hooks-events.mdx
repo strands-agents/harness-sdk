@@ -109,7 +109,7 @@ The following diagram shows when multi-agent hook events are emitted during orch
 </Tab>
 <Tab label="Rust">
 
-A Graph emits these events in this order:
+A Graph or Swarm emits these events in this order:
 
 1. `MultiAgentInitializedEvent` once, when the orchestrator initializes.
 2. `BeforeMultiAgentInvocationEvent` when an invocation starts.
@@ -119,8 +119,6 @@ A Graph emits these events in this order:
 4. `MultiAgentHandoffEvent` when execution moves on to the next nodes.
 5. `AfterMultiAgentInvocationEvent`, then `MultiAgentResultEvent`, when the
    invocation ends.
-
-Swarm is not available.
 
 </Tab>
 </Tabs>

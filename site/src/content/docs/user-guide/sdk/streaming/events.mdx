@@ -217,7 +217,8 @@ See [Graph streaming](../multi-agent/graph.md#streaming-events) and [Swarm strea
 </Tab>
 <Tab label="Rust">
 
-A [Graph](../multi-agent/graph.md) emits additional coordination events. Its
+Multi-agent systems ([Graph](../multi-agent/graph.md) and
+[Swarm](../multi-agent/swarm.md)) emit additional coordination events. Their
 `stream()` yields `MultiAgentStreamEvent` values, and each variant carries a
 serializable record whose `type` matches the TypeScript event name. Hooks
 subscribe to the matching events in `strands::multiagent`.
@@ -245,8 +246,8 @@ subscribe to the matching events in `strands::multiagent`.
 - **`MultiAgentResult`**: Final event in the multi-agent stream
     - **`result`**: The `MultiAgentResult` with `status`, `results`, `content`, and `duration`
 
-See [Graph streaming](../multi-agent/graph.md#streaming-events) for a usage
-example. Swarm is not available. An
+See [Graph streaming](../multi-agent/graph.md#streaming-events) and
+[Swarm streaming](../multi-agent/swarm.md#streaming-events) for usage examples. An
 [agent used as a tool](../multi-agent/agents-as-tools.md) forwards its stream
 through the parent agent's `ToolStreamUpdate` events.
 
