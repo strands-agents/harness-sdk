@@ -48,10 +48,12 @@ so concurrent workers never share mutable agent state.
 A `Graph` or `Swarm` (any `MultiAgentBase`) works wherever an `Agent` does: just have the factory return one:
 
 ```python
-from strands.multiagent import Graph
+from strands.multiagent import GraphBuilder
 
 def agent_factory():
-    return Graph(...)  # or Swarm(...)
+    builder = GraphBuilder()
+    ...  # add nodes and edges
+    return builder.build()  # or Swarm(...)
 ```
 
 The factory builds a fresh graph for every attack, so leaf agents and the orchestrator never carry state from one case into the next.
