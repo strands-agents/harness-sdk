@@ -313,6 +313,28 @@ describe('resolveModel', () => {
     )
   })
 
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
+    'sends Ergo effort %s as reasoning.effort on Bedrock',
+    async (level) => {
+      const model = await resolve('bedrock/us.amazon.ergo-1.0', level)
+      expect(model.getConfig().additionalRequestFields).toEqual({ reasoning: { effort: level } })
+    }
+  )
+
+  it.each(['amazon.ergo-1.0', 'us.amazon.ergo-1.0', 'global.amazon.ergo-1.0'])(
+    'runs %s at medium by default and sends no reasoning field when off',
+    async (modelId) => {
+      expect(supportsThinking(`bedrock/${modelId}`)).toBe(true)
+      expect((await resolve(`bedrock/${modelId}`)).getConfig().additionalRequestFields).toEqual({
+        reasoning: { effort: 'medium' },
+      })
+      expect((await resolve(`bedrock/${modelId}`, 'off')).getConfig().additionalRequestFields).toBeUndefined()
+      await expect(resolve(`bedrock/${modelId}`, 'minimal')).rejects.toThrow(
+        `not supported by Bedrock model ${modelId}`
+      )
+    }
+  )
+
   it('does not attach Claude thinking fields to an unknown Bedrock family', async () => {
     const model = await resolve('bedrock/amazon.nova-pro-v1:0')
     expect(model.getConfig().additionalRequestFields).toBeUndefined()
@@ -350,6 +372,11 @@ describe('resolveModel', () => {
 
   it.each([
     ['google/gemini-4-argon', 'minimal', 'Supported levels: low, medium, high'],
+    ['google/gemini-4-argon', 'xhigh', 'Supported levels: low, medium, high'],
+    ['google/gemini-4-neon', 'xhigh', 'xhigh'],
+    ['google/gemini-4-neon', 'minimal', 'Supported levels: low, medium, high, xhigh'],
+    ['google/gemini-4-hydrogen', 'xhigh', 'xhigh'],
+    ['google/gemini-4-hydrogen', 'minimal', 'Supported levels: low, medium, high, xhigh'],
     ['google/gemini-3.6-flash', 'minimal', 'minimal'],
     ['google/gemini-3.1-flash-lite-image', 'minimal', 'minimal'],
     ['google/gemini-3.1-flash-lite-image', 'low', 'Supported levels: minimal, high'],
@@ -754,6 +781,7 @@ describe('default effort', () => {
     ['bedrock/openai.gpt-oss-120b-1:0', BEDROCK_REASONING_EFFORT, 'medium'],
     ['bedrock/qwen.qwen3-32b-v1:0', BEDROCK_REASONING_EFFORT, 'high'],
     ['bedrock/us.xai.grok-4', BEDROCK_REASONING_EFFORT, 'high'],
+    ['bedrock/us.amazon.ergo-1.0', BEDROCK_GPT, 'medium'],
     ['anthropic/claude-opus-5', ['params', 'output_config', 'effort'], 'high'],
     ['anthropic/claude-opus-5-5', ['params', 'output_config', 'effort'], 'medium'],
     ['anthropic/claude-haiku-5-5-20260601', ['params', 'output_config', 'effort'], 'medium'],
@@ -980,16 +1008,26 @@ describe('resolveWebFetchModel', () => {
     expect(model.getConfig().modelId).toBe('global.anthropic.claude-haiku-4-5-20251001-v1:0')
   })
 
-  it('reuses the main model and warns for an unidentifiable bedrock family', async () => {
-    const warn = vi.fn()
-    configureLogging({ debug: () => {}, info: () => {}, warn, error: () => {} })
-    const model = await resolveWebFetchModel('bedrock/amazon.nova-pro-v1:0', undefined)
+  it.each([
+    ['bedrock/amazon.nova-2-lite-v1:0', 'amazon.nova-lite-v1:0'],
+    ['bedrock/us.amazon.nova-pro-v1:0', 'amazon.nova-lite-v1:0'],
+    ['bedrock/mistral.mistral-large-2407-v1:0', 'mistral.mistral-small-2402-v1:0'],
+  ])('maps %s to the small regional summarizer %s', async (main, small) => {
+    const model = await resolveWebFetchModel(main, undefined)
     expect(model).toBeInstanceOf(BedrockModel)
-    expect(model.getConfig().modelId).toBe('amazon.nova-pro-v1:0')
-    expect(warn).toHaveBeenCalledWith(expect.stringContaining('could not identify the Bedrock model family'))
+    expect(model.getConfig().modelId).toBe(small)
   })
 
-  it('does not warn for an unidentifiable bedrock family with an explicit override', async () => {
+  it('reuses the main model and warns for a bedrock family with no mapped summarizer', async () => {
+    const warn = vi.fn()
+    configureLogging({ debug: () => {}, info: () => {}, warn, error: () => {} })
+    const model = await resolveWebFetchModel('bedrock/meta.llama3-3-70b-instruct-v1:0', undefined)
+    expect(model).toBeInstanceOf(BedrockModel)
+    expect(model.getConfig().modelId).toBe('meta.llama3-3-70b-instruct-v1:0')
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining('no small web_fetch summarizer is mapped'))
+  })
+
+  it('does not warn for a bedrock family with no mapped summarizer when given an explicit override', async () => {
     const warn = vi.fn()
     configureLogging({ debug: () => {}, info: () => {}, warn, error: () => {} })
     const override = new BedrockModel({ modelId: 'explicit' })
@@ -1038,6 +1076,17 @@ describe('supportsMedia', () => {
   it('is false for OpenAI-family models on Bedrock Converse', async () => {
     expect(await supportsMedia('bedrock/us.openai.gpt-6-astra')).toBe(false)
     expect(await supportsMedia('bedrock/openai.gpt-5.6-sol')).toBe(false)
+  })
+
+  it.each(['bedrock/amazon.ergo-1.0', 'bedrock/us.amazon.ergo-1.0', 'global.amazon.ergo-1.0'])(
+    'is false for Ergo on Bedrock Converse as %s',
+    async (model) => {
+      expect(await supportsMedia(model)).toBe(false)
+    }
+  )
+
+  it('is false for an Ergo Bedrock instance', async () => {
+    expect(await supportsMedia(new BedrockModel({ modelId: 'us.amazon.ergo-1.0' }))).toBe(false)
   })
 
   it('is true elsewhere', async () => {
