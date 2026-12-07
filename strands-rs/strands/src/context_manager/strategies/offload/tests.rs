@@ -593,7 +593,9 @@ async fn drop_all_message_level_with_tool_pairs_preserves_tool_pair_integrity() 
 async fn drop_all_keeps_a_tool_use_whose_result_preserve_recent_protects() {
     let tool_use = tool_use_message("tu-1", "bash");
     let result = tool_result_message("result", "tu-1");
-    let (q1, a1, q2, a3) = (user("q1"), assistant("a1"), user("q2"), assistant("a3"));
+    // The earlier step is a tool call too, so message 0 is the request that opened the turn.
+    let (q1, a3) = (user("q1"), assistant("a3"));
+    let (a1, q2) = (tool_use_message("tu-0", "bash"), tool_result_message("q2", "tu-0"));
     let mut agent = agent(vec![
         q1.clone(),
         a1.clone(),
@@ -617,14 +619,24 @@ async fn drop_all_keeps_a_tool_use_whose_result_preserve_recent_protects() {
     assert_eq!(agent.messages()[2].tracking_id(), result.tracking_id());
 }
 
+/// A request, one tool call and a reply, so message 0 is the request that opened the turn.
+fn tool_call_history() -> Vec<Message> {
+    vec![
+        user("q1"),
+        tool_use_message("tu-1", "bash"),
+        tool_result_message("r1", "tu-1"),
+        assistant("a2"),
+    ]
+}
+
 #[tokio::test]
 async fn drop_all_acts_when_only_message_0_precedes_the_candidates() {
-    let mut agent = agent(conversation(2));
+    let mut agent = agent(tool_call_history());
     let strategy = drop_strategy(OffloadTarget::All).when(utilization("50%")).unwrap();
     assert!(apply(&strategy, &mut agent, 0.9).await);
     assert_eq!(
         texts_of(agent.messages()),
-        [vec!["q1"], vec!["a2", "[Dropped: earlier messages, ~2 tokens]"]]
+        [vec!["q1"], vec!["a2", "[Dropped: earlier messages, ~30 tokens]"]]
     );
 }
 
@@ -954,7 +966,7 @@ fn repair_alternation_merges_metadata_the_later_message_winning_and_custom_holdi
 
 #[tokio::test]
 async fn message_level_strategy_fires_on_low_utilization_when_overflow_is_set() {
-    let mut agent = agent(conversation(2));
+    let mut agent = agent(tool_call_history());
     let strategy = drop_strategy(OffloadTarget::All).when(utilization("85%")).unwrap();
     assert!(apply_with(&strategy, &mut agent, 0.5, true).await);
     assert!(agent.messages().len() < 4);

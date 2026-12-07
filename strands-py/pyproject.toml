@@ -112,7 +112,7 @@ all = [
 dev = [
     "commitizen>=4.4.0,<5.0.0",
     "hatch>=1.0.0,<2.0.0",
-    "moto>=5.1.0,<6.0.0",
+    "moto>=5.1.0,<5.2.7",
     "mypy>=2.0.0,<3.0.0",
     "pre-commit>=3.2.0,<4.7.0",
     "pytest>=9.0.0,<10.0.0",
@@ -190,7 +190,7 @@ dependencies = [
     "pytest-timeout>=2.0.0,<3.0.0",
     "pytest-xdist>=3.0.0,<4.0.0",
     "pytest-rerunfailures>=15.0,<16.0",
-    "moto>=5.1.0,<6.0.0",
+    "moto>=5.1.0,<5.2.7",
 ]
 
 [[tool.hatch.envs.hatch-test.matrix]]
