@@ -1,5 +1,6 @@
 ---
 import arrow from '../assets/banner/arrow.svg?raw';
+import { DECIDER_DEFAULT_MODEL, DECIDER_RECORDED_EXAMPLE } from '../config/decider-landing';
 import { pathWithBase } from '../util/links';
 import InstallCommand from './InstallCommand.astro';
 import ToolkitTerminal from './ToolkitTerminal.astro';
@@ -10,6 +11,9 @@ import ToolkitTerminal from './ToolkitTerminal.astro';
 const kw = (text: string) => ({ text, color: 'var(--code-keyword)' });
 const str = (text: string) => ({ text, color: 'var(--code-string)' });
 const t = (text: string) => ({ text });
+const deciderChoiceArgument = `${DECIDER_RECORDED_EXAMPLE.choice.question}=${DECIDER_RECORDED_EXAMPLE.choice.criteria
+  .map(({ label }) => label)
+  .join(',')}`;
 
 interface CodeRow {
   lineNo: number;
@@ -27,6 +31,7 @@ interface ToolkitCard {
   install?: {
     pip: string;
     npm: string;
+    cargo: string;
   };
   expanded: {
     viewMoreHref: string;
@@ -35,6 +40,7 @@ interface ToolkitCard {
       rows: CodeRow[];
     };
     codePy?: CodeRow[];
+    codeRs?: CodeRow[];
     codeTs?: CodeRow[];
   };
 }
@@ -52,6 +58,7 @@ const cards: ToolkitCard[] = [
     install: {
       pip: 'pip install strands-harness',
       npm: 'npm install @strands-agents/harness',
+      cargo: 'cargo add strands-harness strands && cargo add tokio --features macros,rt-multi-thread',
     },
     expanded: {
       viewMoreHref: pathWithBase('/docs/user-guide/harness/quickstart/'),
@@ -66,6 +73,19 @@ const cards: ToolkitCard[] = [
         { lineNo: 2, tokens: [t('')] },
         { lineNo: 3, tokens: [kw('const'), t(' agent = '), kw('await'), t(' createHarness()')] },
         { lineNo: 4, tokens: [kw('await'), t(' agent.invoke('), str('"Summarize what this repository does"'), t(')')] },
+      ],
+      codeRs: [
+        { lineNo: 1, tokens: [kw('use'), t(' strands_harness::{HarnessAgentOptions, create_harness};')] },
+        { lineNo: 2, tokens: [t('')] },
+        { lineNo: 3, tokens: [t('#[tokio::main]')] },
+        { lineNo: 4, tokens: [kw('async fn'), t(' main() -> strands::Result<()> {')] },
+        { lineNo: 5, tokens: [t('    '), kw('let'), t(' mut agent = create_harness(')] },
+        { lineNo: 6, tokens: [t('        HarnessAgentOptions::default(),')] },
+        { lineNo: 7, tokens: [t('    )')] },
+        { lineNo: 8, tokens: [t('    .await?;')] },
+        { lineNo: 9, tokens: [t('    agent.invoke('), str('"Summarize what this repository does"'), t(').await?;')] },
+        { lineNo: 10, tokens: [t('    agent.shutdown().await')] },
+        { lineNo: 11, tokens: [t('}')] },
       ],
     },
   },
@@ -83,11 +103,11 @@ const cards: ToolkitCard[] = [
     color: 'var(--card-accent-purple)',
     roleLabel: 'Sandbox agent work',
     description:
-      'Run agents in an OS-enforced sandbox. Set which files, programs, and network destinations they can access.',
+      'Run coding agents like Claude Code in an OS-enforced sandbox, with your keys kept out of reach.',
     actionLabel: 'Explore Strands Box',
     actionAriaLabel: 'Explore Strands Box',
     expanded: {
-      viewMoreHref: pathWithBase('/docs/user-guide/box/'),
+      viewMoreHref: pathWithBase('/box/'),
       code: {
         language: 'policy',
         rows: [
@@ -139,22 +159,42 @@ const cards: ToolkitCard[] = [
     slug: '/decider',
     color: 'var(--card-accent-red)',
     roleLabel: 'Make fast decisions',
-    description:
-      'Route, classify, or score known outcomes with a small decision model that reports confidence.',
-    actionLabel: 'Explore the models',
-    actionAriaLabel: 'Explore the Strands Decider models',
+    description: 'Route, classify, and score with confidence.',
+    actionLabel: 'Explore Strands Decider',
+    actionAriaLabel: 'Explore Strands Decider',
     expanded: {
-      viewMoreHref: pathWithBase('/docs/labs/strands-decider/overview/'),
+      viewMoreHref: pathWithBase('/decider/'),
       code: {
         language: 'shell',
         rows: [
           { lineNo: 1, tokens: [t('strands-decider ask \\')] },
-          { lineNo: 2, tokens: [t('  StrandsAgents/strands-decider-2B-qwen3.5-v1-2610 \\')] },
-          { lineNo: 3, tokens: [t('  --state '), str('"Help! My payouts have been failing for 3 days."'), t(' \\')] },
-          {
-            lineNo: 4,
-            tokens: [t('  --choice '), str('"Which team should handle this?=billing,technical,sales"')],
-          },
+          { lineNo: 2, tokens: [t(`  ${DECIDER_DEFAULT_MODEL} \\`)] },
+          { lineNo: 3, tokens: [t('  --state '), str(`"${DECIDER_RECORDED_EXAMPLE.state}"`), t(' \\')] },
+          { lineNo: 4, tokens: [t('  --choice '), str(`"${deciderChoiceArgument}"`)] },
+        ],
+      },
+    },
+  },
+  {
+    slug: '/stash',
+    color: 'var(--card-accent-cyan)',
+    roleLabel: 'Give agents context',
+    description:
+      'Mount memory, knowledge bases, and tools as files that agents can browse when they need context.',
+    actionLabel: 'Explore Strands Stash',
+    actionAriaLabel: 'Explore Strands Stash',
+    expanded: {
+      viewMoreHref: pathWithBase('/docs/user-guide/stash/overview/'),
+      code: {
+        language: 'shell',
+        rows: [
+          { lineNo: 1, tokens: [t("cat > stash.toml <<'EOF'")] },
+          { lineNo: 2, tokens: [t('mount_point = '), str('"/tmp/ops-context"')] },
+          { lineNo: 3, tokens: [t('harnesses = ['), str('"claude"'), t(']')] },
+          { lineNo: 4, tokens: [t('EOF')] },
+          { lineNo: 5, tokens: [t('stash create ops --config stash.toml --attach')] },
+          { lineNo: 6, tokens: [t('stash status ops   # wait for state: ready')] },
+          { lineNo: 7, tokens: [t('ls /tmp/ops-context/_sources/')] },
         ],
       },
     },
@@ -169,7 +209,7 @@ function cardFor(slug: string) {
 
 const harnessCard = cardFor('/harness');
 const sdkCard = cardFor('/harness-sdk');
-const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')];
+const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider'), cardFor('/stash')];
 
 ---
 
@@ -196,6 +236,7 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
                     <InstallCommand
                       pip={harnessCard.install.pip}
                       npm={harnessCard.install.npm}
+                      cargo={harnessCard.install.cargo}
                       compact
                       copyAriaLabel="Copy Strands harness install command"
                     />
@@ -206,6 +247,7 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
                 <div class="toolkit__build-terminal">
                   <ToolkitTerminal
                     codePy={harnessCard.expanded.codePy}
+                    codeRs={harnessCard.expanded.codeRs}
                     codeTs={harnessCard.expanded.codeTs}
                     copyAriaLabel="Copy Strands harness example"
                   />
@@ -289,10 +331,11 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
                     class="toolkit__card-expanded"
                     id={`toolkit-card-${card.slug.slice(1)}-details`}
                   >
-                    {(card.expanded.code || card.expanded.codePy || card.expanded.codeTs) && (
+                    {(card.expanded.code || card.expanded.codePy || card.expanded.codeRs || card.expanded.codeTs) && (
                       <ToolkitTerminal
                         code={card.expanded.code}
                         codePy={card.expanded.codePy}
+                        codeRs={card.expanded.codeRs}
                         codeTs={card.expanded.codeTs}
                         copyAriaLabel={`Copy ${card.slug} code`}
                       />
@@ -562,9 +605,9 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
   }
 
   .toolkit__section--tools {
-    --toolkit-columns: repeat(3, minmax(0, 1fr));
-    --connector-left: calc(16.6667% - 6.6667px);
-    --connector-right: calc(16.6667% - 6.6667px);
+    --toolkit-columns: repeat(4, minmax(0, 1fr));
+    --connector-left: calc(12.5% - 7.5px);
+    --connector-right: calc(12.5% - 7.5px);
   }
 
   .toolkit__section-cards--tools {
@@ -633,22 +676,12 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
     min-width: 0;
   }
 
-  .toolkit__section--tools:has(.toolkit__supporting-product:nth-child(1) .toolkit__card.is-open) {
-    --toolkit-columns: 2fr 1fr 1fr;
-    --connector-left: calc(25% - 10px);
-    --connector-right: calc(12.5% - 5px);
+  .toolkit__section--tools:has(.toolkit__card.is-open) {
+    --toolkit-columns: repeat(2, minmax(0, 1fr));
   }
 
-  .toolkit__section--tools:has(.toolkit__supporting-product:nth-child(2) .toolkit__card.is-open) {
-    --toolkit-columns: 1fr 2fr 1fr;
-    --connector-left: calc(12.5% - 5px);
-    --connector-right: calc(12.5% - 5px);
-  }
-
-  .toolkit__section--tools:has(.toolkit__supporting-product:nth-child(3) .toolkit__card.is-open) {
-    --toolkit-columns: 1fr 1fr 2fr;
-    --connector-left: calc(12.5% - 5px);
-    --connector-right: calc(25% - 10px);
+  .toolkit__section--tools:has(.toolkit__card.is-open) .toolkit__supporting-connectors {
+    display: none;
   }
 
   .toolkit__card {
@@ -675,6 +708,19 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
   /* The whole compact tile opens an expandable card, so signal it's clickable. */
   .toolkit__card--expandable .toolkit__card-compact {
     cursor: pointer;
+  }
+
+  /* Tint the border in the card's accent while the tile or code button is
+     hovered or the code button has keyboard focus, so the card reads as
+     something that opens. The docs link inside the tile navigates instead, so
+     hovering it does not tint. */
+  .toolkit__card--expandable:not(.is-open):has(.toolkit__card-compact:hover):not(:has(.toolkit__card-read:hover)),
+  .toolkit__card--expandable:not(.is-open):has(.toolkit__card-open:hover, .toolkit__card-open:focus-visible) {
+    border-color: var(--accent);
+  }
+
+  .toolkit__card-open:hover {
+    opacity: 0.8;
   }
 
   .toolkit__card-slug {
@@ -759,6 +805,12 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
     height: 100%;
   }
 
+  @media (min-width: 1280px) {
+    .toolkit__card-read {
+      font-size: 13px;
+    }
+  }
+
   /* ---------- Expandable card (Figma 745:12185) ---------- */
 
   .toolkit__card-expanded {
@@ -818,11 +870,25 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
     border-radius: 1px;
   }
 
-  @media (max-width: 1023px) {
+  @media (max-width: 1279px) {
     .toolkit__supporting-connectors {
       display: none;
     }
 
+    .toolkit__section--tools {
+      --toolkit-columns: repeat(2, minmax(0, 1fr));
+    }
+
+    .toolkit__section--tools:has(.toolkit__card.is-open) {
+      --toolkit-columns: 1fr;
+    }
+
+    .toolkit__section-cards--tools:has(.toolkit__card.is-open) .toolkit__supporting-product {
+      grid-column: auto;
+    }
+  }
+
+  @media (max-width: 1023px) {
     .toolkit__build-copy {
       max-width: 680px;
     }
@@ -835,24 +901,6 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
       grid-template-columns: 1fr;
       gap: 28px;
       padding: 28px 28px 48px;
-    }
-
-    .toolkit__section--tools {
-      --toolkit-columns: repeat(2, minmax(0, 1fr));
-    }
-
-    .toolkit__supporting-product:nth-child(3) {
-      grid-column: 1 / -1;
-    }
-
-    .toolkit__section--tools:has(.toolkit__supporting-product:nth-child(1) .toolkit__card.is-open),
-    .toolkit__section--tools:has(.toolkit__supporting-product:nth-child(2) .toolkit__card.is-open),
-    .toolkit__section--tools:has(.toolkit__supporting-product:nth-child(3) .toolkit__card.is-open) {
-      --toolkit-columns: 1fr;
-    }
-
-    .toolkit__section-cards--tools:has(.toolkit__card.is-open) .toolkit__supporting-product {
-      grid-column: auto;
     }
 
     .toolkit__card {
@@ -910,13 +958,10 @@ const supportingCards = [cardFor('/box'), cardFor('/evals'), cardFor('/decider')
     }
 
     .toolkit__section--tools,
-    .toolkit__section--tools:has(.toolkit__supporting-product:nth-child(1) .toolkit__card.is-open),
-    .toolkit__section--tools:has(.toolkit__supporting-product:nth-child(2) .toolkit__card.is-open),
-    .toolkit__section--tools:has(.toolkit__supporting-product:nth-child(3) .toolkit__card.is-open) {
+    .toolkit__section--tools:has(.toolkit__card.is-open) {
       --toolkit-columns: 1fr;
     }
 
-    .toolkit__supporting-product:nth-child(3),
     .toolkit__supporting-product:has(.toolkit__card.is-open) {
       grid-column: auto;
     }

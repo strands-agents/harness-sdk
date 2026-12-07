@@ -36,6 +36,7 @@ describe('product identity wiring', () => {
       'Harness SDK': 'sdk',
       Shell: 'shell',
       Box: 'box',
+      Stash: null,
       Evals: 'evals',
       Decider: null,
     })
@@ -50,6 +51,7 @@ describe('product identity wiring', () => {
       'Harness SDK': 'harness-sdk',
       Shell: 'shell',
       Box: 'box',
+      Stash: 'stash',
       Evals: 'evals',
       Decider: 'strands-labs/strands-decider',
     })
@@ -62,13 +64,33 @@ describe('product identity wiring', () => {
     }
   })
 
-  it('every product resolves from its own hub href', async () => {
+  it('places Stash directly after Decider in the Docs dropdown', () => {
+    const labels = products.map((product) => product.label)
+    expect(labels.indexOf('Stash')).toBe(labels.indexOf('Decider') + 1)
+    expect(products.find((product) => product.label === 'Stash')).toMatchObject({
+      accent: 'cyan',
+      navDescription: 'Mount agent context sources as files.',
+    })
+  })
+
+  it('every product resolves from its docs hub href', async () => {
     const { currentProduct } = await import('../src/util/current-product')
     for (const p of products) {
-      const resolved = currentProduct(p.href)
-      expect(resolved?.label, `currentProduct("${p.href}")`).toBe(p.label)
+      const docsHref = p.docsHref ?? p.href
+      const resolved = currentProduct(docsHref)
+      expect(resolved?.label, `currentProduct("${docsHref}")`).toBe(p.label)
     }
     expect(currentProduct('/docs/learning/how-agents-really-work/')).toBeUndefined()
+  })
+
+  it('keeps product landing pages separate from their docs hubs', () => {
+    const box = products.find((product) => product.label === 'Box')
+    expect(box?.href).toBe('/box/')
+    expect(box?.docsHref).toBe('/docs/user-guide/box/')
+
+    const decider = products.find((product) => product.label === 'Decider')
+    expect(decider?.href).toBe('/decider/')
+    expect(decider?.docsHref).toBe('/docs/labs/strands-decider/overview/')
   })
 })
 
