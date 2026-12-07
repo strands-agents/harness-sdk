@@ -2358,9 +2358,11 @@ class Agent(AgentBase, LocalAgent):
             logger.warning("no user message found to redact | guardrail redaction skipped")
             return
 
+        archive = self._context_manager.archive if self._context_manager is not None else None
+        owner_ids = archive.owner_ids_of(last_user_message) if archive is not None else []
         last_user_message["content"] = self._redact_user_content(last_user_message["content"], redact_message)
-        if self._context_manager is not None and self._context_manager.archive is not None:
-            await self._context_manager.archive.redact_message(last_user_message)
+        if archive is not None:
+            await archive.redact_message(last_user_message, owner_ids)
         if self._session_manager:
             self._session_manager.redact_latest_message(last_user_message, self)
 

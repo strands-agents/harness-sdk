@@ -11,6 +11,7 @@ import builtins
 import json
 import logging
 import uuid
+from collections.abc import Sequence
 from typing import TYPE_CHECKING, Any
 
 from ..storage.storage import _NAMESPACED, _NamespacedStorage
@@ -152,15 +153,22 @@ class Archive:
                         exc_info=True,
                     )
 
-    async def redact_message(self, message: Message) -> None:
-        """Replace the archived blocks for a message with its redacted content.
+    def owner_ids_of(self, message: Message) -> builtins.list[str]:
+        """The ids a message's archived blocks are keyed under: its tool result ids and its tracking id.
 
-        Best-effort, as everywhere else in the archive: a storage failure is logged rather than raised, so it
-        cannot stop the caller from redacting the rest of what holds the original content.
+        Redaction rewrites the content these ids come from, so a caller has to read them before redacting.
         """
         owner_ids = [block["toolResult"]["toolUseId"] for block in message["content"] if "toolResult" in block]
         if tracking_id := message.get("tracking_id"):
             owner_ids.append(tracking_id)
+        return owner_ids
+
+    async def redact_message(self, message: Message, owner_ids: Sequence[str]) -> None:
+        """Replace the blocks archived under ``owner_ids`` with the message's redacted content.
+
+        Best-effort, as everywhere else in the archive: a storage failure is logged rather than raised, so it
+        cannot stop the caller from redacting the rest of what holds the original content.
+        """
         for owner_id in owner_ids:
             await self._delete_owned_by(owner_id)
         await self.store_message(message)

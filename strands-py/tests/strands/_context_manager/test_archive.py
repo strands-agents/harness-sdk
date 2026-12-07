@@ -286,8 +286,9 @@ class TestRedactMessage:
         await archive.store_message(message)
         await archive.store_message(Message(role="user", tracking_id="msg_other", content=[{"text": "keep"}]))
 
+        owner_ids = archive.owner_ids_of(message)
         message["content"] = [{"text": "redacted"}]
-        await archive.redact_message(message)
+        await archive.redact_message(message, owner_ids)
 
         assert await archive.take_snapshot() == {"msg_0": {"text": "redacted"}, "msg_other_0": {"text": "keep"}}
 
@@ -297,11 +298,25 @@ class TestRedactMessage:
         message = Message(role="user", tracking_id="msg", content=[{"text": "prompt"}, {"toolResult": result}])
         await archive.store_message(message)
 
+        owner_ids = archive.owner_ids_of(message)
         result["content"] = [{"text": "redacted"}]
         message["content"] = [{"toolResult": result}]
-        await archive.redact_message(message)
+        await archive.redact_message(message, owner_ids)
 
         assert await archive.take_snapshot() == {"tool-1_0": {"text": "redacted"}}
+
+    @pytest.mark.asyncio
+    async def test_removes_tool_result_items_dropped_from_the_redacted_content(self, archive):
+        """The owner ids come from the pre-redaction message, so a redaction may drop the blocks they name."""
+        result = ToolResult(toolUseId="tool-1", status="success", content=[{"text": "secret"}])
+        message = Message(role="user", tracking_id="msg", content=[{"text": "prompt"}, {"toolResult": result}])
+        await archive.store_message(message)
+
+        owner_ids = archive.owner_ids_of(message)
+        message["content"] = [{"text": "redacted"}]
+        await archive.redact_message(message, owner_ids)
+
+        assert await archive.take_snapshot() == {"msg_0": {"text": "redacted"}}
 
     @pytest.mark.asyncio
     async def test_stores_the_redacted_content_when_the_archive_delete_fails(self, caplog):
@@ -315,8 +330,9 @@ class TestRedactMessage:
         message = Message(role="user", tracking_id="msg", content=[{"text": "first"}, {"text": "second"}])
         await archive.store_message(message)
 
+        owner_ids = archive.owner_ids_of(message)
         message["content"] = [{"text": "redacted"}]
-        await archive.redact_message(message)
+        await archive.redact_message(message, owner_ids)
 
         # The stale second block survives the failed delete, so the failure stays visible in the logs.
         assert await archive.take_snapshot() == {"msg_0": {"text": "redacted"}, "msg_1": {"text": "second"}}

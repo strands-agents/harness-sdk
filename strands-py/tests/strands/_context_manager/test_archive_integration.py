@@ -6,7 +6,7 @@ import unittest.mock
 
 import pytest
 
-from strands import Agent
+from strands import Agent, tool
 from strands._context_manager.archive import Archive
 from strands._context_manager.content_rendering import flatten_messages_to_content
 from strands._context_manager.context_manager import ContextManager
@@ -85,6 +85,38 @@ def test_guardrail_redacts_archived_prompt_before_snapshot(tmp_path, durable):
         assert json.loads(next(archive_root.rglob(key)).read_bytes()) == {"text": "REDACTED"}
     else:
         assert data["archive"]["entries"][key] == {"text": "REDACTED"}
+
+
+def test_guardrail_redacts_archived_tool_results(tmp_path):
+    """A tool result is archived under its tool use id, so redacting its turn clears that key too (issue #6735)."""
+
+    @tool
+    def echo(value: str) -> str:
+        return value
+
+    tool_output = "sensitive tool output"
+    agent = Agent(
+        model=MockedModelProvider(
+            [
+                {
+                    "role": "assistant",
+                    "content": [{"toolUse": {"toolUseId": "tu-1", "name": "echo", "input": {"value": tool_output}}}],
+                },
+                {"redactedUserContent": "REDACTED", "redactedAssistantContent": "Blocked."},
+            ]
+        ),
+        tools=[echo],
+        context_manager={"archive": {"storage": LocalFileStorage(str(tmp_path))}},
+        agent_id="a1",
+    )
+
+    agent("hello")
+
+    for path in tmp_path.rglob("*"):
+        if path.is_file():
+            assert tool_output.encode() not in path.read_bytes(), path
+
+    assert json.loads(next(tmp_path.rglob("tu-1_0")).read_bytes()) == {"text": "REDACTED"}
 
 
 class TestContextManagerToolRegistration:
