@@ -283,6 +283,18 @@ class TestContextOffloader:
         assert event.result["content"] is original_content
 
     @pytest.mark.asyncio
+    async def test_search_result_content_passes_through(self, plugin, storage, mock_agent):
+        mock_agent.model.count_tokens = AsyncMock(return_value=1_000)
+        search_result = {"source": "https://example.com/kb", "title": "Returns", "content": [{"text": "x" * 4_000}]}
+        event = _make_event(mock_agent, [{"searchResult": search_result}, {"searchResult": search_result}])
+        original_content = event.result["content"]
+
+        await plugin._handle_tool_result(event)
+
+        assert event.result["content"] is original_content
+        assert storage._store == {}
+
+    @pytest.mark.asyncio
     async def test_image_stored_and_placeholder_has_ref(self, plugin, storage, mock_agent):
         img_bytes = b"\x89PNG" + b"\x00" * 100
         content = [
