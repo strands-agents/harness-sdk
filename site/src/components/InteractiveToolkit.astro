@@ -53,15 +53,15 @@ const cards: ToolkitCard[] = [
     headline: 'Start with a complete agent.',
     description:
       'Strands harness gives you an agent with tools, memory, session management, and context management already configured. Replace individual components to fit your use case.',
-    actionLabel: 'Build an agent',
-    actionAriaLabel: 'Build an agent with Strands harness',
+    actionLabel: 'Explore Strands harness',
+    actionAriaLabel: 'Explore Strands harness',
     install: {
       pip: 'pip install strands-harness',
       npm: 'npm install @strands-agents/harness',
       cargo: 'cargo add strands-harness strands && cargo add tokio --features macros,rt-multi-thread',
     },
     expanded: {
-      viewMoreHref: pathWithBase('/docs/user-guide/harness/quickstart/'),
+      viewMoreHref: pathWithBase('/harness/'),
       codePy: [
         { lineNo: 1, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
         { lineNo: 2, tokens: [t('')] },
@@ -95,7 +95,7 @@ const cards: ToolkitCard[] = [
     actionLabel: 'Explore the SDK',
     actionAriaLabel: 'Explore the Harness SDK',
     expanded: {
-      viewMoreHref: pathWithBase('/docs/user-guide/sdk/'),
+      viewMoreHref: pathWithBase('/harness-sdk/'),
     },
   },
   {

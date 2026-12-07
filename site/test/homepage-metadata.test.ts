@@ -189,9 +189,9 @@ describe('homepage machine-readable metadata', () => {
         description:
           'Strands harness gives you an agent with tools, memory, session management, and context management already configured. Replace individual components to fit your use case.',
         action: {
-          text: 'Build an agent',
-          href: configuredPathWithBase('/docs/user-guide/harness/quickstart/'),
-          ariaLabel: 'Build an agent with Strands harness',
+          text: 'Explore Strands harness',
+          href: configuredPathWithBase('/harness/'),
+          ariaLabel: 'Explore Strands harness',
         },
       },
       sdk: {
@@ -202,7 +202,7 @@ describe('homepage machine-readable metadata', () => {
         description: null,
         action: {
           text: 'Explore the SDK',
-          href: configuredPathWithBase('/docs/user-guide/sdk/'),
+          href: configuredPathWithBase('/harness-sdk/'),
           ariaLabel: 'Explore the Harness SDK',
         },
       },

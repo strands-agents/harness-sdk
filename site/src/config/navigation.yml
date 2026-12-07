@@ -115,7 +115,8 @@ products:
     accent: orange
     name: Strands harness
     slug: "/harness"
-    href: /docs/user-guide/harness/
+    href: /harness/
+    docsHref: /docs/user-guide/harness/
     description: Strands harness is a state-of-the-art, fully assembled agent harness.
     repository: https://github.com/strands-agents/harness-sdk
     languages:
@@ -133,7 +134,8 @@ products:
     accent: teal
     name: Strands Harness SDK
     slug: "/harness-sdk"
-    href: /docs/user-guide/sdk/
+    href: /harness-sdk/
+    docsHref: /docs/user-guide/sdk/
     description: The Strands Harness SDK for building an agent harness from the ground up.
     repository: https://github.com/strands-agents/harness-sdk
     languages:

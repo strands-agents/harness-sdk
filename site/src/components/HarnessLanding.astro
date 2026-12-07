@@ -1,0 +1,556 @@
+---
+import { getSingletonHighlighter } from 'shiki'
+import arrow from '../assets/banner/arrow.svg?raw'
+import halftone from '../assets/banner/halftone.svg?url'
+import github from '../assets/nav/github.svg?raw'
+import { HARNESS_LANDINGS, type HarnessProduct } from '../config/harness-landing'
+import { SDK_LANGUAGES, type SdkLanguage } from '../config/languages'
+import { products } from '../config/navbar'
+import ProductLandingLayout from '../layouts/ProductLandingLayout.astro'
+import { pathWithBase } from '../util/links'
+import { productSchema } from '../util/structured-data'
+import InstallCommand from './InstallCommand.astro'
+import LanguageToggle from './LanguageToggle.astro'
+import NextSteps from './NextSteps.astro'
+import ProductContent from './ProductContent.astro'
+import ToolkitTerminal from './ToolkitTerminal.astro'
+
+interface Props {
+  project: HarnessProduct
+}
+
+const { project } = Astro.props
+const page = HARNESS_LANDINGS[project]
+const slug = `/${project}`
+const product = products.find((entry) => entry.slug === slug)
+if (!product?.docsHref) throw new Error(`Missing product documentation path for ${slug}`)
+
+const { python, typescript, rust } = page.install
+const siteUrl = Astro.site?.origin || 'https://strandsagents.com'
+const title = `${page.name} | Strands Agents`
+const themes = { light: 'github-light-default', dark: 'github-dark-default' } as const
+const highlighter = await getSingletonHighlighter({
+  langs: [...SDK_LANGUAGES],
+  themes: Object.values(themes),
+})
+
+function highlightedRows(lang: SdkLanguage) {
+  const lines = highlighter.codeToTokensWithThemes(page.examples[lang], { lang, themes })
+  return lines.map((tokens, index) => ({
+    lineNo: index + 1,
+    tokens: tokens.map(({ content, variants }) => ({
+      text: content,
+      color: `light-dark(${variants.light?.color ?? 'currentColor'}, ${variants.dark?.color ?? 'currentColor'})`,
+    })),
+  }))
+}
+---
+
+<ProductLandingLayout
+  {title}
+  description={page.description}
+  canonicalPath={`${slug}/`}
+  markdownPath={`${slug}/index.md`}
+  ogImageAlt={page.name}
+  structuredData={[productSchema(product, siteUrl)]}
+  footerTopShape={false}
+>
+  <div class="harness-landing" style={`--landing-accent: var(--card-accent-${product.accent})`}>
+    <section class="harness-hero" aria-labelledby="harness-hero-title">
+      <div class="harness-hero__art" aria-hidden="true" style={`--halftone-mask: url("${halftone}")`}></div>
+      <div class="harness-hero__content">
+        <p class="harness-hero__slug">{slug}</p>
+        <h1 id="harness-hero-title">{page.headline}</h1>
+        <p class:list={['harness-hero__description', { 'harness-hero__description--compact': project === 'harness' }]}>
+          {page.description}
+        </p>
+        <div class="harness-hero__actions">
+          <InstallCommand pip={python} npm={typescript} cargo={rust} copyAriaLabel={`Copy ${page.name} install command`} />
+          <div class="harness-hero__links">
+            <a href={pathWithBase(page.quickstart)}>
+              Quickstart
+              <span class="harness-arrow" aria-hidden="true" set:html={arrow} />
+            </a>
+            <a href={product.repository} target="_blank" rel="noopener" aria-label={`View ${page.name} on GitHub`}>
+              <span class="harness-hero__github" aria-hidden="true" set:html={github} />
+              GitHub
+            </a>
+          </div>
+        </div>
+      </div>
+    </section>
+
+    <section class="harness-overview" aria-labelledby="harness-overview-title">
+      <div class="harness-overview__example">
+        <div class="harness-overview__copy">
+          <LanguageToggle />
+          <h2 id="harness-overview-title">{page.exampleTitle}</h2>
+          <p>{page.exampleDescription}</p>
+          <a class="harness-link" href={product.docsHref}>
+            Read the docs
+            <span class="harness-arrow" aria-hidden="true" set:html={arrow} />
+          </a>
+        </div>
+        <ToolkitTerminal
+          codePy={highlightedRows('python')}
+          codeTs={highlightedRows('typescript')}
+          codeRs={highlightedRows('rust')}
+          copyAriaLabel={`Copy the ${page.name} example`}
+        />
+      </div>
+
+      <ul class="harness-overview__features" aria-label={`${page.name} capabilities`}>
+        {
+          page.features.map((feature) => (
+            <li>
+              <p class="harness-feature__label">{feature.category}</p>
+              <article class="harness-feature">
+                <h3>{feature.title}</h3>
+                <p>{feature.description}</p>
+                <a class="harness-link" href={pathWithBase(feature.href)}>
+                  {feature.label}
+                  <span class="harness-arrow" aria-hidden="true" set:html={arrow} />
+                </a>
+              </article>
+            </li>
+          ))
+        }
+      </ul>
+    </section>
+
+    <ProductContent {project} />
+  </div>
+  <NextSteps title={`Start with ${page.name}`} ctas={page.nextSteps} />
+</ProductLandingLayout>
+
+<style>
+  .harness-landing {
+    --landing-button-fg: var(--strands-white);
+    --accent-green: var(--landing-accent);
+    --toggle-active-bg: var(--landing-accent);
+    --landing-mono: 'JetBrains Mono', ui-monospace, monospace;
+    font-family: 'Space Grotesk', system-ui, sans-serif;
+  }
+
+  :global([data-theme='dark']) .harness-landing {
+    --landing-button-fg: var(--strands-black);
+  }
+
+  .harness-hero {
+    position: relative;
+    isolation: isolate;
+    overflow: hidden;
+    padding: 69px 24px 48px;
+    text-align: center;
+  }
+
+  .harness-hero__art {
+    position: absolute;
+    z-index: -1;
+    inset: 24px 0 0;
+    overflow: hidden;
+    pointer-events: none;
+  }
+
+  .harness-hero__art::before {
+    position: absolute;
+    top: 50%;
+    left: 50%;
+    width: max(100%, 1332px);
+    aspect-ratio: 1332 / 750;
+    transform: translate(-50%, -50%) rotate(180deg);
+    background: var(--landing-accent);
+    mask: var(--halftone-mask) center / 100% 100% no-repeat;
+    opacity: 0.3;
+    content: '';
+  }
+
+  .harness-hero__art::after {
+    position: absolute;
+    inset: 0;
+    background: linear-gradient(transparent, var(--bg));
+    content: '';
+  }
+
+  .harness-hero__slug {
+    margin: 0 0 14px;
+    color: var(--landing-accent);
+    font: 700 14px / 1.2 var(--landing-mono);
+    letter-spacing: 0.08em;
+  }
+
+  .harness-hero h1 {
+    max-width: 1040px;
+    margin: 0 auto;
+    font: 500 clamp(30px, 3.25vw, 52px) / 1.2 var(--landing-mono);
+    letter-spacing: 0.08em;
+    text-wrap: balance;
+  }
+
+  .harness-hero__description {
+    max-width: 620px;
+    margin: 18px auto 0;
+    color: var(--use-case-muted);
+    font-size: clamp(16px, 1.45vw, 19px);
+    line-height: 1.5;
+    text-wrap: balance;
+  }
+
+  .harness-hero__description--compact {
+    max-width: 440px;
+  }
+
+  .harness-hero__actions {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 12px;
+    margin-top: 28px;
+  }
+
+  .harness-hero__links {
+    display: flex;
+    gap: 8px;
+    width: min(405px, 100%);
+  }
+
+  .harness-hero__links a {
+    display: flex;
+    flex: 1;
+    align-items: center;
+    justify-content: center;
+    gap: 8px;
+    min-height: 44px;
+    padding: 8px 12px;
+    border: 1px solid var(--toggle-inactive-border);
+    border-radius: 999px;
+    background: var(--toggle-bg);
+    color: var(--fg);
+    font: 600 15px / 1.3 var(--landing-mono);
+    text-decoration: none;
+  }
+
+  .harness-hero__links a:hover {
+    border-color: var(--landing-accent);
+  }
+
+  .harness-hero__github,
+  .harness-arrow {
+    display: inline-flex;
+    flex: none;
+    width: 20px;
+    height: 20px;
+  }
+
+  .harness-arrow {
+    width: 11px;
+    height: 9px;
+  }
+
+  .harness-hero__github :global(svg),
+  .harness-arrow :global(svg) {
+    width: 100%;
+    height: 100%;
+  }
+
+  .harness-hero :global(.install) {
+    min-width: min(405px, 100%);
+    justify-content: space-between;
+  }
+
+  .harness-hero :global(.install__text) {
+    display: block;
+    white-space: normal;
+    overflow-wrap: anywhere;
+  }
+
+  .harness-hero :global(.install__variant[aria-hidden='true']) {
+    display: none;
+  }
+
+  .harness-hero :global(.install__copy),
+  .harness-hero :global(.install__copy.is-copied) {
+    border-color: transparent;
+    background: var(--landing-accent);
+    color: var(--landing-button-fg);
+    font-weight: 600;
+  }
+
+  .harness-hero :global(.install__copy:hover) {
+    opacity: 0.85;
+  }
+
+  .harness-overview {
+    max-width: 1296px;
+    margin: 0 auto;
+    padding: 48px 48px 24px;
+  }
+
+  .harness-overview__example {
+    display: grid;
+    grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
+    align-items: start;
+    gap: clamp(16px, 3vw, 36px);
+    padding: clamp(20px, 2.4vw, 32px);
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    background: var(--card-bg);
+  }
+
+  .harness-overview__copy {
+    display: flex;
+    flex-direction: column;
+    align-items: flex-start;
+    container-type: inline-size;
+  }
+
+  .harness-overview__copy h2 {
+    margin: 0;
+    color: var(--landing-accent);
+    font: 700 clamp(21px, 2.3vw, 28px) / 1.25 var(--landing-mono);
+  }
+
+  .harness-overview__copy p {
+    max-width: 42ch;
+    margin: 12px 0 14px;
+    color: var(--fg);
+    font-size: 16px;
+    line-height: 1.55;
+  }
+
+  .harness-overview__copy :global(.language-toggle) {
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 8px;
+    width: 100%;
+    margin-bottom: 24px;
+    padding: 0;
+    border-bottom: 1px solid color-mix(in srgb, var(--fg) 24%, transparent);
+    border-radius: 0;
+    background: transparent;
+  }
+
+  .harness-overview__copy :global(.language-toggle .lang-option) {
+    gap: 6px;
+    min-height: 42px;
+    margin-bottom: -1px;
+    padding: 4px 6px;
+    border: 0;
+    border-bottom: 2px solid transparent;
+    border-radius: 0;
+    background: transparent;
+    color: var(--toggle-inactive-fg);
+    font: 600 12px / 1.4 var(--landing-mono);
+  }
+
+  .harness-overview__copy :global(.language-toggle .lang-option:is(:hover, [aria-checked='true'])) {
+    color: var(--landing-accent);
+  }
+
+  .harness-overview__copy :global(.language-toggle .lang-option[aria-checked='true']) {
+    border-bottom-color: var(--landing-accent);
+    filter: none;
+  }
+
+  .harness-overview__copy :global(.lang-icon svg) {
+    width: 14px;
+    height: 14px;
+  }
+
+  .harness-overview__copy :global(.lang-label) {
+    position: static;
+    width: auto;
+    height: auto;
+    margin: 0;
+  }
+
+  @container (max-width: 340px) {
+    .harness-overview__copy :global(.language-toggle .lang-option) {
+      flex-direction: column;
+      gap: 4px;
+      padding: 6px 0;
+    }
+  }
+
+  .harness-overview__example :global([data-toolkit-terminal]) {
+    align-self: center;
+    color-scheme: light;
+  }
+
+  :global(:root[data-theme='dark']) .harness-overview__example :global([data-toolkit-terminal]) {
+    color-scheme: dark;
+  }
+
+  .harness-overview__features {
+    --gap: 20px;
+    --connector-stem: 48px;
+    --connector-branch: 28px;
+    --connector-arrow: 8px;
+    --connector-gap: 14px;
+    position: relative;
+    display: grid;
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: var(--gap);
+    margin: 0;
+    padding: calc(var(--connector-stem) + var(--connector-branch) + var(--connector-arrow) + var(--connector-gap)) 0 0;
+    list-style: none;
+  }
+
+  .harness-overview__features::before,
+  .harness-overview__features::after,
+  .harness-overview__features > li::before,
+  .harness-overview__features > li::after {
+    position: absolute;
+    opacity: 0.7;
+    pointer-events: none;
+    content: '';
+  }
+
+  .harness-overview__features::before {
+    inset-inline: calc((100% - 2 * var(--gap)) / 6);
+    top: var(--connector-stem);
+    border-top: 1.5px dashed var(--fg);
+  }
+
+  .harness-overview__features::after,
+  .harness-overview__features > li::before,
+  .harness-overview__features > li::after {
+    left: 50%;
+    transform: translateX(-50%);
+  }
+
+  .harness-overview__features::after,
+  .harness-overview__features > li::before {
+    border-left: 1.5px dashed var(--fg);
+  }
+
+  .harness-overview__features::after {
+    top: 0;
+    height: var(--connector-stem);
+  }
+
+  .harness-overview__features > li {
+    position: relative;
+    display: flex;
+    min-width: 0;
+    flex-direction: column;
+    gap: 16px;
+  }
+
+  .harness-overview__features > li::before {
+    bottom: calc(100% + var(--connector-gap) + var(--connector-arrow));
+    height: var(--connector-branch);
+  }
+
+  .harness-overview__features > li::after {
+    bottom: calc(100% + var(--connector-gap));
+    border-top: var(--connector-arrow) solid var(--fg);
+    border-inline: 5px solid transparent;
+  }
+
+  .harness-feature__label {
+    margin: 0;
+    color: var(--landing-accent);
+    font: 700 12px / 1.3 var(--landing-mono);
+    letter-spacing: 0.08em;
+    text-align: center;
+    text-transform: uppercase;
+  }
+
+  .harness-feature {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    align-items: flex-start;
+    gap: 12px;
+    padding: 22px;
+    border: 1px solid var(--card-border);
+    border-radius: 16px;
+    background: var(--card-bg);
+  }
+
+  .harness-feature h3 {
+    margin: 0;
+    font: 700 17px / 1.35 var(--landing-mono);
+  }
+
+  .harness-feature p {
+    margin: 0 0 4px;
+    color: var(--use-case-muted);
+    font-size: 15px;
+    line-height: 1.5;
+  }
+
+  .harness-link {
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    margin-top: auto;
+    color: var(--landing-accent);
+    font: 600 13px / 1.4 var(--landing-mono);
+    text-decoration: none;
+  }
+
+  .harness-link:hover {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .harness-landing a:focus-visible,
+  .harness-landing :global(button:focus-visible) {
+    outline: 2px solid var(--landing-accent);
+    outline-offset: 3px;
+  }
+
+  @media (max-width: 767px) {
+    .harness-hero {
+      padding: 36px 16px 24px;
+    }
+
+    .harness-hero h1 {
+      font-size: clamp(26px, 7.4vw, 38px);
+      font-weight: 600;
+      letter-spacing: 0.02em;
+    }
+
+    .harness-hero__description {
+      max-width: none;
+      margin-top: 12px;
+      text-wrap: wrap;
+    }
+
+    .harness-hero__actions {
+      margin-top: 22px;
+    }
+
+    .harness-overview {
+      padding: 32px 16px 12px;
+    }
+
+    .harness-overview__example,
+    .harness-overview__features {
+      grid-template-columns: minmax(0, 1fr);
+    }
+
+    .harness-overview__example,
+    .harness-feature {
+      padding: 20px;
+    }
+
+    .harness-overview__features {
+      gap: 20px;
+      padding-top: 20px;
+    }
+
+    .harness-overview__features > li {
+      gap: 12px;
+    }
+
+    .harness-overview__features::before,
+    .harness-overview__features::after,
+    .harness-overview__features > li::before,
+    .harness-overview__features > li::after {
+      display: none;
+    }
+  }
+</style>

@@ -109,6 +109,8 @@ describe('llms.txt builder', () => {
     const content = buildLlmsTxt([], [], [], [], [])
 
     expect(content).toContain('## Product landing pages')
+    expect(occurrences(content, '/harness/index.md')).toBe(1)
+    expect(occurrences(content, '/harness-sdk/index.md')).toBe(1)
     expect(occurrences(content, '/box/index.md')).toBe(1)
     expect(occurrences(content, '/decider/index.md')).toBe(1)
   })
@@ -131,15 +133,22 @@ describe('llms.txt output', () => {
     const homepage = readFileSync(new URL('../dist/index.md', import.meta.url), 'utf8')
     const llms = readFileSync(new URL('../dist/llms.txt', import.meta.url), 'utf8')
     const llmsFull = readFileSync(new URL('../dist/llms-full.txt', import.meta.url), 'utf8')
+    const sitemap = readFileSync(new URL('../dist/sitemap-0.xml', import.meta.url), 'utf8')
 
-    expect(homepage).toContain('/box/index.md')
-    expect(homepage).toContain('/decider/index.md')
-    expect(llms).toContain('/box/index.md')
-    expect(llms).toContain('/decider/index.md')
-    expect(llmsFull).toContain('## Strands Box')
-    expect(llmsFull).toContain('## Strands Decider')
-    expect(llmsFull).toMatch(/Source: .*\/box\/index\.md/)
-    expect(llmsFull).toMatch(/Source: .*\/decider\/index\.md/)
+    for (const [slug, title] of [
+      ['box', 'Strands Box'],
+      ['decider', 'Strands Decider'],
+      ['harness', 'Strands harness'],
+      ['harness-sdk', 'Strands Harness SDK'],
+    ]) {
+      const markdown = `/${slug}/index.md`
+      expect(homepage).toContain(markdown)
+      expect(llms).toContain(markdown)
+      expect(llmsFull).toContain(`## ${title}`)
+      expect(llmsFull).toMatch(new RegExp(`Source: .*/${slug}/index\\.md`))
+      expect(existsSync(new URL(`../dist${markdown}`, import.meta.url))).toBe(true)
+      expect(sitemap).toMatch(new RegExp(`<loc>[^<]*/${slug}/</loc>`))
+    }
   })
 
   it('keeps external FAQ sources valid in llms-full.txt', () => {
