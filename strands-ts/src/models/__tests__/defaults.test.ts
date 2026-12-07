@@ -22,6 +22,9 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('zai.glm-5.3')).toBe(1_000_000)
     expect(getContextWindowLimit('us.zai.glm-5.3')).toBe(1_000_000)
     expect(getContextWindowLimit('global.zai.glm-5.3')).toBe(1_000_000)
+    expect(getContextWindowLimit('zai.glm-5.4')).toBe(1_000_000)
+    expect(getContextWindowLimit('us.zai.glm-5.4')).toBe(1_000_000)
+    expect(getContextWindowLimit('global.zai.glm-5.4')).toBe(1_000_000)
     // Bedrock Mistral
     expect(getContextWindowLimit('mistral.mistral-large-3-675b-instruct')).toBe(256_000)
     expect(getContextWindowLimit('mistral.ministral-3-14b-instruct')).toBe(128_000)

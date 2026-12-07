@@ -11,6 +11,8 @@ import warnings
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, cast
 
+from typing_extensions import deprecated
+
 from .. import _identifier
 from ..types.exceptions import SessionException
 from ..types.session import Session, SessionAgent, SessionMessage
@@ -33,8 +35,19 @@ def _open_nofollow(path: str, flags: int) -> int:
     return os.open(path, flags | getattr(os, "O_NOFOLLOW", 0))
 
 
+@deprecated(
+    "FileSessionManager is deprecated and will be removed in v2.0.0. "
+    "Use SnapshotSessionManager with a LocalFileStorage backend instead. See the migration guide: "
+    "https://strandsagents.com/docs/user-guide/sdk/agents/migrate-repository-sessions/"
+)
 class FileSessionManager(RepositorySessionManager, SessionRepository):
     """File-based session manager for local filesystem storage.
+
+    Deprecated: This class will be removed in v2.0.0. Use
+    :class:`~strands.session.snapshot_session_manager.SnapshotSessionManager` with a
+    ``LocalFileStorage`` backend instead. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/agents/migrate-repository-sessions/)
+    for migration steps.
 
     Creates the following filesystem structure for the session storage:
     ```bash

@@ -77,6 +77,51 @@ fn pair() -> ModelRouter {
     routing_router(vec![candidate("first", None), candidate("second", None)])
 }
 
+// https://github.com/strands-agents/harness-sdk/issues/6767
+#[tokio::test]
+async fn keeps_a_long_routing_question_in_the_tool_description_not_the_answer_schema() {
+    let policy = "Choose the least expensive candidate that can fully handle the latest request. ".repeat(8);
+    let classifier = selection(1);
+    let selected = strategy(
+        &classifier,
+        ClassifierStrategyOptions {
+            routing_policy: Some(policy.clone()),
+            ..Default::default()
+        },
+    )
+    .select(&routing_context(&pair()))
+    .await
+    .unwrap();
+
+    assert_eq!(selected.unwrap().name(), Some("second"));
+    let requests = classifier.requests();
+    let tool = &requests[0].tool_specs[0];
+    assert!(tool.description.contains(&routing_question(&policy)));
+    assert!(!tool.input_schema.as_ref().unwrap().to_string().contains(&policy));
+    assert!(!requests[0].messages[0].text().contains(&policy));
+}
+
+// https://github.com/strands-agents/harness-sdk/issues/6767
+#[tokio::test]
+async fn reports_rejection_categories_without_logging_invalid_answers() {
+    for (input, reason) in [
+        (json!({QUESTION_ID: "c0"}), "invalid_answer_shape"),
+        (json!({QUESTION_ID: "answer-secret"}), "invalid_answer_shape"),
+        (json!({QUESTION_ID: {"answer": 0}}), "invalid_answer_shape"),
+        (
+            json!({QUESTION_ID: {"answer": "answer-secret"}}),
+            "invalid_answer_value",
+        ),
+    ] {
+        let (selected, logs) = declines_with(tool_turn(STRUCTURED_OUTPUT_TOOL_NAME, input), 30_000).await;
+        assert_eq!(selected, None);
+        assert!(logs.contains(&format!("reason=<{reason}>")), "{logs}");
+        assert!(!logs.contains("answer-secret"), "{logs}");
+        assert!(!logs.contains("Plan a safe migration"), "{logs}");
+        assert!(!logs.contains("Model suitable"), "{logs}");
+    }
+}
+
 #[tokio::test]
 async fn bypasses_the_classifier_for_a_single_candidate() {
     let classifier = MockModel::new().with_turn(MockTurn::error(|| Error::other("classifier should not run")));
@@ -427,10 +472,10 @@ async fn asks_a_custom_policy_in_the_routing_question_and_keeps_injected_text_ou
     assert!(!system_prompt.contains(injection));
     assert!(system_prompt.contains("MANDATORY RULES"));
     let schema = request.tool_specs[0].input_schema.clone().unwrap();
-    assert_eq!(
-        schema["properties"][QUESTION_ID]["description"],
-        json!(routing_question(policy))
-    );
+    assert!(schema["properties"][QUESTION_ID].get("description").is_none());
+    assert!(request.tool_specs[0].description.contains(&routing_question(policy)));
+    assert!(!request.tool_specs[0].description.contains(malicious));
+    assert!(!request.tool_specs[0].description.contains(injection));
     let state = routing_state(&classifier);
     assert_eq!(state["candidates"][1]["description"], injection);
     assert_eq!(state["latestRequest"], malicious);
@@ -452,7 +497,7 @@ async fn routes_a_model_the_same_way_as_an_llm_decision_model_wrapping_it() {
         serde_json::to_value(&request.tool_specs[0]).unwrap(),
         json!({
             "name": "strands_structured_output",
-            "description": "This tool MUST only be invoked as the last and final tool before returning the completed result to the caller.\n<description>Answer for each question in the input decision set.</description>",
+            "description": format!("This tool MUST only be invoked as the last and final tool before returning the completed result to the caller.\n<description>Answer for each question in the input decision set.\n\ncandidate: {}</description>", routing_question(DEFAULT_ROUTING_POLICY)),
             "inputSchema": {
                 "type": "object",
                 "properties": {
@@ -460,8 +505,7 @@ async fn routes_a_model_the_same_way_as_an_llm_decision_model_wrapping_it() {
                         "type": "object",
                         "properties": {"answer": {"type": "string", "enum": ["c0", "c1"]}},
                         "required": ["answer"],
-                        "additionalProperties": false,
-                        "description": routing_question(DEFAULT_ROUTING_POLICY)
+                        "additionalProperties": false
                     }
                 },
                 "required": ["candidate"],
@@ -511,27 +555,27 @@ fn tool_turn(name: &str, input: JsonValue) -> MockModel {
 #[tokio::test(start_paused = true)]
 async fn warns_safely_and_declines_on_a_failure() {
     let cases = [
-        ("unknown key", selection(2), "classifier_error"),
-        ("uncertain answer", raw_answer("uncertain"), "classifier_error"),
+        ("unknown key", selection(2), "invalid_answer_value"),
+        ("uncertain answer", raw_answer("uncertain"), "invalid_answer_value"),
         (
             "legacy index answer",
             tool_turn(STRUCTURED_OUTPUT_TOOL_NAME, json!({"selectedCandidateIndex": 1})),
-            "classifier_error",
+            "invalid_answer_shape",
         ),
         (
             "wrong tool name",
             tool_turn("other_tool", json!({QUESTION_ID: {"answer": "c0"}})),
-            "classifier_error",
+            "no_structured_answers",
         ),
         (
             "invalid structured input",
             tool_turn(STRUCTURED_OUTPUT_TOOL_NAME, json!({})),
-            "classifier_error",
+            "invalid_answer_shape",
         ),
         (
             "plain-text response",
             MockModel::new().with_turn("c0"),
-            "classifier_error",
+            "no_structured_answers",
         ),
         (
             "provider error",
