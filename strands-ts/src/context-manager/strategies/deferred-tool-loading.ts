@@ -369,9 +369,10 @@ export class DeferredToolLoadingStrategy implements DeferStrategy {
   }
 
   /**
-   * The tools the agent's conversation loaded for this model, those of the response whose tool calls run included. An
-   * earlier load by the provider's tool search counts only for a model that defers tools natively, since no other model
-   * gets its block back. One in the running response always counts: the model that loaded the tool made its calls.
+   * The tools the agent's conversation loaded for this model, those of the latest batch's response included. A load by
+   * the provider's tool search in the messages counts only for a model that defers tools natively, since no other model
+   * gets its block back. One in the latest batch's response always counts: the model that loaded the tool made its
+   * calls.
    */
   private _loads(agent: LocalAgent, model: Model): Set<string> {
     const native = deferredToolLoading(model) === 'native'

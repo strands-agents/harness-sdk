@@ -1546,6 +1546,55 @@ describe("OpenAIModel (api: 'responses') tool search", () => {
     ])
   })
 
+  it("replays a turn's reasoning ahead of its own tool search and calls, which the API accepts", async () => {
+    const reasoning = (id: string): ReasoningBlock =>
+      new ReasoningBlock({
+        providerData: { provider: 'openai_responses', modelId: 'gpt-5.4', data: { id, encrypted_content: 'enc' } },
+      })
+    const searchCall = {
+      type: 'tool_search_call',
+      call_id: null,
+      execution: 'server',
+      arguments: {},
+      status: 'completed',
+    }
+    const searchOutput = {
+      type: 'tool_search_output',
+      call_id: null,
+      execution: 'server',
+      tools: [],
+      status: 'completed',
+    }
+    const messages = [
+      userMessage('Hi'),
+      new Message({
+        role: 'assistant',
+        content: [
+          reasoning('rs_1'),
+          new ServerToolBlock({ provider: 'openai', data: searchCall }),
+          new ServerToolBlock({ provider: 'openai', data: searchOutput, loadedTools: ['get_weather'] }),
+          reasoning('rs_2'),
+          new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: { city: 'Paris' } }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'call_1', status: 'success', content: [new TextBlock('Sunny.')] })],
+      }),
+    ]
+
+    const { request } = await run(deferring(true), { messages })
+
+    expect(request.input.slice(1).map((item: { type: string }) => item.type)).toEqual([
+      'reasoning',
+      'reasoning',
+      'tool_search_call',
+      'tool_search_output',
+      'function_call',
+      'function_call_output',
+    ])
+  })
+
   it('leaves its tool search items out for a model without tool search, and keeps the call', async () => {
     const searchCall = {
       type: 'tool_search_call',
