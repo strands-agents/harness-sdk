@@ -37,7 +37,13 @@ from .. import _identifier
 from .._async import run_async
 from ..background_tasks import BackgroundTasksConfig
 from ..event_loop._retry import ModelRetryStrategy
-from ..event_loop.event_loop import INITIAL_DELAY, MAX_ATTEMPTS, MAX_DELAY, event_loop_cycle
+from ..event_loop.event_loop import (
+    INITIAL_DELAY,
+    MAX_ATTEMPTS,
+    MAX_DELAY,
+    _has_tool_use_in_latest_message,
+    event_loop_cycle,
+)
 from ..experimental.checkpoint import Checkpoint, CheckpointPosition
 from ..tools._tool_helpers import generate_missing_tool_result_content
 from ..types._snapshot import (
@@ -216,6 +222,17 @@ def _raise_if_blank_user_message(messages: Messages) -> None:
     for message in messages:
         if message["role"] == "user" and all(_is_blank_text_block(block) for block in message["content"]):
             raise ValueError("Input prompt is blank. Provide non-blank text or at least one non-text content block.")
+
+
+def _raise_if_user_tool_use(messages: Messages) -> None:
+    """Reject a user message carrying a toolUse block before it enters the conversation.
+
+    toolUse blocks belong to assistant turns; accepting them on a user message is invalid
+    for model providers and must not trigger unmediated tool dispatch.
+    """
+    for message in messages:
+        if message["role"] == "user" and any("toolUse" in block for block in message["content"]):
+            raise ValueError("User messages cannot contain 'toolUse' content blocks.")
 
 
 class Agent(AgentBase, LocalAgent):
@@ -2092,21 +2109,6 @@ class Agent(AgentBase, LocalAgent):
 
         messages: Messages | None = None
         if prompt is not None:
-            # Check if the latest message is toolUse
-            if len(self.messages) > 0 and any("toolUse" in content for content in self.messages[-1]["content"]):
-                # Add toolResult message after to have a valid conversation
-                logger.info(
-                    "Agents latest message is toolUse, appending a toolResult message to have valid conversation."
-                )
-                tool_use_ids = [
-                    content["toolUse"]["toolUseId"] for content in self.messages[-1]["content"] if "toolUse" in content
-                ]
-                await self._append_messages(
-                    {
-                        "role": "user",
-                        "content": generate_missing_tool_result_content(tool_use_ids),
-                    }
-                )
             if isinstance(prompt, str):
                 # String input - convert to user message
                 messages = [{"role": "user", "content": [{"text": prompt}]}]
@@ -2139,6 +2141,20 @@ class Agent(AgentBase, LocalAgent):
         if messages is None:
             raise ValueError("Input prompt must be of type: `str | list[Contentblock] | Messages | None`.")
         _raise_if_blank_user_message(messages)
+        _raise_if_user_tool_use(messages)
+        # Validate before repairing so a rejected prompt leaves history unchanged
+        if prompt is not None and _has_tool_use_in_latest_message(self.messages):
+            # Add toolResult message after to have a valid conversation
+            logger.info("Agents latest message is toolUse, appending a toolResult message to have valid conversation.")
+            tool_use_ids = [
+                content["toolUse"]["toolUseId"] for content in self.messages[-1]["content"] if "toolUse" in content
+            ]
+            await self._append_messages(
+                {
+                    "role": "user",
+                    "content": generate_missing_tool_result_content(tool_use_ids),
+                }
+            )
         return messages
 
     def _start_agent_trace_span(self, messages: Messages) -> trace_api.Span:
