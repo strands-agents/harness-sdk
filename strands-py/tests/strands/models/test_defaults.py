@@ -52,6 +52,9 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("zai.glm-5.3") == 1_000_000
         assert get_context_window_limit("us.zai.glm-5.3") == 1_000_000
         assert get_context_window_limit("global.zai.glm-5.3") == 1_000_000
+        assert get_context_window_limit("zai.glm-5.4") == 1_000_000
+        assert get_context_window_limit("us.zai.glm-5.4") == 1_000_000
+        assert get_context_window_limit("global.zai.glm-5.4") == 1_000_000
 
     def test_known_bedrock_openai_gpt_oss(self):
         assert get_context_window_limit("openai.gpt-oss-120b") == 128_000

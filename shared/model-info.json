@@ -778,6 +778,16 @@
         "acceptedMimeTypes": ["application/*", "text/*"]
       }
     },
+    "zai.glm-5.4": {
+      "limits": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "nativeStructuredOutput": true,
+        "acceptedMimeTypes": ["application/*", "text/*"]
+      }
+    },
     "gpt-6.2-astra": {
       "limits": {
         "contextWindow": 1050000,
