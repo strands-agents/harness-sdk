@@ -100,9 +100,17 @@ describe('permission rule decisions', () => {
       expect(decide('web_fetch', { url }, [], [rule])).toBe('deny')
       expect(decide('web_fetch', { url }, [rule])).toBe('allow')
     }
-    for (const url of ['https://example.com/a?x=1', 'http://example.com/a', 'https://example.com/a/b']) {
+    for (const url of [
+      'https://example.com/a?',
+      'https://example.com/a?x=1',
+      'https://u@example.com/a',
+      'http://example.com/a',
+    ]) {
+      expect(decide('web_fetch', { url }, [], [rule])).toBe('deny')
       expect(decide('web_fetch', { url }, [rule])).toBeUndefined()
     }
+    expect(decide('web_fetch', { url: 'https://example.com/a/b' }, [], [rule])).toBeUndefined()
+    expect(decide('web_fetch', { url: 'https://example.com/a/b' }, [rule])).toBeUndefined()
     expect(decide('web_fetch', { url: 'https://example.com/a' }, ['web_fetch(https://[bad)'])).toBeUndefined()
   })
 

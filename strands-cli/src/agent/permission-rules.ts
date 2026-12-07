@@ -24,7 +24,7 @@ export interface PermissionRules {
 type PermissionSubject =
   | { kind: 'command'; command: string }
   | { kind: 'path'; path: string }
-  | { kind: 'url'; url: string; href: string; key: string; segments: readonly string[] }
+  | { kind: 'url'; url: string; key: string; segments: readonly string[] }
   | { kind: 'action'; action: string }
 
 interface ShellParse {
@@ -133,7 +133,6 @@ function urlSubject(value: string): PermissionSubject | undefined {
     return {
       kind: 'url',
       url: value.trim(),
-      href: normalizedUrl(url),
       key: `${url.host}${url.pathname}`,
       segments: [url.host, ...url.pathname.split('/').filter(Boolean)],
     }
@@ -142,15 +141,17 @@ function urlSubject(value: string): PermissionSubject | undefined {
   }
 }
 
-function normalizedUrl(url: URL): string {
-  const copy = new URL(url)
-  copy.hash = ''
-  return copy.href
-}
-
-function exactUrlMatches(href: string, pattern: string): boolean {
+// Deny ignores scheme, query, fragment and userinfo, like prefix rules; allow ignores only the fragment.
+function exactUrlMatches(
+  subject: Extract<PermissionSubject, { kind: 'url' }>,
+  pattern: string,
+  deny: boolean
+): boolean {
   try {
-    return normalizedUrl(new URL(pattern.trim())) === href
+    const [call, rule] = [new URL(subject.url), new URL(pattern.trim())]
+    if (deny) return `${rule.host}${rule.pathname}` === subject.key
+    call.hash = rule.hash = ''
+    return call.href === rule.href
   } catch {
     return false
   }
@@ -166,7 +167,7 @@ function toolPatterns(rules: readonly string[], toolName: string): { whole: bool
 
 function subjectAllowed(subject: PermissionSubject, patterns: readonly string[], workspace: string): boolean {
   if (subject.kind === 'path') return patterns.some((pattern) => pathMatches(subject.path, resolve(workspace, pattern)))
-  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern))
+  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern, false))
   if (patterns.includes(subject.command)) return true
   // Prefix rules cover a compound command only when every part is covered and nothing is hidden in substitutions.
   const parsed = parseShell(subject.command)
@@ -184,16 +185,20 @@ function subjectDenied(subject: PermissionSubject, pattern: string, workspace: s
       pathMatches(subject.path, pattern) || pathMatches(subject.path, canonicalPattern(resolve(workspace, pattern)))
     )
   }
-  if (subject.kind !== 'command') return subjectMatches(subject, pattern)
+  if (subject.kind !== 'command') return subjectMatches(subject, pattern, true)
   return (
     subject.command === pattern ||
     parseShell(subject.command).segments.some((words) => commandWordsMatch(words, pattern))
   )
 }
 
-function subjectMatches(subject: Extract<PermissionSubject, { kind: 'action' | 'url' }>, pattern: string): boolean {
+function subjectMatches(
+  subject: Extract<PermissionSubject, { kind: 'action' | 'url' }>,
+  pattern: string,
+  deny: boolean
+): boolean {
   if (subject.kind === 'action') return subject.action === pattern
-  if (pattern.includes('://')) return exactUrlMatches(subject.href, pattern)
+  if (pattern.includes('://')) return exactUrlMatches(subject, pattern, deny)
   return prefixMatches(subject.key, pattern, '/')
 }
 
