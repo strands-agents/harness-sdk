@@ -1,6 +1,7 @@
 ---
 title: Python Deployment to Amazon Bedrock AgentCore Runtime
 description: 'Deploy a Python Strands agent to Amazon Bedrock AgentCore Runtime using the SDK integration wrapper or a custom FastAPI implementation.'
+languages: Python
 sidebar:
   label: "Python"
 tags: [deployment, aws, bedrock, agentcore]
@@ -212,7 +213,7 @@ client = boto3.client('bedrock-agentcore-control', region_name="us-east-1")
 
 # Call the CreateAgentRuntime operation
 response = client.create_agent_runtime(
-    agentRuntimeName='hello-strands',
+    agentRuntimeName='hello_strands',
     agentRuntimeArtifact={
         'containerConfiguration': {
             # Your ECR image Uri
@@ -266,7 +267,7 @@ This approach demonstrates how to deploy a custom agent using FastAPI and Docker
 - **Container Engine**: Docker, Finch, or Podman (required for this example)
 - **Docker Container**: ARM64 containerized deployment package
 
-### Step 1: Quick Start Setup
+### Step 1: Quickstart setup
 
 Install uv
 
@@ -338,7 +339,7 @@ async def invoke_agent(request: InvocationRequest):
 
 @app.get("/ping")
 async def ping():
-    return {"status": "healthy"}
+    return {"status": "Healthy"}
 
 if __name__ == "__main__":
     import uvicorn
