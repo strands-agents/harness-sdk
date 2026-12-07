@@ -76,6 +76,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── CommandPill.astro     # Copyable command block for standalone product pages
 │   │   ├── CourseNotice.astro    # Course recording and example update notices
 │   │   ├── FaqAnswer.astro       # Shared renderer for structured FAQ answers
+│   │   ├── HarnessLanding.astro  # Shared landing page design for Harness and Harness SDK
 │   │   ├── HomeFaq.astro         # Five-question homepage FAQ preview
 │   │   ├── ProductContent.astro  # Project-filtered video and blog cards for product pages
 │   │   ├── ProductContentPlaceholder.astro # Accent-aware fallback artwork for product article cards
@@ -121,6 +122,10 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── decider/index.md.ts   # Machine-readable Decider landing endpoint
 │   │   ├── faq.astro             # Standalone FAQ page
 │   │   ├── faq/index.md.ts       # Machine-readable FAQ endpoint
+│   │   ├── harness.astro         # Standalone Strands harness landing page
+│   │   ├── harness/index.md.ts   # Machine-readable Harness landing endpoint
+│   │   ├── harness-sdk.astro     # Standalone Strands Harness SDK landing page
+│   │   ├── harness-sdk/index.md.ts # Machine-readable Harness SDK landing endpoint
 │   │   └── openapi.json.ts       # OpenAPI description of public website data feeds
 │   ├── plugins/                  # Remark/Rehype plugins
 │   ├── styles/                   # Global styles
