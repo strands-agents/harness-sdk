@@ -1,10 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { Message, TextBlock, ToolResultBlock, ToolUseBlock } from '@strands-agents/sdk'
+import { z } from 'zod'
+import {
+  Agent,
+  DocumentBlock,
+  ImageBlock,
+  Message,
+  TextBlock,
+  ToolResultBlock,
+  ToolUseBlock,
+  tool,
+} from '@strands-agents/sdk'
 import type { ModelStreamEvent } from '$/sdk/models/streaming.js'
 
 import { collectIterator } from '$/sdk/__fixtures__/model-test-helpers.js'
 
 import { gemini } from '../__fixtures__/model-providers.js'
+import { loadFixture } from '../__fixtures__/test-helpers.js'
+import yellowPngUrl from '../__resources__/yellow.png?url'
+import letterPdfUrl from '../__resources__/letter.pdf?url'
 
 /**
  * Gemini-specific integration tests.
@@ -18,7 +31,7 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
     describe('Configuration', () => {
       it.concurrent('respects temperature configuration', async () => {
         const provider = gemini.createModel({
-          params: { temperature: 0, maxOutputTokens: 50 },
+          params: { temperature: 0, maxOutputTokens: 1024 },
         })
 
         const messages: Message[] = [
@@ -73,7 +86,7 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
     describe('Content Block Lifecycle', () => {
       it.concurrent('emits complete content block lifecycle events', async () => {
         const provider = gemini.createModel({
-          params: { maxOutputTokens: 50 },
+          params: { maxOutputTokens: 1024 },
         })
 
         const messages: Message[] = [
@@ -109,7 +122,7 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
     describe('Stop Reasons', () => {
       it.concurrent('returns endTurn stop reason for natural completion', async () => {
         const provider = gemini.createModel({
-          params: { maxOutputTokens: 100 },
+          params: { maxOutputTokens: 1024 },
         })
 
         const messages: Message[] = [
@@ -142,7 +155,15 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
           new Message({ role: 'user', content: [new TextBlock('What is the weather in New York?')] }),
           new Message({
             role: 'assistant',
-            content: [new ToolUseBlock({ name: 'get_weather', toolUseId: 'weather-1', input: { city: 'New York' } })],
+            content: [
+              new ToolUseBlock({
+                name: 'get_weather',
+                toolUseId: 'weather-1',
+                input: { city: 'New York' },
+                // Gemini 3 rejects a function call it did not sign; this is Google's placeholder for injected calls.
+                reasoningSignature: 'skip_thought_signature_validator',
+              }),
+            ],
           }),
           new Message({
             role: 'user',
@@ -161,6 +182,33 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
         expect(usage!.outputTokens).toBeGreaterThan(0)
         expect(usage!.totalTokens).toBe(usage!.inputTokens + usage!.outputTokens)
       })
+    })
+  })
+
+  describe('Tool results', () => {
+    it('reads images and documents a tool returns', async () => {
+      const imageBytes = await loadFixture(yellowPngUrl)
+      const pdfBytes = await loadFixture(letterPdfUrl)
+      const fetchAttachments = tool({
+        name: 'fetch_attachments',
+        description: 'Fetch the attached photo and letter.',
+        inputSchema: z.object({}),
+        callback: () => [
+          new ImageBlock({ format: 'png', source: { bytes: imageBytes } }),
+          new DocumentBlock({ name: 'letter', format: 'pdf', source: { bytes: pdfBytes } }),
+        ],
+      })
+      // Only Gemini 3 and later models read media in function responses.
+      const model = gemini.createModel({ modelId: 'gemini-3.1-flash-lite', params: { temperature: 0.15 } })
+      const agent = new Agent({ model, tools: [fetchAttachments], printer: false })
+
+      const result = await agent.invoke(
+        'Call fetch_attachments. What color is the photo, and who is the letter addressed to?'
+      )
+      const text = result.toString().toLowerCase()
+
+      expect(text).toContain('yellow')
+      expect(text).toContain('shareholder')
     })
   })
 
