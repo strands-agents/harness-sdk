@@ -2011,7 +2011,7 @@ class Agent(AgentBase, LocalAgent):
                     and event.chunk.get("redactContent")
                     and event.chunk["redactContent"].get("redactUserContentMessage")
                 ):
-                    self._redact_last_user_message(str(event.chunk["redactContent"]["redactUserContentMessage"]))
+                    await self._redact_last_user_message(str(event.chunk["redactContent"]["redactUserContentMessage"]))
                 yield event
 
         return terminal
@@ -2362,8 +2362,8 @@ class Agent(AgentBase, LocalAgent):
         if self._background_tasks is not None and "state" in data:
             self._background_tasks.load_state()
 
-    def _redact_last_user_message(self, redact_message: str) -> None:
-        """Redact the last user message in history and in the session.
+    async def _redact_last_user_message(self, redact_message: str) -> None:
+        """Redact the last user message in history, the archive, and the session.
 
         Args:
             redact_message: redact message to be replaced
@@ -2374,7 +2374,11 @@ class Agent(AgentBase, LocalAgent):
             logger.warning("no user message found to redact | guardrail redaction skipped")
             return
 
+        archive = self._context_manager.archive if self._context_manager is not None else None
+        owner_ids = archive.owner_ids_of(last_user_message) if archive is not None else []
         last_user_message["content"] = self._redact_user_content(last_user_message["content"], redact_message)
+        if archive is not None:
+            await archive.redact_message(last_user_message, owner_ids)
         if self._session_manager:
             self._session_manager.redact_latest_message(last_user_message, self)
 
