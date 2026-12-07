@@ -123,6 +123,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── box/index.md.ts       # Machine-readable Box landing endpoint
 │   │   ├── decider.astro         # Standalone Decider product landing page
 │   │   ├── decider/index.md.ts   # Machine-readable Decider landing endpoint
+│   │   ├── evals.astro            # Standalone Strands Evals landing page
+│   │   ├── evals/index.md.ts      # Machine-readable Evals landing endpoint
 │   │   ├── faq.astro             # Standalone FAQ page
 │   │   ├── faq/index.md.ts       # Machine-readable FAQ endpoint
 │   │   ├── harness.astro         # Standalone Strands harness landing page

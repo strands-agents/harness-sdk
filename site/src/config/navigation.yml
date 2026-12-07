@@ -188,7 +188,8 @@ products:
     accent: pink
     name: Strands Evals
     slug: "/evals"
-    href: /docs/user-guide/evals-sdk/
+    href: /evals/
+    docsHref: /docs/user-guide/evals-sdk/
     description: Validate your agent before you ship.
     repository: https://github.com/strands-agents/evals
     languages:

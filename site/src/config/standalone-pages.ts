@@ -62,6 +62,7 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
     slug: 'examples',
     pageFile: 'src/pages/examples.astro',
   },
+  productLanding('evals', ['src/content/docs/user-guide/evals-sdk/landing-example.py']),
   {
     slug: 'faq',
     pageFile: 'src/pages/faq.astro',

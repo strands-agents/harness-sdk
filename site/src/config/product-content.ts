@@ -12,6 +12,11 @@ export const PRODUCT_CONTENT_PROJECTS = {
     blogTag: 'Strands Decider',
     accent: 'red',
   },
+  evals: {
+    label: 'Evals',
+    blogTag: 'Evaluation',
+    accent: 'pink',
+  },
   harness: {
     label: 'Strands harness',
     blogTag: 'Strands harness',

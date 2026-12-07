@@ -323,7 +323,7 @@ describe('homepage machine-readable metadata', () => {
         description: 'Run evaluations, detect failures, and measure agent behavior before deployment.',
         action: {
           text: 'Run an evaluation',
-          href: configuredPathWithBase('/docs/user-guide/evals-sdk/'),
+          href: configuredPathWithBase('/evals/'),
           ariaLabel: 'Run an evaluation with Strands Evals',
         },
       },
