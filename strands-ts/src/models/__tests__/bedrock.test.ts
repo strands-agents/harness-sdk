@@ -8,6 +8,7 @@ import {
   type ConverseStreamCommandInput,
 } from '@aws-sdk/client-bedrock-runtime'
 import { isNode } from '../../__fixtures__/environment.js'
+import { Agent } from '../../agent/agent.js'
 import { BedrockModel } from '../bedrock.js'
 import type { BedrockModelOptions } from '../bedrock.js'
 import { ContextWindowOverflowError, ModelThrottledError } from '../../errors.js'
@@ -452,6 +453,15 @@ describe('BedrockModel', () => {
   })
 
   describe('info', () => {
+    it('honors an explicit override of the media list', () => {
+      const provider = new BedrockModel({
+        modelId: 'us.anthropic.claude-sonnet-4-6',
+        modelInfo: { capabilities: { acceptedMimeTypes: ['text/plain'] } },
+      })
+
+      expect(provider.modelInfo.capabilities?.acceptedMimeTypes).toStrictEqual(['text/plain'])
+    })
+
     it('reads cache points for Claude model ids from the shared model info', () => {
       const provider = new BedrockModel({ modelId: 'us.anthropic.claude-sonnet-4-6' })
 
@@ -5395,9 +5405,10 @@ describe('BedrockModel', () => {
       )
     })
 
-    it('formats document block in tool result', async () => {
+    it('keeps PDF and sends XML as txt in a tool result', async () => {
       const provider = new BedrockModel()
-      const docBytes = new Uint8Array([7, 8, 9])
+      const pdf = new Uint8Array([7, 8, 9])
+      const xml = new TextEncoder().encode('<city>東京</city>')
       const messages = [
         new Message({
           role: 'user',
@@ -5405,13 +5416,16 @@ describe('BedrockModel', () => {
             new ToolResultBlock({
               toolUseId: 'tool-1',
               status: 'success',
-              content: [new DocumentBlock({ name: 'report.pdf', format: 'pdf', source: { bytes: docBytes } })],
+              content: [
+                new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: pdf } }),
+                new DocumentBlock({ name: 'city', format: 'xml', source: { bytes: xml } }),
+              ],
             }),
           ],
         }),
       ]
 
-      collectIterator(provider.stream(messages))
+      await collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -5422,7 +5436,10 @@ describe('BedrockModel', () => {
                 {
                   toolResult: {
                     toolUseId: 'tool-1',
-                    content: [{ document: { name: 'report.pdf', format: 'pdf', source: { bytes: docBytes } } }],
+                    content: [
+                      { document: { name: 'report', format: 'pdf', source: { bytes: pdf } } },
+                      { document: { name: 'city', format: 'txt', source: { bytes: xml } } },
+                    ],
                     status: 'success',
                   },
                 },
@@ -5431,6 +5448,31 @@ describe('BedrockModel', () => {
           ],
         })
       )
+    })
+
+    it('sends a JSON document in a tool result as txt with its S3 location', async () => {
+      const provider = new BedrockModel({ modelId: 'amazon.nova-pro-v1:0' })
+      const location = { uri: 's3://example-bucket/data.json', bucketOwner: '123456789012' }
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tool-1',
+              status: 'success',
+              content: [
+                new DocumentBlock({ name: 'data', format: 'json', source: { location: { type: 's3', ...location } } }),
+              ],
+            }),
+          ],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]?.toolResult?.content).toEqual([
+        { document: { name: 'data', format: 'txt', source: { s3Location: location } } },
+      ])
     })
 
     it('formats mixed text and media content in tool result', async () => {
@@ -5635,6 +5677,66 @@ describe('BedrockModel', () => {
           ],
         })
       )
+    })
+
+    it.each([
+      { mode: 'streaming', stream: true, command: ConverseStreamCommand },
+      { mode: 'non-streaming', stream: false, command: ConverseCommand },
+    ])('sends JSON and XML attachments from an agent as txt in $mode requests', async ({ stream, command }) => {
+      if (!stream) {
+        mockBedrockClientImplementation({
+          send: vi.fn().mockResolvedValue({
+            output: { message: { role: 'assistant', content: [{ text: 'Hello' }] } },
+            stopReason: 'end_turn',
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+            metrics: { latencyMs: 100 },
+          }),
+        })
+      }
+      const model = new BedrockModel({ modelId: 'us.anthropic.claude-sonnet-4-6', stream })
+      const agent = new Agent({ model, printer: false })
+      const json = '{\n  "name": "東京"\n}'
+      const xml = new TextEncoder().encode('<name>東京</name>')
+      const citations = { enabled: true }
+      const context = 'Customer data'
+
+      await agent.invoke([
+        new TextBlock('Read the attachments'),
+        new DocumentBlock({ name: 'record', format: 'json', source: { text: json }, citations, context }),
+        new DocumentBlock({ name: 'name', format: 'xml', source: { bytes: xml } }),
+      ])
+
+      expect(vi.mocked(command).mock.lastCall?.[0].messages?.[0]?.content).toEqual([
+        { text: 'Read the attachments' },
+        {
+          document: {
+            name: 'record',
+            format: 'txt',
+            source: { bytes: new TextEncoder().encode(json) },
+            citations,
+            context,
+          },
+        },
+        { document: { name: 'name', format: 'txt', source: { bytes: xml } } },
+      ])
+    })
+
+    it('omits JSON and XML attachments for a text-only model', async () => {
+      const model = new BedrockModel({ modelId: 'amazon.nova-micro-v1:0' })
+      const agent = new Agent({ model, printer: false })
+
+      await agent.invoke([
+        new TextBlock('Read the attachments'),
+        new DocumentBlock({ name: 'record', format: 'json', source: { text: '{"city":"Tokyo"}' } }),
+        new DocumentBlock({ name: 'city', format: 'xml', source: { text: '<city>Tokyo</city>' } }),
+      ])
+
+      expect(model.modelInfo.capabilities?.acceptedMimeTypes).toStrictEqual([])
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content).toStrictEqual([
+        { text: 'Read the attachments' },
+        { text: '[document "record" omitted: this model can\'t read application/json]' },
+        { text: '[document "city" omitted: this model can\'t read application/xml]' },
+      ])
     })
   })
 
@@ -7133,7 +7235,7 @@ describe('BedrockModel', () => {
         )
       })
 
-      it('skips wrapping images with unsupported formats (gif)', async () => {
+      it.each(['gif', 'webp'] as const)('skips wrapping images with unsupported formats (%s)', async (format) => {
         const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
         const imageBytes = new Uint8Array([1, 2, 3, 4])
         const provider = new BedrockModel({
@@ -7148,7 +7250,7 @@ describe('BedrockModel', () => {
             role: 'user',
             content: [
               new ImageBlock({
-                format: 'gif',
+                format,
                 source: { bytes: imageBytes },
               }),
             ],
@@ -7158,7 +7260,7 @@ describe('BedrockModel', () => {
         collectIterator(provider.stream(messages))
 
         expect(consoleWarnSpy).toHaveBeenCalledWith(
-          'image_format=<gif> | format not supported by bedrock guardrails | skipping guardContent wrap'
+          `image_format=<${format}> | format not supported by bedrock guardrails | skipping guardContent wrap`
         )
         expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
           expect.objectContaining({
@@ -7168,54 +7270,7 @@ describe('BedrockModel', () => {
                 content: [
                   {
                     image: {
-                      format: 'gif',
-                      source: { bytes: imageBytes },
-                    },
-                  },
-                ],
-              },
-            ],
-          })
-        )
-        consoleWarnSpy.mockRestore()
-      })
-
-      it('skips wrapping images with unsupported formats (webp)', async () => {
-        const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-        const imageBytes = new Uint8Array([1, 2, 3, 4])
-        const provider = new BedrockModel({
-          guardrailConfig: {
-            guardrailIdentifier: 'my-guardrail-id',
-            guardrailVersion: '1',
-            guardLatestUserMessage: true,
-          },
-        })
-        const messages = [
-          new Message({
-            role: 'user',
-            content: [
-              new ImageBlock({
-                format: 'webp',
-                source: { bytes: imageBytes },
-              }),
-            ],
-          }),
-        ]
-
-        collectIterator(provider.stream(messages))
-
-        expect(consoleWarnSpy).toHaveBeenCalledWith(
-          'image_format=<webp> | format not supported by bedrock guardrails | skipping guardContent wrap'
-        )
-        expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
-          expect.objectContaining({
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  {
-                    image: {
-                      format: 'webp',
+                      format,
                       source: { bytes: imageBytes },
                     },
                   },

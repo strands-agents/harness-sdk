@@ -61,4 +61,18 @@ async fn builtin_tools() -> strands::Result<()> {
     Ok(())
 }
 
+fn sdk_tools() -> strands::Result<()> {
+    // --8<-- [start:sdk_tools]
+    use strands::Agent;
+    use strands::vended_tools::read::read;
+    use strands::vended_tools::shell::{MakeShellOptions, make_shell};
+
+    // The Strands Harness SDK has no built-in toggle; pass exactly the tools you want
+    let _agent = Agent::builder()
+        .tools([read(), make_shell(MakeShellOptions::default())?])
+        .build()?;
+    // --8<-- [end:sdk_tools]
+    Ok(())
+}
+
 fn main() {}
