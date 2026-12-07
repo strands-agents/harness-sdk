@@ -177,9 +177,13 @@ function subjectAllowed(subject: PermissionSubject, patterns: readonly string[],
   )
 }
 
-// Deny patterns follow symlinks like the call path (e.g. macOS /tmp); allow patterns don't, so a link can't widen them.
+// Deny patterns also match canonicalized (e.g. macOS /tmp), never narrower than raw; allow patterns don't follow links.
 function subjectDenied(subject: PermissionSubject, pattern: string, workspace: string): boolean {
-  if (subject.kind === 'path') return pathMatches(subject.path, canonicalPattern(resolve(workspace, pattern)))
+  if (subject.kind === 'path') {
+    return (
+      pathMatches(subject.path, pattern) || pathMatches(subject.path, canonicalPattern(resolve(workspace, pattern)))
+    )
+  }
   if (subject.kind !== 'command') return subjectMatches(subject, pattern)
   return (
     subject.command === pattern ||
@@ -195,14 +199,12 @@ function subjectMatches(subject: Extract<PermissionSubject, { kind: 'action' | '
 
 function canonicalPattern(pattern: string): string {
   return pattern.endsWith(`${sep}${WILDCARD}`)
-    ? join(canonicalPath(pattern.slice(0, -1)), WILDCARD)
+    ? join(canonicalPath(dirname(pattern)), WILDCARD)
     : canonicalPath(pattern)
 }
 
 function pathMatches(path: string, pattern: string): boolean {
-  if (!pattern.endsWith(`${sep}${WILDCARD}`)) return path === pattern
-  const base = pattern.slice(0, -WILDCARD.length)
-  return path === base.slice(0, -sep.length) || path.startsWith(base)
+  return pattern.endsWith(`${sep}${WILDCARD}`) ? prefixMatches(path, pattern, sep) : path === pattern
 }
 
 function prefixMatches(value: string, pattern: string, separator: string): boolean {

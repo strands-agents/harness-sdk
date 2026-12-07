@@ -122,6 +122,11 @@ describe('permission rule decisions', () => {
     expect(decideWrite(file, [], [join('alias', 'a.ts')])).toBe('deny')
     expect(decideWrite(join(workspace, 'out', 'x.txt'), [join('out', '*')])).toBeUndefined()
     expect(decideWrite(join(outside, 'x.txt'), [], [`${parse(outside).root}*`])).toBe('deny')
+    expect(decideWrite(join(workspace, 'src'), [], [join('src', '*')])).toBe('deny')
+    if (process.platform !== 'win32') {
+      await symlink(outside, join(workspace, 'src', '*'), 'dir')
+      expect(decideWrite(file, [], [join('src', '*')])).toBe('deny')
+    }
   })
 
   it('treats a bare tool name as every call of that tool', () => {
