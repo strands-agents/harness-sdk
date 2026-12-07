@@ -3,12 +3,13 @@ title: Swarm Multi-Agent Pattern
 description: 'Build self-organizing agent teams with the Strands Swarm pattern. Agents collaborate through autonomous handoffs, shared context, and working memory.'
 sidebar:
   label: 'Swarm'
-unsupportedLanguages: Rust
 tags: [multi-agent]
 sourceLinks:
   - path: strands-py/src/strands/multiagent/base.py
   - path: strands-py/src/strands/multiagent/swarm.py
   - path: strands-ts/src/multiagent/swarm.ts
+  - path: strands-rs/strands/src/multiagent/swarm.rs
+  - path: strands-rs/strands/src/multiagent/nodes.rs
 ---
 
 import Diagram from '@components/Diagram.astro'
@@ -92,6 +93,25 @@ To create a Swarm, define a collection of agents with different specializations.
 ```
 
 </Tab>
+<Tab label="Rust">
+
+To create a Swarm, call `Swarm::builder()` with a collection of agents with
+different specializations, then `.build()`. By default, the first agent added
+receives the initial input. Use `.start()` to override this. Each agent's id,
+set with `Agent::builder().id()`, identifies it in the swarm, and its
+`description` helps the swarm make informed routing decisions.
+
+The Rust streaming example on this page uses the `futures` crate:
+
+```bash
+cargo add futures
+```
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/swarm.rs:swarm_team"
+```
+
+</Tab>
 </Tabs>
 
 In this example:
@@ -154,6 +174,49 @@ If neither `maxSteps` nor `timeout` is set, the SDK emits a one-time warning at 
 Timeouts are enforced via `AbortSignal` and are cooperative. A tool that neither polls its cancel signal nor forwards it to a cancellable API can run past the deadline.
 
 </Tab>
+<Tab label="Rust">
+
+`Swarm::builder()` returns a `SwarmBuilder`. Its methods set the swarm's
+behavior and safety limits, and `.config(SwarmConfig)` sets the limits at once:
+
+| Method                                         | Description                                                                       | Default           |
+| ---------------------------------------------- | --------------------------------------------------------------------------------- | ----------------- |
+| `.id(id)`                                      | The swarm id, used as the node id when the swarm is nested in a Graph             | `swarm`           |
+| `.node(agent)` / `.nodes(agents)`              | An `Agent`, or an `AgentNode` built with `AgentNode::with_options`                | (required)        |
+| `.start(id)`                                   | Agent ID that receives the initial input                                          | First agent added |
+| `.max_steps(u64)`                              | Maximum total agent executions (including start)                                  | No limit          |
+| `.repetitive_handoff_detection_window(usize)`  | Number of recent completed nodes to check for ping-pong behavior                  | 0 (disabled)      |
+| `.repetitive_handoff_min_unique_agents(usize)` | Minimum unique nodes required in that window                                      | 0 (disabled)      |
+| `.timeout(Duration)`                           | Wall-clock ceiling for the entire swarm invocation                                | No limit          |
+| `.node_timeout(Duration)`                      | Fallback per-node wall-clock ceiling. Applied to any node without its own timeout | No limit          |
+| `.plugin(plugin)`                              | A plugin for event-driven extensibility                                           | None              |
+| `.session_manager(manager)`                    | A `SessionManager` that persists and restores the run                             | None              |
+
+To bound an individual node, build it with `AgentNode::with_options` and set
+`timeout: NodeTimeout::After(duration)` in its `AgentNodeOptions`. Per-node
+`timeout` overrides the orchestrator's `.node_timeout()` and must be at least 1 ms.
+
+Set both repetitive-handoff options to positive integers to enable detection. Leave both
+at `0` to disable it. The minimum cannot exceed the window or the number of nodes in
+the swarm; `.build()` returns an error otherwise.
+
+The window contains completed nodes from the current invocation. Restored results from
+an earlier invocation are not counted. When the trailing window contains fewer unique
+nodes than the configured minimum, the swarm stops before executing another node. It
+returns a `Status::Failed` result whose `error` describes the repetitive handoff.
+
+Detection only runs once the window is full, so `.max_steps()` must be greater than
+`.repetitive_handoff_detection_window()` for it to fire. When `.max_steps()` is less
+than or equal to the window, the step limit is reached first and takes precedence.
+
+If neither `.max_steps()` nor `.timeout()` is set, the SDK logs a one-time `tracing`
+warning at build time since a swarm with no bound can run indefinitely.
+
+Timeouts are enforced through the node's `CancelSignal` and are cooperative. A tool that
+neither polls its cancel signal nor forwards it to a cancellable API can run past the
+deadline.
+
+</Tab>
 </Tabs>
 
 ## Multi-Modal Input Support
@@ -190,6 +253,16 @@ result = swarm(content_blocks)
 
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/swarm.ts:multimodal"
+```
+
+</Tab>
+<Tab label="Rust">
+
+Pass a `Vec<ContentBlock>` as the task; it converts into a
+`MultiAgentInput`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/swarm.rs:multimodal"
 ```
 
 </Tab>
@@ -258,6 +331,21 @@ Agents use structured output to decide the next step. Each agent's response incl
 Agent descriptions are used to help agents make informed routing decisions.
 
 </Tab>
+<Tab label="Rust">
+
+**Structured Output Routing**
+
+Agents use structured output to decide the next step. Each agent's response includes:
+
+- `agentId`: the agent to hand off to (omit to end the swarm and return a final response)
+- `message`: instructions for the next agent, or the final response if no handoff
+- `context`: optional structured data to pass along with the handoff
+
+The next agent receives the `message` and, when present, the `context` as a
+`Context:` text block holding the pretty-printed JSON. Agent descriptions are
+used to help agents make informed routing decisions.
+
+</Tab>
 </Tabs>
 
 ## Shared State
@@ -316,6 +404,16 @@ async for event in swarm.stream_async("Design and implement a REST API"):
 ```
 
 </Tab>
+<Tab label="Rust">
+
+Call `MultiAgent::stream` and match each `MultiAgentStreamEvent`. A handoff
+arrives as `MultiAgentStreamEvent::MultiAgentHandoff`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/swarm.rs:streaming"
+```
+
+</Tab>
 </Tabs>
 
 See the [stream event types](../streaming/events.md#multi-agent-events) reference for details on all multi-agent event types.
@@ -352,6 +450,17 @@ print(f"Token usage: {result.accumulated_usage}")
 
 ```typescript
 --8<-- "user-guide/sdk/multi-agent/swarm.ts:results"
+```
+
+</Tab>
+<Tab label="Rust">
+
+`invoke` returns a `MultiAgentResult` with the overall `status`, every
+`NodeResult` in completion order in `results`, the `duration` in milliseconds,
+the summed token `usage`, and in `content` the final agent's `message`.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/swarm.rs:results"
 ```
 
 </Tab>
@@ -404,3 +513,9 @@ detected. Set `maxSteps` if your swarm can interrupt mid-task. This is the oppos
 `maxSteps` itself, whose step count TypeScript does carry forward across resumes.
 
 **Node cancellation**: Both SDKs support cancelling a node before execution via hook callbacks. In TypeScript, a cancelled node produces a CANCELLED result status, allowing the orchestrator to distinguish cancellation from failure. In Python, a cancelled node results in a FAILED status.
+
+The Rust SDK follows the TypeScript behavior on each point above: structured output handoffs, context passed as a JSON text block, a single `max_steps` limit that returns an error when exceeded, and a repetitive handoff window scoped to the current invocation. It also differs from TypeScript in two places a user can notice:
+
+**Handoff to an unknown agent**: A handoff decision naming an agent outside the swarm fails the run with `handoff targets an unknown agent`. The decision schema already restricts `agentId` to the other agents, so only a model that bypasses the schema reaches this case.
+
+**Swarm without results**: A swarm that ends without a single node result, such as a resume whose saved steps already reach `max_steps`, returns empty content.

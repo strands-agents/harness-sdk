@@ -40,8 +40,9 @@ construct the graph.
 </Tab>
 <Tab label="Rust">
 
-Graph orchestration is not available. Keep the control flow in your
-application.
+Define a [Graph](./graph.md) when you need dependencies across parallel
+branches or conditional edges. The vended `graph` tool is not available, so
+keep agent-constructed graphs in application code.
 
 </Tab>
 </Tabs>
@@ -154,7 +155,10 @@ of timeout enforcement.
 </Tab>
 <Tab label="Rust">
 
-Keep persistence, deadlines, and failure handling in the application workflow.
+You can instead use a [Graph](./graph.md) and its orchestration APIs. The
+[supervised orchestrator example](./multi-agent-patterns.md#grow-into-a-supervised-orchestrator)
+shows node timeouts, an approval gate, and cancellation, including the limits
+of timeout enforcement.
 
 </Tab>
 </Tabs>

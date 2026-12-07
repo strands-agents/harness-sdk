@@ -10,6 +10,8 @@ sourceLinks:
   - path: strands-rs/strands/src/hooks/events.rs
   - path: strands-rs/strands/src/hooks/registry.rs
   - path: strands-rs/strands/src/plugins/plugin.rs
+  - path: strands-rs/strands/src/multiagent/events.rs
+  - path: strands-rs/strands/src/multiagent/plugins.rs
 ---
 
 To add logging, validation, guardrails, or custom logic at any point in the agent
@@ -101,7 +103,12 @@ orchestrator.hooks.add_callback(BeforeNodeCallEvent, my_callback)
 </Tab>
 <Tab label="Rust">
 
-Graph and Swarm orchestration events are not available.
+Register orchestrator callbacks with `graph.add_hook`, annotating the event
+argument. `swarm.add_hook` works the same way.
+
+```rust
+--8<-- "user-guide/sdk/agents/hooks.rs:orchestrator_callback"
+```
 
 </Tab>
 </Tabs>
@@ -248,8 +255,8 @@ For orchestrated runs, invocation state is shared across agents. See
 </Tab>
 <Tab label="Rust">
 
-Invocation state is shared by hooks and tools during one agent invocation.
-Graph and Swarm orchestration are not available.
+For orchestrated runs, invocation state is shared across agents. See
+[Shared State Across Multi-Agent Patterns](../multi-agent/multi-agent-patterns.md#shared-state-across-multi-agent-patterns).
 
 </Tab>
 </Tabs>
@@ -332,8 +339,10 @@ Multi-agent hook events provide access to:
 </Tab>
 <Tab label="Rust">
 
-Graph, Swarm, and their multi-agent hook events are not available.
-
+- **orchestrator()**: The multi-agent orchestrator, as `&dyn MultiAgent` (for example: Graph/Swarm)
+- **node_id()**: Identifier of the node being executed (for node-level events)
+- **invocation_state()**: The `InvocationState` passed through the orchestrator invocation
+- **state()** / **state_mut()**: The `MultiAgentState` for the current invocation, including an `app` field for custom consumer state
 </Tab>
 </Tabs>
 
@@ -494,7 +503,11 @@ class ConditionalExecutionHook(HookProvider):
 </Tab>
 <Tab label="Rust">
 
-Conditional Graph and Swarm node hooks are not available.
+```rust
+--8<-- "user-guide/sdk/agents/hooks.rs:conditional_node_execution"
+```
+
+A `Swarm` supports the same `BeforeNodeCallEvent` hook.
 
 </Tab>
 </Tabs>
@@ -611,7 +624,13 @@ class UniversalMultiAgentHook(HookProvider):
 </Tab>
 <Tab label="Rust">
 
-Graph, Swarm, and their orchestrator hook events are not available.
+Implement `MultiAgentPlugin` and register hooks on the orchestrator's
+`hook_registry()`, so the same plugin works with any orchestrator: pass it to
+`Graph::builder().plugin()` or `Swarm::builder().plugin()`.
+
+```rust
+--8<-- "user-guide/sdk/agents/hooks.rs:orchestrator_agnostic_design"
+```
 
 </Tab>
 </Tabs>
@@ -659,8 +678,9 @@ orchestrator = Graph(
 </Tab>
 <Tab label="Rust">
 
-Single-agent hooks are available. Graph, Swarm, and their orchestrator hooks
-are not.
+```rust
+--8<-- "user-guide/sdk/agents/hooks.rs:layered_hooks"
+```
 
 </Tab>
 </Tabs>

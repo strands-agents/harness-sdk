@@ -8,6 +8,7 @@ sourceLinks:
   - path: strands-py/src/strands/event_loop/streaming.py
   - path: strands-ts/src/models/streaming.ts
   - path: strands-rs/strands/src/hooks/stream_events.rs
+  - path: strands-rs/strands/src/multiagent/events.rs
 ---
 
 Every way of consuming a Strands stream yields the same set of events:
@@ -216,9 +217,39 @@ See [Graph streaming](../multi-agent/graph.md#streaming-events) and [Swarm strea
 </Tab>
 <Tab label="Rust">
 
-Graph and Swarm orchestrators are not available, so their coordination events
-are not emitted. An [agent used as a tool](../multi-agent/agents-as-tools.md)
-forwards its stream through the parent agent's `ToolStreamUpdate` events.
+Multi-agent systems ([Graph](../multi-agent/graph.md) and
+[Swarm](../multi-agent/swarm.md)) emit additional coordination events. Their
+`stream()` yields `MultiAgentStreamEvent` values, and each variant carries a
+serializable record whose `type` matches the TypeScript event name. Hooks
+subscribe to the matching events in `strands::multiagent`.
+
+- **`BeforeMultiAgentInvocation`**: Before orchestrator execution starts
+- **`BeforeNodeCall`**: Before a node begins execution
+    - **`node_id`**: Unique identifier for the node
+- **`NodeStreamUpdate`**: Forwarded events from agents or nested orchestrators with node context
+    - **`node_id`**: Identifier of the node generating the event
+    - **`node_type`**: Type of node (`"agentNode"`, `"multiAgentNode"`)
+    - **`inner`**: `NodeStreamUpdateInner::Agent` with the `AgentStreamEvent`, or `NodeStreamUpdateInner::MultiAgent` with the nested `MultiAgentStreamEvent`
+- **`NodeCancel`**: When a hook cancels a node
+    - **`node_id`**: Unique identifier for the node
+    - **`message`**: Cancel reason
+- **`AfterNodeCall`**: After a node completes execution
+    - **`node_id`**: Unique identifier for the node
+    - **`error`**: The error, when the node failed
+- **`NodeResult`**: When a node finishes execution
+    - **`node_id`**, **`node_type`**
+    - **`result`**: The `NodeResult` with `status`, `duration`, `content`, and optional `error`
+- **`MultiAgentHandoff`**: When execution transitions between nodes
+    - **`source`**: Node ID completing execution
+    - **`targets`**: Node IDs beginning execution
+- **`AfterMultiAgentInvocation`**: After orchestrator execution completes
+- **`MultiAgentResult`**: Final event in the multi-agent stream
+    - **`result`**: The `MultiAgentResult` with `status`, `results`, `content`, and `duration`
+
+See [Graph streaming](../multi-agent/graph.md#streaming-events) and
+[Swarm streaming](../multi-agent/swarm.md#streaming-events) for usage examples. An
+[agent used as a tool](../multi-agent/agents-as-tools.md) forwards its stream
+through the parent agent's `ToolStreamUpdate` events.
 
 </Tab>
 </Tabs>

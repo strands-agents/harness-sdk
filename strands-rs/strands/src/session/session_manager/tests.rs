@@ -48,6 +48,7 @@ impl Fixture {
             session_id: Some(session_id.to_owned()),
             save_latest_on,
             snapshot_trigger,
+            multi_agent_save_latest_on: None,
         };
         SessionManager::with_id_source(config, UuidV7Source::sequence()).unwrap()
     }
@@ -189,7 +190,8 @@ async fn uses_a_namespaced_storage_as_it_is() {
 #[test]
 fn is_named_after_the_ts_plugin() {
     let manager = SessionManager::new(SessionManagerConfig::default()).unwrap();
-    assert_eq!(manager.name(), "strands:session-manager");
+    assert_eq!(Plugin::name(&manager), "strands:session-manager");
+    assert_eq!(MultiAgentPlugin::name(&manager), "strands:session-manager");
 }
 
 // --- saveSnapshot ------------------------------------------------------------------------------
@@ -751,6 +753,7 @@ async fn saves_the_text_under_message_with_the_next_added_message_with_no_update
         session_id: Some(SESSION.to_owned()),
         save_latest_on: Some(SaveLatestStrategy::Message),
         snapshot_trigger: None,
+        multi_agent_save_latest_on: None,
     };
     let injector = crate::vended_plugins::context_injector::ContextInjector::new(
         crate::vended_plugins::context_injector::ContextInjectorConfig::new(|_| async {

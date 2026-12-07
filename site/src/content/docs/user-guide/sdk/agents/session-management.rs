@@ -132,3 +132,107 @@ mod delete_session {
     }
     // --8<-- [end:delete_session]
 }
+
+mod multi_agent_graph_session {
+    // --8<-- [start:multi_agent_graph_session]
+    use strands::multiagent::{Graph, MultiAgent, MultiAgentInvokeOptions};
+    use strands::storage::LocalFileStorage;
+    use strands::{Agent, SessionManager};
+
+    async fn run() -> strands::Result<()> {
+        let session = SessionManager::builder()
+            .session_id("graph-session")
+            .storage(LocalFileStorage::new("./sessions"))
+            .build()?;
+
+        let researcher = Agent::builder()
+            .id("researcher")
+            .system_prompt("You are a research specialist.")
+            .printer(false)
+            .build()?;
+        let writer = Agent::builder()
+            .id("writer")
+            .system_prompt("You are a writing specialist.")
+            .printer(false)
+            .build()?;
+
+        let graph = Graph::builder()
+            .nodes([researcher, writer])
+            .edge("researcher", "writer")
+            .session_manager(session)
+            .build()?;
+
+        // Orchestrator state is automatically persisted after each node completes
+        let result = graph
+            .invoke(
+                "Research and write about AI".into(),
+                MultiAgentInvokeOptions::default(),
+            )
+            .await?;
+        println!("Status: {}", result.status);
+        Ok(())
+    }
+    // --8<-- [end:multi_agent_graph_session]
+}
+
+mod multi_agent_save_latest_strategy {
+    // --8<-- [start:multi_agent_save_latest_strategy]
+    use strands::SessionManager;
+    use strands::session::MultiAgentSaveLatestStrategy;
+    use strands::storage::LocalFileStorage;
+
+    fn session() -> strands::Result<SessionManager> {
+        SessionManager::builder()
+            .session_id("my-session")
+            .storage(LocalFileStorage::new("./sessions"))
+            // Save orchestrator state after each node completes (default)
+            .multi_agent_save_latest_on(MultiAgentSaveLatestStrategy::Node)
+            // Or save only after the full orchestrator invocation completes:
+            // .multi_agent_save_latest_on(MultiAgentSaveLatestStrategy::Invocation)
+            .build()
+    }
+    // --8<-- [end:multi_agent_save_latest_strategy]
+}
+
+mod multi_agent_swarm_session {
+    // --8<-- [start:multi_agent_swarm_session]
+    use strands::multiagent::{MultiAgent, MultiAgentInvokeOptions, Swarm};
+    use strands::storage::LocalFileStorage;
+    use strands::{Agent, SessionManager};
+
+    async fn run() -> strands::Result<()> {
+        let session = SessionManager::builder()
+            .session_id("swarm-session")
+            .storage(LocalFileStorage::new("./sessions"))
+            .build()?;
+
+        let researcher = Agent::builder()
+            .id("researcher")
+            .description("Researches a topic and gathers key facts.")
+            .system_prompt("Research the answer, then hand off to the writer.")
+            .printer(false)
+            .build()?;
+        let writer = Agent::builder()
+            .id("writer")
+            .description("Writes a polished final answer.")
+            .system_prompt("Write the final answer. Do not hand off.")
+            .printer(false)
+            .build()?;
+
+        let swarm = Swarm::builder()
+            .nodes([researcher, writer])
+            .start("researcher")
+            .session_manager(session)
+            .build()?;
+
+        let result = swarm
+            .invoke(
+                "Explain quantum computing".into(),
+                MultiAgentInvokeOptions::default(),
+            )
+            .await?;
+        println!("Status: {}", result.status);
+        Ok(())
+    }
+    // --8<-- [end:multi_agent_swarm_session]
+}
