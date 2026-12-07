@@ -143,6 +143,28 @@ def _read_public_api(source_root: Path) -> dict[str, dict[str, dict[str, str]]]:
     return {module_name: _read_public_sources(source_root, module_name) for module_name in PUBLIC_API_MODULES}
 
 
+def _invert_public_api(public_api: dict[str, dict[str, dict[str, str]]]) -> dict[str, tuple[str, dict[str, str]]]:
+    """Key the public API by defining module, so the render loop can look each one up."""
+    public_sources: dict[str, tuple[str, dict[str, str]]] = {}
+    for public_module, source_modules in public_api.items():
+        for source_module, symbols in source_modules.items():
+            if source_module in public_sources:
+                owner, _ = public_sources[source_module]
+                raise ValueError(f"{source_module} defines public API for both {owner} and {public_module}")
+            public_sources[source_module] = (public_module, symbols)
+    return public_sources
+
+
+def _collect_facade_modules(modules: list[docspec.Module]) -> dict[str, docspec.Module]:
+    """Hold on to the facade modules, which the processors drop for holding nothing but re-exports."""
+    facade_modules = {module.name: module for module in modules if module.name in PUBLIC_API_MODULES}
+    unloaded_facades = set(PUBLIC_API_MODULES) - facade_modules.keys()
+    if unloaded_facades:
+        unloaded = ", ".join(sorted(unloaded_facades))
+        raise ValueError(f"facade modules were not loaded: {unloaded}")
+    return facade_modules
+
+
 def _select_public_members(module: docspec.Module, symbols: dict[str, str]) -> None:
     """Keep only the mapped members of a defining module, under the names the facade exports."""
     available_symbols = {member.name for member in module.members}
@@ -151,9 +173,30 @@ def _select_public_members(module: docspec.Module, symbols: dict[str, str]) -> N
         missing = ", ".join(sorted(missing_symbols))
         raise ValueError(f"{module.name} does not define mapped symbols: {missing}")
 
+    # The facade's docstring introduces the page; a private module's would describe internals.
+    module.docstring = None
     module.members = [member for member in module.members if member.name in symbols]
     for member in module.members:
         member.name = symbols[member.name]
+
+
+def _render_facade_intro(renderer: MarkdownRenderer, module: docspec.Module) -> list[str]:
+    """Render the facade's own docstring, which opens its page with the public overview and example."""
+    if not module.docstring:
+        return []
+    intro = docspec.Module(name=module.name, location=module.location, docstring=module.docstring, members=[])
+    return [renderer.render_to_string([intro])]
+
+
+def _render_public_section(renderer: MarkdownRenderer, module: docspec.Module, public_module: str) -> str:
+    """Render a defining module as one section of its facade's page, under the facade's module path."""
+    # A renamed definition is a namespace instance, so a `class X()` signature would invite calling it. The
+    # toggle covers the whole module, so a module holding a renamed definition should define nothing else public.
+    renderer.classdef_code_block = not any(member.name in DOCUMENTED_DEFINITIONS for member in module.members)
+    try:
+        return renderer.render_to_string([module]).replace(module.name, public_module)
+    finally:
+        renderer.classdef_code_block = True
 
 
 class CustomGitSourceLinker(GitSourceLinker):
@@ -199,10 +242,11 @@ def generate_docs():
     session.loaders = [loader]
 
     # Configure processors (filter, crossref, smart)
+    smart_processor = SmartProcessor()
     session.processors = [
         FilterProcessor(skip_empty_modules=True),
         CrossrefProcessor(),
-        SmartProcessor(),
+        smart_processor,
     ]
 
     # Configure the renderer
@@ -222,13 +266,13 @@ def generate_docs():
 
     # Load and process modules
     modules = session.load_modules()
+    facade_modules = _collect_facade_modules(modules)
     session.process(modules)
+    # The filter drops the facades before the smart processor reaches them, so format their docstrings here.
+    smart_processor.process(list(facade_modules.values()), None)
+
     public_api = _read_public_api(input_path)
-    public_sources = {
-        source_module: (public_module, symbols)
-        for public_module, source_modules in public_api.items()
-        for source_module, symbols in source_modules.items()
-    }
+    public_sources = _invert_public_api(public_api)
 
     # A defining module the processors dropped would silently take its facade's symbols off the page.
     undocumented_sources = public_sources.keys() - {module.name for module in modules}
@@ -244,7 +288,9 @@ def generate_docs():
 
     # Generate index file
     module_files = []
-    public_sections = {module_name: [] for module_name in public_api}
+    public_sections = {
+        module_name: _render_facade_intro(renderer, facade_modules[module_name]) for module_name in public_api
+    }
 
     # Write each module to a separate file
     for module in modules:
@@ -260,7 +306,7 @@ def generate_docs():
         if module_name in public_sources:
             public_module, public_symbols = public_sources[module_name]
             _select_public_members(module, public_symbols)
-            rendered = renderer.render_to_string([module]).replace(module_name, public_module)
+            rendered = _render_public_section(renderer, module, public_module)
             if rendered.strip():
                 public_sections[public_module].append(rendered)
             continue
