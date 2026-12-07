@@ -22,7 +22,7 @@
  * beyond the harness's own dependencies. This makes resolution async.
  */
 
-import { Model, ModelRouter, type JSONValue } from '@strands-agents/sdk'
+import { BedrockModel, Model, ModelRouter, type JSONValue } from '@strands-agents/sdk'
 import type { AnthropicModelOptions } from '@strands-agents/sdk/models/anthropic'
 import { DEFAULT_MODEL } from './defaults.js'
 import { lookupModel } from './model-info.js'
@@ -66,6 +66,15 @@ const CUSTOM_ENDPOINT_VARS: Record<string, string | undefined> = {
 
 const BEDROCK_REGION_PREFIXES = ['global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.'] as const
 const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.gpt-6-', 'openai.gpt-6.'] as const
+const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-'] as const
+
+// Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
+// regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
+// Kept byte-identical with `_BEDROCK_WEB_FETCH_FAMILY_MODELS` in the Python `models.py`.
+const BEDROCK_WEB_FETCH_FAMILY_MODELS: Record<string, string> = {
+  'amazon.': 'amazon.nova-lite-v1:0',
+  'mistral.': 'mistral.mistral-small-2402-v1:0',
+}
 
 // Reasoning levels each provider's API accepts. `'off'` is the harness's spelling of a provider's
 // "none" where it has one (OpenAI, Bedrock GPT and Qwen) and omits the reasoning field elsewhere.
@@ -80,6 +89,7 @@ const BEDROCK_GPT_NO_NONE_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 const BEDROCK_GPT_OSS_LEVELS = ['low', 'medium', 'high'] as const
 const BEDROCK_QWEN_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const BEDROCK_XAI_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+const BEDROCK_ERGO_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const GOOGLE_LEVELS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 // Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
@@ -184,6 +194,9 @@ function bedrockLevels(modelId: string): readonly string[] {
   if (family.startsWith('xai.')) {
     return BEDROCK_XAI_LEVELS
   }
+  if (family.startsWith('amazon.ergo-')) {
+    return BEDROCK_ERGO_LEVELS
+  }
   return NO_THINKING_LEVELS
 }
 
@@ -213,6 +226,9 @@ function bedrockThinking(modelId: string, effort: string | null): JSONValue | un
   }
   if (family.startsWith('xai.')) {
     return { reasoning_effort: effort }
+  }
+  if (family.startsWith('amazon.ergo-')) {
+    return { reasoning: { effort } }
   }
   return undefined
 }
@@ -374,7 +390,8 @@ interface Provider {
   // Native web search is enabled through model config on the providers whose SDK exposes a
   // non-clobbering seam for it (OpenAI Responses `params.tools` for OpenAI and bedrock-mantle, Gemini
   // `builtInTools`, Anthropic-direct `anthropicTools`); `hasWebSearch` narrows bedrock-mantle to its
-  // GPT-5, GPT-6, and Daybreak models. Bedrock has no native search.
+  // GPT-5, GPT-6, and Daybreak models. Bedrock has no native search, so every other Bedrock API
+  // gets AgentCore web search as a harness tool instead (`webSearchKind`).
   webSearch: boolean
   // Whether prompt caching is in effect when requested, whether or not the harness configures anything:
   // Bedrock, Anthropic direct, OpenAI, and bedrock-mantle (the harness passes an SDK cache config)
@@ -464,7 +481,7 @@ function requireOrWarn(explicit: boolean, error: string, warning: string): void 
  * A passed-in `Model`/`ModelRouter` instance is used verbatim; `effort` and `caching` do not apply
  * to it. The harness warns once when one of them was requested explicitly and stays silent when they are
  * only on by default. `webSearch` turns on the model's native search and is only passed for models
- * that have one (`supportsWebSearch`).
+ * that have one (`webSearchKind` is `'native'`).
  *
  * @param model - A `Model` instance, a `"provider/name"` string, a bare Bedrock model id, or
  *   `undefined` to use `defaultModel`.
@@ -570,7 +587,8 @@ export async function supportsMedia(model: Model | ModelRouter | string | undefi
   }
   const [providerName, name] = splitProvider(model ?? DEFAULT_MODEL)
   if (providerName === 'bedrock') {
-    return !bedrockFamily(name).startsWith('openai.')
+    const family = bedrockFamily(name)
+    return !BEDROCK_TEXT_ONLY_FAMILIES.some((prefix) => family.startsWith(prefix))
   }
   return true
 }
@@ -589,21 +607,72 @@ export function supportsThinking(model: Model | ModelRouter | string | undefined
   return (PROVIDERS[providerName]?.levels.length ?? 0) > 0
 }
 
+/** The SDK client a model wraps; it has no public accessor on the model. */
+interface ModelClient {
+  _client?: { baseURL?: string }
+}
+
+// Hosts of Anthropic's Bedrock and Mantle clients and of OpenAI's `bedrockMantleConfig`, including FIPS
+// and VPC (PrivateLink) endpoints. Matching the host (not an `awsRegion` field) keeps non-Bedrock AWS
+// clients such as Claude Platform on AWS out.
+const BEDROCK_BASE_URL =
+  /^https:\/\/(?:[a-z0-9-]+\.)?bedrock-(?:runtime|mantle)(?:-fips)?\.[a-z0-9-]+\.(?:vpce\.)?(?:amazonaws\.com|api\.aws)(?:\/|$)/
+
+/** Whether a non-Converse model's client targets a Bedrock host. */
+function onBedrockHost(model: Model): boolean {
+  const client = (model as unknown as ModelClient)._client
+  return client !== null && typeof client === 'object' && BEDROCK_BASE_URL.test(client.baseURL ?? '')
+}
+
 /**
- * Whether native web search can be enabled for `model`.
+ * Whether a model instance calls Amazon Bedrock: `BedrockModel` (Converse), a vendor model whose
+ * client targets a Bedrock host (`AnthropicModel` on `AnthropicBedrock` / `AnthropicBedrockMantle`,
+ * `OpenAIModel` with `bedrockMantleConfig`), or a router of only those.
+ */
+function onBedrock(model: Model | ModelRouter): boolean {
+  if (model instanceof ModelRouter) {
+    return model.candidates.every((c) => onBedrock(c.model))
+  }
+  return model instanceof BedrockModel || onBedrockHost(model)
+}
+
+/**
+ * How `web_search` is served for `model` without the Exa opt-in: the provider's native search, else
+ * AgentCore web search on any Bedrock API (a harness tool), else `undefined`.
  *
- * A `Model` instance has an unknown provider, so this is `false`; the caller configures search
- * on the instance directly. `undefined` resolves to the default model.
+ * Bedrock means `bedrock/...` and `bedrock-mantle/...` strings (Mantle's GPT models have native
+ * search instead) and instances that call Bedrock: `BedrockModel`, an `AnthropicModel` on a Bedrock
+ * or Mantle client, an `OpenAIModel` with `bedrockMantleConfig`, or a router of only those. Any other
+ * instance has an unknown provider, so it gets `undefined`.
  *
  * @param model - A `Model` instance, a `"provider/name"` string, a bare Bedrock id, or undefined.
- * @returns Whether the resolved model supports native web search.
+ * @returns `'native'`, `'agentcore'`, or `undefined` when the model has no built-in web search.
+ *
+ * @internal
  */
-export function supportsWebSearch(model: Model | ModelRouter | string | undefined): boolean {
+export function webSearchKind(model: Model | ModelRouter | string | undefined): 'native' | 'agentcore' | undefined {
   if (model instanceof Model || model instanceof ModelRouter) {
-    return false
+    return onBedrock(model) ? 'agentcore' : undefined
   }
   const [providerName, name] = splitProvider(model ?? DEFAULT_MODEL)
-  return hasWebSearch(providerName, name)
+  if (hasWebSearch(providerName, name)) {
+    return 'native'
+  }
+  return providerName === 'bedrock' || providerName === 'bedrock-mantle' ? 'agentcore' : undefined
+}
+
+/**
+ * Whether `web_search` works for `model` without the Exa opt-in.
+ *
+ * True where the provider has native web search, and on every Bedrock API, where AgentCore web
+ * search serves it as the harness's native search. Any other instance has an unknown provider, so this is
+ * `false`. `undefined` resolves to the default model.
+ *
+ * @param model - A `Model` instance, a `"provider/name"` string, a bare Bedrock id, or undefined.
+ * @returns Whether `web_search` is available for the resolved model.
+ */
+export function supportsWebSearch(model: Model | ModelRouter | string | undefined): boolean {
+  return webSearchKind(model) !== undefined
 }
 
 function hasWebSearch(providerName: string, name: string): boolean {
@@ -622,9 +691,10 @@ function hasWebSearch(providerName: string, name: string): boolean {
  * `"provider/name"` string) wins. With none set, pick the small fast model for the main agent's
  * provider so the summarizer shares its credentials; when the main model is a `Model` instance
  * (provider unknown), reuse it as the summarizer. On Bedrock the summarizer follows the main
- * model's family (Anthropic-on-Bedrock gets Haiku, OpenAI-on-Bedrock gets the OpenAI small model);
- * a Bedrock family we can't identify reuses the main model and logs a warning rather than
- * guessing. Thinking is never applied: summarizing a page is a fast task.
+ * model's family (Anthropic-on-Bedrock gets Haiku, OpenAI-on-Bedrock gets the OpenAI small model,
+ * Amazon/Mistral get their small regional models); a Bedrock family we can't identify reuses the
+ * main model and logs a warning rather than guessing. Thinking is never applied: summarizing a
+ * page is a fast task.
  *
  * `caching` is deliberately not forwarded: the single message carries the per-call prompt before the
  * page body, so every fetch would write a cache entry no later call can read.
@@ -660,8 +730,8 @@ export async function resolveWebFetchModel(
     small = bedrockWebFetchModel(name)
     if (small === undefined) {
       warnOnce(
-        `model=<${main}> | could not identify the Bedrock model family for the web_fetch ` +
-          'summarizer; reusing the main model. Pass builtinTools.web_fetch.model to choose a smaller one.'
+        `model=<${main}> | no small web_fetch summarizer is mapped for this Bedrock model family; ` +
+          'reusing the main model. Pass builtinTools.web_fetch.model to choose a smaller one.'
       )
       return concreteModel(await resolveModel(main, main, 'off'))
     }
@@ -697,15 +767,17 @@ function concreteModel(model: Model | ModelRouter): Model {
 }
 
 /**
- * Small Bedrock summarizer id for a Bedrock main model `name`, or `undefined` if the family is
- * unidentifiable.
+ * Small Bedrock summarizer id for a Bedrock main model `name`, or `undefined` if its family has no
+ * mapped small model.
  *
  * Bedrock hosts models from several providers, so the summarizer follows the main model's family.
  * An Anthropic-on-Bedrock model (an `anthropic.` prefix, after any cross-region prefix like `us.`)
  * gets Anthropic Haiku; an OpenAI-on-Bedrock model (an `openai.` prefix) gets the OpenAI small model
- * hosted on Bedrock (`openai.` + the OpenAI-provider summarizer). Either way the summarizer shares
- * the main model's provider. Any other family is unidentifiable and returns `undefined` so the
- * caller can reuse the main model rather than guess.
+ * hosted on Bedrock (`openai.` + the OpenAI-provider summarizer), carrying the main model's
+ * cross-region prefix because those ids are only served through an inference profile. Amazon and
+ * Mistral families get their small regional models. Either way the summarizer shares the main
+ * model's provider. Any other family returns `undefined` so the caller can reuse the main model
+ * rather than guess.
  */
 function bedrockWebFetchModel(name: string): string | undefined {
   const family = bedrockFamily(name)
@@ -716,5 +788,5 @@ function bedrockWebFetchModel(name: string): string | undefined {
     const prefix = name.slice(0, name.length - family.length)
     return `${prefix}openai.${WEB_FETCH_MODELS.openai}`
   }
-  return undefined
+  return Object.entries(BEDROCK_WEB_FETCH_FAMILY_MODELS).find(([familyPrefix]) => family.startsWith(familyPrefix))?.[1]
 }

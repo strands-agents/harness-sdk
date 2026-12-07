@@ -41,6 +41,8 @@ class TestGetContextWindowLimit:
     def test_known_bedrock_nova(self):
         assert get_context_window_limit("amazon.nova-pro-v1:0") == 300_000
         assert get_context_window_limit("amazon.nova-micro-v1:0") == 128_000
+        assert get_context_window_limit("amazon.ergo-1.0") == 1_048_568
+        assert get_context_window_limit("us.amazon.ergo-1.0") == 1_048_568
 
     def test_known_bedrock_zai(self):
         # GLM-5.3 resolves to its 1M window, not the 200K default (#5300).
@@ -73,11 +75,15 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("openai.gpt-5.6-luna") == 1_050_000
         assert get_context_window_limit("openai.gpt-5.6-cyber") == 1_050_000
         assert get_context_window_limit("openai.gpt-daybreak-blue-5.6-sol") == 1_050_000
+        assert get_context_window_limit("openai.gpt-daybreak-blue-6-sol") == 1_050_000
+        assert get_context_window_limit("us.openai.gpt-daybreak-blue-6-luna") == 1_050_000
         assert get_context_window_limit("openai.gpt-5.5") == 1_050_000
         assert get_context_window_limit("openai.gpt-5.4") == 1_050_000
         assert get_context_window_limit("us.openai.gpt-5.5") == 1_050_000
         assert get_context_window_limit("global.openai.gpt-6.1-sol") == 1_000_000
         assert get_context_window_limit("us.openai.gpt-6.1-terra") == 1_050_000
+        assert get_context_window_limit("us.openai.gpt-6.2-astra") == 1_050_000
+        assert get_context_window_limit("global.openai.gpt-6.2-sol") == 1_050_000
         assert get_context_window_limit("in.openai.gpt-5.6-luna") == 1_050_000
 
     def test_known_bedrock_mistral(self):
@@ -109,6 +115,8 @@ class TestGetContextWindowLimit:
 
     def test_known_openai(self):
         assert get_context_window_limit("chat-latest") == 272_000
+        assert get_context_window_limit("gpt-6.2-astra") == 1_050_000
+        assert get_context_window_limit("gpt-6.2-sol") == 1_050_000
         assert get_context_window_limit("gpt-6-astra") == 1_050_000
         assert get_context_window_limit("gpt-6.1-sol") == 1_050_000
         assert get_context_window_limit("gpt-6.1-terra") == 1_050_000
@@ -123,6 +131,7 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("gpt-oss-20b") == 131_072
 
     def test_known_gemini(self):
+        assert get_context_window_limit("gemini-4-neon") == 1_048_576
         assert get_context_window_limit("gemini-4-hydrogen") == 1_048_576
         assert get_context_window_limit("gemini-4-argon") == 1_048_576
         assert get_context_window_limit("gemini-3.8-flash") == 1_048_576
