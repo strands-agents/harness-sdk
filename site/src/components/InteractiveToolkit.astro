@@ -1,6 +1,8 @@
 ---
 import arrow from '../assets/banner/arrow.svg?raw';
 import { DECIDER_DEFAULT_MODEL, DECIDER_RECORDED_EXAMPLE } from '../config/decider-landing';
+import { HARNESS_LANDINGS } from '../config/harness-landing';
+import { highlightSdkExamples } from '../util/highlight-sdk-examples';
 import { pathWithBase } from '../util/links';
 import InstallCommand from './InstallCommand.astro';
 import ToolkitTerminal from './ToolkitTerminal.astro';
@@ -14,6 +16,8 @@ const t = (text: string) => ({ text });
 const deciderChoiceArgument = `${DECIDER_RECORDED_EXAMPLE.choice.question}=${DECIDER_RECORDED_EXAMPLE.choice.criteria
   .map(({ label }) => label)
   .join(',')}`;
+const { install: harnessInstall, examples: harnessExamples } = HARNESS_LANDINGS.harness;
+const harnessCode = await highlightSdkExamples(harnessExamples);
 
 interface CodeRow {
   lineNo: number;
@@ -53,40 +57,16 @@ const cards: ToolkitCard[] = [
     headline: 'Start with a complete agent.',
     description:
       'Strands harness gives you an agent with tools, memory, session management, and context management already configured. Replace individual components to fit your use case.',
-    actionLabel: 'Build an agent',
-    actionAriaLabel: 'Build an agent with Strands harness',
+    actionLabel: 'Explore Strands harness',
+    actionAriaLabel: 'Explore Strands harness',
     install: {
-      pip: 'pip install strands-harness',
-      npm: 'npm install @strands-agents/harness',
-      cargo: 'cargo add strands-harness strands && cargo add tokio --features macros,rt-multi-thread',
+      pip: harnessInstall.python,
+      npm: harnessInstall.typescript,
+      cargo: harnessInstall.rust,
     },
     expanded: {
-      viewMoreHref: pathWithBase('/docs/user-guide/harness/quickstart/'),
-      codePy: [
-        { lineNo: 1, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-        { lineNo: 2, tokens: [t('')] },
-        { lineNo: 3, tokens: [t('agent = create_harness()')] },
-        { lineNo: 4, tokens: [t('agent('), str('"Summarize what this repository does"'), t(')')] },
-      ],
-      codeTs: [
-        { lineNo: 1, tokens: [kw('import'), t(' { createHarness } '), kw('from'), t(' '), str('"@strands-agents/harness"')] },
-        { lineNo: 2, tokens: [t('')] },
-        { lineNo: 3, tokens: [kw('const'), t(' agent = '), kw('await'), t(' createHarness()')] },
-        { lineNo: 4, tokens: [kw('await'), t(' agent.invoke('), str('"Summarize what this repository does"'), t(')')] },
-      ],
-      codeRs: [
-        { lineNo: 1, tokens: [kw('use'), t(' strands_harness::{HarnessAgentOptions, create_harness};')] },
-        { lineNo: 2, tokens: [t('')] },
-        { lineNo: 3, tokens: [t('#[tokio::main]')] },
-        { lineNo: 4, tokens: [kw('async fn'), t(' main() -> strands::Result<()> {')] },
-        { lineNo: 5, tokens: [t('    '), kw('let'), t(' mut agent = create_harness(')] },
-        { lineNo: 6, tokens: [t('        HarnessAgentOptions::default(),')] },
-        { lineNo: 7, tokens: [t('    )')] },
-        { lineNo: 8, tokens: [t('    .await?;')] },
-        { lineNo: 9, tokens: [t('    agent.invoke('), str('"Summarize what this repository does"'), t(').await?;')] },
-        { lineNo: 10, tokens: [t('    agent.shutdown().await')] },
-        { lineNo: 11, tokens: [t('}')] },
-      ],
+      viewMoreHref: pathWithBase('/harness/'),
+      ...harnessCode,
     },
   },
   {
@@ -95,7 +75,7 @@ const cards: ToolkitCard[] = [
     actionLabel: 'Explore the SDK',
     actionAriaLabel: 'Explore the Harness SDK',
     expanded: {
-      viewMoreHref: pathWithBase('/docs/user-guide/sdk/'),
+      viewMoreHref: pathWithBase('/harness-sdk/'),
     },
   },
   {

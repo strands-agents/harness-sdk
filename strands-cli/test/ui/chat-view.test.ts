@@ -1637,6 +1637,32 @@ describe('ChatView', () => {
     expect(output).not.toContain('Stopped: maxTokens')
   })
 
+  it.each(['contentFiltered', 'content_filtered', 'refusal'])(
+    'explains a %s stop as a safety filter stop',
+    (stopReason) => {
+      const output = renderView({
+        snapshot: snapshot({
+          completedTurns: [
+            {
+              id: 'turn-1',
+              prompt: 'continue the task',
+              agentName: 'Strands harness',
+              entries: [{ id: 'turn-1:1', type: 'assistant', text: 'partial response' }],
+              status: 'complete',
+              stopReason,
+            },
+          ],
+        }),
+        terminalWidth: 120,
+        terminalHeight: 40,
+      })
+
+      expect(output).toContain(`Stopped by the model's safety filter (${stopReason}).`)
+      expect(output).toContain('Rephrase the request or switch models.')
+      expect(output).not.toContain(`Stopped: ${stopReason}`)
+    }
+  )
+
   it.each(['strands_manage_background_task', 'manage_background_task'])(
     'renders forced and model-driven background tasks identically with %s',
     (manageToolName) => {
