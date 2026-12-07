@@ -322,7 +322,7 @@ async fn marks_removed_messages_with_an_offloaded_block_that_retrieves_them() {
     let messages = vec![
         text_message(Role::User, "start", "m0"),
         text_message(Role::Assistant, "first answer", "m1"),
-        text_message(Role::User, "second question", "m2"),
+        tool_result_message("second question", "t1"),
         text_message(Role::Assistant, "final", "m3"),
     ];
     archive_all(&archive, &messages).await;
@@ -350,6 +350,7 @@ async fn marks_removed_messages_with_an_offloaded_block_that_retrieves_them() {
             ToolResultContent::text("\n---\n[assistant]"),
             ToolResultContent::text("first answer"),
             ToolResultContent::text("\n---\n[user]"),
+            ToolResultContent::text("[tool result]"),
             ToolResultContent::text("second question"),
         ]
     );
@@ -459,7 +460,7 @@ async fn leaves_a_marker_without_a_reference_when_there_is_no_archive() {
     let mut agent = agent(vec![
         tool_result_message("a", "t0"),
         Message::assistant("mid"),
-        Message::user("next"),
+        tool_result_message("next", "t1"),
         Message::assistant("final"),
     ]);
     let strategy = Offload::drop(OffloadTarget::All)
