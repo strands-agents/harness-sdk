@@ -4,7 +4,6 @@
  * @internal This module is not part of the public API.
  */
 
-import { ApiError } from '@google/genai'
 import { logger } from '../../logging/logger.js'
 
 /**
@@ -51,9 +50,9 @@ export const ERROR_STATUS_MAP: Record<string, ErrorStatusConfig> = {
  *
  * @internal
  */
-export function classifyGoogleError(error: Error): GoogleErrorType | undefined {
+export function classifyGoogleError(error: Error & { status?: number }): GoogleErrorType | undefined {
   // A non-JSON 429 body carries the reason phrase as its status, so classify on the HTTP code
-  if (error instanceof ApiError && error.status === 429) {
+  if (error.status === 429) {
     return 'throttling'
   }
 
