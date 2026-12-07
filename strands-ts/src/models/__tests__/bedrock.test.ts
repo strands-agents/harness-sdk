@@ -2811,6 +2811,29 @@ describe('BedrockModel', () => {
           }),
         },
         {
+          label: 'HTTP/2 stream reset',
+          error: Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), {
+            code: 'ERR_HTTP2_STREAM_ERROR',
+          }),
+        },
+        {
+          label: 'HTTP/2 session closed',
+          error: Object.assign(new Error('Session closed with error code 2'), { code: 'ERR_HTTP2_SESSION_ERROR' }),
+        },
+        {
+          label: 'HTTP/2 GOAWAY',
+          error: Object.assign(new Error('New streams cannot be created after receiving a GOAWAY'), {
+            code: 'ERR_HTTP2_GOAWAY_SESSION',
+          }),
+        },
+        {
+          label: 'HTTP/2 pending stream canceled by a connect failure',
+          error: Object.assign(new Error('The pending stream has been canceled (caused by: connect ECONNREFUSED)'), {
+            code: 'ERR_HTTP2_STREAM_CANCEL',
+            cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+          }),
+        },
+        {
           label: 'fetch TypeError',
           error: new TypeError('Failed to fetch'),
         },
@@ -2838,7 +2861,9 @@ describe('BedrockModel', () => {
       })
 
       it('maps mid-stream connection failure to ModelNetworkError', async () => {
-        const disconnectError = Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' })
+        const disconnectError = Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), {
+          code: 'ERR_HTTP2_STREAM_ERROR',
+        })
         setupMockSend(async function* () {
           yield { messageStart: { role: 'assistant' } }
           throw disconnectError

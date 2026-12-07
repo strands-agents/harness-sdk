@@ -164,8 +164,13 @@ const BEDROCK_NETWORK_ERROR_NAMES = new Set(['TimeoutError', 'NetworkingError', 
 
 /**
  * Node.js and transport error codes that indicate a network connection failure.
+ * In Node the Bedrock Runtime client sends requests over HTTP/2 (`NodeHttp2Handler`),
+ * so a reset stream or dropped session surfaces as an `ERR_HTTP2_*` code, not `ECONNRESET`.
  */
 const BEDROCK_NETWORK_ERROR_CODES = new Set([
+  'ERR_HTTP2_STREAM_ERROR',
+  'ERR_HTTP2_SESSION_ERROR',
+  'ERR_HTTP2_GOAWAY_SESSION',
   'ECONNRESET',
   'ECONNREFUSED',
   'ECONNABORTED',
