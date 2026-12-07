@@ -233,8 +233,10 @@ _NON_FATAL_ERROR_PATTERNS = [
 # The error the streamable HTTP transports produce when the server no longer knows the session (a 404
 # after a server restart): the connection is alive but every call on it will fail. Matching the code
 # too keeps a tool's own "session not found" failure from tearing the transport down. The mcp 1.x
-# transport emits INVALID_REQUEST with the sign dropped.
-_SESSION_LOST_ERROR_CODES = {-32600, 32600}
+# transport emits INVALID_REQUEST with the sign dropped. On mcp 2.x the transport passes on the error
+# from the 404 body instead: INVALID_REQUEST from Python SDK servers, -32001 from TypeScript SDK servers.
+# -32001 is also mcp's REQUEST_TIMEOUT, but a timeout's message matches none of the patterns below.
+_SESSION_LOST_ERROR_CODES = {-32600, 32600, -32001}
 _SESSION_LOST_ERROR_PATTERNS = [
     "session terminated",
     "session not found",
@@ -411,11 +413,13 @@ class MCPClient(ToolProvider):
                 which routes through `call_tool_async`. Trace context is merged on top. A per-call `meta`
                 argument to either method takes precedence over this client-level value.
             auto_reconnect: When True, a tool call that finds the session dropped (the transport
-                closed, timed out, or the server reports the session as terminated) tears the
+                failed, timed out, or the server reports the session as terminated) tears the
                 connection down, opens a fresh one through the transport callable, and retries the
-                call once before surfacing an error result. A refused connection is attempted up to
-                four times with exponential backoff (0.5s, 1s, 2s), within one ``startup_timeout``
-                budget for the whole rebuild. Concurrent calls share one reconnect.
+                call once before surfacing an error result. This covers streamable HTTP; a dropped
+                SSE connection or a stdio server process that exits is not reconnected. A refused
+                connection is attempted up to four times with exponential backoff (0.5s, 1s, 2s),
+                within one ``startup_timeout`` budget for the whole rebuild. Concurrent calls share
+                one reconnect.
                 A call that already reached the server may run twice, so leave this off for servers
                 whose tools are not safe to repeat or that keep per-session state. Defaults to False.
 
@@ -1188,7 +1192,7 @@ class MCPClient(ToolProvider):
             self._reconnect(broken_session_id, cancel_signal=cancel_signal)
             return self._handle_tool_result(tool_use_id, run_call())
         except Exception as e:
-            logger.exception("tool execution failed after reconnect")
+            logger.exception("tool execution failed on retry")
             return self._handle_tool_execution_error(tool_use_id, e)
 
     async def call_tool_async(
@@ -1282,7 +1286,7 @@ class MCPClient(ToolProvider):
             await asyncio.to_thread(self._reconnect, broken_session_id, cancel_signal=cancel_signal)
             return self._handle_tool_result(tool_use_id, await run_call())
         except Exception as e:
-            logger.exception("tool execution failed after reconnect")
+            logger.exception("tool execution failed on retry")
             return self._handle_tool_execution_error(tool_use_id, e)
 
     def submit_tool_sync(
