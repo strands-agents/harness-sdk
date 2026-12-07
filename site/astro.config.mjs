@@ -10,6 +10,8 @@ import remarkReadingTime from './src/plugins/remark-reading-time.ts'
 import watchNavigationPlugin from './src/plugins/vite-plugin-watch-navigation.ts'
 import legacyRedirectPages from './src/plugins/legacy-redirect-pages.ts'
 import legacyRoutes from './src/config/legacy-routes.json'
+import { CODE_THEMES } from './src/config/code-themes.ts'
+import { DOGWOOD_GRAMMAR } from './src/config/dogwood-grammar.ts'
 
 import { loadSidebarFromConfig } from "./src/sidebar.ts"
 import { buildPublishedRedirects } from "./src/util/redirect.static.ts"
@@ -56,7 +58,8 @@ export default defineConfig({
     // so Starlight detects it and skips its own sitemap integration
     sitemapWithLastmod({ contentDir: 'src/content', sourceRoot: 'src' }),
     astroExpressiveCode({
-      themes: ['github-light', 'github-dark'],
+      themes: Object.values(CODE_THEMES),
+      shiki: { langs: [DOGWOOD_GRAMMAR] },
       // Follow Starlight's data-theme attribute instead of the browser's prefers-color-scheme
       themeCssSelector: (theme) => `[data-theme='${theme.type}']`,
       styleOverrides: {

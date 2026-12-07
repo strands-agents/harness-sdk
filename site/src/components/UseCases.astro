@@ -1,18 +1,12 @@
 ---
-import boxIcon from '../assets/use-cases/box.svg?raw';
-import robotIcon from '../assets/use-cases/robot.svg?raw';
-import chatIcon from '../assets/use-cases/chat.svg?raw';
-import hammerIcon from '../assets/use-cases/hammer.svg?raw';
-import arrow from '../assets/banner/arrow.svg?raw';
-import LanguageToggle from './LanguageToggle.astro';
-
-// Token helpers keep the per-use-case code arrays readable. `kw` = keyword,
-// `str` = string literal; bare strings render in the default foreground.
-const kw = (text: string) => ({ text, color: 'var(--code-keyword)' })
-const str = (text: string) => ({ text, color: 'var(--code-string)' })
-const t = (text: string) => ({ text })
-
-type UseCaseLanguage = 'python' | 'typescript' | 'rust'
+import arrow from '../assets/banner/arrow.svg?raw'
+import boxIcon from '../assets/use-cases/box.svg?raw'
+import chatIcon from '../assets/use-cases/chat.svg?raw'
+import hammerIcon from '../assets/use-cases/hammer.svg?raw'
+import robotIcon from '../assets/use-cases/robot.svg?raw'
+import { SDK_LANGUAGE_LABELS, type SdkLanguage } from '../config/languages'
+import { highlightCodeRows } from '../util/highlight-sdk-examples'
+import LanguageToggle from './LanguageToggle.astro'
 
 interface UseCase {
   id: string
@@ -20,14 +14,11 @@ interface UseCase {
   title: string
   description: string
   active: boolean
-  filename: { ts?: string; py: string; rs?: string }
-  ts?: Array<{ line: number; tokens: Array<{ text: string; color?: string }> }>
-  py: Array<{ line: number; tokens: Array<{ text: string; color?: string }> }>
-  rs?: Array<{ line: number; tokens: Array<{ text: string; color?: string }> }>
-  unsupportedLanguages?: UseCaseLanguage[]
+  examples: { language: SdkLanguage; filename: string; source: string }[]
+  unsupportedLanguages?: SdkLanguage[]
 }
 
-const useCases: UseCase[] = [
+const useCaseExamples: UseCase[] = [
   {
     id: 'automate',
     icon: boxIcon,
@@ -35,118 +26,110 @@ const useCases: UseCase[] = [
     description:
       'Classify, score, and route. One agent, one job. Replace brittle scripts with tools that adapt when your process changes.',
     active: true,
-    filename: { ts: 'lead_router.ts', py: 'lead_router.py', rs: 'lead_router.rs' },
-    ts: [
-      { line: 1, tokens: [kw('import'), t(' { createHarness } '), kw('from'), t(' '), str("'@strands-agents/harness'")] },
-      { line: 2, tokens: [kw('import'), t(' { tool } '), kw('from'), t(' '), str("'@strands-agents/sdk'")] },
-      { line: 3, tokens: [kw('import'), t(' z '), kw('from'), t(' '), str("'zod'")] },
-      { line: 4, tokens: [t('')] },
-      { line: 5, tokens: [kw('const'), t(' classifyLead = tool({')] },
-      { line: 6, tokens: [t('  name: '), str("'classify_lead'"), t(',')] },
-      { line: 7, tokens: [t('  description: '), str("'Score and classify a lead.'"), t(',')] },
-      { line: 8, tokens: [t('  inputSchema: z.object({')] },
-      { line: 9, tokens: [t('    email: z.string(),')] },
-      { line: 10, tokens: [t('    company: z.string(),')] },
-      { line: 11, tokens: [t('  }),')] },
-      { line: 12, tokens: [t('  callback: ({ email, company }) => {')] },
-      { line: 13, tokens: [t('    '), kw('const'), t(' data = crm.lookup(company)')] },
-      { line: 14, tokens: [t('    '), kw('return'), t(' {')] },
-      { line: 15, tokens: [t('      leadId: crm.createLead(email, company),')] },
-      { line: 16, tokens: [t('      score: computeIcpScore(data),')] },
-      { line: 17, tokens: [t('      segment: data.industry,')] },
-      { line: 18, tokens: [t('    }')] },
-      { line: 19, tokens: [t('  },')] },
-      { line: 20, tokens: [t('})')] },
-      { line: 21, tokens: [t('')] },
-      { line: 22, tokens: [kw('const'), t(' routeToRep = tool({')] },
-      { line: 23, tokens: [t('  name: '), str("'route_to_rep'"), t(',')] },
-      { line: 24, tokens: [t('  description: '), str("'Assign a lead to a rep.'"), t(',')] },
-      { line: 25, tokens: [t('  inputSchema: z.object({')] },
-      { line: 26, tokens: [t('    leadId: z.string(),')] },
-      { line: 27, tokens: [t('    region: z.string(),')] },
-      { line: 28, tokens: [t('  }),')] },
-      { line: 29, tokens: [t('  callback: ({ leadId, region }) => {')] },
-      { line: 30, tokens: [t('    '), kw('const'), t(' rep = crm.getRepForRegion(region)')] },
-      { line: 31, tokens: [t('    crm.assign(leadId, rep)')] },
-      { line: 32, tokens: [t('    '), kw('return'), t(' `Assigned to ${rep}`')] },
-      { line: 33, tokens: [t('  },')] },
-      { line: 34, tokens: [t('})')] },
-      { line: 35, tokens: [t('')] },
-      { line: 36, tokens: [kw('const'), t(' agent = '), kw('await'), t(' createHarness({')] },
-      { line: 37, tokens: [t('  tools: [classifyLead, routeToRep],')] },
-      { line: 38, tokens: [t('})')] },
-      { line: 39, tokens: [t('')] },
-      { line: 40, tokens: [kw('await'), t(' agent.invoke(')] },
-      { line: 41, tokens: [t('  '), str("'New lead: jane@acme.com, Acme Corp, US-West'")] },
-      { line: 42, tokens: [t(')')] },
-    ],
-    py: [
-      { line: 1, tokens: [kw('from'), t(' strands '), kw('import'), t(' tool')] },
-      { line: 2, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-      { line: 3, tokens: [t('')] },
-      { line: 4, tokens: [kw('@tool')] },
-      { line: 5, tokens: [kw('def'), t(' classify_lead(email: str, company: str) -> dict:')] },
-      { line: 6, tokens: [t('    '), str('"""Score and classify a lead."""')] },
-      { line: 7, tokens: [t('    data = crm.lookup(company)')] },
-      { line: 8, tokens: [t('    '), kw('return'), t(' {')] },
-      { line: 9, tokens: [t('        '), str('"lead_id"'), t(': crm.create_lead(email, company),')] },
-      { line: 10, tokens: [t('        '), str('"score"'), t(': compute_icp_score(data),')] },
-      { line: 11, tokens: [t('        '), str('"segment"'), t(': data['), str('"industry"'), t('],')] },
-      { line: 12, tokens: [t('    }')] },
-      { line: 13, tokens: [t('')] },
-      { line: 14, tokens: [kw('@tool')] },
-      { line: 15, tokens: [kw('def'), t(' route_to_rep(lead_id: str, region: str) -> str:')] },
-      { line: 16, tokens: [t('    '), str('"""Assign a lead to a rep."""')] },
-      { line: 17, tokens: [t('    rep = crm.get_rep_for_region(region)')] },
-      { line: 18, tokens: [t('    crm.assign(lead_id, rep)')] },
-      { line: 19, tokens: [t('    '), kw('return'), t(' f'), str('"Assigned to {rep}"')] },
-      { line: 20, tokens: [t('')] },
-      { line: 21, tokens: [t('agent = create_harness(tools=[classify_lead, route_to_rep])')] },
-      { line: 22, tokens: [t('agent('), str('"New lead: jane@acme.com, Acme Corp, US-West"'), t(')')] },
-    ],
-    rs: [
-      { line: 1, tokens: [kw('use'), t(' strands::{ToolError, tool, tool_list};')] },
-      { line: 2, tokens: [kw('use'), t(' strands_harness::{HarnessAgentOptions, create_harness};')] },
-      { line: 3, tokens: [t('')] },
-      { line: 4, tokens: [kw('#[tool(description = "Score and classify a lead.")]')] },
+    examples: [
       {
-        line: 5,
-        tokens: [
-          kw('async fn'),
-          t(' classify_lead(email: String, company: String) -> Result<String, ToolError> {'),
-        ],
+        language: 'typescript',
+        filename: 'lead_router.ts',
+        source: `import { createHarness } from '@strands-agents/harness'
+import { tool } from '@strands-agents/sdk'
+import z from 'zod'
+
+const classifyLead = tool({
+  name: 'classify_lead',
+  description: 'Score and classify a lead.',
+  inputSchema: z.object({
+    email: z.string(),
+    company: z.string(),
+  }),
+  callback: ({ email, company }) => {
+    const data = crm.lookup(company)
+    return {
+      leadId: crm.createLead(email, company),
+      score: computeIcpScore(data),
+      segment: data.industry,
+    }
+  },
+})
+
+const routeToRep = tool({
+  name: 'route_to_rep',
+  description: 'Assign a lead to a rep.',
+  inputSchema: z.object({
+    leadId: z.string(),
+    region: z.string(),
+  }),
+  callback: ({ leadId, region }) => {
+    const rep = crm.getRepForRegion(region)
+    crm.assign(leadId, rep)
+    return \`Assigned to \${rep}\`
+  },
+})
+
+const agent = await createHarness({
+  tools: [classifyLead, routeToRep],
+})
+
+await agent.invoke(
+  'New lead: jane@acme.com, Acme Corp, US-West'
+)`,
       },
-      { line: 6, tokens: [t('    Ok(format!('), str('"lead={email}, company={company}, score=87"'), t('))')] },
-      { line: 7, tokens: [t('}')] },
-      { line: 8, tokens: [t('')] },
-      { line: 9, tokens: [kw('#[tool(description = "Assign a lead to a sales representative.")]')] },
       {
-        line: 10,
-        tokens: [
-          kw('async fn'),
-          t(' route_to_rep(lead_id: String, region: String) -> Result<String, ToolError> {'),
-        ],
+        language: 'python',
+        filename: 'lead_router.py',
+        source: `from strands import tool
+from strands_harness import create_harness
+
+@tool
+def classify_lead(email: str, company: str) -> dict:
+    """Score and classify a lead."""
+    data = crm.lookup(company)
+    return {
+        "lead_id": crm.create_lead(email, company),
+        "score": compute_icp_score(data),
+        "segment": data["industry"],
+    }
+
+@tool
+def route_to_rep(lead_id: str, region: str) -> str:
+    """Assign a lead to a rep."""
+    rep = crm.get_rep_for_region(region)
+    crm.assign(lead_id, rep)
+    return f"Assigned to {rep}"
+
+agent = create_harness(tools=[classify_lead, route_to_rep])
+agent("New lead: jane@acme.com, Acme Corp, US-West")`,
       },
-      { line: 11, tokens: [t('    Ok(format!('), str('"{lead_id} assigned to {region} rep"'), t('))')] },
-      { line: 12, tokens: [t('}')] },
-      { line: 13, tokens: [t('')] },
-      { line: 14, tokens: [kw('#[tokio::main]')] },
-      { line: 15, tokens: [kw('async fn'), t(' main() -> strands::Result<()> {')] },
-      { line: 16, tokens: [t('    '), kw('let mut'), t(' agent = create_harness(')] },
-      { line: 17, tokens: [t('        HarnessAgentOptions::builder()')] },
-      { line: 18, tokens: [t('            .tools(tool_list![ClassifyLead, RouteToRep])')] },
-      { line: 19, tokens: [t('            .build(),')] },
-      { line: 20, tokens: [t('    )')] },
-      { line: 21, tokens: [t('    .'), kw('await'), t('?;')] },
-      { line: 22, tokens: [t('')] },
-      { line: 23, tokens: [t('    agent')] },
       {
-        line: 24,
-        tokens: [t('        .invoke('), str('"New lead: jane@acme.com, Acme Corp, US-West"'), t(')')],
+        language: 'rust',
+        filename: 'lead_router.rs',
+        source: `use strands::{ToolError, tool, tool_list};
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+#[tool(description = "Score and classify a lead.")]
+async fn classify_lead(email: String, company: String) -> Result<String, ToolError> {
+    Ok(format!("lead={email}, company={company}, score=87"))
+}
+
+#[tool(description = "Assign a lead to a sales representative.")]
+async fn route_to_rep(lead_id: String, region: String) -> Result<String, ToolError> {
+    Ok(format!("{lead_id} assigned to {region} rep"))
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = create_harness(
+        HarnessAgentOptions::builder()
+            .tools(tool_list![ClassifyLead, RouteToRep])
+            .build(),
+    )
+    .await?;
+
+    agent
+        .invoke("New lead: jane@acme.com, Acme Corp, US-West")
+        .await?;
+    agent.shutdown().await
+}`,
       },
-      { line: 25, tokens: [t('        .'), kw('await'), t('?;')] },
-      { line: 26, tokens: [t('    agent.shutdown().'), kw('await')] },
-      { line: 27, tokens: [t('}')] },
     ],
   },
   {
@@ -156,91 +139,78 @@ const useCases: UseCase[] = [
     description:
       'Build assistants that reason over your own data by giving an agent retrieval tools. Strands harness manages context across turns, keeping the conversation within the model’s window.',
     active: false,
-    filename: { ts: 'support.ts', py: 'support.py', rs: 'support.rs' },
-    ts: [
-      { line: 1, tokens: [kw('import'), t(' { createHarness } '), kw('from'), t(' '), str("'@strands-agents/harness'")] },
-      { line: 2, tokens: [kw('import'), t(' { tool } '), kw('from'), t(' '), str("'@strands-agents/sdk'")] },
-      { line: 3, tokens: [kw('import'), t(' z '), kw('from'), t(' '), str("'zod'")] },
-      { line: 4, tokens: [t('')] },
-      { line: 5, tokens: [kw('const'), t(' issueRefund = tool({')] },
-      { line: 6, tokens: [t('  name: '), str("'issue_refund'"), t(',')] },
-      { line: 7, tokens: [t('  description: '), str("'Process a customer refund.'"), t(',')] },
-      { line: 8, tokens: [t('  inputSchema: z.object({ orderId: z.string(), amount: z.number() }),')] },
-      { line: 9, tokens: [t('  callback: ({ orderId, amount }) => payments.refund(orderId, amount),')] },
-      { line: 10, tokens: [t('})')] },
-      { line: 11, tokens: [t('')] },
-      { line: 12, tokens: [kw('const'), t(' agent = '), kw('await'), t(' createHarness({')] },
-      { line: 13, tokens: [t('  instructions: '), str("'Support assistant. Use the KB. Refunds require approval.'"), t(',')] },
-      { line: 14, tokens: [t('  tools: [issueRefund],')] },
-      { line: 15, tokens: [t('  mcpServers: { kb: { command: '), str("'uvx'"), t(', args: ['), str("'kb-server'"), t('] } },')] },
-      { line: 16, tokens: [t('  interventions: '), str("'Ask before issuing any refund.'"), t(',')] },
-      { line: 17, tokens: [t('})')] },
-      { line: 18, tokens: [t('')] },
-      { line: 19, tokens: [kw('await'), t(' agent.invoke('), str("'Order A1234 wants a $40 refund. Policy, and can you process it?'"), t(')')] },
-    ],
-    py: [
-      { line: 1, tokens: [kw('from'), t(' strands '), kw('import'), t(' tool')] },
-      { line: 2, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-      { line: 3, tokens: [t('')] },
-      { line: 4, tokens: [kw('@tool')] },
-      { line: 5, tokens: [kw('def'), t(' issue_refund(order_id: str, amount: float) -> str:')] },
-      { line: 6, tokens: [t('    '), str('"""Process a customer refund."""')] },
-      { line: 7, tokens: [t('    '), kw('return'), t(' payments.refund(order_id, amount)')] },
-      { line: 8, tokens: [t('')] },
-      { line: 9, tokens: [t('agent = create_harness(')] },
-      { line: 10, tokens: [t('    instructions='), str('"Support assistant. Use the KB. Refunds require approval."'), t(',')] },
-      { line: 11, tokens: [t('    tools=[issue_refund],')] },
-      { line: 12, tokens: [t('    mcp_servers={'), str('"kb"'), t(': {'), str('"command"'), t(': '), str('"uvx"'), t(', '), str('"args"'), t(': ['), str('"kb-server"'), t(']}},')] },
-      { line: 13, tokens: [t('    interventions='), str('"Ask before issuing any refund."'), t(',')] },
-      { line: 14, tokens: [t(')')] },
-      { line: 15, tokens: [t('agent('), str('"Order A1234 wants a $40 refund. Policy, and can you process it?"'), t(')')] },
-    ],
-    rs: [
-      { line: 1, tokens: [kw('use'), t(' strands::{ToolError, tool};')] },
-      { line: 2, tokens: [kw('use'), t(' strands_harness::{HarnessAgentOptions, create_harness};')] },
-      { line: 3, tokens: [t('')] },
-      { line: 4, tokens: [kw('#[tool(description = "Process a customer refund.")]')] },
+    examples: [
       {
-        line: 5,
-        tokens: [kw('async fn'), t(' issue_refund(order_id: String, amount: f64) -> Result<String, ToolError> {')],
+        language: 'typescript',
+        filename: 'support.ts',
+        source: `import { createHarness } from '@strands-agents/harness'
+import { tool } from '@strands-agents/sdk'
+import z from 'zod'
+
+const issueRefund = tool({
+  name: 'issue_refund',
+  description: 'Process a customer refund.',
+  inputSchema: z.object({ orderId: z.string(), amount: z.number() }),
+  callback: ({ orderId, amount }) => payments.refund(orderId, amount),
+})
+
+const agent = await createHarness({
+  instructions: 'Support assistant. Use the KB. Refunds require approval.',
+  tools: [issueRefund],
+  mcpServers: { kb: { command: 'uvx', args: ['kb-server'] } },
+  interventions: 'Ask before issuing any refund.',
+})
+
+await agent.invoke('Order A1234 wants a $40 refund. Policy, and can you process it?')`,
       },
-      { line: 6, tokens: [t('    Ok(format!('), str('"Refunded ${amount:.2} for {order_id}"'), t('))')] },
-      { line: 7, tokens: [t('}')] },
-      { line: 8, tokens: [t('')] },
-      { line: 9, tokens: [kw('#[tokio::main]')] },
-      { line: 10, tokens: [kw('async fn'), t(' main() -> strands::Result<()> {')] },
-      { line: 11, tokens: [t('    '), kw('let mut'), t(' agent = create_harness(')] },
-      { line: 12, tokens: [t('        HarnessAgentOptions::builder()')] },
       {
-        line: 13,
-        tokens: [
-          t('            .instructions('),
-          str('"Support assistant. Use the KB. Refunds require approval."'),
-          t(')'),
-        ],
+        language: 'python',
+        filename: 'support.py',
+        source: `from strands import tool
+from strands_harness import create_harness
+
+@tool
+def issue_refund(order_id: str, amount: float) -> str:
+    """Process a customer refund."""
+    return payments.refund(order_id, amount)
+
+agent = create_harness(
+    instructions="Support assistant. Use the KB. Refunds require approval.",
+    tools=[issue_refund],
+    mcp_servers={"kb": {"command": "uvx", "args": ["kb-server"]}},
+    interventions="Ask before issuing any refund.",
+)
+agent("Order A1234 wants a $40 refund. Policy, and can you process it?")`,
       },
-      { line: 14, tokens: [t('            .tools([IssueRefund])')] },
-      { line: 15, tokens: [t('            .mcp_servers('), str('".mcp.json"'), t(')')] },
       {
-        line: 16,
-        tokens: [t('            .interventions('), str('"Ask before issuing any refund."'), t(')')],
+        language: 'rust',
+        filename: 'support.rs',
+        source: `use strands::{ToolError, tool};
+use strands_harness::{HarnessAgentOptions, create_harness};
+
+#[tool(description = "Process a customer refund.")]
+async fn issue_refund(order_id: String, amount: f64) -> Result<String, ToolError> {
+    Ok(format!("Refunded \${amount:.2} for {order_id}"))
+}
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = create_harness(
+        HarnessAgentOptions::builder()
+            .instructions("Support assistant. Use the KB. Refunds require approval.")
+            .tools([IssueRefund])
+            .mcp_servers(".mcp.json")
+            .interventions("Ask before issuing any refund.")
+            .build(),
+    )
+    .await?;
+
+    agent
+        .invoke("Order A1234 wants a $40 refund. Policy, and can you process it?")
+        .await?;
+    agent.shutdown().await
+}`,
       },
-      { line: 17, tokens: [t('            .build(),')] },
-      { line: 18, tokens: [t('    )')] },
-      { line: 19, tokens: [t('    .'), kw('await'), t('?;')] },
-      { line: 20, tokens: [t('')] },
-      { line: 21, tokens: [t('    agent')] },
-      {
-        line: 22,
-        tokens: [
-          t('        .invoke('),
-          str('"Order A1234 wants a $40 refund. Policy, and can you process it?"'),
-          t(')'),
-        ],
-      },
-      { line: 23, tokens: [t('        .'), kw('await'), t('?;')] },
-      { line: 24, tokens: [t('    agent.shutdown().'), kw('await')] },
-      { line: 25, tokens: [t('}')] },
     ],
   },
   {
@@ -250,59 +220,52 @@ const useCases: UseCase[] = [
     description:
       'Build agents that work autonomously through multi-step tasks, calling tools to gather and synthesize information. The agent loops on its own. You describe the goal, not the steps.',
     active: false,
-    filename: { ts: 'research_agent.ts', py: 'research_agent.py', rs: 'research_agent.rs' },
-    ts: [
-      { line: 1, tokens: [kw('import'), t(' { createHarness } '), kw('from'), t(' '), str("'@strands-agents/harness'")] },
-      { line: 2, tokens: [t('')] },
-      { line: 3, tokens: [kw('const'), t(' agent = '), kw('await'), t(' createHarness({')] },
-      { line: 4, tokens: [t('  instructions: '), str("'Research the goal, fetch sources, cite them.'"), t(',')] },
-      { line: 5, tokens: [t('})')] },
-      { line: 6, tokens: [t('')] },
-      { line: 7, tokens: [kw('await'), t(' agent.invoke(')] },
-      { line: 8, tokens: [t('  '), str("'Summarize recent advances in solid-state batteries from https://en.wikipedia.org/wiki/Solid-state_battery'")] },
-      { line: 9, tokens: [t(')')] },
-    ],
-    py: [
-      { line: 1, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-      { line: 2, tokens: [t('')] },
-      { line: 3, tokens: [t('agent = create_harness(instructions='), str('"Research the goal, fetch sources, cite them."'), t(')')] },
-      { line: 4, tokens: [t('agent(')] },
-      { line: 5, tokens: [t('    '), str('"Summarize recent advances in solid-state batteries from https://en.wikipedia.org/wiki/Solid-state_battery"')] },
-      { line: 6, tokens: [t(')')] },
-    ],
-    rs: [
-      { line: 1, tokens: [kw('use'), t(' strands_harness::{HarnessAgentOptions, create_harness};')] },
-      { line: 2, tokens: [t('')] },
-      { line: 3, tokens: [kw('#[tokio::main]')] },
-      { line: 4, tokens: [kw('async fn'), t(' main() -> strands::Result<()> {')] },
-      { line: 5, tokens: [t('    '), kw('let mut'), t(' agent = create_harness(')] },
-      { line: 6, tokens: [t('        HarnessAgentOptions::builder()')] },
+    examples: [
       {
-        line: 7,
-        tokens: [
-          t('            .instructions('),
-          str('"Research the goal, fetch sources, cite them."'),
-          t(')'),
-        ],
+        language: 'typescript',
+        filename: 'research_agent.ts',
+        source: `import { createHarness } from '@strands-agents/harness'
+
+const agent = await createHarness({
+  instructions: 'Research the goal, fetch sources, cite them.',
+})
+
+await agent.invoke(
+  'Summarize recent advances in solid-state batteries from https://en.wikipedia.org/wiki/Solid-state_battery'
+)`,
       },
-      { line: 8, tokens: [t('            .build(),')] },
-      { line: 9, tokens: [t('    )')] },
-      { line: 10, tokens: [t('    .'), kw('await'), t('?;')] },
-      { line: 11, tokens: [t('')] },
-      { line: 12, tokens: [t('    agent')] },
-      { line: 13, tokens: [t('        .invoke(')] },
       {
-        line: 14,
-        tokens: [
-          t('            '),
-          str('"Summarize recent advances in solid-state batteries from Wikipedia."'),
-          t(','),
-        ],
+        language: 'python',
+        filename: 'research_agent.py',
+        source: `from strands_harness import create_harness
+
+agent = create_harness(instructions="Research the goal, fetch sources, cite them.")
+agent(
+    "Summarize recent advances in solid-state batteries from https://en.wikipedia.org/wiki/Solid-state_battery"
+)`,
       },
-      { line: 15, tokens: [t('        )')] },
-      { line: 16, tokens: [t('        .'), kw('await'), t('?;')] },
-      { line: 17, tokens: [t('    agent.shutdown().'), kw('await')] },
-      { line: 18, tokens: [t('}')] },
+      {
+        language: 'rust',
+        filename: 'research_agent.rs',
+        source: `use strands_harness::{HarnessAgentOptions, create_harness};
+
+#[tokio::main]
+async fn main() -> strands::Result<()> {
+    let mut agent = create_harness(
+        HarnessAgentOptions::builder()
+            .instructions("Research the goal, fetch sources, cite them.")
+            .build(),
+    )
+    .await?;
+
+    agent
+        .invoke(
+            "Summarize recent advances in solid-state batteries from Wikipedia.",
+        )
+        .await?;
+    agent.shutdown().await
+}`,
+      },
     ],
   },
   {
@@ -312,22 +275,39 @@ const useCases: UseCase[] = [
     description:
       'Drive arms, humanoids, quadrupeds, and drones with natural language. One Robot() call gives an agent a MuJoCo simulation or a real robot with the same code.',
     active: false,
-    filename: { py: 'robot_agent.py' },
     unsupportedLanguages: ['typescript', 'rust'],
-    py: [
-      { line: 1, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-      { line: 2, tokens: [kw('from'), t(' strands_robots '), kw('import'), t(' Robot')] },
-      { line: 3, tokens: [t('')] },
-      { line: 4, tokens: [t('robot = Robot('), str('"so100"'), t(')')] },
-      { line: 5, tokens: [t('')] },
-      { line: 6, tokens: [t('agent = create_harness(tools=[robot])')] },
-      { line: 7, tokens: [t('agent('), str('"pick up the red cube"'), t(')')] },
-      { line: 8, tokens: [t('')] },
-      { line: 9, tokens: [t('robot.mesh.tell(robot.mesh.peers['), str('0'), t(']['), str('"peer_id"'), t('],')] },
-      { line: 10, tokens: [t('                '), str('"hold the tray steady"'), t(')')] },
+    examples: [
+      {
+        language: 'python',
+        filename: 'robot_agent.py',
+        source: `from strands_harness import create_harness
+from strands_robots import Robot
+
+robot = Robot("so100")
+
+agent = create_harness(tools=[robot])
+agent("pick up the red cube")
+
+robot.mesh.tell(robot.mesh.peers[0]["peer_id"],
+                "hold the tray steady")`,
+      },
     ],
   },
-];
+]
+
+const useCases = await Promise.all(
+  useCaseExamples.map(async ({ examples, ...useCase }) => ({
+    ...useCase,
+    panels: await Promise.all(
+      examples.map(async ({ language, filename, source }) => ({
+        language,
+        filename,
+        rows: await highlightCodeRows(source, language),
+      }))
+    ),
+  }))
+)
+const initialFilename = useCases[0].panels.find(({ language }) => language === 'typescript')?.filename
 
 ---
 
@@ -388,7 +368,7 @@ const useCases: UseCase[] = [
             <span class="terminal__dot terminal__dot--yellow"></span>
             <span class="terminal__dot terminal__dot--green"></span>
           </div>
-          <p class="terminal__filename" data-filename>{useCases[0].filename.ts}</p>
+          <p class="terminal__filename" data-filename>{initialFilename}</p>
           <button type="button" class="terminal__copy" aria-label="Copy code">
             <svg
               class="terminal__copy-icon terminal__copy-icon--copy"
@@ -432,69 +412,25 @@ const useCases: UseCase[] = [
           </button>
         </header>
 
-        {/* One panel per supported language and use case. Only the active use case's
-            panel for the current language is visible; the rest are `hidden`.
-            TypeScript is omitted for Python-only use cases. The item buttons and
-            language toggle swap visibility via data attrs. */}
-        {useCases.map((uc) => (
-          <Fragment>
-            {uc.ts && (
-              <pre
-                class="terminal__code terminal__code--ts"
-                data-lang-code="typescript"
-                data-use-case-code={uc.id}
-                data-filename={uc.filename.ts}
-                hidden={!uc.active}
-                tabindex="0"
-                role="region"
-                aria-label={`${uc.title} — TypeScript code example`}
-              ><code>{uc.ts.map((row) => (
-                <div class="terminal__row">
-                  <span class="terminal__lineno">{row.line}</span>
-                  <span class="terminal__line">{row.tokens.map((tok) => (
-                    tok.color ? <span style={`color: ${tok.color};`}>{tok.text}</span> : <span>{tok.text}</span>
-                  ))}</span>
-                </div>
-              ))}</code></pre>
-            )}
-            <pre
-              class="terminal__code terminal__code--py"
-              data-lang-code="python"
-              data-use-case-code={uc.id}
-              data-filename={uc.filename.py}
-              hidden
-              tabindex="0"
-              role="region"
-              aria-label={`${uc.title} — Python code example`}
-            ><code>{uc.py.map((row) => (
-              <div class="terminal__row">
-                <span class="terminal__lineno">{row.line}</span>
-                <span class="terminal__line">{row.tokens.map((tok) => (
-                  tok.color ? <span style={`color: ${tok.color};`}>{tok.text}</span> : <span>{tok.text}</span>
-                ))}</span>
-              </div>
-            ))}</code></pre>
-            {uc.rs && (
-              <pre
-                class="terminal__code terminal__code--rs"
-                data-lang-code="rust"
-                data-use-case-code={uc.id}
-                data-filename={uc.filename.rs}
-                hidden
-                tabindex="0"
-                role="region"
-                aria-label={`${uc.title} — Rust code example`}
-              ><code>{uc.rs.map((row) => (
-                <div class="terminal__row">
-                  <span class="terminal__lineno">{row.line}</span>
-                  <span class="terminal__line">{row.tokens.map((tok) => (
-                    tok.color ? <span style={`color: ${tok.color};`}>{tok.text}</span> : <span>{tok.text}</span>
-                  ))}</span>
-                </div>
-              ))}</code></pre>
-            )}
-          </Fragment>
-        ))}
+        {useCases.flatMap((useCase) => useCase.panels.map(({ language, filename, rows }) => (
+          <pre
+            class="terminal__code"
+            data-lang-code={language}
+            data-use-case-code={useCase.id}
+            data-filename={filename}
+            hidden={!useCase.active || language !== 'typescript'}
+            tabindex="0"
+            role="region"
+            aria-label={`${useCase.title} — ${SDK_LANGUAGE_LABELS[language]} code example`}
+          ><code>{rows.map((row) => (
+            <div class="terminal__row">
+              <span class="terminal__lineno">{row.lineNo}</span>
+              <span class="terminal__line">{row.tokens.map((token) => (
+                <span style={`color: ${token.color};`}>{token.text}</span>
+              ))}</span>
+            </div>
+          ))}</code></pre>
+        )))}
 
         <p class="terminal__unavailable" data-use-cases-unavailable aria-live="polite" hidden></p>
 
@@ -710,6 +646,7 @@ const useCases: UseCase[] = [
     position: relative;
     width: 660px;
     height: 496px;
+    color-scheme: var(--terminal-color-scheme);
     background: var(--terminal-bg);
     border: 1px solid var(--strands-grey-600);
     border-radius: 16px;

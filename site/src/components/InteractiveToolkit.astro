@@ -2,17 +2,11 @@
 import arrow from '../assets/banner/arrow.svg?raw';
 import { DECIDER_DEFAULT_MODEL, DECIDER_RECORDED_EXAMPLE } from '../config/decider-landing';
 import { HARNESS_LANDINGS } from '../config/harness-landing';
-import { highlightSdkExamples } from '../util/highlight-sdk-examples';
+import { highlightCodeRows, highlightSdkExamples } from '../util/highlight-sdk-examples';
 import { pathWithBase } from '../util/links';
 import InstallCommand from './InstallCommand.astro';
 import ToolkitTerminal from './ToolkitTerminal.astro';
 
-// Token helpers for the expanded-card code samples — same model + colors as
-// the Use Cases terminal. `kw` = keyword/decorator, `str` = string literal;
-// bare strings render in the default foreground.
-const kw = (text: string) => ({ text, color: 'var(--code-keyword)' });
-const str = (text: string) => ({ text, color: 'var(--code-string)' });
-const t = (text: string) => ({ text });
 const deciderChoiceArgument = `${DECIDER_RECORDED_EXAMPLE.choice.question}=${DECIDER_RECORDED_EXAMPLE.choice.criteria
   .map(({ label }) => label)
   .join(',')}`;
@@ -90,20 +84,21 @@ const cards: ToolkitCard[] = [
       viewMoreHref: pathWithBase('/box/'),
       code: {
         language: 'policy',
-        rows: [
-          { lineNo: 1, tokens: [kw('@id'), t('('), str('"no_deletes"'), t(')')] },
-          { lineNo: 2, tokens: [kw('forbid'), t(' (principal, action == Box::Action::'), str('"fs:delete"'), t(', resource);')] },
-          { lineNo: 3, tokens: [t('')] },
-          { lineNo: 4, tokens: [kw('@id'), t('('), str('"push_after_tests"'), t(')')] },
-          { lineNo: 5, tokens: [kw('forbid'), t(' (principal, action == Box::Action::'), str('"shell:spawn"'), t(', resource)')] },
-          { lineNo: 6, tokens: [kw('when'), t(' { context.input.program == '), str('"git"'), t(' &&')] },
-          { lineNo: 7, tokens: [t('       context.input has arg1 && context.input.arg1 == '), str('"push"'), t(' }')] },
-          { lineNo: 8, tokens: [kw('unless temporal'), t(' {')] },
-          { lineNo: 9, tokens: [t('  '), kw('formerly within'), t(' 1h (Box::Action::'), str('"shell:spawn"'), t('::response{')] },
-          { lineNo: 10, tokens: [t('    input.program: '), str('"npm"'), t(', input.arg1: '), str('"test"'), t(', output.status: 0')] },
-          { lineNo: 11, tokens: [t('  })')] },
-          { lineNo: 12, tokens: [t('};')] },
-        ],
+        rows: await highlightCodeRows(
+          `@id("no_deletes")
+forbid (principal, action == Box::Action::"fs:delete", resource);
+
+@id("push_after_tests")
+forbid (principal, action == Box::Action::"shell:spawn", resource)
+when { context.input.program == "git" &&
+       context.input has arg1 && context.input.arg1 == "push" }
+unless temporal {
+  formerly within 1h (Box::Action::"shell:spawn"::response{
+    input.program: "npm", input.arg1: "test", output.status: 0
+  })
+};`,
+          'dogwood'
+        ),
       },
     },
   },
@@ -117,22 +112,23 @@ const cards: ToolkitCard[] = [
     actionAriaLabel: 'Run an evaluation with Strands Evals',
     expanded: {
       viewMoreHref: pathWithBase('/evals/'),
-      codePy: [
-        { lineNo: 1, tokens: [kw('from'), t(' strands '), kw('import'), t(' Agent')] },
-        { lineNo: 2, tokens: [kw('from'), t(' strands_evals '), kw('import'), t(' eval_task, Case, Experiment')] },
-        { lineNo: 3, tokens: [kw('from'), t(' strands_evals.evaluators '), kw('import'), t(' OutputEvaluator')] },
-        { lineNo: 4, tokens: [t('')] },
-        { lineNo: 5, tokens: [kw('@eval_task'), t('()')] },
-        { lineNo: 6, tokens: [kw('def'), t(' task():')] },
-        { lineNo: 7, tokens: [t('    '), kw('return'), t(' Agent(system_prompt='), str('"You are helpful."'), t(')')] },
-        { lineNo: 8, tokens: [t('')] },
-        { lineNo: 9, tokens: [t('cases = [Case[str, str](')] },
-        { lineNo: 10, tokens: [t('  input='), str('"Capital of France?"'), t(', expected_output='), str('"Paris"'), t(')]')] },
-        { lineNo: 11, tokens: [t('')] },
-        { lineNo: 12, tokens: [t('Experiment[str, str](cases=cases,')] },
-        { lineNo: 13, tokens: [t('  evaluators=[OutputEvaluator(rubric='), str('"Correct?"'), t(')],')] },
-        { lineNo: 14, tokens: [t(').run_evaluations(task)')] },
-      ],
+      codePy: await highlightCodeRows(
+        `from strands import Agent
+from strands_evals import eval_task, Case, Experiment
+from strands_evals.evaluators import OutputEvaluator
+
+@eval_task()
+def task():
+    return Agent(system_prompt="You are helpful.")
+
+cases = [Case[str, str](
+  input="Capital of France?", expected_output="Paris")]
+
+Experiment[str, str](cases=cases,
+  evaluators=[OutputEvaluator(rubric="Correct?")],
+).run_evaluations(task)`,
+        'python'
+      ),
     },
   },
   {
@@ -146,12 +142,13 @@ const cards: ToolkitCard[] = [
       viewMoreHref: pathWithBase('/decider/'),
       code: {
         language: 'shell',
-        rows: [
-          { lineNo: 1, tokens: [t('strands-decider ask \\')] },
-          { lineNo: 2, tokens: [t(`  ${DECIDER_DEFAULT_MODEL} \\`)] },
-          { lineNo: 3, tokens: [t('  --state '), str(`"${DECIDER_RECORDED_EXAMPLE.state}"`), t(' \\')] },
-          { lineNo: 4, tokens: [t('  --choice '), str(`"${deciderChoiceArgument}"`)] },
-        ],
+        rows: await highlightCodeRows(
+          `strands-decider ask \\
+  ${DECIDER_DEFAULT_MODEL} \\
+  --state "${DECIDER_RECORDED_EXAMPLE.state}" \\
+  --choice "${deciderChoiceArgument}"`,
+          'shellscript'
+        ),
       },
     },
   },
@@ -167,15 +164,16 @@ const cards: ToolkitCard[] = [
       viewMoreHref: pathWithBase('/stash/'),
       code: {
         language: 'shell',
-        rows: [
-          { lineNo: 1, tokens: [t("cat > stash.toml <<'EOF'")] },
-          { lineNo: 2, tokens: [t('mount_point = '), str('"/tmp/ops-context"')] },
-          { lineNo: 3, tokens: [t('harnesses = ['), str('"claude"'), t(']')] },
-          { lineNo: 4, tokens: [t('EOF')] },
-          { lineNo: 5, tokens: [t('stash create ops --config stash.toml --attach')] },
-          { lineNo: 6, tokens: [t('stash status ops   # wait for state: ready')] },
-          { lineNo: 7, tokens: [t('ls /tmp/ops-context/_sources/')] },
-        ],
+        rows: await highlightCodeRows(
+          `cat > stash.toml <<'EOF'
+mount_point = "/tmp/ops-context"
+harnesses = ["claude"]
+EOF
+stash create ops --config stash.toml --attach
+stash status ops   # wait for state: ready
+ls /tmp/ops-context/_sources/`,
+          'shellscript'
+        ),
       },
     },
   },
