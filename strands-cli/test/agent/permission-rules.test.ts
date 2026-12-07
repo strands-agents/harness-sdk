@@ -74,6 +74,7 @@ describe('permission rule decisions', () => {
       'FOO=1 rm -rf x',
       'FOO+=1 a[0]=1 rm -rf x',
       '(rm -rf x)',
+      '(cd build && rm)',
       '{ rm -rf x; }',
       '! rm -rf x',
       'if true; then rm -rf x; fi',
@@ -104,6 +105,9 @@ describe('permission rule decisions', () => {
       expect(decide('shell', { command }, [`shell(${command})`], ['shell(rm *)'])).toBe('allow')
     }
     expect(decide('shell', { command: "echo '$(x)' && npm test 2>&1" }, ['shell'], ['shell(rm *)'])).toBe('allow')
+    expect(
+      decide('shell', { command: '"$VENV/bin/python" -m pytest' }, ['shell("$VENV/bin/python" *)'], ['shell(rm *)'])
+    ).toBe('allow')
   })
 
   it('treats a backslash before a PowerShell separator as a literal character', () => {
@@ -114,6 +118,9 @@ describe('permission rule decisions', () => {
       expect(
         decide('shell', { command: 'git status \\; Remove-Item example.txt' }, ['shell'], ['shell(Remove-Item *)'])
       ).toBe('deny')
+      for (const command of ['$env:CI = "1"; npm test', 'Write-Host "a`nb"']) {
+        expect(decide('shell', { command }, ['shell'], ['shell(Remove-Item *)']), command).toBe('allow')
+      }
     } finally {
       Object.defineProperty(process, 'platform', platform)
     }

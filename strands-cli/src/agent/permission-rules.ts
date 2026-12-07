@@ -77,11 +77,9 @@ export function permissionRuleDecision(
   const deny = toolPatterns(rules.deny, toolName)
   if (deny.whole || (subject && deny.patterns.some((pattern) => subjectDenied(subject, pattern)))) return 'deny'
   const allow = toolPatterns(rules.allow, toolName)
-  // Deny rules cannot see which command a substitution or variable runs, so only an exact allow rule covers it.
-  if (subject?.kind === 'command' && deny.patterns.length > 0 && hidesCommand(subject.command)) {
-    return allow.patterns.includes(subject.command) ? 'allow' : undefined
-  }
-  if (allow.whole || (subject && subjectAllowed(subject, allow.patterns))) return 'allow'
+  // Deny rules cannot see which command a substitution or variable runs, so allowing the whole tool does not cover it.
+  const hidden = subject?.kind === 'command' && deny.patterns.length > 0 && hidesCommand(subject.command)
+  if ((allow.whole && !hidden) || (subject && subjectAllowed(subject, allow.patterns))) return 'allow'
   return undefined
 }
 
@@ -179,20 +177,23 @@ function subjectDenied(subject: PermissionSubject, pattern: string): boolean {
 
 function hidesCommand(command: string): boolean {
   const parsed = parseShell(command)
-  return parsed.substitution || parsed.segments.some((words) => commandWords(words)[0]?.includes('$'))
+  if (parsed.substitution) return true
+  // PowerShell runs a variable's value only through `&`.
+  return process.platform !== 'win32' && parsed.segments.some((words) => commandWords(words)[0]?.includes('$'))
 }
 
 /** The words a shell runs: unquoted, after leading subshell parens, assignments, redirections and keywords. */
 function commandWords(words: readonly string[]): string[] {
   const unquoted = words.map(unquoteWord)
-  while (unquoted.length > 0) {
-    const word = unquoted[0]!.replace(/^\(+/u, '')
+  unquoted.push(unquoted.pop()?.replace(/\)+$/u, '') ?? '')
+  for (let start = 0; start < unquoted.length;) {
+    const word = unquoted[start]!.replace(/^\(+/u, '')
     const skip = !word || SHELL_ASSIGNMENT.test(word) || SHELL_KEYWORDS.has(word) || SHELL_REDIRECT.test(word)
-    if (!skip) return [word, ...unquoted.slice(1)]
+    if (!skip) return [word, ...unquoted.slice(start + 1)]
     // A bare operator such as `>` takes its target from the next word.
-    unquoted.splice(0, /^\d*&?[<>]+&?$/u.test(word) ? 2 : 1)
+    start += /^\d*&?[<>]+&?$/u.test(word) ? 2 : 1
   }
-  return unquoted
+  return []
 }
 
 function unquoteWord(word: string): string {
@@ -318,7 +319,7 @@ function shellStep(state: ShellState, command: string, index: number): number {
   if (state.quote) {
     state.token += character
     if (character === state.quote) state.quote = undefined
-    else if (state.quote === '"' && startsSubstitution(command, index)) state.opaque = state.substitution = true
+    else if (state.quote === '"') markSubstitution(state, command, index)
     return index
   }
   if (character === '"' || character === "'") {
@@ -326,8 +327,8 @@ function shellStep(state: ShellState, command: string, index: number): number {
     state.token += character
     return index
   }
-  if (startsSubstitution(command, index)) state.opaque = state.substitution = true
-  else if (SHELL_OPAQUE.has(character)) state.opaque = true
+  if (SHELL_OPAQUE.has(character)) state.opaque = true
+  markSubstitution(state, command, index)
   const separator = SHELL_SEPARATORS.find((candidate) => command.startsWith(candidate, index))
   if (separator || /\s/u.test(character)) {
     endToken(state)
@@ -342,6 +343,13 @@ function endToken(state: ShellState): void {
   if (!state.token) return
   state.segments.at(-1)!.push(state.token)
   state.token = ''
+}
+
+function markSubstitution(state: ShellState, command: string, index: number): void {
+  if (!startsSubstitution(command, index)) return
+  state.opaque = true
+  // PowerShell's backtick is an escape character, not a substitution.
+  state.substitution ||= command[index] === '$' || process.platform !== 'win32'
 }
 
 function startsSubstitution(command: string, index: number): boolean {
