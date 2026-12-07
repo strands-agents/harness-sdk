@@ -35,8 +35,9 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
-from ._defaults import resolve_config_metadata
-from ._model_info import ModelCapabilities, ModelInfo, lookup_model_info
+from ._cache_points import cache_control, section_ttl
+from ._defaults import resolve_config_metadata, resolve_max_tokens
+from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
     StructuredOutputMechanism,
     handle_rejected_mechanism,
@@ -163,15 +164,25 @@ _IMAGE_MEDIA_TYPES = {
     "webp": "image/webp",
 }
 
+# The media types this provider's formatter sends; it raises on any other media block.
+_SENDABLE_MIME_TYPES = (
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "text/csv",
+    "text/html",
+    "text/markdown",
+    "text/plain",
+)
+
 # Anthropic document sources accept only pdf (base64) and plain text; these formats are delivered as text.
 _TEXT_FILE_FORMATS = frozenset({"csv", "html", "md", "txt"})
 
 # Anthropic accepts ``cache_control`` on these block types only; any other block is rejected.
 # https://docs.claude.com/en/docs/build-with-claude/prompt-caching
 _CACHEABLE_BLOCK_TYPES = frozenset({"document", "image", "text", "tool_result", "tool_use"})
-
-# ``ephemeral`` is the only cache type the Anthropic API supports
-_ANTHROPIC_CACHE_TYPE = "ephemeral"
 
 # The anthropic SDK added the output_config request parameter in 0.77.0, after transform_schema (0.75.0).
 _SDK_SUPPORTS_NATIVE_OUTPUT = tuple(int(part) for part in re.findall(r"\d+", anthropic.__version__)[:2]) >= (0, 77)
@@ -248,8 +259,11 @@ class AnthropicModel(Model):
                 caching everything before it. Caching is off when unset.
             cache_tools: Caches the tool definitions (deprecated, use CacheConfig(tools_ttl=...)). Superseded
                 by an explicitly set cache_config.tools_ttl.
-            max_tokens: Maximum number of tokens to generate.
-            model_id: Calude model ID (e.g., "claude-3-7-sonnet-latest").
+            max_tokens: Maximum number of tokens to generate. Defaults to the model's output limit from the
+                model info (``model_info.limits.max_output_tokens``), which can move when the shared model
+                info is updated; set it explicitly to pin it. Required when the model info has no output
+                limit for the model, since the Anthropic API needs the field.
+            model_id: Claude model ID (e.g., "claude-sonnet-4-6").
                 For a complete list of supported models, see
                 https://docs.anthropic.com/en/docs/about-claude/models/all-models.
             params: Additional model parameters (e.g., metadata, stop_sequences).
@@ -269,7 +283,7 @@ class AnthropicModel(Model):
 
         cache_config: CacheConfig | None
         cache_tools: str | CacheToolsConfig | None
-        max_tokens: Required[int]
+        max_tokens: int
         model_id: Required[str]
         params: dict[str, Any] | None
         anthropic_tools: list[dict[str, Any]]
@@ -293,7 +307,8 @@ class AnthropicModel(Model):
             **model_config: Configuration options for the Anthropic model.
 
         Raises:
-            ValueError: If both ``client`` and ``client_args`` are provided.
+            ValueError: If both ``client`` and ``client_args`` are provided, or if max_tokens is not set and the
+                model info has no output limit for model_id.
         """
         if client is not None and client_args:
             raise ValueError("Only one of 'client' or 'client_args' should be provided, not both.")
@@ -301,6 +316,7 @@ class AnthropicModel(Model):
         validate_config_keys(model_config, self.AnthropicConfig)
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         self.config = AnthropicModel.AnthropicConfig(**model_config)
+        self._resolve_max_tokens(self.config)
 
         if "anthropic_tools" in self.config:
             self._validate_anthropic_tools(self.config["anthropic_tools"])
@@ -316,12 +332,17 @@ class AnthropicModel(Model):
 
         Args:
             **model_config: Configuration overrides.
+
+        Raises:
+            ValueError: If the merged config has no max_tokens and the model info has no output limit for
+                its model_id. The config is left unchanged.
         """
         validate_config_keys(model_config, self.AnthropicConfig)
 
         if "anthropic_tools" in model_config:
             self._validate_anthropic_tools(model_config["anthropic_tools"])
 
+        self._resolve_max_tokens(cast(AnthropicModel.AnthropicConfig, {**self.config, **model_config}))
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         self.config.update(model_config)
 
@@ -330,26 +351,66 @@ class AnthropicModel(Model):
     def model_info(self) -> ModelInfo:
         """Everything the SDK knows about the configured model, with ``temporary_messages`` on for supported Claude.
 
-        ``temporary_messages`` follows the model id, not the client, so it is also on through the Bedrock and Vertex
-        clients. If those reject the turn-scoped system messages, set
+        ``accepted_mime_types`` keeps only the media types this provider sends. ``temporary_messages``
+        follows the model id, not the client, so it is also on through the Bedrock and Vertex clients. If those reject
+        the turn-scoped system messages, set
         ``model_info=ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))``.
         See :attr:`strands.models.Model.model_info`.
         """
-        temporary_messages = lookup_model_info(self.config.get("model_id")).capabilities.temporary_messages
+        shared = lookup_model_info(self.config.get("model_id"))
+        capabilities = shared.capabilities
         return ModelInfo.merge(
             super().model_info,
-            ModelInfo(capabilities=ModelCapabilities(temporary_messages=temporary_messages)),
+            ModelInfo(
+                capabilities=ModelCapabilities(
+                    temporary_messages=capabilities.temporary_messages,
+                    accepted_mime_types=tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t)),
+                    # Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
+                    reasoning_provider="anthropic",
+                )
+            ),
             self.get_config().get("model_info"),
         )
 
     @override
     def get_config(self) -> AnthropicConfig:
-        """Get the Anthropic model configuration.
+        """Get the Anthropic model configuration, with ``max_tokens`` resolved when it was not set.
+
+        Passing the result back to ``update_config`` pins ``max_tokens`` to the resolved value, so it no longer
+        follows ``model_id`` changes.
 
         Returns:
             The Anthropic model configuration.
         """
-        return resolve_config_metadata(self.config, self.config["model_id"])
+        config = resolve_config_metadata(self.config, self.config["model_id"])
+        return {**config, "max_tokens": self._resolve_max_tokens(self.config)}
+
+    @staticmethod
+    def _resolve_max_tokens(config: AnthropicConfig) -> int:
+        """The ``max_tokens`` to send: ``params["max_tokens"]``, else configured, else the model info's limit.
+
+        ``params`` comes first because ``format_request`` spreads it last, so it is what goes on the wire.
+
+        Raises:
+            ValueError: If max_tokens is neither configured nor known from the model info.
+        """
+        params_max_tokens = (config.get("params") or {}).get("max_tokens")
+        if params_max_tokens is not None:
+            return cast(int, params_max_tokens)
+
+        if "max_tokens" in config and config["max_tokens"] is None:
+            raise ValueError(
+                "max_tokens=<None> | the Anthropic API requires max_tokens | omit the key to use the model's "
+                "output limit from the model info"
+            )
+
+        max_tokens = resolve_max_tokens(config, config["model_id"])
+        if max_tokens is None:
+            raise ValueError(
+                f"model_id=<{config['model_id']}> | max_tokens is required | the model info has no output token "
+                "limit for this model, set max_tokens explicitly"
+            )
+        return max_tokens
 
     def _format_request_message_content(self, content: ContentBlock) -> dict[str, Any] | None:
         """Format an Anthropic content block.
@@ -565,7 +626,7 @@ class AnthropicModel(Model):
         durable = formatted_contents[: len(formatted_contents) - skip_trailing]
         for block in reversed(durable):
             if block.get("type") in _CACHEABLE_BLOCK_TYPES:
-                block["cache_control"] = cls._format_cache_control(ttl)
+                block["cache_control"] = cache_control(ttl)
                 return True
 
         return False
@@ -607,9 +668,7 @@ class AnthropicModel(Model):
         if self._auto_caching_unsupported():
             return None
 
-        tools_ttl = cache_config.tools_ttl
-        ttl = tools_ttl if isinstance(tools_ttl, str) else cache_config.ttl
-        return self._format_cache_control(ttl)
+        return cache_control(section_ttl(cache_config.tools_ttl, cache_config.ttl))
 
     def _resolve_deprecated_cache_tools(self) -> dict[str, Any] | None:
         """Resolve tool caching from the deprecated model-level ``cache_tools`` option.
@@ -625,22 +684,7 @@ class AnthropicModel(Model):
             cache_config = self.config.get("cache_config")
             if cache_config and cache_config.ttl and cache_config.strategy in ("auto", "anthropic"):
                 ttl = cache_config.ttl
-        return self._format_cache_control(ttl)
-
-    @staticmethod
-    def _format_cache_control(ttl: str | None) -> dict[str, Any]:
-        """Build an Anthropic ``cache_control`` value.
-
-        Args:
-            ttl: TTL duration (e.g. "5m", "1h"). A falsy value is omitted, leaving the API default.
-
-        Returns:
-            An Anthropic cache_control dict.
-        """
-        cache_control: dict[str, Any] = {"type": _ANTHROPIC_CACHE_TYPE}
-        if ttl:
-            cache_control["ttl"] = ttl
-        return cache_control
+        return cache_control(ttl)
 
     def _manage_cache_points(self, messages: Messages) -> tuple[Messages, int | None]:
         """Return a copy of messages carrying at most one cache point, and the message that owns it.
@@ -764,13 +808,13 @@ class AnthropicModel(Model):
             )
 
         # A cache_control on the final tool caches all of them, so one cache point suffices.
-        if tools and (cache_control := self._resolve_tools_cache()):
-            tools[-1]["cache_control"] = cache_control
+        if tools and (tools_cache_control := self._resolve_tools_cache()):
+            tools[-1]["cache_control"] = tools_cache_control
 
         system = self._format_system_prompt(system_prompt, system_prompt_content)
 
         request = {
-            "max_tokens": self.config["max_tokens"],
+            "max_tokens": self._resolve_max_tokens(self.config),
             "messages": self._format_request_messages(messages, cache_target_idx, dynamic_trailing_blocks),
             "model": self.config["model_id"],
             **(self._format_tool_choice(tool_choice)),
@@ -887,7 +931,7 @@ class AnthropicModel(Model):
             auto_inject = False
         else:
             system_prompt_ttl = cache_config.system_prompt_ttl
-            managed_ttl = system_prompt_ttl if isinstance(system_prompt_ttl, str) else cache_config.ttl
+            managed_ttl = section_ttl(system_prompt_ttl, cache_config.ttl)
             auto_inject = system_prompt_ttl is not False
 
         if system_prompt_content is None:
@@ -895,7 +939,7 @@ class AnthropicModel(Model):
                 return None
             if not auto_inject:
                 return system_prompt
-            return [{"type": "text", "text": system_prompt, "cache_control": self._format_cache_control(managed_ttl)}]
+            return [{"type": "text", "text": system_prompt, "cache_control": cache_control(managed_ttl)}]
 
         formatted: list[dict[str, Any]] = []
         placed = False
@@ -912,7 +956,7 @@ class AnthropicModel(Model):
         if not formatted:
             return None
         if auto_inject and not placed:
-            formatted[-1]["cache_control"] = self._format_cache_control(managed_ttl)
+            formatted[-1]["cache_control"] = cache_control(managed_ttl)
         return formatted
 
     @staticmethod
@@ -1079,6 +1123,12 @@ class AnthropicModel(Model):
                                 "delta": {
                                     "reasoningContent": {
                                         "signature": delta["signature"],
+                                        # Bound to the vendor, so any Claude model takes it back.
+                                        "providerData": {
+                                            "provider": "anthropic",
+                                            "modelId": self.config["model_id"],
+                                            "data": {},
+                                        },
                                     },
                                 },
                             },

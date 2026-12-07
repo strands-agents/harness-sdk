@@ -16,6 +16,7 @@ import pytest
 import strands
 from strands.agent.agent_metadata import AgentMetadata
 from strands.models import Model, ModelCapabilities, ModelInfo, ModelLimits, SummarizeResult
+from strands.models._model_info import _accepts_mime_type, lookup_model_info
 from strands.models._model_proxy import ModelProxy
 from strands.models.anthropic import AnthropicModel
 from strands.models.model import CacheConfig, CacheToolsConfig
@@ -118,6 +119,95 @@ def test__init__unknown_model_no_context_window_limit(anthropic_client):
     model = AnthropicModel(model_id="unknown-model", max_tokens=1)
 
     assert model.get_config().get("context_window_limit") is None
+
+
+def test__init__defaults_max_tokens_to_the_model_info_output_limit(anthropic_client, messages):
+    _ = anthropic_client
+
+    model = AnthropicModel(model_id="claude-sonnet-4-6")
+
+    assert model.get_config()["max_tokens"] == 128_000
+    assert model.format_request(messages)["max_tokens"] == 128_000
+
+
+def test__init__defaults_max_tokens_from_the_model_info_override(anthropic_client, messages):
+    _ = anthropic_client
+
+    model = AnthropicModel(model_id="unknown-model", model_info=ModelInfo(limits=ModelLimits(max_output_tokens=2_000)))
+
+    assert model.format_request(messages)["max_tokens"] == 2_000
+
+
+def test__init__explicit_max_tokens_wins_over_the_model_info_output_limit(anthropic_client, messages):
+    _ = anthropic_client
+
+    model = AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=1)
+
+    assert model.get_config()["max_tokens"] == 1
+    assert model.format_request(messages)["max_tokens"] == 1
+
+
+@pytest.mark.parametrize(
+    "model_id", ["unknown-model", "claude-mythos-preview"], ids=["unknown model", "listed model without a limit"]
+)
+def test__init__raises_without_max_tokens_when_the_model_info_has_no_output_limit(anthropic_client, model_id):
+    _ = anthropic_client
+
+    with pytest.raises(ValueError, match=rf"model_id=<{model_id}> \| max_tokens is required"):
+        AnthropicModel(model_id=model_id)
+
+
+def test__init__raises_for_an_explicit_none_max_tokens(anthropic_client):
+    _ = anthropic_client
+
+    with pytest.raises(ValueError, match=r"max_tokens=<None> \| the Anthropic API requires max_tokens"):
+        AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=None)
+
+
+def test_update_config_re_resolves_the_default_max_tokens(anthropic_client, messages):
+    _ = anthropic_client
+    model = AnthropicModel(model_id="claude-sonnet-4-6")
+
+    model.update_config(model_id="claude-opus-4-1")
+
+    assert model.format_request(messages)["max_tokens"] == 32_000
+
+
+@pytest.mark.parametrize(
+    ("model_config", "match"),
+    [
+        ({"model_id": "unknown-model"}, "max_tokens is required"),
+        ({"max_tokens": None}, r"max_tokens=<None>"),
+    ],
+)
+def test_update_config_raises_and_leaves_the_config_unchanged(anthropic_client, messages, model_config, match):
+    _ = anthropic_client
+    model = AnthropicModel(model_id="claude-sonnet-4-6", params={"temperature": 0.5})
+    exp_config = model.get_config()
+    exp_request = model.format_request(messages)
+
+    with pytest.raises(ValueError, match=match):
+        model.update_config(**model_config)
+
+    assert model.get_config() == exp_config
+    assert model.format_request(messages) == exp_request
+
+
+def test__init__uses_params_max_tokens_when_the_model_info_has_no_output_limit(anthropic_client, messages):
+    _ = anthropic_client
+    model = AnthropicModel(model_id="unknown-model", params={"max_tokens": 1000})
+
+    assert model.get_config()["max_tokens"] == 1000
+    assert model.format_request(messages)["max_tokens"] == 1000
+
+
+@pytest.mark.parametrize("model_config", [{}, {"max_tokens": 500}, {"max_tokens": None}])
+def test_get_config_reports_params_max_tokens_since_it_is_what_is_sent(anthropic_client, messages, model_config):
+    _ = anthropic_client
+    model = AnthropicModel(model_id="claude-sonnet-4-6", params={"max_tokens": 1000}, **model_config)
+
+    assert model.get_config()["max_tokens"] == 1000
+    assert model.format_request(messages)["max_tokens"] == 1000
 
 
 @pytest.mark.asyncio
@@ -928,7 +1018,15 @@ def test_format_chunk_content_block_start_other(model):
 @pytest.mark.parametrize(
     ("delta", "exp_delta"),
     [
-        ({"type": "signature_delta", "signature": "s1"}, {"reasoningContent": {"signature": "s1"}}),
+        (
+            {"type": "signature_delta", "signature": "s1"},
+            {
+                "reasoningContent": {
+                    "signature": "s1",
+                    "providerData": {"provider": "anthropic", "modelId": "m1", "data": {}},
+                }
+            },
+        ),
         ({"type": "thinking_delta", "thinking": "t1"}, {"reasoningContent": {"text": "t1"}}),
         ({"type": "input_json_delta", "partial_json": "{"}, {"toolUse": {"input": "{"}}),
         ({"type": "text_delta", "text": "hello"}, {"text": "hello"}),
@@ -1919,6 +2017,73 @@ def test_model_info_reads_cache_points_from_the_shared_model_info(anthropic_clie
     model = AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=1)
 
     assert model.model_info.capabilities.prompt_caching == "cache_points"
+
+
+_OFFICE_TYPES = (
+    "application/msword",
+    "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+    "application/vnd.ms-excel",
+    "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+)
+
+
+_SENDABLE = (
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "text/csv",
+    "text/html",
+    "text/markdown",
+    "text/plain",
+)
+
+
+def test_model_info_keeps_only_the_listed_types_the_provider_sends(anthropic_client):
+    _ = anthropic_client
+
+    assert _accepts_mime_type(lookup_model_info("claude-sonnet-4-6"), _OFFICE_TYPES[1])
+    model = AnthropicModel(model_id="claude-sonnet-4-6", max_tokens=1)
+
+    assert model.model_info.capabilities.accepted_mime_types == _SENDABLE
+    assert not _accepts_mime_type(model.model_info, _OFFICE_TYPES[1])
+
+
+@pytest.mark.parametrize("model_id", ["claude-sonnet-4-20250514", "claude-mythos-preview"])
+def test_model_info_narrows_wildcards_to_the_types_the_provider_sends(anthropic_client, model_id):
+    _ = anthropic_client
+    assert _accepts_mime_type(lookup_model_info(model_id), "application/msword") or _accepts_mime_type(
+        lookup_model_info(model_id), "video/mp4"
+    )
+
+    info = AnthropicModel(model_id=model_id, max_tokens=1).model_info
+
+    assert set(info.capabilities.accepted_mime_types) <= set(_SENDABLE)
+    assert not _accepts_mime_type(info, "application/msword")
+    assert not _accepts_mime_type(info, "video/mp4")
+
+
+def test_model_info_reports_the_types_it_sends_when_the_shared_data_has_no_list(anthropic_client):
+    _ = anthropic_client
+    assert lookup_model_info("claude-3-opus-20240229").capabilities.accepted_mime_types is None
+
+    model = AnthropicModel(model_id="claude-3-opus-20240229", max_tokens=1)
+
+    assert model.model_info.capabilities.accepted_mime_types == _SENDABLE
+    assert not _accepts_mime_type(model.model_info, "video/mp4")
+
+
+def test_model_info_override_sets_the_accepted_mime_types(anthropic_client):
+    _ = anthropic_client
+
+    model = AnthropicModel(
+        model_id="claude-sonnet-4-6",
+        max_tokens=1,
+        model_info=ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=(_OFFICE_TYPES[1],))),
+    )
+
+    assert model.model_info.capabilities.accepted_mime_types == (_OFFICE_TYPES[1],)
 
 
 def test_model_info_exposes_the_output_ceiling_from_the_shared_model_info(anthropic_client):
@@ -3776,6 +3941,7 @@ def _turn_scoped(*texts):
     [
         ("claude-opus-5-5", True),
         ("claude-opus-5-5-20260401", True),
+        ("claude-haiku-5-5", False),  # the API takes them, the model rarely uses their text (#6227)
         ("claude-sonnet-5", False),
         ("claude-sonnet-4-6", False),
     ],

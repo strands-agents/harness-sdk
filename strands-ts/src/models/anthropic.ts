@@ -20,10 +20,13 @@ import {
   type StructuredOutputMechanism,
 } from './native-output.js'
 import { zodSchemaToJsonSchema } from '../tools/zod-utils.js'
-import { lookupModelInfo, mergeModelInfo, type ModelInfo } from './model-info.js'
+import { LOAD_TOOLS_TOOL_NAME } from '../tools/load-tools.js'
+import type { ToolSpec } from '../tools/types.js'
+import { acceptsMimeType, lookupModelInfo, ModelInfo } from './model-info.js'
+import { withToolReferenceText } from './tool-references.js'
 import { Message, SummaryBlock } from '../types/messages.js'
-import type { ContentBlock, SystemPrompt } from '../types/messages.js'
-import type { ModelStreamEvent, Usage } from '../models/streaming.js'
+import type { ContentBlock, SystemPrompt, ToolResultContent } from '../types/messages.js'
+import type { ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
 import { accumulateUsage, createEmptyUsage } from '../models/streaming.js'
 import type { SummarizeResult } from './summarize.js'
 import { ContextWindowOverflowError, ModelError, ModelThrottledError, normalizeError } from '../errors.js'
@@ -85,6 +88,18 @@ interface TurnScopedSystemMessage {
   content: Anthropic.TextBlockParam[]
   clear_at: 'next_user_message'
 }
+// The media types this provider's formatter sends; it raises on any other media block.
+const SENDABLE_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'application/pdf',
+  'text/csv',
+  'text/html',
+  'text/markdown',
+  'text/plain',
+]
 const TEXT_FILE_FORMATS = ['txt', 'md', 'markdown', 'csv', 'json', 'xml', 'html', 'yml', 'yaml', 'js', 'ts', 'py']
 
 // API version 2026-10-21 removed the sampling params and rejects document blocks in assistant messages.
@@ -123,6 +138,23 @@ function validateAnthropicTools(anthropicTools: Anthropic.ToolUnion[]): void {
       )
     }
   }
+}
+
+/**
+ * Formats tool specs as function tools. Each deferred tool goes with `defer_loading`, and `load_tools` lists
+ * the deferred tools, since the API hides them until they are loaded.
+ */
+function formatFunctionTools(toolSpecs: ToolSpec[], deferredTools: ReadonlySet<string>): Anthropic.Tool[] {
+  const loadable = toolSpecs
+    .filter((tool) => deferredTools.has(tool.name))
+    .map((tool) => `- ${tool.name}: ${tool.description}`)
+  const listing = loadable.length > 0 ? `\n\nTools you can load:\n${loadable.join('\n')}` : ''
+  return toolSpecs.map((tool) => ({
+    name: tool.name,
+    description: tool.name === LOAD_TOOLS_TOOL_NAME ? `${tool.description}${listing}` : tool.description,
+    input_schema: tool.inputSchema as Anthropic.Tool.InputSchema,
+    ...(deferredTools.has(tool.name) && { defer_loading: true }),
+  }))
 }
 
 /** A server tool's `name`, or its `type` for a toolset, which has none. */
@@ -394,10 +426,29 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
   }
 
-  /** Turns temporary messages back on for the models the shared model info lists. */
+  /**
+   * Turns temporary messages and native deferred tools back on for the models the shared model info lists, and narrows
+   * the accepted media types to those this provider sends.
+   */
   override get modelInfo(): ModelInfo {
-    const { temporaryMessages } = lookupModelInfo(this.modelId ?? '').capabilities ?? {}
-    return mergeModelInfo(super.modelInfo, { capabilities: { temporaryMessages } }, this._config.modelInfo)
+    const shared = lookupModelInfo(this.modelId ?? '')
+    const capabilities = shared.capabilities ?? {}
+    // JSON and XML documents go out as text, so a model that reads text reads them.
+    const asText = acceptsMimeType(shared, 'text/plain') ? ['application/json', 'application/xml'] : []
+    const acceptedMimeTypes = [...SENDABLE_MIME_TYPES.filter((type) => acceptsMimeType(shared, type)), ...asText]
+    return ModelInfo.merge(
+      super.modelInfo,
+      {
+        capabilities: {
+          temporaryMessages: capabilities.temporaryMessages,
+          deferredToolLoading: capabilities.deferredToolLoading,
+          acceptedMimeTypes,
+          // Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
+          reasoningProvider: 'anthropic',
+        },
+      },
+      this._config.modelInfo
+    )
   }
 
   updateConfig(modelConfig: AnthropicModelConfig): void {
@@ -459,6 +510,13 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       logger.debug(`error=<${error}> | native token counting failed, falling back to estimation`)
       return super.countTokens(messages, options)
     }
+  }
+
+  /** Tags signed or redacted Claude reasoning; the signature is bound to the vendor, so any Claude model takes it. */
+  private _tagReasoning(delta: ReasoningContentDelta): ReasoningContentDelta {
+    if (!delta.signature && !delta.redactedContent) return delta
+    const modelId = this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId
+    return { ...delta, providerData: { provider: 'anthropic', modelId, data: {} } }
   }
 
   /**
@@ -533,21 +591,21 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
                 if (event.content_block.thinking) {
                   yield {
                     type: 'modelContentBlockDeltaEvent',
-                    delta: {
+                    delta: this._tagReasoning({
                       type: 'reasoningContentDelta',
                       text: event.content_block.thinking,
                       signature: event.content_block.signature,
-                    },
+                    }),
                   }
                 }
               } else if (event.content_block.type === 'redacted_thinking') {
                 yield { type: 'modelContentBlockStartEvent' }
                 yield {
                   type: 'modelContentBlockDeltaEvent',
-                  delta: {
+                  delta: this._tagReasoning({
                     type: 'reasoningContentDelta',
                     redactedContent: decodeBase64(event.content_block.data),
-                  },
+                  }),
                 }
               } else {
                 yield { type: 'modelContentBlockStartEvent' }
@@ -589,7 +647,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
               } else if (event.delta.type === 'signature_delta') {
                 yield {
                   type: 'modelContentBlockDeltaEvent',
-                  delta: { type: 'reasoningContentDelta', signature: event.delta.signature },
+                  delta: this._tagReasoning({ type: 'reasoningContentDelta', signature: event.delta.signature }),
                 }
               }
               break
@@ -747,6 +805,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     const request = this._formatRequest(messages, {
       ...(options?.systemPrompt !== undefined && { systemPrompt: options.systemPrompt }),
       ...(options?.toolSpecs !== undefined && { toolSpecs: options.toolSpecs }),
+      ...(options?.deferredTools !== undefined && { deferredTools: options.deferredTools }),
     })
     // The API rejects these on a compaction request.
     const {
@@ -999,6 +1058,11 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   private _formatRequest(messages: Message[], options?: StreamOptions): Anthropic.MessageStreamParams {
     if (!this._config.modelId) throw new Error('Model ID is required')
     if (this._serverSideSummary()) messages = fromLastCompaction(messages)
+    const defersTools = this.modelInfo.capabilities?.deferredToolLoading === 'native'
+    const deferredTools: ReadonlySet<string> = (defersTools && options?.deferredTools) || new Set()
+    const toolSpecs = options?.toolSpecs ?? []
+    // Requests that skip ModelProxy, such as server-side summaries and native token counts, can carry references too.
+    messages = withToolReferenceText(messages, toolSpecs, deferredTools)
 
     const messagesCache = this._cacheSection('messagesTTL')
     // The cache point goes on the last user message with content, not counting cache point blocks.
@@ -1024,11 +1088,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       if (system !== undefined) request.system = system
     }
 
-    const tools: Anthropic.ToolUnion[] = (options?.toolSpecs ?? []).map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      input_schema: tool.inputSchema as Anthropic.Tool.InputSchema,
-    }))
+    const tools: Anthropic.ToolUnion[] = formatFunctionTools(toolSpecs, deferredTools)
     const serverTools = [
       ...(this._config.anthropicTools ?? []),
       ...((this._config.params?.tools as Anthropic.ToolUnion[] | undefined) ?? []),
@@ -1043,9 +1103,10 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       )
     }
 
-    // A cache_control on the last tool caches all of them, so one cache point suffices.
+    // A cache_control on the last tool caches all of them, so one cache point suffices. Deferred tools
+    // are left out of the cached prefix and the API rejects cache_control on them.
     const toolsCache = this._cacheSection('toolsTTL')
-    const lastTool = tools[tools.length - 1]
+    const lastTool = tools.filter((tool) => !('defer_loading' in tool && tool.defer_loading)).pop()
     if (toolsCache.enabled && lastTool) {
       lastTool.cache_control = this._formatCacheControl(toolsCache.ttl)
     }
@@ -1288,17 +1349,10 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
       case 'toolResultBlock': {
         const innerContent = block.content
-          .map((c) => {
-            if (c.type === 'textBlock') return { type: 'text' as const, text: c.text }
-            if (c.type === 'jsonBlock') return { type: 'text' as const, text: JSON.stringify(c.json) }
-
-            // Recursively format any other content block (image, document, video, etc.)
-            const formatted = this._formatContentBlock(c as unknown as ContentBlock)
-            return formatted
-          })
+          .map((content) => this._formatToolResultContent(content))
           .filter((c): c is NonNullable<typeof c> => !!c)
 
-        let contentVal: string | Anthropic.ContentBlockParam[]
+        let contentVal: string | (Anthropic.ContentBlockParam | Anthropic.ToolReferenceBlockParam)[]
 
         const firstItem = innerContent[0]
         if (innerContent.length === 1 && firstItem && firstItem.type === 'text') {
@@ -1341,6 +1395,17 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       default:
         return undefined
     }
+  }
+
+  /** Formats one item of a tool result's content. */
+  private _formatToolResultContent(
+    content: ToolResultContent
+  ): Anthropic.ContentBlockParam | Anthropic.ToolReferenceBlockParam | undefined {
+    if (content.type === 'textBlock') return { type: 'text', text: content.text }
+    if (content.type === 'jsonBlock') return { type: 'text', text: JSON.stringify(content.json) }
+    if (content.type === 'toolReferenceBlock') return { type: 'tool_reference', tool_name: content.name }
+    // Recursively format any other content block (image, document, video, etc.)
+    return this._formatContentBlock(content as unknown as ContentBlock)
   }
 
   /**
