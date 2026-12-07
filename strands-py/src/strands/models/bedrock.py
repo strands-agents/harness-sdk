@@ -789,8 +789,13 @@ class BedrockModel(Model):
         The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
         blocks stay in history.
         """
-        replayed = replayed_thinking_keys(request["modelId"], request.get("messages") or [])
-        if not self._stale_thinking.keys().isdisjoint(replayed) and (latched := _request_with_drop_block(request)):
+        if (
+            self._stale_thinking
+            and not self._stale_thinking.keys().isdisjoint(
+                replayed_thinking_keys(request["modelId"], request.get("messages") or [])
+            )
+            and (latched := _request_with_drop_block(request))
+        ):
             logger.debug("model_id=<%s> | sending drop_block for stale thinking", request["modelId"])
             request = latched
         try:
@@ -798,7 +803,11 @@ class BedrockModel(Model):
         except ClientError as error:
             error_code = error.response.get("Error", {}).get("Code")
             is_binding_error = error_code == "ValidationException" and is_thinking_binding_error(error)
-            retry_request = _request_with_drop_block(request) if is_binding_error else None
+            replayed = (
+                replayed_thinking_keys(request["modelId"], request.get("messages") or []) if is_binding_error else set()
+            )
+            # Without a replayed key nothing latches, so like AnthropicModel it raises rather than retry every turn.
+            retry_request = _request_with_drop_block(request) if replayed else None
             if retry_request is None:
                 raise
 

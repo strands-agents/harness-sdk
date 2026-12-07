@@ -2055,7 +2055,7 @@ describe('BedrockModel', () => {
         mockRejections(forcedRejection, bindingError)
         const provider = new BedrockModel({ modelId: 'm1', additionalRequestFields: { thinking } })
 
-        await collectIterator(provider.stream(messages, structuredOutputOptions))
+        await collectIterator(provider.stream(thinkingHistory('sig'), structuredOutputOptions))
 
         expect(
           sentRequests().map((request) => [mechanismOf(request), request.additionalModelRequestFields])
@@ -2160,7 +2160,7 @@ describe('BedrockModel', () => {
         expect(mockSend).toHaveBeenCalledTimes(3)
         expect(sentFields(command).at(-1)).toStrictEqual(dropBlockFields)
 
-        // Another conversation on the same model replays other blocks, so its request is unchanged.
+        // A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
         await collectIterator(provider.stream(thinkingHistory('other-sig')))
 
         expect(sentFields(command).at(-1)).toStrictEqual({ thinking, anthropic_beta: ['other-beta'] })
@@ -2173,12 +2173,17 @@ describe('BedrockModel', () => {
           fields: { thinking: { ...thinking, block_binding: { prefix_mismatch_behavior: 'error' } } },
         },
         { name: 'a forced tool and no thinking config', fields: undefined, options: forced },
-      ])('re-throws the binding error with $name', async ({ fields, options }) => {
+        {
+          name: 'no replayed thinking block',
+          fields: { thinking },
+          history: [new Message({ role: 'user', content: [new TextBlock('Hello')] })],
+        },
+      ])('re-throws the binding error with $name', async ({ fields, options, history }) => {
         const mockSend = vi.fn().mockRejectedValue(bindingError)
         mockBedrockClientImplementation({ send: mockSend })
         const provider = new BedrockModel({ modelId: 'm1', ...(fields && { additionalRequestFields: fields }) })
 
-        await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(
+        await expect(collectIterator(provider.stream(history ?? messages, options))).rejects.toThrow(
           'bound to a different conversation'
         )
         expect(mockSend).toHaveBeenCalledOnce()

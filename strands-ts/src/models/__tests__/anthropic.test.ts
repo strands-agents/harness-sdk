@@ -831,7 +831,7 @@ describe('AnthropicModel', () => {
       expect(stream).toHaveBeenCalledTimes(3)
       expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: dropBlockThinking }), expectedOptions)
 
-      // Another conversation on the same model replays other blocks, so its request is unchanged.
+      // A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
       await collectIterator(provider.stream(thinkingHistory('other-sig')))
 
       expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: { type: 'adaptive' } }), {
@@ -909,11 +909,16 @@ describe('AnthropicModel', () => {
         params: { thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'error' } } },
       },
       { name: 'a forced tool and no thinking config', params: undefined, options: forced },
-    ])('re-throws the binding error with $name', async ({ params, options }) => {
+      {
+        name: 'no replayed thinking block',
+        params: { thinking: { type: 'adaptive' } },
+        history: [new Message({ role: 'user', content: [new TextBlock('Hi')] })],
+      },
+    ])('re-throws the binding error with $name', async ({ params, options, history }) => {
       const { stream, client } = createRejectingOnceClient()
       const provider = new AnthropicModel({ client, modelId: 'm1', ...(params && { params }) })
 
-      await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(
+      await expect(collectIterator(provider.stream(history ?? messages, options))).rejects.toThrow(
         'bound to a different conversation'
       )
       expect(stream).toHaveBeenCalledOnce()

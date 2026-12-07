@@ -837,7 +837,7 @@ class AnthropicModel(Model):
             request = self._with_beta(request, COMPACTION_BETA)
         if any("clear_at" in message for message in request["messages"]):
             request = self._with_beta(request, TURN_SCOPED_SYSTEM_BETA)
-        if not self._stale_thinking.keys().isdisjoint(
+        if self._stale_thinking and not self._stale_thinking.keys().isdisjoint(
             replayed_thinking_keys(self.config["model_id"], request["messages"])
         ):
             request = self._request_with_drop_block(request) or request
@@ -1409,15 +1409,15 @@ class AnthropicModel(Model):
             if any(overflow_message in str(error).lower() for overflow_message in AnthropicModel.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(error)) from error
 
-            new_stale_thinking = (
-                replayed_thinking_keys(self.config["model_id"], request["messages"]) - self._stale_thinking.keys()
-            )
-            retry_with_drop_block = (
+            if (
                 continuations == 0
                 and is_thinking_binding_error(error)
-                and bool(new_stale_thinking)
                 and self._request_with_drop_block(request) is not None
-            )
+            ):
+                new_stale_thinking = (
+                    replayed_thinking_keys(self.config["model_id"], request["messages"]) - self._stale_thinking.keys()
+                )
+            retry_with_drop_block = bool(new_stale_thinking)
             # A mechanism is rejected on a turn's first request, before any chunk is yielded; continuations reuse an
             # accepted one. So the request can be resent with the next mechanism, the same order BedrockModel tries
             # in a loop.

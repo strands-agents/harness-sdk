@@ -1497,7 +1497,7 @@ async def test_stream_retries_with_drop_block_on_thinking_binding_error(
     converse_method.assert_called_once()
     assert converse_method.call_args.kwargs["additionalModelRequestFields"] == exp_fields[1]
 
-    # Another conversation on the same model replays other blocks, so its request is unchanged.
+    # A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
     other_conversation = copy.deepcopy(thinking_messages)
     other_conversation[1]["content"][0]["reasoningContent"]["reasoningText"]["signature"] = "other-sig"
     converse_method.return_value = _converse_response(streaming)
@@ -1548,36 +1548,41 @@ async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client
 
 
 @pytest.mark.parametrize(
-    ("additional_request_fields", "tool_choice"),
+    ("additional_request_fields", "tool_choice", "history"),
     [
-        ({"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}}, None),
-        (None, {"any": {}}),
-        ({"thinking": THINKING}, {"tool": {"name": "name"}}),
+        (
+            {"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}},
+            None,
+            "thinking_messages",
+        ),
+        (None, {"any": {}}, "thinking_messages"),
+        ({"thinking": THINKING}, {"tool": {"name": "name"}}, "thinking_messages"),
+        ({"thinking": THINKING}, None, "messages"),
     ],
 )
 @pytest.mark.asyncio
 async def test_stream_does_not_retry_thinking_binding_error_without_drop_block(
-    bedrock_client, alist, thinking_messages, tool_spec, additional_request_fields, tool_choice
+    bedrock_client, alist, request, tool_spec, additional_request_fields, tool_choice, history
 ):
     bedrock_client.converse_stream.side_effect = _thinking_binding_error("ConverseStream")
     model = BedrockModel(model_id="m1", additional_request_fields=additional_request_fields)
 
     with pytest.raises(ClientError, match="bound to a different conversation"):
-        await alist(model.stream(thinking_messages, [tool_spec], tool_choice=tool_choice))
+        await alist(model.stream(request.getfixturevalue(history), [tool_spec], tool_choice=tool_choice))
 
     bedrock_client.converse_stream.assert_called_once()
     assert not model._stale_thinking
 
 
 @pytest.mark.asyncio
-async def test_stream_does_not_retry_binding_message_on_non_validation_error(bedrock_client, alist, messages):
+async def test_stream_does_not_retry_binding_message_on_non_validation_error(bedrock_client, alist, thinking_messages):
     error = _thinking_binding_error("ConverseStream")
     error.response["Error"]["Code"] = "InternalServerException"
     bedrock_client.converse_stream.side_effect = error
     model = BedrockModel(model_id="m1", additional_request_fields={"thinking": THINKING})
 
     with pytest.raises(ClientError, match="bound to a different conversation"):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     bedrock_client.converse_stream.assert_called_once()
 
@@ -1596,7 +1601,7 @@ async def test_stream_does_not_retry_binding_message_on_non_validation_error(bed
 )
 @pytest.mark.asyncio
 async def test_stream_maps_retry_error_to_sdk_exception(
-    bedrock_client, alist, messages, streaming, retry_error, exp_exception
+    bedrock_client, alist, thinking_messages, streaming, retry_error, exp_exception
 ):
     operation_name = "ConverseStream" if streaming else "Converse"
     converse_method = bedrock_client.converse_stream if streaming else bedrock_client.converse
@@ -1607,13 +1612,13 @@ async def test_stream_maps_retry_error_to_sdk_exception(
     model = BedrockModel(model_id="m1", streaming=streaming, additional_request_fields={"thinking": THINKING})
 
     with pytest.raises(exp_exception):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     assert converse_method.call_count == 2
 
 
 @pytest.mark.asyncio
-async def test_stream_does_not_keep_drop_block_after_rejected_retry(bedrock_client, alist, messages):
+async def test_stream_does_not_keep_drop_block_after_rejected_retry(bedrock_client, alist, thinking_messages):
     temperature_error = ClientError(
         {"Error": {"Code": "ValidationException", "Message": "`temperature` may only be set to 1"}}, "ConverseStream"
     )
@@ -1625,8 +1630,8 @@ async def test_stream_does_not_keep_drop_block_after_rejected_retry(bedrock_clie
     model = BedrockModel(model_id="m1", temperature=0.2)
 
     with pytest.raises(ClientError, match="temperature"):
-        await alist(model.stream(messages))
-    await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
 
     assert "additionalModelRequestFields" not in bedrock_client.converse_stream.call_args.kwargs
 

@@ -1344,7 +1344,7 @@ async def test_stream_retries_with_drop_block_on_thinking_binding_error(
     assert anthropic_client.messages.stream.call_args.kwargs["thinking"] == exp_thinking
     assert anthropic_client.messages.stream.call_args.kwargs["extra_headers"] == exp_headers
 
-    # Another conversation on the same model replays other blocks, so its request is unchanged.
+    # A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
     other_conversation = copy.deepcopy(thinking_messages)
     other_conversation[1]["content"][0]["reasoningContent"]["reasoningText"]["signature"] = "other-sig"
     anthropic_client.messages.stream.return_value = _message_start_stream()
@@ -1378,21 +1378,26 @@ async def test_stream_retries_with_drop_block_without_thinking_config(
 
 
 @pytest.mark.parametrize(
-    ("params", "tool_choice"),
+    ("params", "tool_choice", "history"),
     [
-        ({"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}}, None),
-        ({"temperature": 1}, {"any": {}}),
+        (
+            {"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}},
+            None,
+            "thinking_messages",
+        ),
+        ({"temperature": 1}, {"any": {}}, "thinking_messages"),
+        ({"thinking": {"type": "adaptive"}}, None, "messages"),
     ],
 )
 @pytest.mark.asyncio
 async def test_stream_does_not_retry_thinking_binding_error_without_drop_block(
-    anthropic_client, thinking_messages, tool_spec, params, tool_choice
+    anthropic_client, request, tool_spec, params, tool_choice, history
 ):
     anthropic_client.messages.stream.side_effect = _thinking_binding_error()
     model = AnthropicModel(model_id="m1", max_tokens=1, params=params)
 
     with pytest.raises(anthropic.BadRequestError, match="bound to a different conversation"):
-        await anext(model.stream(thinking_messages, [tool_spec], tool_choice=tool_choice))
+        await anext(model.stream(request.getfixturevalue(history), [tool_spec], tool_choice=tool_choice))
 
     anthropic_client.messages.stream.assert_called_once()
     assert not model._stale_thinking

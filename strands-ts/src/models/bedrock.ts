@@ -1156,15 +1156,18 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     request: ConverseStreamCommandInput,
     send: (input: ConverseStreamCommandInput) => Promise<T>
   ): Promise<T> {
-    const replayed = replayedThinkingKeys(request.modelId, request.messages)
-    const stale = replayed.some((key) => this._staleThinking.has(key))
+    const stale =
+      this._staleThinking.size > 0 &&
+      replayedThinkingKeys(request.modelId, request.messages).some((key) => this._staleThinking.has(key))
     const sent = (stale && requestWithDropBlock(request)) || request
     try {
       return await this._sendWithCachePointFallback(sent, send)
     } catch (error) {
       const isBindingError =
         error instanceof Error && error.name === 'ValidationException' && isThinkingBindingError(error)
-      const retryRequest = isBindingError ? requestWithDropBlock(sent) : undefined
+      const replayed = isBindingError ? replayedThinkingKeys(request.modelId, request.messages) : []
+      // Without a replayed key nothing latches, so like AnthropicModel it throws rather than retry every turn.
+      const retryRequest = replayed.length > 0 ? requestWithDropBlock(sent) : undefined
       if (!retryRequest) throw error
 
       logger.warn(

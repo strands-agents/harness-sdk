@@ -743,16 +743,14 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         return
       }
     } catch (unknownError) {
-      const newStaleThinking = replayedThinkingKeys(this._config.modelId, requestMessages).filter(
-        (key) => !this._staleThinking.has(key)
-      )
-      if (
+      const newStaleThinking =
         continuations === 0 &&
         (unknownError as { status?: number }).status === 400 &&
         isThinkingBindingError(unknownError) &&
-        newStaleThinking.length > 0 &&
         thinkingWithDropBlock(thinking, toolForced)
-      ) {
+          ? replayedThinkingKeys(this._config.modelId, requestMessages).filter((key) => !this._staleThinking.has(key))
+          : []
+      if (newStaleThinking.length > 0) {
         // Stale blocks stay in history, so drop_block stays on for every later request that replays them.
         logger.warn(
           `model_id=<${this._config.modelId}> | history edit invalidated replayed thinking blocks, retrying with drop_block`
@@ -946,7 +944,10 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   /** Whether `request` replays a thinking block a binding error showed to be stale for the configured model. */
   private _dropsStaleThinking(request: Anthropic.MessageStreamParams): boolean {
-    return replayedThinkingKeys(this._config.modelId, request.messages).some((key) => this._staleThinking.has(key))
+    return (
+      this._staleThinking.size > 0 &&
+      replayedThinkingKeys(this._config.modelId, request.messages).some((key) => this._staleThinking.has(key))
+    )
   }
 
   /** Resolves the `anthropic-version` the built client sends, and where it comes from for error messages. */
