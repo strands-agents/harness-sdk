@@ -1,4 +1,5 @@
 import type { CollectionEntry } from 'astro:content'
+import { SDK_LANGUAGES } from '../config/languages'
 import { pathWithBase } from './links'
 import { languageLabel } from './source-links'
 
@@ -63,7 +64,7 @@ export function sampleGuidePath(guide: SampleGuideEntry): string {
   return `/examples/${guide.data.slug}/`
 }
 
-export function sampleGuideLanguageFromPath(pathname: string): string | undefined {
+export function sampleGuideLanguageFromPath(pathname: string): SampleGuideEntry['data']['language'] | undefined {
   const root = pathWithBase('/examples').replace(/\/$/, '')
   if (!pathname.startsWith(`${root}/`)) return undefined
 
@@ -71,7 +72,7 @@ export function sampleGuideLanguageFromPath(pathname: string): string | undefine
     .slice(root.length + 1)
     .split('/')[0]
     ?.toLowerCase()
-  return language === 'python' || language === 'typescript' ? language : undefined
+  return SDK_LANGUAGES.find((candidate) => candidate === language)
 }
 
 export function sampleGuideSwitchPath(
@@ -100,11 +101,11 @@ export function sampleGuideSwitchPath(
 }
 
 export function buildSampleGuideSidebar(guides: SampleGuideEntry[], currentGuide?: SampleGuideEntry) {
-  const availableLanguages = new Set(guides.map((guide) => guide.data.language))
-  const languageOrder: SampleGuideEntry['data']['language'][] = ['typescript', 'python']
+  if (guides.length === 0) return []
+
   const languages: SampleGuideEntry['data']['language'][] = currentGuide
     ? [currentGuide.data.language]
-    : languageOrder.filter((language) => availableLanguages.has(language))
+    : ['typescript', 'python', 'rust']
   const catalogMode = currentGuide?.data.catalogMode ?? guides[0]?.data.catalogMode
 
   return languages.map((language) => {
