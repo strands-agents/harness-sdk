@@ -2909,6 +2909,13 @@ describe('BedrockModel', () => {
           label: 'AbortError',
           error: Object.assign(new Error('Request aborted'), { name: 'AbortError' }),
         },
+        {
+          label: 'AbortError caused by AbortSignal.timeout',
+          error: Object.assign(new Error('Request aborted'), {
+            name: 'AbortError',
+            cause: new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+          }),
+        },
       ])('does not misclassify $label as ModelThrottledError or ModelNetworkError', async ({ error }) => {
         mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(error) })
 
