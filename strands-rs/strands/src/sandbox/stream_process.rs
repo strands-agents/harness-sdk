@@ -37,7 +37,7 @@ pub(crate) struct StreamProcessOptions {
     pub(crate) cwd: Option<String>,
     /// Environment of the child; replaces the inherited one.
     pub(crate) env: Option<Vec<(OsString, OsString)>>,
-    /// Written to the child's stdin, which is then closed. Without it stdin stays open.
+    /// Written to the child's stdin, which is then closed. Without it stdin is empty: a read sees end of file.
     pub(crate) input: Option<String>,
 }
 
@@ -48,10 +48,15 @@ pub(crate) struct StreamProcessOptions {
 /// (every process it started that did not leave the group) are killed on timeout, on the cancel
 /// signal, and when the stream is dropped before it finishes.
 pub(crate) fn stream_process(command: &str, args: Vec<String>, options: StreamProcessOptions) -> ExecutionStream {
+    let stdin = if options.input.is_some() {
+        Stdio::piped()
+    } else {
+        Stdio::null()
+    };
     let mut cmd = Command::new(command);
     process_group::isolate(&mut cmd)
         .args(args)
-        .stdin(Stdio::piped())
+        .stdin(stdin)
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())
         .kill_on_drop(true);
@@ -138,19 +143,13 @@ fn spawn_failure(error: std::io::Error, enoent_message: Option<String>) -> crate
     }
 }
 
-/// Writes `input` and closes stdin, or holds stdin open without input. Never completes.
+/// Writes `input` to `stdin`, if both are present, and closes it. Never completes.
 async fn feed_stdin(stdin: Option<ChildStdin>, input: Option<String>) {
-    let Some(mut stdin) = stdin else {
-        return pending().await;
-    };
-    let Some(input) = input else {
-        pending::<()>().await;
+    if let (Some(mut stdin), Some(input)) = (stdin, input) {
+        // The child may exit without reading its input; the broken pipe is not a failure.
+        let _ = stdin.write_all(input.as_bytes()).await;
         drop(stdin);
-        return;
-    };
-    // The child may exit without reading its input; the broken pipe is not a failure.
-    let _ = stdin.write_all(input.as_bytes()).await;
-    drop(stdin);
+    }
     pending::<()>().await;
 }
 

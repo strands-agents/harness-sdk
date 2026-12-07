@@ -66,14 +66,13 @@ async fn does_not_fail_when_the_child_exits_without_reading_its_input() {
 }
 
 #[tokio::test]
-async fn leaves_stdin_open_when_no_input_is_given() {
+async fn gives_the_child_an_empty_stdin_when_no_input_is_given() {
     let options = StreamProcessOptions {
-        timeout: Some(Duration::from_millis(500)),
+        timeout: Some(Duration::from_secs(10)),
         ..Default::default()
     };
-    let error = run_to_result("cat", &[], options).await.unwrap_err();
-    assert!(matches!(error, Error::SandboxTimeout(_)), "{error}");
-    assert!(error.to_string().contains("timed out"));
+    let result = run_to_result("cat", &[], options).await.unwrap();
+    assert_eq!(result, ExecutionResult::new(0, "", ""));
 }
 
 #[tokio::test]
