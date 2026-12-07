@@ -2,6 +2,7 @@
 title: Session Management
 description: "Save and resume BidiAgent conversations with SnapshotSessionManager. Choose when to persist state, restore saved history, and work with snapshot checkpoints."
 languages: [python]
+unsupportedLanguages: [TypeScript, Rust]
 tags: [bidi-streaming, session-management, snapshots]
 sourceLinks:
   - path: strands-py/src/strands/bidi/agent/agent.py
@@ -64,7 +65,7 @@ Creating `resumed_agent` restores its `messages`, `state`, and `system_prompt` i
 
 Use `agent.state` for application values you want to keep, such as the destination above. The manager does not save `invocation_state`.
 
-For other storage options, including S3 and custom backends, see [Storage](../storage.mdx).
+For other storage options, including S3 and custom backends, see [Storage](../storage/index.mdx).
 
 ## Save strategy
 
