@@ -248,6 +248,17 @@ describe('homepage machine-readable metadata', () => {
     ])
   })
 
+  it('uses the same Harness code and highlighting on the homepage and landing page', () => {
+    const homepageHarness = homepage.querySelector('[data-toolkit-product="harness"]')
+    const landing = parse(readFileSync(new URL('../dist/harness/index.html', import.meta.url), 'utf8'))
+    const selector = '[data-toolkit-terminal] [data-lang-code]'
+
+    const homepageExamples = homepageHarness?.querySelectorAll(selector).map((panel) => panel.innerHTML)
+    const landingExamples = landing.querySelectorAll(selector).map((panel) => panel.innerHTML)
+    expect(landingExamples).toHaveLength(3)
+    expect(homepageExamples).toEqual(landingExamples)
+  })
+
   it('keeps the supporting products expandable and correctly labelled', () => {
     const toolsSection = homepage.querySelectorAll('.toolkit__section')[1]
     const products = toolsSection?.querySelectorAll('.toolkit__supporting-product') ?? []

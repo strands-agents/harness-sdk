@@ -1,8 +1,10 @@
 import { existsSync, readFileSync } from 'node:fs'
 
 import { getCollection } from 'astro:content'
+import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vitest'
 import { parseExternalDocsConfig } from '../scripts/external-docs/schema'
+import { SDK_LANGUAGES } from '../src/config/languages'
 import { GET as getPageMarkdown, buildNotFoundMarkdown } from '../src/pages/[...slug]/index.md'
 import { buildLlmsTxt } from '../src/pages/llms.txt'
 import type { CollectionEntry } from 'astro:content'
@@ -148,6 +150,23 @@ describe('llms.txt output', () => {
       expect(llmsFull).toMatch(new RegExp(`Source: .*/${slug}/index\\.md`))
       expect(existsSync(new URL(`../dist${markdown}`, import.meta.url))).toBe(true)
       expect(sitemap).toMatch(new RegExp(`<loc>[^<]*/${slug}/</loc>`))
+    }
+  })
+
+  it.each(['harness', 'harness-sdk'])('publishes the same examples across %s surfaces', (slug) => {
+    const html = readFileSync(new URL(`../dist/${slug}/index.html`, import.meta.url), 'utf8')
+    const document = new JSDOM(html).window.document
+    const markdown = readFileSync(new URL(`../dist/${slug}/index.md`, import.meta.url), 'utf8')
+    const llmsFull = readFileSync(new URL('../dist/llms-full.txt', import.meta.url), 'utf8')
+
+    for (const language of SDK_LANGUAGES) {
+      const lines = document.querySelectorAll(`[data-lang-code="${language}"] .toolkit__card-terminal-line`)
+      expect(lines.length).toBeGreaterThan(0)
+      const snippet = Array.from(lines, (line) => line.textContent).join('\n')
+      const fenced = `\`\`\`${language}\n${snippet}\n\`\`\``
+      expect(snippet).not.toContain('--8<--')
+      expect(markdown).toContain(fenced)
+      expect(llmsFull).toContain(fenced)
     }
   })
 

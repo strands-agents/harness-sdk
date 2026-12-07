@@ -1,12 +1,11 @@
 ---
-import { getSingletonHighlighter } from 'shiki'
 import arrow from '../assets/banner/arrow.svg?raw'
 import halftone from '../assets/banner/halftone.svg?url'
 import github from '../assets/nav/github.svg?raw'
 import { HARNESS_LANDINGS, type HarnessProduct } from '../config/harness-landing'
-import { SDK_LANGUAGES, type SdkLanguage } from '../config/languages'
 import { products } from '../config/navbar'
 import ProductLandingLayout from '../layouts/ProductLandingLayout.astro'
+import { highlightSdkExamples } from '../util/highlight-sdk-examples'
 import { pathWithBase } from '../util/links'
 import { productSchema } from '../util/structured-data'
 import InstallCommand from './InstallCommand.astro'
@@ -28,22 +27,7 @@ if (!product?.docsHref) throw new Error(`Missing product documentation path for 
 const { python, typescript, rust } = page.install
 const siteUrl = Astro.site?.origin || 'https://strandsagents.com'
 const title = `${page.name} | Strands Agents`
-const themes = { light: 'github-light-default', dark: 'github-dark-default' } as const
-const highlighter = await getSingletonHighlighter({
-  langs: [...SDK_LANGUAGES],
-  themes: Object.values(themes),
-})
-
-function highlightedRows(lang: SdkLanguage) {
-  const lines = highlighter.codeToTokensWithThemes(page.examples[lang], { lang, themes })
-  return lines.map((tokens, index) => ({
-    lineNo: index + 1,
-    tokens: tokens.map(({ content, variants }) => ({
-      text: content,
-      color: `light-dark(${variants.light?.color ?? 'currentColor'}, ${variants.dark?.color ?? 'currentColor'})`,
-    })),
-  }))
-}
+const code = await highlightSdkExamples(page.examples)
 ---
 
 <ProductLandingLayout
@@ -91,12 +75,7 @@ function highlightedRows(lang: SdkLanguage) {
             <span class="harness-arrow" aria-hidden="true" set:html={arrow} />
           </a>
         </div>
-        <ToolkitTerminal
-          codePy={highlightedRows('python')}
-          codeTs={highlightedRows('typescript')}
-          codeRs={highlightedRows('rust')}
-          copyAriaLabel={`Copy the ${page.name} example`}
-        />
+        <ToolkitTerminal {...code} copyAriaLabel={`Copy the ${page.name} example`} />
       </div>
 
       <ul class="harness-overview__features" aria-label={`${page.name} capabilities`}>

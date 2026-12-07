@@ -1,6 +1,11 @@
+import harnessRust from '../content/docs/user-guide/harness/landing-example.rs?raw'
+import harnessTypeScript from '../content/docs/user-guide/harness/landing-example.ts?raw'
+import sdkRust from '../content/docs/user-guide/sdk/quickstart/landing-example.rs?raw'
+import sdkTypeScript from '../content/docs/user-guide/sdk/quickstart/landing-example.ts?raw'
+import { extractSection } from '../util/code-snippet'
+import { siteLink } from '../util/links'
 import { SDK_LANGUAGES, SDK_LANGUAGE_LABELS, type SdkLanguage } from './languages'
 import { buildProductContentMarkdown, getProductContent } from './product-content'
-import { siteLink } from '../util/links'
 
 interface LandingLink {
   label: string
@@ -23,6 +28,12 @@ interface HarnessLanding {
 const sdkDocs = '/docs/user-guide/sdk/'
 const harnessDocs = '/docs/user-guide/harness/'
 
+function landingSnippet(source: string, region: string, language: SdkLanguage) {
+  const snippet = extractSection(source, region)
+  if (!snippet) throw new Error(`Missing ${language} snippet region "${region}"`)
+  return snippet
+}
+
 export const HARNESS_LANDINGS = {
   harness: {
     name: 'Strands harness',
@@ -42,18 +53,8 @@ export const HARNESS_LANDINGS = {
 
 agent = create_harness()
 agent("Summarize what this repository does.")`,
-      typescript: `import { createHarness } from '@strands-agents/harness'
-
-const agent = await createHarness()
-await agent.invoke('Summarize what this repository does.')`,
-      rust: `use strands_harness::{HarnessAgentOptions, create_harness};
-
-#[tokio::main]
-async fn main() -> strands::Result<()> {
-    let mut agent = create_harness(HarnessAgentOptions::default()).await?;
-    agent.invoke("Summarize what this repository does.").await?;
-    agent.shutdown().await
-}`,
+      typescript: landingSnippet(harnessTypeScript, 'harness_landing', 'typescript'),
+      rust: landingSnippet(harnessRust, 'harness_landing', 'rust'),
     },
     features: [
       {
@@ -112,43 +113,8 @@ agent = Agent(
     tools=[to_fahrenheit],
 )
 agent("Convert 20 degrees Celsius using the tool.")`,
-      typescript: `import { Agent, tool } from '@strands-agents/sdk'
-import { z } from 'zod'
-
-const toFahrenheit = tool({
-  name: 'to_fahrenheit',
-  description: 'Convert Celsius to Fahrenheit.',
-  inputSchema: z.object({ celsius: z.number() }),
-  callback: ({ celsius }) => celsius * 1.8 + 32,
-})
-
-const agent = new Agent({
-  model: 'global.anthropic.claude-sonnet-4-6',
-  tools: [toFahrenheit],
-})
-await agent.invoke('Convert 20 degrees Celsius using the tool.')`,
-      rust: `use strands::models::bedrock::BedrockModel;
-use strands::{Agent, tool};
-
-#[tool(description = "Convert Celsius to Fahrenheit.")]
-async fn to_fahrenheit(celsius: f64) -> f64 {
-    celsius * 1.8 + 32.0
-}
-
-#[tokio::main]
-async fn main() -> strands::Result<()> {
-    let model = BedrockModel::builder()
-        .model_id("global.anthropic.claude-sonnet-4-6")
-        .build();
-    let mut agent = Agent::builder()
-        .model(model)
-        .tools([ToFahrenheit])
-        .build()?;
-    agent
-        .invoke("Convert 20 degrees Celsius using the tool.")
-        .await?;
-    agent.shutdown().await
-}`,
+      typescript: landingSnippet(sdkTypeScript, 'sdk_landing', 'typescript'),
+      rust: landingSnippet(sdkRust, 'sdk_landing', 'rust'),
     },
     features: [
       {
