@@ -64,9 +64,9 @@ SaveLatestStrategy = Literal["message", "invocation", "trigger"]
   highest I/O).
 - ``"trigger"``: only when ``snapshot_trigger`` fires (or manually via ``save_snapshot``).
 
-Guardrail redactions are flushed immediately under every strategy, including ``"trigger"``,
-so pre-redaction content never sits at rest. This diverges from the TypeScript SDK, which
-does not flush redactions under ``"trigger"``; see :meth:`SnapshotSessionManager.redact_latest_message`.
+Guardrail redactions are flushed to ``snapshot_latest`` immediately under every strategy, including
+``"trigger"``. Immutable snapshots are not rewritten. This diverges from the TypeScript SDK, which does not
+flush redactions under ``"trigger"``; see :meth:`SnapshotSessionManager.redact_latest_message`.
 """
 
 # Derived from the Literal above so the accepted runtime values cannot drift from the type.
@@ -444,11 +444,17 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         """Persist immediately after a guardrail redaction, under every strategy.
 
         The Agent has already applied the redaction to the last user message before
-        calling this, so re-capturing the agent flushes pre-redaction content out of
-        the persisted latest snapshot. This flush happens regardless of ``save_latest_on``
-        (including ``"trigger"``) because the Agent invokes this method directly, not through
-        a hook the manager could decline to register — so pre-redaction content never sits at
-        rest. This diverges from the TypeScript SDK, which gates redaction persistence behind
+        calling this, so re-capturing the agent replaces the original message in
+        ``snapshot_latest``. Only ``snapshot_latest`` is rewritten: an immutable snapshot keeps
+        what it held when it was written. A checkpoint holds the original message when it was
+        taken before a model call saw it, for example by a hook that calls ``save_snapshot`` on
+        ``BeforeModelCallEvent``, or by ``snapshot_trigger`` at the end of an invocation that
+        stopped early (model error, turn limit after a tool result) that ``agent()`` then continued.
+        Other copies of the message, such as context-manager archive entries, are not rewritten.
+
+        This flush happens regardless of ``save_latest_on`` (including ``"trigger"``) because the
+        Agent invokes this method directly, not through a hook the manager could decline to
+        register. This diverges from the TypeScript SDK, which gates redaction persistence behind
         an ``AfterModelCall`` hook it skips under ``"trigger"`` and therefore does not flush there.
 
         Args:
