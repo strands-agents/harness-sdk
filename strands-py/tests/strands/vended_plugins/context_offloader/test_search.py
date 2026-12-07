@@ -1,5 +1,7 @@
 """Tests for the search module."""
 
+import re
+
 import pytest
 
 from strands.vended_plugins.context_offloader.search import _is_searchable_content, _search_content
@@ -263,7 +265,7 @@ class TestSearchContentWindowNotice:
         )
 
     def test_out_of_range_line_range_adds_note(self):
-        with pytest.raises(ValueError, match=r"beyond content length \(21 lines\)\.\n\n\[This reference holds only"):
+        with pytest.raises(ValueError, match=re.escape(f"beyond content length (21 lines).\n\n{self.note}")):
             _search_content(self.text, line_range=(2001, 4001), context_lines=5, max_chars=10_000)
 
     def test_plain_last_line_is_not_a_notice(self):
@@ -276,10 +278,17 @@ class TestSearchContentWindowNotice:
             result = _search_content(f"a\n{last}", pattern="x", context_lines=5, max_chars=10_000)
             assert result == "No matches found for pattern 'x' (searched 2 lines).", last
 
-    def test_bracketed_line_over_200_chars_is_not_a_notice(self):
-        long = f"[Showing lines 1-20 of 4001. {'x' * 200}]"
-        result = _search_content(f"a\n{long}", pattern="nonexistent", context_lines=5, max_chars=10_000)
-        assert result == "No matches found for pattern 'nonexistent' (searched 2 lines)."
+    def test_notices_are_capped_at_200_chars(self):
+        at_cap = "[Showing lines 1-20 of 4001. ".ljust(199, "x") + "]"
+        over_cap = at_cap[:-1] + "x]"
+        assert "only a window of the original output" in _search_content(f"a\n{at_cap}", pattern="nonexistent")
+        assert _search_content(f"a\n{over_cap}", pattern="nonexistent") == (
+            "No matches found for pattern 'nonexistent' (searched 2 lines)."
+        )
+
+    def test_detection_can_be_turned_off(self):
+        result = _search_content(self.text, pattern="nonexistent", detect_window_notice=False)
+        assert result == "No matches found for pattern 'nonexistent' (searched 21 lines)."
 
     def test_single_notice_line_gets_no_note(self):
         result = _search_content(self.notice, line_range=(1, 1), context_lines=5, max_chars=10_000)

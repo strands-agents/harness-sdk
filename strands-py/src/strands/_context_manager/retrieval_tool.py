@@ -177,6 +177,8 @@ def _search_entries(
             line_range=span,
             context_lines=_DEFAULT_CONTEXT_LINES if context_lines is None else context_lines,
             max_chars=max_chars,
+            # A removed span joins many messages, so its last line says nothing about the whole reference.
+            detect_window_notice=not any(isinstance(entry, list) for entry in entries),
         )
     except ValueError as error:
         return ToolResult(toolUseId=tool_use_id, status="error", content=[ToolResultContent(text=str(error))])

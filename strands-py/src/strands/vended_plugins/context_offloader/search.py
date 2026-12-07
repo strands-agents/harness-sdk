@@ -45,6 +45,7 @@ def _search_content(
     line_range: tuple[int, int] | None = None,
     context_lines: int = 5,
     max_chars: int = 10_000,
+    detect_window_notice: bool = True,
 ) -> str:
     """Search offloaded text content by pattern or line range.
 
@@ -54,6 +55,7 @@ def _search_content(
         line_range: Tuple of (start, end) 1-indexed inclusive line numbers.
         context_lines: Lines before and after each match.
         max_chars: Maximum output size in characters; results are truncated beyond this.
+        detect_window_notice: Whether a trailing window notice adds the note; off when the text joins several outputs.
 
     Returns:
         Formatted search results with line numbers, or a message reporting empty content or no matches. When the
@@ -70,7 +72,8 @@ def _search_content(
         return "Content is empty (0 lines)."
 
     last = next((line for line in reversed(lines) if line), "")
-    notice = _WINDOW_NOTICE.fullmatch(last) if total_lines > 1 and len(last) <= _MAX_WINDOW_NOTICE_LENGTH else None
+    is_notice = detect_window_notice and total_lines > 1 and len(last) <= _MAX_WINDOW_NOTICE_LENGTH
+    notice = _WINDOW_NOTICE.fullmatch(last) if is_notice else None
     note = (
         f'\n\n[This reference holds only a window of the original output ("{notice.group(1)}"). '
         "The rest is not stored here; call the original tool again with an offset to get it.]"

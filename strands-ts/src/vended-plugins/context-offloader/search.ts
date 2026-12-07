@@ -118,6 +118,7 @@ export function isSearchableContent(contentType: string): boolean {
  * @param text - The full text content to search
  * @param input - Search parameters (pattern, line_range, context_lines)
  * @param maxChars - Maximum output size in characters; results are truncated beyond this
+ * @param detectWindowNotice - Whether a trailing window notice adds the note; off when the text joins several outputs
  * @returns Formatted search results with line numbers, or a message saying the content held no match. When the
  *   content ends with a window notice (e.g. `read`'s pagination footer), a note that the rest of the original output
  *   is not stored under this reference is appended.
@@ -132,7 +133,8 @@ export function searchContent(
     line_range?: { start: number; end: number } | undefined
     context_lines: number
   },
-  maxChars: number
+  maxChars: number,
+  detectWindowNotice = true
 ): string {
   const lines = text.split('\n')
   const totalLines = lines.length
@@ -144,7 +146,10 @@ export function searchContent(
   let last = totalLines - 1
   while (last > 0 && lines[last] === '') last--
   const lastLine = lines[last]!
-  const notice = totalLines > 1 && lastLine.length <= MAX_WINDOW_NOTICE_LENGTH ? WINDOW_NOTICE.exec(lastLine) : null
+  const notice =
+    detectWindowNotice && totalLines > 1 && lastLine.length <= MAX_WINDOW_NOTICE_LENGTH
+      ? WINDOW_NOTICE.exec(lastLine)
+      : null
   const note = notice
     ? `\n\n[This reference holds only a window of the original output ("${notice[1]}"). ` +
       'The rest is not stored here; call the original tool again with an offset to get it.]'

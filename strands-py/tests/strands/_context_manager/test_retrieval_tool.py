@@ -291,6 +291,16 @@ class TestRemovedMessages:
         assert "> 2| beta ERROR" in _text(result)
 
     @pytest.mark.asyncio
+    async def test_a_span_ending_in_a_window_notice_gets_no_note(self, archive):
+        notice = "[Showing lines 91-120 of 901. Use offset/limit to read more.]"
+        messages = [{"role": "user", "content": [{"text": "alpha"}]}, {"role": "user", "content": [{"text": notice}]}]
+        await _store(archive, "removed-m1", 0, messages)
+
+        result = await _invoke(archive, {"reference": "removed-m1", "pattern": "needle"})
+
+        assert _text(result) == "No matches found for pattern 'needle' (searched 2 lines)."
+
+    @pytest.mark.asyncio
     async def test_returns_media_in_the_stored_messages_as_media_and_cuts_only_their_text(self, archive):
         messages = [{"role": "user", "content": [_IMAGE, {"text": "x" * 100}]}]
         await _store(archive, "removed-m1", 0, messages)

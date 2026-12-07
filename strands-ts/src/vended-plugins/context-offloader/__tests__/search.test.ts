@@ -260,10 +260,20 @@ describe('searchContent', () => {
       }
     )
 
-    it('does not treat a bracketed last line over 200 chars as a notice', () => {
-      const long = `[Showing lines 1-20 of 4001. ${'x'.repeat(200)}]`
-      const result = searchContent(`a\n${long}`, { pattern: 'nonexistent', context_lines: 5 }, maxChars)
-      expect(result).toBe("No matches found for pattern 'nonexistent' (searched 2 lines).")
+    it('caps notices at 200 chars', () => {
+      const atCap = '[Showing lines 1-20 of 4001. '.padEnd(199, 'x') + ']'
+      const overCap = atCap.slice(0, -1) + 'x]'
+      expect(searchContent(`a\n${atCap}`, { pattern: 'nonexistent', context_lines: 5 }, maxChars)).toContain(
+        'only a window of the original output'
+      )
+      expect(searchContent(`a\n${overCap}`, { pattern: 'nonexistent', context_lines: 5 }, maxChars)).toBe(
+        "No matches found for pattern 'nonexistent' (searched 2 lines)."
+      )
+    })
+
+    it('adds no note when detection is turned off', () => {
+      const result = searchContent(text, { pattern: 'nonexistent', context_lines: 5 }, maxChars, false)
+      expect(result).toBe("No matches found for pattern 'nonexistent' (searched 21 lines).")
     })
 
     it('adds no note for a lone notice line', () => {
