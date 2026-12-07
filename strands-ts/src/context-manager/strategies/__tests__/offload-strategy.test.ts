@@ -1588,3 +1588,38 @@ describe('truncate whole messages', () => {
     expect(textsOf(messages)).toEqual(afterFirstPass)
   })
 })
+
+describe('message-level offload alternation repair on error', () => {
+  it('repairs alternation when a multi-run pass throws after removing an earlier run', async () => {
+    const large = 'x'.repeat(2500 * 4 + 100)
+    const u0 = text('user', large)
+    const a0 = text('assistant', 'short-0')
+    const u1 = text('user', large)
+    const a1 = text('assistant', 'short-1')
+    const u2 = text('user', large)
+    const a2 = text('assistant', 'short-2')
+    const u3 = text('user', large)
+    const messages = [u0, a0, u1, a1, u2, a2, u3]
+
+    const context = makeContext(messages)
+    const originalCountTokens = context.agent.model.countTokens.bind(context.agent.model)
+    let u1CountCalls = 0
+    vi.spyOn(context.agent.model, 'countTokens').mockImplementation(async (batch) => {
+      if (batch.length === 1 && batch[0] === u1 && ++u1CountCalls === 2) {
+        throw new Error('CountTokens throttled')
+      }
+      return originalCountTokens(batch)
+    })
+
+    await expect(Offload.drop('*').when({ blockThreshold: 2500 }).apply(context)).rejects.toThrow(
+      'CountTokens throttled'
+    )
+
+    // u2 was removed and its marker appended to a1 before u1 threw, leaving a1 and a2 adjacent;
+    // repairAlternation in finally must merge them so no consecutive same-role messages remain.
+    for (let index = 0; index < messages.length - 1; index++) {
+      expect(messages[index]!.role).not.toBe(messages[index + 1]!.role)
+    }
+    expect(messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user'])
+  })
+})
