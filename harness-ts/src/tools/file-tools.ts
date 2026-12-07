@@ -3,7 +3,8 @@
  *
  * Thin tools that route file access through the same `context.agent.sandbox` seam the SDK's file
  * editor uses, so they behave identically across host and container filesystems. They are
- * candidates to port into the core SDK later; keep them minimal and SDK-idiomatic.
+ * candidates to port into the core SDK later; keep them minimal and SDK-idiomatic. `write` and `edit`
+ * calls on the same file in the same sandbox run one at a time, so parallel edits of one file all apply.
  */
 
 import { posix, win32 } from 'node:path'
@@ -11,6 +12,8 @@ import { posix, win32 } from 'node:path'
 import { DocumentBlock, ImageBlock, tool } from '@strands-agents/sdk'
 import type { DocumentFormat, ImageFormat, ToolContext } from '@strands-agents/sdk'
 import { z } from 'zod'
+
+import { withFileLock } from './file-locks.js'
 
 const READ_DEFAULT_LIMIT = 2000
 
@@ -190,7 +193,8 @@ export const write = tool({
   callback: async (input, context) => {
     if (!context) throw new Error('Tool context is required for write.')
     validatePath(input.path)
-    await context.agent.sandbox.writeText(input.path, input.content)
+    const sandbox = context.agent.sandbox
+    await withFileLock(sandbox, input.path, () => sandbox.writeText(input.path, input.content))
     const lineCount = input.content === '' ? 0 : input.content.split('\n').length
     return `Wrote ${lineCount} lines to ${input.path}.`
   },
@@ -208,17 +212,19 @@ export const edit = tool({
     if (!context) throw new Error('Tool context is required for edit.')
     validatePath(input.path)
     const sandbox = context.agent.sandbox
-    const content = await sandbox.readText(input.path)
+    return withFileLock(sandbox, input.path, async () => {
+      const content = await sandbox.readText(input.path)
 
-    const occurrences = content.split(input.old_str).length - 1
-    if (occurrences === 0) {
-      throw new Error(`old_str did not appear verbatim in ${input.path}.`)
-    }
-    if (occurrences > 1) {
-      throw new Error(`old_str appears ${occurrences} times in ${input.path}; make it unique.`)
-    }
+      const occurrences = content.split(input.old_str).length - 1
+      if (occurrences === 0) {
+        throw new Error(`old_str did not appear verbatim in ${input.path}.`)
+      }
+      if (occurrences > 1) {
+        throw new Error(`old_str appears ${occurrences} times in ${input.path}; make it unique.`)
+      }
 
-    await sandbox.writeText(input.path, content.replace(input.old_str, input.new_str))
-    return `Edited ${input.path}.`
+      await sandbox.writeText(input.path, content.replace(input.old_str, input.new_str))
+      return `Edited ${input.path}.`
+    })
   },
 })

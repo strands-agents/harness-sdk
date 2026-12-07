@@ -6,9 +6,10 @@ use async_trait::async_trait;
 use serde_json::{Value, json};
 use strands::agent::DirectToolCallOptions;
 use strands::sandbox::{ExecuteOptions, ExecutionStream, FileInfo, Sandbox};
-use strands::testing::MockModel;
+use strands::testing::{MockModel, MockTurn};
 use strands::types::{
-    DocumentFormat, DocumentSource, ImageFormat, ImageSource, ToolResultBlock, ToolResultContent, ToolResultStatus,
+    ContentBlock, DocumentFormat, DocumentSource, ImageFormat, ImageSource, ToolResultBlock, ToolResultContent,
+    ToolResultStatus, ToolUseBlock,
 };
 use strands::{Agent, Tool};
 use tempfile::TempDir;
@@ -177,6 +178,83 @@ async fn edit_inserts_the_replacement_literally() {
     )
     .await;
     assert_eq!(std::fs::read_to_string(&file).unwrap(), "echo $$ $& $'\n");
+}
+
+/// Runs one model turn that calls `calls` (tool name and input) in parallel, and returns each
+/// call's result text.
+async fn run_parallel(calls: Vec<(&str, Value)>) -> Vec<String> {
+    let blocks = calls
+        .into_iter()
+        .enumerate()
+        .map(|(index, (name, input))| ContentBlock::ToolUse(ToolUseBlock::new(name, format!("call-{index}"), input)));
+    let model = MockModel::new()
+        .with_turn(MockTurn::content(blocks))
+        .with_turn(MockTurn::text("done"));
+    let mut agent = Agent::builder()
+        .model(model)
+        .tools(vec![write_tool(), edit_tool()])
+        .printer(false)
+        .build()
+        .unwrap();
+    agent.invoke("go").await.unwrap();
+    agent.messages()[2]
+        .content
+        .iter()
+        .filter_map(|block| match block {
+            ContentBlock::ToolResult(result) => Some(text(result)),
+            _ => None,
+        })
+        .collect()
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn applies_concurrent_edits_to_one_file_in_turn() {
+    for _ in 0..50 {
+        let dir = TempDir::new().unwrap();
+        let file = path(&dir, "f.txt");
+        std::fs::write(&file, "alpha\nbeta\n").unwrap();
+        let results = run_parallel(vec![
+            ("edit", json!({"path": file, "old_str": "alpha", "new_str": "ALPHA"})),
+            ("edit", json!({"path": file, "old_str": "beta", "new_str": "BETA"})),
+        ])
+        .await;
+        assert_eq!(results, [format!("Edited {file}."), format!("Edited {file}.")]);
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), "ALPHA\nBETA\n");
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn keeps_a_write_made_during_an_edit() {
+    for _ in 0..50 {
+        let dir = TempDir::new().unwrap();
+        let file = path(&dir, "f.txt");
+        std::fs::write(&file, "alpha\nbeta\n").unwrap();
+        run_parallel(vec![
+            ("edit", json!({"path": file, "old_str": "alpha", "new_str": "ALPHA"})),
+            ("write", json!({"path": file, "content": "alpha\nwritten\n"})),
+        ])
+        .await;
+        let content = std::fs::read_to_string(&file).unwrap();
+        assert!(
+            ["alpha\nwritten\n", "ALPHA\nwritten\n"].contains(&content.as_str()),
+            "{content}"
+        );
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn applies_an_edit_queued_behind_a_failing_one() {
+    let dir = TempDir::new().unwrap();
+    let file = path(&dir, "f.txt");
+    std::fs::write(&file, "alpha\nbeta\n").unwrap();
+    let results = run_parallel(vec![
+        ("edit", json!({"path": file, "old_str": "zeta", "new_str": "x"})),
+        ("edit", json!({"path": file, "old_str": "beta", "new_str": "BETA"})),
+    ])
+    .await;
+    assert!(results[0].contains("did not appear verbatim"), "{results:?}");
+    assert_eq!(results[1], format!("Edited {file}."));
+    assert_eq!(std::fs::read_to_string(&file).unwrap(), "alpha\nBETA\n");
 }
 
 #[tokio::test]

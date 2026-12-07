@@ -14,6 +14,7 @@
 
 pub mod bash;
 pub mod edit;
+mod file_locks;
 pub mod handoff_to_user;
 pub mod http_request;
 mod input;

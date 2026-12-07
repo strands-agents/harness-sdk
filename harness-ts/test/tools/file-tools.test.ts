@@ -1,5 +1,5 @@
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
-import { mkdtempSync, rmSync, writeFileSync } from 'node:fs'
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { DocumentBlock, ImageBlock } from '@strands-agents/sdk'
@@ -64,6 +64,43 @@ describe('read/write/edit', () => {
     const path = join(dir, 'f.txt')
     await write.invoke({ path, content: 'dup\ndup\n' }, ctx())
     await expect(edit.invoke({ path, old_str: 'dup', new_str: 'x' }, ctx())).rejects.toThrow('appears 2 times')
+  })
+
+  it('applies concurrent edits to one file in turn', async () => {
+    const path = join(dir, 'f.txt')
+    for (let run = 0; run < 50; run++) {
+      writeFileSync(path, 'alpha\nbeta\n')
+      const results = await Promise.all([
+        edit.invoke({ path, old_str: 'alpha', new_str: 'ALPHA' }, ctx()),
+        edit.invoke({ path, old_str: 'beta', new_str: 'BETA' }, ctx()),
+      ])
+      expect(results).toStrictEqual([`Edited ${path}.`, `Edited ${path}.`])
+      expect(readFileSync(path, 'utf-8')).toBe('ALPHA\nBETA\n')
+    }
+  })
+
+  it('keeps a write made during an edit', async () => {
+    const path = join(dir, 'f.txt')
+    for (let run = 0; run < 50; run++) {
+      writeFileSync(path, 'alpha\nbeta\n')
+      await Promise.all([
+        edit.invoke({ path, old_str: 'alpha', new_str: 'ALPHA' }, ctx()),
+        write.invoke({ path, content: 'alpha\nwritten\n' }, ctx()),
+      ])
+      expect(['alpha\nwritten\n', 'ALPHA\nwritten\n']).toContain(readFileSync(path, 'utf-8'))
+    }
+  })
+
+  it('applies an edit queued behind a failing one', async () => {
+    const path = join(dir, 'f.txt')
+    writeFileSync(path, 'alpha\nbeta\n')
+    const [missing, applied] = await Promise.allSettled([
+      edit.invoke({ path, old_str: 'zeta', new_str: 'x' }, ctx()),
+      edit.invoke({ path, old_str: 'beta', new_str: 'BETA' }, ctx()),
+    ])
+    expect(missing.status).toBe('rejected')
+    expect(applied).toStrictEqual({ status: 'fulfilled', value: `Edited ${path}.` })
+    expect(readFileSync(path, 'utf-8')).toBe('alpha\nBETA\n')
   })
 
   it('returns an ImageBlock for an image extension', async () => {
