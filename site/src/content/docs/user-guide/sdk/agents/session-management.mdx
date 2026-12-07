@@ -40,6 +40,11 @@ Beyond the built-in options, [third-party session managers](#third-party-session
 
 ### Single agent sessions
 
+With <Syntax py="SnapshotSessionManager" ts="SessionManager" rs="SessionManager" />,
+omitting the session ID creates a fresh UUID for each manager. To resume a conversation,
+reuse its session ID and trusted storage. Read the generated ID from the manager's
+<Syntax py="session_id" ts="sessionId" rs="session_id()" />.
+
 Create an agent with a session manager and use it:
 
 <Tabs>

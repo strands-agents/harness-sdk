@@ -10,7 +10,7 @@ import type { Plugin } from '../plugins/plugin.js'
 import type { LocalAgent } from '../types/agent.js'
 import { Archive } from '../context-manager/archive.js'
 import { AfterInvocationEvent, AfterModelCallEvent, InitializedEvent, MessageAddedEvent } from '../hooks/events.js'
-import { v7 as uuidV7 } from 'uuid'
+import { v4 as uuidV4, v7 as uuidV7 } from 'uuid'
 import { logger } from '../logging/logger.js'
 import type { MultiAgentPlugin, MultiAgent } from '../multiagent/index.js'
 import { MultiAgentState } from '../multiagent/state.js'
@@ -71,7 +71,7 @@ export interface SessionManagerConfig {
    * If no agent-level storage is available either, an error is thrown.
    */
   storage?: Storage | { snapshot: SnapshotStorage }
-  /** Unique session identifier. Defaults to `'default-session'`. */
+  /** Unique session identifier. Defaults to a fresh UUID. Pass an existing id to resume its session. */
   sessionId?: string
   /** When to save snapshot_latest. Default: `'invocation'` (after each agent invocation completes). See {@link SaveLatestStrategy} for details. */
   saveLatestOn?: SaveLatestStrategy
@@ -146,7 +146,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   }
 
   constructor(config: SessionManagerConfig) {
-    this._sessionId = validateIdentifier(config.sessionId ?? 'default-session')
+    this._sessionId = validateIdentifier(config.sessionId ?? uuidV4())
     this._configStorage = config.storage
     if (config.storage) {
       this._storage = { snapshot: this._resolveSnapshotStorage(config.storage) }

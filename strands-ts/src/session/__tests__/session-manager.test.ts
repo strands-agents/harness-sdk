@@ -105,6 +105,36 @@ describe('SessionManager', () => {
   })
 
   describe('constructor', () => {
+    it('starts a fresh session by default and resumes an explicit id', async () => {
+      const savedManager = new SessionManager({ sessionId: 'default-session', storage: { snapshot: storage } })
+      mockAgent.messages.push(MOCK_MESSAGE)
+      await savedManager.saveSnapshot({ target: mockAgent, isLatest: true })
+
+      const manager = new SessionManager({ storage: { snapshot: storage } })
+      const anotherManager = new SessionManager({ storage: { snapshot: storage } })
+      expect(manager.sessionId).not.toBe(anotherManager.sessionId)
+      const agent = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'new reply' }),
+        systemPrompt: 'current prompt',
+        sessionManager: manager,
+      })
+      await agent.initialize()
+      expect(agent.messages).toEqual([])
+      expect(agent.systemPrompt).toBe('current prompt')
+      await agent.invoke('new message')
+
+      const resumed = new Agent({
+        model: new MockMessageModel(),
+        sessionManager: new SessionManager({ sessionId: manager.sessionId, storage: { snapshot: storage } }),
+      })
+      await resumed.initialize()
+      expect(resumed.messages).toEqual(agent.messages)
+      expect(resumed.systemPrompt).toBe('current prompt')
+      const saved = createMockAgent()
+      await savedManager.restoreSnapshot({ target: saved })
+      expect(saved.messages).toEqual([MOCK_MESSAGE])
+    })
+
     it('defaults saveLatestOn to invocation', async () => {
       sessionManager = new SessionManager({ sessionId: 'test-default', storage: { snapshot: storage } })
 

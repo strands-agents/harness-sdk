@@ -148,12 +148,41 @@ async fn defaults_save_latest_on_to_invocation() {
 #[test]
 fn defaults_the_session_id_and_validates_it() {
     let manager = SessionManager::new(SessionManagerConfig::default()).unwrap();
-    assert_eq!(manager.session_id(), "default-session");
+    let another_manager = SessionManager::new(SessionManagerConfig::default()).unwrap();
+    assert_ne!(manager.session_id(), another_manager.session_id());
+    validate_identifier(manager.session_id()).unwrap();
     let error = SessionManager::builder().session_id("Bad Id").build().unwrap_err();
     assert_eq!(
         error.to_string(),
         "Identifier 'Bad Id' can only contain lowercase letters, numbers, hyphens, and underscores"
     );
+}
+
+#[tokio::test]
+async fn starts_a_fresh_session_by_default_and_resumes_an_explicit_id() {
+    let fixture = Fixture::new();
+    let saved_manager = fixture.manager("default-session", None);
+    let mut saved_agent = agent("agent");
+    saved_agent.load_snapshot(&test_snapshot()).unwrap();
+    saved_manager.save_snapshot(&saved_agent, true).await.unwrap();
+
+    let manager = SessionManager::builder().storage(fixture.root.clone()).build().unwrap();
+    let mut fresh_agent = agent("agent");
+    attach(&manager, &mut fresh_agent).await;
+    fire_initialized(&mut fresh_agent).await;
+    assert!(fresh_agent.messages().is_empty());
+    assert!(fresh_agent.system_prompt().is_none());
+    fresh_agent.messages_mut().push(Message::user("new message"));
+    manager.save_snapshot(&fresh_agent, true).await.unwrap();
+
+    let resumed_manager = fixture.manager(manager.session_id(), None);
+    let mut resumed = agent("agent");
+    attach(&resumed_manager, &mut resumed).await;
+    fire_initialized(&mut resumed).await;
+    assert_eq!(resumed.messages(), fresh_agent.messages());
+    let mut saved = agent("agent");
+    saved_manager.restore_snapshot(&mut saved, None).await.unwrap();
+    assert_eq!(saved.messages(), saved_agent.messages());
 }
 
 #[tokio::test]
