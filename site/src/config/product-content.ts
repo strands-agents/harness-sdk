@@ -2,6 +2,11 @@ import { formatDate, getPostsByTag } from '../util/blog'
 import { siteLink } from '../util/links'
 
 export const PRODUCT_CONTENT_PROJECTS = {
+  shell: {
+    label: 'Shell',
+    blogTag: 'Strands Shell',
+    accent: 'yellow',
+  },
   box: {
     label: 'Box',
     blogTag: 'Strands Box',

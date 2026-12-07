@@ -168,7 +168,8 @@ products:
     accent: yellow
     name: Strands Shell
     slug: "/shell"
-    href: /docs/user-guide/shell/
+    href: /shell/
+    docsHref: /docs/user-guide/shell/
     description: A virtual shell designed for AI agents to use safely.
     repository: https://github.com/strands-agents/shell
     languages:

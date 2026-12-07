@@ -45,6 +45,7 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
       'src/layouts/ProductLandingLayout.astro',
     ],
   },
+  productLanding('shell'),
   {
     slug: 'decider',
     pageFile: 'src/pages/decider.astro',

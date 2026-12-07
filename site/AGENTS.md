@@ -125,6 +125,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── decider/index.md.ts   # Machine-readable Decider landing endpoint
 │   │   ├── faq.astro             # Standalone FAQ page
 │   │   ├── faq/index.md.ts       # Machine-readable FAQ endpoint
+│   │   ├── shell.astro            # Standalone Strands Shell landing page
+│   │   ├── shell/index.md.ts      # Machine-readable Shell landing endpoint
 │   │   ├── harness.astro         # Standalone Strands harness landing page
 │   │   ├── harness/index.md.ts   # Machine-readable Harness landing endpoint
 │   │   ├── harness-sdk.astro     # Standalone Strands Harness SDK landing page
