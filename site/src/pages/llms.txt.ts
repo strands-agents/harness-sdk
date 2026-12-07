@@ -9,6 +9,7 @@ import { streamLabel } from '../config/changelog'
 import { BOX_LANDING_DESCRIPTION } from '../config/box-landing'
 import { DECIDER_LANDING_DESCRIPTION } from '../config/decider-landing'
 import { FAQ_DESCRIPTION } from '../config/faq'
+import { HARNESS_LANDINGS } from '../config/harness-landing'
 import { loadSidebarFromConfig, type StarlightSidebarItem } from '../sidebar'
 import path from 'node:path'
 
@@ -92,6 +93,9 @@ export function buildLlmsTxt(
   lines.push('')
   lines.push('## Product landing pages')
   lines.push('')
+  for (const [slug, page] of Object.entries(HARNESS_LANDINGS)) {
+    lines.push(linkLine(page.name, siteLink(`/${slug}/index.md`), page.description))
+  }
   lines.push(linkLine('Strands Box', siteLink('/box/index.md'), BOX_LANDING_DESCRIPTION))
   lines.push(linkLine('Strands Decider', siteLink('/decider/index.md'), DECIDER_LANDING_DESCRIPTION))
   lines.push('')
