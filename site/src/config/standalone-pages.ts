@@ -7,6 +7,23 @@ export interface IndexableStandalonePage {
   lastmodSources?: string[]
 }
 
+function productLanding(slug: string, extraSources: string[] = []): IndexableStandalonePage {
+  const pageFile = `src/pages/${slug}.astro`
+  return {
+    slug,
+    pageFile,
+    lastmodSources: [
+      pageFile,
+      `src/pages/${slug}/`,
+      `src/config/product-landings/${slug}.ts`,
+      ...extraSources,
+      'src/components/SingleExampleLanding.astro',
+      'src/components/ProductLanding.astro',
+      'src/layouts/ProductLandingLayout.astro',
+    ],
+  }
+}
+
 /**
  * Indexable Astro pages that do not belong to a content collection.
  *
@@ -55,7 +72,8 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
     lastmodSources: [
       'src/pages/harness.astro',
       'src/pages/harness/',
-      'src/components/HarnessLanding.astro',
+      'src/components/HarnessLandingPage.astro',
+      'src/components/ProductLanding.astro',
       'src/config/harness-landing.ts',
       'src/layouts/ProductLandingLayout.astro',
     ],
@@ -66,7 +84,8 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
     lastmodSources: [
       'src/pages/harness-sdk.astro',
       'src/pages/harness-sdk/',
-      'src/components/HarnessLanding.astro',
+      'src/components/HarnessLandingPage.astro',
+      'src/components/ProductLanding.astro',
       'src/config/harness-landing.ts',
       'src/layouts/ProductLandingLayout.astro',
     ],

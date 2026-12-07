@@ -2,32 +2,26 @@
 import arrow from '../assets/banner/arrow.svg?raw'
 import halftone from '../assets/banner/halftone.svg?url'
 import github from '../assets/nav/github.svg?raw'
-import { HARNESS_LANDINGS, type HarnessProduct } from '../config/harness-landing'
+import type { LandingPage } from '../config/product-landing'
 import { products } from '../config/navbar'
 import ProductLandingLayout from '../layouts/ProductLandingLayout.astro'
-import { highlightSdkExamples } from '../util/highlight-sdk-examples'
 import { pathWithBase } from '../util/links'
 import { productSchema } from '../util/structured-data'
-import InstallCommand from './InstallCommand.astro'
-import LanguageToggle from './LanguageToggle.astro'
 import NextSteps from './NextSteps.astro'
-import ProductContent from './ProductContent.astro'
-import ToolkitTerminal from './ToolkitTerminal.astro'
 
 interface Props {
-  project: HarnessProduct
+  slug: string
+  page: LandingPage
+  compactDescription?: boolean
 }
 
-const { project } = Astro.props
-const page = HARNESS_LANDINGS[project]
-const slug = `/${project}`
+const { slug: route, page, compactDescription = false } = Astro.props
+const slug = `/${route}`
 const product = products.find((entry) => entry.slug === slug)
 if (!product?.docsHref) throw new Error(`Missing product documentation path for ${slug}`)
 
-const { python, typescript, rust } = page.install
 const siteUrl = Astro.site?.origin || 'https://strandsagents.com'
 const title = `${page.name} | Strands Agents`
-const code = await highlightSdkExamples(page.examples)
 ---
 
 <ProductLandingLayout
@@ -39,24 +33,24 @@ const code = await highlightSdkExamples(page.examples)
   structuredData={[productSchema(product, siteUrl)]}
   footerTopShape={false}
 >
-  <div class="harness-landing" style={`--landing-accent: var(--card-accent-${product.accent})`}>
-    <section class="harness-hero" aria-labelledby="harness-hero-title">
-      <div class="harness-hero__art" aria-hidden="true" style={`--halftone-mask: url("${halftone}")`}></div>
-      <div class="harness-hero__content">
-        <p class="harness-hero__slug">{slug}</p>
-        <h1 id="harness-hero-title">{page.headline}</h1>
-        <p class:list={['harness-hero__description', { 'harness-hero__description--compact': project === 'harness' }]}>
+  <div class="product-landing" style={`--landing-accent: var(--card-accent-${product.accent})`}>
+    <section class="product-hero" aria-labelledby="product-hero-title">
+      <div class="product-hero__art" aria-hidden="true" style={`--halftone-mask: url("${halftone}")`}></div>
+      <div class="product-hero__content">
+        <p class="product-hero__slug">{slug}</p>
+        <h1 id="product-hero-title">{page.headline}</h1>
+        <p class:list={['product-hero__description', { 'product-hero__description--compact': compactDescription }]}>
           {page.description}
         </p>
-        <div class="harness-hero__actions">
-          <InstallCommand pip={python} npm={typescript} cargo={rust} copyAriaLabel={`Copy ${page.name} install command`} />
-          <div class="harness-hero__links">
+        <div class="product-hero__actions">
+          <slot name="install" />
+          <div class="product-hero__links">
             <a href={pathWithBase(page.quickstart)}>
               Quickstart
-              <span class="harness-arrow" aria-hidden="true" set:html={arrow} />
+              <span class="product-arrow" aria-hidden="true" set:html={arrow} />
             </a>
             <a href={product.repository} target="_blank" rel="noopener" aria-label={`View ${page.name} on GitHub`}>
-              <span class="harness-hero__github" aria-hidden="true" set:html={github} />
+              <span class="product-hero__github" aria-hidden="true" set:html={github} />
               GitHub
             </a>
           </div>
@@ -64,31 +58,31 @@ const code = await highlightSdkExamples(page.examples)
       </div>
     </section>
 
-    <section class="harness-overview" aria-labelledby="harness-overview-title">
-      <div class="harness-overview__example">
-        <div class="harness-overview__copy">
-          <LanguageToggle />
-          <h2 id="harness-overview-title">{page.exampleTitle}</h2>
+    <section class="product-overview" aria-labelledby="product-overview-title">
+      <div class="product-overview__example">
+        <div class="product-overview__copy">
+          <slot name="languages" />
+          <h2 id="product-overview-title">{page.exampleTitle}</h2>
           <p>{page.exampleDescription}</p>
-          <a class="harness-link" href={product.docsHref}>
+          <a class="product-link" href={product.docsHref}>
             Read the docs
-            <span class="harness-arrow" aria-hidden="true" set:html={arrow} />
+            <span class="product-arrow" aria-hidden="true" set:html={arrow} />
           </a>
         </div>
-        <ToolkitTerminal {...code} copyAriaLabel={`Copy the ${page.name} example`} />
+        <slot name="example" />
       </div>
 
-      <ul class="harness-overview__features" aria-label={`${page.name} capabilities`}>
+      <ul class="product-overview__features" aria-label={`${page.name} capabilities`}>
         {
           page.features.map((feature) => (
             <li>
-              <p class="harness-feature__label">{feature.category}</p>
-              <article class="harness-feature">
+              <p class="product-feature__label">{feature.category}</p>
+              <article class="product-feature">
                 <h3>{feature.title}</h3>
                 <p>{feature.description}</p>
-                <a class="harness-link" href={pathWithBase(feature.href)}>
+                <a class="product-link" href={pathWithBase(feature.href)}>
                   {feature.label}
-                  <span class="harness-arrow" aria-hidden="true" set:html={arrow} />
+                  <span class="product-arrow" aria-hidden="true" set:html={arrow} />
                 </a>
               </article>
             </li>
@@ -97,13 +91,13 @@ const code = await highlightSdkExamples(page.examples)
       </ul>
     </section>
 
-    <ProductContent {project} />
+    <slot name="content" />
   </div>
   <NextSteps title={`Start with ${page.name}`} ctas={page.nextSteps} />
 </ProductLandingLayout>
 
 <style>
-  .harness-landing {
+  .product-landing {
     --landing-button-fg: var(--strands-white);
     --accent-green: var(--landing-accent);
     --toggle-active-bg: var(--landing-accent);
@@ -111,11 +105,11 @@ const code = await highlightSdkExamples(page.examples)
     font-family: 'Space Grotesk', system-ui, sans-serif;
   }
 
-  :global([data-theme='dark']) .harness-landing {
+  :global([data-theme='dark']) .product-landing {
     --landing-button-fg: var(--strands-black);
   }
 
-  .harness-hero {
+  .product-hero {
     position: relative;
     isolation: isolate;
     overflow: hidden;
@@ -123,7 +117,7 @@ const code = await highlightSdkExamples(page.examples)
     text-align: center;
   }
 
-  .harness-hero__art {
+  .product-hero__art {
     position: absolute;
     z-index: -1;
     inset: 24px 0 0;
@@ -131,7 +125,7 @@ const code = await highlightSdkExamples(page.examples)
     pointer-events: none;
   }
 
-  .harness-hero__art::before {
+  .product-hero__art::before {
     position: absolute;
     top: 50%;
     left: 50%;
@@ -144,21 +138,21 @@ const code = await highlightSdkExamples(page.examples)
     content: '';
   }
 
-  .harness-hero__art::after {
+  .product-hero__art::after {
     position: absolute;
     inset: 0;
     background: linear-gradient(transparent, var(--bg));
     content: '';
   }
 
-  .harness-hero__slug {
+  .product-hero__slug {
     margin: 0 0 14px;
     color: var(--landing-accent);
     font: 700 14px / 1.2 var(--landing-mono);
     letter-spacing: 0.08em;
   }
 
-  .harness-hero h1 {
+  .product-hero h1 {
     max-width: 1040px;
     margin: 0 auto;
     font: 500 clamp(30px, 3.25vw, 52px) / 1.2 var(--landing-mono);
@@ -166,7 +160,7 @@ const code = await highlightSdkExamples(page.examples)
     text-wrap: balance;
   }
 
-  .harness-hero__description {
+  .product-hero__description {
     max-width: 620px;
     margin: 18px auto 0;
     color: var(--use-case-muted);
@@ -175,11 +169,11 @@ const code = await highlightSdkExamples(page.examples)
     text-wrap: balance;
   }
 
-  .harness-hero__description--compact {
+  .product-hero__description--compact {
     max-width: 440px;
   }
 
-  .harness-hero__actions {
+  .product-hero__actions {
     display: flex;
     flex-direction: column;
     align-items: center;
@@ -187,13 +181,13 @@ const code = await highlightSdkExamples(page.examples)
     margin-top: 28px;
   }
 
-  .harness-hero__links {
+  .product-hero__links {
     display: flex;
     gap: 8px;
     width: min(405px, 100%);
   }
 
-  .harness-hero__links a {
+  .product-hero__links a {
     display: flex;
     flex: 1;
     align-items: center;
@@ -209,63 +203,68 @@ const code = await highlightSdkExamples(page.examples)
     text-decoration: none;
   }
 
-  .harness-hero__links a:hover {
+  .product-hero__links a:hover {
     border-color: var(--landing-accent);
   }
 
-  .harness-hero__github,
-  .harness-arrow {
+  .product-hero__github,
+  .product-arrow {
     display: inline-flex;
     flex: none;
     width: 20px;
     height: 20px;
   }
 
-  .harness-arrow {
+  .product-arrow {
     width: 11px;
     height: 9px;
   }
 
-  .harness-hero__github :global(svg),
-  .harness-arrow :global(svg) {
+  .product-hero__github :global(svg),
+  .product-arrow :global(svg) {
     width: 100%;
     height: 100%;
   }
 
-  .harness-hero :global(.install) {
+  .product-hero :global(.install),
+  .product-hero :global(.command-pill) {
     min-width: min(405px, 100%);
     justify-content: space-between;
   }
 
-  .harness-hero :global(.install__text) {
+  .product-hero :global(.install__text),
+  .product-hero :global(.command-pill__command) {
     display: block;
     white-space: normal;
     overflow-wrap: anywhere;
   }
 
-  .harness-hero :global(.install__variant[aria-hidden='true']) {
+  .product-hero :global(.install__variant[aria-hidden='true']) {
     display: none;
   }
 
-  .harness-hero :global(.install__copy),
-  .harness-hero :global(.install__copy.is-copied) {
+  .product-hero :global(.install__copy),
+  .product-hero :global(.install__copy.is-copied),
+  .product-hero :global(.command-pill__copy),
+  .product-hero :global(.command-pill__copy.is-copied) {
     border-color: transparent;
     background: var(--landing-accent);
     color: var(--landing-button-fg);
     font-weight: 600;
   }
 
-  .harness-hero :global(.install__copy:hover) {
+  .product-hero :global(.install__copy:hover),
+  .product-hero :global(.command-pill__copy:hover) {
     opacity: 0.85;
   }
 
-  .harness-overview {
+  .product-overview {
     max-width: 1296px;
     margin: 0 auto;
     padding: 48px 48px 24px;
   }
 
-  .harness-overview__example {
+  .product-overview__example {
     display: grid;
     grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
     align-items: start;
@@ -276,20 +275,20 @@ const code = await highlightSdkExamples(page.examples)
     background: var(--card-bg);
   }
 
-  .harness-overview__copy {
+  .product-overview__copy {
     display: flex;
     flex-direction: column;
     align-items: flex-start;
     container-type: inline-size;
   }
 
-  .harness-overview__copy h2 {
+  .product-overview__copy h2 {
     margin: 0;
     color: var(--landing-accent);
     font: 700 clamp(21px, 2.3vw, 28px) / 1.25 var(--landing-mono);
   }
 
-  .harness-overview__copy p {
+  .product-overview__copy p {
     max-width: 42ch;
     margin: 12px 0 14px;
     color: var(--fg);
@@ -297,7 +296,7 @@ const code = await highlightSdkExamples(page.examples)
     line-height: 1.55;
   }
 
-  .harness-overview__copy :global(.language-toggle) {
+  .product-overview__copy :global(.language-toggle) {
     display: grid;
     grid-template-columns: repeat(3, minmax(0, 1fr));
     gap: 8px;
@@ -309,7 +308,7 @@ const code = await highlightSdkExamples(page.examples)
     background: transparent;
   }
 
-  .harness-overview__copy :global(.language-toggle .lang-option) {
+  .product-overview__copy :global(.language-toggle .lang-option) {
     gap: 6px;
     min-height: 42px;
     margin-bottom: -1px;
@@ -322,21 +321,21 @@ const code = await highlightSdkExamples(page.examples)
     font: 600 12px / 1.4 var(--landing-mono);
   }
 
-  .harness-overview__copy :global(.language-toggle .lang-option:is(:hover, [aria-checked='true'])) {
+  .product-overview__copy :global(.language-toggle .lang-option:is(:hover, [aria-checked='true'])) {
     color: var(--landing-accent);
   }
 
-  .harness-overview__copy :global(.language-toggle .lang-option[aria-checked='true']) {
+  .product-overview__copy :global(.language-toggle .lang-option[aria-checked='true']) {
     border-bottom-color: var(--landing-accent);
     filter: none;
   }
 
-  .harness-overview__copy :global(.lang-icon svg) {
+  .product-overview__copy :global(.lang-icon svg) {
     width: 14px;
     height: 14px;
   }
 
-  .harness-overview__copy :global(.lang-label) {
+  .product-overview__copy :global(.lang-label) {
     position: static;
     width: auto;
     height: auto;
@@ -344,23 +343,23 @@ const code = await highlightSdkExamples(page.examples)
   }
 
   @container (max-width: 340px) {
-    .harness-overview__copy :global(.language-toggle .lang-option) {
+    .product-overview__copy :global(.language-toggle .lang-option) {
       flex-direction: column;
       gap: 4px;
       padding: 6px 0;
     }
   }
 
-  .harness-overview__example :global([data-toolkit-terminal]) {
+  .product-overview__example :global([data-toolkit-terminal]) {
     align-self: center;
     color-scheme: light;
   }
 
-  :global(:root[data-theme='dark']) .harness-overview__example :global([data-toolkit-terminal]) {
+  :global(:root[data-theme='dark']) .product-overview__example :global([data-toolkit-terminal]) {
     color-scheme: dark;
   }
 
-  .harness-overview__features {
+  .product-overview__features {
     --gap: 20px;
     --connector-stem: 48px;
     --connector-branch: 28px;
@@ -375,40 +374,40 @@ const code = await highlightSdkExamples(page.examples)
     list-style: none;
   }
 
-  .harness-overview__features::before,
-  .harness-overview__features::after,
-  .harness-overview__features > li::before,
-  .harness-overview__features > li::after {
+  .product-overview__features::before,
+  .product-overview__features::after,
+  .product-overview__features > li::before,
+  .product-overview__features > li::after {
     position: absolute;
     opacity: 0.7;
     pointer-events: none;
     content: '';
   }
 
-  .harness-overview__features::before {
+  .product-overview__features::before {
     inset-inline: calc((100% - 2 * var(--gap)) / 6);
     top: var(--connector-stem);
     border-top: 1.5px dashed var(--fg);
   }
 
-  .harness-overview__features::after,
-  .harness-overview__features > li::before,
-  .harness-overview__features > li::after {
+  .product-overview__features::after,
+  .product-overview__features > li::before,
+  .product-overview__features > li::after {
     left: 50%;
     transform: translateX(-50%);
   }
 
-  .harness-overview__features::after,
-  .harness-overview__features > li::before {
+  .product-overview__features::after,
+  .product-overview__features > li::before {
     border-left: 1.5px dashed var(--fg);
   }
 
-  .harness-overview__features::after {
+  .product-overview__features::after {
     top: 0;
     height: var(--connector-stem);
   }
 
-  .harness-overview__features > li {
+  .product-overview__features > li {
     position: relative;
     display: flex;
     min-width: 0;
@@ -416,18 +415,18 @@ const code = await highlightSdkExamples(page.examples)
     gap: 16px;
   }
 
-  .harness-overview__features > li::before {
+  .product-overview__features > li::before {
     bottom: calc(100% + var(--connector-gap) + var(--connector-arrow));
     height: var(--connector-branch);
   }
 
-  .harness-overview__features > li::after {
+  .product-overview__features > li::after {
     bottom: calc(100% + var(--connector-gap));
     border-top: var(--connector-arrow) solid var(--fg);
     border-inline: 5px solid transparent;
   }
 
-  .harness-feature__label {
+  .product-feature__label {
     margin: 0;
     color: var(--landing-accent);
     font: 700 12px / 1.3 var(--landing-mono);
@@ -436,7 +435,7 @@ const code = await highlightSdkExamples(page.examples)
     text-transform: uppercase;
   }
 
-  .harness-feature {
+  .product-feature {
     display: flex;
     flex: 1;
     flex-direction: column;
@@ -448,19 +447,19 @@ const code = await highlightSdkExamples(page.examples)
     background: var(--card-bg);
   }
 
-  .harness-feature h3 {
+  .product-feature h3 {
     margin: 0;
     font: 700 17px / 1.35 var(--landing-mono);
   }
 
-  .harness-feature p {
+  .product-feature p {
     margin: 0 0 4px;
     color: var(--use-case-muted);
     font-size: 15px;
     line-height: 1.5;
   }
 
-  .harness-link {
+  .product-link {
     display: inline-flex;
     align-items: center;
     gap: 8px;
@@ -470,65 +469,65 @@ const code = await highlightSdkExamples(page.examples)
     text-decoration: none;
   }
 
-  .harness-link:hover {
+  .product-link:hover {
     text-decoration: underline;
     text-underline-offset: 3px;
   }
 
-  .harness-landing a:focus-visible,
-  .harness-landing :global(button:focus-visible) {
+  .product-landing a:focus-visible,
+  .product-landing :global(button:focus-visible) {
     outline: 2px solid var(--landing-accent);
     outline-offset: 3px;
   }
 
   @media (max-width: 767px) {
-    .harness-hero {
+    .product-hero {
       padding: 36px 16px 24px;
     }
 
-    .harness-hero h1 {
+    .product-hero h1 {
       font-size: clamp(26px, 7.4vw, 38px);
       font-weight: 600;
       letter-spacing: 0.02em;
     }
 
-    .harness-hero__description {
+    .product-hero__description {
       max-width: none;
       margin-top: 12px;
       text-wrap: wrap;
     }
 
-    .harness-hero__actions {
+    .product-hero__actions {
       margin-top: 22px;
     }
 
-    .harness-overview {
+    .product-overview {
       padding: 32px 16px 12px;
     }
 
-    .harness-overview__example,
-    .harness-overview__features {
+    .product-overview__example,
+    .product-overview__features {
       grid-template-columns: minmax(0, 1fr);
     }
 
-    .harness-overview__example,
-    .harness-feature {
+    .product-overview__example,
+    .product-feature {
       padding: 20px;
     }
 
-    .harness-overview__features {
+    .product-overview__features {
       gap: 20px;
       padding-top: 20px;
     }
 
-    .harness-overview__features > li {
+    .product-overview__features > li {
       gap: 12px;
     }
 
-    .harness-overview__features::before,
-    .harness-overview__features::after,
-    .harness-overview__features > li::before,
-    .harness-overview__features > li::after {
+    .product-overview__features::before,
+    .product-overview__features::after,
+    .product-overview__features > li::before,
+    .product-overview__features > li::after {
       display: none;
     }
   }

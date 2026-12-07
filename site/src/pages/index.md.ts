@@ -2,6 +2,7 @@ import type { APIRoute } from 'astro'
 import { BOX_LANDING_DESCRIPTION } from '../config/box-landing'
 import { DECIDER_LANDING_DESCRIPTION } from '../config/decider-landing'
 import { HARNESS_LANDINGS } from '../config/harness-landing'
+import { PRODUCT_LANDINGS } from '../config/product-landing'
 import { siteLink } from '@util/links'
 
 export const GET: APIRoute = () => {
@@ -17,6 +18,7 @@ export const GET: APIRoute = () => {
     ...Object.entries(HARNESS_LANDINGS).map(
       ([slug, page]) => `- [${page.name}](${siteLink(`/${slug}/index.md`)}): ${page.description}`
     ),
+    ...PRODUCT_LANDINGS.map((page) => `- [${page.name}](${siteLink(`/${page.slug}/index.md`)}): ${page.description}`),
     `- [Strands Box](${siteLink('/box/index.md')}): ${BOX_LANDING_DESCRIPTION}`,
     `- [Strands Decider](${siteLink('/decider/index.md')}): ${DECIDER_LANDING_DESCRIPTION}`,
     `- [Strands Stash](${siteLink('/docs/user-guide/stash/overview/index.md')}): Mount memory, knowledge bases, and tools as files that agents can browse when they need context.`,

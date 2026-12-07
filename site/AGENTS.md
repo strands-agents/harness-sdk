@@ -76,10 +76,12 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── CommandPill.astro     # Copyable command block for standalone product pages
 │   │   ├── CourseNotice.astro    # Course recording and example update notices
 │   │   ├── FaqAnswer.astro       # Shared renderer for structured FAQ answers
-│   │   ├── HarnessLanding.astro  # Shared landing page design for Harness and Harness SDK
+│   │   ├── HarnessLandingPage.astro  # Shared landing page design for Harness and Harness SDK
 │   │   ├── HomeFaq.astro         # Five-question homepage FAQ preview
 │   │   ├── ProductContent.astro  # Project-filtered video and blog cards for product pages
 │   │   ├── ProductContentPlaceholder.astro # Accent-aware fallback artwork for product article cards
+│   │   ├── ProductLanding.astro  # Shared hero, example layout, and capability cards
+│   │   ├── SingleExampleLanding.astro # Product landing page with one highlighted example
 │   │   ├── SiteHead.astro        # Shared metadata, scripts, and analytics for standalone pages
 │   │   ├── SocialMeta.astro      # Shared Open Graph and Twitter preview tags
 │   │   ├── box/                  # Sections of the standalone /box/ product landing page
@@ -89,6 +91,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── samples/              # Native Starlight page wrapper for generated sample guides
 │   │   └── ...
 │   ├── config/                   # Site, product landing, and standalone-page configuration
+│   │   └── product-landings/     # Copy, examples, and links for single-example product pages
 │   ├── content/                  # Content collections
 │   │   ├── announcements/        # Site-wide announcement banner entries (one YAML each, auto-expire after 14 days)
 │   │   ├── catalog/              # Community catalog entries (one YAML per integration, zod-validated)
