@@ -176,6 +176,7 @@ pub use invocation_context::{InvocationContext, InvocationContextUsage, InvokeLi
 pub use invocation_state::InvocationState;
 pub use invoke_args::InvokeArgs;
 pub use local_agent::LocalAgent;
+pub(crate) use printer::AgentPrinter;
 pub use result::AgentResult;
 pub use snapshot::{SnapshotField, SnapshotPreset, TakeSnapshotOptions};
 pub use stream::AgentStream;

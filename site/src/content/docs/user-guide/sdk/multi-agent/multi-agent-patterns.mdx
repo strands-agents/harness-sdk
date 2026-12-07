@@ -11,6 +11,7 @@ sourceLinks:
   - path: strands-ts/src/multiagent/graph.ts
   - path: strands-ts/src/multiagent/swarm.ts
   - path: strands-rs/strands/src/agent/agent_as_tool.rs
+  - path: strands-rs/strands/src/multiagent/graph.rs
 ---
 
 import { CardGrid, LinkCard } from '@astrojs/starlight/components'
@@ -189,7 +190,8 @@ branches continue.
 </Tab>
 <Tab label="Rust">
 
-Graph is not available.
+A failed node records `Status::Failed`, its downstream nodes do not run, and
+parallel branches continue.
 
 </Tab>
 </Tabs>
@@ -363,8 +365,17 @@ else:
 </Tab>
 <Tab label="Rust">
 
-Agents as tools and workflows in application code are available. The Graph and
-Swarm orchestrators used by this supervisor are not.
+The supervisor is a `Graph` with `.node_timeout()`, `.timeout()`, a
+`NodeCancelEvent` hook, and a `BeforeNodeCallEvent` approval gate. Each
+guardrail is described below. The example uses `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/multi-agent-patterns.rs:supervisor"
+```
 
 </Tab>
 </Tabs>
@@ -419,8 +430,23 @@ interrupts, plus its own node and execution timeouts.
 </Tab>
 <Tab label="Rust">
 
-Graph and Swarm are not available, so their orchestrator deadlines, node
-cancellation, approval gates, and handoff events are not available.
+- **Deadlines**: `.node_timeout(Duration)` bounds each agent node, and
+  `.timeout(Duration)` bounds the whole run. Either deadline makes `invoke()`
+  return an error once the in-flight node settles. Timeouts are cooperative, so
+  a tool or model call that ignores its cancel signal can run past the deadline.
+- **Cancellation with a recorded reason**: call `event.set_cancel(message)` to
+  skip the node and record that message. The node and run end
+  `Status::Cancelled`, and a `NodeCancelEvent` carries the message.
+- **Approval gate**: call `event.interrupt(InterruptParams::new(name))` on
+  `BeforeNodeCallEvent` to halt before the gated node. The run returns with
+  `Status::Interrupted`; answer each interrupt by ID and invoke the graph again
+  to resume.
+- **Handoff logging**: `BeforeNodeCallEvent` fires before every node, so one
+  callback can record each transition. To consume handoffs from the event
+  stream instead, match `MultiAgentStreamEvent::MultiAgentHandoff` in
+  `stream()` (see [Graph](./graph.md#streaming-events)).
+
+Swarm is not available.
 
 </Tab>
 </Tabs>
@@ -529,9 +555,40 @@ about.
 </Tab>
 <Tab label="Rust">
 
-Graph and Swarm shared state is not available. For agents used as tools, pass
-per-invocation application data through `InvokeOptions` and read it from
-`ToolContext`.
+A Graph passes per-invocation state to every node through the
+`invocation_state` field of `MultiAgentInvokeOptions`. `InvocationState` is a
+typed map that holds one value per type and is shared by reference, so one
+node's hooks and tools can read values written by a previous node. It is never
+serialized or shown to the model.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/multi-agent-patterns.rs:invocation_state_graph"
+```
+
+The `invocation_state` is forwarded to each node's agent, to tools through
+`ToolContext::invocation_state()`, and to the hook events of both the
+orchestrator and the individual agents.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/multi-agent-patterns.rs:invocation_state_tool"
+```
+
+Alongside `invocation_state`, the orchestrator's `MultiAgentState` exposes
+execution progress (`results`, `nodes()`, `steps`) and a `StateStore` (`app`)
+for custom shared data. Orchestrator hooks read it through `event.state()` and
+write it through `event.state_mut()`; edge conditions receive it as their
+argument.
+
+```rust
+--8<-- "user-guide/sdk/multi-agent/multi-agent-patterns.rs:multi_agent_state"
+```
+
+Use shared state for context and configuration that should not appear in
+prompts. Use each pattern's own data flow for data the model should reason
+about.
+
+Swarm is not available. For agents used as tools, pass per-invocation
+application data through `InvokeOptions` and read it from `ToolContext`.
 
 </Tab>
 </Tabs>

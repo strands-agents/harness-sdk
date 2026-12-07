@@ -521,3 +521,182 @@ mod reusable_hook {
     }
     // --8<-- [end:reusable_hook]
 }
+
+mod orchestrator_callback {
+    // --8<-- [start:orchestrator_callback]
+    use strands::Agent;
+    use strands::multiagent::{
+        AfterNodeCallEvent, BeforeNodeCallEvent, Graph, MultiAgent, MultiAgentInvokeOptions,
+    };
+
+    async fn run() -> strands::Result<()> {
+        let researcher = Agent::builder()
+            .id("researcher")
+            .system_prompt("You are a research specialist.")
+            .printer(false)
+            .build()?;
+        let writer = Agent::builder()
+            .id("writer")
+            .system_prompt("You are a writing specialist.")
+            .printer(false)
+            .build()?;
+
+        let graph = Graph::builder()
+            .nodes([researcher, writer])
+            .edge("researcher", "writer")
+            .build()?;
+
+        // Register individual callbacks on the orchestrator
+        graph.add_hook(|event: &mut BeforeNodeCallEvent<'_>| {
+            println!("Node {} starting", event.node_id());
+        });
+        graph.add_hook(|event: &mut AfterNodeCallEvent<'_>| {
+            println!("Node {} completed", event.node_id());
+        });
+
+        graph
+            .invoke(
+                "Write two sentences about tides.".into(),
+                MultiAgentInvokeOptions::default(),
+            )
+            .await?;
+        Ok(())
+    }
+    // --8<-- [end:orchestrator_callback]
+}
+
+mod conditional_node_execution {
+    // --8<-- [start:conditional_node_execution]
+    use strands::Agent;
+    use strands::multiagent::{BeforeNodeCallEvent, Graph, MultiAgent, MultiAgentInvokeOptions};
+
+    async fn run() -> strands::Result<()> {
+        let specialist = |id: &str, prompt: &str| {
+            Agent::builder()
+                .id(id)
+                .system_prompt(prompt)
+                .printer(false)
+                .build()
+        };
+        let researcher = specialist("researcher", "You are a research specialist.")?;
+        let writer = specialist("writer", "You are a writing specialist.")?;
+        let reviewer = specialist("reviewer", "You are a review specialist.")?;
+
+        let graph = Graph::builder()
+            .nodes([researcher, writer, reviewer])
+            .edges([("researcher", "writer"), ("writer", "reviewer")])
+            .build()?;
+
+        // Cancel specific nodes based on custom conditions
+        graph.add_hook(|event: &mut BeforeNodeCallEvent<'_>| {
+            if event.node_id() == "reviewer" {
+                // Cancel with a custom message
+                event.set_cancel("Skipping review for this run");
+            }
+        });
+
+        let result = graph
+            .invoke(
+                "Write two sentences about tides.".into(),
+                MultiAgentInvokeOptions::default(),
+            )
+            .await?;
+        // The reviewer node is Cancelled, so the run is too
+        println!("Status: {}", result.status);
+        Ok(())
+    }
+    // --8<-- [end:conditional_node_execution]
+}
+
+mod orchestrator_agnostic_design {
+    // --8<-- [start:orchestrator_agnostic_design]
+    use strands::multiagent::{BeforeNodeCallEvent, MultiAgent, MultiAgentPlugin};
+
+    struct UniversalMultiAgentPlugin;
+
+    #[strands::async_trait]
+    impl MultiAgentPlugin for UniversalMultiAgentPlugin {
+        fn name(&self) -> &str {
+            "universal-multi-agent"
+        }
+
+        async fn init_multi_agent(&self, orchestrator: &dyn MultiAgent) -> strands::Result<()> {
+            let orchestrator_id = orchestrator.id().to_owned();
+            orchestrator
+                .hook_registry()
+                .add_hook(move |event: &mut BeforeNodeCallEvent<'_>| {
+                    println!(
+                        "Executing node {} in {orchestrator_id} orchestrator",
+                        event.node_id()
+                    );
+                });
+            Ok(())
+        }
+    }
+    // --8<-- [end:orchestrator_agnostic_design]
+}
+
+mod layered_hooks {
+    // --8<-- [start:layered_hooks]
+    use strands::Agent;
+    use strands::agent::LocalAgent;
+    use strands::hooks::BeforeToolCallEvent;
+    use strands::multiagent::{BeforeNodeCallEvent, Graph, MultiAgent, MultiAgentPlugin};
+    use strands::plugins::Plugin;
+
+    // Agent-level hooks via plugins
+    struct AgentLoggingPlugin;
+
+    #[strands::async_trait]
+    impl Plugin for AgentLoggingPlugin {
+        fn name(&self) -> &str {
+            "agent-logging"
+        }
+
+        async fn init_agent(&self, agent: &mut LocalAgent) -> strands::Result<()> {
+            agent.add_hook(|event: &mut BeforeToolCallEvent| {
+                println!("Agent tool call: {}", event.tool_use().name);
+            });
+            Ok(())
+        }
+    }
+
+    // Orchestrator-level hooks via MultiAgentPlugin
+    struct OrchestratorLoggingPlugin;
+
+    #[strands::async_trait]
+    impl MultiAgentPlugin for OrchestratorLoggingPlugin {
+        fn name(&self) -> &str {
+            "orchestrator-logging"
+        }
+
+        async fn init_multi_agent(&self, orchestrator: &dyn MultiAgent) -> strands::Result<()> {
+            orchestrator
+                .hook_registry()
+                .add_hook(|event: &mut BeforeNodeCallEvent<'_>| {
+                    println!("Orchestrator node execution: {}", event.node_id());
+                });
+            Ok(())
+        }
+    }
+
+    fn graph() -> strands::Result<Graph> {
+        // Create agents with individual hooks
+        let agent1 = Agent::builder()
+            .id("agent1")
+            .plugins([AgentLoggingPlugin])
+            .build()?;
+        let agent2 = Agent::builder()
+            .id("agent2")
+            .plugins([AgentLoggingPlugin])
+            .build()?;
+
+        // Create orchestrator with multi-agent hooks
+        Graph::builder()
+            .nodes([agent1, agent2])
+            .edge("agent1", "agent2")
+            .plugin(OrchestratorLoggingPlugin)
+            .build()
+    }
+    // --8<-- [end:layered_hooks]
+}

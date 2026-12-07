@@ -1,11 +1,13 @@
 //! Spans and local execution traces.
 //!
 //! Spans are `tracing` spans (`invoke_agent <name>` through the `otel.name` field,
-//! `execute_agent_loop_cycle`, `chat`, `execute_tool <tool>`) with fields named after their
+//! `execute_agent_loop_cycle`, `chat`, `execute_tool <tool>`, and for orchestrators
+//! `invoke_<type> <id>` and `node <id>`) with fields named after their
 //! attributes, so `tracing-opentelemetry` exports the span names and attributes the other Strands
 //! SDKs export. The [`AgentTrace`] tree is collected whether or not anything records the spans.
 
 mod memory;
+mod multiagent;
 mod parts;
 
 use std::collections::BTreeMap;
@@ -20,6 +22,9 @@ pub(crate) use self::memory::{
     AgentSpanContext, EndMemoryAddSpanOptions, EndMemoryExtractSpanOptions, EndMemoryInjectSpanOptions,
     EndMemorySearchSpanOptions, StartMemoryAddSpanOptions, StartMemoryExtractSpanOptions, StartMemoryInjectSpanOptions,
     StartMemorySearchSpanOptions,
+};
+pub(crate) use self::multiagent::{
+    EndMultiAgentSpanOptions, EndNodeSpanOptions, StartMultiAgentSpanOptions, StartNodeSpanOptions,
 };
 use self::parts::{
     event_name_for_message, message_text, otel_messages, otel_parts, stable_parts, system_prompt_otel_parts,

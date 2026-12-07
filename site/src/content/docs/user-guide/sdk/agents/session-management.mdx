@@ -168,8 +168,18 @@ Swarm works the same way:
 </Tab>
 <Tab label="Rust">
 
-Graph and Swarm are not available. Attach `SessionManager` to each single agent
-that needs persistent state.
+:::caution
+Agents inside a multi-agent system must not have their own session manager: only the orchestrator should have one. The orchestrator captures and restores each agent node's state on every execution, so an agent-level session manager would conflict with the orchestrator's persistence.
+:::
+
+Pass a `SessionManager` to `Graph::builder().session_manager()`. It needs a
+storage backend:
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:multi_agent_graph_session"
+```
+
+Swarm is not available.
 
 </Tab>
 </Tabs>
@@ -395,7 +405,16 @@ See [Basic Usage](#basic-usage) for configuration examples.
 </Tab>
 <Tab label="Rust">
 
-Graph and Swarm session events are not available.
+- **Before Multi-Agent Invocation**: Restores orchestrator state from `snapshot_latest` on
+  the first invocation.
+- **After Node Call** (`MultiAgentSaveLatestStrategy::Node`, default): Saves after each
+  node and again when the invocation ends.
+- **After Multi-Agent Invocation** (`MultiAgentSaveLatestStrategy::Invocation`): Saves only
+  when the full invocation ends.
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:multi_agent_save_latest_strategy"
+```
 
 </Tab>
 </Tabs>

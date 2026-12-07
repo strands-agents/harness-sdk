@@ -2,13 +2,14 @@
 title: Interrupts in Multi-Agent Systems
 tags: [event-loop, hooks, multi-agent, error-handling]
 description: "Pause swarm and graph orchestration for human approval or input. Raise and resume interrupts across multi-agent systems with the same interfaces as single agents."
-unsupportedLanguages: Rust
 sourceLinks:
   - path: strands-py/src/strands/agent/_agent_as_tool.py
   - path: strands-py/src/strands/multiagent/swarm.py
   - path: strands-py/src/strands/multiagent/graph.py
   - path: strands-py/src/strands/hooks/events.py
   - path: strands-ts/src/multiagent/events.ts
+  - path: strands-rs/strands/src/multiagent/events.rs
+  - path: strands-rs/strands/src/multiagent/graph.rs
 ---
 
 Interrupts work across multi-agent orchestration, so you can pause a swarm or graph for human approval or input the same way you pause a single agent. Raise an interrupt from a `BeforeNodeCallEvent` hook that runs before each node, or from within the nodes themselves. Session management works here too, so you can persist an interrupted multi-agent run and resume it later.
@@ -83,6 +84,11 @@ print(f"MESSAGE: {json.dumps(result.results['cleanup'].result.message, indent=2)
 --8<-- "user-guide/sdk/interrupts-multi-agent.ts:multiagent_swarm"
 ```
 </Tab>
+<Tab label="Rust">
+
+Swarm is not available.
+
+</Tab>
 </Tabs>
 
 Swarms also support interrupts raised from within the nodes themselves, following any of the [single-agent interrupt patterns](./interrupts.md).
@@ -114,6 +120,11 @@ Swarms also support interrupts raised from within the nodes themselves, followin
     - `result.interrupts`: array of `Interrupt` objects, each with `name`, `reason`, and a unique `id`. Each interrupt's `source` field is `'multiagent-hook'` when raised from `BeforeNodeCallEvent`.
 - `InterruptResponseContent`: content block type for resuming from an interrupt
     - Pass an array of these to `swarm.invoke()` to resume. The orchestrator routes each response to the node that raised the matching interrupt.
+</Tab>
+<Tab label="Rust">
+
+Swarm is not available.
+
 </Tab>
 </Tabs>
 
@@ -195,6 +206,21 @@ print(f"MESSAGE: {json.dumps(result.results['cleanup'].result.message, indent=2)
 --8<-- "user-guide/sdk/interrupts-multi-agent.ts:multiagent_graph"
 ```
 </Tab>
+<Tab label="Rust">
+
+Register the approval gate with `graph.add_hook` on `BeforeNodeCallEvent`, and
+resume by invoking the same graph with the interrupt responses. The example
+uses `serde_json` directly:
+
+```bash
+cargo add serde_json
+```
+
+```rust
+--8<-- "user-guide/sdk/interrupts-multi-agent.rs:multiagent_graph"
+```
+
+</Tab>
 </Tabs>
 
 Graphs also support interrupts raised from within the nodes themselves, following any of the [single-agent interrupt patterns](./interrupts.md).
@@ -226,6 +252,19 @@ Graphs also support interrupts raised from within the nodes themselves, followin
     - `result.interrupts`: array of `Interrupt` objects, each with `name`, `reason`, and a unique `id`. Each interrupt's `source` field is `'multiagent-hook'` when raised from `BeforeNodeCallEvent`.
 - `InterruptResponseContent`: content block type for resuming from an interrupt
     - Pass an array of these to `graph.invoke()` to resume. The orchestrator routes each response to the node that raised the matching interrupt; concurrent nodes already in flight run to completion.
+</Tab>
+<Tab label="Rust">
+
+- `BeforeNodeCallEvent`: orchestrator hook event that exposes the ability to interrupt before a node runs
+    - `event.interrupt(InterruptParams::new(name).with_reason(reason))`: halts the orchestrator. `name` is a string identifier and `reason` is an optional JSON value providing context for why the interrupt was raised. It returns `Ok(response)` once the run resumes with a response, and `Err(InterruptError)` until then.
+    - The `name` must be unique across all interrupt calls configured on the same event. In the example above, we demonstrate using a namespace prefix for the interrupt call. This is particularly helpful if you plan to vend your hooks to other users.
+    - `event.set_cancel(...)`: cancel node execution based on the interrupt response. Pass `true` for a default message or a custom cancellation message string.
+- `MultiAgentResult`: returned by `invoke()` and the final event of `stream()`, contains interrupt information when the orchestrator pauses
+    - `result.status`: check if the graph stopped due to `Status::Interrupted`
+    - `result.interrupts`: the `Interrupt` values, each with `name`, `reason`, and a unique `id`. Each interrupt's `source` is `InterruptSource::MultiagentHook` when raised from `BeforeNodeCallEvent`.
+- `InterruptResponse`: resumes from an interrupt
+    - Convert a `Vec<InterruptResponse>` into the input with `.into()` and pass it to `graph.invoke()` to resume the same graph instance. The orchestrator routes each response to the node that raised the matching interrupt; concurrent nodes already in flight run to completion.
+    - When a node interrupts while other ready nodes wait for a `max_concurrency` slot, the run ends `Status::Interrupted` and those nodes stay `Status::Pending` until the run resumes.
 </Tab>
 </Tabs>
 
