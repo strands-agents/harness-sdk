@@ -13,6 +13,8 @@ describe('getContextWindowLimit', () => {
     // Bedrock Amazon Nova
     expect(getContextWindowLimit('amazon.nova-pro-v1:0')).toBe(300_000)
     expect(getContextWindowLimit('amazon.nova-micro-v1:0')).toBe(128_000)
+    expect(getContextWindowLimit('amazon.ergo-1.0')).toBe(1_048_568)
+    expect(getContextWindowLimit('us.amazon.ergo-1.0')).toBe(1_048_568)
     // Bedrock Z.AI (GLM-5.3 resolves to its 1M window, not the 200K default: #5300)
     expect(getContextWindowLimit('zai.glm-4.7')).toBe(203_000)
     expect(getContextWindowLimit('zai.glm-4.7-flash')).toBe(203_000)
@@ -114,6 +116,8 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('openai.gpt-5.6-luna')).toBe(1_050_000)
     expect(getContextWindowLimit('openai.gpt-5.6-cyber')).toBe(1_050_000)
     expect(getContextWindowLimit('openai.gpt-daybreak-blue-5.6-sol')).toBe(1_050_000)
+    expect(getContextWindowLimit('openai.gpt-daybreak-blue-6-sol')).toBe(1_050_000)
+    expect(getContextWindowLimit('us.openai.gpt-daybreak-blue-6-luna')).toBe(1_050_000)
     expect(getContextWindowLimit('openai.gpt-5.5')).toBe(1_050_000)
     expect(getContextWindowLimit('openai.gpt-5.4')).toBe(1_050_000)
     expect(getContextWindowLimit('us.openai.gpt-5.5')).toBe(1_050_000)

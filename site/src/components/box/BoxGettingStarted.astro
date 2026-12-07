@@ -32,17 +32,13 @@ const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
 })
 ---
 
-<section class="box-start" aria-labelledby="box-start-title">
+<section class="box-start" aria-labelledby="box-start-product">
   <div class="box-start__inner">
-    <header class="box-start__header">
-      <h2 id="box-start-title">Run the agent you already use in a sandbox</h2>
-    </header>
-
     <div class="box-start__body" data-box-agent-selector>
       <div class="box-start__experience">
         <div class="box-start__overview">
           <div class="box-start__copy">
-            <h3 class="box-start__product">/box</h3>
+            <h2 id="box-start-product" class="box-start__product">/box</h2>
             <p class="box-start__summary">{BOX_OVERVIEW_DESCRIPTION}</p>
             <div class="box-start__launcher">
               <nav class="box-start__agent-tabs" aria-label="Choose an agent" data-box-agent-tablist>
@@ -259,20 +255,6 @@ const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
     --box-connector-right: calc(25% - 12px);
   }
 
-  .box-start__header {
-    margin-bottom: 18px;
-  }
-
-  .box-start__header h2 {
-    margin: 0;
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
-    font-size: 20px;
-    font-weight: 700;
-    letter-spacing: normal;
-    line-height: 1.3;
-    text-align: center;
-  }
-
   .box-start__experience {
     overflow: hidden;
     border: 1px solid var(--card-border);
@@ -468,7 +450,11 @@ const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
     color: var(--box-purple);
   }
 
-  .box-start__body[data-enhanced='true'] .box-start__agent-tabs a[aria-selected='false'] {
+  /* Skip hovered and focused tabs so the :hover and :focus-visible rules above
+     still apply; this selector outranks them. */
+  .box-start__body[data-enhanced='true']
+    .box-start__agent-tabs
+    a[aria-selected='false']:not(:hover, :focus-visible) {
     border-bottom-color: var(--use-case-muted);
     color: var(--use-case-muted);
   }
@@ -628,6 +614,21 @@ const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
 
   .box-start__body[data-capabilities-enhanced='true'] .box-start__capability-compact {
     cursor: pointer;
+  }
+
+  /* Tint the border while the tile or code button is hovered or the code
+     button has keyboard focus, so the card reads as something that opens. */
+  .box-start__body[data-capabilities-enhanced='true']
+    .box-start__capability:not(.is-open):has(
+      .box-start__capability-compact:hover,
+      .box-start__capability-toggle:hover,
+      .box-start__capability-toggle:focus-visible
+    ) {
+    border-color: var(--box-purple);
+  }
+
+  .box-start__capability-toggle:hover {
+    opacity: 0.8;
   }
 
   .box-start__capability-label {
@@ -879,10 +880,6 @@ const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
   @media (max-width: 767px) {
     .box-start {
       padding: 48px 19px;
-    }
-
-    .box-start__header h2 {
-      font-size: 18px;
     }
 
     .box-start__overview {

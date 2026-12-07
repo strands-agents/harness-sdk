@@ -8,13 +8,17 @@ import {
   BOX_BOUNDARY_PANELS,
   BOX_CAPABILITIES,
   BOX_EXAMPLE_BOUNDARY,
+  BOX_HERO_DESCRIPTION,
+  BOX_HERO_TITLE,
   BOX_INSTALL_COMMAND,
   BOX_LANDING_DESCRIPTION,
   BOX_LANDING_TITLE,
   BOX_LINKS,
+  BOX_RELEASE_STATUS,
   BOX_REPOSITORY_URL,
   buildBoxLandingMarkdown,
 } from '../src/config/box-landing'
+import { getProductContent } from '../src/config/product-content'
 
 function configuredPathWithBase(value: string): string {
   const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -51,9 +55,30 @@ describe('Box landing page', () => {
     expect(main?.getAttribute('data-pagefind-body')).not.toBeNull()
     expect(headings[0]?.tagName).toBe('H1')
     expect(main?.querySelectorAll('h1')).toHaveLength(1)
-    expect(main?.querySelector('h1')?.text.replace(/\s+/g, ' ').trim()).toBe('Put your agent in a box.')
+    expect(main?.querySelector('h1')?.text.replace(/\s+/g, ' ').trim()).toBe(BOX_HERO_TITLE)
+    expect(main?.querySelector('.box-hero__subtitle')?.text.replace(/\s+/g, ' ').trim()).toBe(BOX_HERO_DESCRIPTION)
+    expect(main?.querySelector('#box-start-title')).toBeNull()
+    expect(main?.querySelector('#box-start-product')?.tagName).toBe('H2')
+    expect(main?.querySelector('#box-start-product')?.text.trim()).toBe('/box')
+    expect(main?.querySelector('.box-hero__install-title')).toBeNull()
     expect(page.querySelector('.sidebar')).toBeNull()
     expect(page.querySelector('starlight-menu-button')).toBeNull()
+  })
+
+  it('makes the install command the primary hero action', () => {
+    const actions = page.querySelector('.box-hero__actions')
+    const markup = actions?.innerHTML ?? ''
+    const commandIndex = markup.indexOf('data-command-pill')
+    const linksIndex = markup.indexOf('box-hero__links')
+
+    expect(commandIndex).toBeGreaterThanOrEqual(0)
+    expect(linksIndex).toBeGreaterThan(commandIndex)
+    expect(actions?.querySelector('[data-command-pill]')?.getAttribute('data-command')).toBe(BOX_INSTALL_COMMAND)
+    expect(actions?.querySelector('[data-command-copy]')?.getAttribute('aria-label')).toBe(
+      'Copy the Box install command'
+    )
+    expect(actions?.querySelector('.box-hero__link--primary')).toBeNull()
+    expect(actions?.querySelector('.box-hero__meta')?.text).not.toContain(BOX_RELEASE_STATUS)
   })
 
   it('wires the agent selector and capability examples accessibly', () => {
@@ -101,7 +126,10 @@ describe('Box landing page', () => {
       ...BOX_AGENT_EXAMPLES.map((example) => example.href),
     ].filter((href) => href.startsWith('http'))
 
-    expect(BOX_INSTALL_COMMAND).toContain('raw.githubusercontent.com/strands-agents/box/main/install.sh')
+    expect(BOX_INSTALL_COMMAND).toBe(
+      'curl -fsSL https://raw.githubusercontent.com/strands-agents/box/main/install.sh | sh'
+    )
+    expect(BOX_INSTALL_COMMAND).not.toContain('BOX_VERSION')
 
     for (const href of configuredExternalLinks) {
       expect(() => new URL(href)).not.toThrow()
@@ -152,10 +180,36 @@ describe('Box landing page', () => {
     })
   })
 
-  it('publishes the configured product story as Markdown', () => {
+  it('publishes the configured product story as Markdown', async () => {
     const markdown = readFileSync(new URL('../dist/box/index.md', import.meta.url), 'utf8')
+    const content = await getProductContent('box')
 
-    expect(markdown).toBe(buildBoxLandingMarkdown())
+    expect(markdown).toBe(buildBoxLandingMarkdown(1, content))
     expect(markdown).not.toContain('staging-')
+  })
+
+  it('renders content filtered to Box', async () => {
+    const content = await getProductContent('box')
+    const section = page.querySelector('[data-product-content="box"]')
+    const links = section?.querySelectorAll('[data-product-content-link]') ?? []
+
+    expect(section).not.toBeNull()
+    expect(section?.querySelector('h2')?.text.trim()).toBe('Box content')
+    expect(section?.querySelector('h2')?.getAttribute('class')).toContain('product-content__visually-hidden')
+    expect(section?.querySelector('[data-product-content-label]')?.text.trim()).toBe('Watch and read')
+    expect(links).toHaveLength(content.length)
+    expect(section?.querySelectorAll('[data-product-content-placeholder]')).toHaveLength(
+      content.filter((item) => item.kind === 'article' && !item.image).length
+    )
+
+    for (const item of content) {
+      const link = section?.querySelector(`[data-product-content-link="${item.id}"]`)
+
+      expect(link?.getAttribute('href')).toBe(configuredHref(item.href))
+      expect(link?.text).toContain(item.title)
+      expect(link?.closest('[data-content-kind]')?.getAttribute('data-content-kind')).toBe(item.kind)
+      expect(link?.getAttribute('target')).toBe(item.external ? '_blank' : undefined)
+      expect(link?.getAttribute('rel')).toBe(item.external ? 'noopener' : undefined)
+    }
   })
 })
