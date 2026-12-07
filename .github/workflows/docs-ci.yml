@@ -79,9 +79,12 @@ jobs:
       - name: Typecheck snippets
         run: npm run typecheck:snippets
 
+      - name: Check homepage Python example syntax
+        run: python -m py_compile src/content/docs/user-guide/harness/homepage-*.py
+
       - name: Run the Evals landing example
         run: |
-          python -m pip install strands-agents-evals
+          python -m pip install strands-agents-evals==1.13.2
           python src/content/docs/user-guide/evals-sdk/landing-example.py
 
       - name: Test
