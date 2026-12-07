@@ -123,6 +123,18 @@ async def test_call_tool_async_retries_once_after_mid_call_drop(mock_transport, 
     client.stop(None, None, None)
 
 
+def test_typescript_server_session_not_found_triggers_reconnect(mock_transport, mock_session):
+    """TypeScript SDK servers answer a forgotten session with a 404 carrying -32001 'Session not found'."""
+    mock_session.call_tool.side_effect = [make_mcp_error(-32001, "Session not found"), _ok_result("retried")]
+
+    with MCPClient(mock_transport["transport_callable"], auto_reconnect=True) as client:
+        result = _call(client)
+
+    assert result == _success(text="retried")
+    assert mock_session.call_tool.call_count == 2
+    assert mock_transport["transport_callable"].call_count == 2
+
+
 def test_session_terminated_error_triggers_reconnect(mock_transport, mock_session):
     """A live transport whose server forgot the session (404 -> 'Session terminated') is rebuilt."""
     mock_session.call_tool.side_effect = [make_mcp_error(-32600, "Session terminated"), _ok_result("retried")]
@@ -677,6 +689,7 @@ def test_unstarted_wrapper_closes_its_coroutine(mock_transport, mock_session, mo
     [
         (make_mcp_error(-32000, "Connection closed"), True),
         (make_mcp_error(-32600, "Session terminated"), True),
+        (make_mcp_error(-32001, "Session not found"), True),
         (MCPClientInitializationError("the client session was not initialized"), True),
         (make_mcp_error(-32001, "Request timed out"), False),
         (make_mcp_error(-32000, "tool failed"), False),

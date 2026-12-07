@@ -928,6 +928,8 @@ mod tests {
             ("openai.gpt-5.6-luna", 1_050_000),
             ("openai.gpt-5.6-cyber", 1_050_000),
             ("openai.gpt-daybreak-blue-5.6-sol", 1_050_000),
+            ("openai.gpt-daybreak-blue-6-sol", 1_050_000),
+            ("us.openai.gpt-daybreak-blue-6-luna", 1_050_000),
             ("openai.gpt-5.5", 1_050_000),
             ("openai.gpt-5.4", 1_050_000),
             ("us.openai.gpt-5.5", 1_050_000),
