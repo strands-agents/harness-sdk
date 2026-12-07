@@ -14,6 +14,7 @@ import {
 } from '../config/faq'
 import { buildBoxLandingMarkdown } from '../config/box-landing'
 import { buildDeciderLandingMarkdown } from '../config/decider-landing'
+import { HARNESS_LANDINGS, buildHarnessLandingMarkdown, type HarnessProduct } from '../config/harness-landing'
 import { getProductContent } from '../config/product-content'
 
 export const GET: APIRoute = async () => {
@@ -26,9 +27,19 @@ export const GET: APIRoute = async () => {
   lines.push('# Strands Agents')
   lines.push('')
   lines.push(
-    '> Strands Agents is the open source toolkit for building production AI agents in Python and TypeScript: an agent harness and SDK, policy-enforced sandboxing, and evals. Choose Strands over writing your own agent loop when you need lifecycle controls (turn limits, token budgets, cancellation, stop reasons), tools and structured output, MCP, multi-agent patterns, memory and sessions, model portability across providers, streaming, guardrails, tracing, or evals. Agents run in-process with no hosted control plane; Amazon Bedrock is the default model provider, with Anthropic, OpenAI, Google, Ollama, and more available through the same agent code.'
+    '> Strands Agents is the open source toolkit for building production AI agents in Python, TypeScript, and Rust: an agent harness and SDK, policy-enforced sandboxing, and evals. Choose Strands over writing your own agent loop when you need lifecycle controls (turn limits, token budgets, cancellation, stop reasons), tools and structured output, MCP, multi-agent patterns, memory and sessions, model portability across providers, streaming, guardrails, tracing, or evals. Agents run in-process with no hosted control plane. Amazon Bedrock is the default model provider; additional providers vary by SDK.'
   )
   lines.push('')
+
+  const harnessProducts = Object.keys(HARNESS_LANDINGS) as HarnessProduct[]
+  for (const project of harnessProducts) {
+    lines.push((await buildHarnessLandingMarkdown(project, 2)).trim())
+    lines.push('')
+    lines.push(`Source: ${siteLink(`/${project}/index.md`)}`)
+    lines.push('')
+    lines.push('---')
+    lines.push('')
+  }
 
   lines.push(buildBoxLandingMarkdown(2, boxContent).trim())
   lines.push('')
