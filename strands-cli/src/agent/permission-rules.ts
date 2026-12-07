@@ -165,7 +165,8 @@ function toolPatterns(rules: readonly string[], toolName: string): { whole: bool
 }
 
 function subjectAllowed(subject: PermissionSubject, patterns: readonly string[], workspace: string): boolean {
-  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern, workspace))
+  if (subject.kind === 'path') return patterns.some((pattern) => pathMatches(subject.path, resolve(workspace, pattern)))
+  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern))
   if (patterns.includes(subject.command)) return true
   // Prefix rules cover a compound command only when every part is covered and nothing is hidden in substitutions.
   const parsed = parseShell(subject.command)
@@ -176,31 +177,32 @@ function subjectAllowed(subject: PermissionSubject, patterns: readonly string[],
   )
 }
 
+// Deny patterns follow symlinks like the call path (e.g. macOS /tmp); allow patterns don't, so a link can't widen them.
 function subjectDenied(subject: PermissionSubject, pattern: string, workspace: string): boolean {
-  if (subject.kind !== 'command') return subjectMatches(subject, pattern, workspace)
+  if (subject.kind === 'path') return pathMatches(subject.path, canonicalPattern(resolve(workspace, pattern)))
+  if (subject.kind !== 'command') return subjectMatches(subject, pattern)
   return (
     subject.command === pattern ||
     parseShell(subject.command).segments.some((words) => commandWordsMatch(words, pattern))
   )
 }
 
-function subjectMatches(
-  subject: Exclude<PermissionSubject, { kind: 'command' }>,
-  pattern: string,
-  workspace: string
-): boolean {
+function subjectMatches(subject: Extract<PermissionSubject, { kind: 'action' | 'url' }>, pattern: string): boolean {
   if (subject.kind === 'action') return subject.action === pattern
-  if (subject.kind === 'path') return pathMatches(subject.path, pattern, workspace)
   if (pattern.includes('://')) return exactUrlMatches(subject.href, pattern)
   return prefixMatches(subject.key, pattern, '/')
 }
 
-// Patterns are resolved like the call's path, so relative and symlinked (e.g. macOS /tmp) patterns match.
-function pathMatches(path: string, pattern: string, workspace: string): boolean {
-  const suffix = `${sep}${WILDCARD}`
-  if (!pattern.endsWith(suffix)) return path === canonicalPath(resolve(workspace, pattern))
-  const base = canonicalPath(resolve(workspace, pattern.slice(0, -suffix.length)))
-  return path === base || path.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)
+function canonicalPattern(pattern: string): string {
+  return pattern.endsWith(`${sep}${WILDCARD}`)
+    ? join(canonicalPath(pattern.slice(0, -1)), WILDCARD)
+    : canonicalPath(pattern)
+}
+
+function pathMatches(path: string, pattern: string): boolean {
+  if (!pattern.endsWith(`${sep}${WILDCARD}`)) return path === pattern
+  const base = pattern.slice(0, -WILDCARD.length)
+  return path === base.slice(0, -sep.length) || path.startsWith(base)
 }
 
 function prefixMatches(value: string, pattern: string, separator: string): boolean {

@@ -1,5 +1,5 @@
 import { mkdir, realpath, symlink } from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { join, parse, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { permissionRuleDecision, permissionScopes } from '../../src/agent/permission-rules.js'
@@ -106,18 +106,22 @@ describe('permission rule decisions', () => {
     expect(decide('web_fetch', { url: 'https://example.com/a' }, ['web_fetch(https://[bad)'])).toBeUndefined()
   })
 
-  it('resolves relative and symlinked path patterns like the call path', async () => {
+  it('resolves relative path patterns, and follows symlinks only for deny', async () => {
     const workspace = await temporaryWorkspace()
-    const alias = join(workspace, 'alias')
-    await symlink(join(workspace, 'src'), alias)
-    const path = join(workspace, 'src', 'a.ts')
-    const decideWrite = (pattern: string) =>
-      permissionRuleDecision('write', { path }, { allow: [], deny: [`write(${pattern})`] }, workspace)
-    expect(decideWrite(join(alias, '*'))).toBe('deny')
-    expect(decideWrite(join(alias, 'a.ts'))).toBe('deny')
-    expect(decideWrite(join('src', '*'))).toBe('deny')
-    expect(decideWrite(join('src', 'a.ts'))).toBe('deny')
-    expect(decideWrite(join('alias-other', '*'))).toBeUndefined()
+    const outside = await realpath(await temporaryDirectory('strands-permission-outside-'))
+    await symlink(join(workspace, 'src'), join(workspace, 'alias'), 'dir')
+    await symlink(outside, join(workspace, 'out'), 'dir')
+    const write = (patterns: string[]) => patterns.map((pattern) => `write(${pattern})`)
+    const decideWrite = (path: string, allow: string[], deny: string[] = []) =>
+      permissionRuleDecision('write', { path }, { allow: write(allow), deny: write(deny) }, workspace)
+    const file = join(workspace, 'src', 'a.ts')
+    expect(decideWrite(file, [join('src', '*')])).toBe('allow')
+    expect(decideWrite(file, [], [join('src', 'a.ts')])).toBe('deny')
+    expect(decideWrite(join(workspace, 'src-other', 'a.ts'), [join('src', '*')])).toBeUndefined()
+    expect(decideWrite(file, [], [join(workspace, 'alias', '*')])).toBe('deny')
+    expect(decideWrite(file, [], [join('alias', 'a.ts')])).toBe('deny')
+    expect(decideWrite(join(workspace, 'out', 'x.txt'), [join('out', '*')])).toBeUndefined()
+    expect(decideWrite(join(outside, 'x.txt'), [], [`${parse(outside).root}*`])).toBe('deny')
   })
 
   it('treats a bare tool name as every call of that tool', () => {
