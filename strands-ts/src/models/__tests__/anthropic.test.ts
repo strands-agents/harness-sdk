@@ -848,11 +848,14 @@ describe('AnthropicModel', () => {
       await collectIterator(provider.stream(messages, { modelState: stateA }))
       await collectIterator(provider.stream(messages, { modelState: stateB }))
 
-      expect((stream.mock.calls[0]?.[0] as any).thinking).toStrictEqual({ type: 'adaptive' })
-      expect((stream.mock.calls[1]?.[0] as any).thinking).toStrictEqual(dropBlockThinking)
-      expect((stream.mock.calls[2]?.[0] as any).thinking).toStrictEqual(dropBlockThinking)
-      expect((stream.mock.calls[3]?.[0] as any).thinking).toStrictEqual({ type: 'adaptive' })
-      expect(stream.mock.calls[3]?.[1]).toBeUndefined()
+      const calls = stream.mock.calls as unknown[][]
+      expect(calls.map((call) => (call[0] as any).thinking)).toStrictEqual([
+        { type: 'adaptive' },
+        dropBlockThinking,
+        dropBlockThinking,
+        { type: 'adaptive' },
+      ])
+      expect(calls[3]?.[1]).toBeUndefined()
       expect(stateA.get('dropStaleThinkingModelId')).toBe('m1')
       expect(stateB.get('dropStaleThinkingModelId')).toBeUndefined()
       warnSpy.mockRestore()

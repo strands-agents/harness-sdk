@@ -519,7 +519,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         ...(request.tool_choice && { tool_choice: request.tool_choice }),
       }
 
-      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages), options?.modelState)
+      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages))
       const response = requestOptions ? await countTokens(params, requestOptions) : await countTokens(params)
 
       logger.debug(`total_tokens=<${response.input_tokens}> | native token count`)
