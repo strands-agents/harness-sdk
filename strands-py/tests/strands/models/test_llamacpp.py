@@ -866,8 +866,9 @@ def test_format_messages_with_image() -> None:
     [
         ({"format": "png", "source": {"bytes": b"image"}}, "auto"),
         ({"format": "png", "source": {"bytes": b"image"}, "detail": "low"}, "low"),
+        ({"format": "png", "source": {"bytes": b"image"}, "detail": None}, "auto"),
     ],
-    ids=["detail_unset", "detail_set"],
+    ids=["detail_unset", "detail_set", "detail_null"],
 )
 def test_format_message_content_image_detail(image, exp_detail) -> None:
     model = LlamaCppModel()
