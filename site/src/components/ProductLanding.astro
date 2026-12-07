@@ -232,9 +232,10 @@ const title = `${page.name} | Strands Agents`
     justify-content: space-between;
   }
 
-  .product-hero :global(.install__text),
+  .product-hero :global(.install__cmd),
   .product-hero :global(.command-pill__command) {
-    display: block;
+    align-items: baseline;
+    gap: 8px;
     white-space: normal;
     overflow-wrap: anywhere;
   }
@@ -267,7 +268,7 @@ const title = `${page.name} | Strands Agents`
   .product-overview__example {
     display: grid;
     grid-template-columns: minmax(0, 5fr) minmax(0, 7fr);
-    align-items: start;
+    align-items: center;
     gap: clamp(16px, 3vw, 36px);
     padding: clamp(20px, 2.4vw, 32px);
     border: 1px solid var(--card-border);
@@ -348,10 +349,6 @@ const title = `${page.name} | Strands Agents`
       gap: 4px;
       padding: 6px 0;
     }
-  }
-
-  .product-overview__example :global([data-toolkit-terminal]) {
-    align-self: center;
   }
 
   .product-overview__features {
