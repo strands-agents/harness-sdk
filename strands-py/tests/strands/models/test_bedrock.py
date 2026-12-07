@@ -92,11 +92,6 @@ def model(bedrock_client, model_id):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def tool_result_turn_messages():
     return [
         {"role": "user", "content": [{"text": "Create structured output"}]},
