@@ -15,12 +15,14 @@ use super::presets::resolve_strategies;
 use super::retrieval_tool::{RETRIEVAL_TOOL_NAME, create_retrieval_tool};
 use super::strategies::deferred_tool_loading::DeferStrategy;
 use super::strategies::offload::{
-    EmergencyTruncateStrategy, Offload, OffloadConditions, OffloadTarget, SummarizeConfig,
+    EmergencyTruncateStrategy, Offload, OffloadConditions, OffloadTarget, SummarizeConfig, mark_turn_opener,
 };
 use super::types::{ArchiveConfig, ContextManagerConfig, ContextState, ContextStrategy};
 use crate::agent::{InvocationContext, LocalAgent};
 use crate::error::{Error, Result};
-use crate::hooks::{AfterModelCallEvent, BeforeModelCallEvent, MessageAddedEvent};
+use crate::hooks::{
+    AfterModelCallEvent, BeforeInvocationEvent, BeforeModelCallEvent, HookCallbackOptions, HookOrder, MessageAddedEvent,
+};
 use crate::models::Model;
 use crate::models::model_proxy::{CallTools, count_request_tokens};
 use crate::plugins::Plugin;
@@ -475,6 +477,14 @@ impl Plugin for ContextManager {
         for strategy in self.strategies.iter() {
             strategy.init(agent, archive.as_ref())?;
         }
+        // Last, so a later hook that rebuilds the prompt does not drop the mark, which lets the
+        // strategies keep the request the turn works on.
+        agent.add_hook_with(
+            |event: &mut BeforeInvocationEvent<'_>| mark_turn_opener(event.messages_mut()),
+            HookCallbackOptions {
+                order: HookOrder::SDK_LAST,
+            },
+        );
         let strategies = self.strategies.clone();
         let before_archive = archive.clone();
         agent.add_async_hook::<BeforeModelCallEvent<'_>>(move |event| {

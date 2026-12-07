@@ -362,6 +362,7 @@ sidebar:
                   - docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore
                   - docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/python
                   - docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/typescript
+                  - docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/rust
               - docs/user-guide/sdk/deploy/deploy_to_aws_lambda
               - docs/user-guide/sdk/deploy/deploy_to_aws_fargate
               - docs/user-guide/sdk/deploy/deploy_to_aws_apprunner
