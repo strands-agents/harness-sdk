@@ -66,6 +66,15 @@ const CUSTOM_ENDPOINT_VARS: Record<string, string | undefined> = {
 
 const BEDROCK_REGION_PREFIXES = ['global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.'] as const
 const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.gpt-6-', 'openai.gpt-6.'] as const
+const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-'] as const
+
+// Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
+// regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
+// Kept byte-identical with `_BEDROCK_WEB_FETCH_FAMILY_MODELS` in the Python `models.py`.
+const BEDROCK_WEB_FETCH_FAMILY_MODELS: Record<string, string> = {
+  'amazon.': 'amazon.nova-lite-v1:0',
+  'mistral.': 'mistral.mistral-small-2402-v1:0',
+}
 
 // Reasoning levels each provider's API accepts. `'off'` is the harness's spelling of a provider's
 // "none" where it has one (OpenAI, Bedrock GPT and Qwen) and omits the reasoning field elsewhere.
@@ -80,6 +89,7 @@ const BEDROCK_GPT_NO_NONE_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 const BEDROCK_GPT_OSS_LEVELS = ['low', 'medium', 'high'] as const
 const BEDROCK_QWEN_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const BEDROCK_XAI_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+const BEDROCK_ERGO_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const GOOGLE_LEVELS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 const GOOGLE_XHIGH_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
@@ -187,6 +197,9 @@ function bedrockLevels(modelId: string): readonly string[] {
   if (family.startsWith('xai.')) {
     return BEDROCK_XAI_LEVELS
   }
+  if (family.startsWith('amazon.ergo-')) {
+    return BEDROCK_ERGO_LEVELS
+  }
   return NO_THINKING_LEVELS
 }
 
@@ -216,6 +229,9 @@ function bedrockThinking(modelId: string, effort: string | null): JSONValue | un
   }
   if (family.startsWith('xai.')) {
     return { reasoning_effort: effort }
+  }
+  if (family.startsWith('amazon.ergo-')) {
+    return { reasoning: { effort } }
   }
   return undefined
 }
@@ -574,7 +590,8 @@ export async function supportsMedia(model: Model | ModelRouter | string | undefi
   }
   const [providerName, name] = splitProvider(model ?? DEFAULT_MODEL)
   if (providerName === 'bedrock') {
-    return !bedrockFamily(name).startsWith('openai.')
+    const family = bedrockFamily(name)
+    return !BEDROCK_TEXT_ONLY_FAMILIES.some((prefix) => family.startsWith(prefix))
   }
   return true
 }
@@ -677,9 +694,10 @@ function hasWebSearch(providerName: string, name: string): boolean {
  * `"provider/name"` string) wins. With none set, pick the small fast model for the main agent's
  * provider so the summarizer shares its credentials; when the main model is a `Model` instance
  * (provider unknown), reuse it as the summarizer. On Bedrock the summarizer follows the main
- * model's family (Anthropic-on-Bedrock gets Haiku, OpenAI-on-Bedrock gets the OpenAI small model);
- * a Bedrock family we can't identify reuses the main model and logs a warning rather than
- * guessing. Thinking is never applied: summarizing a page is a fast task.
+ * model's family (Anthropic-on-Bedrock gets Haiku, OpenAI-on-Bedrock gets the OpenAI small model,
+ * Amazon/Mistral get their small regional models); a Bedrock family we can't identify reuses the
+ * main model and logs a warning rather than guessing. Thinking is never applied: summarizing a
+ * page is a fast task.
  *
  * `caching` is deliberately not forwarded: the single message carries the per-call prompt before the
  * page body, so every fetch would write a cache entry no later call can read.
@@ -715,8 +733,8 @@ export async function resolveWebFetchModel(
     small = bedrockWebFetchModel(name)
     if (small === undefined) {
       warnOnce(
-        `model=<${main}> | could not identify the Bedrock model family for the web_fetch ` +
-          'summarizer; reusing the main model. Pass builtinTools.web_fetch.model to choose a smaller one.'
+        `model=<${main}> | no small web_fetch summarizer is mapped for this Bedrock model family; ` +
+          'reusing the main model. Pass builtinTools.web_fetch.model to choose a smaller one.'
       )
       return concreteModel(await resolveModel(main, main, 'off'))
     }
@@ -752,15 +770,17 @@ function concreteModel(model: Model | ModelRouter): Model {
 }
 
 /**
- * Small Bedrock summarizer id for a Bedrock main model `name`, or `undefined` if the family is
- * unidentifiable.
+ * Small Bedrock summarizer id for a Bedrock main model `name`, or `undefined` if its family has no
+ * mapped small model.
  *
  * Bedrock hosts models from several providers, so the summarizer follows the main model's family.
  * An Anthropic-on-Bedrock model (an `anthropic.` prefix, after any cross-region prefix like `us.`)
  * gets Anthropic Haiku; an OpenAI-on-Bedrock model (an `openai.` prefix) gets the OpenAI small model
- * hosted on Bedrock (`openai.` + the OpenAI-provider summarizer). Either way the summarizer shares
- * the main model's provider. Any other family is unidentifiable and returns `undefined` so the
- * caller can reuse the main model rather than guess.
+ * hosted on Bedrock (`openai.` + the OpenAI-provider summarizer), carrying the main model's
+ * cross-region prefix because those ids are only served through an inference profile. Amazon and
+ * Mistral families get their small regional models. Either way the summarizer shares the main
+ * model's provider. Any other family returns `undefined` so the caller can reuse the main model
+ * rather than guess.
  */
 function bedrockWebFetchModel(name: string): string | undefined {
   const family = bedrockFamily(name)
@@ -771,5 +791,5 @@ function bedrockWebFetchModel(name: string): string | undefined {
     const prefix = name.slice(0, name.length - family.length)
     return `${prefix}openai.${WEB_FETCH_MODELS.openai}`
   }
-  return undefined
+  return Object.entries(BEDROCK_WEB_FETCH_FAMILY_MODELS).find(([familyPrefix]) => family.startsWith(familyPrefix))?.[1]
 }

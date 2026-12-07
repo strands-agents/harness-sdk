@@ -295,6 +295,7 @@ _BEDROCK_REASONING_EFFORT = ("additional_request_fields", "reasoning_effort")
         ("bedrock/openai.gpt-oss-120b-1:0", _BEDROCK_REASONING_EFFORT, "medium"),
         ("bedrock/qwen.qwen3-32b-v1:0", _BEDROCK_REASONING_EFFORT, "high"),
         ("bedrock/us.xai.grok-4", _BEDROCK_REASONING_EFFORT, "high"),
+        ("bedrock/us.amazon.ergo-1.0", _BEDROCK_GPT, "medium"),
         (
             "bedrock/global.amazon.nova-2-lite-v1:0",
             ("additional_request_fields", "reasoningConfig", "maxReasoningEffort"),
@@ -467,6 +468,25 @@ def test_xai_grok_on_bedrock_uses_its_reasoning_field_and_levels():
     assert automatic.config["additional_request_fields"] == {"reasoning_effort": "high"}
     with pytest.raises(ValueError, match="not supported by Bedrock model us.xai.grok-4.6"):
         resolve("bedrock/us.xai.grok-4.6", effort="max")
+
+
+_ERGO_IDS = ["amazon.ergo-1.0", "us.amazon.ergo-1.0", "global.amazon.ergo-1.0"]
+
+
+@pytest.mark.parametrize("model_id", _ERGO_IDS)
+@pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh", "max"])
+def test_ergo_on_bedrock_sends_each_level_as_reasoning_effort(model_id, level):
+    model = resolve(f"bedrock/{model_id}", effort=level)
+    assert model.config["additional_request_fields"] == {"reasoning": {"effort": level}}
+
+
+@pytest.mark.parametrize("model_id", _ERGO_IDS)
+def test_ergo_on_bedrock_runs_at_medium_by_default_and_sends_no_reasoning_field_when_off(model_id):
+    assert supports_thinking(f"bedrock/{model_id}") is True
+    assert resolve(f"bedrock/{model_id}").config["additional_request_fields"] == {"reasoning": {"effort": "medium"}}
+    assert "additional_request_fields" not in resolve(f"bedrock/{model_id}", effort="off").config
+    with pytest.raises(ValueError, match=f"not supported by Bedrock model {model_id}"):
+        resolve(f"bedrock/{model_id}", effort="minimal")
 
 
 def test_unknown_bedrock_family_does_not_get_claude_thinking_fields():
@@ -958,6 +978,17 @@ def test_supports_media_is_false_for_openai_on_bedrock_converse():
     assert _supports_media(None) is True
 
 
+@pytest.mark.parametrize("model", ["bedrock/amazon.ergo-1.0", "bedrock/us.amazon.ergo-1.0", "global.amazon.ergo-1.0"])
+def test_supports_media_is_false_for_ergo_on_bedrock_converse(model):
+    assert _supports_media(model) is False
+
+
+def test_supports_media_is_false_for_an_ergo_bedrock_instance():
+    from strands.models import BedrockModel
+
+    assert _supports_media(BedrockModel(model_id="us.amazon.ergo-1.0")) is False
+
+
 def test_bedrock_web_fetch_summarizer_keeps_the_inference_profile_prefix():
     from strands_harness.models import _bedrock_web_fetch_model
 
@@ -967,7 +998,7 @@ def test_bedrock_web_fetch_summarizer_keeps_the_inference_profile_prefix():
     assert _bedrock_web_fetch_model("us.anthropic.claude-opus-4-8") == (
         "global.anthropic.claude-haiku-4-5-20251001-v1:0"
     )
-    assert _bedrock_web_fetch_model("meta.llama3") == "meta.llama3-2-3b-instruct-v1:0"
+    assert _bedrock_web_fetch_model("meta.llama3") is None
     assert _bedrock_web_fetch_model("google.gemma-3-27b-it") is None
 
 
@@ -976,7 +1007,6 @@ def test_bedrock_web_fetch_summarizer_maps_known_families_to_small_regionals():
 
     assert _bedrock_web_fetch_model("amazon.nova-2-lite-v1:0") == "amazon.nova-lite-v1:0"
     assert _bedrock_web_fetch_model("us.amazon.nova-pro-v1:0") == "amazon.nova-lite-v1:0"
-    assert _bedrock_web_fetch_model("us.meta.llama3-2-70b-instruct-v1:0") == "meta.llama3-2-3b-instruct-v1:0"
     assert _bedrock_web_fetch_model("mistral.mistral-large-2407-v1:0") == "mistral.mistral-small-2402-v1:0"
 
 
