@@ -121,6 +121,13 @@ describe('Sidebar filtering with live navigation.yml data', () => {
   const buildTimeSidebar = loadSidebarFromConfig(configPath, docsDir)
   const runtimeSidebar = convertToRuntimeFormat(buildTimeSidebar)
 
+  async function loadRoute(id: string, next?: { href: string; label: string }) {
+    const starlightRoute = { id, sidebar: runtimeSidebar, pagination: { next } }
+    const context = { locals: { starlightRoute }, url: new URL(`https://strandsagents.com/${id}/`) }
+    await onRequest(context as any, async () => {})
+    return starlightRoute
+  }
+
   it('should have loaded sidebar from navigation.yml', () => {
     expect(runtimeSidebar.length).toBeGreaterThan(0)
     console.log(`\nLoaded ${runtimeSidebar.length} top-level sidebar items`)
@@ -132,29 +139,20 @@ describe('Sidebar filtering with live navigation.yml data', () => {
     expect(getAllLinks(result)).toHaveLength(0)
   })
 
-  it('should filter sidebar to only User Guide items for /user-guide/ basePath', () => {
-    const result = filterSidebarByBasePath(runtimeSidebar as any, '/docs/user-guide/')
-
-    const allLinks = getAllLinks(result)
-    console.log(`\nUser Guide section has ${allLinks.length} links`)
-
-    expect(allLinks.length).toBeGreaterThan(0)
-    allLinks.forEach((link) => {
-      expect(link.href).toMatch(/^\/docs\/user-guide\//)
-    })
+  it('includes product links in the fallback Docs sidebar and pagination', async () => {
+    const sdkOverview = { href: '/docs/user-guide/sdk/', label: 'Overview' }
+    const docs = await loadRoute('docs/user-guide/unscoped', sdkOverview)
+    const hrefs = getAllLinks(docs.sidebar).map((link) => link.href)
+    expect(hrefs).toContain(sdkOverview.href)
+    expect(hrefs).toContain('/docs/user-guide/harness/')
+    expect(hrefs.every((href) => href.startsWith('/docs/user-guide/'))).toBe(true)
+    expect(docs.pagination.next?.href).toBe(sdkOverview.href)
   })
 
   it('scopes Labs and Decider to their own sidebar links', async () => {
     const labsId = 'docs/labs'
     const deciderId = 'docs/labs/strands-decider/overview'
     const deciderOverview = { href: `/${deciderId}/`, label: 'Overview' }
-
-    async function loadRoute(id: string, next?: typeof deciderOverview) {
-      const starlightRoute = { id, sidebar: runtimeSidebar, pagination: { next } }
-      const context = { locals: { starlightRoute }, url: new URL(`https://strandsagents.com/${id}/`) }
-      await onRequest(context as any, async () => {})
-      return starlightRoute
-    }
 
     const labs = await loadRoute(labsId, deciderOverview)
     const labsLinks = getAllLinks(labs.sidebar).map((link) => link.href)

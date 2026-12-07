@@ -21,10 +21,14 @@ function isSidebarGroup(entry: SidebarEntry): entry is SidebarGroup {
   return entry.type === 'group'
 }
 
+function getNavBasePaths(link: NavLink): string[] {
+  const basePath = link.basePath || link.href
+  return Array.isArray(basePath) ? basePath : [basePath]
+}
+
 /**
  * Find which nav section the current page belongs to based on URL path.
  * Matches the most specific basePath (longest match wins).
- * Also checks additionalBasePaths for nav items that span multiple sections.
  */
 export function findCurrentNavSection(currentPath: string, links: NavLink[]): NavLink | undefined {
   let bestMatch: NavLink | undefined
@@ -32,8 +36,7 @@ export function findCurrentNavSection(currentPath: string, links: NavLink[]): Na
 
   for (const link of links) {
     if (link.external) continue
-    const basePaths = link.basePath ? (Array.isArray(link.basePath) ? link.basePath : [link.basePath]) : [link.href]
-    for (const bp of basePaths) {
+    for (const bp of getNavBasePaths(link)) {
       if (currentPath.startsWith(bp) && bp.length > bestMatchLength) {
         bestMatch = link
         bestMatchLength = bp.length
@@ -266,7 +269,10 @@ export const onRequest = defineRouteMiddleware(async (context) => {
     return
   }
 
-  const matchesSection = (href: string) => findCurrentNavSection(href, navLinks) === currentNav
+  const basePaths = getNavBasePaths(currentNav)
+  const matchesSection = (href: string) =>
+    basePaths.some((basePath) => href.startsWith(basePath)) &&
+    (!currentNav.excludeNestedSections || findCurrentNavSection(href, navLinks) === currentNav)
   const filteredSidebar = filterSidebar(sidebar, matchesSection)
   starlightRoute.sidebar = applyNewBadges(applyCollapse(filteredSidebar), await buildNewPageHrefs(new Date()))
 
