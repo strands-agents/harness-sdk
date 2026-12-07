@@ -243,8 +243,10 @@ class TestModelInfo:
     def provider(self):
         return ConfigurableModel()
 
-    def test_is_all_unknown_without_a_model_id_and_unknown_stateful_reads_as_false(self, provider):
-        assert provider.model_info == ModelInfo()
+    def test_knows_only_that_temporary_messages_are_off_without_a_model_id_and_unknown_stateful_reads_as_false(
+        self, provider
+    ):
+        assert provider.model_info == ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))
         assert provider.stateful is False
 
     def test_resolves_facts_from_the_shared_model_info_by_model_id(self, provider):
@@ -253,10 +255,15 @@ class TestModelInfo:
         assert provider.model_info.limits.context_window == 1_000_000
         assert provider.model_info.capabilities.prompt_caching == "cache_points"
 
+    def test_leaves_temporary_messages_off_for_a_model_the_shared_data_says_takes_them(self, provider):
+        provider.update_config(model_id="vertex.claude-opus-5-5")
+
+        assert provider.model_info.capabilities.temporary_messages is False
+
     def test_treats_a_non_string_model_id_as_unknown(self, provider):
         provider.update_config(model_id=1234)
 
-        assert provider.model_info == ModelInfo()
+        assert provider.model_info == ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))
         assert provider.stateful is False
 
     def test_lookup_treats_a_non_string_model_id_as_unknown(self):
@@ -623,6 +630,28 @@ async def test_count_tokens_citations_block(model):
 
 
 @pytest.mark.asyncio
+async def test_count_tokens_injected_block(model):
+    messages = [{"role": "user", "content": [{"injected": {"text": "cwd: /repo, date: today", "source": "test"}}]}]
+
+    result = await model.count_tokens(messages=messages)
+
+    assert result == math.ceil(len("cwd: /repo, date: today") / 4)
+
+
+@pytest.mark.asyncio
+async def test_count_tokens_counts_only_the_injected_blocks_of_the_latest_user_message(model):
+    messages = [
+        {"role": "user", "content": [{"injected": {"text": "x" * 400, "source": "test"}}]},
+        {"role": "assistant", "content": [{"text": "ok"}]},
+        {"role": "user", "content": [{"injected": {"text": "cwd: /repo", "source": "test"}}]},
+    ]
+
+    result = await model.count_tokens(messages=messages)
+
+    assert result == math.ceil(len("ok") / 4) + math.ceil(len("cwd: /repo") / 4)
+
+
+@pytest.mark.asyncio
 async def test_count_tokens_system_prompt_content(model):
     result = await model.count_tokens(
         messages=[],
@@ -892,6 +921,31 @@ async def test_summarize_base_sends_the_agent_metadata():
 
 
 @pytest.mark.asyncio
+async def test_summarize_base_sends_only_the_latest_injected_text():
+    model = RecordingModel()
+    history = [
+        {"role": "user", "content": [{"text": "task"}, {"injected": {"text": "<todos>v1</todos>", "source": "todos"}}]},
+        {"role": "assistant", "content": [{"text": "working"}]},
+        {"role": "user", "content": [{"text": "next"}, {"injected": {"text": "<todos>v2</todos>", "source": "todos"}}]},
+    ]
+
+    await model.summarize(history, instructions="Summarize briefly.")
+
+    assert model.calls[0]["messages"] == [
+        {"role": "user", "content": [{"text": "task"}]},
+        {"role": "assistant", "content": [{"text": "working"}]},
+        {
+            "role": "user",
+            "content": [
+                {"text": "next"},
+                {"text": "\n\n<todos>v2</todos>"},
+                {"text": f"{_SUMMARIZE_GUARD}\n\nSummarize briefly."},
+            ],
+        },
+    ]
+
+
+@pytest.mark.asyncio
 async def test_summarize_base_adds_a_user_turn_after_an_assistant_turn():
     model = RecordingModel()
 
@@ -1004,3 +1058,20 @@ async def test_summarize_base_propagates_stream_errors():
 def test_heuristic_counts_summary_text():
     summary = _estimate_tokens_with_heuristic([{"role": "assistant", "content": [{"summary": {"text": "x" * 400}}]}])
     assert summary == _estimate_tokens_with_heuristic([{"role": "assistant", "content": [{"text": "x" * 400}]}])
+
+
+@pytest.mark.parametrize("in_tool_result", [False, True], ids=["message", "tool_result"])
+def test_heuristic_counts_search_result_text(in_tool_result):
+    def user_message(blocks):
+        content = (
+            [{"toolResult": {"toolUseId": "t1", "status": "success", "content": blocks}}] if in_tool_result else blocks
+        )
+        return [{"role": "user", "content": content}]
+
+    search_result = {"searchResult": {"source": "s" * 40, "title": "t" * 40, "content": [{"text": "x" * 400}]}}
+
+    tru_tokens = _estimate_tokens_with_heuristic(user_message([search_result]))
+    exp_tokens = _estimate_tokens_with_heuristic(
+        user_message([{"text": "s" * 40}, {"text": "t" * 40}, {"text": "x" * 400}])
+    )
+    assert tru_tokens == exp_tokens

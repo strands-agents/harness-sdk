@@ -70,8 +70,8 @@ jobs:
       - name: Checkout samples
         uses: actions/checkout@v7
         with:
-          # Intentionally unpinned: each site build imports the latest samples default branch.
           repository: strands-agents/samples
+          ref: main
           path: samples-source
           persist-credentials: false
 
@@ -84,6 +84,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
 
       - name: Build CMS
         env:
