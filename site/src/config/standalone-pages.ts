@@ -50,6 +50,28 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
     pageFile: 'src/pages/faq.astro',
   },
   {
+    slug: 'harness',
+    pageFile: 'src/pages/harness.astro',
+    lastmodSources: [
+      'src/pages/harness.astro',
+      'src/pages/harness/',
+      'src/components/HarnessLanding.astro',
+      'src/config/harness-landing.ts',
+      'src/layouts/ProductLandingLayout.astro',
+    ],
+  },
+  {
+    slug: 'harness-sdk',
+    pageFile: 'src/pages/harness-sdk.astro',
+    lastmodSources: [
+      'src/pages/harness-sdk.astro',
+      'src/pages/harness-sdk/',
+      'src/components/HarnessLanding.astro',
+      'src/config/harness-landing.ts',
+      'src/layouts/ProductLandingLayout.astro',
+    ],
+  },
+  {
     slug: 'integrations',
     pageFile: 'src/pages/integrations.astro',
   },

@@ -12,6 +12,16 @@ export const PRODUCT_CONTENT_PROJECTS = {
     blogTag: 'Strands Decider',
     accent: 'red',
   },
+  harness: {
+    label: 'Strands harness',
+    blogTag: 'Strands harness',
+    accent: 'orange',
+  },
+  'harness-sdk': {
+    label: 'Harness SDK',
+    blogTag: 'Harness SDK',
+    accent: 'teal',
+  },
 } as const
 
 export type ProductContentProject = keyof typeof PRODUCT_CONTENT_PROJECTS

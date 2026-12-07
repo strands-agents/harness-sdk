@@ -10,7 +10,8 @@ import type { ToolSpec } from '../tools/types.js'
 import type { Model, StreamOptions } from '../models/model.js'
 import { createAuxiliaryInvocationContext, type InvocationContext } from '../agent/invocation-context.js'
 import type { LocalAgent } from '../types/agent.js'
-import { AfterModelCallEvent, BeforeModelCallEvent, MessageAddedEvent } from '../hooks/events.js'
+import { AfterModelCallEvent, BeforeInvocationEvent, BeforeModelCallEvent, MessageAddedEvent } from '../hooks/events.js'
+import { HookOrder } from '../hooks/types.js'
 import { ContextWindowOverflowError } from '../errors.js'
 import { InMemoryStorage } from '../storage/in-memory-storage.js'
 import { EPHEMERAL } from '../storage/storage.js'
@@ -19,6 +20,7 @@ import { logger } from '../logging/logger.js'
 import { countRequestTokens } from '../models/model-proxy.js'
 import type { ContextManagerConfig, ContextStrategy, ContextState } from './types.js'
 import { EmergencyTruncateStrategy, Offload } from './strategies/offload/index.js'
+import { markTurnOpener } from './strategies/offload/base.js'
 import { DeferredToolLoadingStrategy } from './strategies/deferred-tool-loading.js'
 import { resolveStrategies } from './presets.js'
 import { Archive } from './archive.js'
@@ -191,6 +193,9 @@ export class ContextManager implements Plugin {
     const retrievalTools = this._enableRetrievalTool && this._archive ? [createRetrievalTool(this._archive)] : []
     this._tools = [...retrievalTools, ...loadToolsFor(toolLoadingStrategy(this._strategies), agent)]
 
+    // Last, so a later hook that rebuilds the prompt does not drop the mark.
+    agent.addHook(BeforeInvocationEvent, markPrompt, { order: HookOrder.SDK_LAST })
+
     agent.addHook(BeforeModelCallEvent, async (event) => {
       await this._runStrategies(event.agent, event.projectedInputTokens, undefined, event.invocationContext)
     })
@@ -311,6 +316,11 @@ function loadToolsFor(strategy: DeferredToolLoadingStrategy | undefined, agent: 
   }
   const deferredTools = (callingAgent: LocalAgent): string[] => strategy.deferredTools(callingAgent)
   return [strategy.search ? createSearchTools(deferredTools, strategy.searcher) : createLoadTools(deferredTools)]
+}
+
+/** Marks the prompt before it joins the history, so the strategies can keep the request the turn works on. */
+function markPrompt(event: BeforeInvocationEvent): void {
+  if (event.messages.length > 0) event.messages = markTurnOpener(event.messages)
 }
 
 /** The `Offload.defer` strategy among these, if there is one. */

@@ -37,10 +37,10 @@ import {
   type AudioSource as BedrockAudioSource,
   type ImageSource as BedrockImageSource,
   type VideoSource as BedrockVideoSource,
+  type DocumentBlock as BedrockDocumentBlock,
   type DocumentSource as BedrockDocumentSource,
   type SystemContentBlock,
   AudioFormat,
-  DocumentFormat,
   ImageFormat,
   VideoFormat,
   type BedrockRuntimeClientResolvedConfig,
@@ -63,11 +63,11 @@ import {
   resolveMaxTokens,
   type ResolvedCacheSection,
 } from '../models/model.js'
-import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from './model-info.js'
+import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, acceptsMimeType } from './model-info.js'
 import { bedrockCacheModelInfo, bedrockLimitsCachePoints, bedrockTakesGptCachePoints } from './bedrock-cache.js'
 import { THINKING_BINDING_BETA, isThinkingBindingError, thinkingWithDropBlock } from './thinking-binding.js'
 import type { ContentBlock, Message, ReasoningBlock, StopReason, ToolUseBlock } from '../types/messages.js'
-import type { AudioSource, ImageSource, VideoSource, DocumentSource } from '../types/media.js'
+import type { AudioSource, ImageSource, VideoSource, DocumentBlock, DocumentSource } from '../types/media.js'
 import type { CitationsDelta, ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
 import type { Citation, CitationLocation, CitationsBlockData } from '../types/citations.js'
 import type { JSONSchema, JSONValue } from '../types/json.js'
@@ -498,6 +498,7 @@ function novaCachePointPositions(
  *
  * Implements the Model interface for AWS Bedrock using the Converse Stream API.
  * Supports streaming responses, tool use, prompt caching, and comprehensive error handling.
+ * JSON and XML document attachments are sent with the Bedrock `txt` format.
  *
  * @example
  * ```typescript
@@ -628,11 +629,17 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     const namesNoVendor = !(this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId).split('/').pop()!.includes('.')
     const reasoning = this._namesAnthropic() || namesNoVendor ? { reasoningProvider: 'anthropic' } : {}
     const info = super.modelInfo
+    const acceptedMimeTypes = info.capabilities?.acceptedMimeTypes
+    // The agent checks the input MIME type before the document is formatted for Converse.
+    const acceptedMimeTypesWithTextAliases =
+      acceptedMimeTypes && acceptsMimeType(info, 'text/plain')
+        ? [...new Set([...acceptedMimeTypes, 'application/json', 'application/xml'])]
+        : undefined
     return ModelInfo.merge(
       info,
       SERVER_SIDE_SUMMARY_OFF,
       this._takesGptCachePoints(info) ? undefined : bedrockCacheModelInfo(this.modelId ?? ''),
-      { capabilities: reasoning },
+      { capabilities: { ...reasoning, acceptedMimeTypes: acceptedMimeTypesWithTextAliases } },
       this._config.strictTools === true ? { capabilities: { deferredToolLoading: 'unsupported' } } : undefined,
       this._config.modelInfo
     )
@@ -1895,17 +1902,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
                 },
               ]
             case 'documentBlock':
-              return [
-                {
-                  document: {
-                    name: content.name,
-                    format: content.format as DocumentFormat,
-                    source: this._formatDocumentSource(content.source),
-                    ...(content.citations && { citations: content.citations }),
-                    ...(content.context && { context: content.context }),
-                  },
-                },
-              ]
+              return [{ document: this._formatDocument(content) }]
           }
         })
 
@@ -1973,15 +1970,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         }
 
       case 'documentBlock':
-        return {
-          document: {
-            name: block.name,
-            format: block.format as DocumentFormat,
-            source: this._formatDocumentSource(block.source),
-            ...(block.citations && { citations: block.citations }),
-            ...(block.context && { context: block.context }),
-          },
-        }
+        return { document: this._formatDocument(block) }
 
       case 'citationsBlock':
         return {
@@ -2075,6 +2064,16 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
       default:
         throw new Error('Invalid media source')
+    }
+  }
+
+  private _formatDocument(block: DocumentBlock): BedrockDocumentBlock {
+    return {
+      name: block.name,
+      format: block.format === 'json' || block.format === 'xml' ? 'txt' : block.format,
+      source: this._formatDocumentSource(block.source),
+      ...(block.citations && { citations: block.citations }),
+      ...(block.context && { context: block.context }),
     }
   }
 
