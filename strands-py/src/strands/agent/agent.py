@@ -37,7 +37,13 @@ from .. import _identifier
 from .._async import run_async
 from ..background_tasks import BackgroundTasksConfig
 from ..event_loop._retry import ModelRetryStrategy
-from ..event_loop.event_loop import INITIAL_DELAY, MAX_ATTEMPTS, MAX_DELAY, event_loop_cycle
+from ..event_loop.event_loop import (
+    INITIAL_DELAY,
+    MAX_ATTEMPTS,
+    MAX_DELAY,
+    _has_tool_use_in_latest_message,
+    event_loop_cycle,
+)
 from ..experimental.checkpoint import Checkpoint, CheckpointPosition
 from ..tools._tool_helpers import generate_missing_tool_result_content
 from ..types._snapshot import (
@@ -2137,11 +2143,7 @@ class Agent(AgentBase, LocalAgent):
         _raise_if_blank_user_message(messages)
         _raise_if_user_tool_use(messages)
         # Validate before repairing so a rejected prompt leaves history unchanged
-        if (
-            prompt is not None
-            and self.messages
-            and any("toolUse" in content for content in self.messages[-1]["content"])
-        ):
+        if prompt is not None and _has_tool_use_in_latest_message(self.messages):
             # Add toolResult message after to have a valid conversation
             logger.info("Agents latest message is toolUse, appending a toolResult message to have valid conversation.")
             tool_use_ids = [

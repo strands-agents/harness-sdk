@@ -4451,7 +4451,8 @@ def test_agent_rejects_tool_use_in_user_prompt_without_breaking_later_calls(prom
     assert str(agent("hello")) == "world!\n"
 
 
-def test_agent_preseeded_user_tool_use_does_not_skip_model_on_none_prompt():
+@pytest.mark.parametrize("prompt", [None, "hello"])
+def test_agent_preseeded_user_tool_use_is_not_run_or_repaired(prompt):
     calls: list[str] = []
 
     @strands.tool
@@ -4467,11 +4468,12 @@ def test_agent_preseeded_user_tool_use_does_not_skip_model_on_none_prompt():
         callback_handler=None,
     )
 
-    result = agent(None)
+    result = agent(prompt)
 
     assert str(result) == "from-model\n"
     assert model.index == 1
     assert calls == []
+    assert not any("toolResult" in block for message in agent.messages for block in message["content"])
 
 
 def test_agent_user_tool_use_check_preserves_valid_history_and_assistant_resume():
