@@ -140,8 +140,10 @@ Re-listing MCP tools builds fresh tool instances, so re-apply the group after ea
 call.
 
 **Scope.** The guarantee spans one assistant turn on one agent: same-group calls run one at a
-time, in request order, and a grouped call is never routed to background execution. Separate
-turns, separate agents, and other agents sharing the same tool are not serialized. The group
+time, in request order, and a grouped call is never routed to background execution.
+`SequentialToolExecutor` already runs every call one at a time, so under it a group adds no
+ordering and raises no warning; the background-routing rule still applies. Separate turns,
+separate agents, and other agents sharing the same tool are not serialized. The group
 resolves from the tool the model requested, before any hook renames the call. This first version
 has no exclusive-against-everything mode, no bounded-width groups, and no per-call groups; the
 `str` type can widen to a richer one later without breaking changes.
