@@ -1342,13 +1342,13 @@ This typically indicates that the model requires Cross-Region Inference, as docu
 Instead of: 
 
 ```
-anthropic.claude-sonnet-5-5
+anthropic.claude-sonnet-5
 ```
 
 Use: 
 
 ```
-us.anthropic.claude-sonnet-5-5
+us.anthropic.claude-sonnet-5
 ```
 
 
@@ -1357,20 +1357,20 @@ If you encounter the error:
 
 > ValidationException: An error occurred (ValidationException) when calling the ConverseStream operation: The provided model identifier is invalid
 
-This is very likely due to calling Bedrock with an inference model id, such as: `us.anthropic.claude-sonnet-5-5` from a region that does not [support inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html). If so, pass in a valid model id, as follows:
+This is very likely due to calling Bedrock with an inference model id, such as: `us.anthropic.claude-sonnet-5` from a region that does not [support inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html). If so, pass in a valid model id, as follows:
 
 <Tabs>
 <Tab label="Python">
 
 ```python
-agent = Agent(model="anthropic.claude-sonnet-4-5-20250929-v1:0")
+agent = Agent(model="anthropic.claude-sonnet-5")
 ```
 </Tab>
 <Tab label="TypeScript">
 
 ```typescript
 const agent = new Agent({ 
-  model: 'anthropic.claude-sonnet-4-5-20250929-v1:0' 
+  model: 'anthropic.claude-sonnet-5' 
 })
 ```
 </Tab>

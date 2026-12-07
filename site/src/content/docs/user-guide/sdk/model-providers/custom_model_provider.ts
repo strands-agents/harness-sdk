@@ -25,7 +25,7 @@ import type {
 class YourCustomModel extends BedrockModel {
   constructor(
     config: BedrockModelConfig = {
-      modelId: 'anthropic.claude-sonnet-4-5-20250929-v1:0',
+      modelId: 'global.anthropic.claude-sonnet-5',
     }
   ) {
     super(config)
@@ -257,7 +257,7 @@ async function usageExample() {
 // --8<-- [end:usage_example]
 
 class CustomModelInfoExample extends Model<BaseModelConfig> {
-  private _config: BaseModelConfig = { modelId: 'claude-sonnet-4-5' }
+  private _config: BaseModelConfig = { modelId: 'claude-sonnet-5' }
 
   // --8<-- [start:model_info]
   override get modelInfo(): ModelInfo {
