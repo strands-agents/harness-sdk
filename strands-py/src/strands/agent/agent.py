@@ -2103,21 +2103,6 @@ class Agent(AgentBase, LocalAgent):
 
         messages: Messages | None = None
         if prompt is not None:
-            # Check if the latest message is toolUse
-            if len(self.messages) > 0 and any("toolUse" in content for content in self.messages[-1]["content"]):
-                # Add toolResult message after to have a valid conversation
-                logger.info(
-                    "Agents latest message is toolUse, appending a toolResult message to have valid conversation."
-                )
-                tool_use_ids = [
-                    content["toolUse"]["toolUseId"] for content in self.messages[-1]["content"] if "toolUse" in content
-                ]
-                await self._append_messages(
-                    {
-                        "role": "user",
-                        "content": generate_missing_tool_result_content(tool_use_ids),
-                    }
-                )
             if isinstance(prompt, str):
                 # String input - convert to user message
                 messages = [{"role": "user", "content": [{"text": prompt}]}]
@@ -2151,6 +2136,23 @@ class Agent(AgentBase, LocalAgent):
             raise ValueError("Input prompt must be of type: `str | list[Contentblock] | Messages | None`.")
         _raise_if_blank_user_message(messages)
         _raise_if_user_tool_use(messages)
+        # Validate before repairing so a rejected prompt leaves history unchanged
+        if (
+            prompt is not None
+            and self.messages
+            and any("toolUse" in content for content in self.messages[-1]["content"])
+        ):
+            # Add toolResult message after to have a valid conversation
+            logger.info("Agents latest message is toolUse, appending a toolResult message to have valid conversation.")
+            tool_use_ids = [
+                content["toolUse"]["toolUseId"] for content in self.messages[-1]["content"] if "toolUse" in content
+            ]
+            await self._append_messages(
+                {
+                    "role": "user",
+                    "content": generate_missing_tool_result_content(tool_use_ids),
+                }
+            )
         return messages
 
     def _start_agent_trace_span(self, messages: Messages) -> trace_api.Span:

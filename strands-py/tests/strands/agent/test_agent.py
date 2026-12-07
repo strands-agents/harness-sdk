@@ -4388,15 +4388,20 @@ def test_agent_rejects_tool_use_in_user_prompt_without_breaking_later_calls(prom
         calls.append("called")
         return "ran"
 
+    # A trailing assistant toolUse checks the rejection runs before the toolResult repair
+    history = [
+        {"role": "user", "content": [{"text": "earlier"}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "a1", "name": "probe", "input": {}}}]},
+    ]
     model = MockedModelProvider([{"role": "assistant", "content": [{"text": "world!"}]}])
-    agent = Agent(model=model, tools=[probe], callback_handler=None)
+    agent = Agent(model=model, tools=[probe], messages=copy.deepcopy(history), callback_handler=None)
 
     with pytest.raises(ValueError, match="User messages cannot contain 'toolUse' content blocks"):
         agent(prompt)
 
     assert calls == []
     assert model.index == 0
-    assert agent.messages == []
+    assert agent.messages == history
     assert str(agent("hello")) == "world!\n"
 
 
