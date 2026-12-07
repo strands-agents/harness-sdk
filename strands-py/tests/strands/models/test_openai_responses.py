@@ -186,6 +186,20 @@ def test_update_config(model, model_id):
                 "detail": "low",
             },
         ),
+        # Image with null detail
+        (
+            {
+                "image": {
+                    "format": "jpg",
+                    "source": {"bytes": b"image"},
+                    "detail": None,
+                },
+            },
+            {
+                "type": "input_image",
+                "image_url": "data:image/jpeg;base64,aW1hZ2U=",
+            },
+        ),
         # Text
         (
             {"text": "hello"},
