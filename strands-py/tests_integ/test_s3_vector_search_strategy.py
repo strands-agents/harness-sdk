@@ -26,43 +26,55 @@ def boto_session():
     return boto3.Session(region_name=REGION)
 
 
+def _delete_bucket(s3, bucket):
+    """Empty the bucket, then delete it; S3 refuses to delete a bucket that still holds objects."""
+    paginator = s3.get_paginator("list_objects_v2")
+    for page in paginator.paginate(Bucket=bucket):
+        objects = [{"Key": item["Key"]} for item in page.get("Contents", [])]
+        if objects:
+            s3.delete_objects(Bucket=bucket, Delete={"Objects": objects})
+    s3.delete_bucket(Bucket=bucket)
+
+
 @pytest.fixture(scope="module")
 def buckets(boto_session):
-    """Create the S3 bucket, vector bucket and index; delete them after the module's tests."""
+    """Create the S3 bucket, vector bucket and index; delete them after the module's tests.
+
+    Each resource registers its teardown as soon as it exists, so a failure partway through
+    setup still removes what was already created instead of leaking it under a name that the
+    unique suffix guarantees no later run will reuse.
+    """
     account = boto_session.client("sts").get_caller_identity()["Account"]
     bucket = f"test-strands-s3v-{account}-{REGION}-{uuid.uuid4().hex[:8]}"
     vector_bucket = f"{bucket}-vectors"
     s3 = boto_session.client("s3")
     s3_vectors = boto_session.client("s3vectors")
 
-    if REGION == "us-east-1":
-        s3.create_bucket(Bucket=bucket)
-    else:
-        s3.create_bucket(Bucket=bucket, CreateBucketConfiguration={"LocationConstraint": REGION})
-    s3_vectors.create_vector_bucket(vectorBucketName=vector_bucket)
-    s3_vectors.create_index(
-        vectorBucketName=vector_bucket,
-        indexName="default",
-        dataType="float32",
-        dimension=TITAN_V2_DIMENSION,
-        distanceMetric="cosine",
-    )
-
-    yield bucket, vector_bucket
-
-    # Best-effort teardown: each step runs even if an earlier one fails, so nothing is left behind.
+    cleanups = []
     try:
-        paginator = s3.get_paginator("list_objects_v2")
-        for page in paginator.paginate(Bucket=bucket):
-            objects = [{"Key": item["Key"]} for item in page.get("Contents", [])]
-            if objects:
-                s3.delete_objects(Bucket=bucket, Delete={"Objects": objects})
+        if REGION == "us-east-1":
+            s3.create_bucket(Bucket=bucket)
+        else:
+            s3.create_bucket(Bucket=bucket, CreateBucketConfiguration={"LocationConstraint": REGION})
+        cleanups.append(lambda: _delete_bucket(s3, bucket))
+
+        s3_vectors.create_vector_bucket(vectorBucketName=vector_bucket)
+        cleanups.append(lambda: s3_vectors.delete_vector_bucket(vectorBucketName=vector_bucket))
+
+        s3_vectors.create_index(
+            vectorBucketName=vector_bucket,
+            indexName="default",
+            dataType="float32",
+            dimension=TITAN_V2_DIMENSION,
+            distanceMetric="cosine",
+        )
+        cleanups.append(lambda: s3_vectors.delete_index(vectorBucketName=vector_bucket, indexName="default"))
+
+        yield bucket, vector_bucket
     finally:
-        for cleanup in (
-            lambda: s3_vectors.delete_index(vectorBucketName=vector_bucket, indexName="default"),
-            lambda: s3_vectors.delete_vector_bucket(vectorBucketName=vector_bucket),
-            lambda: s3.delete_bucket(Bucket=bucket),
-        ):
+        # Last created, first deleted, so an index goes before the vector bucket holding it.
+        # Best-effort: every step runs even if an earlier one fails, so nothing is left behind.
+        for cleanup in reversed(cleanups):
             try:
                 cleanup()
             except Exception as error:
@@ -80,7 +92,14 @@ def make_storage(boto_session, buckets, prefix=""):
         bucket,
         prefix=prefix,
         boto_session=boto_session,
-        search_strategy=S3VectorSearchStrategy(vector_bucket_name=vector_bucket, index_name="default"),
+        search_strategy=S3VectorSearchStrategy(
+            vector_bucket_name=vector_bucket,
+            index_name="default",
+            # Every test in this module shares one index, and topK applies before the per-prefix
+            # filter, so this has to stay well above the module's total vector count or a storage's
+            # own key can be crowded out of the top results by another prefix's.
+            max_results=100,
+        ),
     )
 
 
