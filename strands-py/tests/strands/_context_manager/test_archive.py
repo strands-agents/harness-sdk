@@ -303,6 +303,25 @@ class TestRedactMessage:
 
         assert await archive.take_snapshot() == {"tool-1_0": {"text": "redacted"}}
 
+    @pytest.mark.asyncio
+    async def test_stores_the_redacted_content_when_the_archive_delete_fails(self, caplog):
+        """A storage failure must not propagate: the caller still has the session and history left to redact."""
+
+        class _FailingDeleteStorage(InMemoryStorage):
+            async def delete(self, key: str) -> None:
+                raise RuntimeError("storage unavailable")
+
+        archive = Archive(_FailingDeleteStorage(), "test-session", "test-agent")
+        message = Message(role="user", tracking_id="msg", content=[{"text": "first"}, {"text": "second"}])
+        await archive.store_message(message)
+
+        message["content"] = [{"text": "redacted"}]
+        await archive.redact_message(message)
+
+        # The stale second block survives the failed delete, so the failure stays visible in the logs.
+        assert await archive.take_snapshot() == {"msg_0": {"text": "redacted"}, "msg_1": {"text": "second"}}
+        assert "failed to delete archived blocks" in caplog.text
+
 
 class TestNamespacing:
     """Tests for storage namespace isolation."""

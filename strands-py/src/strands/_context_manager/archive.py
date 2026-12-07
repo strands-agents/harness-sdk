@@ -153,14 +153,25 @@ class Archive:
                     )
 
     async def redact_message(self, message: Message) -> None:
-        """Replace the archived blocks for a message with its redacted content."""
+        """Replace the archived blocks for a message with its redacted content.
+
+        Best-effort, as everywhere else in the archive: a storage failure is logged rather than raised, so it
+        cannot stop the caller from redacting the rest of what holds the original content.
+        """
         owner_ids = [block["toolResult"]["toolUseId"] for block in message["content"] if "toolResult" in block]
         if tracking_id := message.get("tracking_id"):
             owner_ids.append(tracking_id)
         for owner_id in owner_ids:
+            await self._delete_owned_by(owner_id)
+        await self.store_message(message)
+
+    async def _delete_owned_by(self, owner_id: str) -> None:
+        """Delete every block archived under ``owner_id``."""
+        try:
             for key in await self.keys_of(owner_id):
                 await self.delete(key)
-        await self.store_message(message)
+        except Exception:
+            logger.warning("owner_id=<%s> | failed to delete archived blocks", owner_id, exc_info=True)
 
     async def retrieve(self, reference: str) -> object | None:
         """Retrieve an archived block by reference. Returns None if not found."""
