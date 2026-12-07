@@ -85,6 +85,10 @@ jobs:
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
+
       - name: Build CMS
         env:
           ASTRO_BASE_PATH: /${{ env.S3_PATH }}/
