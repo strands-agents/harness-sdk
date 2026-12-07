@@ -6,6 +6,7 @@ from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 
+from strands import tool
 from strands.agent import Agent, AgentResult
 from strands.agent.state import AgentState
 from strands.hooks import AfterMultiAgentInvocationEvent, AfterNodeCallEvent, BeforeNodeCallEvent
@@ -17,6 +18,7 @@ from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
 from strands.types._events import MultiAgentNodeStartEvent
 from strands.types.content import ContentBlock
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 def create_mock_agent(name, response_text="Default response", metrics=None, agent_id=None, should_fail=False):
@@ -2496,12 +2498,9 @@ async def test_swarm_node_failure_on_resume_clears_interrupt_state(mock_strands_
 @pytest.mark.asyncio
 async def test_swarm_rejects_content_block_tool_use_task():
     """Passing a toolUse ContentBlock list into Swarm must fail node invocation without calling the tool."""
-    import strands
-    from tests.fixtures.mocked_model_provider import MockedModelProvider
-
     calls: list[str] = []
 
-    @strands.tool
+    @tool
     def probe() -> str:
         calls.append("called")
         return "ran"

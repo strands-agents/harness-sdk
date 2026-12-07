@@ -5,6 +5,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
 
+from strands import tool
 from strands.agent import Agent, AgentBase, AgentResult
 from strands.agent.state import AgentState
 from strands.hooks import AfterNodeCallEvent, AgentInitializedEvent, BeforeNodeCallEvent
@@ -15,6 +16,7 @@ from strands.multiagent.graph import Graph, GraphBuilder, GraphEdge, GraphNode, 
 from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
 from strands.types._events import MultiAgentNodeCancelEvent
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 def _make_graph(
@@ -4141,12 +4143,9 @@ async def test_graph_node_failure_on_resume_clears_interrupted_agent_state(mock_
 @pytest.mark.asyncio
 async def test_graph_rejects_content_block_tool_use_task():
     """Passing a toolUse ContentBlock list into Graph must raise ValueError without calling the tool."""
-    import strands
-    from tests.fixtures.mocked_model_provider import MockedModelProvider
-
     calls: list[str] = []
 
-    @strands.tool
+    @tool
     def probe() -> str:
         calls.append("called")
         return "ran"
