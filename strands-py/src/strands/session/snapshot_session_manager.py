@@ -446,10 +446,10 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         The Agent has already applied the redaction to the last user message before
         calling this, so re-capturing the agent replaces the original message in
         ``snapshot_latest``. Only ``snapshot_latest`` is rewritten: an immutable snapshot keeps
-        what it held when it was written. A checkpoint holds the original message when it was
-        taken before a model call saw it, for example by a hook that calls ``save_snapshot`` on
-        ``BeforeModelCallEvent``, or by ``snapshot_trigger`` at the end of an invocation that
-        stopped early (model error, turn limit after a tool result) that ``agent()`` then continued.
+        what it held when it was written. A checkpoint taken before a model call saw the message
+        holds the original. That happens when a hook calls ``save_snapshot`` on ``BeforeModelCallEvent``,
+        or when ``snapshot_trigger`` checkpoints an invocation that stopped early (model error, turn
+        limit after a tool result) and ``agent()`` then continues from it.
         Other copies of the message, such as context-manager archive entries, are not rewritten.
 
         This flush happens regardless of ``save_latest_on`` (including ``"trigger"``) because the

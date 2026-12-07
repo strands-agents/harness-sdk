@@ -452,8 +452,8 @@ A [snapshot](./snapshots.mdx) captures agent state at a point in time.
 Snapshot-based managers persist `snapshot_latest` and append-only immutable
 snapshots identified by UUID v7. You can restore the agent to any checkpoint.
 
-:::caution[Python only]
-A guardrail redaction rewrites `snapshot_latest` only. An immutable snapshot keeps what it held when it was written, so a checkpoint taken before a model call saw a message keeps the original if a guardrail later redacts it, and restoring that checkpoint returns the original. This happens in two ways:
+:::caution[Redaction does not rewrite immutable snapshots]
+A guardrail redaction updates `snapshot_latest` only. An immutable snapshot keeps what it held when it was written, so a checkpoint taken before a model call saw a message keeps the original if a guardrail later redacts it, and restoring that checkpoint returns the original. In Python this happens in two ways:
 
 - a hook saves a checkpoint before the model call, for example `save_snapshot(is_latest=False)` on `BeforeModelCallEvent`
 - `snapshot_trigger` checkpoints an invocation that stopped early (a model error, or the turn limit after a tool result), and `agent()` then continues from it
