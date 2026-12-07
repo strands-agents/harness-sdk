@@ -51,11 +51,6 @@ def model(writer_client, model_id, stream_options, client_args):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def system_prompt():
     return "System prompt"
 

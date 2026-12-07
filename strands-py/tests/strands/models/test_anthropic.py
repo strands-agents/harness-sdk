@@ -50,11 +50,6 @@ def model(anthropic_client, model_id, max_tokens):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def thinking_messages():
     return [
         {"role": "user", "content": [{"text": "hi"}]},

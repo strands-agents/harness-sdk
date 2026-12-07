@@ -36,11 +36,6 @@ def model(model_id, host):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def system_prompt():
     return "s1"
 
