@@ -5,6 +5,15 @@ import chatIcon from '../assets/use-cases/chat.svg?raw'
 import hammerIcon from '../assets/use-cases/hammer.svg?raw'
 import robotIcon from '../assets/use-cases/robot.svg?raw'
 import { SDK_LANGUAGE_LABELS, type SdkLanguage } from '../config/languages'
+import leadRouterPython from '../content/docs/user-guide/harness/homepage-lead-router.py?raw'
+import leadRouterRust from '../content/docs/user-guide/harness/homepage-lead-router.rs?raw'
+import leadRouterTypeScript from '../content/docs/user-guide/harness/homepage-lead-router.ts?raw'
+import researchAgentPython from '../content/docs/user-guide/harness/homepage-research-agent.py?raw'
+import researchAgentRust from '../content/docs/user-guide/harness/homepage-research-agent.rs?raw'
+import researchAgentTypeScript from '../content/docs/user-guide/harness/homepage-research-agent.ts?raw'
+import supportPython from '../content/docs/user-guide/harness/homepage-support.py?raw'
+import supportRust from '../content/docs/user-guide/harness/homepage-support.rs?raw'
+import supportTypeScript from '../content/docs/user-guide/harness/homepage-support.ts?raw'
 import { highlightCodeRows } from '../util/highlight-sdk-examples'
 import LanguageToggle from './LanguageToggle.astro'
 
@@ -30,105 +39,17 @@ const useCaseExamples: UseCase[] = [
       {
         language: 'typescript',
         filename: 'lead_router.ts',
-        source: `import { createHarness } from '@strands-agents/harness'
-import { tool } from '@strands-agents/sdk'
-import z from 'zod'
-
-const classifyLead = tool({
-  name: 'classify_lead',
-  description: 'Score and classify a lead.',
-  inputSchema: z.object({
-    email: z.string(),
-    company: z.string(),
-  }),
-  callback: ({ email, company }) => {
-    const data = crm.lookup(company)
-    return {
-      leadId: crm.createLead(email, company),
-      score: computeIcpScore(data),
-      segment: data.industry,
-    }
-  },
-})
-
-const routeToRep = tool({
-  name: 'route_to_rep',
-  description: 'Assign a lead to a rep.',
-  inputSchema: z.object({
-    leadId: z.string(),
-    region: z.string(),
-  }),
-  callback: ({ leadId, region }) => {
-    const rep = crm.getRepForRegion(region)
-    crm.assign(leadId, rep)
-    return \`Assigned to \${rep}\`
-  },
-})
-
-const agent = await createHarness({
-  tools: [classifyLead, routeToRep],
-})
-
-await agent.invoke(
-  'New lead: jane@acme.com, Acme Corp, US-West'
-)`,
+        source: leadRouterTypeScript.trim(),
       },
       {
         language: 'python',
         filename: 'lead_router.py',
-        source: `from strands import tool
-from strands_harness import create_harness
-
-@tool
-def classify_lead(email: str, company: str) -> dict:
-    """Score and classify a lead."""
-    data = crm.lookup(company)
-    return {
-        "lead_id": crm.create_lead(email, company),
-        "score": compute_icp_score(data),
-        "segment": data["industry"],
-    }
-
-@tool
-def route_to_rep(lead_id: str, region: str) -> str:
-    """Assign a lead to a rep."""
-    rep = crm.get_rep_for_region(region)
-    crm.assign(lead_id, rep)
-    return f"Assigned to {rep}"
-
-agent = create_harness(tools=[classify_lead, route_to_rep])
-agent("New lead: jane@acme.com, Acme Corp, US-West")`,
+        source: leadRouterPython.trim(),
       },
       {
         language: 'rust',
         filename: 'lead_router.rs',
-        source: `use strands::{ToolError, tool, tool_list};
-use strands_harness::{HarnessAgentOptions, create_harness};
-
-#[tool(description = "Score and classify a lead.")]
-async fn classify_lead(email: String, company: String) -> Result<String, ToolError> {
-    Ok(format!("lead={email}, company={company}, score=87"))
-}
-
-#[tool(description = "Assign a lead to a sales representative.")]
-async fn route_to_rep(lead_id: String, region: String) -> Result<String, ToolError> {
-    Ok(format!("{lead_id} assigned to {region} rep"))
-}
-
-#[tokio::main]
-async fn main() -> strands::Result<()> {
-    let mut agent = create_harness(
-        HarnessAgentOptions::builder()
-            .tools(tool_list![ClassifyLead, RouteToRep])
-            .build(),
-    )
-    .await?;
-
-    agent
-        .invoke("New lead: jane@acme.com, Acme Corp, US-West")
-        .await?;
-    agent.shutdown().await
-}`,
+        source: leadRouterRust.trim(),
       },
     ],
   },
@@ -143,73 +64,17 @@ async fn main() -> strands::Result<()> {
       {
         language: 'typescript',
         filename: 'support.ts',
-        source: `import { createHarness } from '@strands-agents/harness'
-import { tool } from '@strands-agents/sdk'
-import z from 'zod'
-
-const issueRefund = tool({
-  name: 'issue_refund',
-  description: 'Process a customer refund.',
-  inputSchema: z.object({ orderId: z.string(), amount: z.number() }),
-  callback: ({ orderId, amount }) => payments.refund(orderId, amount),
-})
-
-const agent = await createHarness({
-  instructions: 'Support assistant. Use the KB. Refunds require approval.',
-  tools: [issueRefund],
-  mcpServers: { kb: { command: 'uvx', args: ['kb-server'] } },
-  interventions: 'Ask before issuing any refund.',
-})
-
-await agent.invoke('Order A1234 wants a $40 refund. Policy, and can you process it?')`,
+        source: supportTypeScript.trim(),
       },
       {
         language: 'python',
         filename: 'support.py',
-        source: `from strands import tool
-from strands_harness import create_harness
-
-@tool
-def issue_refund(order_id: str, amount: float) -> str:
-    """Process a customer refund."""
-    return payments.refund(order_id, amount)
-
-agent = create_harness(
-    instructions="Support assistant. Use the KB. Refunds require approval.",
-    tools=[issue_refund],
-    mcp_servers={"kb": {"command": "uvx", "args": ["kb-server"]}},
-    interventions="Ask before issuing any refund.",
-)
-agent("Order A1234 wants a $40 refund. Policy, and can you process it?")`,
+        source: supportPython.trim(),
       },
       {
         language: 'rust',
         filename: 'support.rs',
-        source: `use strands::{ToolError, tool};
-use strands_harness::{HarnessAgentOptions, create_harness};
-
-#[tool(description = "Process a customer refund.")]
-async fn issue_refund(order_id: String, amount: f64) -> Result<String, ToolError> {
-    Ok(format!("Refunded \${amount:.2} for {order_id}"))
-}
-
-#[tokio::main]
-async fn main() -> strands::Result<()> {
-    let mut agent = create_harness(
-        HarnessAgentOptions::builder()
-            .instructions("Support assistant. Use the KB. Refunds require approval.")
-            .tools([IssueRefund])
-            .mcp_servers(".mcp.json")
-            .interventions("Ask before issuing any refund.")
-            .build(),
-    )
-    .await?;
-
-    agent
-        .invoke("Order A1234 wants a $40 refund. Policy, and can you process it?")
-        .await?;
-    agent.shutdown().await
-}`,
+        source: supportRust.trim(),
       },
     ],
   },
@@ -224,47 +89,17 @@ async fn main() -> strands::Result<()> {
       {
         language: 'typescript',
         filename: 'research_agent.ts',
-        source: `import { createHarness } from '@strands-agents/harness'
-
-const agent = await createHarness({
-  instructions: 'Research the goal, fetch sources, cite them.',
-})
-
-await agent.invoke(
-  'Summarize recent advances in solid-state batteries from https://en.wikipedia.org/wiki/Solid-state_battery'
-)`,
+        source: researchAgentTypeScript.trim(),
       },
       {
         language: 'python',
         filename: 'research_agent.py',
-        source: `from strands_harness import create_harness
-
-agent = create_harness(instructions="Research the goal, fetch sources, cite them.")
-agent(
-    "Summarize recent advances in solid-state batteries from https://en.wikipedia.org/wiki/Solid-state_battery"
-)`,
+        source: researchAgentPython.trim(),
       },
       {
         language: 'rust',
         filename: 'research_agent.rs',
-        source: `use strands_harness::{HarnessAgentOptions, create_harness};
-
-#[tokio::main]
-async fn main() -> strands::Result<()> {
-    let mut agent = create_harness(
-        HarnessAgentOptions::builder()
-            .instructions("Research the goal, fetch sources, cite them.")
-            .build(),
-    )
-    .await?;
-
-    agent
-        .invoke(
-            "Summarize recent advances in solid-state batteries from Wikipedia.",
-        )
-        .await?;
-    agent.shutdown().await
-}`,
+        source: researchAgentRust.trim(),
       },
     ],
   },

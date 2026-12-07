@@ -34,6 +34,11 @@ jobs:
         with:
           node-version-file: .node-version
 
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
+
       - name: Install dependencies
         run: npm ci
 
@@ -73,6 +78,11 @@ jobs:
 
       - name: Typecheck snippets
         run: npm run typecheck:snippets
+
+      - name: Run the Evals landing example
+        run: |
+          python -m pip install strands-agents-evals
+          python src/content/docs/user-guide/evals-sdk/landing-example.py
 
       - name: Test
         run: npm test
