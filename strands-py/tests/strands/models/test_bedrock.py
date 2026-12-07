@@ -3446,6 +3446,7 @@ def test_format_request_drops_reasoning_the_model_rejects(bedrock_client, model_
             {
                 "format": "png",
                 "source": {"bytes": b"image_data"},
+                "detail": "low",
                 "filename": "test.png",
                 "metadata": {"size": 1024},
             },
