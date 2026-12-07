@@ -111,11 +111,11 @@ function isBedrockRuntimeClient(client: unknown): boolean {
  * The `max_tokens` set through `params`, which counts as configured because it overrides `maxTokens` on the wire.
  *
  * @param config - The model config
- * @returns `params.max_tokens`, or undefined when it is not set
+ * @returns `params.max_tokens`, or undefined when it is not a number
  */
 function paramsMaxTokens(config: AnthropicModelConfig): number | undefined {
-  const maxTokens = config.params?.max_tokens as number | null | undefined
-  return maxTokens ?? undefined
+  const maxTokens = config.params?.max_tokens
+  return typeof maxTokens === 'number' ? maxTokens : undefined
 }
 
 /**

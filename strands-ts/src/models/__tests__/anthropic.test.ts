@@ -251,6 +251,21 @@ describe('AnthropicModel', () => {
       expect(model.modelInfo.limits?.maxOutputTokens).toBe(32_000)
     })
 
+    it('treats a null params.max_tokens as unset', () => {
+      const model = new AnthropicModel({
+        apiKey: 'sk-ant-test',
+        modelId: 'claude-sonnet-4-6',
+        params: { max_tokens: null },
+      })
+      expect(model.getConfig().maxTokens).toBe(128_000)
+    })
+
+    it('reports params.max_tokens added through updateConfig', () => {
+      const model = new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-sonnet-4-6' })
+      model.updateConfig({ params: { max_tokens: 1000 } })
+      expect(model.getConfig().maxTokens).toBe(1000)
+    })
+
     it('defaults maxTokens to an info override of the output ceiling', () => {
       const model = new AnthropicModel({
         apiKey: 'sk-ant-test',
