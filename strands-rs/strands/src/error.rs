@@ -77,6 +77,10 @@ pub enum Error {
     #[cfg(feature = "mcp")]
     #[error(transparent)]
     Mcp(crate::mcp::McpError),
+    /// An A2A request failed with a protocol error (`A2AError`).
+    #[cfg(feature = "a2a")]
+    #[error(transparent)]
+    A2A(#[from] crate::a2a::A2AError),
     /// A hook raised interrupts outside the events that stop for them (`InterruptError`).
     #[error(transparent)]
     Interrupt(#[from] InterruptError),
@@ -130,6 +134,8 @@ impl Error {
             Self::SandboxPermission(_) => SandboxPermissionError::NAME,
             #[cfg(feature = "mcp")]
             Self::Mcp(error) => error.name(),
+            #[cfg(feature = "a2a")]
+            Self::A2A(_) => crate::a2a::A2AError::NAME,
             Self::Interrupt(_) => "InterruptError",
             Self::Other(_) => "Error",
         }

@@ -1,0 +1,244 @@
+//! Live A2A tests: an [`A2AServer`] serving a Bedrock-backed agent on localhost HTTP, called by
+//! [`A2AAgent`] (invoked, streamed and with a raw `message/send`) and through the `a2a_client`
+//! tool by a Bedrock orchestrator. Ignored by default; they use the default AWS credential chain
+//! and skip when no credentials resolve:
+//!
+//! ```text
+//! cargo test -p strands --features a2a,bedrock --test live_a2a -- --ignored
+//! ```
+
+#![cfg(all(feature = "a2a", feature = "bedrock"))]
+#![allow(
+    clippy::unwrap_used,
+    clippy::expect_used,
+    clippy::panic,
+    clippy::print_stdout,
+    reason = "live tests report failures by panicking and print skips"
+)]
+
+#[path = "support/a2a_server.rs"]
+mod a2a_server;
+
+use aws_config::BehaviorVersion;
+use aws_credential_types::provider::ProvideCredentials;
+use futures::StreamExt;
+use serde_json::json;
+use strands::a2a::{A2AAgent, A2AEventData, A2AServer, A2AServerConfig, A2AStreamEvent};
+use strands::models::bedrock::{BedrockModel, BedrockModelConfig};
+use strands::vended_tools::a2a_client::{MakeA2AClientOptions, make_a2a_client};
+use strands::{Agent, ContentBlock};
+
+const HAIKU: &str = "us.anthropic.claude-haiku-4-5-20251001-v1:0";
+
+/// A 64 by 64 solid yellow PNG.
+const YELLOW_PNG_BASE64: &str = "iVBORw0KGgoAAAANSUhEUgAAAEAAAABACAIAAAAlC+aJAAAATElEQVR42u3PMQkAAAwDsPo33UnoPQjEQNLmtQgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgICAgILAcyl+HSEp61MQAAAABJRU5ErkJggg==";
+
+async fn credentials_available() -> bool {
+    let config = aws_config::load_defaults(BehaviorVersion::latest()).await;
+    let Some(provider) = config.credentials_provider() else {
+        println!("skipping: no AWS credentials provider");
+        return false;
+    };
+    if provider.provide_credentials().await.is_err() {
+        println!("skipping: AWS credentials did not resolve");
+        return false;
+    }
+    true
+}
+
+macro_rules! require_credentials {
+    () => {
+        if !credentials_available().await {
+            return;
+        }
+    };
+}
+
+fn bedrock_agent(system_prompt: &str) -> strands::Result<Agent> {
+    let model = BedrockModel::new(BedrockModelConfig {
+        model_id: Some(HAIKU.to_owned()),
+        max_tokens: Some(512),
+        ..BedrockModelConfig::default()
+    });
+    Agent::builder()
+        .model(model)
+        .system_prompt(system_prompt)
+        .printer(false)
+        .build()
+}
+
+async fn serve_bedrock_agent() -> a2a_server::A2AHttpServer {
+    a2a_server::serve(|url| {
+        A2AServer::new(
+            A2AServerConfig::builder()
+                .name("Live A2A Agent")
+                .description("Answers briefly")
+                .http_url(url)
+                .agent_factory(|_| bedrock_agent("You answer in as few words as possible."))
+                .build(),
+        )
+        .unwrap()
+    })
+    .await
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_agent_invokes_a_rust_server() {
+    require_credentials!();
+    let http = serve_bedrock_agent().await;
+    let remote = A2AAgent::new(http.url.as_str());
+    let result = remote.invoke("What is 2+2? Reply with just the number.").await.unwrap();
+    println!("invoke: {result}");
+    assert!(result.to_string().contains('4'), "{result}");
+    assert_eq!(remote.name(), Some("Live A2A Agent"));
+    assert_eq!(remote.description(), Some("Answers briefly"));
+    assert_eq!(
+        remote.get_agent_card().await.unwrap().capabilities.streaming,
+        Some(true)
+    );
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_agent_streams_a_rust_server() {
+    require_credentials!();
+    let http = serve_bedrock_agent().await;
+    let remote = A2AAgent::new(http.url.as_str());
+    let events: Vec<_> = remote
+        .stream("Say the word test, nothing else.")
+        .map(|event| event.unwrap())
+        .collect()
+        .await;
+    let text_chunks = events
+        .iter()
+        .filter(|event| {
+            matches!(event, A2AStreamEvent::A2AStreamUpdate(update)
+                if matches!(&update.event, A2AEventData::ArtifactUpdate(update)
+                    if update.artifact.parts.iter().any(|part| part.as_text().is_some_and(|text| !text.is_empty()))))
+        })
+        .count();
+    println!("stream: {} events, {text_chunks} text chunks", events.len());
+    assert!(text_chunks >= 1, "{events:?}");
+    let Some(A2AStreamEvent::A2AResult(result)) = events.last() else {
+        panic!("{events:?}")
+    };
+    println!("stream result: {}", result.result);
+    assert!(
+        result.result.to_string().to_lowercase().contains("test"),
+        "{}",
+        result.result
+    );
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_message_send_returns_the_completed_task() {
+    require_credentials!();
+    let http = serve_bedrock_agent().await;
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(&http.url)
+        .json(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": {
+                "kind": "message", "messageId": "m-1", "role": "user",
+                "parts": [{"kind": "text", "text": "What is the capital of France? One word."}]
+            }}}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let task = &response["result"];
+    println!(
+        "message/send: state={} artifacts={}",
+        task["status"]["state"], task["artifacts"]
+    );
+    assert_eq!(task["status"]["state"], "completed");
+    let text: String = task["artifacts"][0]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    assert!(text.contains("Paris"), "{text}");
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_server_reads_an_image_sent_as_a_file_part() {
+    require_credentials!();
+    let http = serve_bedrock_agent().await;
+    let response: serde_json::Value = reqwest::Client::new()
+        .post(&http.url)
+        .json(
+            &json!({"jsonrpc": "2.0", "id": 1, "method": "message/send", "params": {"message": {
+                "kind": "message", "messageId": "m-1", "role": "user",
+                "parts": [
+                    {"kind": "file", "file": {"bytes": YELLOW_PNG_BASE64, "mimeType": "image/png"}},
+                    {"kind": "text", "text": "What color is this image? Reply with just the color name."}
+                ]
+            }}}),
+        )
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let task = &response["result"];
+    assert_eq!(task["status"]["state"], "completed", "{response}");
+    let text: String = task["artifacts"][0]["parts"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .filter_map(|part| part["text"].as_str())
+        .collect();
+    println!("image: {text}");
+    assert!(text.to_lowercase().contains("yellow"), "{text}");
+}
+
+#[tokio::test]
+#[ignore = "calls Amazon Bedrock"]
+async fn live_a2a_client_tool_lets_a_bedrock_agent_call_a_rust_server() {
+    require_credentials!();
+    let http = serve_bedrock_agent().await;
+    let tool = make_a2a_client(
+        MakeA2AClientOptions::builder()
+            .allowed_endpoints([http.url.as_str()])
+            .build(),
+    )
+    .unwrap();
+    let mut orchestrator = Agent::builder()
+        .model(BedrockModel::new(BedrockModelConfig {
+            model_id: Some(HAIKU.to_owned()),
+            max_tokens: Some(1024),
+            ..BedrockModelConfig::default()
+        }))
+        .system_prompt("You delegate questions to remote agents with the a2a_client tool.")
+        .tools([tool])
+        .printer(false)
+        .build()
+        .unwrap();
+    let prompt = format!(
+        "Use the a2a_client tool with operation send_message to ask the agent at {} 'What is the capital of Japan? One word.' Then reply with its answer.",
+        http.url
+    );
+    let result = orchestrator.invoke(prompt).await.unwrap();
+    println!("orchestrator: {result}");
+    let called = orchestrator.messages().iter().any(|message| {
+        message.content.iter().any(|block| {
+            matches!(block, ContentBlock::ToolUse(tool_use)
+                if tool_use.name == "a2a_client" && tool_use.input["operation"] == "send_message")
+        })
+    });
+    assert!(called, "the orchestrator did not call a2a_client send_message");
+    let tool_ok = orchestrator.messages().iter().any(|message| {
+        message.content.iter().any(|block| {
+            matches!(block, ContentBlock::ToolResult(result) if result.status == strands::ToolResultStatus::Success)
+        })
+    });
+    assert!(tool_ok, "the a2a_client call failed");
+    assert!(result.to_string().contains("Tokyo"), "{result}");
+}

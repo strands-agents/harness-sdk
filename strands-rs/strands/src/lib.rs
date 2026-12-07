@@ -64,6 +64,7 @@
 //! | `openai` | | `models::openai::OpenAIModel` (Responses and Chat Completions); it does not need `bedrock` |
 //! | `mantle` | | `models::openai::OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint, and `BedrockMantleConfig`; turns on `openai`, adds the AWS signing and credential crates and does not need `bedrock` |
 //! | `mcp` | | `mcp::McpClient`, Model Context Protocol clients over stdio, streamable HTTP and SSE, and the `mcp_router` tool |
+//! | `a2a` | | `a2a::A2AAgent`, `a2a::A2AServer` and `a2a::A2AExecutor`, the Agent-to-Agent protocol (A2A 0.3 over JSON-RPC), and the `a2a_client` tool |
 //! | `otel` | | OpenTelemetry export of the agent's spans and metrics (`telemetry::setup_tracer`, `telemetry::setup_meter`) |
 //! | `cedar` | | `CedarAuthorization`, Cedar policy authorization of tool calls |
 //! | `dogwood` | | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls |
@@ -95,7 +96,7 @@
 //! | [`memory`] | The [`MemoryManager`] plugin, the [`MemoryStore`] trait and extraction |
 //! | [`vended_memory_stores`] | `FileMemoryStore` and `TestMemoryStore` |
 //! | [`sandbox`] | The [`Sandbox`] trait, where tools run commands and touch files, and `NotASandboxLocalEnvironment` |
-//! | [`vended_tools`] | Shell, file, HTTP, notebook, agent-loop and subagent tools, and `mcp_router` (feature `mcp`) |
+//! | [`vended_tools`] | Shell, file, HTTP, notebook, agent-loop and subagent tools, `mcp_router` (feature `mcp`) and `a2a_client` (feature `a2a`) |
 //! | [`vended_plugins`] | The context injector and [`AgentSkills`](vended_plugins::skills::AgentSkills) |
 //! | [`multiagent`] | The authority-mode policies child agents are specified with |
 //! | [`background_tasks`] | Running tool calls detached from the turn that requested them |
@@ -106,6 +107,7 @@
 //! | [`error`] | [`Error`], with one variant per error type |
 //! | [`testing`] | Fixtures such as [`testing::MockModel`] for testing code built on strands |
 //! | `mcp` | Model Context Protocol clients (feature `mcp`) |
+//! | `a2a` | Agent-to-Agent protocol clients and servers (feature `a2a`) |
 //!
 //! The crate root re-exports the main public types of these modules.
 //!
@@ -158,6 +160,8 @@ struct ReadmeDoctests;
 
 #[doc(hidden)]
 pub mod __private;
+#[cfg(feature = "a2a")]
+pub mod a2a;
 pub mod agent;
 pub mod background_tasks;
 mod callback;
