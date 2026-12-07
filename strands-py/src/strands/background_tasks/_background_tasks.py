@@ -173,7 +173,8 @@ class _BackgroundTasks(Plugin):
         """Decide foreground versus background execution for one tool call.
 
         Strips ``_background_execution`` from ``tool_use["input"]`` so the tool never sees the
-        selection flag.
+        selection flag. A tool with a ``concurrency_group`` always runs in the foreground, so
+        grouped calls keep the concurrent executor's lane guarantee.
 
         Returns:
             ``True`` to submit as a background task, an error ``ToolResult`` when admission is
@@ -190,6 +191,12 @@ class _BackgroundTasks(Plugin):
             if requested_policy is not None and requested_policy.mode == "agentic":
                 selected = value
             tool_use["input"] = stripped_input
+
+        # A grouped call never runs in the background: dispatch would let it overlap its group
+        # peers and break the concurrent executor's in-order, one-at-a-time lane guarantee.
+        for candidate in (requested_tool, effective_tool):
+            if candidate is not None and candidate.concurrency_group is not None:
+                return None
 
         policy = self._policy_for(effective_tool)
         if policy is None or policy.mode == "never":
