@@ -112,6 +112,12 @@ describe('permission rule decisions', () => {
     expect(decide('web_fetch', { url: 'https://example.com/a/b' }, [], [rule])).toBeUndefined()
     expect(decide('web_fetch', { url: 'https://example.com/a/b' }, [rule])).toBeUndefined()
     expect(decide('web_fetch', { url: 'https://example.com/a' }, ['web_fetch(https://[bad)'])).toBeUndefined()
+    expect(decide('web_fetch', { url: 'https://example.com/a' }, [], ['web_fetch(https://example.com/a?x=1)'])).toBe(
+      'deny'
+    )
+    expect(
+      decide('web_fetch', { url: 'https://example.com/a' }, ['web_fetch(https://example.com/a?x=1)'])
+    ).toBeUndefined()
   })
 
   it('resolves relative path patterns, and follows symlinks only for deny', async () => {

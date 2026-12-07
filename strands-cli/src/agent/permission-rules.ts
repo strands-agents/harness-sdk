@@ -148,8 +148,9 @@ function exactUrlMatches(
   deny: boolean
 ): boolean {
   try {
-    const [call, rule] = [new URL(subject.url), new URL(pattern.trim())]
+    const rule = new URL(pattern.trim())
     if (deny) return `${rule.host}${rule.pathname}` === subject.key
+    const call = new URL(subject.url)
     call.hash = rule.hash = ''
     return call.href === rule.href
   } catch {
