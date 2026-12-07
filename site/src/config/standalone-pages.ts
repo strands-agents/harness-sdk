@@ -94,4 +94,5 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
     slug: 'integrations',
     pageFile: 'src/pages/integrations.astro',
   },
+  productLanding('stash'),
 ]

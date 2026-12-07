@@ -129,6 +129,8 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── harness/index.md.ts   # Machine-readable Harness landing endpoint
 │   │   ├── harness-sdk.astro     # Standalone Strands Harness SDK landing page
 │   │   ├── harness-sdk/index.md.ts # Machine-readable Harness SDK landing endpoint
+│   │   ├── stash.astro            # Standalone Strands Stash landing page
+│   │   ├── stash/index.md.ts      # Machine-readable Stash landing endpoint
 │   │   └── openapi.json.ts       # OpenAPI description of public website data feeds
 │   ├── plugins/                  # Remark/Rehype plugins
 │   ├── styles/                   # Global styles

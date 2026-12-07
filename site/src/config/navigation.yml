@@ -231,7 +231,8 @@ products:
     accent: cyan
     name: Strands Stash
     slug: "/stash"
-    href: /docs/user-guide/stash/overview/
+    href: /stash/
+    docsHref: /docs/user-guide/stash/overview/
     navDescription: Mount agent context sources as files.
     description: A stateful workspace that mounts an agent's context sources as files.
     repository: https://github.com/strands-agents/stash
