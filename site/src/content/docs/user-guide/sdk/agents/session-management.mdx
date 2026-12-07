@@ -11,6 +11,8 @@ sourceLinks:
   - path: strands-py/src/strands/session/session_repository.py
   - path: strands-py/src/strands/storage/storage.py
   - path: strands-ts/src/session/session-manager.ts
+  - path: strands-rs/strands/src/session/session_manager.rs
+  - path: strands-rs/strands/src/storage/local_file_storage.rs
 ---
 
 Keep an agent's state and conversation history across restarts and requests. A session persists what the agent knows, so it can pick up where it left off even when your application restarts or runs across several machines.
@@ -69,6 +71,12 @@ agent = Agent(session_manager=session_manager)
 # Use the agent - all messages and state are automatically persisted
 agent("Hello!")  # This conversation is persisted
 ```
+
+`SnapshotSessionManager` is the recommended manager for new single-agent sessions.
+`FileSessionManager` and `S3SessionManager` remain supported as the
+[compatibility path](#storage-backends) for Graph, Swarm, and existing
+repository-format sessions.
+
 </Tab>
 <Tab label="TypeScript">
 
@@ -80,6 +88,22 @@ agent("Hello!")  # This conversation is persisted
 
 ```typescript
 --8<-- "user-guide/sdk/agents/session-manager.ts:session_as_plugin"
+```
+
+</Tab>
+<Tab label="Rust">
+
+```bash
+cargo add tokio --features macros,rt-multi-thread
+```
+
+Attach a
+[`SessionManager`](@api/rust/strands/session/struct.SessionManager.html)
+backed by
+[`LocalFileStorage`](@api/rust/strands/storage/struct.LocalFileStorage.html):
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:basic_usage"
 ```
 
 </Tab>
@@ -98,7 +122,9 @@ Multi-agent systems (Graph/Swarm) can also use session management to persist the
 <Tab label="Python">
 
 :::caution
-Only the orchestrator should have a session manager. Agents inside a graph or swarm must not have their own session manager. Python raises a `ValueError` if you add an agent that has one to a Graph or Swarm.
+Only the orchestrator should have a session manager. Agents inside a graph or swarm
+must not have their own session manager. Adding one to a Graph or Swarm raises a
+`ValueError`.
 :::
 
 Pass an explicit storage backend to
@@ -152,18 +178,25 @@ Swarm works the same way:
 ```
 
 </Tab>
+<Tab label="Rust">
+
+Graph and Swarm are not available. Attach `SessionManager` to each single agent
+that needs persistent state.
+
+</Tab>
 </Tabs>
 
 Multi-agent session managers only track the current state of the Graph/Swarm execution and do not persist individual agent conversation histories.
 
 ## Reading the session ID
 
-An agent exposes its session identifier through a readable <Syntax py="agent.session_id" ts="agent.sessionId" /> property. When a session manager is attached, the property returns the manager's <Syntax py="session_id" ts="sessionId" /> (also readable directly on the session manager). Without a session manager, it returns a random 8-character hex string generated at construction, unique per agent instance but not persisted across restarts.
+An agent exposes its session identifier through <Syntax py="agent.session_id" ts="agent.sessionId" rs="agent.session_id()" />.
+When a session manager is attached, the value matches <Syntax py="session_id" ts="sessionId" rs="session_id()" /> on the manager.
+Without a session manager, the agent uses a generated, non-persisted identifier.
 
-Snapshot-based session managers accept any [Storage](../storage/index.mdx) backend, including
-`InMemoryStorage`, `LocalFileStorage`, `S3Storage`, and custom implementations. See
-[Storage](../storage/index.mdx) for backend configuration, tradeoffs, custom backends, and
-required S3 permissions.
+Snapshot-based session managers accept a [Storage](../storage/index.mdx) backend.
+See the storage guide for backend configuration, tradeoffs, and custom
+implementations.
 
 <Tabs>
 <Tab label="Python">
@@ -204,6 +237,13 @@ console.log(new Agent().sessionId) // e.g. "a1b2c3d4"
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:session_id"
+```
+
+</Tab>
 </Tabs>
 
 ## Storage backends
@@ -224,7 +264,10 @@ Configure snapshot storage for each SDK:
 <Tabs>
 <Tab label="Python">
 
-The recommended `SnapshotSessionManager` accepts any [Storage](../storage/index.mdx) backend, so you choose durability the same way the offloader and memory subsystems do:
+The recommended `SnapshotSessionManager` accepts any
+[Storage](../storage/index.mdx) backend. Manager-level storage takes precedence
+over agent-level storage. Without either, it uses
+`LocalFileStorage("./.strands/")`.
 
 ```python
 from strands import Agent
@@ -253,16 +296,29 @@ Pass storage to `SessionManager` or to the agent. Manager-level storage takes pr
 over agent-level storage. If neither provides storage, initialization fails.
 
 </Tab>
+<Tab label="Rust">
+
+Use `LocalFileStorage` for durable local sessions and `InMemoryStorage` for
+tests or short-lived processes. Manager-level storage takes precedence over
+agent-level storage. Initialization fails if neither provides storage:
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:storage_backends"
+```
+
+The SDK does not provide an S3 storage backend.
+
+</Tab>
 </Tabs>
 
 ## How session management works
 
 ### Snapshot-based session managers
 
-`SnapshotSessionManager` in Python and `SessionManager` in TypeScript persist a complete
-point-in-time snapshot. For single agents, both restore `snapshot_latest` during
-initialization and support immutable checkpoints. For graph and swarm, both restore the
-latest orchestrator snapshot before the first invocation.
+Snapshot-based session managers persist a complete point-in-time snapshot. For
+single agents, they restore `snapshot_latest` during initialization and support
+immutable checkpoints. Multi-agent managers restore the latest orchestrator
+snapshot before the first invocation.
 
 **Single Agent Events**
 
@@ -289,6 +345,16 @@ latest orchestrator snapshot before the first invocation.
   strategies, but not for `trigger`.
 
 See [Basic Usage](#basic-usage) for configuration examples.
+
+</Tab>
+<Tab label="Rust">
+
+- **Agent initialization**: restores `snapshot_latest` when it exists.
+- **Agent invocation**: saves `snapshot_latest` after each invocation by default.
+- **Message addition**: saves after each message with `SaveLatestStrategy::Message`.
+- **Snapshot trigger**: creates an immutable snapshot when its callback returns `true`.
+- **Message redaction**: persists redacted content under message and invocation
+  strategies.
 
 </Tab>
 </Tabs>
@@ -318,6 +384,11 @@ See [Basic Usage](#basic-usage) for configuration examples.
 ```typescript
 --8<-- "user-guide/sdk/agents/session-manager.ts:multi_agent_save_latest_strategy"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+Graph and Swarm session events are not available.
 
 </Tab>
 </Tabs>
@@ -377,7 +448,9 @@ agent("Continue our previous conversation.")
 
 ## Immutable snapshots
 
-A [snapshot](./snapshots.mdx) captures agent state at a point in time. Snapshot-based session managers persist them for you: alongside `snapshot_latest`, `SnapshotSessionManager` (Python) and `SessionManager` (TypeScript) keep **immutable snapshots**, append-only checkpoints identified by UUID v7. These enable time-travel restore: you can restore the agent to any prior checkpoint, not just the latest state.
+A [snapshot](./snapshots.mdx) captures agent state at a point in time.
+Snapshot-based managers persist `snapshot_latest` and append-only immutable
+snapshots identified by UUID v7. You can restore the agent to any checkpoint.
 
 ### Creating immutable snapshots
 
@@ -408,11 +481,20 @@ agent = Agent(session_manager=session_manager)
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:snapshot_trigger"
+```
+
+</Tab>
 </Tabs>
 
 ### Listing and restoring snapshots
 
-Snapshot IDs are UUID v7, so they sort lexicographically in chronological order. Use <Syntax py="list_snapshot_ids" ts="listSnapshotIds" /> on the session manager to retrieve them, then pass a <Syntax py="snapshot_id" ts="snapshotId" /> to <Syntax py="restore_snapshot" ts="restoreSnapshot" />:
+Snapshot IDs are UUID v7, so they sort lexicographically in chronological
+order. Use <Syntax py="list_snapshot_ids" ts="listSnapshotIds" rs="list_snapshot_ids" />
+to retrieve them, then pass the selected ID to <Syntax py="restore_snapshot" ts="restoreSnapshot" rs="restore_snapshot" />:
 
 <Tabs>
 <Tab label="Python">
@@ -450,6 +532,13 @@ asyncio.run(restore())
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:list_and_restore"
+```
+
+</Tab>
 </Tabs>
 
 ## Deleting sessions
@@ -477,6 +566,13 @@ asyncio.run(session_manager.delete_session())
 
 ```typescript
 --8<-- "user-guide/sdk/agents/session-manager.ts:delete_session"
+```
+
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:delete_session"
 ```
 
 </Tab>
@@ -546,7 +642,8 @@ restoring this state.
 </Tab>
 <Tab label="TypeScript">
 
-The TypeScript SDK stores session state as a `Snapshot` object written to JSON. Each snapshot contains:
+The session manager stores state as a `Snapshot` object written to JSON. Each
+snapshot contains:
 
 - `data.messages`: The full conversation history
 - `data.state`: Agent key-value state
@@ -558,6 +655,14 @@ There are two kinds of snapshots:
 
 - **`snapshot_latest.json`**: A single mutable file overwritten on each save. Used to resume the most recent state after a restart.
 - **Immutable snapshots** (`immutable_history/snapshot_<uuid7>.json`): Append-only checkpoints created when `snapshotTrigger` fires. Used for time-travel restore.
+
+</Tab>
+<Tab label="Rust">
+
+`SessionManager` stores the versioned `Snapshot` JSON shape. Its data includes
+messages, agent state, system prompt, model state, and interrupt state. The
+manager maintains `snapshot_latest.json` and optional immutable snapshots under
+`immutable_history/`.
 
 </Tab>
 </Tabs>
@@ -596,6 +701,12 @@ implement the `SnapshotStorage` interface:
 ```typescript
 --8<-- "user-guide/sdk/agents/session-manager.ts:custom_storage"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+Implement the `Storage` trait and pass the backend to `SessionManager`. The
+manager owns the key layout, serialization, and snapshot lifecycle.
 
 </Tab>
 </Tabs>
@@ -645,6 +756,17 @@ Deprecated repository-based layout (`FileSessionManager`, `S3SessionManager`):
             └── multi_agent.json
 ```
 
+Using the same session ID and storage location does not migrate
+repository-based data to `SnapshotSessionManager`. Existing sessions can
+continue using their current manager, or applications can migrate the required
+state explicitly.
+
+`FileSessionManager` creates a new storage directory with mode `0o700`. It
+leaves existing permissions unchanged and, on POSIX systems, emits a
+`UserWarning` when the directory is accessible by group or others. It refuses
+to read or write a session file that is itself a symlink, but still follows
+symlinked directories.
+
 </Tab>
 <Tab label="TypeScript">
 
@@ -665,11 +787,30 @@ Deprecated repository-based layout (`FileSessionManager`, `S3SessionManager`):
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```text
+<root>/
+└── session/
+    └── <session_id>/
+        └── scopes/
+            └── agent/
+                └── <agent_id>/
+                    └── snapshots/
+                        ├── snapshot_latest.json
+                        └── immutable_history/
+                            └── snapshot_<uuid7>.json
+```
+
+</Tab>
 </Tabs>
 
 ## Sessions, agents, and concurrency
 
-Session management is designed around a single live writer per conversation: the session ID plus the agent ID (<Syntax py="agent_id" ts="id" />), or the orchestrator ID for a Graph or Swarm, address one conversation thread in storage.
+Session management is designed around a single live writer per conversation:
+the session ID plus the agent ID
+(<Syntax py="agent_id" ts="id" rs="id" />), or the orchestrator ID for a Graph
+or Swarm, address one conversation thread in storage.
 
 ### One conversation per session
 
@@ -683,7 +824,13 @@ Constructing an agent is cheap: it wires up tools, hooks, and plugins locally an
 
 The built-in session managers take no distributed lock, and the single-instance invocation guard is in-process, so neither can detect a second writer running elsewhere. Two patterns result:
 
-- **Two live agents addressing the same session ID and agent ID.** The default IDs (<Syntax py='agent_id="default"' ts="id: 'agent'" />) make this easy to do by accident, including across separate executions that each build their own agent. Overlapping invocations overwrite each other's turns, sequential ones merge two conversations into one history, and neither call errors.
+- **Two live agents addressing the same session ID and agent ID.** The default
+  IDs
+  (<Syntax py='agent_id="default"' ts="id: 'agent'" rs='.id("agent")' />)
+  make this easy to do by accident, including across separate executions that
+  each build their own agent. Overlapping invocations overwrite each other's
+  turns, sequential ones merge two conversations into one history, and neither
+  call errors.
 - **Two callers creating the same session at the same time.** Session creation is a check followed by a write, not an atomic operation, so simultaneous cold starts on a new session ID can both succeed, with the later write winning.
 
 ## Session persistence best practices
@@ -693,5 +840,12 @@ When implementing session persistence in your applications, consider these best 
 - **Use Unique Session IDs**: Generate unique session IDs for each user or conversation context to prevent data overlap.
 - **Session Cleanup**: Implement a strategy for cleaning up old or inactive sessions. Consider adding TTL (Time To Live) for sessions in production environments.
 - **Understand Persistence Triggers**: Remember that changes to agent state or messages are only persisted during specific lifecycle events.
-- **Concurrent Access**: Session managers are not thread-safe and take no distributed lock. See [Sessions, Agents, and Concurrency](#sessions-agents-and-concurrency).
-- **Secure Storage Directories**: The session storage directory is a trusted data store. Session state is trusted input, so do not load sessions from untrusted sources, such as session files inside a cloned repository. Restrict filesystem permissions so that only the agent process can read and write to it. In shared or multi-tenant environments (shared volumes, containers), be aware that the SDK does not block symlinks in the session storage directory. If an attacker with write access to the storage directory creates a symlink (e.g., `message_0.json` pointing to an arbitrary file), the SDK will follow it, which could cause sensitive file contents to be loaded into the agent's conversation history.
+- **Concurrent Access**: Built-in session managers provide no cross-process or
+  distributed coordination. Use one live writer per conversation. See
+  [Sessions, Agents, and Concurrency](#sessions-agents-and-concurrency).
+- **Secure Storage Directories**: Treat the session storage directory as a trusted
+  data store. Session state is trusted input, so do not load session files from
+  untrusted sources, such as a cloned repository. Restrict filesystem permissions
+  to the agent process. In shared or multi-tenant environments, do not allow
+  untrusted users to create files or symlinks in the directory. A malicious link
+  could load sensitive file contents into the conversation history.

@@ -11,11 +11,13 @@ import { sortEntries, toCardModel } from '../src/util/catalog'
 import { releaseSlug } from '../src/util/changelog'
 import { relatedUserGuideFor } from '../src/util/related-docs'
 import { languageLabel } from '../src/util/source-links'
-import { baseSchemas, integrationsSchema, productId, productSchema } from '../src/util/structured-data'
+import { baseSchemas, faqPageSchema, integrationsSchema, productId, productSchema } from '../src/util/structured-data'
+import { faqAnswerText, faqItems } from '../src/config/faq'
 
 type JsonLdNode = Record<string, unknown>
 
 const distDir = path.resolve('dist')
+const rustdocDir = path.join(distDir, 'docs/api/rust/reference')
 const site = (process.env.SITE_DOMAIN || 'https://strandsagents.com').replace(/\/$/, '')
 const organization = { '@id': `${site}/#organization` }
 const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -48,6 +50,9 @@ const PROPERTIES: Record<string, string[]> = {
   SoftwareSourceCode: [...CREATIVE_WORK, 'codeRepository', 'programmingLanguage'],
   BreadcrumbList: [...THING, 'itemListElement', 'numberOfItems'],
   ItemList: [...THING, 'itemListElement', 'numberOfItems'],
+  FAQPage: [...CREATIVE_WORK, 'mainEntity'],
+  Question: [...CREATIVE_WORK, 'acceptedAnswer'],
+  Answer: [...CREATIVE_WORK, 'text'],
   ListItem: [...THING, 'position', 'item'],
   Offer: [...THING, 'price', 'priceCurrency'],
   Person: THING,
@@ -58,12 +63,14 @@ function isRedirectStub(html: string): boolean {
 }
 
 function builtPages(dir: string, pages = new Map<string, string>()): Map<string, string> {
+  if (dir === rustdocDir) return pages
   for (const entry of readdirSync(dir, { withFileTypes: true })) {
     const entryPath = path.join(dir, entry.name)
     if (entry.isDirectory()) builtPages(entryPath, pages)
     if (entry.name !== 'index.html') continue
+    const route = '/' + path.relative(distDir, dir).split(path.sep).join('/')
     const html = readFileSync(entryPath, 'utf8')
-    if (!isRedirectStub(html)) pages.set('/' + path.relative(distDir, dir).split(path.sep).join('/'), html)
+    if (!isRedirectStub(html)) pages.set(route, html)
   }
   return pages
 }
@@ -152,7 +159,7 @@ describe('structured data per page type', () => {
 
   it('configures every product with a source repository and languages', () => {
     for (const product of products) {
-      expect(product.repository, product.label).toMatch(/^https:\/\/github\.com\/strands-agents\//)
+      expect(product.repository, product.label).toMatch(/^https:\/\/github\.com\/strands-(?:agents|labs)\//)
       expect(product.languages.length, product.label).toBeGreaterThan(0)
     }
   })
@@ -202,6 +209,18 @@ describe('structured data per page type', () => {
             programmingLanguage: 'TypeScript',
             codeRepository: 'https://github.com/strands-agents/harness-sdk',
             url: 'https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/agent/agent.ts',
+          },
+          {
+            '@type': 'SoftwareSourceCode',
+            programmingLanguage: 'Rust',
+            codeRepository: 'https://github.com/strands-agents/harness-sdk',
+            url: 'https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/event_loop.rs',
+          },
+          {
+            '@type': 'SoftwareSourceCode',
+            programmingLanguage: 'Rust',
+            codeRepository: 'https://github.com/strands-agents/harness-sdk',
+            url: 'https://github.com/strands-agents/harness-sdk/blob/main/strands-rs/strands/src/agent/agent.rs',
           },
         ],
       },
@@ -285,8 +304,21 @@ describe('structured data per page type', () => {
     ])
   })
 
+  it('publishes every curated question on /faq/', () => {
+    expect(ofType(page('/faq/'), 'FAQPage')).toEqual([
+      faqPageSchema(
+        faqItems.map((item) => ({
+          question: item.question,
+          answer: faqAnswerText(item.answer),
+        })),
+        routeUrl('/faq/')
+      ),
+    ])
+  })
+
   it('keeps BlogPosting in the page graph', async () => {
-    const posts = await getPublishedPosts()
+    // The dist build is production, which drops drafts; this test env is dev, where getPublishedPosts keeps them.
+    const posts = (await getPublishedPosts()).filter((post) => !post.data.draft)
     expect(posts.length).toBeGreaterThan(0)
     for (const post of posts) {
       const route = `/blog/${post.id}/`

@@ -12,7 +12,8 @@ import OpenAI, { APIUserAbortError } from 'openai'
 import type { ResponseStreamEvent } from 'openai/resources/responses/responses'
 import { Model, resolveConfigMetadata } from '../model.js'
 import type { StreamOptions } from '../model.js'
-import { mergeModelInfo, type ModelInfo } from '../model-info.js'
+import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from '../model-info.js'
+import type { ChatCompletionsTools } from '../model-info.js'
 import type { Message } from '../../types/messages.js'
 import type { ModelStreamEvent, Usage } from '../streaming.js'
 import { ContextWindowOverflowError, ModelThrottledError } from '../../errors.js'
@@ -21,13 +22,22 @@ import { warnOnce } from '../../logging/warn-once.js'
 import { MODEL_DEFAULTS, defaultModelWarningMessage } from '../defaults.js'
 import { bedrockMantleBaseUrl, createMantleApiKeySetter, resolveMantleRegion } from './mantle.js'
 import { classifyOpenAIError } from './errors.js'
-import { formatChatRequest, mapChatChunkToEvents, warnManagedParams as warnChatManagedParams } from './chat-adapter.js'
 import {
+  applyChatCompletionsTools,
+  formatChatRequest,
+  mapChatChunkToEvents,
+  warnManagedParams as warnChatManagedParams,
+  withResponsesHint,
+} from './chat-adapter.js'
+import {
+  DEFAULT_RESPONSES_MODEL_ID,
+  REASONING_PROVIDER,
   createResponsesStreamState,
   finalizeResponsesStream,
   formatResponsesRequest,
   mapResponsesEventToSDK,
   warnManagedParams as warnResponsesManagedParams,
+  withoutRejectedReasoning,
 } from './responses-adapter.js'
 import type {
   ChatStreamState,
@@ -76,6 +86,8 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
    * resolves to the other base path.
    */
   private _mantleBaseUrl?: string
+  /** The model id whose replayed reasoning the endpoint rejected; it is not replayed again. */
+  private _rejectedReasoningModelId?: string
   /**
    * State retained so `updateConfig` can rebuild the Mantle client on a base-path
    * change. `_mantleApiKey` is the setter built at construction and is deliberately
@@ -150,11 +162,18 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
   /**
    * Adds whether this model manages conversation state server-side: `true` only for
    * `api: 'responses'` with `stateful === true`. Chat Completions is always stateless, and
-   * Responses defaults to stateless.
+   * Responses defaults to stateless. Turns `serverSideSummary` off.
    */
   override get modelInfo(): ModelInfo {
     const stateful = this._api === 'responses' && this._config.stateful === true
-    return mergeModelInfo(super.modelInfo, { capabilities: { stateful } }, this._config.modelInfo)
+    // Only reasoning from the configured model is replayed, which the request formatting checks.
+    const reasoningProvider = this._api === 'responses' ? REASONING_PROVIDER : undefined
+    return ModelInfo.merge(
+      super.modelInfo,
+      SERVER_SIDE_SUMMARY_OFF,
+      { capabilities: { stateful, ...(reasoningProvider && { reasoningProvider }) } },
+      this._config.modelInfo
+    )
   }
 
   /**
@@ -230,8 +249,10 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
   }
 
   private async *_streamChat(messages: Message[], options?: StreamOptions): AsyncIterable<ModelStreamEvent> {
+    let toolLimit: ChatCompletionsTools | undefined
     try {
       const request = formatChatRequest(this._config as OpenAIChatConfig, messages, options)
+      toolLimit = applyChatCompletionsTools(request, this._client.baseURL)
       const stream = await this._client.chat.completions.create(request, { signal: options?.cancelSignal })
 
       const streamState: ChatStreamState = {
@@ -293,7 +314,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
         yield bufferedUsage
       }
     } catch (error) {
-      throw this._rewrapError(error)
+      throw withResponsesHint(this._rewrapError(error), toolLimit, this.modelId)
     }
   }
 
@@ -305,11 +326,25 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
         messages,
         options,
         stateful,
-        this.modelInfo
+        this.modelInfo,
+        this._rejectedReasoningModelId !== (this.modelId ?? DEFAULT_RESPONSES_MODEL_ID)
       )
-      const stream = await this._client.responses.create(request, { signal: options?.cancelSignal })
+      let stream
+      try {
+        stream = await this._client.responses.create(request, { signal: options?.cancelSignal })
+      } catch (error) {
+        const retry = withoutRejectedReasoning(request, error)
+        if (!retry) throw error
+        // History keeps the reasoning for another model or a new instance; this one stops replaying it.
+        logger.warn(
+          `error=<${String(error)}> | endpoint rejected replayed reasoning | retrying and no longer replaying it`
+        )
+        this._rejectedReasoningModelId = this.modelId ?? DEFAULT_RESPONSES_MODEL_ID
+        stream = await this._client.responses.create(retry, { signal: options?.cancelSignal })
+      }
 
-      const state = createResponsesStreamState()
+      // Stateless only: a stored conversation keeps its reasoning server-side.
+      const state = createResponsesStreamState(stateful ? undefined : request.model)
 
       for await (const event of stream as AsyncIterable<ResponseStreamEvent>) {
         for (const sdkEvent of mapResponsesEventToSDK(event, state, stateful, options?.modelState)) {
