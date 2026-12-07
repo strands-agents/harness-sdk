@@ -15,6 +15,7 @@ import {
 import {
   THINKING_BINDING_BETA,
   isThinkingBindingError,
+  recordStaleThinking,
   replayedThinkingKeys,
   thinkingWithDropBlock,
 } from './thinking-binding.js'
@@ -756,7 +757,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         logger.warn(
           `model_id=<${this._config.modelId}> | history edit invalidated replayed thinking blocks, retrying with drop_block`
         )
-        for (const key of newStaleThinking) this._staleThinking.add(key)
+        recordStaleThinking(this._staleThinking, newStaleThinking)
         let yielded = false
         try {
           for await (const event of this.stream(messages, options)) {

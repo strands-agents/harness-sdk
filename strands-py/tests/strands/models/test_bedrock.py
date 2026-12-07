@@ -1635,7 +1635,7 @@ async def test_stream_does_not_keep_drop_block_after_rejected_retry(bedrock_clie
 async def test_stream_drops_stale_thinking_only_for_remembered_model(bedrock_client, alist, thinking_messages):
     bedrock_client.converse_stream.return_value = {"stream": []}
     model = BedrockModel(model_id="m1", additional_request_fields={"thinking": THINKING})
-    model._stale_thinking.add(("m1", "sig"))
+    model._stale_thinking[("m1", "sig")] = None
 
     await alist(model.stream(thinking_messages))
     model.update_config(model_id="m2")

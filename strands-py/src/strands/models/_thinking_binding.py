@@ -4,10 +4,18 @@ Preserved-thinking Claude models bind each thinking block to the content before 
 changes, enforcing accounts reject the request unless it asks the API to drop the stale blocks.
 """
 
+import threading
+from collections.abc import Iterable
 from typing import Any
 
 THINKING_BINDING_BETA = "thinking-binding-controls-2026-08-01"
 _THINKING_BINDING_ERROR = "bound to a different conversation"
+# Caps a model's stale thinking keys; past it the oldest go first, costing their conversation one rejected request.
+_MAX_STALE_THINKING = 4096
+# Agents on one model can send from different threads (synchronous calls, Bedrock's worker thread).
+_stale_thinking_lock = threading.Lock()
+
+StaleThinking = dict[tuple[str, str | bytes], None]
 
 
 def is_thinking_binding_error(error: BaseException) -> bool:
@@ -36,10 +44,7 @@ def replayed_thinking_keys(model_id: str, messages: list[dict[str, Any]]) -> set
     """
     keys: set[tuple[str, str | bytes]] = set()
     for message in messages:
-        content = message.get("content")
-        for block in content if isinstance(content, list) else []:
-            if not isinstance(block, dict):
-                continue
+        for block in message["content"]:
             if reasoning := block.get("reasoningContent"):
                 key = (reasoning.get("reasoningText") or {}).get("signature") or reasoning.get("redactedContent")
             elif block.get("type") in ("thinking", "redacted_thinking"):
@@ -49,3 +54,18 @@ def replayed_thinking_keys(model_id: str, messages: list[dict[str, Any]]) -> set
             if key:
                 keys.add((model_id, key))
     return keys
+
+
+def record_stale_thinking(stale: StaleThinking, keys: Iterable[tuple[str, str | bytes]]) -> None:
+    """Record ``keys`` as stale, evicting the oldest keys once there are more than the cap."""
+    with _stale_thinking_lock:
+        stale.update(dict.fromkeys(keys))
+        while len(stale) > _MAX_STALE_THINKING:
+            del stale[next(iter(stale))]
+
+
+def forget_stale_thinking(stale: StaleThinking, keys: Iterable[tuple[str, str | bytes]]) -> None:
+    """Remove ``keys``, so a rejected retry leaves the recorded keys as they were."""
+    with _stale_thinking_lock:
+        for key in keys:
+            stale.pop(key, None)

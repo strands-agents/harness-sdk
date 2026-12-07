@@ -1545,7 +1545,7 @@ def test_format_request_drops_stale_thinking_only_for_remembered_model(anthropic
         max_tokens=1,
         params={"thinking": {"type": "adaptive"}, "extra_headers": {"anthropic-beta": "other-beta"}},
     )
-    model._stale_thinking.add(("m1", "sig"))
+    model._stale_thinking[("m1", "sig")] = None
 
     tru_request = model.format_request(thinking_messages)
 
@@ -3658,7 +3658,7 @@ async def test_summarize_drops_stale_thinking_in_the_compaction_request(anthropi
     _mock_compaction_response(
         anthropic_client, {"stop_reason": "compaction", "content": [{"type": "compaction", "content": "summary"}]}
     )
-    model._stale_thinking.add(("claude-sonnet-5-5", "sig"))
+    model._stale_thinking[("claude-sonnet-5-5", "sig")] = None
 
     await model.summarize(thinking_messages)
 

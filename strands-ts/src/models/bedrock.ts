@@ -68,6 +68,7 @@ import { bedrockCacheModelInfo, bedrockLimitsCachePoints, bedrockTakesGptCachePo
 import {
   THINKING_BINDING_BETA,
   isThinkingBindingError,
+  recordStaleThinking,
   replayedThinkingKeys,
   thinkingWithDropBlock,
 } from './thinking-binding.js'
@@ -1171,7 +1172,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       )
       const response = await this._sendWithCachePointFallback(retryRequest, send)
       // Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-      for (const key of replayed) this._staleThinking.add(key)
+      recordStaleThinking(this._staleThinking, replayed)
       return response
     }
   }

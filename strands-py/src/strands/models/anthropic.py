@@ -47,7 +47,10 @@ from ._native_output import (
 from ._summarize import SummarizeResult
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
+    StaleThinking,
+    forget_stale_thinking,
     is_thinking_binding_error,
+    record_stale_thinking,
     replayed_thinking_keys,
     thinking_with_drop_block,
 )
@@ -329,7 +332,7 @@ class AnthropicModel(Model):
         logger.debug("config=<%s> | initializing", self.config)
 
         self.client: _AsyncClient = client if client is not None else anthropic.AsyncAnthropic(**(client_args or {}))
-        self._stale_thinking: set[tuple[str, str | bytes]] = set()
+        self._stale_thinking: StaleThinking = {}
 
     @override
     def update_config(self, **model_config: Unpack[AnthropicConfig]) -> None:  # type: ignore[override]
@@ -834,7 +837,9 @@ class AnthropicModel(Model):
             request = self._with_beta(request, COMPACTION_BETA)
         if any("clear_at" in message for message in request["messages"]):
             request = self._with_beta(request, TURN_SCOPED_SYSTEM_BETA)
-        if not self._stale_thinking.isdisjoint(replayed_thinking_keys(self.config["model_id"], request["messages"])):
+        if not self._stale_thinking.keys().isdisjoint(
+            replayed_thinking_keys(self.config["model_id"], request["messages"])
+        ):
             request = self._request_with_drop_block(request) or request
         if isinstance(self.client, anthropic.AsyncAnthropicBedrock):
             request["extra_body"] = {
@@ -1405,7 +1410,7 @@ class AnthropicModel(Model):
                 raise ContextWindowOverflowException(str(error)) from error
 
             new_stale_thinking = (
-                replayed_thinking_keys(self.config["model_id"], request["messages"]) - self._stale_thinking
+                replayed_thinking_keys(self.config["model_id"], request["messages"]) - self._stale_thinking.keys()
             )
             retry_with_drop_block = (
                 continuations == 0
@@ -1445,7 +1450,7 @@ class AnthropicModel(Model):
                 "model_id=<%s> | history edit invalidated replayed thinking blocks, retrying with drop_block",
                 self.config["model_id"],
             )
-            self._stale_thinking |= new_stale_thinking
+            record_stale_thinking(self._stale_thinking, new_stale_thinking)
         if retry_with_drop_block or retry_with_next_mechanism:
             yielded = False
             try:
@@ -1463,7 +1468,7 @@ class AnthropicModel(Model):
             except Exception:
                 # A rejected retry must not leave drop_block on for later requests.
                 if not yielded:
-                    self._stale_thinking -= new_stale_thinking
+                    forget_stale_thinking(self._stale_thinking, new_stale_thinking)
                 raise
             return
 

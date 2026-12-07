@@ -55,7 +55,9 @@ from ._native_output import (
 from ._strict_schema import ensure_strict_json_schema
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
+    StaleThinking,
     is_thinking_binding_error,
+    record_stale_thinking,
     replayed_thinking_keys,
     thinking_with_drop_block,
 )
@@ -472,7 +474,7 @@ class BedrockModel(Model):
             include_tool_result_status="auto",
         )
         self._tool_result_turn_separation_model_id: str | None = None
-        self._stale_thinking: set[tuple[str, str | bytes]] = set()
+        self._stale_thinking: StaleThinking = {}
         self.update_config(**model_config)
 
         logger.debug("config=<%s> | initializing", self.config)
@@ -788,7 +790,7 @@ class BedrockModel(Model):
         blocks stay in history.
         """
         replayed = replayed_thinking_keys(request["modelId"], request.get("messages") or [])
-        if not self._stale_thinking.isdisjoint(replayed) and (latched := _request_with_drop_block(request)):
+        if not self._stale_thinking.keys().isdisjoint(replayed) and (latched := _request_with_drop_block(request)):
             logger.debug("model_id=<%s> | sending drop_block for stale thinking", request["modelId"])
             request = latched
         try:
@@ -806,7 +808,7 @@ class BedrockModel(Model):
         )
         response = self._send_with_cache_point_fallback(converse_method, retry_request)
         # Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-        self._stale_thinking |= replayed
+        record_stale_thinking(self._stale_thinking, replayed)
         return response
 
     def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:

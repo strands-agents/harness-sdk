@@ -16,6 +16,9 @@ export const THINKING_BINDING_BETA = 'thinking-binding-controls-2026-08-01'
 
 const THINKING_BINDING_ERROR = 'bound to a different conversation'
 
+// Caps a model's stale thinking keys; past it the oldest go first, costing their conversation one rejected request.
+const MAX_STALE_THINKING = 4096
+
 /**
  * Whether the provider rejected a replayed thinking block because history before it changed.
  *
@@ -69,4 +72,17 @@ export function replayedThinkingKeys(modelId: string | undefined, messages: read
     }
   }
   return keys
+}
+
+/**
+ * Record `keys` as stale, evicting the oldest keys once there are more than the cap.
+ *
+ * @internal
+ */
+export function recordStaleThinking(stale: Set<string>, keys: readonly string[], max = MAX_STALE_THINKING): void {
+  for (const key of keys) stale.add(key)
+  for (const key of stale) {
+    if (stale.size <= max) break
+    stale.delete(key)
+  }
 }

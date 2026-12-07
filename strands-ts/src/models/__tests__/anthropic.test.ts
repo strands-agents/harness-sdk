@@ -952,6 +952,32 @@ describe('AnthropicModel', () => {
       expect((stream.mock.calls.at(-1) as unknown[])[0]).not.toHaveProperty('thinking')
     })
 
+    it('keeps drop_block on when the retry fails after streaming', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      let calls = 0
+      const stream = vi.fn(() =>
+        (async function* () {
+          calls += 1
+          if (calls === 1) throw bindingError
+          yield { type: 'message_start', message: { role: 'assistant', usage: {} } }
+          if (calls === 2) throw new Error('connection reset')
+        })()
+      )
+      const provider = new AnthropicModel({
+        client: { messages: { stream } } as unknown as Anthropic,
+        modelId: 'm1',
+        params: { thinking: { type: 'adaptive' } },
+      })
+
+      await expect(collectIterator(provider.stream(messages))).rejects.toThrow('connection reset')
+      await collectIterator(provider.stream(messages))
+
+      expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: dropBlockThinking }), {
+        headers: { 'anthropic-beta': 'thinking-binding-controls-2026-08-01' },
+      })
+      warnSpy.mockRestore()
+    })
+
     it('re-throws the binding message on a non-400 error', async () => {
       const { stream, client } = createRejectingOnceClient(Object.assign(new Error(bindingMessage), { status: 500 }))
       const provider = new AnthropicModel({ client, modelId: 'm1', params: { thinking: { type: 'adaptive' } } })
