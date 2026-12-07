@@ -15,7 +15,6 @@ const PENDING_RENAMES = new Map<string, Promise<void>>()
 // ticks, which would let overlapping saves reach the rename queue out of call order.
 let fsModule: Promise<typeof import('fs')> | undefined
 let pathModule: Promise<typeof import('path')> | undefined
-let cryptoModule: Promise<typeof import('crypto')> | undefined
 
 /**
  * File-based implementation of SnapshotStorage.
@@ -179,8 +178,7 @@ export class FileStorage implements SnapshotStorage {
     try {
       const { promises: fs } = await (fsModule ??= import('fs'))
       const { dirname, resolve } = await (pathModule ??= import('path'))
-      const { randomUUID } = await (cryptoModule ??= import('crypto'))
-      const uniquePath = `${path}.${randomUUID()}.tmp`
+      const uniquePath = `${path}.${globalThis.crypto.randomUUID()}.tmp`
       tmpPath = uniquePath
       const target = resolve(path)
       // Only the shared imports are awaited before this save takes its place in the queue, which keeps call order.
