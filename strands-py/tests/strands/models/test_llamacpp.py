@@ -437,6 +437,56 @@ async def test_stream_basic() -> None:
         assert "usage" in metadata_chunks[0]["metadata"]
 
 
+@pytest.mark.parametrize(
+    ("arguments", "finish_reason", "expected_stop_reason"),
+    [
+        ('{"path": "notes.md", "content": "Lorem ipsum dol', "length", "max_tokens"),
+        ('{"path": "notes.md"}', "tool_calls", "tool_use"),
+        ('{"path": "notes.md"}', "stop", "tool_use"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_tool_call_stop_reason(arguments, finish_reason, expected_stop_reason) -> None:
+    """A tool call cut off by max_tokens reports max_tokens, not tool_use."""
+    model = LlamaCppModel()
+
+    events = [
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "write_file", "arguments": ""},
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+        {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": arguments}}]}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+    ]
+
+    async def mock_aiter_lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+        yield "data: [DONE]"
+
+    mock_response = AsyncMock()
+    mock_response.aiter_lines = mock_aiter_lines
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(model.client, "post", return_value=mock_response):
+        chunks = [chunk async for chunk in model.stream([{"role": "user", "content": [{"text": "save my notes"}]}])]
+
+    assert [c["messageStop"] for c in chunks if "messageStop" in c] == [{"stopReason": expected_stop_reason}]
+
+
 @pytest.mark.asyncio
 async def test_stream_surfaces_cache_read_tokens() -> None:
     """A reused KV prefix is surfaced as cacheReadInputTokens, like the other cache-aware providers.
