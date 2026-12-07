@@ -41,6 +41,8 @@ class TestGetContextWindowLimit:
     def test_known_bedrock_nova(self):
         assert get_context_window_limit("amazon.nova-pro-v1:0") == 300_000
         assert get_context_window_limit("amazon.nova-micro-v1:0") == 128_000
+        assert get_context_window_limit("amazon.ergo-1.0") == 1_048_568
+        assert get_context_window_limit("us.amazon.ergo-1.0") == 1_048_568
 
     def test_known_bedrock_zai(self):
         # GLM-5.3 resolves to its 1M window, not the 200K default (#5300).
@@ -50,6 +52,9 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("zai.glm-5.3") == 1_000_000
         assert get_context_window_limit("us.zai.glm-5.3") == 1_000_000
         assert get_context_window_limit("global.zai.glm-5.3") == 1_000_000
+        assert get_context_window_limit("zai.glm-5.4") == 1_000_000
+        assert get_context_window_limit("us.zai.glm-5.4") == 1_000_000
+        assert get_context_window_limit("global.zai.glm-5.4") == 1_000_000
 
     def test_known_bedrock_openai_gpt_oss(self):
         assert get_context_window_limit("openai.gpt-oss-120b") == 128_000
@@ -73,6 +78,8 @@ class TestGetContextWindowLimit:
         assert get_context_window_limit("openai.gpt-5.6-luna") == 1_050_000
         assert get_context_window_limit("openai.gpt-5.6-cyber") == 1_050_000
         assert get_context_window_limit("openai.gpt-daybreak-blue-5.6-sol") == 1_050_000
+        assert get_context_window_limit("openai.gpt-daybreak-blue-6-sol") == 1_050_000
+        assert get_context_window_limit("us.openai.gpt-daybreak-blue-6-luna") == 1_050_000
         assert get_context_window_limit("openai.gpt-5.5") == 1_050_000
         assert get_context_window_limit("openai.gpt-5.4") == 1_050_000
         assert get_context_window_limit("us.openai.gpt-5.5") == 1_050_000

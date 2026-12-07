@@ -105,6 +105,7 @@ describe('homepage machine-readable metadata', () => {
       'SoftwareApplication',
       'SoftwareApplication',
       'SoftwareApplication',
+      'SoftwareApplication',
     ])
     expect(structuredData['@graph'][0].sameAs).toContain('https://github.com/strands-agents')
     expect(JSON.stringify(structuredData)).not.toContain('SearchAction')
@@ -188,9 +189,9 @@ describe('homepage machine-readable metadata', () => {
         description:
           'Strands harness gives you an agent with tools, memory, session management, and context management already configured. Replace individual components to fit your use case.',
         action: {
-          text: 'Build an agent',
-          href: configuredPathWithBase('/docs/user-guide/harness/quickstart/'),
-          ariaLabel: 'Build an agent with Strands harness',
+          text: 'Explore Strands harness',
+          href: configuredPathWithBase('/harness/'),
+          ariaLabel: 'Explore Strands harness',
         },
       },
       sdk: {
@@ -201,7 +202,7 @@ describe('homepage machine-readable metadata', () => {
         description: null,
         action: {
           text: 'Explore the SDK',
-          href: configuredPathWithBase('/docs/user-guide/sdk/'),
+          href: configuredPathWithBase('/harness-sdk/'),
           ariaLabel: 'Explore the Harness SDK',
         },
       },
@@ -234,15 +235,28 @@ describe('homepage machine-readable metadata', () => {
       buildCard?.querySelectorAll('[data-install]').map((install) => ({
         python: install.querySelector('[data-install-variant="Python"]')?.text.trim(),
         typescript: install.querySelector('[data-install-variant="TypeScript"]')?.text.trim(),
+        rust: install.querySelector('[data-install-variant="Rust"]')?.text.trim(),
         copyLabel: install.querySelector('[data-install-copy]')?.getAttribute('aria-label'),
       }))
     ).toEqual([
       {
         python: 'pip install strands-harness',
         typescript: 'npm install @strands-agents/harness',
+        rust: 'cargo add strands-harness strands && cargo add tokio --features macros,rt-multi-thread',
         copyLabel: 'Copy Strands harness install command',
       },
     ])
+  })
+
+  it('uses the same Harness code and highlighting on the homepage and landing page', () => {
+    const homepageHarness = homepage.querySelector('[data-toolkit-product="harness"]')
+    const landing = parse(readFileSync(new URL('../dist/harness/index.html', import.meta.url), 'utf8'))
+    const selector = '[data-toolkit-terminal] [data-lang-code]'
+
+    const homepageExamples = homepageHarness?.querySelectorAll(selector).map((panel) => panel.innerHTML)
+    const landingExamples = landing.querySelectorAll(selector).map((panel) => panel.innerHTML)
+    expect(landingExamples).toHaveLength(3)
+    expect(homepageExamples).toEqual(landingExamples)
   })
 
   it('keeps the supporting products expandable and correctly labelled', () => {
@@ -252,7 +266,7 @@ describe('homepage machine-readable metadata', () => {
     const connectors = toolsSection?.querySelector('.toolkit__supporting-connectors')
 
     expect(connectors?.getAttribute('aria-hidden')).toBe('true')
-    expect(connectors?.querySelectorAll('.toolkit__supporting-connector')).toHaveLength(3)
+    expect(connectors?.querySelectorAll('.toolkit__supporting-connector')).toHaveLength(4)
 
     expect(
       products.map((product) => ({
@@ -287,8 +301,7 @@ describe('homepage machine-readable metadata', () => {
           tag: 'H4',
           text: '/box',
         },
-        description:
-          'Run coding agents like Claude Code in an OS-enforced sandbox. Choose which files, programs, and hosts they reach, and keep your keys out of their reach.',
+        description: 'Run coding agents like Claude Code in an OS-enforced sandbox, with your keys kept out of reach.',
         action: {
           text: 'Explore Strands Box',
           href: configuredPathWithBase('/box/'),
@@ -333,15 +346,49 @@ describe('homepage machine-readable metadata', () => {
           ariaLabel: 'Explore Strands Decider',
         },
       },
+      {
+        tag: 'ARTICLE',
+        labelledBy: 'toolkit-stash-role',
+        role: {
+          tag: 'H3',
+          id: 'toolkit-stash-role',
+          text: 'Give agents context',
+        },
+        slug: {
+          tag: 'H4',
+          text: '/stash',
+        },
+        description: 'Mount memory, knowledge bases, and tools as files that agents can browse when they need context.',
+        action: {
+          text: 'Explore Strands Stash',
+          href: configuredPathWithBase('/docs/user-guide/stash/overview/'),
+          ariaLabel: 'Explore Strands Stash',
+        },
+      },
     ])
-    expect(cards).toHaveLength(3)
+    expect(cards).toHaveLength(4)
     const deciderCardText = toolsSection?.querySelector('[data-toolkit-product="decider"]')?.text
+    const stashCodeLines = parse(
+      toolsSection?.querySelector('[data-toolkit-product="stash"]')?.querySelector('[data-lang-code="shell"]')
+        ?.innerHTML ?? ''
+    )
+      .querySelectorAll('.toolkit__card-terminal-line')
+      .map((line) => line.text)
     const deciderChoiceArgument = `${DECIDER_RECORDED_EXAMPLE.choice.question}=${DECIDER_RECORDED_EXAMPLE.choice.criteria
       .map(({ label }) => label)
       .join(',')}`
     expect(deciderCardText).toContain(DECIDER_DEFAULT_MODEL)
     expect(deciderCardText).toContain(DECIDER_RECORDED_EXAMPLE.state)
     expect(deciderCardText).toContain(deciderChoiceArgument)
+    expect(stashCodeLines).toEqual([
+      "cat > stash.toml <<'EOF'",
+      'mount_point = "/tmp/ops-context"',
+      'harnesses = ["claude"]',
+      'EOF',
+      'stash create ops --config stash.toml --attach',
+      'stash status ops   # wait for state: ready',
+      'ls /tmp/ops-context/_sources/',
+    ])
     expect(toolsSection?.querySelectorAll('[data-install]')).toHaveLength(0)
     expect(toolsSection?.querySelectorAll('.toolkit__card.is-open')).toHaveLength(0)
     expect(
@@ -379,6 +426,13 @@ describe('homepage machine-readable metadata', () => {
         extraContent: null,
         hasCodeIcon: true,
       },
+      {
+        languages: ['shell'],
+        languageLabel: 'Shell',
+        copyLabel: 'Copy /stash code',
+        extraContent: null,
+        hasCodeIcon: true,
+      },
     ])
     expect(
       cards.map((card) => {
@@ -410,9 +464,15 @@ describe('homepage machine-readable metadata', () => {
         detailsId: 'toolkit-card-decider-details',
         toggleLabel: 'Show /decider code example',
       },
+      {
+        expanded: 'false',
+        controls: 'toolkit-card-stash-details',
+        detailsId: 'toolkit-card-stash-details',
+        toggleLabel: 'Show /stash code example',
+      },
     ])
     expect(new Set(cards.map((card) => card?.querySelector('.toolkit__card-expanded')?.getAttribute('id'))).size).toBe(
-      3
+      4
     )
   })
 
@@ -473,6 +533,7 @@ describe('homepage machine-readable metadata', () => {
     expect(markdown).toContain('# Strands Agents')
     expect(markdown).toContain('/docs/user-guide/sdk/quickstart/overview/index.md')
     expect(markdown).toContain('/box/index.md')
+    expect(markdown).toContain('/docs/user-guide/stash/overview/index.md')
     expect(markdown).toContain('/examples/')
     expect(markdown).toContain('/faq/index.md')
     expect(markdown).toContain('https://pypi.org/project/strands-agents/')

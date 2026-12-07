@@ -13,12 +13,12 @@
 # from it for 30 days.
 #
 # IA: the docs are organized around products (Strands harness, SDK, Shell, Box,
-# Evals SDK, Decider). Each product's basePath(s) scope the left sidebar (via
-# route-middleware) to just that product's pages, and every product's sidebar
-# follows the same shape: Get started -> Build guides -> Run guides ->
-# Components -> Reference. First-level bands always render open; depth>=1 subgroups
-# collapse by default (see route-middleware.ts applyCollapse). Do not set
-# `collapsed:` on a first-level band.
+# Stash, Evals SDK, Decider). Each product's basePath(s) scope the left sidebar (via
+# route-middleware) to just that product's pages. Site-owned product sidebars
+# follow Get started -> Build guides -> Run guides -> Components -> Reference.
+# Federated product sidebars use the bands from their manifests. First-level
+# bands always render open; depth>=1 subgroups collapse by default (see
+# route-middleware.ts applyCollapse). Do not set `collapsed:` on a first-level band.
 
 navbar:
   - label: Home
@@ -51,6 +51,10 @@ navbar:
     href: /docs/user-guide/box/
     basePath:
       - /docs/user-guide/box/
+  - label: Stash
+    href: /docs/user-guide/stash/overview/
+    basePath:
+      - /docs/user-guide/stash/
   - label: Evals
     href: /docs/user-guide/evals-sdk/
     basePath:
@@ -111,12 +115,14 @@ products:
     accent: orange
     name: Strands harness
     slug: "/harness"
-    href: /docs/user-guide/harness/
+    href: /harness/
+    docsHref: /docs/user-guide/harness/
     description: Strands harness is a state-of-the-art, fully assembled agent harness.
     repository: https://github.com/strands-agents/harness-sdk
     languages:
       - Python
       - TypeScript
+      - Rust
     pages:
       - label: Overview
         href: /docs/user-guide/harness/
@@ -128,12 +134,14 @@ products:
     accent: teal
     name: Strands Harness SDK
     slug: "/harness-sdk"
-    href: /docs/user-guide/sdk/
+    href: /harness-sdk/
+    docsHref: /docs/user-guide/sdk/
     description: The Strands Harness SDK for building an agent harness from the ground up.
     repository: https://github.com/strands-agents/harness-sdk
     languages:
       - Python
       - TypeScript
+      - Rust
     pages:
       - label: Overview
         href: /docs/user-guide/sdk/
@@ -219,6 +227,27 @@ products:
         href: /docs/labs/strands-decider/models/
       - label: Deployment
         href: /docs/labs/strands-decider/deployment/local/
+  - label: Stash
+    accent: cyan
+    name: Strands Stash
+    slug: "/stash"
+    href: /docs/user-guide/stash/overview/
+    navDescription: Mount agent context sources as files.
+    description: A stateful workspace that mounts an agent's context sources as files.
+    repository: https://github.com/strands-agents/stash
+    languages:
+      - Rust
+    pages:
+      - label: Overview
+        href: /docs/user-guide/stash/overview/
+      - label: Quickstart
+        href: /docs/user-guide/stash/quickstart/
+      - label: Connect sources
+        href: /docs/user-guide/stash/guides/connect-sources/
+      - label: Secure Stash
+        href: /docs/user-guide/stash/guides/security/
+      - label: Reference
+        href: /docs/user-guide/stash/reference/cli/
 
 sidebar:
   # Product-scoped sidebar. Each top-level group below is a product; the route
@@ -266,12 +295,14 @@ sidebar:
         items:
           - label: "Overview"
             slug: docs/user-guide/sdk
-          # Both language quickstarts carry the same label; the sidebar shows
-          # only the one matching the header language toggle (see Sidebar.astro).
+          # Language quickstarts carry the same label; the sidebar shows only
+          # the one matching the header language toggle (see Sidebar.astro).
           - label: "Quickstart"
             slug: docs/user-guide/sdk/quickstart/python
           - label: "Quickstart"
             slug: docs/user-guide/sdk/quickstart/typescript
+          - label: "Quickstart"
+            slug: docs/user-guide/sdk/quickstart/rust
           - docs/user-guide/build-with-ai
       - label: Migrate
         items:
@@ -295,10 +326,14 @@ sidebar:
                 slug: docs/user-guide/sdk/tools/mcp-tools
               - label: "Create custom tools"
                 slug: docs/user-guide/sdk/tools/custom-tools
+              - label: "Run tools in the background"
+                slug: docs/user-guide/sdk/tools/background-tasks
           - label: Sessions
             items:
               - label: "Persist state across sessions"
                 slug: docs/user-guide/sdk/agents/session-management
+              - label: "Migrate repository-based sessions"
+                slug: docs/user-guide/sdk/agents/migrate-repository-sessions
           - label: Memory
             items:
               - label: "Overview"
@@ -331,6 +366,7 @@ sidebar:
                   - docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore
                   - docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/python
                   - docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/typescript
+                  - docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/rust
               - docs/user-guide/sdk/deploy/deploy_to_aws_lambda
               - docs/user-guide/sdk/deploy/deploy_to_aws_fargate
               - docs/user-guide/sdk/deploy/deploy_to_aws_apprunner
@@ -444,6 +480,8 @@ sidebar:
               - docs/user-guide/sdk/tools/tool-results
               - docs/user-guide/sdk/tools/mcp-transports
               - docs/user-guide/sdk/tools/executors
+              - label: "Background tasks"
+                slug: docs/user-guide/sdk/tools/background-tasks
               - label: Vended Tools
                 items:
                   - label: "Overview"
@@ -543,12 +581,14 @@ sidebar:
       - label: Reference
         items:
           - docs/user-guide/sdk/versioning-and-support
-          # Both API references carry the same label; the sidebar shows only the
+          # API references carry the same label; the sidebar shows only the
           # one matching the header language toggle (see Sidebar.astro).
           - label: "API reference"
             slug: docs/api/python
           - label: "API reference"
             slug: docs/api/typescript
+          - label: "API reference"
+            slug: docs/api/rust
 
   - label: Shell
     items:
@@ -585,6 +625,9 @@ sidebar:
 
   # Expanded from .build/external-docs/strands-box/navigation.json.
   - externalDocs: strands-box
+
+  # Expanded from .build/external-docs/strands-stash/navigation.json.
+  - externalDocs: strands-stash
 
   - label: Evals SDK
     items:
@@ -682,6 +725,16 @@ sidebar:
               - docs/user-guide/evals-sdk/red-teaming/custom_task
               - docs/user-guide/evals-sdk/red-teaming/evaluators
               - docs/user-guide/evals-sdk/red-teaming/reading_the_report
+          - label: Optimization
+            items:
+              - label: "Overview"
+                slug: docs/user-guide/evals-sdk/optimization
+              - docs/user-guide/evals-sdk/optimization/quickstart
+              - docs/user-guide/evals-sdk/optimization/tunables
+              - docs/user-guide/evals-sdk/optimization/entry_routes
+              - docs/user-guide/evals-sdk/optimization/objectives
+              - docs/user-guide/evals-sdk/optimization/search
+              - docs/user-guide/evals-sdk/optimization/results
           - docs/user-guide/evals-sdk/chaos_testing
       - label: CLI
         items:
@@ -691,6 +744,7 @@ sidebar:
           - docs/user-guide/evals-sdk/cli/generate
           - docs/user-guide/evals-sdk/cli/diagnose
           - docs/user-guide/evals-sdk/cli/report
+          - docs/user-guide/evals-sdk/cli/ui
 
   - label: Contribute
     items:
@@ -768,6 +822,9 @@ github:
         - label: TypeScript SDK
           href: https://github.com/strands-agents/harness-sdk/tree/main/strands-ts
           icon: TS
+        - label: Rust SDK
+          href: https://github.com/strands-agents/harness-sdk/tree/main/strands-rs
+          icon: RS
     - title: Strands
       links:
         - label: Evals
@@ -779,6 +836,9 @@ github:
         - label: Box
           href: https://github.com/strands-agents/box
           icon: BX
+        - label: Stash
+          href: https://github.com/strands-agents/stash
+          icon: ST
     - title: Organizations
       links:
         - label: strands-agents

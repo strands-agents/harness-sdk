@@ -24,6 +24,7 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
       'src/config/box-landing.ts',
       'src/components/box/',
       'src/components/SiteHead.astro',
+      'src/components/SocialMeta.astro',
       'src/layouts/ProductLandingLayout.astro',
     ],
   },
@@ -36,6 +37,7 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
       'src/config/decider-landing.ts',
       'src/components/decider/',
       'src/components/SiteHead.astro',
+      'src/components/SocialMeta.astro',
       'src/layouts/ProductLandingLayout.astro',
     ],
   },
@@ -46,6 +48,28 @@ export const INDEXABLE_STANDALONE_PAGES: IndexableStandalonePage[] = [
   {
     slug: 'faq',
     pageFile: 'src/pages/faq.astro',
+  },
+  {
+    slug: 'harness',
+    pageFile: 'src/pages/harness.astro',
+    lastmodSources: [
+      'src/pages/harness.astro',
+      'src/pages/harness/',
+      'src/components/HarnessLanding.astro',
+      'src/config/harness-landing.ts',
+      'src/layouts/ProductLandingLayout.astro',
+    ],
+  },
+  {
+    slug: 'harness-sdk',
+    pageFile: 'src/pages/harness-sdk.astro',
+    lastmodSources: [
+      'src/pages/harness-sdk.astro',
+      'src/pages/harness-sdk/',
+      'src/components/HarnessLanding.astro',
+      'src/config/harness-landing.ts',
+      'src/layouts/ProductLandingLayout.astro',
+    ],
   },
   {
     slug: 'integrations',

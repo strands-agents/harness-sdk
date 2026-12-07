@@ -17,6 +17,7 @@ export const PRODUCT_ISSUE_REPOSITORY: Record<string, string> = {
   'Harness SDK': 'harness-sdk',
   Shell: 'shell',
   Box: 'box',
+  Stash: 'stash',
   Evals: 'evals',
   Decider: 'strands-labs/strands-decider',
 }
