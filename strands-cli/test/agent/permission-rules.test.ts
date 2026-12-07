@@ -1,4 +1,4 @@
-import { mkdir, realpath } from 'node:fs/promises'
+import { mkdir, realpath, symlink } from 'node:fs/promises'
 import { join, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
@@ -92,6 +92,32 @@ describe('permission rule decisions', () => {
     expect(decide('web_fetch', { url: 'https://docs.example.com.evil.io/' }, ['web_fetch(docs.example.com/*)'])).toBe(
       undefined
     )
+  })
+
+  it('matches an exact URL rule against any spelling of the same URL', () => {
+    const rule = 'web_fetch(https://example.com/a)'
+    for (const url of ['https://EXAMPLE.com/a', 'https://example.com:443/a', 'https://example.com/a#section']) {
+      expect(decide('web_fetch', { url }, [], [rule])).toBe('deny')
+      expect(decide('web_fetch', { url }, [rule])).toBe('allow')
+    }
+    for (const url of ['https://example.com/a?x=1', 'http://example.com/a', 'https://example.com/a/b']) {
+      expect(decide('web_fetch', { url }, [rule])).toBeUndefined()
+    }
+    expect(decide('web_fetch', { url: 'https://example.com/a' }, ['web_fetch(https://[bad)'])).toBeUndefined()
+  })
+
+  it('resolves relative and symlinked path patterns like the call path', async () => {
+    const workspace = await temporaryWorkspace()
+    const alias = join(workspace, 'alias')
+    await symlink(join(workspace, 'src'), alias)
+    const path = join(workspace, 'src', 'a.ts')
+    const decideWrite = (pattern: string) =>
+      permissionRuleDecision('write', { path }, { allow: [], deny: [`write(${pattern})`] }, workspace)
+    expect(decideWrite(join(alias, '*'))).toBe('deny')
+    expect(decideWrite(join(alias, 'a.ts'))).toBe('deny')
+    expect(decideWrite(join('src', '*'))).toBe('deny')
+    expect(decideWrite(join('src', 'a.ts'))).toBe('deny')
+    expect(decideWrite(join('alias-other', '*'))).toBeUndefined()
   })
 
   it('treats a bare tool name as every call of that tool', () => {

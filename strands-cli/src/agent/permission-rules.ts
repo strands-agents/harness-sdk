@@ -24,7 +24,7 @@ export interface PermissionRules {
 type PermissionSubject =
   | { kind: 'command'; command: string }
   | { kind: 'path'; path: string }
-  | { kind: 'url'; url: string; key: string; segments: readonly string[] }
+  | { kind: 'url'; url: string; href: string; key: string; segments: readonly string[] }
   | { kind: 'action'; action: string }
 
 interface ShellParse {
@@ -71,9 +71,11 @@ export function permissionRuleDecision(
 ): 'allow' | 'deny' | undefined {
   const subject = permissionSubject(toolName, input, workspace)
   const deny = toolPatterns(rules.deny, toolName)
-  if (deny.whole || (subject && deny.patterns.some((pattern) => subjectDenied(subject, pattern)))) return 'deny'
+  if (deny.whole || (subject && deny.patterns.some((pattern) => subjectDenied(subject, pattern, workspace)))) {
+    return 'deny'
+  }
   const allow = toolPatterns(rules.allow, toolName)
-  if (allow.whole || (subject && subjectAllowed(subject, allow.patterns))) return 'allow'
+  if (allow.whole || (subject && subjectAllowed(subject, allow.patterns, workspace))) return 'allow'
   return undefined
 }
 
@@ -131,11 +133,26 @@ function urlSubject(value: string): PermissionSubject | undefined {
     return {
       kind: 'url',
       url: value.trim(),
+      href: normalizedUrl(url),
       key: `${url.host}${url.pathname}`,
       segments: [url.host, ...url.pathname.split('/').filter(Boolean)],
     }
   } catch {
     return undefined
+  }
+}
+
+function normalizedUrl(url: URL): string {
+  const copy = new URL(url)
+  copy.hash = ''
+  return copy.href
+}
+
+function exactUrlMatches(href: string, pattern: string): boolean {
+  try {
+    return normalizedUrl(new URL(pattern.trim())) === href
+  } catch {
+    return false
   }
 }
 
@@ -147,8 +164,8 @@ function toolPatterns(rules: readonly string[], toolName: string): { whole: bool
   }
 }
 
-function subjectAllowed(subject: PermissionSubject, patterns: readonly string[]): boolean {
-  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern))
+function subjectAllowed(subject: PermissionSubject, patterns: readonly string[], workspace: string): boolean {
+  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern, workspace))
   if (patterns.includes(subject.command)) return true
   // Prefix rules cover a compound command only when every part is covered and nothing is hidden in substitutions.
   const parsed = parseShell(subject.command)
@@ -159,23 +176,31 @@ function subjectAllowed(subject: PermissionSubject, patterns: readonly string[])
   )
 }
 
-function subjectDenied(subject: PermissionSubject, pattern: string): boolean {
-  if (subject.kind !== 'command') return subjectMatches(subject, pattern)
+function subjectDenied(subject: PermissionSubject, pattern: string, workspace: string): boolean {
+  if (subject.kind !== 'command') return subjectMatches(subject, pattern, workspace)
   return (
     subject.command === pattern ||
     parseShell(subject.command).segments.some((words) => commandWordsMatch(words, pattern))
   )
 }
 
-function subjectMatches(subject: Exclude<PermissionSubject, { kind: 'command' }>, pattern: string): boolean {
+function subjectMatches(
+  subject: Exclude<PermissionSubject, { kind: 'command' }>,
+  pattern: string,
+  workspace: string
+): boolean {
   if (subject.kind === 'action') return subject.action === pattern
-  if (subject.kind === 'path') return pathMatches(subject.path, pattern)
-  if (pattern.includes('://')) return subject.url === pattern
+  if (subject.kind === 'path') return pathMatches(subject.path, pattern, workspace)
+  if (pattern.includes('://')) return exactUrlMatches(subject.href, pattern)
   return prefixMatches(subject.key, pattern, '/')
 }
 
-function pathMatches(path: string, pattern: string): boolean {
-  return pattern.endsWith(`${sep}${WILDCARD}`) ? prefixMatches(path, pattern, sep) : path === pattern
+// Patterns are resolved like the call's path, so relative and symlinked (e.g. macOS /tmp) patterns match.
+function pathMatches(path: string, pattern: string, workspace: string): boolean {
+  const suffix = `${sep}${WILDCARD}`
+  if (!pattern.endsWith(suffix)) return path === canonicalPath(resolve(workspace, pattern))
+  const base = canonicalPath(resolve(workspace, pattern.slice(0, -suffix.length)))
+  return path === base || path.startsWith(base.endsWith(sep) ? base : `${base}${sep}`)
 }
 
 function prefixMatches(value: string, pattern: string, separator: string): boolean {
