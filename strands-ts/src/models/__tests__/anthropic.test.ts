@@ -7,6 +7,7 @@ import { acceptsMimeType, lookupModelInfo } from '../model-info.js'
 import { ModelProxy } from '../model-proxy.js'
 import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../../errors.js'
 import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
+import { thinkingHistory } from '../../__fixtures__/message-helpers.js'
 import {
   Message,
   TextBlock,
@@ -784,7 +785,7 @@ describe('AnthropicModel', () => {
       '400 messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.'
     const bindingError = Object.assign(new Error(bindingMessage), { status: 400 })
     const dropBlockThinking = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } }
-    const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+    const messages = thinkingHistory('sig')
     const forced = {
       toolSpecs: [
         { name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const, properties: {} } },
@@ -829,6 +830,13 @@ describe('AnthropicModel', () => {
 
       expect(stream).toHaveBeenCalledTimes(3)
       expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: dropBlockThinking }), expectedOptions)
+
+      // Another conversation on the same model replays other blocks, so its request is unchanged.
+      await collectIterator(provider.stream(thinkingHistory('other-sig')))
+
+      expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: { type: 'adaptive' } }), {
+        headers: { 'anthropic-beta': 'other-beta' },
+      })
       warnSpy.mockRestore()
     })
 
@@ -1073,7 +1081,7 @@ describe('AnthropicModel', () => {
       const { stream, client } = createRejectingClient(bindingError, forcedRejection)
       const provider = new AnthropicModel({ client, modelId: 'm1', params: { thinking: { type: 'adaptive' } } })
 
-      await collectIterator(provider.stream(messages, structuredOutputOptions))
+      await collectIterator(provider.stream(thinkingHistory('sig'), structuredOutputOptions))
 
       expect(
         sentRequests(stream).map((request) => [mechanismOf(request), 'block_binding' in (request.thinking ?? {})])
@@ -3879,6 +3887,37 @@ describe('AnthropicModel server-side summary', () => {
     })
     expect(captured.options).toEqual({ headers: { 'anthropic-beta': 'compact-2026-09-04' } })
     expect(result).toEqual({ content: [storedCompaction('the summary', 's1')] })
+  })
+
+  it('drops stale thinking in the compaction request after a binding error', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const { captured, client } = compactionClient({
+      stop_reason: 'compaction',
+      content: [{ type: 'compaction', content: 'the summary' }],
+    })
+    const bindingError = Object.assign(new Error('400 The block is bound to a different conversation.'), {
+      status: 400,
+    })
+    let calls = 0
+    client.messages.stream = vi.fn(() =>
+      (async function* () {
+        calls += 1
+        if (calls === 1) throw bindingError
+        yield { type: 'message_start', message: { role: 'assistant', usage: {} } }
+      })()
+    ) as unknown as Anthropic['messages']['stream']
+    const model = compactionModel(client)
+    const history = thinkingHistory('sig')
+
+    await collectIterator(model.stream(history))
+    await model.summarize(history)
+
+    expect(captured.request.thinking).toStrictEqual({
+      type: 'adaptive',
+      block_binding: { prefix_mismatch_behavior: 'drop_block' },
+    })
+    expect(captured.options.headers['anthropic-beta']).toContain('thinking-binding-controls-2026-08-01')
+    warnSpy.mockRestore()
   })
 
   it.each([

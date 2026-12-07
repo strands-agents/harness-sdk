@@ -26,3 +26,26 @@ def thinking_with_drop_block(thinking: Any, tool_forced: bool = False) -> dict[s
     if not isinstance(thinking, dict) or "block_binding" in thinking:
         return None
     return {**thinking, "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
+
+
+def replayed_thinking_keys(model_id: str, messages: list[dict[str, Any]]) -> set[tuple[str, str | bytes]]:
+    """Return a key per thinking block a formatted request replays: its signature, or a redacted block's data.
+
+    Signatures are unique per generation, so keys recorded after one conversation's retry match only requests
+    that replay the same blocks: that conversation's later turns and summaries, or a fork of it.
+    """
+    keys: set[tuple[str, str | bytes]] = set()
+    for message in messages:
+        content = message.get("content")
+        for block in content if isinstance(content, list) else []:
+            if not isinstance(block, dict):
+                continue
+            if reasoning := block.get("reasoningContent"):
+                key = (reasoning.get("reasoningText") or {}).get("signature") or reasoning.get("redactedContent")
+            elif block.get("type") in ("thinking", "redacted_thinking"):
+                key = block.get("signature") or block.get("data")
+            else:
+                continue
+            if key:
+                keys.add((model_id, key))
+    return keys

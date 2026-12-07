@@ -97,6 +97,21 @@ def messages():
 
 
 @pytest.fixture
+def thinking_messages():
+    return [
+        {"role": "user", "content": [{"text": "hi"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"reasoningContent": {"reasoningText": {"text": "thought", "signature": "sig"}}},
+                {"text": "yo"},
+            ],
+        },
+        {"role": "user", "content": [{"text": "test"}]},
+    ]
+
+
+@pytest.fixture
 def tool_result_turn_messages():
     return [
         {"role": "user", "content": [{"text": "Create structured output"}]},
@@ -1450,7 +1465,7 @@ def _converse_response(streaming):
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.asyncio
 async def test_stream_retries_with_drop_block_on_thinking_binding_error(
-    bedrock_client, alist, messages, streaming, caplog
+    bedrock_client, alist, thinking_messages, streaming, caplog
 ):
     converse_method = bedrock_client.converse_stream if streaming else bedrock_client.converse
     converse_method.side_effect = [
@@ -1464,7 +1479,7 @@ async def test_stream_retries_with_drop_block_on_thinking_binding_error(
     )
 
     with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     tru_fields = [call.kwargs["additionalModelRequestFields"] for call in converse_method.call_args_list]
     exp_fields = [
@@ -1477,16 +1492,25 @@ async def test_stream_retries_with_drop_block_on_thinking_binding_error(
     converse_method.reset_mock(side_effect=True)
     converse_method.return_value = _converse_response(streaming)
 
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
 
     converse_method.assert_called_once()
     assert converse_method.call_args.kwargs["additionalModelRequestFields"] == exp_fields[1]
+
+    # Another conversation on the same model replays other blocks, so its request is unchanged.
+    other_conversation = copy.deepcopy(thinking_messages)
+    other_conversation[1]["content"][0]["reasoningContent"]["reasoningText"]["signature"] = "other-sig"
+    converse_method.return_value = _converse_response(streaming)
+
+    await alist(model.stream(other_conversation))
+
+    assert converse_method.call_args.kwargs["additionalModelRequestFields"] == exp_fields[0]
 
 
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.asyncio
 async def test_stream_retries_with_drop_block_without_thinking_config(
-    bedrock_client, alist, messages, tool_spec, streaming
+    bedrock_client, alist, thinking_messages, tool_spec, streaming
 ):
     converse_method = bedrock_client.converse_stream if streaming else bedrock_client.converse
     converse_method.side_effect = [
@@ -1497,9 +1521,9 @@ async def test_stream_retries_with_drop_block_without_thinking_config(
     ]
     model = BedrockModel(model_id="m1", streaming=streaming)
 
-    await alist(model.stream(messages))
-    await alist(model.stream(messages))
-    await alist(model.stream(messages, [tool_spec], tool_choice={"any": {}}))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages, [tool_spec], tool_choice={"any": {}}))
 
     tru_fields = [call.kwargs.get("additionalModelRequestFields") for call in converse_method.call_args_list]
     exp_retry_fields = {"anthropic_beta": ["thinking-binding-controls-2026-08-01"], "thinking": DROP_BLOCK_THINKING}
@@ -1507,7 +1531,7 @@ async def test_stream_retries_with_drop_block_without_thinking_config(
 
 
 @pytest.mark.asyncio
-async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client, alist, messages):
+async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client, alist, thinking_messages):
     bedrock_client.converse_stream.side_effect = [
         _thinking_binding_error("ConverseStream"),
         {"stream": []},
@@ -1515,8 +1539,8 @@ async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client
     ]
     model = BedrockModel(model_id="m1", additional_args={"additionalModelRequestFields": {"thinking": THINKING}})
 
-    await alist(model.stream(messages))
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
 
     tru_fields = [call.kwargs["additionalModelRequestFields"] for call in bedrock_client.converse_stream.call_args_list]
     exp_retry_fields = {"thinking": DROP_BLOCK_THINKING, "anthropic_beta": ["thinking-binding-controls-2026-08-01"]}
@@ -1533,16 +1557,16 @@ async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client
 )
 @pytest.mark.asyncio
 async def test_stream_does_not_retry_thinking_binding_error_without_drop_block(
-    bedrock_client, alist, messages, tool_spec, additional_request_fields, tool_choice
+    bedrock_client, alist, thinking_messages, tool_spec, additional_request_fields, tool_choice
 ):
     bedrock_client.converse_stream.side_effect = _thinking_binding_error("ConverseStream")
     model = BedrockModel(model_id="m1", additional_request_fields=additional_request_fields)
 
     with pytest.raises(ClientError, match="bound to a different conversation"):
-        await alist(model.stream(messages, [tool_spec], tool_choice=tool_choice))
+        await alist(model.stream(thinking_messages, [tool_spec], tool_choice=tool_choice))
 
     bedrock_client.converse_stream.assert_called_once()
-    assert model._drop_stale_thinking_model_id is None
+    assert not model._stale_thinking
 
 
 @pytest.mark.asyncio
@@ -1608,14 +1632,14 @@ async def test_stream_does_not_keep_drop_block_after_rejected_retry(bedrock_clie
 
 
 @pytest.mark.asyncio
-async def test_stream_drops_stale_thinking_only_for_remembered_model(bedrock_client, alist, messages):
+async def test_stream_drops_stale_thinking_only_for_remembered_model(bedrock_client, alist, thinking_messages):
     bedrock_client.converse_stream.return_value = {"stream": []}
     model = BedrockModel(model_id="m1", additional_request_fields={"thinking": THINKING})
-    model._drop_stale_thinking_model_id = "m1"
+    model._stale_thinking.add(("m1", "sig"))
 
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
     model.update_config(model_id="m2")
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
 
     tru_fields = [call.kwargs["additionalModelRequestFields"] for call in bedrock_client.converse_stream.call_args_list]
     exp_fields = [

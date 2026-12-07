@@ -5,6 +5,8 @@
  * changes, enforcing accounts reject the request unless it asks the API to drop the stale blocks.
  */
 
+import { encodeBase64 } from '../types/media.js'
+
 /**
  * Beta that lets a request drop thinking blocks invalidated by an edit to the history before them.
  *
@@ -40,4 +42,31 @@ export function thinkingWithDropBlock<T>(
     return undefined
   }
   return { ...config, block_binding: { prefix_mismatch_behavior: 'drop_block' } }
+}
+
+/**
+ * Return a key per thinking block a formatted request replays: its signature, or a redacted block's data.
+ *
+ * Signatures are unique per generation, so keys recorded after one conversation's retry match only requests that
+ * replay the same blocks: that conversation's later turns and summaries, or a fork of it.
+ *
+ * @internal
+ */
+export function replayedThinkingKeys(modelId: string | undefined, messages: readonly unknown[] | undefined): string[] {
+  const keys: string[] = []
+  for (const message of messages ?? []) {
+    const content = (message as { content?: unknown }).content
+    for (const block of Array.isArray(content) ? (content as Record<string, unknown>[]) : []) {
+      const reasoning = block?.reasoningContent as
+        { reasoningText?: { signature?: string }; redactedContent?: Uint8Array } | undefined
+      const key = reasoning
+        ? (reasoning.reasoningText?.signature ??
+          (reasoning.redactedContent ? encodeBase64(reasoning.redactedContent) : undefined))
+        : block?.type === 'thinking' || block?.type === 'redacted_thinking'
+          ? ((block.signature ?? block.data) as string | undefined)
+          : undefined
+      if (key) keys.push(`${modelId} ${key}`)
+    }
+  }
+  return keys
 }

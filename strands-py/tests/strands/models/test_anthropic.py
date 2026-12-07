@@ -55,6 +55,21 @@ def messages():
 
 
 @pytest.fixture
+def thinking_messages():
+    return [
+        {"role": "user", "content": [{"text": "hi"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"reasoningContent": {"reasoningText": {"text": "thought", "signature": "sig"}}},
+                {"text": "yo"},
+            ],
+        },
+        {"role": "user", "content": [{"text": "test"}]},
+    ]
+
+
+@pytest.fixture
 def system_prompt():
     return "s1"
 
@@ -1299,13 +1314,15 @@ def _message_start_stream():
 
 
 @pytest.mark.asyncio
-async def test_stream_retries_with_drop_block_on_thinking_binding_error(anthropic_client, alist, messages, caplog):
+async def test_stream_retries_with_drop_block_on_thinking_binding_error(
+    anthropic_client, alist, thinking_messages, caplog
+):
     anthropic_client.default_headers = {"anthropic-beta": "client-beta"}
     anthropic_client.messages.stream.side_effect = [_thinking_binding_error(), _message_start_stream()]
     model = AnthropicModel(model_id="m1", max_tokens=1, params={"thinking": {"type": "adaptive"}})
 
     with caplog.at_level(logging.WARNING, logger="strands.models.anthropic"):
-        tru_events = await alist(model.stream(messages))
+        tru_events = await alist(model.stream(thinking_messages))
 
     assert tru_events == [{"messageStart": {"role": "assistant"}}]
     assert "retrying with drop_block" in caplog.text
@@ -1321,15 +1338,27 @@ async def test_stream_retries_with_drop_block_on_thinking_binding_error(anthropi
     anthropic_client.messages.stream.reset_mock(side_effect=True)
     anthropic_client.messages.stream.return_value = _message_start_stream()
 
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
 
     anthropic_client.messages.stream.assert_called_once()
     assert anthropic_client.messages.stream.call_args.kwargs["thinking"] == exp_thinking
     assert anthropic_client.messages.stream.call_args.kwargs["extra_headers"] == exp_headers
 
+    # Another conversation on the same model replays other blocks, so its request is unchanged.
+    other_conversation = copy.deepcopy(thinking_messages)
+    other_conversation[1]["content"][0]["reasoningContent"]["reasoningText"]["signature"] = "other-sig"
+    anthropic_client.messages.stream.return_value = _message_start_stream()
+
+    await alist(model.stream(other_conversation))
+
+    assert anthropic_client.messages.stream.call_args.kwargs["thinking"] == {"type": "adaptive"}
+    assert "extra_headers" not in anthropic_client.messages.stream.call_args.kwargs
+
 
 @pytest.mark.asyncio
-async def test_stream_retries_with_drop_block_without_thinking_config(anthropic_client, alist, messages, tool_spec):
+async def test_stream_retries_with_drop_block_without_thinking_config(
+    anthropic_client, alist, thinking_messages, tool_spec
+):
     anthropic_client.messages.stream.side_effect = [
         _thinking_binding_error(),
         _message_start_stream(),
@@ -1338,9 +1367,9 @@ async def test_stream_retries_with_drop_block_without_thinking_config(anthropic_
     ]
     model = AnthropicModel(model_id="m1", max_tokens=1)
 
-    await alist(model.stream(messages))
-    await alist(model.stream(messages))
-    await alist(model.stream(messages, [tool_spec], tool_choice={"any": {}}))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages, [tool_spec], tool_choice={"any": {}}))
 
     calls = anthropic_client.messages.stream.call_args_list
     exp_thinking = {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
@@ -1357,27 +1386,27 @@ async def test_stream_retries_with_drop_block_without_thinking_config(anthropic_
 )
 @pytest.mark.asyncio
 async def test_stream_does_not_retry_thinking_binding_error_without_drop_block(
-    anthropic_client, messages, tool_spec, params, tool_choice
+    anthropic_client, thinking_messages, tool_spec, params, tool_choice
 ):
     anthropic_client.messages.stream.side_effect = _thinking_binding_error()
     model = AnthropicModel(model_id="m1", max_tokens=1, params=params)
 
     with pytest.raises(anthropic.BadRequestError, match="bound to a different conversation"):
-        await anext(model.stream(messages, [tool_spec], tool_choice=tool_choice))
+        await anext(model.stream(thinking_messages, [tool_spec], tool_choice=tool_choice))
 
     anthropic_client.messages.stream.assert_called_once()
-    assert model._drop_stale_thinking_model_id is None
+    assert not model._stale_thinking
 
 
 @pytest.mark.asyncio
-async def test_stream_retries_drop_block_once_when_params_override_model(anthropic_client, alist, messages):
+async def test_stream_retries_drop_block_once_when_params_override_model(anthropic_client, alist, thinking_messages):
     anthropic_client.messages.stream.side_effect = [_thinking_binding_error(), _thinking_binding_error()]
     model = AnthropicModel(
         model_id="m1", max_tokens=1, params={"model": "m1-override", "thinking": {"type": "adaptive"}}
     )
 
     with pytest.raises(anthropic.BadRequestError, match="bound to a different conversation"):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     assert anthropic_client.messages.stream.call_count == 2
 
@@ -1393,12 +1422,14 @@ async def test_stream_retries_drop_block_once_when_params_override_model(anthrop
     ],
 )
 @pytest.mark.asyncio
-async def test_stream_maps_retry_error_to_sdk_exception(anthropic_client, alist, messages, retry_error, exp_exception):
+async def test_stream_maps_retry_error_to_sdk_exception(
+    anthropic_client, alist, thinking_messages, retry_error, exp_exception
+):
     anthropic_client.messages.stream.side_effect = [_thinking_binding_error(), retry_error]
     model = AnthropicModel(model_id="m1", max_tokens=1, params={"thinking": {"type": "adaptive"}})
 
     with pytest.raises(exp_exception):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     assert anthropic_client.messages.stream.call_count == 2
 
@@ -1489,7 +1520,7 @@ def test_format_request_pins_the_invoke_model_api_version_on_a_bedrock_client(me
 
 
 @pytest.mark.asyncio
-async def test_stream_does_not_keep_drop_block_after_rejected_retry(anthropic_client, alist, messages):
+async def test_stream_does_not_keep_drop_block_after_rejected_retry(anthropic_client, alist, thinking_messages):
     temperature_error = anthropic.BadRequestError(
         "`temperature` may only be set to 1", response=unittest.mock.Mock(), body=None
     )
@@ -1501,29 +1532,29 @@ async def test_stream_does_not_keep_drop_block_after_rejected_retry(anthropic_cl
     model = AnthropicModel(model_id="m1", max_tokens=1, params={"temperature": 0.2})
 
     with pytest.raises(anthropic.BadRequestError, match="temperature"):
-        await alist(model.stream(messages))
-    await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
 
     assert "thinking" not in anthropic_client.messages.stream.call_args.kwargs
 
 
-def test_format_request_drops_stale_thinking_only_for_remembered_model(anthropic_client, messages):
+def test_format_request_drops_stale_thinking_only_for_remembered_model(anthropic_client, thinking_messages):
     _ = anthropic_client
     model = AnthropicModel(
         model_id="m1",
         max_tokens=1,
         params={"thinking": {"type": "adaptive"}, "extra_headers": {"anthropic-beta": "other-beta"}},
     )
-    model._drop_stale_thinking_model_id = "m1"
+    model._stale_thinking.add(("m1", "sig"))
 
-    tru_request = model.format_request(messages)
+    tru_request = model.format_request(thinking_messages)
 
     assert tru_request["thinking"] == {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "drop_block"}}
     assert tru_request["extra_headers"] == {"anthropic-beta": "other-beta,thinking-binding-controls-2026-08-01"}
 
     model.update_config(model_id="m2")
 
-    assert model.format_request(messages)["thinking"] == {"type": "adaptive"}
+    assert model.format_request(thinking_messages)["thinking"] == {"type": "adaptive"}
 
 
 def _stream_events(*payloads):
@@ -1669,7 +1700,7 @@ async def test_stream_structured_output_without_native_output_sdk_support(
 
 @pytest.mark.asyncio
 async def test_stream_structured_output_retries_drop_block_before_next_mechanism(
-    anthropic_client, stream_structured_output
+    anthropic_client, alist, test_output_model_cls, thinking_messages
 ):
     anthropic_client.messages.stream.side_effect = [
         _thinking_binding_error(),
@@ -1677,8 +1708,16 @@ async def test_stream_structured_output_retries_drop_block_before_next_mechanism
         _message_start_stream(),
     ]
     model = AnthropicModel(model_id="m1", max_tokens=1, params={"thinking": {"type": "adaptive"}})
+    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
 
-    await stream_structured_output(model, {"tool": {"name": "TestOutputModel"}})
+    await alist(
+        model.stream(
+            thinking_messages,
+            [tool_spec],
+            tool_choice={"tool": {"name": "TestOutputModel"}},
+            structured_output_model=test_output_model_cls,
+        )
+    )
 
     tru_requests = [
         (_mechanism(call.kwargs), "block_binding" in call.kwargs["thinking"])
@@ -3611,6 +3650,21 @@ async def test_summarize_sends_compaction_request_and_stores_block(anthropic_cli
     assert request["system"] == "sys"
     assert len(request["messages"]) == 2
     assert result == SummarizeResult(content=[_stored_compaction("the summary", "s1")])
+
+
+@pytest.mark.asyncio
+async def test_summarize_drops_stale_thinking_in_the_compaction_request(anthropic_client, thinking_messages):
+    model = _compaction_model(anthropic_client)
+    _mock_compaction_response(
+        anthropic_client, {"stop_reason": "compaction", "content": [{"type": "compaction", "content": "summary"}]}
+    )
+    model._stale_thinking.add(("claude-sonnet-5-5", "sig"))
+
+    await model.summarize(thinking_messages)
+
+    request = anthropic_client.beta.messages.stream.call_args.kwargs
+    assert request["thinking"]["block_binding"] == {"prefix_mismatch_behavior": "drop_block"}
+    assert "thinking-binding-controls-2026-08-01" in request["extra_headers"]["anthropic-beta"]
 
 
 _COMPACTION_USAGE = {

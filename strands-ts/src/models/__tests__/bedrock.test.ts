@@ -27,7 +27,7 @@ import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../../types/m
 import { CitationsBlock } from '../../types/citations.js'
 import type { StreamOptions } from '../model.js'
 import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
-import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+import { anyTrackingId, thinkingHistory } from '../../__fixtures__/message-helpers.js'
 import { NOOP_TOOL_SPEC } from '../../tools/noop-tool.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { logger } from '../../logging/logger.js'
@@ -2119,7 +2119,7 @@ describe('BedrockModel', () => {
         thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
         anthropic_beta: ['other-beta', 'thinking-binding-controls-2026-08-01'],
       }
-      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+      const messages = thinkingHistory('sig')
       const forced = {
         toolSpecs: [
           { name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const, properties: {} } },
@@ -2159,6 +2159,11 @@ describe('BedrockModel', () => {
 
         expect(mockSend).toHaveBeenCalledTimes(3)
         expect(sentFields(command).at(-1)).toStrictEqual(dropBlockFields)
+
+        // Another conversation on the same model replays other blocks, so its request is unchanged.
+        await collectIterator(provider.stream(thinkingHistory('other-sig')))
+
+        expect(sentFields(command).at(-1)).toStrictEqual({ thinking, anthropic_beta: ['other-beta'] })
         warnSpy.mockRestore()
       })
 

@@ -53,7 +53,12 @@ from ._native_output import (
     unsupported_mechanisms,
 )
 from ._strict_schema import ensure_strict_json_schema
-from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
+from ._thinking_binding import (
+    THINKING_BINDING_BETA,
+    is_thinking_binding_error,
+    replayed_thinking_keys,
+    thinking_with_drop_block,
+)
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
 from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model, _messages_cache_ttl
 
@@ -467,7 +472,7 @@ class BedrockModel(Model):
             include_tool_result_status="auto",
         )
         self._tool_result_turn_separation_model_id: str | None = None
-        self._drop_stale_thinking_model_id: str | None = None
+        self._stale_thinking: set[tuple[str, str | bytes]] = set()
         self.update_config(**model_config)
 
         logger.debug("config=<%s> | initializing", self.config)
@@ -779,9 +784,11 @@ class BedrockModel(Model):
     def _converse(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
         """Invoke the model, retrying once with drop_block when an edit before replayed thinking made it stale.
 
-        The retry turns drop_block on for every later request to this model, since the stale blocks stay in history.
+        The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
+        blocks stay in history.
         """
-        if self._drop_stale_thinking_model_id == request["modelId"] and (latched := _request_with_drop_block(request)):
+        replayed = replayed_thinking_keys(request["modelId"], request.get("messages") or [])
+        if not self._stale_thinking.isdisjoint(replayed) and (latched := _request_with_drop_block(request)):
             logger.debug("model_id=<%s> | sending drop_block for stale thinking", request["modelId"])
             request = latched
         try:
@@ -799,7 +806,7 @@ class BedrockModel(Model):
         )
         response = self._send_with_cache_point_fallback(converse_method, retry_request)
         # Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-        self._drop_stale_thinking_model_id = request["modelId"]
+        self._stale_thinking |= replayed
         return response
 
     def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
