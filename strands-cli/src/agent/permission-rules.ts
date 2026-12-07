@@ -40,8 +40,10 @@ interface ShellState extends ShellParse {
 const WILDCARD = '*'
 const MAX_PREFIX_LEVELS = 3
 export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit'])
-const SHELL_SEPARATORS = ['&&', '||', ';', '|', '&', '\n']
+const SHELL_SEPARATORS = ['&&', '||', ';', '|', '&', '\n', '(', ')']
 const SHELL_OPAQUE = new Set(['`', '<', '>', '(', ')', '{', '}'])
+const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*=/u
+const SHELL_KEYWORDS = new Set(['!', '{', 'if', 'then', 'elif', 'else', 'do', 'while', 'until'])
 const WHOLE_TOOL_LABELS: Record<PermissionSubject['kind'], string> = {
   command: 'any command',
   path: 'any file',
@@ -72,6 +74,8 @@ export function permissionRuleDecision(
   const subject = permissionSubject(toolName, input, workspace)
   const deny = toolPatterns(rules.deny, toolName)
   if (deny.whole || (subject && deny.patterns.some((pattern) => subjectDenied(subject, pattern)))) return 'deny'
+  // A deny rule cannot see which command a substitution or variable runs, so allow rules must not cover it.
+  if (subject?.kind === 'command' && deny.patterns.length > 0 && hidesCommand(subject.command)) return undefined
   const allow = toolPatterns(rules.allow, toolName)
   if (allow.whole || (subject && subjectAllowed(subject, allow.patterns))) return 'allow'
   return undefined
@@ -163,8 +167,32 @@ function subjectDenied(subject: PermissionSubject, pattern: string): boolean {
   if (subject.kind !== 'command') return subjectMatches(subject, pattern)
   return (
     subject.command === pattern ||
-    parseShell(subject.command).segments.some((words) => commandWordsMatch(words, pattern))
+    parseShell(subject.command).segments.some((words) => commandWordsMatch(commandWords(words), pattern, unquoteWord))
   )
+}
+
+function hidesCommand(command: string): boolean {
+  return /\$\(|`/u.test(command) || parseShell(command).segments.some((words) => commandWords(words)[0]?.includes('$'))
+}
+
+/** The words a shell runs: unquoted, after leading `VAR=VALUE` assignments and keywords such as `then`. */
+function commandWords(words: readonly string[]): string[] {
+  const unquoted = words.map(unquoteWord)
+  const start = unquoted.findIndex((word) => !SHELL_ASSIGNMENT.test(word) && !SHELL_KEYWORDS.has(word))
+  return start < 0 ? [] : unquoted.slice(start)
+}
+
+function unquoteWord(word: string): string {
+  let result = ''
+  let quote: string | undefined
+  for (let index = 0; index < word.length; index++) {
+    const character = word[index]!
+    if (character === '\\' && quote !== "'" && process.platform !== 'win32') result += word[++index] ?? ''
+    else if (character === quote) quote = undefined
+    else if (!quote && (character === '"' || character === "'")) quote = character
+    else result += character
+  }
+  return result
 }
 
 function subjectMatches(subject: Exclude<PermissionSubject, { kind: 'command' }>, pattern: string): boolean {
@@ -184,10 +212,14 @@ function prefixMatches(value: string, pattern: string, separator: string): boole
   return value === base || value.startsWith(`${base}${separator}`)
 }
 
-function commandWordsMatch(words: readonly string[], pattern: string): boolean {
+function commandWordsMatch(
+  words: readonly string[],
+  pattern: string,
+  normalize: (word: string) => string = (word) => word
+): boolean {
   const prefix = pattern.endsWith(` ${WILDCARD}`)
   const parsed = parseShell(prefix ? pattern.slice(0, -2) : pattern)
-  const expected = parsed.segments[0]
+  const expected = parsed.segments[0]?.map(normalize)
   if (!expected || parsed.segments.length !== 1) return false
   if (!prefix && words.length !== expected.length) return false
   return words.length >= expected.length && expected.every((word, index) => words[index] === word)

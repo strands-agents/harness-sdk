@@ -66,6 +66,31 @@ describe('permission rule decisions', () => {
     expect(decide('shell', { command: 'echo "rm -rf build"' }, ['shell'], ['shell(rm *)'])).toBe('allow')
   })
 
+  it('denies quoted, escaped, prefixed and grouped forms of a denied command', () => {
+    for (const command of [
+      'rm -rf x',
+      'ls && rm -rf x',
+      "'rm' -rf x",
+      '\\rm -rf x',
+      'FOO=1 rm -rf x',
+      '(rm -rf x)',
+      '{ rm -rf x; }',
+      'if true; then rm -rf x; fi',
+      'git log $(rm -rf x)',
+    ]) {
+      expect(decide('shell', { command }, ['shell'], ['shell(rm *)']), command).toBe('deny')
+    }
+    expect(decide('shell', { command: 'rm "-rf" x' }, ['shell'], ['shell(rm -rf x)'])).toBe('deny')
+    expect(decide('shell', { command: 'FOO=1 ls' }, ['shell'], ['shell(rm *)'])).toBe('allow')
+  })
+
+  it('does not let allow rules cover a command a deny rule cannot inspect', () => {
+    for (const command of ['$(echo rm) -rf x', 'echo "$(rm -rf x)"', '`echo rm` -rf x', '$CMD -rf x']) {
+      expect(decide('shell', { command }, ['shell'], ['shell(rm *)']), command).toBeUndefined()
+      expect(decide('shell', { command }, ['shell'])).toBe('allow')
+    }
+  })
+
   it('treats a backslash before a PowerShell separator as a literal character', () => {
     const platform = Object.getOwnPropertyDescriptor(process, 'platform')!
     Object.defineProperty(process, 'platform', { value: 'win32' })
