@@ -67,28 +67,43 @@ describe('permission rule decisions', () => {
   })
 
   it('denies quoted, escaped, prefixed and grouped forms of a denied command', () => {
-    for (const command of [
+    const commands = [
       'rm -rf x',
       'ls && rm -rf x',
       "'rm' -rf x",
-      '\\rm -rf x',
       'FOO=1 rm -rf x',
+      'FOO+=1 a[0]=1 rm -rf x',
       '(rm -rf x)',
       '{ rm -rf x; }',
+      '! rm -rf x',
       'if true; then rm -rf x; fi',
-      'git log $(rm -rf x)',
-    ]) {
+      'time rm -rf x',
+      '>/dev/null rm -rf x',
+      '2> /dev/null rm -rf x',
+    ]
+    // PowerShell reads `\rm` as a path and has no line continuation by backslash.
+    if (process.platform !== 'win32') commands.push('\\rm -rf x', 'cd build && \\\n  rm -rf x', 'r\\\nm -rf x')
+    for (const command of commands) {
       expect(decide('shell', { command }, ['shell'], ['shell(rm *)']), command).toBe('deny')
     }
-    expect(decide('shell', { command: 'rm "-rf" x' }, ['shell'], ['shell(rm -rf x)'])).toBe('deny')
+    expect(decide('shell', { command: 'rm "-rf" x' }, ['shell'], ['shell("rm" -rf x)'])).toBe('deny')
     expect(decide('shell', { command: 'FOO=1 ls' }, ['shell'], ['shell(rm *)'])).toBe('allow')
+  })
+
+  it('still matches deny rules that start with an assignment, keyword or parenthesis', () => {
+    const deny = ['shell(AWS_PROFILE=prod aws *)', 'shell(! grep *)', 'shell(git log --format=(%h) *)']
+    for (const command of ['AWS_PROFILE=prod aws s3 rb s3://b', '! grep -q foo f', 'git log --format=(%h) x']) {
+      expect(decide('shell', { command }, ['shell'], deny), command).toBe('deny')
+    }
   })
 
   it('does not let allow rules cover a command a deny rule cannot inspect', () => {
     for (const command of ['$(echo rm) -rf x', 'echo "$(rm -rf x)"', '`echo rm` -rf x', '$CMD -rf x']) {
       expect(decide('shell', { command }, ['shell'], ['shell(rm *)']), command).toBeUndefined()
       expect(decide('shell', { command }, ['shell'])).toBe('allow')
+      expect(decide('shell', { command }, [`shell(${command})`], ['shell(rm *)'])).toBe('allow')
     }
+    expect(decide('shell', { command: "echo '$(x)' && npm test 2>&1" }, ['shell'], ['shell(rm *)'])).toBe('allow')
   })
 
   it('treats a backslash before a PowerShell separator as a literal character', () => {

@@ -30,6 +30,7 @@ type PermissionSubject =
 interface ShellParse {
   segments: string[][]
   opaque: boolean
+  substitution: boolean
 }
 
 interface ShellState extends ShellParse {
@@ -40,10 +41,11 @@ interface ShellState extends ShellParse {
 const WILDCARD = '*'
 const MAX_PREFIX_LEVELS = 3
 export const FILE_TOOLS: ReadonlySet<string> = new Set(['read', 'write', 'edit'])
-const SHELL_SEPARATORS = ['&&', '||', ';', '|', '&', '\n', '(', ')']
+const SHELL_SEPARATORS = ['&&', '||', ';', '|', '&', '\n']
 const SHELL_OPAQUE = new Set(['`', '<', '>', '(', ')', '{', '}'])
-const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*=/u
-const SHELL_KEYWORDS = new Set(['!', '{', 'if', 'then', 'elif', 'else', 'do', 'while', 'until'])
+const SHELL_ASSIGNMENT = /^[A-Za-z_]\w*(\[[^\]]*\])?\+?=/u
+const SHELL_REDIRECT = /^\d*&?[<>]/u
+const SHELL_KEYWORDS = new Set(['!', '{', 'if', 'then', 'elif', 'else', 'do', 'while', 'until', 'time', 'coproc'])
 const WHOLE_TOOL_LABELS: Record<PermissionSubject['kind'], string> = {
   command: 'any command',
   path: 'any file',
@@ -74,9 +76,11 @@ export function permissionRuleDecision(
   const subject = permissionSubject(toolName, input, workspace)
   const deny = toolPatterns(rules.deny, toolName)
   if (deny.whole || (subject && deny.patterns.some((pattern) => subjectDenied(subject, pattern)))) return 'deny'
-  // A deny rule cannot see which command a substitution or variable runs, so allow rules must not cover it.
-  if (subject?.kind === 'command' && deny.patterns.length > 0 && hidesCommand(subject.command)) return undefined
   const allow = toolPatterns(rules.allow, toolName)
+  // Deny rules cannot see which command a substitution or variable runs, so only an exact allow rule covers it.
+  if (subject?.kind === 'command' && deny.patterns.length > 0 && hidesCommand(subject.command)) {
+    return allow.patterns.includes(subject.command) ? 'allow' : undefined
+  }
   if (allow.whole || (subject && subjectAllowed(subject, allow.patterns))) return 'allow'
   return undefined
 }
@@ -167,19 +171,28 @@ function subjectDenied(subject: PermissionSubject, pattern: string): boolean {
   if (subject.kind !== 'command') return subjectMatches(subject, pattern)
   return (
     subject.command === pattern ||
-    parseShell(subject.command).segments.some((words) => commandWordsMatch(commandWords(words), pattern, unquoteWord))
+    parseShell(subject.command).segments.some(
+      (words) => commandWordsMatch(words, pattern) || commandWordsMatch(commandWords(words), pattern, unquoteWord)
+    )
   )
 }
 
 function hidesCommand(command: string): boolean {
-  return /\$\(|`/u.test(command) || parseShell(command).segments.some((words) => commandWords(words)[0]?.includes('$'))
+  const parsed = parseShell(command)
+  return parsed.substitution || parsed.segments.some((words) => commandWords(words)[0]?.includes('$'))
 }
 
-/** The words a shell runs: unquoted, after leading `VAR=VALUE` assignments and keywords such as `then`. */
+/** The words a shell runs: unquoted, after leading subshell parens, assignments, redirections and keywords. */
 function commandWords(words: readonly string[]): string[] {
   const unquoted = words.map(unquoteWord)
-  const start = unquoted.findIndex((word) => !SHELL_ASSIGNMENT.test(word) && !SHELL_KEYWORDS.has(word))
-  return start < 0 ? [] : unquoted.slice(start)
+  while (unquoted.length > 0) {
+    const word = unquoted[0]!.replace(/^\(+/u, '')
+    const skip = !word || SHELL_ASSIGNMENT.test(word) || SHELL_KEYWORDS.has(word) || SHELL_REDIRECT.test(word)
+    if (!skip) return [word, ...unquoted.slice(1)]
+    // A bare operator such as `>` takes its target from the next word.
+    unquoted.splice(0, /^\d*&?[<>]+&?$/u.test(word) ? 2 : 1)
+  }
+  return unquoted
 }
 
 function unquoteWord(word: string): string {
@@ -286,25 +299,26 @@ function displayPath(path: string, workspace: string): string {
 }
 
 function parseShell(command: string): ShellParse {
-  const state: ShellState = { segments: [[]], token: '', quote: undefined, opaque: false }
+  const state: ShellState = { segments: [[]], token: '', quote: undefined, opaque: false, substitution: false }
   for (let index = 0; index < command.length; index++) {
     index = shellStep(state, command, index)
   }
   endToken(state)
-  return { segments: state.segments.filter((segment) => segment.length > 0), opaque: state.opaque }
+  const segments = state.segments.filter((segment) => segment.length > 0)
+  return { segments, opaque: state.opaque, substitution: state.substitution }
 }
 
 function shellStep(state: ShellState, command: string, index: number): number {
   const character = command[index]!
   // PowerShell escapes with backticks; a backslash must not hide a command separator.
   if (character === '\\' && state.quote !== "'" && process.platform !== 'win32') {
-    state.token += command.slice(index, index + 2)
+    if (command[index + 1] !== '\n') state.token += command.slice(index, index + 2)
     return index + 1
   }
   if (state.quote) {
     state.token += character
     if (character === state.quote) state.quote = undefined
-    else if (state.quote === '"' && startsSubstitution(command, index)) state.opaque = true
+    else if (state.quote === '"' && startsSubstitution(command, index)) state.opaque = state.substitution = true
     return index
   }
   if (character === '"' || character === "'") {
@@ -312,7 +326,8 @@ function shellStep(state: ShellState, command: string, index: number): number {
     state.token += character
     return index
   }
-  if (SHELL_OPAQUE.has(character) || startsSubstitution(command, index)) state.opaque = true
+  if (startsSubstitution(command, index)) state.opaque = state.substitution = true
+  else if (SHELL_OPAQUE.has(character)) state.opaque = true
   const separator = SHELL_SEPARATORS.find((candidate) => command.startsWith(candidate, index))
   if (separator || /\s/u.test(character)) {
     endToken(state)
