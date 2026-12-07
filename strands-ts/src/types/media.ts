@@ -304,7 +304,7 @@ export class ImageBlock implements ImageBlockData, JSONSerializable<{ image: Ser
   constructor(data: ImageBlockData) {
     this.format = data.format
     this.source = this._convertSource(data.source)
-    if (data.detail !== undefined) {
+    if (data.detail != null) {
       this.detail = data.detail
     }
   }
@@ -376,7 +376,7 @@ export class ImageBlock implements ImageBlockData, JSONSerializable<{ image: Ser
       format: image.format,
       source,
     }
-    if (image.detail !== undefined) {
+    if (image.detail != null) {
       result.detail = image.detail
     }
     return new ImageBlock(result)

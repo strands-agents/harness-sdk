@@ -536,6 +536,13 @@ describe('ImageBlock toJSON/fromJSON', () => {
     expect(ImageBlock.fromJSON(block.toJSON()).detail).toBeUndefined()
   })
 
+  it('treats a null detail from JSON as unset', () => {
+    const json = { image: { format: 'jpeg', source: { bytes: '/9g=' }, detail: null } }
+    const block = ImageBlock.fromJSON(json as unknown as Parameters<typeof ImageBlock.fromJSON>[0])
+    expect(block.detail).toBeUndefined()
+    expect(block.toJSON()).toStrictEqual({ image: { format: 'jpeg', source: { bytes: '/9g=' } } })
+  })
+
   it('encodes bytes as base64 in JSON output', () => {
     const block = new ImageBlock({
       format: 'jpeg',
