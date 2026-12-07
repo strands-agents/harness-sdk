@@ -379,8 +379,14 @@ response = agent([
 <Tab label="TypeScript">
 
 ```typescript
-// Not supported in TypeScript
+--8<-- "user-guide/sdk/model-providers/openai_imports.ts:image_detail_imports"
+
+--8<-- "user-guide/sdk/model-providers/openai.ts:image_detail"
 ```
+
+When `detail` is not set, the TypeScript SDK sends no `detail` and OpenAI uses its default,
+`auto`. `OpenAIModel` sends `detail` with both `api: 'chat'` and `api: 'responses'`, including
+for images in tool results. Other providers ignore it.
 </Tab>
 <Tab label="Rust">
 

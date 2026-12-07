@@ -252,6 +252,11 @@ export type ImageSource =
   | { type: 'imageSourceUrl'; url: string }
 
 /**
+ * Resolution a model processes an image at.
+ */
+export type ImageDetail = 'low' | 'high' | 'auto'
+
+/**
  * Data for an image block.
  */
 export interface ImageBlockData {
@@ -264,6 +269,12 @@ export interface ImageBlockData {
    * Image source.
    */
   source: ImageSourceData
+
+  /**
+   * Resolution the model processes the image at. Used by the OpenAI Chat Completions and Responses
+   * APIs; ignored by other providers.
+   */
+  detail?: ImageDetail
 }
 
 /**
@@ -285,9 +296,17 @@ export class ImageBlock implements ImageBlockData, JSONSerializable<{ image: Ser
    */
   readonly source: ImageSource
 
+  /**
+   * Resolution the model processes the image at.
+   */
+  readonly detail?: ImageDetail
+
   constructor(data: ImageBlockData) {
     this.format = data.format
     this.source = this._convertSource(data.source)
+    if (data.detail !== undefined) {
+      this.detail = data.detail
+    }
   }
 
   private _convertSource(source: ImageSourceData): ImageSource {
@@ -327,10 +346,11 @@ export class ImageBlock implements ImageBlockData, JSONSerializable<{ image: Ser
       source = { location: this.source.location.toJSON() }
     }
     return {
-      image: {
+      image: omitUndefined({
         format: this.format,
         source,
-      },
+        detail: this.detail,
+      }),
     }
   }
 
@@ -352,10 +372,14 @@ export class ImageBlock implements ImageBlockData, JSONSerializable<{ image: Ser
     } else {
       source = { location: image.source.location }
     }
-    return new ImageBlock({
+    const result: ImageBlockData = {
       format: image.format,
       source,
-    })
+    }
+    if (image.detail !== undefined) {
+      result.detail = image.detail
+    }
+    return new ImageBlock(result)
   }
 }
 
