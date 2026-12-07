@@ -36,14 +36,16 @@ describe('searchContent', () => {
   describe('line_range validation', () => {
     const text = 'line 1\nline 2\nline 3\nline 4\nline 5'
 
-    it('returns error when start > end', () => {
-      const result = searchContent(text, { context_lines: 5, line_range: { start: 5, end: 2 } }, maxChars)
-      expect(result).toContain('must be <= line_range.end')
+    it('throws when start > end', () => {
+      expect(() => searchContent(text, { context_lines: 5, line_range: { start: 5, end: 2 } }, maxChars)).toThrow(
+        'must be <= line_range.end'
+      )
     })
 
-    it('returns error when start > total lines', () => {
-      const result = searchContent(text, { context_lines: 5, line_range: { start: 100, end: 200 } }, maxChars)
-      expect(result).toContain('beyond content length (5 lines)')
+    it('throws when start > total lines', () => {
+      expect(() => searchContent(text, { context_lines: 5, line_range: { start: 100, end: 200 } }, maxChars)).toThrow(
+        'beyond content length (5 lines)'
+      )
     })
 
     it('clamps end to total lines', () => {
@@ -239,9 +241,9 @@ describe('searchContent', () => {
     })
 
     it('adds the note to an out-of-range line_range error', () => {
-      const result = searchContent(text, { line_range: { start: 2001, end: 4001 }, context_lines: 5 }, maxChars)
-      expect(result.startsWith('Error: line_range.start (2001) is beyond content length (21 lines).\n\n')).toBe(true)
-      expect(result.endsWith(note)).toBe(true)
+      expect(() => searchContent(text, { line_range: { start: 2001, end: 4001 }, context_lines: 5 }, maxChars)).toThrow(
+        `line_range.start (2001) is beyond content length (21 lines).\n\n${note}`
+      )
     })
 
     it('does not treat a plain last line as a notice', () => {
@@ -257,6 +259,12 @@ describe('searchContent', () => {
         expect(result).toBe("No matches found for pattern 'x' (searched 2 lines).")
       }
     )
+
+    it('does not treat a bracketed last line over 200 chars as a notice', () => {
+      const long = `[Showing lines 1-20 of 4001. ${'x'.repeat(200)}]`
+      const result = searchContent(`a\n${long}`, { pattern: 'nonexistent', context_lines: 5 }, maxChars)
+      expect(result).toBe("No matches found for pattern 'nonexistent' (searched 2 lines).")
+    })
 
     it('adds no note for a lone notice line', () => {
       const result = searchContent(notice, { line_range: { start: 1, end: 1 }, context_lines: 5 }, maxChars)

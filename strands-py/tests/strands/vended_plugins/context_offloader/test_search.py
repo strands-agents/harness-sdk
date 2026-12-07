@@ -276,6 +276,11 @@ class TestSearchContentWindowNotice:
             result = _search_content(f"a\n{last}", pattern="x", context_lines=5, max_chars=10_000)
             assert result == "No matches found for pattern 'x' (searched 2 lines).", last
 
+    def test_bracketed_line_over_200_chars_is_not_a_notice(self):
+        long = f"[Showing lines 1-20 of 4001. {'x' * 200}]"
+        result = _search_content(f"a\n{long}", pattern="nonexistent", context_lines=5, max_chars=10_000)
+        assert result == "No matches found for pattern 'nonexistent' (searched 2 lines)."
+
     def test_single_notice_line_gets_no_note(self):
         result = _search_content(self.notice, line_range=(1, 1), context_lines=5, max_chars=10_000)
         assert "original output" not in result

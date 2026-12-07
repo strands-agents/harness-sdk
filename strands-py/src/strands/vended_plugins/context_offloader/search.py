@@ -14,6 +14,8 @@ _NESTED_QUANTIFIER = re.compile(r"[+*]\s*\)\s*[+*]")
 _MATCH_LINE = re.compile(r"^>", re.MULTILINE)
 # A window notice a tool appends after paged output, e.g. read's "[Showing lines 1-2000 of 4001. ...]".
 _WINDOW_NOTICE = re.compile(r"^\[([^\[\]]*[0-9]+-[0-9]+ of [0-9]+[^\[\]]*)\]$")
+# Real notices run ~60-100 chars; a longer last line is data, not a notice, and is never echoed back.
+_MAX_WINDOW_NOTICE_LENGTH = 200
 
 _TEXT_APPLICATION_TYPES = frozenset(
     {
@@ -67,6 +69,15 @@ def _search_content(
     if total_lines == 0 or (total_lines == 1 and lines[0] == ""):
         return "Content is empty (0 lines)."
 
+    last = next((line for line in reversed(lines) if line), "")
+    notice = _WINDOW_NOTICE.fullmatch(last) if total_lines > 1 and len(last) <= _MAX_WINDOW_NOTICE_LENGTH else None
+    note = (
+        f'\n\n[This reference holds only a window of the original output ("{notice.group(1)}"). '
+        "The rest is not stored here; call the original tool again with an offset to get it.]"
+        if notice
+        else ""
+    )
+
     scope_start = 0
     scope_end = total_lines - 1
 
@@ -77,9 +88,7 @@ def _search_content(
         if start > end:
             raise ValueError(f"line_range.start ({start}) must be <= line_range.end ({end}).")
         if start > total_lines:
-            message = f"line_range.start ({start}) is beyond content length ({total_lines} lines)."
-            note = _window_note(lines)
-            raise ValueError(f"{message}\n\n{note}" if note else message)
+            raise ValueError(f"line_range.start ({start}) is beyond content length ({total_lines} lines).{note}")
         scope_start = start - 1
         scope_end = min(end - 1, total_lines - 1)
 
@@ -91,20 +100,7 @@ def _search_content(
     else:
         result = _search_by_line_range(lines, scope_start, scope_end, total_lines, max_chars)
 
-    note = _window_note(lines)
-    return f"{result}\n\n{note}" if note else result
-
-
-def _window_note(lines: list[str]) -> str | None:
-    """Return a note when the content ends with a window notice, so a search never hides that it is a partial page."""
-    last = next((line for line in reversed(lines) if line), "")
-    match = _WINDOW_NOTICE.fullmatch(last) if len(lines) > 1 else None
-    if match is None:
-        return None
-    return (
-        f'[This reference holds only a window of the original output ("{match.group(1)}"). '
-        "The rest is not stored here; call the original tool again with an offset to get it.]"
-    )
+    return result + note
 
 
 def _truncate(output: str, max_chars: int, message: str) -> str:
