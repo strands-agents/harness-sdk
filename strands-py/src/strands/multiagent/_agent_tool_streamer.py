@@ -30,6 +30,9 @@ logger = logging.getLogger(__name__)
 
 _RESPONSES_KEY = "responses"
 _INTERRUPTED_TURNS_KEY = "sub_agent_interrupted_turns"
+# The child produced no answer; "refusal" comes from the Anthropic providers and is absent from StopReason.
+# "guardrail_intervened" stays a success: Bedrock also reports it for masked output, which is a complete answer.
+_NO_ANSWER_STOP_REASONS = frozenset({"content_filtered", "refusal"})
 
 
 class _ChildAdapter(Protocol):
@@ -77,6 +80,10 @@ class _ChildAgentAdapter:
             return f"{self.label} cancelled"
         if result.stop_reason in _LIMIT_STOP_REASONS:
             return _limit_stop_message(self.agent_name, result.stop_reason)
+        if result.stop_reason in _NO_ANSWER_STOP_REASONS:
+            message = f"{self.label} stopped before finishing (stop_reason={result.stop_reason})."
+            partial = str(result).rstrip("\n")
+            return f"{message}\n\nPartial output:\n{partial}" if partial else message
         return None
 
     def pending_interrupt_ids(self, turn: Any) -> set[str]:
@@ -295,9 +302,13 @@ class _AgentToolStreamer:
 
     def _clear_interrupted_turn(self) -> None:
         """Discard stored child state after a non-interrupt terminal result."""
-        if self._interrupt_state is None:
-            return
-        turns = self._interrupt_state.context.get(_INTERRUPTED_TURNS_KEY)
-        if not isinstance(turns, dict) or turns.pop(self._tool_use_id, None) is None:
-            return
-        self._interrupt_state._version += 1
+        if self._interrupt_state is not None:
+            _discard_interrupted_turn(self._interrupt_state, self._tool_use_id)
+
+
+def _discard_interrupted_turn(interrupt_state: _InterruptState, tool_use_id: str) -> None:
+    """Drop the child turn stored for a tool call that will not be resumed."""
+    turns = interrupt_state.context.get(_INTERRUPTED_TURNS_KEY)
+    if not isinstance(turns, dict) or turns.pop(tool_use_id, None) is None:
+        return
+    interrupt_state._version += 1
