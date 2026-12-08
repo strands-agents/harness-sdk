@@ -1,6 +1,7 @@
 ---
 title: TypeScript Deployment to Amazon Bedrock AgentCore Runtime
 description: 'Deploy a TypeScript Strands agent to Amazon Bedrock AgentCore Runtime: build an Express server, containerize it with Docker, and push to ECR.'
+languages: TypeScript
 sidebar:
   label: "TypeScript"
 tags: [deployment, aws, bedrock, agentcore]
@@ -130,12 +131,8 @@ const agent = new strands.Agent({
 const app = express()
 
 // Health check endpoint (REQUIRED)
-app.get('/ping', (_, res) =>
-  res.json({
-    status: 'Healthy',
-    time_of_last_update: Math.floor(Date.now() / 1000),
-  })
-)
+// Omit time_of_last_update: a timestamp that advances on every ping keeps the session alive until maxLifetime.
+app.get('/ping', (_, res) => res.json({ status: 'Healthy' }))
 
 // Agent invocation endpoint (REQUIRED)
 // AWS sends binary payload, so we use express.raw middleware
@@ -517,7 +514,7 @@ Wait a minute for the runtime to reach "READY" status.
 
 ```bash
 aws bedrock-agentcore-control get-agent-runtime \
-  --agent-runtime-id my-agent-service-XXXXXXXXXX \
+  --agent-runtime-id my_agent_service-XXXXXXXXXX \
   --region ${AWS_REGION} \
   --query 'status' \
   --output text
@@ -558,7 +555,7 @@ const input = {
   runtimeSessionId: 'test-session-' + Date.now() + '-' + Math.random().toString(36).substring(7),
   // Replace with your actual runtime ARN
   agentRuntimeArn:
-    'arn:aws:bedrock-agentcore:ap-southeast-2:YOUR_ACCOUNT_ID:runtime/my-agent-service-XXXXXXXXXX',
+    'arn:aws:bedrock-agentcore:ap-southeast-2:YOUR_ACCOUNT_ID:runtime/my_agent_service-XXXXXXXXXX',
   qualifier: 'DEFAULT',
   payload: new TextEncoder().encode(input_text),
 }
@@ -626,7 +623,7 @@ docker push ${ACCOUNTID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}:latest
 
 ```bash
 aws bedrock-agentcore-control update-agent-runtime \
-  --agent-runtime-id "my-agent-service-XXXXXXXXXX" \
+  --agent-runtime-id "my_agent_service-XXXXXXXXXX" \
   --agent-runtime-artifact "{\"containerConfiguration\": {\"containerUri\": \"${ACCOUNTID}.dkr.ecr.${AWS_REGION}.amazonaws.com/${ECR_REPO}:latest\"}}" \
   --role-arn "${ROLE_ARN}" \
   --network-configuration "{\"networkMode\": \"PUBLIC\"}" \
@@ -709,7 +706,7 @@ aws ecr get-login-password --region ${AWS_REGION} | \
 **Check CloudWatch logs**
 
 ```bash
-aws logs tail /aws/bedrock-agentcore/runtimes/my-agent-service-XXXXXXXXXX-DEFAULT \
+aws logs tail /aws/bedrock-agentcore/runtimes/my_agent_service-XXXXXXXXXX-DEFAULT \
   --region ${AWS_REGION} \
   --since 5m \
   --follow
@@ -724,7 +721,7 @@ Amazon Bedrock AgentCore provides built-in observability through CloudWatch.
 ### View Recent Logs
 
 ```bash
-aws logs tail /aws/bedrock-agentcore/runtimes/my-agent-service-XXXXXXXXXX-DEFAULT \
+aws logs tail /aws/bedrock-agentcore/runtimes/my_agent_service-XXXXXXXXXX-DEFAULT \
   --region ${AWS_REGION} \
   --since 1h
 ```
