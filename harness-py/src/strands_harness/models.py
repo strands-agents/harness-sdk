@@ -84,7 +84,7 @@ _CUSTOM_ENDPOINT_VARS = {"anthropic": "ANTHROPIC_BASE_URL", "openai": "OPENAI_BA
 
 _BEDROCK_REGION_PREFIXES = ("global.", "apac.", "us.", "eu.", "au.", "jp.")
 _BEDROCK_GPT_PREFIXES = ("openai.gpt-5.", "openai.gpt-daybreak-", "openai.gpt-6-", "openai.gpt-6.")
-_BEDROCK_TEXT_ONLY_FAMILIES = ("openai.", "amazon.ergo-")
+_BEDROCK_TEXT_ONLY_FAMILIES = ("openai.", "amazon.ergo-", "xai.grok-")
 
 # Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
 # regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
@@ -527,7 +527,7 @@ def supports_thinking(model: Model | str | None) -> bool:
 def _supports_media(model: Model | ModelRouter | str | None) -> bool:
     """Whether ``model`` accepts image and document blocks in a tool result.
 
-    OpenAI-family models on Bedrock Converse reject both outright ("This model doesn't support the
+    OpenAI and Grok models on Bedrock Converse reject media tool results ("This model doesn't support the
     image field for user messages"), which fails the whole turn rather than degrading, so ``read``
     describes those files in text instead.
 

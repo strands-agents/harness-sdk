@@ -66,7 +66,7 @@ const CUSTOM_ENDPOINT_VARS: Record<string, string | undefined> = {
 
 const BEDROCK_REGION_PREFIXES = ['global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.'] as const
 const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.gpt-6-', 'openai.gpt-6.'] as const
-const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-'] as const
+const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-', 'xai.grok-'] as const
 
 // Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
 // regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
@@ -570,7 +570,7 @@ export async function resolveModel(
 /**
  * Whether `model` accepts image and document blocks in a tool result.
  *
- * OpenAI-family models on Bedrock Converse reject both outright ("This model doesn't support the
+ * OpenAI and Grok models on Bedrock Converse reject media tool results ("This model doesn't support the
  * image field for user messages"), which fails the whole turn rather than degrading, so `read`
  * describes those files in text instead.
  *

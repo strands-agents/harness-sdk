@@ -1030,3 +1030,16 @@ def test_supports_media_requires_every_router_candidate_to_support_it():
         ]
     )
     assert _supports_media(mixed) is False
+
+
+# https://github.com/strands-agents/harness-sdk/issues/5556
+def test_supports_media_is_false_for_grok_on_bedrock_converse():
+    assert _supports_media("xai.grok-4.7") is False
+    assert _supports_media("bedrock/global.xai.grok-4.7") is False
+    assert _supports_media("bedrock/us.xai.grok-4.6") is False
+    assert _supports_media("bedrock-mantle/xai.grok-4.3") is True
+
+    grok = BedrockModel(model_id="us.xai.grok-4.7")
+    claude = BedrockModel(model_id="global.anthropic.claude-opus-4-8")
+    assert _supports_media(grok) is False
+    assert _supports_media(ModelRouter([claude, grok])) is False
