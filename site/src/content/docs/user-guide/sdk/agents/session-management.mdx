@@ -790,8 +790,10 @@ symlinked directories.
 root and new directories below it with mode `0o700`, and write files with mode
 `0o600`. They leave existing directory permissions unchanged; `FileStorage`
 logs a warning when the root is accessible by group or others. Both refuse to
-read or write a file that is itself a symlink, but still follow symlinked
-directories. A `LocalFileStorage` bound to a sandbox uses the sandbox's
+read or write a file when the file, or any directory between the storage root
+and the file, is a symlink; the root itself and the directories above it may be
+symlinks. They also refuse to read anything that is not a regular file, such as
+a named pipe. A `LocalFileStorage` bound to a sandbox uses the sandbox's
 permissions and symlink handling.
 
 </Tab>

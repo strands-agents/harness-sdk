@@ -480,6 +480,66 @@ describe('FileStorage', () => {
         expect(warn).toHaveBeenCalledTimes(1)
       })
 
+      describe('with a symbolic link on a directory below the root', () => {
+        let outsideDir: string
+
+        beforeEach(async () => {
+          outsideDir = `${testDir}-outside`
+          await fs.mkdir(outsideDir)
+        })
+
+        afterEach(async () => {
+          await fs.rm(outsideDir, { recursive: true, force: true })
+        })
+
+        it('refuses to save through it', async () => {
+          await fs.mkdir(testDir, { recursive: true })
+          await fs.symlink(outsideDir, join(testDir, location.sessionId))
+
+          await expect(
+            storage.saveSnapshot({ location, snapshotId: '1', isLatest: true, snapshot })
+          ).rejects.toMatchObject({
+            name: 'SessionError',
+            message: `Refusing to write through a symbolic link at ${latestPath}`,
+          })
+          expect(await fs.readdir(outsideDir)).toEqual([])
+        })
+
+        it('refuses to load through it', async () => {
+          await fs.writeFile(join(outsideDir, 'snapshot_latest.json'), JSON.stringify(snapshot))
+          await fs.mkdir(join(snapshotsDir, '..'), { recursive: true })
+          await fs.symlink(outsideDir, snapshotsDir)
+
+          await expect(storage.loadSnapshot({ location })).rejects.toMatchObject({
+            name: 'SessionError',
+            message: `Refusing to read through a symbolic link at ${latestPath}`,
+          })
+        })
+
+        it('follows a storage root that is itself a symbolic link', async () => {
+          const linkedRoot = `${testDir}-link`
+          await fs.symlink(outsideDir, linkedRoot)
+          const linked = new FileStorage(linkedRoot)
+
+          try {
+            await linked.saveSnapshot({ location, snapshotId: '1', isLatest: true, snapshot })
+            expect(await linked.loadSnapshot({ location })).toEqual(snapshot)
+          } finally {
+            await fs.rm(linkedRoot, { force: true })
+          }
+        })
+      })
+
+      it('refuses to load a named pipe without blocking', async () => {
+        await fs.mkdir(snapshotsDir, { recursive: true })
+        await promisify(execFile)('mkfifo', [latestPath])
+
+        await expect(storage.loadSnapshot({ location })).rejects.toMatchObject({
+          name: 'SessionError',
+          message: `Refusing to read ${latestPath}: not a regular file`,
+        })
+      })
+
       it('does not warn when the storage root is accessible to the owner only', async () => {
         const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
 
@@ -651,7 +711,7 @@ describe('FileStorage', () => {
 
     describe('FileSnapshotStorage_When_ReadError_Then_ThrowsSessionError', () => {
       it('throws SessionError when file read fails', async () => {
-        vi.spyOn(fs, 'readFile').mockRejectedValueOnce(new Error('Permission denied'))
+        vi.spyOn(fs, 'open').mockRejectedValueOnce(new Error('Permission denied'))
         await expect(
           storage.loadSnapshot({ location: { sessionId: 'test-session', scope: 'agent', scopeId: SCOPE_ID } })
         ).rejects.toThrow(SessionError)

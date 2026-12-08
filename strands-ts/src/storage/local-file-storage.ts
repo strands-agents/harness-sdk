@@ -99,13 +99,40 @@ async function isSymlink(path: string): Promise<boolean> {
 }
 
 /**
+ * Returns true if a directory below `root` on the way to `path` is a symbolic link. `root` and the
+ * directories above it may be links; the walk stops at the first directory that does not exist yet.
+ *
+ * @param root - Storage root directory
+ * @param path - Host filesystem path of a key
+ * @returns Whether a linked directory lies between `root` and `path`
+ */
+async function hasLinkedDirectory(root: string, path: string): Promise<boolean> {
+  const { lstat } = await import('node:fs/promises')
+  const { dirname, join, relative, resolve, sep } = await import('node:path')
+  let dir = resolve(root)
+  const segments = relative(dir, dirname(resolve(path)))
+    .split(sep)
+    .filter(Boolean)
+  for (const segment of segments) {
+    dir = join(dir, segment)
+    try {
+      if ((await lstat(dir)).isSymbolicLink()) return true
+    } catch {
+      return false
+    }
+  }
+  return false
+}
+
+/**
  * Local-filesystem {@link Storage} backend.
  *
  * Persists each key as a file under a base directory, mapping the key's `/` segments
  * onto directory segments. On the host filesystem, writes are atomic (write to a
  * scratch sibling, then rename) so a crash mid-write never leaves a partially written
  * file. Directories it creates from the base directory down, and the files it writes,
- * are accessible to the owner only, and a key whose file is a symbolic link is refused.
+ * are accessible to the owner only. A key whose file, or a directory below the base directory
+ * on the way to it, is a symbolic link is refused, and a key that is not a regular file is not read.
  * When bound to a {@link Sandbox} via {@link forSandbox}, all I/O is routed
  * through that sandbox instead of the host's `node:fs` (atomicity, permissions and
  * symbolic link handling depend on the sandbox implementation).
@@ -207,7 +234,7 @@ export class LocalFileStorage implements Storage {
    *
    * @param key - Opaque string key identifying the value
    * @param data - Raw bytes to persist
-   * @throws {@link StorageError} if the key is invalid, its file is a symbolic link, or the write fails
+   * @throws {@link StorageError} if the key is invalid, its file or a directory on the way to it is a symbolic link, or the write fails
    */
   async write(key: string, data: Uint8Array): Promise<void> {
     const normalized = normalizeKey(key)
@@ -226,6 +253,9 @@ export class LocalFileStorage implements Storage {
       const { dirname, resolve } = await import('node:path')
       if (await isSymlink(path)) {
         throw new StorageError(`Refusing to write '${normalized}' over a symbolic link in local storage`)
+      }
+      if (await hasLinkedDirectory(this._rootDir, path)) {
+        throw new StorageError(`Refusing to write '${normalized}' through a symbolic link in local storage`)
       }
       // Directories above the storage root keep the default mode. Windows rejects mkdir on a drive
       // root, and a real failure here also fails the mkdir below.
@@ -255,7 +285,8 @@ export class LocalFileStorage implements Storage {
    *
    * @param key - The key to read
    * @returns The stored bytes, or `null` if no value exists for `key`
-   * @throws {@link StorageError} if the key is invalid, its file is a symbolic link, or the read fails
+   * @throws {@link StorageError} if the key is invalid, its file or a directory on the way to it is a symbolic link, its file is
+   *   not a regular file, or the read fails
    */
   async read(key: string): Promise<Uint8Array | null> {
     const normalized = normalizeKey(key)
@@ -274,13 +305,21 @@ export class LocalFileStorage implements Storage {
       return new StorageError(`Refusing to read '${normalized}' through a symbolic link in local storage`, options)
     }
     try {
-      const { readFile, constants } = await import('node:fs/promises')
-      if (await isSymlink(path)) {
+      const { open, constants } = await import('node:fs/promises')
+      if ((await isSymlink(path)) || (await hasLinkedDirectory(this._rootDir, path))) {
         throw refuseSymlink()
       }
-      // O_NOFOLLOW (not on Windows) also refuses a link swapped in after the check above.
-      const content = await readFile(path, { flag: constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) })
-      return new Uint8Array(content)
+      // O_NOFOLLOW (not on Windows) also refuses a link swapped in after the check above, and
+      // O_NONBLOCK keeps a named pipe at the key from blocking the open.
+      const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
+      try {
+        if (!(await handle.stat()).isFile()) {
+          throw new StorageError(`Refusing to read '${normalized}': not a regular file in local storage`)
+        }
+        return new Uint8Array(await handle.readFile())
+      } finally {
+        await handle.close()
+      }
     } catch (error: unknown) {
       if (error instanceof StorageError) throw error
       if (isNotFoundError(error)) return null
@@ -296,7 +335,7 @@ export class LocalFileStorage implements Storage {
    * Deletes the value stored under `key`. A no-op if the key does not exist.
    *
    * @param key - The key to delete
-   * @throws {@link StorageError} if the key is invalid or the delete fails
+   * @throws {@link StorageError} if the key is invalid, a directory on the way to it is a symbolic link, or the delete fails
    */
   async delete(key: string): Promise<void> {
     const normalized = normalizeKey(key)
@@ -310,6 +349,9 @@ export class LocalFileStorage implements Storage {
         }
       }
       return
+    }
+    if (await hasLinkedDirectory(this._rootDir, path)) {
+      throw new StorageError(`Refusing to delete '${normalized}' through a symbolic link in local storage`)
     }
     try {
       const { rm } = await import('node:fs/promises')

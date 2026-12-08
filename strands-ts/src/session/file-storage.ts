@@ -175,7 +175,7 @@ export class FileStorage implements SnapshotStorage {
   /**
    * Atomically writes JSON to a file through a unique `.tmp` intermediary to prevent partial writes.
    * Creates parent directories if they do not exist. New directories and files are accessible
-   * to the owner only, and a symbolic link at `path` is refused.
+   * to the owner only, and a symbolic link at `path` or on a directory below the root is refused.
    * Overlapping saves to the same file write concurrently and are renamed one at a time in call
    * order, so the last save called wins. This holds within one process only.
    */
@@ -191,6 +191,9 @@ export class FileStorage implements SnapshotStorage {
       const written = (async (): Promise<void> => {
         if (await this._isSymlink(path)) {
           throw new SessionError(`Refusing to write to symbolic link at ${path}`)
+        }
+        if (await this._hasLinkedDirectory(path)) {
+          throw new SessionError(`Refusing to write through a symbolic link at ${path}`)
         }
         // Directories above the storage root keep the default mode. Windows rejects mkdir on a drive
         // root, and a real failure here also fails the mkdir below.
@@ -221,19 +224,34 @@ export class FileStorage implements SnapshotStorage {
 
   /**
    * Reads and parses a JSON file. Returns null if the file does not exist.
-   * Throws SessionError on a symbolic link, parse failure, or unexpected filesystem errors.
+   * Throws SessionError on a symbolic link, a path that is not a regular file, parse failure, or
+   * unexpected filesystem errors.
    */
   private async _readJSON<T>(path: string): Promise<T | null> {
     if (await this._isSymlink(path)) {
       throw new SessionError(`Refusing to read symbolic link at ${path}`)
     }
+    if (await this._hasLinkedDirectory(path)) {
+      throw new SessionError(`Refusing to read through a symbolic link at ${path}`)
+    }
     try {
       const { promises: fs, constants } = await import('fs')
-      // O_NOFOLLOW (not on Windows) also refuses a link swapped in after the check above.
-      const flag = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0)
-      const content = await fs.readFile(path, { encoding: 'utf8', flag })
+      // O_NOFOLLOW (not on Windows) also refuses a link swapped in after the check above, and
+      // O_NONBLOCK keeps a named pipe at the path from blocking the open.
+      const flag = constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0)
+      const handle = await fs.open(path, flag)
+      let content: string
+      try {
+        if (!(await handle.stat()).isFile()) {
+          throw new SessionError(`Refusing to read ${path}: not a regular file`)
+        }
+        content = await handle.readFile({ encoding: 'utf8' })
+      } finally {
+        await handle.close()
+      }
       return JSON.parse(content)
     } catch (error: unknown) {
+      if (error instanceof SessionError) throw error
       if (this._isFileNotFoundError(error)) {
         return null
       }
@@ -280,6 +298,28 @@ export class FileStorage implements SnapshotStorage {
     } catch {
       return false
     }
+  }
+
+  /**
+   * Returns true if a directory below the storage root on the way to `path` is a symbolic link.
+   * The walk stops at the first directory that does not exist yet.
+   */
+  private async _hasLinkedDirectory(path: string): Promise<boolean> {
+    const { promises: fs } = await (fsModule ??= import('fs'))
+    const { dirname, join, relative, resolve, sep } = await (pathModule ??= import('path'))
+    let dir = resolve(this._baseDir)
+    const segments = relative(dir, dirname(resolve(path)))
+      .split(sep)
+      .filter(Boolean)
+    for (const segment of segments) {
+      dir = join(dir, segment)
+      try {
+        if ((await fs.lstat(dir)).isSymbolicLink()) return true
+      } catch {
+        return false
+      }
+    }
+    return false
   }
 
   /** Returns true if the error represents a missing file or directory (ENOENT). */
