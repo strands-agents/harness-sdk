@@ -402,7 +402,8 @@ describe('ClassifierStrategy', () => {
       )
 
       const systemPrompt = classifier.systemPrompts[0] as string
-      const schema = classifier.options[0]?.toolSpecs?.[0]?.inputSchema as {
+      const toolSpec = classifier.options[0]?.toolSpecs?.[0]
+      const schema = toolSpec?.inputSchema as {
         properties?: Record<string, { description?: string }>
       }
       const candidates = routingState(classifier).candidates as { description?: string }[]
@@ -410,7 +411,8 @@ describe('ClassifierStrategy', () => {
         policyInSystemPrompt: systemPrompt.includes(policy),
         maliciousInstructionInSystemPrompt: systemPrompt.includes(maliciousInstruction),
         delimiterInjectionInSystemPrompt: systemPrompt.includes(delimiterInjection),
-        routingQuestion: schema.properties?.[QUESTION_ID]?.description,
+        questionInToolDescription: toolSpec?.description.includes(`${QUESTION_ID}: ${routingQuestion(policy)}`),
+        nestedCandidateDescription: schema.properties?.[QUESTION_ID]?.description,
         injectedDescription: candidates[1]?.description,
         mandatoryRules: systemPrompt.includes('MANDATORY RULES'),
         request: routingState(classifier).latestRequest,
@@ -418,7 +420,8 @@ describe('ClassifierStrategy', () => {
         policyInSystemPrompt: false,
         maliciousInstructionInSystemPrompt: false,
         delimiterInjectionInSystemPrompt: false,
-        routingQuestion: routingQuestion(policy),
+        questionInToolDescription: true,
+        nestedCandidateDescription: undefined,
         injectedDescription: delimiterInjection,
         mandatoryRules: true,
         request: maliciousInstruction,
@@ -472,12 +475,23 @@ describe('ClassifierStrategy', () => {
       {
         name: 'unknown key',
         build: (): ClassifierModel => selectionModel(2),
-        reason: 'classifier_error',
+        reason: 'invalid_answer_value',
       },
       {
         name: 'uncertain answer',
         build: (): ClassifierModel => rawAnswerModel('uncertain'),
-        reason: 'classifier_error',
+        reason: 'invalid_answer_value',
+      },
+      {
+        name: 'flat candidate string answer',
+        build: (): ClassifierModel =>
+          new ClassifierModel().addTurn({
+            type: 'toolUseBlock',
+            name: STRUCTURED_OUTPUT_TOOL_NAME,
+            toolUseId: 'classification',
+            input: { [QUESTION_ID]: candidateKey(0) },
+          }) as ClassifierModel,
+        reason: 'invalid_answer_shape',
       },
       {
         name: 'legacy index answer',
@@ -488,7 +502,7 @@ describe('ClassifierStrategy', () => {
             toolUseId: 'classification',
             input: { selectedCandidateIndex: 1 },
           }) as ClassifierModel,
-        reason: 'classifier_error',
+        reason: 'invalid_answer_shape',
       },
       {
         name: 'wrong tool name',
@@ -499,7 +513,7 @@ describe('ClassifierStrategy', () => {
             toolUseId: 'classification',
             input: { [QUESTION_ID]: { answer: candidateKey(0) } },
           }) as ClassifierModel,
-        reason: 'classifier_error',
+        reason: 'no_structured_answers',
       },
       {
         name: 'invalid structured input',
@@ -510,13 +524,13 @@ describe('ClassifierStrategy', () => {
             toolUseId: 'classification',
             input: {},
           }) as ClassifierModel,
-        reason: 'classifier_error',
+        reason: 'invalid_answer_shape',
       },
       {
         name: 'plain-text response',
         build: (): ClassifierModel =>
           new ClassifierModel().addTurn({ type: 'textBlock', text: candidateKey(0) }) as ClassifierModel,
-        reason: 'classifier_error',
+        reason: 'no_structured_answers',
       },
       {
         name: 'provider error',
