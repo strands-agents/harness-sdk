@@ -40,7 +40,7 @@ _ANTHROPIC_WEB_SEARCH = {"type": "web_search_20260318", "name": "web_search", "a
 
 
 _VERSION_SUFFIX = re.compile(r"-(?:v\d+(?::\d+)?|\d+:\d+)$")
-_DATE_SUFFIX = re.compile(r"[-@]\d{8}$")
+_DATE_SUFFIX = re.compile(r"[-@](?:\d{8}|\d{4}-\d{2}-\d{2})$")
 # The shared model info (``shared/model-info.json``); hatch_build.py copies it into the package.
 _MODELS: dict[str, dict[str, Any]] = json.loads(
     resources.files("strands_harness").joinpath("model_info.json").read_text(encoding="utf-8")
@@ -84,6 +84,7 @@ _CUSTOM_ENDPOINT_VARS = {"anthropic": "ANTHROPIC_BASE_URL", "openai": "OPENAI_BA
 
 _BEDROCK_REGION_PREFIXES = ("global.", "apac.", "us.", "eu.", "au.", "jp.")
 _BEDROCK_GPT_PREFIXES = ("openai.gpt-5.", "openai.gpt-daybreak-", "openai.gpt-6-", "openai.gpt-6.")
+_BEDROCK_TEXT_ONLY_FAMILIES = ("openai.", "amazon.ergo-")
 
 # Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
 # regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
@@ -105,12 +106,16 @@ _BEDROCK_GPT_OSS_LEVELS = ("low", "medium", "high")
 _BEDROCK_QWEN_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _BEDROCK_XAI_LEVELS = ("low", "medium", "high", "xhigh")
 _BEDROCK_NOVA_LEVELS = ("low", "medium", "high")
+_BEDROCK_ERGO_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _GOOGLE_LEVELS = ("low", "medium", "high")
 _GOOGLE_MINIMAL_LEVELS = ("minimal", "low", "medium", "high")
+_GOOGLE_XHIGH_LEVELS = ("low", "medium", "high", "xhigh")
 # Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 # Gemma 4 on Mantle only reasons at ``high``.
 _MODEL_LEVELS = {
     "google": (
+        ("gemini-4-neon", _GOOGLE_XHIGH_LEVELS),
+        ("gemini-4-hydrogen", _GOOGLE_XHIGH_LEVELS),
         ("gemini-3.1-flash-lite-image", ("minimal", "high")),
         ("gemini-3.6-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3.5-flash", _GOOGLE_MINIMAL_LEVELS),
@@ -173,6 +178,8 @@ def _bedrock_levels(model_id: str) -> tuple[str, ...]:
         return _ANTHROPIC_LEVELS if _claude_thinking_mode(family) is not None else ()
     if family.startswith("amazon.nova-2"):
         return _BEDROCK_NOVA_LEVELS
+    if family.startswith("amazon.ergo-"):
+        return _BEDROCK_ERGO_LEVELS
     if family.startswith(("openai.gpt-5.4", "openai.gpt-5.5")):
         return _BEDROCK_GPT_NO_MAX_LEVELS
     if family.startswith(("openai.gpt-6-astra", "openai.gpt-6.1-sol")):
@@ -206,6 +213,8 @@ def _bedrock_thinking(model_id: str, effort: str | None) -> dict | None:
         return _claude_thinking_block(family, effort, _claude_max_tokens(model_id))
     if family.startswith("amazon.nova-2"):
         return {"reasoningConfig": {"type": "enabled", "maxReasoningEffort": effort}}
+    if family.startswith("amazon.ergo-"):
+        return {"reasoning": {"effort": effort}}
     if family.startswith(_BEDROCK_GPT_PREFIXES):
         return {"reasoning": {"effort": effort}}
     if family.startswith("openai.gpt-oss-"):
@@ -538,7 +547,7 @@ def _supports_media(model: Model | ModelRouter | str | None) -> bool:
         return True
     provider_name, name = _split_provider(model or defaults.DEFAULT_MODEL)
     if provider_name == "bedrock":
-        return not _bedrock_family(name).startswith("openai.")
+        return not _bedrock_family(name).startswith(_BEDROCK_TEXT_ONLY_FAMILIES)
     return True
 
 
