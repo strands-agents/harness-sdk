@@ -32,7 +32,7 @@ interface Goals {
 interface Constraint {
   readonly metric: string
   readonly bound: 'at-most' | 'at-least'
-  readonly value: number
+  readonly value: string
 }
 
 type Token =
@@ -49,7 +49,8 @@ const SETTINGS: readonly string[] = ['weight', 'scale']
 const PLAIN_NAME = /^[A-Za-z_][A-Za-z0-9_]*$/u
 const TOKEN =
   /\s*(?:([A-Za-z_][A-Za-z0-9_]*)|("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*')|(\d+(?:\.\d*)?(?:[eE][-+]?\d+)?|\.\d+(?:[eE][-+]?\d+)?)|([(),=]))/uy
-const CONSTRAINT = /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_][A-Za-z0-9_]*)\s*(<=|>=)\s*(-?\d+(?:\.\d+)?)\s*$/u
+const CONSTRAINT =
+  /^\s*("(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'|[A-Za-z_][A-Za-z0-9_]*)\s*(<=|>=)\s*(-?\d+(?:\.\d+)?|baseline(?:\s*([-+*])\s*(\d+(?:\.\d+)?))?)\s*$/u
 const DEFAULT_FLOOR = 0.8
 const TOKEN_SCALE = 1000
 const SECONDS_SCALE = 10
@@ -173,16 +174,18 @@ const readConstraints = (constraints: string): Constraint[] =>
       const match = CONSTRAINT.exec(part)
       if (!match)
         throw new ObjectiveProblem(
-          `Each constraint must look like tokens <= 4000 or Correctness >= 0.8. '${part}' does not fit.`
+          `Each constraint must look like tokens <= 4000, Correctness >= 0.8, or Correctness >= baseline-0.1. '${part}' does not fit.`
         )
-      const [, quoted = '', bound, value = '0'] = match
+      const [, quoted = '', bound, value = '0', operator, amount] = match
       const metric = quoted.startsWith('"') || quoted.startsWith("'") ? unquote(quoted) : quoted
       if (CONSTRAINT_OPERATORS.test(metric))
         throw new ObjectiveProblem(
           `The optimizer cannot take ${metricText(metric)} in a constraint, because the name has <, >, or =. ` +
             'Give the evaluator another name, or remove the constraint.'
         )
-      return { metric, bound: bound === '<=' ? 'at-most' : 'at-least', value: Number(value) }
+      if (operator === '*' && !(Number(amount) > 0))
+        throw new ObjectiveProblem(`A baseline ratio must be more than 0. '${part}' does not fit.`)
+      return { metric, bound: bound === '<=' ? 'at-most' : 'at-least', value: value.replace(/\s+/gu, '') }
     })
 
 const resolve = (metric: string, evaluators: readonly string[]): string => {

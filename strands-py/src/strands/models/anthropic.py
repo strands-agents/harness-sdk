@@ -45,7 +45,15 @@ from ._native_output import (
     unsupported_mechanisms,
 )
 from ._summarize import SummarizeResult
-from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
+from ._thinking_binding import (
+    THINKING_BINDING_BETA,
+    StaleThinking,
+    _stale_thinking_lock,
+    is_thinking_binding_error,
+    record_stale_thinking,
+    replayed_thinking_keys,
+    thinking_with_drop_block,
+)
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
@@ -324,7 +332,7 @@ class AnthropicModel(Model):
         logger.debug("config=<%s> | initializing", self.config)
 
         self.client: _AsyncClient = client if client is not None else anthropic.AsyncAnthropic(**(client_args or {}))
-        self._drop_stale_thinking_model_id: str | None = None
+        self._stale_thinking: StaleThinking = {}
 
     @override
     def update_config(self, **model_config: Unpack[AnthropicConfig]) -> None:  # type: ignore[override]
@@ -829,7 +837,9 @@ class AnthropicModel(Model):
             request = self._with_beta(request, COMPACTION_BETA)
         if any("clear_at" in message for message in request["messages"]):
             request = self._with_beta(request, TURN_SCOPED_SYSTEM_BETA)
-        if self._drop_stale_thinking_model_id == self.config["model_id"]:
+        if self._stale_thinking and not self._stale_thinking.keys().isdisjoint(
+            replayed_thinking_keys(self.config["model_id"], request["messages"])
+        ):
             request = self._request_with_drop_block(request) or request
         if isinstance(self.client, anthropic.AsyncAnthropicBedrock):
             request["extra_body"] = {
@@ -1313,6 +1323,7 @@ class AnthropicModel(Model):
         block_index_offset = 0
         continuations = 0
         retry_with_drop_block = False
+        new_stale_thinking: set[tuple[str, str | bytes]] = set()
         retry_with_next_mechanism = False
         try:
             while True:
@@ -1398,11 +1409,15 @@ class AnthropicModel(Model):
             if any(overflow_message in str(error).lower() for overflow_message in AnthropicModel.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(error)) from error
 
-            retry_with_drop_block = (
+            if (
                 continuations == 0
                 and is_thinking_binding_error(error)
                 and self._request_with_drop_block(request) is not None
-            )
+            ):
+                new_stale_thinking = (
+                    replayed_thinking_keys(self.config["model_id"], request["messages"]) - self._stale_thinking.keys()
+                )
+            retry_with_drop_block = bool(new_stale_thinking)
             # A mechanism is rejected on a turn's first request, before any chunk is yielded; continuations reuse an
             # accepted one. So the request can be resent with the next mechanism, the same order BedrockModel tries
             # in a loop.
@@ -1429,14 +1444,13 @@ class AnthropicModel(Model):
                 raise ContextWindowOverflowException(message) from error
             raise
 
-        previous_drop_stale_thinking_model_id = self._drop_stale_thinking_model_id
         if retry_with_drop_block:
-            # Stale blocks stay in history, so drop_block stays on for every later request to this model.
+            # Stale blocks stay in history, so drop_block stays on for every later request that replays them.
             logger.warning(
                 "model_id=<%s> | history edit invalidated replayed thinking blocks, retrying with drop_block",
                 self.config["model_id"],
             )
-            self._drop_stale_thinking_model_id = self.config["model_id"]
+            record_stale_thinking(self._stale_thinking, new_stale_thinking)
         if retry_with_drop_block or retry_with_next_mechanism:
             yielded = False
             try:
@@ -1454,7 +1468,9 @@ class AnthropicModel(Model):
             except Exception:
                 # A rejected retry must not leave drop_block on for later requests.
                 if not yielded:
-                    self._drop_stale_thinking_model_id = previous_drop_stale_thinking_model_id
+                    with _stale_thinking_lock:
+                        for stale_key in new_stale_thinking:
+                            self._stale_thinking.pop(stale_key, None)
                 raise
             return
 

@@ -8,6 +8,7 @@ The event loop allows agents to:
 4. Manage recursive execution cycles
 """
 
+import asyncio
 import copy
 import logging
 import uuid
@@ -31,6 +32,7 @@ from ..middleware.stages import InvokeModelContext, InvokeModelStage
 from ..models._model_proxy import ModelProxy, _count_request_tokens
 from ..telemetry.metrics import Trace, _total_prompt_tokens
 from ..telemetry.tracer import Tracer, get_tracer
+from ..tools._tool_helpers import generate_missing_tool_result_content
 from ..tools._validator import validate_and_prepare_tools
 from ..tools.structured_output._structured_output_context import StructuredOutputContext
 from ..types._events import (
@@ -47,7 +49,7 @@ from ..types._events import (
     TypedEvent,
 )
 from ..types.agent import Limits
-from ..types.content import Message, Messages, split_system_prompt
+from ..types.content import ContentBlock, Message, Messages, _ensure_tracking_id, split_system_prompt
 from ..types.event_loop import Metrics, Usage
 from ..types.exceptions import (
     ContextWindowOverflowException,
@@ -73,18 +75,29 @@ INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
 _MAX_EMPTY_TOOL_USE_RETRIES = 2
 
+# Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
+_REFUSAL_STOP_REASONS: frozenset[str] = frozenset({"content_filtered", "refusal"})
+
+_REFUSED_OUTPUT_PLACEHOLDER = (
+    "[This response was stopped by a safety filter (stop reason: {stop_reason}). "
+    "Its partial output was removed from the conversation.]"
+)
+
 
 def _has_tool_use_in_latest_message(messages: "Messages") -> bool:
-    """Check if the latest message contains any ToolUse content blocks.
+    """Check if the latest message is an assistant message containing any ToolUse content blocks.
 
     Args:
         messages: List of messages in the conversation.
 
     Returns:
-        True if the latest message contains at least one ToolUse content block, False otherwise.
+        True if the latest message has role ``"assistant"`` and contains at least one ToolUse content block,
+        False otherwise.
     """
     if len(messages) > 0:
         latest_message = messages[-1]
+        if latest_message.get("role") != "assistant":
+            return False
         content_blocks = latest_message.get("content", [])
 
         for content_block in content_blocks:
@@ -873,7 +886,9 @@ async def _handle_model_execution(
         stream_trace.end()
 
         # Add the response message to the conversation
-        await agent._append_messages(message, invocation_context=invocation_context)
+        await agent._append_messages(
+            _without_refused_output(message, stop_reason), invocation_context=invocation_context
+        )
 
         # Update metrics
         agent.event_loop_metrics.update_usage(usage)
@@ -884,6 +899,18 @@ async def _handle_model_execution(
         logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
         logger.debug("event loop cycle failed", exc_info=True)
         raise EventLoopException(e, invocation_state["request_state"]) from e
+
+
+def _without_refused_output(message: Message, stop_reason: StopReason) -> Message:
+    # A refused response must not be replayed: the partial output re-triggers the classifier on
+    # every later turn. Keep a placeholder so the history still alternates user and assistant.
+    if stop_reason not in _REFUSAL_STOP_REASONS:
+        return message
+    return {
+        "role": "assistant",
+        "content": [{"text": _REFUSED_OUTPUT_PLACEHOLDER.format(stop_reason=stop_reason)}],
+        "tracking_id": _ensure_tracking_id(message),
+    }
 
 
 def _structured_output_request(ctx: InvokeModelContext) -> "tuple[list[ToolSpec], type[BaseModel] | None]":
@@ -958,6 +985,52 @@ def _make_invoke_model_terminal(
                 raise
 
     return terminal
+
+
+async def _append_cancelled_tool_results(
+    agent: "Agent", message: Message, tool_results: list[ToolResult], invocation_context: InvocationContext
+) -> None:
+    """Append the toolResult message for a tool batch that was cancelled while its tools were running.
+
+    Tools that finished keep their real results. The others get the placeholder that the next invocation would otherwise
+    add for every tool in the batch.
+    """
+    if agent._interrupt_state.activated:
+        # The next resume closes the toolUse message; keep finished results so it doesn't rerun them.
+        agent._interrupt_state.set_pending_tool_results(tool_results)
+        return
+
+    results_by_id = {result["toolUseId"]: result for result in tool_results}
+    content: list[ContentBlock] = []
+    for block in message["content"]:
+        if "toolUse" in block:
+            tool_use_id = block["toolUse"]["toolUseId"]
+            if tool_use_id in results_by_id:
+                content.append({"toolResult": results_by_id[tool_use_id]})
+            else:
+                content.extend(generate_missing_tool_result_content([tool_use_id]))
+    # Unlike a normal batch, this is saved before AfterToolsEvent, whose message has no placeholders.
+    try:
+        await agent._append_messages({"role": "user", "content": content}, invocation_context=invocation_context)
+    except Exception:
+        # Never replace the cancellation with an error from a message hook.
+        logger.exception("tool_count=<%d> | failed to record the tool results of a cancelled tool batch", len(content))
+
+
+async def _close_batch_on_cancel(
+    agent: "Agent",
+    message: Message,
+    tool_results: list[ToolResult],
+    tool_events: AsyncGenerator[TypedEvent, None],
+    invocation_context: InvocationContext,
+) -> AsyncGenerator[TypedEvent, None]:
+    """Forward the events of a tool batch, recording its tool results if the batch is cancelled."""
+    try:
+        async for tool_event in tool_events:
+            yield tool_event
+    except asyncio.CancelledError:
+        await _append_cancelled_tool_results(agent, message, tool_results, invocation_context)
+        raise
 
 
 async def _stop_for_interrupts(
@@ -1110,7 +1183,9 @@ async def _handle_tool_execution(
                 structured_output_context,
                 **_invocation_context_kwargs(agent.tool_executor._execute, invocation_context),
             )
-            async for tool_event in tool_events:
+            async for tool_event in _close_batch_on_cancel(
+                agent, message, tool_results, tool_events, invocation_context
+            ):
                 if isinstance(tool_event, ToolInterruptEvent):
                     interrupts.extend(tool_event["tool_interrupt_event"]["interrupts"])
 

@@ -53,7 +53,14 @@ from ._native_output import (
     unsupported_mechanisms,
 )
 from ._strict_schema import ensure_strict_json_schema
-from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
+from ._thinking_binding import (
+    THINKING_BINDING_BETA,
+    StaleThinking,
+    is_thinking_binding_error,
+    record_stale_thinking,
+    replayed_thinking_keys,
+    thinking_with_drop_block,
+)
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
 from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model, _messages_cache_ttl
 
@@ -467,7 +474,7 @@ class BedrockModel(Model):
             include_tool_result_status="auto",
         )
         self._tool_result_turn_separation_model_id: str | None = None
-        self._drop_stale_thinking_model_id: str | None = None
+        self._stale_thinking: StaleThinking = {}
         self.update_config(**model_config)
 
         logger.debug("config=<%s> | initializing", self.config)
@@ -779,9 +786,16 @@ class BedrockModel(Model):
     def _converse(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
         """Invoke the model, retrying once with drop_block when an edit before replayed thinking made it stale.
 
-        The retry turns drop_block on for every later request to this model, since the stale blocks stay in history.
+        The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
+        blocks stay in history.
         """
-        if self._drop_stale_thinking_model_id == request["modelId"] and (latched := _request_with_drop_block(request)):
+        if (
+            self._stale_thinking
+            and not self._stale_thinking.keys().isdisjoint(
+                replayed_thinking_keys(request["modelId"], request.get("messages") or [])
+            )
+            and (latched := _request_with_drop_block(request))
+        ):
             logger.debug("model_id=<%s> | sending drop_block for stale thinking", request["modelId"])
             request = latched
         try:
@@ -789,7 +803,11 @@ class BedrockModel(Model):
         except ClientError as error:
             error_code = error.response.get("Error", {}).get("Code")
             is_binding_error = error_code == "ValidationException" and is_thinking_binding_error(error)
-            retry_request = _request_with_drop_block(request) if is_binding_error else None
+            replayed = (
+                replayed_thinking_keys(request["modelId"], request.get("messages") or []) if is_binding_error else set()
+            )
+            # Without a replayed key nothing latches, so like AnthropicModel it raises rather than retry every turn.
+            retry_request = _request_with_drop_block(request) if replayed else None
             if retry_request is None:
                 raise
 
@@ -799,7 +817,7 @@ class BedrockModel(Model):
         )
         response = self._send_with_cache_point_fallback(converse_method, retry_request)
         # Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-        self._drop_stale_thinking_model_id = request["modelId"]
+        record_stale_thinking(self._stale_thinking, replayed)
         return response
 
     def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
@@ -1584,6 +1602,18 @@ class BedrockModel(Model):
 
             return {"reasoningContent": result}
 
+        # https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_SearchResultBlock.html
+        if "searchResult" in content:
+            search_result = content["searchResult"]
+            result = {
+                "source": search_result["source"],
+                "title": search_result["title"],
+                "content": [{"text": block["text"]} for block in search_result["content"]],
+            }
+            if "citations" in search_result:
+                result["citations"] = {"enabled": search_result["citations"]["enabled"]}
+            return {"searchResult": result}
+
         # Pass through text and other simple content types
         if "text" in content:
             return {"text": content["text"]}
@@ -1669,6 +1699,10 @@ class BedrockModel(Model):
                             filtered_citation["sourceContent"] = filtered_source_content
                     if "title" in citation:
                         filtered_citation["title"] = citation["title"]
+                    # Send source only when Bedrock returned one. Search result citations require it,
+                    # and some models reject it on document citations.
+                    if citation.get("source"):
+                        filtered_citation["source"] = citation["source"]
                     result["citations"].append(filtered_citation)
 
             if "content" in citations:
@@ -2158,6 +2192,8 @@ class BedrockModel(Model):
                         citation_metadata["location"] = citation["location"]
                     if "sourceContent" in citation:
                         citation_metadata["sourceContent"] = citation["sourceContent"]
+                    if "source" in citation:
+                        citation_metadata["source"] = citation["source"]
                     yield {"contentBlockDelta": {"delta": {"citation": citation_metadata}}}
 
             # Yield contentBlockStop event
