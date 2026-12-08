@@ -2,12 +2,14 @@
 
 import asyncio
 import gc
+import logging
 import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from types import SimpleNamespace
 from unittest.mock import MagicMock
 
+import anyio
 import pytest
 from mcp import ListToolsResult
 from mcp.types import CallToolResult as MCPCallToolResult
@@ -121,6 +123,18 @@ async def test_call_tool_async_retries_once_after_mid_call_drop(mock_transport, 
     client.stop(None, None, None)
 
 
+def test_typescript_server_session_not_found_triggers_reconnect(mock_transport, mock_session):
+    """TypeScript SDK servers answer a forgotten session with a 404 carrying -32001 'Session not found'."""
+    mock_session.call_tool.side_effect = [make_mcp_error(-32001, "Session not found"), _ok_result("retried")]
+
+    with MCPClient(mock_transport["transport_callable"], auto_reconnect=True) as client:
+        result = _call(client)
+
+    assert result == _success(text="retried")
+    assert mock_session.call_tool.call_count == 2
+    assert mock_transport["transport_callable"].call_count == 2
+
+
 def test_session_terminated_error_triggers_reconnect(mock_transport, mock_session):
     """A live transport whose server forgot the session (404 -> 'Session terminated') is rebuilt."""
     mock_session.call_tool.side_effect = [make_mcp_error(-32600, "Session terminated"), _ok_result("retried")]
@@ -154,6 +168,39 @@ def test_tool_errors_are_not_retried(mock_transport, mock_session):
     assert result == _failure("tool blew up")
     mock_session.call_tool.assert_called_once()
     assert mock_transport["transport_callable"].call_count == 1
+
+
+@pytest.mark.parametrize("call_async", [False, True], ids=["sync", "async"])
+@pytest.mark.parametrize(
+    ("error", "message"),
+    [(make_mcp_error(-32000, "Connection closed"), "Connection closed"), (anyio.ClosedResourceError(), "")],
+    ids=["mcp-2x", "mcp-1x"],
+)
+def test_closed_connection_on_a_live_session_is_not_rebuilt(
+    mock_transport, mock_session, caplog, call_async, error, message
+):
+    """A stdio server that exits or a dropped SSE connection leaves the session looking ready, so it is not rebuilt.
+
+    See https://github.com/strands-agents/harness-sdk/issues/6174.
+    """
+    mock_session.call_tool.side_effect = error
+
+    with caplog.at_level(logging.WARNING, logger=mcp_client.__name__):
+        with MCPClient(mock_transport["transport_callable"], auto_reconnect=True) as client:
+            if call_async:
+                result = asyncio.run(
+                    client.call_tool_async(tool_use_id="tu-1", name="echo", arguments={"to_echo": "hi"})
+                )
+            else:
+                result = _call(client)
+
+    assert result == _failure(message)
+    assert mock_session.call_tool.call_count == 2
+    assert mock_transport["transport_callable"].call_count == 1
+    assert [record.getMessage() for record in caplog.records if record.name == mcp_client.__name__] == [
+        f"tool_name=<echo>, error=<{message}> | mcp session lost, retrying tool call once",
+        "tool execution failed on retry",
+    ]
 
 
 @pytest.mark.asyncio
@@ -642,6 +689,7 @@ def test_unstarted_wrapper_closes_its_coroutine(mock_transport, mock_session, mo
     [
         (make_mcp_error(-32000, "Connection closed"), True),
         (make_mcp_error(-32600, "Session terminated"), True),
+        (make_mcp_error(-32001, "Session not found"), True),
         (MCPClientInitializationError("the client session was not initialized"), True),
         (make_mcp_error(-32001, "Request timed out"), False),
         (make_mcp_error(-32000, "tool failed"), False),

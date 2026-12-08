@@ -21,8 +21,17 @@ import type {
   ResponseFunctionCallOutputItem,
   ResponseCreateParamsStreaming,
   ResponseUsage,
+  ResponseReasoningItem,
+  ResponseOutputItem,
 } from 'openai/resources/responses/responses'
-import { Message, type StopReason, type ToolResultBlock } from '../../types/messages.js'
+import {
+  Message,
+  type ReasoningBlock,
+  type ReasoningProviderData,
+  type StopReason,
+  type ToolResultBlock,
+} from '../../types/messages.js'
+import type { JSONValue } from '../../types/json.js'
 import type { ImageBlock, DocumentBlock } from '../../types/media.js'
 import { encodeBase64 } from '../../types/media.js'
 import { toMimeType } from '../../mime.js'
@@ -38,6 +47,7 @@ import {
 } from './formatting.js'
 import { applyCacheConfig, CACHE_LIFETIMES } from './cache.js'
 import type { OpenAIResponsesConfig } from './types.js'
+import { lookupSystemPromptPlacement } from '../model-info.js'
 import type { ModelInfo } from '../model-info.js'
 
 export const DEFAULT_RESPONSES_MODEL_ID = MODEL_DEFAULTS.openai.modelId
@@ -48,6 +58,15 @@ const CACHEABLE_INPUT_TYPES = new Set(['input_text', 'input_image', 'input_file'
 type InputPart = { type: string; prompt_cache_breakpoint?: { mode: 'explicit'; ttl?: string } }
 
 const MANAGED_PARAMS: ReadonlySet<string> = new Set(['model', 'input', 'stream', 'store'])
+
+/**
+ * The `providerData.provider` tag of the reasoning items this adapter captures: their format, not the endpoint.
+ * Byte-identical to the Python SDK's, since it is persisted.
+ *
+ * @internal
+ */
+export const REASONING_PROVIDER = 'openai_responses'
+const ENCRYPTED_REASONING = 'reasoning.encrypted_content'
 
 /**
  * Logs a warning for each responses-managed key present in `params`.
@@ -62,6 +81,7 @@ export function warnManagedParams(params: Record<string, unknown> | undefined): 
  * Builds a Responses API streaming request body.
  *
  * @param modelInfo - What the SDK knows about the model; decides whether durable message checkpoints are placed
+ * @param replayReasoning - Whether captured reasoning is replayed; false once the endpoint has rejected it
  * @internal
  */
 export function formatResponsesRequest(
@@ -69,21 +89,30 @@ export function formatResponsesRequest(
   messages: Message[],
   options: StreamOptions | undefined,
   stateful: boolean,
-  modelInfo: ModelInfo
+  modelInfo: ModelInfo,
+  replayReasoning = true
 ): ResponseCreateParamsStreaming {
   const { cacheConfig } = config
+  const modelId = config.modelId ?? DEFAULT_RESPONSES_MODEL_ID
+  // A stored conversation already has its reasoning, so only a stateless request replays it.
+  const reasoningModelId = stateful || !replayReasoning ? undefined : modelId
   const cachePoints = modelInfo.capabilities?.promptCaching === 'cachePoints'
   const cacheMessages = cachePoints && cacheConfig !== undefined && cacheConfig.messagesTTL !== false
   const { input, explicitCache } = cacheMessages
-    ? formatCacheableResponsesMessages(messages, options?.dynamicTrailingBlocks, cacheConfig.messagesTTL)
-    : { input: formatResponsesMessages(messages), explicitCache: false }
+    ? formatCacheableResponsesMessages(
+        messages,
+        options?.dynamicTrailingBlocks,
+        cacheConfig.messagesTTL,
+        reasoningModelId
+      )
+    : { input: formatResponsesMessages(messages, reasoningModelId), explicitCache: false }
 
   // User `params` are spread first so provider-managed fields (asserted
   // required by `ResponseCreateParamsStreaming` below) always win. The
   // managed-params warning fires at config time to surface the collision.
   const request = {
     ...(config.params ?? {}),
-    model: config.modelId ?? DEFAULT_RESPONSES_MODEL_ID,
+    model: modelId,
     input,
     stream: true as const,
     store: stateful,
@@ -94,22 +123,21 @@ export function formatResponsesRequest(
     if (responseId) {
       request.previous_response_id = responseId
     }
+  } else if (request.include === null) {
+    // An explicit null opts out of the SDK default.
+    delete request.include
+  } else if (!request.include?.includes(ENCRYPTED_REASONING)) {
+    // The encrypted reasoning is what lets the next stateless request continue from it.
+    request.include = [...(request.include ?? []), ENCRYPTED_REASONING]
   }
 
-  if (options?.systemPrompt !== undefined) {
-    if (typeof options.systemPrompt === 'string') {
-      request.instructions = options.systemPrompt
-    } else if (Array.isArray(options.systemPrompt)) {
-      const texts: string[] = []
-      for (const block of options.systemPrompt) {
-        if (block.type === 'textBlock') {
-          texts.push(block.text)
-        }
-      }
-      if (texts.length > 0) {
-        request.instructions = texts.join('')
-      }
-    }
+  const systemPrompt = systemPromptText(options?.systemPrompt)
+  // Some models append instructions after the input, where they never cache; a leading developer message
+  // does. A stored conversation would keep every resent copy.
+  if (systemPrompt && !stateful && lookupSystemPromptPlacement(modelId) === 'message') {
+    request.input = [{ role: 'developer', content: [{ type: 'input_text', text: systemPrompt }] }, ...input]
+  } else if (systemPrompt !== undefined) {
+    request.instructions = systemPrompt
   }
 
   if (options?.toolSpecs && options.toolSpecs.length > 0) {
@@ -154,6 +182,13 @@ export function formatResponsesRequest(
   return request
 }
 
+function systemPromptText(systemPrompt: StreamOptions['systemPrompt']): string | undefined {
+  if (typeof systemPrompt === 'string') return systemPrompt
+  if (!Array.isArray(systemPrompt)) return undefined
+  const texts = systemPrompt.flatMap((block) => (block.type === 'textBlock' ? [block.text] : []))
+  return texts.length > 0 ? texts.join('') : undefined
+}
+
 /**
  * Formats messages with a cache checkpoint on the last input part of each durable user message.
  *
@@ -166,7 +201,8 @@ export function formatResponsesRequest(
 function formatCacheableResponsesMessages(
   messages: Message[],
   dynamicTrailingBlocks = 0,
-  messagesTTL?: boolean | string
+  messagesTTL?: boolean | string,
+  reasoningModelId?: string
 ): { input: ResponseInputItem[]; explicitCache: boolean } {
   const ttl = typeof messagesTTL === 'string' && CACHE_LIFETIMES.has(messagesTTL) ? { ttl: messagesTTL } : {}
   const input: ResponseInputItem[] = []
@@ -174,7 +210,10 @@ function formatCacheableResponsesMessages(
   for (const [index, { role, content }] of messages.entries()) {
     const dynamicCount = role === 'user' && index === messages.length - 1 ? dynamicTrailingBlocks : 0
     const boundary = Math.max(0, content.length - dynamicCount)
-    const items = formatResponsesMessages([new Message({ role, content: content.slice(0, boundary) })])
+    const items = formatResponsesMessages(
+      [new Message({ role, content: content.slice(0, boundary) })],
+      reasoningModelId
+    )
     normalizeToolOutputs(items)
     const part = role === 'user' ? lastCacheablePart(items) : undefined
     if (part) {
@@ -232,12 +271,15 @@ function appendDynamicContent(items: ResponseInputItem[], tail: ResponseInputIte
  * - Text/media → grouped in `{ role, content: [...] }`
  * - Tool calls → separate `{ type: 'function_call', ... }` items
  * - Tool results → separate `{ type: 'function_call_output', ... }` items
+ * - Reasoning this adapter captured from `reasoningModelId` → `{ type: 'reasoning', ... }` items ahead of the rest;
+ *   other reasoning, or all of it when `reasoningModelId` is undefined, is dropped
  */
-function formatResponsesMessages(messages: Message[]): ResponseInputItem[] {
+function formatResponsesMessages(messages: Message[], reasoningModelId?: string): ResponseInputItem[] {
   const input: ResponseInputItem[] = []
 
   for (const message of messages) {
     const role = message.role === 'assistant' ? 'assistant' : 'user'
+    const reasoningItems: ResponseInputItem[] = []
     const contentItems: Array<Record<string, unknown>> = []
     const toolCallItems: ResponseInputItem[] = []
     const toolResultItems: ResponseInputItem[] = []
@@ -297,9 +339,14 @@ function formatResponsesMessages(messages: Message[]): ResponseInputItem[] {
         }
 
         case 'reasoningBlock': {
-          logger.warn(
-            'block_type=<reasoningBlock> | reasoning content is not yet supported in multi-turn conversations with the responses api'
-          )
+          const item = formatReasoningItem(block, reasoningModelId)
+          if (item) {
+            reasoningItems.push(item)
+          } else {
+            logger.warn(
+              'block_type=<reasoningBlock> | reasoning from another provider or model cannot be replayed to the responses api | skipping'
+            )
+          }
           break
         }
 
@@ -313,6 +360,17 @@ function formatResponsesMessages(messages: Message[]): ResponseInputItem[] {
       }
     }
 
+    // A reasoning item must be followed by the output it produced, a message or a function call.
+    const followed = toolCallItems.length > 0 || contentItems.some((item) => item.type === 'output_text' && item.text)
+    if (reasoningItems.length > 0 && !followed) {
+      logger.warn(
+        `count=<${reasoningItems.length}> | reasoning without a message or tool call in its turn cannot be replayed to the responses api | skipping`
+      )
+    } else {
+      input.push(...reasoningItems)
+    }
+    // Tool outputs must immediately follow their calls, before any user text in the same message.
+    input.push(...toolResultItems)
     if (contentItems.length > 0) {
       if (role === 'assistant') {
         // Only the string EasyInputMessage form is a valid assistant *input* shape
@@ -343,10 +401,40 @@ function formatResponsesMessages(messages: Message[]): ResponseInputItem[] {
     }
 
     input.push(...toolCallItems)
-    input.push(...toolResultItems)
   }
 
   return input
+}
+
+/**
+ * The request without its replayed reasoning, when the endpoint rejected the request because of that reasoning;
+ * otherwise undefined.
+ *
+ * @internal
+ */
+export function withoutRejectedReasoning(
+  request: ResponseCreateParamsStreaming,
+  error: unknown
+): ResponseCreateParamsStreaming | undefined {
+  const message = error instanceof Error ? error.message.toLowerCase() : ''
+  const input = Array.isArray(request.input) ? request.input : []
+  const replayed = input.some((item) => item.type === 'reasoning')
+  if ((error as { status?: number }).status !== 400 || !replayed) return undefined
+  if (!message.includes('reasoning') && !message.includes('encrypted')) return undefined
+  return { ...request, input: input.filter((item) => item.type !== 'reasoning') }
+}
+
+/** The reasoning input item for a block this adapter captured from `modelId`, else undefined. */
+function formatReasoningItem(block: ReasoningBlock, modelId: string | undefined): ResponseInputItem | undefined {
+  const providerData = block.providerData
+  if (providerData?.provider !== REASONING_PROVIDER || providerData.modelId !== modelId) return undefined
+  const data = providerData.data
+  // A fixed key order keeps the replayed prefix byte-identical across requests, so it stays cached.
+  const item: Record<string, JSONValue> = { type: 'reasoning', summary: data.summary ?? [] }
+  for (const key of ['id', 'content', 'encrypted_content']) {
+    if (data[key] !== undefined) item[key] = data[key]
+  }
+  return item as unknown as ResponseReasoningItem
 }
 
 /**
@@ -379,10 +467,11 @@ function formatToolResultOutput(resultBlock: ToolResultBlock): string | Response
         break
       }
       case 'imageBlock': {
-        const url = formatImageDataUrl(c as ImageBlock)
+        const imageBlock = c as ImageBlock
+        const url = formatImageDataUrl(imageBlock)
         if (url) {
           hasMedia = true
-          parts.push({ type: 'input_image', image_url: url })
+          parts.push({ type: 'input_image', image_url: url, ...(imageBlock.detail && { detail: imageBlock.detail }) })
         }
         break
       }
@@ -424,7 +513,7 @@ function formatToolResultOutput(resultBlock: ToolResultBlock): string | Response
 function formatImageInput(imageBlock: ImageBlock): Record<string, unknown> | undefined {
   const url = formatImageDataUrl(imageBlock)
   if (!url) return undefined
-  return { type: 'input_image', image_url: url }
+  return { type: 'input_image', image_url: url, ...(imageBlock.detail && { detail: imageBlock.detail }) }
 }
 
 function formatDocumentInput(docBlock: DocumentBlock): Record<string, unknown> | undefined {
@@ -450,6 +539,10 @@ function formatDocumentInput(docBlock: DocumentBlock): Record<string, unknown> |
  */
 export interface ResponsesStreamState {
   dataType: string | null
+  /** The model whose reasoning items are captured for replay; undefined captures none. */
+  reasoningModelId: string | undefined
+  /** Ids of the reasoning items already captured, so the terminal output only adds the rest. */
+  capturedReasoning: Set<string>
   toolCalls: Map<string, { name: string; arguments: string; callId: string; itemId: string }>
   finalUsage: {
     inputTokens: number
@@ -466,9 +559,11 @@ export interface ResponsesStreamState {
  *
  * @internal
  */
-export function createResponsesStreamState(): ResponsesStreamState {
+export function createResponsesStreamState(reasoningModelId?: string): ResponsesStreamState {
   return {
     dataType: null,
+    reasoningModelId,
+    capturedReasoning: new Set(),
     toolCalls: new Map(),
     finalUsage: null,
     stopReason: 'endTurn',
@@ -529,6 +624,15 @@ export function mapResponsesEventToSDK(
   modelState: StateStore | undefined
 ): ModelStreamEvent[] {
   const events: ModelStreamEvent[] = []
+
+  // The reasoning_text variant some OpenAI-compatible servers stream; the openai package does not type it.
+  const untyped = event as unknown as { type: string; delta?: unknown }
+  if (untyped.type === 'response.reasoning.delta' && typeof untyped.delta === 'string') {
+    events.push(...switchContent('reasoning', state.dataType))
+    state.dataType = 'reasoning'
+    events.push({ type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: untyped.delta } })
+    return events
+  }
 
   switch (event.type) {
     case 'response.created': {
@@ -597,6 +701,11 @@ export function mapResponsesEventToSDK(
       break
     }
 
+    case 'response.output_item.done': {
+      events.push(...captureReasoning([event.item], state))
+      break
+    }
+
     case 'response.output_item.added': {
       if (event.item.type === 'function_call') {
         // `id` is optional in the SDK type but load-bearing here: it keys
@@ -638,6 +747,7 @@ export function mapResponsesEventToSDK(
       } else if (resp.incomplete_details?.reason === 'content_filter') {
         state.stopReason = 'contentFiltered'
       }
+      events.push(...captureReasoning(resp.output, state))
       break
     }
 
@@ -655,6 +765,7 @@ export function mapResponsesEventToSDK(
       if (resp.usage) {
         state.finalUsage = mapResponsesUsage(resp.usage)
       }
+      events.push(...captureReasoning(resp.output, state))
       break
     }
 
@@ -703,6 +814,46 @@ export function finalizeResponsesStream(state: ResponsesStreamState): ModelStrea
 
   events.push({ type: 'modelMessageStopEvent', stopReason })
 
+  return events
+}
+
+/**
+ * Emits each new reasoning output item as its own reasoning block, carrying what replaying it needs. Reasoning text
+ * already streamed into the open reasoning block stays there; an item whose text was not streamed gets it from its
+ * `content` or `summary`.
+ */
+function captureReasoning(items: ResponseOutputItem[] | undefined, state: ResponsesStreamState): ModelStreamEvent[] {
+  const events: ModelStreamEvent[] = []
+  if (state.reasoningModelId === undefined || !Array.isArray(items)) return events
+  for (const item of items) {
+    if (item.type !== 'reasoning' || state.capturedReasoning.has(item.id)) continue
+    if (item.id) state.capturedReasoning.add(item.id)
+    const data: { [key: string]: JSONValue } = {}
+    for (const key of ['id', 'summary', 'content', 'encrypted_content'] as const) {
+      const value = item[key]
+      if (value && (!Array.isArray(value) || value.length > 0)) data[key] = value as JSONValue
+    }
+    const parts = (item.content?.length ? item.content : item.summary) ?? []
+    const text = parts.map((part) => part.text ?? '').join('\n')
+    const replayable = data.content !== undefined || data.encrypted_content !== undefined
+    if (state.dataType !== 'reasoning') {
+      if (!text && !replayable) continue
+      events.push(...switchContent('reasoning', state.dataType))
+      if (text) {
+        events.push({ type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text } })
+      }
+    }
+    if (replayable) {
+      const providerData: ReasoningProviderData = {
+        provider: REASONING_PROVIDER,
+        modelId: state.reasoningModelId,
+        data,
+      }
+      events.push({ type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', providerData } })
+    }
+    events.push({ type: 'modelContentBlockStopEvent' })
+    state.dataType = null
+  }
   return events
 }
 
