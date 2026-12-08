@@ -29,6 +29,22 @@ DELEGATION_DESCRIPTION_SUFFIX = (
     " It should be the only tool called in the turn."
 )
 
+# Keys the parent's agent, event loop and tool executor write into invocation_state.
+_PARENT_LOOP_KEYS = frozenset(
+    {
+        "agent",
+        "model",
+        "messages",
+        "system_prompt",
+        "tool_config",
+        "request_state",
+        "event_loop_cycle_id",
+        "event_loop_cycle_span",
+        "event_loop_cycle_trace",
+        "event_loop_parent_cycle_id",
+    }
+)
+
 
 class _AgentAsTool(AgentTool):
     """Adapter that exposes an Agent as a tool for use by other agents.
@@ -248,10 +264,11 @@ class _AgentAsTool(AgentTool):
             )
             # Join the request of the tool call so the sub-agent shares its limits and usage.
             invocation_context = tool_context.invocation_context if tool_context is not None else None
-            # Pass a copy so the sub-agent's event loop can't overwrite the parent's keys or request_state.
+            # Forward a copy of the caller's keys only; the sub-agent's loop sets its own SDK keys.
+            child_state = {k: v for k, v in invocation_state.items() if k not in _PARENT_LOOP_KEYS}
             source = self._agent.stream_async(
                 prompt,
-                invocation_state={**invocation_state, "request_state": {}},
+                invocation_state=child_state,
                 cancel_signal=cancel_signal,
                 invocation_context=invocation_context,
             )

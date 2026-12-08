@@ -171,7 +171,7 @@ async def test_stream_passes_input_to_agent(tool, mock_agent, tool_use, agent_re
         pass
 
     mock_agent.stream_async.assert_called_once_with(
-        "hello", invocation_state={"request_state": {}}, cancel_signal=None, invocation_context=None
+        "hello", invocation_state={}, cancel_signal=None, invocation_context=None
     )
 
 
@@ -188,7 +188,7 @@ async def test_stream_empty_input(tool, mock_agent, agent_result):
         pass
 
     mock_agent.stream_async.assert_called_once_with(
-        "", invocation_state={"request_state": {}}, cancel_signal=None, invocation_context=None
+        "", invocation_state={}, cancel_signal=None, invocation_context=None
     )
 
 
@@ -205,7 +205,7 @@ async def test_stream_string_input(tool, mock_agent, agent_result):
         pass
 
     mock_agent.stream_async.assert_called_once_with(
-        "direct string", invocation_state={"request_state": {}}, cancel_signal=None, invocation_context=None
+        "direct string", invocation_state={}, cancel_signal=None, invocation_context=None
     )
 
 
@@ -787,19 +787,60 @@ def test_agent_mixed_with_regular_tools_in_tools_list():
 
 @pytest.mark.asyncio
 async def test_stream_forwards_parent_cancel_signal_to_sub_agent(tool, mock_agent, tool_use, agent_result):
-    """The wrapped agent receives a copy of the parent's invocation state and its cancellation signal."""
+    """The wrapped agent receives the parent's cancellation signal as its external signal."""
     from strands.agent.agent import Agent
 
     mock_agent.stream_async.return_value = _mock_stream_async(agent_result)
     parent = Agent(name="parent", callback_handler=None)
-    invocation_state = {"agent": parent, "auth_token": "secret", "request_state": {"stop_event_loop": False}}
 
-    async for _ in tool.stream(tool_use, invocation_state):
+    async for _ in tool.stream(tool_use, {"agent": parent}):
         pass
 
-    child_state = mock_agent.stream_async.call_args.kwargs["invocation_state"]
-    assert child_state == {"agent": parent, "auth_token": "secret", "request_state": {}}
     assert mock_agent.stream_async.call_args.kwargs["cancel_signal"] is parent.cancel_signal
+
+
+def test_sub_agent_sees_caller_invocation_state_without_changing_the_parents():
+    from strands import tool
+    from strands.hooks import BeforeInvocationEvent
+
+    @tool(context=True)
+    def stopper(tool_context) -> str:
+        """Stop the sub-agent's loop and write a key."""
+        tool_context.invocation_state["request_state"]["stop_event_loop"] = True
+        tool_context.invocation_state["child_written"] = True
+        return "ok"
+
+    def tool_use_message(name, tool_input):
+        return {"role": "assistant", "content": [{"toolUse": {"toolUseId": name, "name": name, "input": tool_input}}]}
+
+    child = Agent(
+        name="child",
+        description="child",
+        model=MockedModelProvider([tool_use_message("stopper", {})]),
+        tools=[stopper],
+        callback_handler=None,
+    )
+    seen = {}
+    child.hooks.add_callback(BeforeInvocationEvent, lambda e: seen.update(start=dict(e.invocation_state)))
+    child.hooks.add_callback(
+        BeforeToolCallEvent, lambda e: seen.update(tool=(e.invocation_state["auth"], e.invocation_state["agent"]))
+    )
+    parent = Agent(
+        name="parent",
+        model=MockedModelProvider(
+            [tool_use_message("child", {"input": "hi"}), {"role": "assistant", "content": [{"text": "parent done"}]}]
+        ),
+        tools=[child],
+        callback_handler=None,
+    )
+    state = {"auth": "tok"}
+
+    result = parent("go", invocation_state=state)
+
+    assert seen == {"start": {"auth": "tok"}, "tool": ("tok", child)}
+    assert result.message["content"] == [{"text": "parent done"}]
+    assert state["agent"] is parent
+    assert "child_written" not in state
 
 
 @pytest.mark.asyncio
