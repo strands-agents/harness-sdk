@@ -491,7 +491,7 @@ class BedrockNovaSonicModel(BidiModel, AudioCapable):
         yield BidiConnectionStartEvent(connection_id=connection_id, model=self._config["model_id"])
 
         _, output = await self._stream.await_output()
-        response_state = _ResponseState(connection_id=self._connection_id, idle=self._response_idle)
+        response_state = _ResponseState(connection_id=connection_id, idle=self._response_idle)
         response_state.idle.set()
         while True:
             try:
