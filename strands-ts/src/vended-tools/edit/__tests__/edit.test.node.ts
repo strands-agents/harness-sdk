@@ -159,6 +159,17 @@ describe('edit tool', () => {
     it('matches regex metacharacters in old_str literally', async () => {
       expect(await editBytes('f(a.b)\r\n[x]\r\n', 'f(a.b)\n[x]', 'ok')).toBe('ok\r\n')
     })
+
+    it('matches an old_str that starts with a line break', async () => {
+      expect(await editBytes('a\r\nb\r\n', '\nb', '\nc')).toBe('a\r\nc\r\n')
+    })
+
+    it('matches a long old_str', async () => {
+      const line = 'x'.repeat(40_000)
+      expect(await editBytes(`${line}\r\n`, line, 'y')).toBe('y\r\n')
+      const lines = Array.from({ length: 5_000 }, (_, i) => `line ${i}`)
+      expect(await editBytes(lines.join('\r\n'), lines.join('\n'), 'y')).toBe('y')
+    })
   })
 
   // The validator's full semantics are covered in `../../__tests__/paths.test.ts`;

@@ -30,6 +30,29 @@ function lineEndingAt(content: string, index: number): string {
   return newline > 0 && content[newline - 1] === '\r' ? '\r\n' : '\n'
 }
 
+/**
+ * Return the `[start, end)` spans where `oldStr` appears in `content`, left to right and without
+ * overlap, with each line break in `oldStr` matching LF or CRLF. Walks the lines with `startsWith`
+ * instead of building a `RegExp`, which V8 rejects for a long `oldStr`.
+ */
+function findMatches(content: string, oldStr: string): Array<[number, number]> {
+  const [first = '', ...rest] = oldStr.split(LINE_BREAK)
+  const matches: Array<[number, number]> = []
+  let start = content.indexOf(first)
+  while (start !== -1) {
+    let end = start + first.length
+    for (const line of rest) {
+      const next = content.startsWith('\r\n', end) ? end + 2 : content[end] === '\n' ? end + 1 : -1
+      end = next !== -1 && content.startsWith(line, next) ? next + line.length : -1
+      if (end === -1) break
+    }
+    if (end !== -1) matches.push([start, end])
+    // An empty first line (old_str starts with a line break) is found at every index, even past the end.
+    start = start < content.length ? content.indexOf(first, end !== -1 ? end : start + 1) : -1
+  }
+  return matches
+}
+
 const editInputSchema = z.object({
   path: z.string().describe('Absolute path to the file.'),
   old_str: z.string().describe('Exact text to find. Must be unique within the file.'),
@@ -80,21 +103,14 @@ export function makeEdit(
       const sandbox = boundSandbox ?? context.agent.sandbox
 
       const content = await sandbox.readText(input.path)
-      const pattern = input.old_str
-        .split(LINE_BREAK)
-        .map((line) => line.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
-        .join('\\r?\\n')
-      const matches = [...content.matchAll(new RegExp(pattern, 'g'))]
+      const matches = findMatches(content, input.old_str)
       const match = matches[0]
       if (!match) throw new Error(`old_str did not appear verbatim in ${input.path}.`)
       if (matches.length > 1)
         throw new Error(`old_str appears ${matches.length} times in ${input.path}; make it unique.`)
-      const [matched] = match
-      const replacement = input.new_str.replace(LINE_BREAK, lineEndingAt(content, match.index))
-      await sandbox.writeText(
-        input.path,
-        content.slice(0, match.index) + replacement + content.slice(match.index + matched.length)
-      )
+      const [start, end] = match
+      const replacement = input.new_str.replace(LINE_BREAK, lineEndingAt(content, start))
+      await sandbox.writeText(input.path, content.slice(0, start) + replacement + content.slice(end))
       return `Edited ${input.path}.`
     },
   })
