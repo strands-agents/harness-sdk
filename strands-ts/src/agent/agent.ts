@@ -2616,7 +2616,7 @@ export class Agent implements LocalAgent, InvokableAgent {
         })
 
         if (result.redaction?.userMessage) {
-          this._redactLastUserMessage(result.redaction.userMessage)
+          await this._redactLastUserMessage(result.redaction.userMessage)
         }
 
         const stopData: ModelStopData = {
@@ -2997,7 +2997,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
-   * Redacts the last user message in the conversation history.
+   * Redacts the last user message in the conversation history and the context-manager archive.
    * Called when guardrails block user input and redaction is enabled.
    *
    * Follows the redaction strategy:
@@ -3008,7 +3008,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    *
    * @param redactMessage - The redaction message to replace the content with
    */
-  private _redactLastUserMessage(redactMessage: string): void {
+  private async _redactLastUserMessage(redactMessage: string): Promise<void> {
     // Session managers and hooks may append non-user messages after the user turn.
     let lastUserIndex = this.messages.length - 1
     while (lastUserIndex >= 0 && this.messages[lastUserIndex]!.role !== 'user') {
@@ -3019,6 +3019,8 @@ export class Agent implements LocalAgent, InvokableAgent {
       return
     }
     const lastUserMessage = this.messages[lastUserIndex]!
+    const archive = this.contextManager?.archive
+    const ownerIds = archive?.ownerIdsOf(lastUserMessage) ?? []
 
     // Collect only tool result blocks with redacted content
     const redactedContent: ContentBlock[] = []
@@ -3040,12 +3042,14 @@ export class Agent implements LocalAgent, InvokableAgent {
       redactedContent.push(new TextBlock(redactMessage))
     }
 
-    this.messages[lastUserIndex] = new Message({
+    const redactedMessage = new Message({
       role: 'user',
       content: redactedContent,
       // Redaction rewrites content but it's the same logical message, so keep its tracking id.
       trackingId: lastUserMessage.trackingId,
     })
+    this.messages[lastUserIndex] = redactedMessage
+    await archive?.redactMessage(redactedMessage, ownerIds)
   }
 
   /**
