@@ -73,6 +73,7 @@ describe('Sidebar Generation from navigation.yml', () => {
     expect(topLevelLabels).toContain('Harness')
     expect(topLevelLabels).toContain('Harness SDK')
     expect(topLevelLabels).toContain('Shell')
+    expect(topLevelLabels).toContain('Stash')
     expect(topLevelLabels).toContain('Evals SDK')
     expect(topLevelLabels).toContain('Community')
   })
@@ -188,9 +189,11 @@ describe('Sidebar Generation from navigation.yml', () => {
       { label: 'Attach and invoke tools', slug: 'docs/user-guide/sdk/tools/using-tools' },
       { label: 'Use MCP tools', slug: 'docs/user-guide/sdk/tools/mcp-tools' },
       { label: 'Create custom tools', slug: 'docs/user-guide/sdk/tools/custom-tools' },
+      { label: 'Run tools in the background', slug: 'docs/user-guide/sdk/tools/background-tasks' },
     ])
     expect(groups[1]?.items).toEqual([
       { label: 'Persist state across sessions', slug: 'docs/user-guide/sdk/agents/session-management' },
+      { label: 'Migrate repository-based sessions', slug: 'docs/user-guide/sdk/agents/migrate-repository-sessions' },
     ])
     expect(groups[2]?.items).toEqual([
       { label: 'Overview', slug: 'docs/user-guide/sdk/memory/overview' },
@@ -209,7 +212,7 @@ describe('Sidebar Generation from navigation.yml', () => {
     expect(flat).toEqual([
       { label: 'Manage the context window', slug: 'docs/user-guide/sdk/context-management' },
       { label: 'Approve before your agent acts', slug: 'docs/user-guide/sdk/agents/approve-before-acting' },
-      { label: 'Coordinate multiple agents', slug: 'docs/user-guide/sdk/multi-agent/multi-agent-patterns' },
+      { label: 'Choose a multi-agent pattern', slug: 'docs/user-guide/sdk/multi-agent/multi-agent-patterns' },
     ])
   })
 })
