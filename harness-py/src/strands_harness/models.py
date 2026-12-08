@@ -112,6 +112,9 @@ _GOOGLE_MINIMAL_LEVELS = ("minimal", "low", "medium", "high")
 _GOOGLE_XHIGH_LEVELS = ("low", "medium", "high", "xhigh")
 # Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 # Gemma 4 on Mantle only reasons at ``high``.
+# GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+# low/medium/high/xhigh/max; they reject none/minimal.
+_OPENAI_GPT6_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _MODEL_LEVELS = {
     "google": (
         ("gemini-4-neon", _GOOGLE_XHIGH_LEVELS),
@@ -121,6 +124,11 @@ _MODEL_LEVELS = {
         ("gemini-3.5-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3-flash-preview", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-robotics-er-2-preview", _GOOGLE_MINIMAL_LEVELS),
+    ),
+    "openai": (
+        ("gpt-6-astra", _OPENAI_GPT6_LEVELS),
+        ("gpt-6.1-sol", _OPENAI_GPT6_LEVELS),
+        ("gpt-6.2-", _OPENAI_GPT6_LEVELS),
     ),
     "bedrock-mantle": (("google.gemma-4-", ("none", "high")),),
 }
