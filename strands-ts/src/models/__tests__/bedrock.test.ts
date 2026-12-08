@@ -5787,6 +5787,30 @@ describe('BedrockModel', () => {
       )
     })
 
+    it('does not send image detail to Bedrock', async () => {
+      const provider = new BedrockModel()
+      const imageBytes = new Uint8Array([1, 2, 3])
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ImageBlock({ format: 'png', source: { bytes: imageBytes }, detail: 'low' })],
+        }),
+      ]
+
+      collectIterator(provider.stream(messages))
+
+      expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          messages: [
+            {
+              role: 'user',
+              content: [{ image: { format: 'png', source: { bytes: imageBytes } } }],
+            },
+          ],
+        })
+      )
+    })
+
     it('formats top-level image block with S3 source', async () => {
       const provider = new BedrockModel()
       const messages = [

@@ -135,6 +135,7 @@ export type {
   AudioSourceData,
   AudioBlockData,
   ImageFormat,
+  ImageDetail,
   ImageSource,
   ImageSourceData,
   ImageBlockData,

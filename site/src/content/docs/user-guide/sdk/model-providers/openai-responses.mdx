@@ -511,7 +511,9 @@ OpenAI uses its default. See [Image detail](./openai#image-detail) for an exampl
 </Tab>
 <Tab label="TypeScript">
 
-Image detail is not supported in the TypeScript SDK.
+Set `detail` (`low`, `high`, or `auto`) on an `ImageBlock` to choose the resolution the
+model processes the image at. When `detail` is not set, the provider sends no detail and
+OpenAI uses its default. See [Image detail](./openai#image-detail) for an example.
 </Tab>
 <Tab label="Rust">
 

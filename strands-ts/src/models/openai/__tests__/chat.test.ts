@@ -1982,9 +1982,30 @@ describe('OpenAIModel', () => {
       expect(userMsg.role).toBe('user')
       expect(userMsg.content).toHaveLength(2)
       expect(userMsg.content[0]).toEqual({ type: 'text', text: 'What is in this image?' })
-      expect(userMsg.content[1]).toEqual({
+      expect(userMsg.content[1]).toStrictEqual({
         type: 'image_url',
         image_url: { url: 'data:image/png;base64,SGVsbG8=' },
+      })
+    })
+
+    it('passes image detail through to image_url', async () => {
+      const captured: { request: any } = { request: null }
+      const mockClient = createMockClientWithCapture(captured)
+      const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new ImageBlock({ format: 'jpeg', source: { bytes: new TextEncoder().encode('image') }, detail: 'low' }),
+          ],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      expect(captured.request.messages[0].content[0]).toStrictEqual({
+        type: 'image_url',
+        image_url: { url: 'data:image/jpeg;base64,aW1hZ2U=', detail: 'low' },
       })
     })
 
