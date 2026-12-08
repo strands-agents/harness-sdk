@@ -465,6 +465,93 @@ describe('Agent', () => {
 
         expect(result.toString()).toBe('Hello')
       })
+
+      it.each([
+        ['content block data', [{ toolUse: { toolUseId: 't1', name: 'probe', input: {} } }]],
+        [
+          'user message data',
+          [{ role: 'user' as const, content: [{ toolUse: { toolUseId: 't1', name: 'probe', input: {} } }] }],
+        ],
+      ])('rejects a toolUse block in a user prompt (%s) without breaking later calls', async (_, prompt) => {
+        const calls: string[] = []
+        const probe = createMockTool('probe', () => {
+          calls.push('called')
+          return 'ran'
+        })
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'world!' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({
+          model,
+          tools: [probe],
+          messages: [
+            { role: 'user', content: [{ text: 'earlier' }] },
+            { role: 'assistant', content: [{ toolUse: { toolUseId: 'a1', name: 'probe', input: {} } }] },
+          ],
+        })
+        const history = [...agent.messages]
+
+        await expect(agent.invoke(prompt)).rejects.toStrictEqual(
+          new TypeError("User messages cannot contain 'toolUse' content blocks.")
+        )
+
+        expect(calls).toEqual([])
+        expect(streamSpy).not.toHaveBeenCalled()
+        expect(agent.messages).toEqual(history)
+        const result = await agent.invoke('hello')
+        expect(result.toString()).toBe('world!')
+      })
+
+      it.each([
+        ['no prompt', []],
+        ['text prompt', 'hello'],
+      ])('does not run or repair a preseeded user toolUse (%s)', async (_, prompt) => {
+        const calls: string[] = []
+        const probe = createMockTool('probe', () => {
+          calls.push('called')
+          return 'ran'
+        })
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'from-model' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({
+          model,
+          tools: [probe],
+          messages: [{ role: 'user', content: [{ toolUse: { toolUseId: 't1', name: 'probe', input: {} } }] }],
+        })
+
+        const result = await agent.invoke(prompt)
+
+        expect(result.toString()).toBe('from-model')
+        expect(streamSpy).toHaveBeenCalledTimes(1)
+        expect(calls).toEqual([])
+        expect(
+          agent.messages.flatMap((message) => message.content).some((block) => block.type === 'toolResultBlock')
+        ).toBe(false)
+      })
+
+      it('accepts assistant toolUse paired with a user toolResult in prompt history', async () => {
+        const calls: string[] = []
+        const probe = createMockTool('probe', () => {
+          calls.push('called')
+          return 'ran'
+        })
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'continued' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({ model, tools: [probe] })
+
+        const result = await agent.invoke([
+          { role: 'user', content: [{ text: 'earlier' }] },
+          { role: 'assistant', content: [{ toolUse: { toolUseId: 'h1', name: 'probe', input: {} } }] },
+          {
+            role: 'user',
+            content: [{ toolResult: { toolUseId: 'h1', status: 'success', content: [{ text: '1' }] } }],
+          },
+          { role: 'user', content: [{ text: 'now summarize' }] },
+        ])
+
+        expect(result.toString()).toBe('continued')
+        expect(streamSpy).toHaveBeenCalledTimes(1)
+        expect(calls).toEqual([])
+      })
     })
 
     describe('metrics getter', () => {
@@ -1233,7 +1320,6 @@ describe('Agent', () => {
 
         const contentBlocks = [
           new TextBlock('Text content'),
-          new ToolUseBlock({ name: 'tool1', toolUseId: 'id-1', input: { key: 'value' } }),
           new ToolResultBlock({
             toolUseId: 'id-1',
             status: 'success',
@@ -1289,13 +1375,6 @@ describe('Agent', () => {
         await agent.invoke([
           { text: 'Hello from data format' },
           {
-            toolUse: {
-              name: 'testTool',
-              toolUseId: 'id-1',
-              input: { key: 'value' },
-            },
-          },
-          {
             toolResult: {
               toolUseId: 'id-1',
               status: 'success' as const,
@@ -1335,10 +1414,14 @@ describe('Agent', () => {
         expect(agent.messages).toHaveLength(2)
         const userMessage = agent.messages[0]!
         expect(userMessage.role).toBe('user')
-        expect(userMessage.content).toHaveLength(10)
+        expect(userMessage.content).toHaveLength(9)
         expect(userMessage.content[0]).toEqual(new TextBlock('Hello from data format'))
         expect(userMessage.content[1]).toEqual(
-          new ToolUseBlock({ name: 'testTool', toolUseId: 'id-1', input: { key: 'value' } })
+          new ToolResultBlock({
+            toolUseId: 'id-1',
+            status: 'success',
+            content: [new TextBlock('Tool result'), new JsonBlock({ json: { result: 42 } })],
+          })
         )
       })
     })
