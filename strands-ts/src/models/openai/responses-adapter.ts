@@ -463,10 +463,11 @@ function formatToolResultOutput(resultBlock: ToolResultBlock): string | Response
         break
       }
       case 'imageBlock': {
-        const url = formatImageDataUrl(c as ImageBlock)
+        const imageBlock = c as ImageBlock
+        const url = formatImageDataUrl(imageBlock)
         if (url) {
           hasMedia = true
-          parts.push({ type: 'input_image', image_url: url })
+          parts.push({ type: 'input_image', image_url: url, ...(imageBlock.detail && { detail: imageBlock.detail }) })
         }
         break
       }
@@ -508,7 +509,7 @@ function formatToolResultOutput(resultBlock: ToolResultBlock): string | Response
 function formatImageInput(imageBlock: ImageBlock): Record<string, unknown> | undefined {
   const url = formatImageDataUrl(imageBlock)
   if (!url) return undefined
-  return { type: 'input_image', image_url: url }
+  return { type: 'input_image', image_url: url, ...(imageBlock.detail && { detail: imageBlock.detail }) }
 }
 
 function formatDocumentInput(docBlock: DocumentBlock): Record<string, unknown> | undefined {

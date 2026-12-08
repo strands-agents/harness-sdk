@@ -492,6 +492,45 @@ describe("OpenAIModel (api: 'responses')", () => {
       ])
     })
 
+    it.each([
+      { name: 'omits detail when unset', detail: undefined, expDetail: {} },
+      { name: 'sends detail when set', detail: 'high' as const, expDetail: { detail: 'high' } },
+    ])('$name on tool result images', async ({ detail, expDetail }) => {
+      const image = new ImageBlock({
+        format: 'png',
+        source: { bytes: new TextEncoder().encode('image') },
+        ...(detail && { detail }),
+      })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 'c2', status: 'success', content: [image] })],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out).toStrictEqual({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: [{ type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=', ...expDetail }],
+      })
+    })
+
+    it.each([
+      { name: 'omits detail when unset', detail: undefined, expDetail: {} },
+      { name: 'sends detail when set', detail: 'low' as const, expDetail: { detail: 'low' } },
+    ])('$name on user message images', async ({ detail, expDetail }) => {
+      const image = new ImageBlock({
+        format: 'jpeg',
+        source: { bytes: new TextEncoder().encode('image') },
+        ...(detail && { detail }),
+      })
+      const req = await runOnce({}, [new Message({ role: 'user', content: [image] })])
+      expect(req.input[0].content).toStrictEqual([
+        { type: 'input_image', image_url: 'data:image/jpeg;base64,aW1hZ2U=', ...expDetail },
+      ])
+    })
+
     it('emits an array output with input_file when a tool result carries a document', async () => {
       const docBytes = new Uint8Array([5, 6, 7, 8])
       const messages = [

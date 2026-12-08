@@ -187,6 +187,7 @@ class ContextOffloader(Plugin):
       placeholder showing format and size
     - **Document**: stored in its native format (e.g., ``application/pdf``), replaced
       with a placeholder showing format, name, and size
+    - **Search result**: the whole tool result is left in context, so the model can cite it
     - **Unknown types**: passed through unchanged
 
     This operates proactively at tool execution time via ``AfterToolCallEvent``,
@@ -417,10 +418,16 @@ class ContextOffloader(Plugin):
                 were supplied, or line_range falls outside the content.
         """
         storage = self._storage_for_agent(tool_context.agent)
+        reference = reference.strip()
         try:
             content_bytes, content_type = await _retrieve_content(storage, reference)
         except KeyError as error:
-            raise ValueError(f"reference not found: {reference}") from error
+            # The placeholder lists each reference with a description, so a model can copy the decoration with it.
+            # Terminal only once it has passed the reference as listed.
+            raise ValueError(
+                f"reference not found: {reference}. Pass the reference exactly as the placeholder lists it. "
+                "If that is what you passed, the content is unavailable — do not retry."
+            ) from error
 
         # Refresh the eviction cycle so actively-retrieved content survives
         # eviction for unified Storage backends, matching InMemoryStorage.retrieve.
@@ -489,6 +496,11 @@ class ContextOffloader(Plugin):
         result = event.result
         content = result["content"]
         tool_use_id = event.tool_use["toolUseId"]
+
+        # Bedrock rejects a tool result that mixes search results with the preview's text block,
+        # and the model can only cite search results it sees.
+        if any("searchResult" in block for block in content):
+            return
 
         # Estimate token count by wrapping the tool result as a message for count_tokens
         tool_result_message: Message = {"role": "user", "content": [{"toolResult": result}]}

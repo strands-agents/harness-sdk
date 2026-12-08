@@ -14,6 +14,7 @@ from pydantic import BaseModel
 
 from ..hooks.events import AfterInvocationEvent
 from ..plugins.plugin import Plugin
+from ..types.citations import SearchResultBlock
 from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolSpec
@@ -43,6 +44,12 @@ def _heuristic_estimate_json(obj: Any) -> int:
         return math.ceil(len(json.dumps(obj)) / 2)
     except (TypeError, ValueError):
         return 0
+
+
+def _count_search_result_tokens(search_result: SearchResultBlock, count_text: Callable[[str], int]) -> int:
+    """Count tokens for the source, title, and text of a search result."""
+    texts = [search_result["source"], search_result["title"], *(block["text"] for block in search_result["content"])]
+    return sum(count_text(text) for text in texts)
 
 
 def _count_content_block_tokens(
@@ -79,6 +86,11 @@ def _count_content_block_tokens(
                 total += count_text(item["text"])
             if "json" in item:
                 total += count_json(item["json"])
+            if "searchResult" in item:
+                total += _count_search_result_tokens(item["searchResult"], count_text)
+
+    if "searchResult" in block:
+        total += _count_search_result_tokens(block["searchResult"], count_text)
 
     if "reasoningContent" in block:
         reasoning = block["reasoningContent"]

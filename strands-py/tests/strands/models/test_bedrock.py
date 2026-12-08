@@ -3438,31 +3438,51 @@ def test_format_request_drops_reasoning_the_model_rejects(bedrock_client, model_
     assert tru_content == exp_content
 
 
-def test_format_request_filters_image_content_blocks(model, model_id):
-    """Test that format_request filters extra fields from image content blocks."""
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "image": {
-                        "format": "png",
-                        "source": {"bytes": b"image_data"},
-                        "filename": "test.png",  # Extra field that should be filtered
-                        "metadata": {"size": 1024},  # Extra field that should be filtered
-                    }
-                },
-            ],
-        }
-    ]
+@pytest.mark.parametrize(
+    ("block_type", "block", "exp_block"),
+    [
+        (
+            "image",
+            {
+                "format": "png",
+                "source": {"bytes": b"image_data"},
+                "detail": "low",
+                "filename": "test.png",
+                "metadata": {"size": 1024},
+            },
+            {"format": "png", "source": {"bytes": b"image_data"}},
+        ),
+        (
+            "document",
+            {
+                "name": "test.pdf",
+                "source": {"bytes": b"pdf_data"},
+                "format": "pdf",
+                "extraField": "should be removed",
+                "metadata": {"pages": 10},
+            },
+            {"name": "test.pdf", "source": {"bytes": b"pdf_data"}, "format": "pdf"},
+        ),
+        (
+            "video",
+            {
+                "format": "mp4",
+                "source": {"bytes": b"video_data"},
+                "duration": 120,
+                "resolution": "1080p",
+            },
+            {"format": "mp4", "source": {"bytes": b"video_data"}},
+        ),
+    ],
+    ids=["image", "document", "video"],
+)
+def test_format_request_filters_media_content_blocks(model, model_id, block_type, block, exp_block):
+    """Test that format_request filters extra fields from image, document, and video content blocks."""
+    messages = [{"role": "user", "content": [{block_type: block}]}]
 
-    formatted_request = model.format_request(messages)
+    tru_block = model.format_request(messages)["messages"][0]["content"][0][block_type]
 
-    image_block = formatted_request["messages"][0]["content"][0]["image"]
-    expected = {"format": "png", "source": {"bytes": b"image_data"}}
-    assert image_block == expected
-    assert "filename" not in image_block
-    assert "metadata" not in image_block
+    assert tru_block == exp_block
 
 
 def test_format_request_image_s3_location_only(model, model_id):
@@ -3718,32 +3738,80 @@ def test_format_request_maps_3gp_video_formats(model, model_id, video_format):
     assert video_block == {"format": "three_gp", "source": {"bytes": b"video_data"}}
 
 
-def test_format_request_filters_document_content_blocks(model, model_id):
-    """Test that format_request filters extra fields from document content blocks."""
+@pytest.mark.parametrize("citations", [{"citations": {"enabled": True}}, {}], ids=["citations", "no_citations"])
+@pytest.mark.parametrize("in_tool_result", [False, True], ids=["message", "tool_result"])
+def test_format_request_filters_search_result_content_blocks(model, in_tool_result, citations):
+    search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days.", "extraField": "should be removed"}],
+            "metadata": {"score": 0.9},
+            **citations,
+        }
+    }
+    content = [{"toolResult": {"toolUseId": "t1", "content": [search_result]}}] if in_tool_result else [search_result]
+
+    tru_content = model.format_request([{"role": "user", "content": content}])["messages"][0]["content"]
+    exp_search_result = {
+        "searchResult": {
+            "source": "https://example.com/returns",
+            "title": "Returns",
+            "content": [{"text": "Opened items: 14 days."}],
+            **citations,
+        }
+    }
+    exp_content = (
+        [{"toolResult": {"toolUseId": "t1", "content": [exp_search_result]}}] if in_tool_result else [exp_search_result]
+    )
+    assert tru_content == exp_content
+
+
+def test_format_request_citations_content_sends_nonempty_sources(model):
+    """Search result citations keep the source Bedrock requires on replay (#5609); an empty source is not sent."""
     messages = [
+        {"role": "user", "content": [{"text": "Can I return an opened item?"}]},
         {
-            "role": "user",
+            "role": "assistant",
             "content": [
                 {
-                    "document": {
-                        "name": "test.pdf",
-                        "source": {"bytes": b"pdf_data"},
-                        "format": "pdf",
-                        "extraField": "should be removed",
-                        "metadata": {"pages": 10},
+                    "citationsContent": {
+                        "content": [{"text": "Yes, within 14 days."}],
+                        "citations": [
+                            {
+                                "location": {"searchResultLocation": {"searchResultIndex": 0, "start": 0, "end": 0}},
+                                "source": "https://example.com/returns",
+                                "sourceContent": [{"text": "Opened items: 14 days."}],
+                                "title": "Returns",
+                            },
+                            {
+                                "location": {"documentPage": {"documentIndex": 0, "start": 1, "end": 2}},
+                                "source": "",
+                                "sourceContent": [{"text": "Opened items: 14 days."}],
+                                "title": "Policy",
+                            },
+                        ],
                     }
-                },
+                }
             ],
-        }
+        },
     ]
 
-    formatted_request = model.format_request(messages)
-
-    document_block = formatted_request["messages"][0]["content"][0]["document"]
-    expected = {"name": "test.pdf", "source": {"bytes": b"pdf_data"}, "format": "pdf"}
-    assert document_block == expected
-    assert "extraField" not in document_block
-    assert "metadata" not in document_block
+    tru_citations = model.format_request(messages)["messages"][1]["content"][0]["citationsContent"]["citations"]
+    exp_citations = [
+        {
+            "location": {"searchResultLocation": {"searchResultIndex": 0, "start": 0, "end": 0}},
+            "source": "https://example.com/returns",
+            "sourceContent": [{"text": "Opened items: 14 days."}],
+            "title": "Returns",
+        },
+        {
+            "location": {"documentPage": {"documentIndex": 0, "start": 1, "end": 2}},
+            "sourceContent": [{"text": "Opened items: 14 days."}],
+            "title": "Policy",
+        },
+    ]
+    assert tru_citations == exp_citations
 
 
 def test_format_request_filters_nested_reasoning_content(model, model_id):
@@ -3765,33 +3833,6 @@ def test_format_request_filters_nested_reasoning_content(model, model_id):
     reasoning_text = formatted_request["messages"][0]["content"][0]["reasoningContent"]["reasoningText"]
 
     assert reasoning_text == {"text": "thinking...", "signature": "abc123"}
-
-
-def test_format_request_filters_video_content_blocks(model, model_id):
-    """Test that format_request filters extra fields from video content blocks."""
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "video": {
-                        "format": "mp4",
-                        "source": {"bytes": b"video_data"},
-                        "duration": 120,  # Extra field that should be filtered
-                        "resolution": "1080p",  # Extra field that should be filtered
-                    }
-                },
-            ],
-        }
-    ]
-
-    formatted_request = model.format_request(messages)
-
-    video_block = formatted_request["messages"][0]["content"][0]["video"]
-    expected = {"format": "mp4", "source": {"bytes": b"video_data"}}
-    assert video_block == expected
-    assert "duration" not in video_block
-    assert "resolution" not in video_block
 
 
 def test_format_request_filters_cache_point_content_blocks(model, model_id):
@@ -6584,6 +6625,7 @@ async def test_non_streaming_citations_with_missing_optional_fields(bedrock_clie
     assert "location" in citation
     # sourceContent should NOT be present since the source didn't have it
     assert "sourceContent" not in citation
+    assert "source" not in citation
 
 
 @pytest.mark.asyncio
@@ -6606,6 +6648,7 @@ async def test_non_streaming_citations_with_all_fields_present(bedrock_client, m
                                             "domain": "example.com",
                                         }
                                     },
+                                    "source": "https://example.com/shoes",
                                     "sourceContent": [{"text": "Nike is a leading brand"}],
                                 },
                             ],
@@ -6628,6 +6671,7 @@ async def test_non_streaming_citations_with_all_fields_present(bedrock_client, m
     citation = citation_deltas[0]["contentBlockDelta"]["delta"]["citation"]
     assert citation["title"] == "Top Shoe Brands"
     assert citation["location"] == {"web": {"url": "https://example.com/shoes", "domain": "example.com"}}
+    assert citation["source"] == "https://example.com/shoes"
     assert citation["sourceContent"] == [{"text": "Nike is a leading brand"}]
 
 

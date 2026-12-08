@@ -47,7 +47,7 @@ from ..types._events import (
     TypedEvent,
 )
 from ..types.agent import Limits
-from ..types.content import Message, Messages, split_system_prompt
+from ..types.content import Message, Messages, _ensure_tracking_id, split_system_prompt
 from ..types.event_loop import Metrics, Usage
 from ..types.exceptions import (
     ContextWindowOverflowException,
@@ -73,18 +73,29 @@ INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
 _MAX_EMPTY_TOOL_USE_RETRIES = 2
 
+# Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
+_REFUSAL_STOP_REASONS: frozenset[str] = frozenset({"content_filtered", "refusal"})
+
+_REFUSED_OUTPUT_PLACEHOLDER = (
+    "[This response was stopped by a safety filter (stop reason: {stop_reason}). "
+    "Its partial output was removed from the conversation.]"
+)
+
 
 def _has_tool_use_in_latest_message(messages: "Messages") -> bool:
-    """Check if the latest message contains any ToolUse content blocks.
+    """Check if the latest message is an assistant message containing any ToolUse content blocks.
 
     Args:
         messages: List of messages in the conversation.
 
     Returns:
-        True if the latest message contains at least one ToolUse content block, False otherwise.
+        True if the latest message has role ``"assistant"`` and contains at least one ToolUse content block,
+        False otherwise.
     """
     if len(messages) > 0:
         latest_message = messages[-1]
+        if latest_message.get("role") != "assistant":
+            return False
         content_blocks = latest_message.get("content", [])
 
         for content_block in content_blocks:
@@ -873,7 +884,9 @@ async def _handle_model_execution(
         stream_trace.end()
 
         # Add the response message to the conversation
-        await agent._append_messages(message, invocation_context=invocation_context)
+        await agent._append_messages(
+            _without_refused_output(message, stop_reason), invocation_context=invocation_context
+        )
 
         # Update metrics
         agent.event_loop_metrics.update_usage(usage)
@@ -884,6 +897,18 @@ async def _handle_model_execution(
         logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
         logger.debug("event loop cycle failed", exc_info=True)
         raise EventLoopException(e, invocation_state["request_state"]) from e
+
+
+def _without_refused_output(message: Message, stop_reason: StopReason) -> Message:
+    # A refused response must not be replayed: the partial output re-triggers the classifier on
+    # every later turn. Keep a placeholder so the history still alternates user and assistant.
+    if stop_reason not in _REFUSAL_STOP_REASONS:
+        return message
+    return {
+        "role": "assistant",
+        "content": [{"text": _REFUSED_OUTPUT_PLACEHOLDER.format(stop_reason=stop_reason)}],
+        "tracking_id": _ensure_tracking_id(message),
+    }
 
 
 def _structured_output_request(ctx: InvokeModelContext) -> "tuple[list[ToolSpec], type[BaseModel] | None]":
