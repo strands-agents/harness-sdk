@@ -7,6 +7,7 @@ import { acceptsMimeType, lookupModelInfo } from '../model-info.js'
 import { ModelProxy } from '../model-proxy.js'
 import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../../errors.js'
 import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
+import { thinkingHistory } from '../../__fixtures__/message-helpers.js'
 import {
   Message,
   TextBlock,
@@ -148,6 +149,14 @@ describe('AnthropicModel', () => {
 
     it('does not warn when maxTokens is pinned through modelInfo', () => {
       new AnthropicModel({ apiKey: 'sk-ant-test', modelInfo: { limits: { maxOutputTokens: 2_000 } } })
+      expect(warnOnce).not.toHaveBeenCalledWith(
+        expect.objectContaining({ warn: expect.any(Function) }),
+        expect.stringContaining('using default maxTokens')
+      )
+    })
+
+    it('does not warn when maxTokens is set through params', () => {
+      new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-unknown-9', params: { max_tokens: 1000 } })
       expect(warnOnce).not.toHaveBeenCalledWith(
         expect.objectContaining({ warn: expect.any(Function) }),
         expect.stringContaining('using default maxTokens')
@@ -307,6 +316,21 @@ describe('AnthropicModel', () => {
 
       expect(model.getConfig().maxTokens).toBe(32_000)
       expect(model.modelInfo.limits?.maxOutputTokens).toBe(32_000)
+    })
+
+    it('treats a null params.max_tokens as unset', () => {
+      const model = new AnthropicModel({
+        apiKey: 'sk-ant-test',
+        modelId: 'claude-sonnet-4-6',
+        params: { max_tokens: null },
+      })
+      expect(model.getConfig().maxTokens).toBe(128_000)
+    })
+
+    it('reports params.max_tokens added through updateConfig', () => {
+      const model = new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-sonnet-4-6' })
+      model.updateConfig({ params: { max_tokens: 1000 } })
+      expect(model.getConfig().maxTokens).toBe(1000)
     })
 
     it('defaults maxTokens to an info override of the output ceiling', () => {
@@ -761,7 +785,7 @@ describe('AnthropicModel', () => {
       '400 messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.'
     const bindingError = Object.assign(new Error(bindingMessage), { status: 400 })
     const dropBlockThinking = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } }
-    const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+    const messages = thinkingHistory('sig')
     const forced = {
       toolSpecs: [
         { name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const, properties: {} } },
@@ -806,6 +830,13 @@ describe('AnthropicModel', () => {
 
       expect(stream).toHaveBeenCalledTimes(3)
       expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: dropBlockThinking }), expectedOptions)
+
+      // A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
+      await collectIterator(provider.stream(thinkingHistory('other-sig')))
+
+      expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: { type: 'adaptive' } }), {
+        headers: { 'anthropic-beta': 'other-beta' },
+      })
       warnSpy.mockRestore()
     })
 
@@ -878,11 +909,16 @@ describe('AnthropicModel', () => {
         params: { thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'error' } } },
       },
       { name: 'a forced tool and no thinking config', params: undefined, options: forced },
-    ])('re-throws the binding error with $name', async ({ params, options }) => {
+      {
+        name: 'no replayed thinking block',
+        params: { thinking: { type: 'adaptive' } },
+        history: [new Message({ role: 'user', content: [new TextBlock('Hi')] })],
+      },
+    ])('re-throws the binding error with $name', async ({ params, options, history }) => {
       const { stream, client } = createRejectingOnceClient()
       const provider = new AnthropicModel({ client, modelId: 'm1', ...(params && { params }) })
 
-      await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(
+      await expect(collectIterator(provider.stream(history ?? messages, options))).rejects.toThrow(
         'bound to a different conversation'
       )
       expect(stream).toHaveBeenCalledOnce()
@@ -919,6 +955,32 @@ describe('AnthropicModel', () => {
       await collectIterator(provider.stream(messages))
 
       expect((stream.mock.calls.at(-1) as unknown[])[0]).not.toHaveProperty('thinking')
+    })
+
+    it('keeps drop_block on when the retry fails after streaming', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      let calls = 0
+      const stream = vi.fn(() =>
+        (async function* () {
+          calls += 1
+          if (calls === 1) throw bindingError
+          yield { type: 'message_start', message: { role: 'assistant', usage: {} } }
+          if (calls === 2) throw new Error('connection reset')
+        })()
+      )
+      const provider = new AnthropicModel({
+        client: { messages: { stream } } as unknown as Anthropic,
+        modelId: 'm1',
+        params: { thinking: { type: 'adaptive' } },
+      })
+
+      await expect(collectIterator(provider.stream(messages))).rejects.toThrow('connection reset')
+      await collectIterator(provider.stream(messages))
+
+      expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: dropBlockThinking }), {
+        headers: { 'anthropic-beta': 'thinking-binding-controls-2026-08-01' },
+      })
+      warnSpy.mockRestore()
     })
 
     it('re-throws the binding message on a non-400 error', async () => {
@@ -1050,7 +1112,7 @@ describe('AnthropicModel', () => {
       const { stream, client } = createRejectingClient(bindingError, forcedRejection)
       const provider = new AnthropicModel({ client, modelId: 'm1', params: { thinking: { type: 'adaptive' } } })
 
-      await collectIterator(provider.stream(messages, structuredOutputOptions))
+      await collectIterator(provider.stream(thinkingHistory('sig'), structuredOutputOptions))
 
       expect(
         sentRequests(stream).map((request) => [mechanismOf(request), 'block_binding' in (request.thinking ?? {})])
@@ -1122,6 +1184,35 @@ describe('AnthropicModel', () => {
         messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
         stream: true,
       })
+    })
+
+    it('uses params.max_tokens when the model info has no output limit', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({
+        modelId: 'claude-unknown-9',
+        params: { max_tokens: 1000 },
+        client: mockClient,
+      })
+
+      await collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(provider.getConfig().maxTokens).toBe(1000)
+      expect(captured.request.max_tokens).toBe(1000)
+    })
+
+    it.each([{}, { maxTokens: 500 }])('getConfig reports params.max_tokens, the value sent (%o)', async (config) => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({
+        modelId: 'claude-sonnet-4-6',
+        params: { max_tokens: 1000 },
+        client: mockClient,
+        ...config,
+      })
+
+      await collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(provider.getConfig().maxTokens).toBe(1000)
+      expect(captured.request.max_tokens).toBe(1000)
     })
 
     it('never sends the durable message id to the provider', async () => {
@@ -3827,6 +3918,37 @@ describe('AnthropicModel server-side summary', () => {
     })
     expect(captured.options).toEqual({ headers: { 'anthropic-beta': 'compact-2026-09-04' } })
     expect(result).toEqual({ content: [storedCompaction('the summary', 's1')] })
+  })
+
+  it('drops stale thinking in the compaction request after a binding error', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const { captured, client } = compactionClient({
+      stop_reason: 'compaction',
+      content: [{ type: 'compaction', content: 'the summary' }],
+    })
+    const bindingError = Object.assign(new Error('400 The block is bound to a different conversation.'), {
+      status: 400,
+    })
+    let calls = 0
+    client.messages.stream = vi.fn(() =>
+      (async function* () {
+        calls += 1
+        if (calls === 1) throw bindingError
+        yield { type: 'message_start', message: { role: 'assistant', usage: {} } }
+      })()
+    ) as unknown as Anthropic['messages']['stream']
+    const model = compactionModel(client)
+    const history = thinkingHistory('sig')
+
+    await collectIterator(model.stream(history))
+    await model.summarize(history)
+
+    expect(captured.request.thinking).toStrictEqual({
+      type: 'adaptive',
+      block_binding: { prefix_mismatch_behavior: 'drop_block' },
+    })
+    expect(captured.options.headers['anthropic-beta']).toContain('thinking-binding-controls-2026-08-01')
+    warnSpy.mockRestore()
   })
 
   it.each([

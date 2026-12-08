@@ -11,7 +11,7 @@ import { isNode } from '../../__fixtures__/environment.js'
 import { Agent } from '../../agent/agent.js'
 import { BedrockModel } from '../bedrock.js'
 import type { BedrockModelOptions } from '../bedrock.js'
-import { ContextWindowOverflowError, ModelThrottledError } from '../../errors.js'
+import { ContextWindowOverflowError, ModelNetworkError, ModelThrottledError } from '../../errors.js'
 import {
   Message,
   ReasoningBlock,
@@ -27,7 +27,7 @@ import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../../types/m
 import { CitationsBlock } from '../../types/citations.js'
 import type { StreamOptions } from '../model.js'
 import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
-import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+import { anyTrackingId, thinkingHistory } from '../../__fixtures__/message-helpers.js'
 import { NOOP_TOOL_SPEC } from '../../tools/noop-tool.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { logger } from '../../logging/logger.js'
@@ -2055,7 +2055,7 @@ describe('BedrockModel', () => {
         mockRejections(forcedRejection, bindingError)
         const provider = new BedrockModel({ modelId: 'm1', additionalRequestFields: { thinking } })
 
-        await collectIterator(provider.stream(messages, structuredOutputOptions))
+        await collectIterator(provider.stream(thinkingHistory('sig'), structuredOutputOptions))
 
         expect(
           sentRequests().map((request) => [mechanismOf(request), request.additionalModelRequestFields])
@@ -2119,7 +2119,7 @@ describe('BedrockModel', () => {
         thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
         anthropic_beta: ['other-beta', 'thinking-binding-controls-2026-08-01'],
       }
-      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+      const messages = thinkingHistory('sig')
       const forced = {
         toolSpecs: [
           { name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const, properties: {} } },
@@ -2159,6 +2159,11 @@ describe('BedrockModel', () => {
 
         expect(mockSend).toHaveBeenCalledTimes(3)
         expect(sentFields(command).at(-1)).toStrictEqual(dropBlockFields)
+
+        // A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
+        await collectIterator(provider.stream(thinkingHistory('other-sig')))
+
+        expect(sentFields(command).at(-1)).toStrictEqual({ thinking, anthropic_beta: ['other-beta'] })
         warnSpy.mockRestore()
       })
 
@@ -2168,12 +2173,17 @@ describe('BedrockModel', () => {
           fields: { thinking: { ...thinking, block_binding: { prefix_mismatch_behavior: 'error' } } },
         },
         { name: 'a forced tool and no thinking config', fields: undefined, options: forced },
-      ])('re-throws the binding error with $name', async ({ fields, options }) => {
+        {
+          name: 'no replayed thinking block',
+          fields: { thinking },
+          history: [new Message({ role: 'user', content: [new TextBlock('Hello')] })],
+        },
+      ])('re-throws the binding error with $name', async ({ fields, options, history }) => {
         const mockSend = vi.fn().mockRejectedValue(bindingError)
         mockBedrockClientImplementation({ send: mockSend })
         const provider = new BedrockModel({ modelId: 'm1', ...(fields && { additionalRequestFields: fields }) })
 
-        await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(
+        await expect(collectIterator(provider.stream(history ?? messages, options))).rejects.toThrow(
           'bound to a different conversation'
         )
         expect(mockSend).toHaveBeenCalledOnce()
@@ -2738,6 +2748,194 @@ describe('BedrockModel', () => {
             // consume stream
           }
         }).rejects.toThrow('Request was throttled by the model provider')
+      })
+
+      it.each([
+        {
+          label: 'ThrottlingException with HTTP 429 metadata',
+          error: Object.assign(new Error('Too many tokens, please wait before trying again.'), {
+            name: 'ThrottlingException',
+            $metadata: { httpStatusCode: 429 },
+          }),
+        },
+        {
+          label: 'HTTP 429 metadata without ThrottlingException name',
+          error: Object.assign(new Error('Rate limit exceeded'), {
+            name: 'BedrockRuntimeServiceException',
+            $metadata: { httpStatusCode: 429 },
+          }),
+        },
+        {
+          label: 'TooManyRequestsException',
+          error: Object.assign(new Error('Too many requests'), {
+            name: 'TooManyRequestsException',
+          }),
+        },
+        {
+          label: 'throttling retryable trait',
+          error: Object.assign(new Error('Slow down'), {
+            name: 'ServiceException',
+            $retryable: { throttling: true },
+          }),
+        },
+      ])('maps request-level $label to ModelThrottledError on stream and streamAggregated', async ({ error }) => {
+        const mockSend = vi.fn().mockRejectedValue(error)
+        mockBedrockClientImplementation({ send: mockSend })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const streamError = await collectIterator(provider.stream(messages)).catch((caught: unknown) => caught)
+        expect(streamError).toBeInstanceOf(ModelThrottledError)
+        expect((streamError as ModelThrottledError).message).toBe(error.message)
+        expect((streamError as ModelThrottledError).cause).toBe(error)
+
+        const aggregatedError = await collectGenerator(provider.streamAggregated(messages)).catch(
+          (caught: unknown) => caught
+        )
+        expect(aggregatedError).toBeInstanceOf(ModelThrottledError)
+        expect((aggregatedError as ModelThrottledError).message).toBe(error.message)
+        expect((aggregatedError as ModelThrottledError).cause).toBe(error)
+      })
+
+      it('maps request-level ThrottlingException in non-streaming mode to ModelThrottledError', async () => {
+        const throttlingError = Object.assign(new Error('Too many tokens, please wait before trying again.'), {
+          name: 'ThrottlingException',
+          $metadata: { httpStatusCode: 429 },
+        })
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(throttlingError) })
+
+        const provider = new BedrockModel({ stream: false })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const caught = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+        expect(caught).toBeInstanceOf(ModelThrottledError)
+        expect((caught as ModelThrottledError).cause).toBe(throttlingError)
+      })
+    })
+
+    describe('network errors', () => {
+      it.each([
+        {
+          label: 'TimeoutError with ECONNRESET',
+          error: Object.assign(new Error('socket hang up'), { name: 'TimeoutError', code: 'ECONNRESET' }),
+        },
+        {
+          label: 'ECONNRESET socket error',
+          error: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+        },
+        {
+          label: 'nested cause with ECONNREFUSED',
+          error: new Error('request failed', {
+            cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+          }),
+        },
+        {
+          label: 'nested undici transport code',
+          error: new Error('fetch failed', {
+            cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+          }),
+        },
+        {
+          label: 'HTTP/2 stream reset',
+          error: Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), {
+            code: 'ERR_HTTP2_STREAM_ERROR',
+          }),
+        },
+        {
+          label: 'HTTP/2 session closed',
+          error: Object.assign(new Error('Session closed with error code 2'), { code: 'ERR_HTTP2_SESSION_ERROR' }),
+        },
+        {
+          label: 'HTTP/2 GOAWAY',
+          error: Object.assign(new Error('New streams cannot be created after receiving a GOAWAY'), {
+            code: 'ERR_HTTP2_GOAWAY_SESSION',
+          }),
+        },
+        {
+          label: 'HTTP/2 pending stream canceled by a connect failure',
+          error: Object.assign(new Error('The pending stream has been canceled (caused by: connect ECONNREFUSED)'), {
+            code: 'ERR_HTTP2_STREAM_CANCEL',
+            cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+          }),
+        },
+        {
+          label: 'fetch TypeError',
+          error: new TypeError('Failed to fetch'),
+        },
+        {
+          label: 'NetworkingError',
+          error: Object.assign(new Error('connect ETIMEDOUT'), { name: 'NetworkingError' }),
+        },
+      ])('maps $label to ModelNetworkError on stream and streamAggregated', async ({ error }) => {
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(error) })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const streamError = await collectIterator(provider.stream(messages)).catch((caught: unknown) => caught)
+        expect(streamError).toBeInstanceOf(ModelNetworkError)
+        expect((streamError as ModelNetworkError).message).toBe(error.message)
+        expect((streamError as ModelNetworkError).cause).toBe(error)
+
+        const aggregatedError = await collectGenerator(provider.streamAggregated(messages)).catch(
+          (caught: unknown) => caught
+        )
+        expect(aggregatedError).toBeInstanceOf(ModelNetworkError)
+        expect((aggregatedError as ModelNetworkError).message).toBe(error.message)
+        expect((aggregatedError as ModelNetworkError).cause).toBe(error)
+      })
+
+      it('maps mid-stream connection failure to ModelNetworkError', async () => {
+        const disconnectError = Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), {
+          code: 'ERR_HTTP2_STREAM_ERROR',
+        })
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          throw disconnectError
+        })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const caught = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+        expect(caught).toBeInstanceOf(ModelNetworkError)
+        expect((caught as ModelNetworkError).cause).toBe(disconnectError)
+      })
+
+      it.each([
+        {
+          label: 'ValidationException',
+          error: new ValidationException({ message: 'Invalid parameter', $metadata: { httpStatusCode: 400 } }),
+        },
+        {
+          label: 'AccessDeniedException',
+          error: Object.assign(new Error('Access denied'), {
+            name: 'AccessDeniedException',
+            $metadata: { httpStatusCode: 403 },
+          }),
+        },
+        {
+          label: 'AbortError',
+          error: Object.assign(new Error('Request aborted'), { name: 'AbortError' }),
+        },
+        {
+          label: 'AbortError caused by AbortSignal.timeout',
+          error: Object.assign(new Error('Request aborted'), {
+            name: 'AbortError',
+            cause: new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+          }),
+        },
+      ])('does not misclassify $label as ModelThrottledError or ModelNetworkError', async ({ error }) => {
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(error) })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const caught = await collectIterator(provider.stream(messages)).catch((thrown: unknown) => thrown)
+        expect(caught).toBe(error)
+        expect(caught).not.toBeInstanceOf(ModelThrottledError)
+        expect(caught).not.toBeInstanceOf(ModelNetworkError)
       })
     })
   })
@@ -5582,6 +5780,30 @@ describe('BedrockModel', () => {
         new Message({
           role: 'user',
           content: [new ImageBlock({ format: 'png', source: { bytes: imageBytes } })],
+        }),
+      ]
+
+      collectIterator(provider.stream(messages))
+
+      expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          messages: [
+            {
+              role: 'user',
+              content: [{ image: { format: 'png', source: { bytes: imageBytes } } }],
+            },
+          ],
+        })
+      )
+    })
+
+    it('does not send image detail to Bedrock', async () => {
+      const provider = new BedrockModel()
+      const imageBytes = new Uint8Array([1, 2, 3])
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ImageBlock({ format: 'png', source: { bytes: imageBytes }, detail: 'low' })],
         }),
       ]
 

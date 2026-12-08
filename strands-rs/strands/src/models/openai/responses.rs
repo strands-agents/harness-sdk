@@ -481,7 +481,11 @@ fn assistant_history(content_items: &[JsonValue]) -> Option<JsonValue> {
 
 fn format_image_input(image: &ImageBlock) -> Option<JsonValue> {
     let url = image_data_url(image)?;
-    Some(json!({"type": "input_image", "image_url": url}))
+    let mut input_image = json!({"type": "input_image", "image_url": url});
+    if let Some(detail) = image.detail {
+        input_image["detail"] = json!(detail);
+    }
+    Some(input_image)
 }
 
 fn input_file(document: &DocumentBlock, bytes: &[u8]) -> JsonValue {
@@ -521,9 +525,9 @@ fn format_tool_result_output(result: &ToolResultBlock) -> JsonValue {
                 texts.push(text);
             }
             ToolResultContent::Image(image) => {
-                if let Some(url) = image_data_url(image) {
+                if let Some(input_image) = format_image_input(image) {
                     has_media = true;
-                    parts.push(json!({"type": "input_image", "image_url": url}));
+                    parts.push(input_image);
                 }
             }
             ToolResultContent::Document(document) => match &document.source {

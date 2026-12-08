@@ -7,8 +7,8 @@ use crate::models::CacheKey;
 use crate::state_store::StateStore;
 use crate::types::{
     AgentMetadata, Citation, CitationGeneratedContent, CitationSourceContent, CitationsBlock, ContentBlock,
-    DocumentBlock, DocumentCharLocation, DocumentFormat, DocumentSource, ImageBlock, ImageFormat, ImageSource, Role,
-    ToolChoice, ToolResultBlock, ToolSpec, ToolUseBlock, UnknownBlock,
+    DocumentBlock, DocumentCharLocation, DocumentFormat, DocumentSource, ImageBlock, ImageDetail, ImageFormat,
+    ImageSource, Role, ToolChoice, ToolResultBlock, ToolSpec, ToolUseBlock, UnknownBlock,
 };
 
 fn created(id: &str) -> JsonValue {
@@ -463,6 +463,38 @@ mod request_formatting {
         ])
         .await;
         assert_eq!(find(&body, "function_call_output")["output"], "[ERROR] boom");
+    }
+
+    #[tokio::test]
+    async fn formats_image_block_with_detail_in_user_message() {
+        let image =
+            ImageBlock::new(ImageFormat::Jpg, ImageSource::Bytes(b"image".to_vec())).with_detail(ImageDetail::Low);
+        let body = run_messages(vec![user(vec![image.into()])]).await;
+        assert_eq!(
+            body["input"][0]["content"][0],
+            json!({"type": "input_image", "image_url": "data:image/jpeg;base64,aW1hZ2U=", "detail": "low"})
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_image_detail_in_tool_result_output_only_when_set() {
+        let unset = png(b"image");
+        let high = png(b"image").with_detail(ImageDetail::High);
+        let cases = [
+            (
+                unset,
+                json!({"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U="}),
+            ),
+            (
+                high,
+                json!({"type": "input_image", "image_url": "data:image/png;base64,aW1hZ2U=", "detail": "high"}),
+            ),
+        ];
+        for (image, expected) in cases {
+            let result = ToolResultBlock::success("c2", vec![image.into()]);
+            let body = run_messages(vec![Message::user("fetch"), user(vec![result.into()])]).await;
+            assert_eq!(find(&body, "function_call_output")["output"], json!([expected]));
+        }
     }
 
     #[tokio::test]
