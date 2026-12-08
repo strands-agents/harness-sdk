@@ -5,11 +5,36 @@
  * focused.
  */
 import MobileMenuToggle from 'virtual:starlight/components/MobileMenuToggle'
+import AnnouncementBanner from '../AnnouncementBanner.astro'
+import { currentProduct } from '../../util/current-product'
 
 const { hasSidebar } = Astro.locals.starlightRoute
+
+// Product accent for the docs chrome (styled in custom.css). Labs is not a
+// product; the path check mirrors the /labs slug in Sidebar.astro.
+const accent =
+  currentProduct(Astro.url.pathname)?.accent ??
+  (Astro.url.pathname.includes('/docs/labs') ? 'blue' : undefined)
 ---
 
-<div class="page sl-flex">
+<div class="page sl-flex" data-accent={accent}>
+  <AnnouncementBanner />
+  {/* Inline so the header is placed under the banner before first paint. */}
+  <script is:inline>
+    {
+      const banner = document.querySelector('.page > .announcement')
+      const sync = () => {
+        const offset = Math.max(0, banner.getBoundingClientRect().bottom)
+        document.documentElement.style.setProperty('--announcement-offset', `${offset}px`)
+        document.documentElement.toggleAttribute('data-announcement', offset > 0)
+      }
+      if (banner) {
+        sync()
+        addEventListener('scroll', sync, { passive: true })
+        new ResizeObserver(sync).observe(banner)
+      }
+    }
+  </script>
   <header class="header"><slot name="header" /></header>
   {hasSidebar && (
     <nav class="sidebar print:hidden" aria-label={Astro.locals.t('sidebarNav.accessibleLabel')}>
@@ -31,13 +56,19 @@ const { hasSidebar } = Astro.locals.starlightRoute
       min-height: 100vh;
     }
 
+    /* Above the right sidebar, which is fixed from the top of the viewport. */
+    .page > :global(.announcement) {
+      position: relative;
+      z-index: var(--sl-z-index-navbar);
+    }
+
     .header {
       z-index: var(--sl-z-index-navbar);
       position: fixed;
       inset-inline-start: 0;
-      inset-block-start: 0;
+      inset-block-start: var(--announcement-offset, 0px);
       width: 100%;
-      height: var(--sl-nav-height);
+      height: calc(var(--sl-nav-height) - var(--announcement-offset, 0px));
       border-bottom: 1px solid var(--sl-color-hairline-shade);
       padding: var(--sl-nav-pad-y) var(--sl-nav-pad-x);
       padding-inline-end: var(--sl-nav-pad-x);
@@ -81,7 +112,7 @@ const { hasSidebar } = Astro.locals.starlightRoute
     }
 
     .main-frame {
-      padding-top: calc(var(--sl-nav-height) + var(--sl-mobile-toc-height));
+      padding-top: calc(var(--sl-nav-height) - var(--announcement-offset, 0px) + var(--sl-mobile-toc-height));
       padding-inline-start: var(--sl-content-inline-start);
       flex: 1;
     }

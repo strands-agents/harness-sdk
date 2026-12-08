@@ -242,6 +242,7 @@ def test_config_builtin_tools_mapping_normalizes_bare_web_fetch():
 @pytest.mark.parametrize(
     ("name", "setting", "expected"),
     [
+        ("read", {"media": False}, {"media": False}),
         ("shell", {"description": "Run things"}, {"description": "Run things"}),
         ("web_fetch", {"model": "openai/gpt-5-mini"}, {"model": "openai/gpt-5-mini"}),
         (
@@ -259,13 +260,22 @@ def test_config_builtin_tools_object_translates_to_snake_case_kwarg(name, settin
     assert harness_agent_kwargs_from_config(config, tmp_path)["builtin_tools"] == {name: expected}
 
 
+@pytest.mark.parametrize("name", sorted(_BUILTIN_TOOL_CONFIGS))
+def test_every_builtin_with_a_config_accepts_an_object_in_the_portable_config(name, tmp_path):
+    """A built-in that defines a config class takes an object, so the map can't fall back to `bool` for it."""
+    config = define_harness_agent_config({"builtinTools": {name: {}}})
+    assert config["builtinTools"] == {name: {}}
+    assert harness_agent_kwargs_from_config(config, tmp_path)["builtin_tools"] == {name: {}}
+
+
 @pytest.mark.parametrize(
     ("value", "message"),
     [
         (["nope"], "builtinTools"),
         (["read", "read"], "builtinTools: List items should be unique"),
         ({"nope": True}, "builtinTools.nope: Extra inputs are not permitted"),
-        ({"read": {"model": "x"}}, "builtinTools.read: Input should be a valid boolean"),
+        ({"read": {"model": "x"}}, "builtinTools.read.model: Extra inputs are not permitted"),
+        ({"read": {"media": "yes"}}, "builtinTools.read.media: Input should be a valid boolean"),
         ({"shell": {"model": "x"}}, "builtinTools.shell.model: Extra inputs are not permitted"),
         ({"shell": {"description": ""}}, "builtinTools.shell.description: Input should be a non-empty string"),
         ({"shell": {"description": None}}, "builtinTools.shell.description: Input should be a valid string"),
@@ -300,7 +310,13 @@ def test_config_rejects_malformed_builtin_tools(value, message):
 
 @pytest.mark.parametrize(
     ("value", "expected"),
-    [("auto", "auto"), ("agentic", "agentic"), ("off", False), (False, False), ({"stash": False}, {"stash": False})],
+    [
+        ("auto", "auto"),
+        ("agentic", "agentic"),
+        ("off", False),
+        (False, False),
+        ({"archive": False}, {"archive": False}),
+    ],
 )
 def test_config_context_manager_passes_through_and_maps_off(value, expected, tmp_path):
     assert normalize_harness_agent_config({"contextManager": value})["contextManager"] == expected
@@ -315,7 +331,7 @@ def test_config_context_manager_passes_through_and_maps_off(value, expected, tmp
         ("turbo", "contextManager: Input should be 'auto', 'agentic' or 'off'"),
         (3, "contextManager: Input should be one of 'auto', 'agentic', 'off'; false; or a config object"),
         (0, "contextManager: Input should be one of"),
-        ({"stash": float("nan")}, "contextManager.stash: Input should be a finite number"),
+        ({"archive": float("nan")}, "contextManager.archive: Input should be a finite number"),
     ],
 )
 def test_config_rejects_malformed_context_manager(value, message):
@@ -505,13 +521,19 @@ def test_config_does_not_add_flat_siblings_to_the_import_path(tmp_path):
     assert sys.path == original_path
 
 
+# Expectations are joined onto the resolved project root the way the config loader does, so they
+# also hold on Windows, where ``Path("/project").resolve()`` carries the current drive and a
+# drive-less ``/policies/...`` is anchored to that drive rather than left alone.
+_PROJECT_ROOT = Path("/project").resolve()
+
+
 @pytest.mark.parametrize(
     ("value", "expected"),
     [
-        ("./policy.cedar", "/project/policy.cedar"),
-        ("policies/policy.cedar", "/project/policies/policy.cedar"),
-        ("  ./policy.cedar  ", "/project/policy.cedar"),
-        ("/policies/policy.cedar", "/policies/policy.cedar"),
+        ("./policy.cedar", str(_PROJECT_ROOT / "policy.cedar")),
+        ("policies/policy.cedar", str(_PROJECT_ROOT / "policies/policy.cedar")),
+        ("  ./policy.cedar  ", str(_PROJECT_ROOT / "policy.cedar")),
+        ("/policies/policy.cedar", str(_PROJECT_ROOT / "/policies/policy.cedar")),
         ("~/policy.cedar", str(Path.home() / "policy.cedar")),
         ("ask", "ask"),
         ("  Require approval for writes.  ", "  Require approval for writes.  "),
