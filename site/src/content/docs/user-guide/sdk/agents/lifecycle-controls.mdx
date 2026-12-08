@@ -121,7 +121,11 @@ what to do next. Read it from
   application-initiated stop. The incomplete assembled model message is omitted from the result and history. Streamed
   deltas already delivered to your consumer remain visible.
 - <Syntax py="content_filtered" ts="contentFiltered" rs="StopReason::ContentFiltered" /> or
-  <Syntax py="guardrail_intervened" ts="guardrailIntervened" rs="StopReason::GuardrailIntervened" />: apply your
+  <Syntax py="refusal" ts="refusal" rs="StopReason::Refusal" />: a safety filter stopped the model response. Apply
+  your application's policy rather than retrying blindly. The partial model message stays in
+  <Syntax py="result.message" ts="result.lastMessage" rs="result.last_message()" />. History stores a placeholder
+  message with the same tracking ID instead, so later requests do not send the partial output again.
+- <Syntax py="guardrail_intervened" ts="guardrailIntervened" rs="StopReason::GuardrailIntervened" />: apply your
   application's policy rather than retrying blindly.
 - <Syntax py="interrupt" ts="interrupt" rs="StopReason::Interrupt" />: collect the requested human input and resume the
   agent. See [Interrupts](../interrupts.md).

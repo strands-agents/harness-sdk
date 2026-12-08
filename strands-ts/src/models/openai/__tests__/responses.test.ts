@@ -12,6 +12,7 @@ import {
   TextBlock,
   ToolUseBlock,
   ToolResultBlock,
+  JsonBlock,
   OffloadedBlock,
   ReasoningBlock,
   UnknownBlock,
@@ -465,6 +466,25 @@ describe("OpenAIModel (api: 'responses')", () => {
       expect(out.output).toBe('[ERROR] boom')
     })
 
+    it('serializes JSON tool result content into the output string', async () => {
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('x')] }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 't1',
+              status: 'success',
+              content: [new TextBlock('4'), new JsonBlock({ json: ['4'] })],
+            }),
+          ],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out).toEqual({ type: 'function_call_output', call_id: 't1', output: '4\n["4"]' })
+    })
+
     it('emits an array output with input_image when a tool result carries image bytes', async () => {
       const imageBytes = new Uint8Array([1, 2, 3, 4])
       const messages = [
@@ -489,6 +509,45 @@ describe("OpenAIModel (api: 'responses')", () => {
       expect(out.output).toEqual([
         { type: 'input_text', text: 'here is the image' },
         { type: 'input_image', image_url: expect.stringMatching(/^data:image\/png;base64,/) },
+      ])
+    })
+
+    it.each([
+      { name: 'omits detail when unset', detail: undefined, expDetail: {} },
+      { name: 'sends detail when set', detail: 'high' as const, expDetail: { detail: 'high' } },
+    ])('$name on tool result images', async ({ detail, expDetail }) => {
+      const image = new ImageBlock({
+        format: 'png',
+        source: { bytes: new TextEncoder().encode('image') },
+        ...(detail && { detail }),
+      })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 'c2', status: 'success', content: [image] })],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out).toStrictEqual({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: [{ type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=', ...expDetail }],
+      })
+    })
+
+    it.each([
+      { name: 'omits detail when unset', detail: undefined, expDetail: {} },
+      { name: 'sends detail when set', detail: 'low' as const, expDetail: { detail: 'low' } },
+    ])('$name on user message images', async ({ detail, expDetail }) => {
+      const image = new ImageBlock({
+        format: 'jpeg',
+        source: { bytes: new TextEncoder().encode('image') },
+        ...(detail && { detail }),
+      })
+      const req = await runOnce({}, [new Message({ role: 'user', content: [image] })])
+      expect(req.input[0].content).toStrictEqual([
+        { type: 'input_image', image_url: 'data:image/jpeg;base64,aW1hZ2U=', ...expDetail },
       ])
     })
 

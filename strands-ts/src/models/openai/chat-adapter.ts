@@ -426,7 +426,7 @@ function formatImageContentPart(
 ): OpenAI.Chat.Completions.ChatCompletionContentPartImage | undefined {
   const url = formatImageDataUrl(imageBlock)
   if (!url) return undefined
-  return { type: 'image_url', image_url: { url } }
+  return { type: 'image_url', image_url: { url, ...(imageBlock.detail && { detail: imageBlock.detail }) } }
 }
 
 function splitToolResultMedia(

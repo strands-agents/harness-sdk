@@ -500,6 +500,30 @@ text and by two for JSON. It does not call OpenAI's native token counting API.
 </Tab>
 </Tabs>
 
+### Image detail
+
+<Tabs>
+<Tab label="Python">
+
+Set `detail` (`low`, `high`, or `auto`) on an image block to choose the resolution the
+model processes the image at. When `detail` is not set, the provider sends no detail and
+OpenAI uses its default. See [Image detail](./openai#image-detail) for an example.
+</Tab>
+<Tab label="TypeScript">
+
+Set `detail` (`low`, `high`, or `auto`) on an `ImageBlock` to choose the resolution the
+model processes the image at. When `detail` is not set, the provider sends no detail and
+OpenAI uses its default. See [Image detail](./openai#image-detail) for an example.
+</Tab>
+<Tab label="Rust">
+
+Set `detail` (`ImageDetail::Low`, `High`, or `Auto`) on an image block with
+`ImageBlock::with_detail` to choose the resolution the model processes the image at. When
+`detail` is not set, the provider sends no detail and OpenAI uses its default. See
+[Image detail](./openai#image-detail) for an example.
+</Tab>
+</Tabs>
+
 ## References
 
 - [Migrate from OpenAI to Strands](../../migrate/openai.md) — move a hand-written OpenAI loop or an OpenAI Agents SDK app to Strands

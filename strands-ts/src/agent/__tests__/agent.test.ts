@@ -2711,6 +2711,45 @@ describe('normalizeToolUseNames', () => {
     })
   })
 
+  describe('when the model stops on a refusal', () => {
+    const placeholder = (stopReason: string): string =>
+      `[This response was stopped by a safety filter (stop reason: ${stopReason}). Its partial output was removed from the conversation.]`
+
+    it.each(['contentFiltered', 'refusal'] as const)(
+      'should keep the partial %s output out of history and the next request',
+      async (stopReason) => {
+        const partial = new ReasoningBlock({ text: 'partial thought', signature: 'sig' })
+        const model = new MockMessageModel()
+          .addTurn([partial, new TextBlock('half an ans')], { stopReason })
+          .addTurn(new TextBlock('ok'))
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({ model, printer: false })
+
+        const first = await agent.invoke('first')
+        await agent.invoke('second')
+
+        const sentContent = (streamSpy.mock.calls[1]?.[0] as Message[]).flatMap((message) => message.content)
+        expect({
+          stopReason: first.stopReason,
+          lastMessage: first.lastMessage.content,
+          stored: agent.messages[1]?.content,
+          sameTurnId: agent.messages[1]?.trackingId === first.lastMessage.trackingId,
+          sentPlaceholder: sentContent.some(
+            (block) => block.type === 'textBlock' && block.text === placeholder(stopReason)
+          ),
+          sentPartial: sentContent.some((block) => block === partial || JSON.stringify(block).includes('half an ans')),
+        }).toStrictEqual({
+          stopReason,
+          lastMessage: [partial, new TextBlock('half an ans')],
+          stored: [new TextBlock(placeholder(stopReason))],
+          sameTurnId: true,
+          sentPlaceholder: true,
+          sentPartial: false,
+        })
+      }
+    )
+  })
+
   describe('MCP toolsChanged integration', () => {
     const createMcpClient = (): McpClient =>
       new McpClient({ transport: { start: vi.fn(), send: vi.fn(), close: vi.fn() } as never })

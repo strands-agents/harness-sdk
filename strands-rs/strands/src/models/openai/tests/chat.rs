@@ -12,9 +12,9 @@ use crate::models::http::HttpErrorKind;
 use crate::types::StopReason;
 use crate::types::{
     AgentMetadata, CachePointBlock, ContentBlock, DocumentBlock, DocumentFormat, DocumentSource, GuardContentBlock,
-    GuardContentImage, GuardContentText, GuardImageFormat, GuardQualifier, ImageBlock, ImageFormat, ImageSource, Role,
-    SystemContentBlock, ToolChoice, ToolResultBlock, ToolSpec, ToolUseBlock, UnknownBlock, VideoBlock, VideoFormat,
-    VideoSource,
+    GuardContentImage, GuardContentText, GuardImageFormat, GuardQualifier, ImageBlock, ImageDetail, ImageFormat,
+    ImageSource, Role, SystemContentBlock, ToolChoice, ToolResultBlock, ToolSpec, ToolUseBlock, UnknownBlock,
+    VideoBlock, VideoFormat, VideoSource,
 };
 use crate::{ContextWindowOverflowError, ModelThrottledError};
 
@@ -1026,6 +1026,17 @@ mod media_blocks {
                 {"type": "text", "text": "What is in this image?"},
                 {"type": "image_url", "image_url": {"url": "data:image/png;base64,SGVsbG8="}}
             ])
+        );
+    }
+
+    #[tokio::test]
+    async fn formats_image_block_with_detail_in_user_message() {
+        let image =
+            ImageBlock::new(ImageFormat::Jpg, ImageSource::Bytes(b"image".to_vec())).with_detail(ImageDetail::Low);
+        let messages = vec![user(vec![image.into()])];
+        assert_eq!(
+            sent_messages(request(messages)).await[0]["content"][0],
+            json!({"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,aW1hZ2U=", "detail": "low"}})
         );
     }
 

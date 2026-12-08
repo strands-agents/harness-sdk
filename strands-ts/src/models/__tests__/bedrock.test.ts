@@ -8,9 +8,10 @@ import {
   type ConverseStreamCommandInput,
 } from '@aws-sdk/client-bedrock-runtime'
 import { isNode } from '../../__fixtures__/environment.js'
+import { Agent } from '../../agent/agent.js'
 import { BedrockModel } from '../bedrock.js'
 import type { BedrockModelOptions } from '../bedrock.js'
-import { ContextWindowOverflowError, ModelThrottledError } from '../../errors.js'
+import { ContextWindowOverflowError, ModelNetworkError, ModelThrottledError } from '../../errors.js'
 import {
   Message,
   ReasoningBlock,
@@ -452,6 +453,15 @@ describe('BedrockModel', () => {
   })
 
   describe('info', () => {
+    it('honors an explicit override of the media list', () => {
+      const provider = new BedrockModel({
+        modelId: 'us.anthropic.claude-sonnet-4-6',
+        modelInfo: { capabilities: { acceptedMimeTypes: ['text/plain'] } },
+      })
+
+      expect(provider.modelInfo.capabilities?.acceptedMimeTypes).toStrictEqual(['text/plain'])
+    })
+
     it('reads cache points for Claude model ids from the shared model info', () => {
       const provider = new BedrockModel({ modelId: 'us.anthropic.claude-sonnet-4-6' })
 
@@ -2728,6 +2738,194 @@ describe('BedrockModel', () => {
             // consume stream
           }
         }).rejects.toThrow('Request was throttled by the model provider')
+      })
+
+      it.each([
+        {
+          label: 'ThrottlingException with HTTP 429 metadata',
+          error: Object.assign(new Error('Too many tokens, please wait before trying again.'), {
+            name: 'ThrottlingException',
+            $metadata: { httpStatusCode: 429 },
+          }),
+        },
+        {
+          label: 'HTTP 429 metadata without ThrottlingException name',
+          error: Object.assign(new Error('Rate limit exceeded'), {
+            name: 'BedrockRuntimeServiceException',
+            $metadata: { httpStatusCode: 429 },
+          }),
+        },
+        {
+          label: 'TooManyRequestsException',
+          error: Object.assign(new Error('Too many requests'), {
+            name: 'TooManyRequestsException',
+          }),
+        },
+        {
+          label: 'throttling retryable trait',
+          error: Object.assign(new Error('Slow down'), {
+            name: 'ServiceException',
+            $retryable: { throttling: true },
+          }),
+        },
+      ])('maps request-level $label to ModelThrottledError on stream and streamAggregated', async ({ error }) => {
+        const mockSend = vi.fn().mockRejectedValue(error)
+        mockBedrockClientImplementation({ send: mockSend })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const streamError = await collectIterator(provider.stream(messages)).catch((caught: unknown) => caught)
+        expect(streamError).toBeInstanceOf(ModelThrottledError)
+        expect((streamError as ModelThrottledError).message).toBe(error.message)
+        expect((streamError as ModelThrottledError).cause).toBe(error)
+
+        const aggregatedError = await collectGenerator(provider.streamAggregated(messages)).catch(
+          (caught: unknown) => caught
+        )
+        expect(aggregatedError).toBeInstanceOf(ModelThrottledError)
+        expect((aggregatedError as ModelThrottledError).message).toBe(error.message)
+        expect((aggregatedError as ModelThrottledError).cause).toBe(error)
+      })
+
+      it('maps request-level ThrottlingException in non-streaming mode to ModelThrottledError', async () => {
+        const throttlingError = Object.assign(new Error('Too many tokens, please wait before trying again.'), {
+          name: 'ThrottlingException',
+          $metadata: { httpStatusCode: 429 },
+        })
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(throttlingError) })
+
+        const provider = new BedrockModel({ stream: false })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const caught = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+        expect(caught).toBeInstanceOf(ModelThrottledError)
+        expect((caught as ModelThrottledError).cause).toBe(throttlingError)
+      })
+    })
+
+    describe('network errors', () => {
+      it.each([
+        {
+          label: 'TimeoutError with ECONNRESET',
+          error: Object.assign(new Error('socket hang up'), { name: 'TimeoutError', code: 'ECONNRESET' }),
+        },
+        {
+          label: 'ECONNRESET socket error',
+          error: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+        },
+        {
+          label: 'nested cause with ECONNREFUSED',
+          error: new Error('request failed', {
+            cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+          }),
+        },
+        {
+          label: 'nested undici transport code',
+          error: new Error('fetch failed', {
+            cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+          }),
+        },
+        {
+          label: 'HTTP/2 stream reset',
+          error: Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), {
+            code: 'ERR_HTTP2_STREAM_ERROR',
+          }),
+        },
+        {
+          label: 'HTTP/2 session closed',
+          error: Object.assign(new Error('Session closed with error code 2'), { code: 'ERR_HTTP2_SESSION_ERROR' }),
+        },
+        {
+          label: 'HTTP/2 GOAWAY',
+          error: Object.assign(new Error('New streams cannot be created after receiving a GOAWAY'), {
+            code: 'ERR_HTTP2_GOAWAY_SESSION',
+          }),
+        },
+        {
+          label: 'HTTP/2 pending stream canceled by a connect failure',
+          error: Object.assign(new Error('The pending stream has been canceled (caused by: connect ECONNREFUSED)'), {
+            code: 'ERR_HTTP2_STREAM_CANCEL',
+            cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+          }),
+        },
+        {
+          label: 'fetch TypeError',
+          error: new TypeError('Failed to fetch'),
+        },
+        {
+          label: 'NetworkingError',
+          error: Object.assign(new Error('connect ETIMEDOUT'), { name: 'NetworkingError' }),
+        },
+      ])('maps $label to ModelNetworkError on stream and streamAggregated', async ({ error }) => {
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(error) })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const streamError = await collectIterator(provider.stream(messages)).catch((caught: unknown) => caught)
+        expect(streamError).toBeInstanceOf(ModelNetworkError)
+        expect((streamError as ModelNetworkError).message).toBe(error.message)
+        expect((streamError as ModelNetworkError).cause).toBe(error)
+
+        const aggregatedError = await collectGenerator(provider.streamAggregated(messages)).catch(
+          (caught: unknown) => caught
+        )
+        expect(aggregatedError).toBeInstanceOf(ModelNetworkError)
+        expect((aggregatedError as ModelNetworkError).message).toBe(error.message)
+        expect((aggregatedError as ModelNetworkError).cause).toBe(error)
+      })
+
+      it('maps mid-stream connection failure to ModelNetworkError', async () => {
+        const disconnectError = Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), {
+          code: 'ERR_HTTP2_STREAM_ERROR',
+        })
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          throw disconnectError
+        })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const caught = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+        expect(caught).toBeInstanceOf(ModelNetworkError)
+        expect((caught as ModelNetworkError).cause).toBe(disconnectError)
+      })
+
+      it.each([
+        {
+          label: 'ValidationException',
+          error: new ValidationException({ message: 'Invalid parameter', $metadata: { httpStatusCode: 400 } }),
+        },
+        {
+          label: 'AccessDeniedException',
+          error: Object.assign(new Error('Access denied'), {
+            name: 'AccessDeniedException',
+            $metadata: { httpStatusCode: 403 },
+          }),
+        },
+        {
+          label: 'AbortError',
+          error: Object.assign(new Error('Request aborted'), { name: 'AbortError' }),
+        },
+        {
+          label: 'AbortError caused by AbortSignal.timeout',
+          error: Object.assign(new Error('Request aborted'), {
+            name: 'AbortError',
+            cause: new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+          }),
+        },
+      ])('does not misclassify $label as ModelThrottledError or ModelNetworkError', async ({ error }) => {
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(error) })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const caught = await collectIterator(provider.stream(messages)).catch((thrown: unknown) => thrown)
+        expect(caught).toBe(error)
+        expect(caught).not.toBeInstanceOf(ModelThrottledError)
+        expect(caught).not.toBeInstanceOf(ModelNetworkError)
       })
     })
   })
@@ -5395,9 +5593,10 @@ describe('BedrockModel', () => {
       )
     })
 
-    it('formats document block in tool result', async () => {
+    it('keeps PDF and sends XML as txt in a tool result', async () => {
       const provider = new BedrockModel()
-      const docBytes = new Uint8Array([7, 8, 9])
+      const pdf = new Uint8Array([7, 8, 9])
+      const xml = new TextEncoder().encode('<city>東京</city>')
       const messages = [
         new Message({
           role: 'user',
@@ -5405,13 +5604,16 @@ describe('BedrockModel', () => {
             new ToolResultBlock({
               toolUseId: 'tool-1',
               status: 'success',
-              content: [new DocumentBlock({ name: 'report.pdf', format: 'pdf', source: { bytes: docBytes } })],
+              content: [
+                new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: pdf } }),
+                new DocumentBlock({ name: 'city', format: 'xml', source: { bytes: xml } }),
+              ],
             }),
           ],
         }),
       ]
 
-      collectIterator(provider.stream(messages))
+      await collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -5422,7 +5624,10 @@ describe('BedrockModel', () => {
                 {
                   toolResult: {
                     toolUseId: 'tool-1',
-                    content: [{ document: { name: 'report.pdf', format: 'pdf', source: { bytes: docBytes } } }],
+                    content: [
+                      { document: { name: 'report', format: 'pdf', source: { bytes: pdf } } },
+                      { document: { name: 'city', format: 'txt', source: { bytes: xml } } },
+                    ],
                     status: 'success',
                   },
                 },
@@ -5431,6 +5636,31 @@ describe('BedrockModel', () => {
           ],
         })
       )
+    })
+
+    it('sends a JSON document in a tool result as txt with its S3 location', async () => {
+      const provider = new BedrockModel({ modelId: 'amazon.nova-pro-v1:0' })
+      const location = { uri: 's3://example-bucket/data.json', bucketOwner: '123456789012' }
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tool-1',
+              status: 'success',
+              content: [
+                new DocumentBlock({ name: 'data', format: 'json', source: { location: { type: 's3', ...location } } }),
+              ],
+            }),
+          ],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]?.toolResult?.content).toEqual([
+        { document: { name: 'data', format: 'txt', source: { s3Location: location } } },
+      ])
     })
 
     it('formats mixed text and media content in tool result', async () => {
@@ -5557,6 +5787,30 @@ describe('BedrockModel', () => {
       )
     })
 
+    it('does not send image detail to Bedrock', async () => {
+      const provider = new BedrockModel()
+      const imageBytes = new Uint8Array([1, 2, 3])
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ImageBlock({ format: 'png', source: { bytes: imageBytes }, detail: 'low' })],
+        }),
+      ]
+
+      collectIterator(provider.stream(messages))
+
+      expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          messages: [
+            {
+              role: 'user',
+              content: [{ image: { format: 'png', source: { bytes: imageBytes } } }],
+            },
+          ],
+        })
+      )
+    })
+
     it('formats top-level image block with S3 source', async () => {
       const provider = new BedrockModel()
       const messages = [
@@ -5635,6 +5889,66 @@ describe('BedrockModel', () => {
           ],
         })
       )
+    })
+
+    it.each([
+      { mode: 'streaming', stream: true, command: ConverseStreamCommand },
+      { mode: 'non-streaming', stream: false, command: ConverseCommand },
+    ])('sends JSON and XML attachments from an agent as txt in $mode requests', async ({ stream, command }) => {
+      if (!stream) {
+        mockBedrockClientImplementation({
+          send: vi.fn().mockResolvedValue({
+            output: { message: { role: 'assistant', content: [{ text: 'Hello' }] } },
+            stopReason: 'end_turn',
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+            metrics: { latencyMs: 100 },
+          }),
+        })
+      }
+      const model = new BedrockModel({ modelId: 'us.anthropic.claude-sonnet-4-6', stream })
+      const agent = new Agent({ model, printer: false })
+      const json = '{\n  "name": "東京"\n}'
+      const xml = new TextEncoder().encode('<name>東京</name>')
+      const citations = { enabled: true }
+      const context = 'Customer data'
+
+      await agent.invoke([
+        new TextBlock('Read the attachments'),
+        new DocumentBlock({ name: 'record', format: 'json', source: { text: json }, citations, context }),
+        new DocumentBlock({ name: 'name', format: 'xml', source: { bytes: xml } }),
+      ])
+
+      expect(vi.mocked(command).mock.lastCall?.[0].messages?.[0]?.content).toEqual([
+        { text: 'Read the attachments' },
+        {
+          document: {
+            name: 'record',
+            format: 'txt',
+            source: { bytes: new TextEncoder().encode(json) },
+            citations,
+            context,
+          },
+        },
+        { document: { name: 'name', format: 'txt', source: { bytes: xml } } },
+      ])
+    })
+
+    it('omits JSON and XML attachments for a text-only model', async () => {
+      const model = new BedrockModel({ modelId: 'amazon.nova-micro-v1:0' })
+      const agent = new Agent({ model, printer: false })
+
+      await agent.invoke([
+        new TextBlock('Read the attachments'),
+        new DocumentBlock({ name: 'record', format: 'json', source: { text: '{"city":"Tokyo"}' } }),
+        new DocumentBlock({ name: 'city', format: 'xml', source: { text: '<city>Tokyo</city>' } }),
+      ])
+
+      expect(model.modelInfo.capabilities?.acceptedMimeTypes).toStrictEqual([])
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content).toStrictEqual([
+        { text: 'Read the attachments' },
+        { text: '[document "record" omitted: this model can\'t read application/json]' },
+        { text: '[document "city" omitted: this model can\'t read application/xml]' },
+      ])
     })
   })
 
@@ -7133,7 +7447,7 @@ describe('BedrockModel', () => {
         )
       })
 
-      it('skips wrapping images with unsupported formats (gif)', async () => {
+      it.each(['gif', 'webp'] as const)('skips wrapping images with unsupported formats (%s)', async (format) => {
         const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
         const imageBytes = new Uint8Array([1, 2, 3, 4])
         const provider = new BedrockModel({
@@ -7148,7 +7462,7 @@ describe('BedrockModel', () => {
             role: 'user',
             content: [
               new ImageBlock({
-                format: 'gif',
+                format,
                 source: { bytes: imageBytes },
               }),
             ],
@@ -7158,7 +7472,7 @@ describe('BedrockModel', () => {
         collectIterator(provider.stream(messages))
 
         expect(consoleWarnSpy).toHaveBeenCalledWith(
-          'image_format=<gif> | format not supported by bedrock guardrails | skipping guardContent wrap'
+          `image_format=<${format}> | format not supported by bedrock guardrails | skipping guardContent wrap`
         )
         expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
           expect.objectContaining({
@@ -7168,54 +7482,7 @@ describe('BedrockModel', () => {
                 content: [
                   {
                     image: {
-                      format: 'gif',
-                      source: { bytes: imageBytes },
-                    },
-                  },
-                ],
-              },
-            ],
-          })
-        )
-        consoleWarnSpy.mockRestore()
-      })
-
-      it('skips wrapping images with unsupported formats (webp)', async () => {
-        const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-        const imageBytes = new Uint8Array([1, 2, 3, 4])
-        const provider = new BedrockModel({
-          guardrailConfig: {
-            guardrailIdentifier: 'my-guardrail-id',
-            guardrailVersion: '1',
-            guardLatestUserMessage: true,
-          },
-        })
-        const messages = [
-          new Message({
-            role: 'user',
-            content: [
-              new ImageBlock({
-                format: 'webp',
-                source: { bytes: imageBytes },
-              }),
-            ],
-          }),
-        ]
-
-        collectIterator(provider.stream(messages))
-
-        expect(consoleWarnSpy).toHaveBeenCalledWith(
-          'image_format=<webp> | format not supported by bedrock guardrails | skipping guardContent wrap'
-        )
-        expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
-          expect.objectContaining({
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  {
-                    image: {
-                      format: 'webp',
+                      format,
                       source: { bytes: imageBytes },
                     },
                   },
