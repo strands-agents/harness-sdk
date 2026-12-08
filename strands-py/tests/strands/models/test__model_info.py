@@ -392,3 +392,9 @@ def test_lookup_keeps_the_typed_fields_and_skips_the_rest():
         ),
         limits=ModelLimits(context_window=1_000_000, max_output_tokens=128_000),
     )
+
+
+def test_lookup_model_info_gives_gemini_4_carbon_the_same_mime_types_as_argon():
+    carbon = lookup_model_info("gemini-4-carbon").capabilities.accepted_mime_types
+    assert carbon is not None
+    assert carbon == lookup_model_info("gemini-4-argon").capabilities.accepted_mime_types

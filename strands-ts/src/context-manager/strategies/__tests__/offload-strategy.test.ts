@@ -410,6 +410,14 @@ function textsOf(messages: Message[]): string[][] {
   return messages.map((message) => message.content.map((block) => (block as TextBlock).text))
 }
 
+/** A tool use and the user message holding its result. */
+function toolCall(name: string, toolUseId: string, text: string): [Message, Message] {
+  return [
+    new Message({ role: 'assistant', content: [new ToolUseBlock({ name, toolUseId, input: {} })] }),
+    makeToolResultMessage(text, toolUseId),
+  ]
+}
+
 describe('Offload message-level with role alternation', () => {
   it.each([
     ['assistantText', 'assistant'],
@@ -491,9 +499,9 @@ describe('Offload message-level with role alternation', () => {
       role: 'user',
       content: [new ToolResultBlock({ toolUseId: 'tu-1', status: 'success', content: [new TextBlock('result')] })],
     })
+    // The earlier step is a tool call too, so message 0 is the request that opened the turn.
     const q1 = new Message({ role: 'user', content: [new TextBlock('q1')] })
-    const a1 = new Message({ role: 'assistant', content: [new TextBlock('a1')] })
-    const q2 = new Message({ role: 'user', content: [new TextBlock('q2')] })
+    const [a1, q2] = toolCall('bash', 'tu-0', 'q2')
     const a3 = new Message({ role: 'assistant', content: [new TextBlock('a3')] })
     const messages = [q1, a1, q2, toolUse, toolResult, a3]
     const context = makeContext(messages)
@@ -508,14 +516,18 @@ describe('Offload message-level with role alternation', () => {
   })
 
   it('drop("*") acts when only message 0 precedes the candidates', async () => {
-    const messages = conversation(2)
+    const messages = [
+      new Message({ role: 'user', content: [new TextBlock('q1')] }),
+      ...toolCall('bash', 'tu-1', 'r1'),
+      new Message({ role: 'assistant', content: [new TextBlock('a2')] }),
+    ]
     const strategy = Offload.drop('*').when({ contextUtilization: '50%' })
     const context = makeContext(messages, 0.9)
 
     const result = await strategy.apply(context)
 
     expect(result).toBe(true)
-    expect(textsOf(messages)).toEqual([['q1'], ['a2', '[Dropped: earlier messages, ~2 tokens]']])
+    expect(textsOf(messages)).toEqual([['q1'], ['a2', '[Dropped: earlier messages, ~30 tokens]']])
   })
 
   it('message-level starts with user message after operation', async () => {
@@ -829,8 +841,7 @@ describe('overflow bypass', () => {
   it('message-level strategy fires on low utilization when overflow is set', async () => {
     const messages = [
       new Message({ role: 'user', content: [new TextBlock('q1')] }),
-      new Message({ role: 'assistant', content: [new TextBlock('a1')] }),
-      new Message({ role: 'user', content: [new TextBlock('q2')] }),
+      ...toolCall('bash', 'tu-1', 'r1'),
       new Message({ role: 'assistant', content: [new TextBlock('a2')] }),
     ]
     const strategy = Offload.drop('*').when({ contextUtilization: '85%' })

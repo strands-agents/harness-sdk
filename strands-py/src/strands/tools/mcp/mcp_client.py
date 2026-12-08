@@ -233,8 +233,10 @@ _NON_FATAL_ERROR_PATTERNS = [
 # The error the streamable HTTP transports produce when the server no longer knows the session (a 404
 # after a server restart): the connection is alive but every call on it will fail. Matching the code
 # too keeps a tool's own "session not found" failure from tearing the transport down. The mcp 1.x
-# transport emits INVALID_REQUEST with the sign dropped.
-_SESSION_LOST_ERROR_CODES = {-32600, 32600}
+# transport emits INVALID_REQUEST with the sign dropped. On mcp 2.x the transport passes on the error
+# from the 404 body instead: INVALID_REQUEST from Python SDK servers, -32001 from TypeScript SDK servers.
+# -32001 is also mcp's REQUEST_TIMEOUT, but a timeout's message matches none of the patterns below.
+_SESSION_LOST_ERROR_CODES = {-32600, 32600, -32001}
 _SESSION_LOST_ERROR_PATTERNS = [
     "session terminated",
     "session not found",

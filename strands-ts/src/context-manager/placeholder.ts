@@ -12,6 +12,14 @@ const AFTER_RECEIVING = 'removed from context after it was received'
 export const REMOVED_MESSAGES = 'earlier messages'
 
 /**
+ * Marker standing before a kept request for the summary that follows it.
+ *
+ * @internal
+ */
+export const SUMMARY_FOLLOWS_NEXT_USER_MESSAGE =
+  '[Summarized: earlier messages, the summary follows the next user message]'
+
+/**
  * The block that stands in for offloaded content: the preview, followed by the archive reference
  * when the original is retrievable.
  *
