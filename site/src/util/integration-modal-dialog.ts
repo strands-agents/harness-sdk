@@ -115,24 +115,37 @@ export function initIntegrationModal(
     }
   }
 
-  // The header's language toggle locks to a single-language page's language,
-  // and that lock is built into each page. Give it the open docs page's lock,
-  // or none for the catalog (`source` null), then let the toggle re-sync the
-  // checked button and the docs' code tabs from the stored preference.
+  // The header's language toggle carries, per language, whether the page has
+  // docs for it (LanguageToggle.astro); a page without them hides its content
+  // for that language. Those attributes are built into each page, so give the
+  // toggle the open docs page's, or a catalog's when it closes (every language
+  // available, no counterpart page), then let it re-sync from the stored
+  // preference.
+  const TOGGLE_ATTRS = ['data-language-availability', 'data-switch-href', 'title', 'aria-label']
   function lockLanguageToggle(source: Document | null) {
-    for (const btn of doc.querySelectorAll<HTMLButtonElement>('language-toggle .lang-option')) {
+    const pageLanguage = source?.querySelector<HTMLElement>('language-toggle')?.dataset.pageLanguage
+    for (const toggle of doc.querySelectorAll<HTMLElement>('language-toggle')) {
+      if (pageLanguage) toggle.dataset.pageLanguage = pageLanguage
+      else delete toggle.dataset.pageLanguage
+    }
+    for (const btn of doc.querySelectorAll<HTMLElement>('language-toggle .lang-option')) {
       const lang = btn.dataset.lang || ''
-      const match = source?.querySelector<HTMLButtonElement>(
+      const match = source?.querySelector<HTMLElement>(
         `language-toggle .lang-option[data-lang="${win.CSS.escape(lang)}"]`
       )
-      btn.disabled = !!match?.disabled
-      if (btn.disabled) btn.setAttribute('aria-checked', 'false')
-      if (match?.title) btn.title = match.title
-      else btn.removeAttribute('title')
-      if (match?.dataset.switchHref) btn.dataset.switchHref = match.dataset.switchHref
-      else delete btn.dataset.switchHref
+      const catalog: Record<string, string | null> = {
+        'data-language-availability': 'available',
+        'data-switch-href': null,
+        title: null,
+        'aria-label': lang,
+      }
+      for (const name of TOGGLE_ATTRS) {
+        const value = match ? match.getAttribute(name) : catalog[name]
+        if (value == null) btn.removeAttribute(name)
+        else btn.setAttribute(name, value)
+      }
     }
-    let lang = DEFAULT_LANGUAGE_LABEL
+    let lang: string = DEFAULT_LANGUAGE_LABEL
     try {
       lang = win.localStorage.getItem(LANGUAGE_STORAGE_KEY) || lang
     } catch {

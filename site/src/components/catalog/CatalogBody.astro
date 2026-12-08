@@ -12,6 +12,7 @@
 import CatalogCard from './CatalogCard.astro'
 import CatalogFacets from './CatalogFacets.astro'
 import { CATALOG_TYPES, MAINTAINED_BY_TIERS } from './types'
+import { SDK_LANGUAGES } from '../../config/languages'
 import { loadCatalogCards } from '../../util/catalog-cards'
 import { pathWithBase } from '../../util/links'
 import { CATALOG_PATH, catalogTypePath, catalogTypePaths } from '../../util/catalog-routes'
@@ -38,6 +39,7 @@ const showSdkFacet = cards.some((c) => c.sdk === 'evals')
 const hasVerified = cards.some((c) => c.badges.includes('verified'))
 const hasFeatured = cards.some((c) => c.featured)
 const hasNew = cards.some((c) => c.badges.includes('new'))
+const availableLanguages = SDK_LANGUAGES.filter((language) => cards.some((card) => card.languages.includes(language)))
 
 // Counts span both SDKs while filtering is per-SDK; with no evals entries the
 // two coincide, so if/when evals entries land these need client-side recompute.
@@ -89,6 +91,7 @@ const maintainedByFacets = MAINTAINED_BY_TIERS.map(({ value, label }) => ({
       the mobile filter bar) and drives the same filter state document-wide. */}
   <div class="cat-facets" data-pagefind-ignore>
     <CatalogFacets
+      availableLanguages={availableLanguages}
       maintainedBy={maintainedByFacets}
       showSdkFacet={showSdkFacet}
       hasVerified={hasVerified}
@@ -126,7 +129,7 @@ const maintainedByFacets = MAINTAINED_BY_TIERS.map(({ value, label }) => ({
   const badgeBtns = Array.from(document.querySelectorAll<HTMLElement>('[data-cat-badge]'))
   const maintainedBtns = Array.from(document.querySelectorAll<HTMLElement>('[data-cat-maintained]'))
   const sdkBtns = Array.from(document.querySelectorAll<HTMLElement>('[data-cat-sdk]'))
-  const langBtns = Array.from(document.querySelectorAll<HTMLElement>('[data-cat-lang]'))
+  const langBtns = Array.from(document.querySelectorAll<HTMLElement>('[data-cat-lang]:not(:disabled)'))
   const emptyEl = document.querySelector<HTMLElement>('[data-cat-empty]')
   const countEl = document.querySelector<HTMLElement>('[data-cat-count]')
 
@@ -154,7 +157,7 @@ const maintainedByFacets = MAINTAINED_BY_TIERS.map(({ value, label }) => ({
   const validTypes = new Set(CATALOG_TYPES.map((t) => t.value))
   for (const t of state.types) if (!validTypes.has(t)) state.types.delete(t)
 
-  // Language is a catalog control (the All / Python / TypeScript segment), no
+  // Language is a catalog control (the All / Python / TypeScript / Rust segment), no
   // longer tied to the header's site-wide language toggle. Drop any ?lang value
   // without a rendered button so the URL can't select an option the user can't
   // clear.

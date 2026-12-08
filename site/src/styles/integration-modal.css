@@ -85,12 +85,14 @@ dialog.integ-modal .sl-container {
 
 /* "On this page" outline: a column beside the docs when the window has room
    for both (the text column plus Starlight's TOC width), hidden otherwise.
-   The dialog widens only for docs that have an outline. */
+   The dialog widens only for docs that have an outline, and not while the
+   docs are hidden for the reader's language (MarkdownContent.astro). */
 .integ-modal-toc {
   display: none;
 }
 @media (min-width: 84rem) {
-  dialog.integ-modal:has(.integ-modal-toc) {
+  :root:not([data-sdk-language-availability='unsupported'], [data-sdk-language-availability='undocumented'], [data-sdk-language-availability='mismatch'])
+    dialog.integ-modal:has(.integ-modal-toc) {
     width: 78rem;
   }
   .integ-modal-body:has(> .integ-modal-toc) {
