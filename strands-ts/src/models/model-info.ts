@@ -18,9 +18,16 @@ import modelInfoData from './model-info.json' with { type: 'json' }
 export type PromptCaching = 'unsupported' | 'auto' | 'cachePoints'
 
 /**
+ * How a model keeps deferred tool schemas out of its context until it loads them: `'native'` sends them with the
+ * API's own deferral flag, `'stubs'` sends each as its name and description with an open schema, and `'unsupported'`
+ * sends every schema.
+ */
+export type DeferredToolLoading = 'unsupported' | 'native' | 'stubs'
+
+/**
  * What the model can do. A yes/no fact is a `boolean`; a fact with more than two states is a string
- * union, like {@link PromptCaching} (which mechanism). A fact about two features together gets its
- * own field named after the pair. `undefined` is unknown either way.
+ * union, like {@link PromptCaching} (which mechanism); a set of supported values is a list, where `[]` means none.
+ * A fact about two features together gets its own field named after the pair. `undefined` is unknown either way.
  */
 export interface ModelCapabilities {
   /** Whether the model keeps conversation state server-side; {@link Model.stateful} reads it. */
@@ -48,6 +55,29 @@ export interface ModelCapabilities {
    * (`AnthropicModel`). A `modelInfo` override that turns it on for another provider drops the injected text.
    */
   readonly temporaryMessages?: boolean | undefined
+  /**
+   * How the model and provider defer tool schemas; see {@link DeferredToolLoading}. In the shared data, `'native'` is
+   * the path on the model vendor's own API and `'unsupported'` marks a model that can't fill in a stub's parameters,
+   * such as one that constrains its tool calls to the stub's open schema. `Model.modelInfo` reports `'stubs'` for every
+   * other model, `'native'` only where the provider sends the deferral flag (`AnthropicModel`), and `'unsupported'`
+   * where the provider needs each tool's full input schema (`BedrockModel` with `strictTools`). A `modelInfo` override
+   * that sets `'unsupported'` sends every full spec to a model that handles stubs badly. On a provider without the
+   * flag, an override that sets `'native'` sends every full spec and only changes the `load_tools` result:
+   * `BedrockModel` names each loaded tool and other providers leave it out.
+   */
+  readonly deferredToolLoading?: DeferredToolLoading | undefined
+  /**
+   * The `providerData.provider` tag of the reasoning the model takes back from history, such as `'openai_responses'`.
+   * Reasoning tagged otherwise does not reach the model.
+   */
+  readonly reasoningProvider?: string | undefined
+  /**
+   * MIME types the model and provider take in the media blocks of a user message; `[]` when they take only text,
+   * `undefined` for every type. An entry matches a type exactly (`image/png`) or by its `type/*`; case and
+   * `; parameters` are ignored. A wildcard can also mean the kind isn't verified (see `shared/README.md`). Tool results
+   * can take fewer.
+   */
+  readonly acceptedMimeTypes?: readonly string[] | undefined
 }
 
 /** Size limits of the model. */
@@ -65,7 +95,9 @@ export interface ModelInfo {
 }
 
 function defined<T extends object>(section: T): T | undefined {
-  const entries = Object.entries(section).filter(([, value]) => value !== undefined)
+  const entries = Object.entries(section)
+    .filter(([, value]) => value !== undefined)
+    .map(([key, value]) => [key, Array.isArray(value) ? Object.freeze([...value]) : value])
   return entries.length === 0 ? undefined : (Object.freeze(Object.fromEntries(entries)) as T)
 }
 
@@ -97,6 +129,22 @@ export const ModelInfo = Object.freeze({
 })
 
 /**
+ * Whether a model takes a MIME type in a user message, by its `acceptedMimeTypes`.
+ *
+ * @internal
+ * @param info - What the SDK knows about the model, usually {@link Model.modelInfo}
+ * @param mimeType - The type to check, such as `image/png`; parameters (`; charset=utf-8`) are ignored
+ * @returns True when the list names the type or its `type/*`, or when the model has no list
+ */
+export function acceptsMimeType(info: ModelInfo, mimeType: string): boolean {
+  const accepted = info.capabilities?.acceptedMimeTypes
+  if (accepted === undefined) return true
+  const type = mimeType.split(';')[0]!.trim().toLowerCase()
+  const wildcard = `${type.split('/')[0]}/*`
+  return accepted.some((entry) => [type, wildcard].includes(entry.toLowerCase()))
+}
+
+/**
  * Turns `serverSideSummary` off for providers that serve a model the shared info lists it for but have no
  * server-side summary of their own.
  *
@@ -111,8 +159,9 @@ interface ModelInfoData {
 
 // Bedrock appends a version to some ids (`claude-3-5-haiku-20241022-v1:0`); the base id carries the facts.
 const VERSION_SUFFIX = /-(?:v\d+(?::\d+)?|\d+:\d+)$/
-// Dated snapshots (`claude-opus-5-5-20260401`, `claude-haiku-4-5@20251001`) share the undated model's facts.
-const DATE_SUFFIX = /[-@]\d{8}$/
+// Dated snapshots (`claude-opus-5-5-20260401`, `claude-haiku-4-5@20251001`, `gpt-5.4-2026-03-05`) share the undated
+// model's facts.
+const DATE_SUFFIX = /[-@](?:\d{8}|\d{4}-\d{2}-\d{2})$/
 
 const data = modelInfoData as ModelInfoData
 
@@ -126,6 +175,9 @@ const CAPABILITY_FIELDS = Object.keys({
   nativeStructuredOutput: true,
   serverSideSummary: true,
   temporaryMessages: true,
+  deferredToolLoading: true,
+  reasoningProvider: true,
+  acceptedMimeTypes: true,
 } satisfies Record<keyof ModelCapabilities, true>)
 const LIMIT_FIELDS = Object.keys({ contextWindow: true, maxOutputTokens: true } satisfies Record<
   keyof ModelLimits,
@@ -139,7 +191,8 @@ function knownFields(entry: ModelInfo): ModelInfo {
     const picked = Object.fromEntries(Object.entries(section ?? {}).filter(([key]) => keys.includes(key)))
     return Object.keys(picked).length > 0 ? picked : undefined
   }
-  const capabilities = pick(entry.capabilities, CAPABILITY_FIELDS)
+  const capabilities = pick(entry.capabilities, CAPABILITY_FIELDS) as Record<string, unknown> | undefined
+  for (const value of Object.values(capabilities ?? {})) if (Array.isArray(value)) Object.freeze(value)
   const limits = pick(entry.limits, LIMIT_FIELDS)
   return { ...(capabilities ? { capabilities } : {}), ...(limits ? { limits } : {}) } as ModelInfo
 }
