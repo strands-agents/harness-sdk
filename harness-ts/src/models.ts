@@ -89,13 +89,17 @@ const BEDROCK_GPT_NO_NONE_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 const BEDROCK_GPT_OSS_LEVELS = ['low', 'medium', 'high'] as const
 const BEDROCK_QWEN_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const BEDROCK_XAI_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+const BEDROCK_NOVA_LEVELS = ['low', 'medium', 'high'] as const
 const BEDROCK_ERGO_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const GOOGLE_LEVELS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
+const GOOGLE_XHIGH_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
 // Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 // Gemma 4 on Mantle only reasons at `high`.
 const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
   google: [
+    ['gemini-4-neon', GOOGLE_XHIGH_LEVELS],
+    ['gemini-4-hydrogen', GOOGLE_XHIGH_LEVELS],
     ['gemini-3.1-flash-lite-image', ['minimal', 'high']],
     ['gemini-3.6-flash', GOOGLE_MINIMAL_LEVELS],
     ['gemini-3.5-flash', GOOGLE_MINIMAL_LEVELS],
@@ -176,6 +180,9 @@ function bedrockLevels(modelId: string): readonly string[] {
   if (family.startsWith('anthropic.')) {
     return claudeThinkingMode(family) !== null ? ANTHROPIC_LEVELS : NO_THINKING_LEVELS
   }
+  if (family.startsWith('amazon.nova-2')) {
+    return BEDROCK_NOVA_LEVELS
+  }
   if (family.startsWith('openai.gpt-5.4') || family.startsWith('openai.gpt-5.5')) {
     return BEDROCK_GPT_NO_MAX_LEVELS
   }
@@ -214,6 +221,9 @@ function bedrockThinking(modelId: string, effort: string | null): JSONValue | un
   const family = bedrockFamily(modelId)
   if (family.startsWith('anthropic.')) {
     return claudeThinkingBlock(family, effort, claudeOutputTokens(modelId)) as JSONValue
+  }
+  if (family.startsWith('amazon.nova-2')) {
+    return { reasoningConfig: { type: 'enabled', maxReasoningEffort: effort } }
   }
   if (isBedrockGpt(family)) {
     return { reasoning: { effort } }
