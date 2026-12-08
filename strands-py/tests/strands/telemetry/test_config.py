@@ -164,17 +164,17 @@ def test_setup_meter_with_console_and_otlp_exporter(
     mock_metrics_api.set_meter_provider.assert_called_once()
 
 
-def test_setup_meter_forwards_provider_kwargs(
+def test_setup_meter_forwards_meter_provider_kwargs(
     mock_resource,
     mock_reader,
     mock_metrics_api,
     mock_meter_provider,
 ):
-    """Test that arbitrary kwargs are forwarded to MeterProvider."""
+    """Test that meter_provider_kwargs are forwarded to MeterProvider."""
     sentinel_views = [mock.MagicMock()]
 
     telemetry = StrandsTelemetry()
-    telemetry.setup_meter(views=sentinel_views)
+    telemetry.setup_meter(meter_provider_kwargs={"views": sentinel_views})
 
     mock_meter_provider.assert_called_once_with(
         resource=mock_resource.return_value,

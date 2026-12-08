@@ -201,14 +201,15 @@ class StrandsTelemetry:
         self,
         enable_console_exporter: bool = False,
         enable_otlp_exporter: bool = False,
-        **provider_kwargs: Any,
+        *,
+        meter_provider_kwargs: dict[str, Any] | None = None,
     ) -> "StrandsTelemetry":
         """Initialize the OpenTelemetry Meter.
 
         Args:
             enable_console_exporter: When True, attach a console metrics exporter.
             enable_otlp_exporter: When True, attach an OTLP metrics exporter.
-            **provider_kwargs: Optional keyword arguments passed directly to
+            meter_provider_kwargs: Additional keyword arguments to pass to
                 OpenTelemetry's MeterProvider initializer (e.g., views,
                 shutdown_on_exit). Passing resource or metric_readers raises
                 TypeError because this method supplies them.
@@ -217,7 +218,7 @@ class StrandsTelemetry:
             self: Enables method chaining.
 
         Raises:
-            TypeError: If resource or metric_readers is passed in provider_kwargs.
+            TypeError: If resource or metric_readers is passed in meter_provider_kwargs.
         """
         logger.info("Initializing meter")
         metrics_readers = []
@@ -238,7 +239,7 @@ class StrandsTelemetry:
         self.meter_provider = metrics_sdk.MeterProvider(
             resource=self.resource,
             metric_readers=metrics_readers,
-            **provider_kwargs,
+            **meter_provider_kwargs or {},
         )
 
         # Set as global tracer provider
