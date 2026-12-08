@@ -196,7 +196,7 @@ class TestNoClientProvided:
                     url="http://127.0.0.1:1/nonexistent",
                     headers={},
                     body=None,
-                    timeout=0.1,
+                    timeout={"connect": 0.1, "read": 0.1, "write": 0.1, "pool": 0.1},
                     client=None,
                     cancel_signal=None,
                 )
@@ -289,24 +289,25 @@ class TestTimeout:
 
     @pytest.mark.asyncio
     async def test_fallback_to_connect_timeout_when_read_is_none(self):
-        """When read timeout is None but connect is set, connect is used as cap."""
+        """A finite connect limit caps the connect phase; unbounded phases take the model's."""
         from strands.vended_tools.http_request.http_request import _resolve_timeout
 
         client = httpx.AsyncClient(
             transport=_make_transport(lambda _r: httpx.Response(200)),
             timeout=httpx.Timeout(None, connect=5.0),
         )
-        # Model requests 60s, but connect cap is 5s
+        # Model requests 60s, but the connect cap is 5s. The read, write and
+        # pool phases are unbounded on the client, so the model's 60s applies.
         result = _resolve_timeout(60.0, client)
-        assert result == 5.0
+        assert result == {"connect": 5.0, "read": 60.0, "write": 60.0, "pool": 60.0}
 
     @pytest.mark.asyncio
     async def test_no_client_no_cap(self):
-        """Without a client, model timeout is used as-is (no cap)."""
+        """Without a client, model timeout is used as-is for every phase."""
         from strands.vended_tools.http_request.http_request import _resolve_timeout
 
         result = _resolve_timeout(999.0, None)
-        assert result == 999.0
+        assert result == {"connect": 999.0, "read": 999.0, "write": 999.0, "pool": 999.0}
 
     @pytest.mark.asyncio
     async def test_client_with_all_none_timeouts_no_cap(self):
@@ -319,11 +320,56 @@ class TestTimeout:
         )
         # All phases are None, so no cap — model's timeout is used as-is
         result = _resolve_timeout(999.0, client)
-        assert result == 999.0
+        assert result == {"connect": 999.0, "read": 999.0, "write": 999.0, "pool": 999.0}
 
-        # And when model omits timeout, result is None (no timeout at all)
+        # And when model omits timeout, result is None (the client's own limits apply)
         result_none = _resolve_timeout(None, client)
         assert result_none is None
+
+    @pytest.mark.asyncio
+    async def test_omitted_timeout_keeps_client_phase_limits(self):
+        """Without a model timeout, the client's per-phase limits are left untouched."""
+        from strands.vended_tools.http_request.http_request import _resolve_timeout
+
+        client = httpx.AsyncClient(
+            transport=_make_transport(lambda _r: httpx.Response(200)),
+            timeout=httpx.Timeout(connect=0.1, read=1.0, write=0.2, pool=0.05),
+        )
+        # No override at all: the client applies its own connect/read/write/pool limits.
+        assert _resolve_timeout(None, client) is None
+
+    @pytest.mark.asyncio
+    async def test_model_timeout_tightens_but_never_relaxes_client_limits(self):
+        """A model timeout caps each phase without extending a finite client limit."""
+        from strands.vended_tools.http_request.http_request import _resolve_timeout
+
+        client = httpx.AsyncClient(
+            transport=_make_transport(lambda _r: httpx.Response(200)),
+            timeout=httpx.Timeout(connect=0.1, read=1.0, write=0.2, pool=0.05),
+        )
+        # The model's 0.5s is shorter than the client's read limit, so read is
+        # tightened to 0.5s; the tighter connect, write and pool limits stand.
+        result = _resolve_timeout(0.5, client)
+        assert result == {"connect": 0.1, "read": 0.5, "write": 0.2, "pool": 0.05}
+
+    @pytest.mark.asyncio
+    async def test_request_without_timeout_keeps_client_phase_limits(self):
+        """The request carries the client's own phase limits when no timeout is requested."""
+        seen: dict[str, object] = {}
+
+        def handler(request: httpx.Request) -> httpx.Response:
+            seen.update(request.extensions.get("timeout", {}))
+            return httpx.Response(200, text="ok")
+
+        client = httpx.AsyncClient(
+            transport=_make_transport(handler),
+            timeout=httpx.Timeout(connect=0.1, read=1.0, write=0.2, pool=0.05),
+        )
+        tool = make_http_request(client=client)
+        result = await tool(method="GET", url="https://example.com/")
+        assert result["status"] == 200
+        # The client's own per-phase limits survive the request.
+        assert seen == {"connect": 0.1, "read": 1.0, "write": 0.2, "pool": 0.05}
 
 
 class TestToolMetadata:

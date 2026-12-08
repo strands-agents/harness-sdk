@@ -33,6 +33,10 @@ class HttpRequestError(RuntimeError):
     """Raised when a request fails."""
 
 
+# The timeout phases a request carries, in the order httpx documents them.
+_TIMEOUT_PHASES = ("connect", "read", "write", "pool")
+
+
 def make_http_request(
     *,
     name: str = "http_request",
@@ -74,7 +78,8 @@ def make_http_request(
             headers: Optional request headers.
             body: Optional request body as a string.
             timeout: Optional per-request timeout in seconds. When a client
-                is provided, capped at the client's configured timeout.
+                is provided, the timeout tightens each of the client's timeout
+                phases without relaxing a finite client limit.
                 When no client is provided, used as-is.
             tool_context: Framework-injected. Not model-visible. Carries the
                 agent so the tool can read its cancel signal mid-flight.
@@ -105,34 +110,40 @@ http_request = make_http_request()
 def _resolve_timeout(
     model_timeout: float | None,
     client: httpx.AsyncClient | None,
-) -> float | None:
-    """Return the effective per-request timeout.
+) -> dict[str, float] | None:
+    """Return the per-phase timeout to apply to a request.
 
-    When a client is provided and has a finite timeout configured, the model
-    may request a shorter timeout but can never exceed the client's cap.
-    When no client is provided (default path), the model's requested timeout
-    is used as-is with no upper bound — operators who need a cap should
-    supply a client with an explicit timeout.
+    Returns ``None`` when the request should keep the client's own timeout
+    limits — the request is then sent without a timeout extension, so the
+    client applies its configured per-phase limits unchanged.
 
-    Returns ``None`` when no cap applies (no client provided and model
-    didn't supply a timeout, or client has no finite timeout set).
+    When the model asks for a timeout, each phase is resolved separately:
+
+    - Without a client, the requested timeout applies to every phase.
+    - With a client, the requested timeout tightens a phase but never
+      relaxes a finite limit the client already imposes on it. A phase the
+      client leaves unbounded is tightened to the requested timeout.
     """
-    client_timeout: float | None = None
-    if client is not None and isinstance(client.timeout, httpx.Timeout):
-        # Use the most relevant phase timeout as the cap. Prefer `read`
-        # (governs response wait), fall back to `connect`, then `write`.
-        for phase in (client.timeout.read, client.timeout.connect, client.timeout.write):
-            if phase is not None:
-                client_timeout = phase
-                break
+    if model_timeout is not None and model_timeout <= 0:
+        raise HttpRequestError("timeout must be positive")
+
+    client_timeout = client.timeout if client is not None else None
+    if not isinstance(client_timeout, httpx.Timeout):
+        client_timeout = None
 
     if model_timeout is None:
-        return client_timeout
-    if model_timeout <= 0:
-        raise HttpRequestError("timeout must be positive")
+        # No requested timeout: keep the client's own per-phase limits.
+        return None
+
+    requested = float(model_timeout)
     if client_timeout is None:
-        return float(model_timeout)
-    return min(float(model_timeout), client_timeout)
+        return {phase: requested for phase in _TIMEOUT_PHASES}
+
+    resolved: dict[str, float] = {}
+    for phase in _TIMEOUT_PHASES:
+        limit = getattr(client_timeout, phase, None)
+        resolved[phase] = requested if limit is None else min(requested, float(limit))
+    return resolved
 
 
 async def _perform_request(
@@ -141,7 +152,7 @@ async def _perform_request(
     url: str,
     headers: dict[str, str],
     body: str | None,
-    timeout: float | None,
+    timeout: dict[str, float] | None,
     client: httpx.AsyncClient | None,
     cancel_signal: threading.Event | None = None,
 ) -> HttpRequestOutput:
@@ -163,12 +174,7 @@ async def _perform_request(
         try:
             extensions: dict[str, object] = {}
             if timeout is not None:
-                extensions["timeout"] = {
-                    "connect": timeout,
-                    "read": timeout,
-                    "write": timeout,
-                    "pool": timeout,
-                }
+                extensions["timeout"] = dict(timeout)
             request = active_client.build_request(
                 method,
                 url,
