@@ -295,6 +295,7 @@ _BEDROCK_REASONING_EFFORT = ("additional_request_fields", "reasoning_effort")
         ("bedrock/openai.gpt-oss-120b-1:0", _BEDROCK_REASONING_EFFORT, "medium"),
         ("bedrock/qwen.qwen3-32b-v1:0", _BEDROCK_REASONING_EFFORT, "high"),
         ("bedrock/us.xai.grok-4", _BEDROCK_REASONING_EFFORT, "high"),
+        ("bedrock/us.amazon.ergo-1.0", _BEDROCK_GPT, "medium"),
         (
             "bedrock/global.amazon.nova-2-lite-v1:0",
             ("additional_request_fields", "reasoningConfig", "maxReasoningEffort"),
@@ -469,6 +470,25 @@ def test_xai_grok_on_bedrock_uses_its_reasoning_field_and_levels():
         resolve("bedrock/us.xai.grok-4.6", effort="max")
 
 
+_ERGO_IDS = ["amazon.ergo-1.0", "us.amazon.ergo-1.0", "global.amazon.ergo-1.0"]
+
+
+@pytest.mark.parametrize("model_id", _ERGO_IDS)
+@pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh", "max"])
+def test_ergo_on_bedrock_sends_each_level_as_reasoning_effort(model_id, level):
+    model = resolve(f"bedrock/{model_id}", effort=level)
+    assert model.config["additional_request_fields"] == {"reasoning": {"effort": level}}
+
+
+@pytest.mark.parametrize("model_id", _ERGO_IDS)
+def test_ergo_on_bedrock_runs_at_medium_by_default_and_sends_no_reasoning_field_when_off(model_id):
+    assert supports_thinking(f"bedrock/{model_id}") is True
+    assert resolve(f"bedrock/{model_id}").config["additional_request_fields"] == {"reasoning": {"effort": "medium"}}
+    assert "additional_request_fields" not in resolve(f"bedrock/{model_id}", effort="off").config
+    with pytest.raises(ValueError, match=f"not supported by Bedrock model {model_id}"):
+        resolve(f"bedrock/{model_id}", effort="minimal")
+
+
 def test_unknown_bedrock_family_does_not_get_claude_thinking_fields():
     model = resolve("bedrock/amazon.nova-pro-v1:0")
     assert "additional_request_fields" not in model.config
@@ -514,9 +534,38 @@ def test_google_auto_maps_to_high_thinking_level():
 
 
 @pytest.mark.parametrize(
+    ("effort", "budget"),
+    [
+        ("low", 2_048),
+        ("medium", 8_192),
+        ("high", 16_384),
+    ],
+)
+def test_google_gemini_25_maps_effort_to_thinking_budget(effort, budget):
+    model = resolve("google/gemini-2.5-flash", effort=effort)
+    assert model.config["params"]["thinking_config"]["thinking_budget"] == budget
+
+
+def test_google_gemini_25_off_uses_zero_thinking_budget():
+    model = resolve("google/gemini-2.5-pro", effort="off")
+    assert model.config["params"]["thinking_config"]["thinking_budget"] == 0
+
+
+def test_google_gemini_25_does_not_advertise_native_web_search():
+    assert supports_web_search("google/gemini-2.5-flash") is False
+    model = resolve("google/gemini-2.5-flash", web_search=True)
+    assert "gemini_tools" not in model.config
+
+
+@pytest.mark.parametrize(
     ("model", "effort", "expected"),
     [
         ("google/gemini-4-argon", "minimal", "Supported levels: low, medium, high"),
+        ("google/gemini-4-argon", "xhigh", "Supported levels: low, medium, high"),
+        ("google/gemini-4-neon", "xhigh", "xhigh"),
+        ("google/gemini-4-neon", "minimal", "Supported levels: low, medium, high, xhigh"),
+        ("google/gemini-4-hydrogen", "xhigh", "xhigh"),
+        ("google/gemini-4-hydrogen", "minimal", "Supported levels: low, medium, high, xhigh"),
         ("google/gemini-3.6-flash", "minimal", "minimal"),
         ("google/gemini-3.1-flash-lite-image", "minimal", "minimal"),
         ("google/gemini-3.1-flash-lite-image", "low", "Supported levels: minimal, high"),
@@ -951,6 +1000,17 @@ def test_supports_media_is_false_for_openai_on_bedrock_converse():
     assert _supports_media("anthropic/claude-haiku-4-5-20251001") is True
     assert _supports_media("bedrock-mantle/openai.gpt-6-astra") is True
     assert _supports_media(None) is True
+
+
+@pytest.mark.parametrize("model", ["bedrock/amazon.ergo-1.0", "bedrock/us.amazon.ergo-1.0", "global.amazon.ergo-1.0"])
+def test_supports_media_is_false_for_ergo_on_bedrock_converse(model):
+    assert _supports_media(model) is False
+
+
+def test_supports_media_is_false_for_an_ergo_bedrock_instance():
+    from strands.models import BedrockModel
+
+    assert _supports_media(BedrockModel(model_id="us.amazon.ergo-1.0")) is False
 
 
 def test_bedrock_web_fetch_summarizer_keeps_the_inference_profile_prefix():

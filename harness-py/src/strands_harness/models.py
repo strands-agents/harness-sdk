@@ -84,6 +84,7 @@ _CUSTOM_ENDPOINT_VARS = {"anthropic": "ANTHROPIC_BASE_URL", "openai": "OPENAI_BA
 
 _BEDROCK_REGION_PREFIXES = ("global.", "apac.", "us.", "eu.", "au.", "jp.")
 _BEDROCK_GPT_PREFIXES = ("openai.gpt-5.", "openai.gpt-daybreak-", "openai.gpt-6-", "openai.gpt-6.")
+_BEDROCK_TEXT_ONLY_FAMILIES = ("openai.", "amazon.ergo-")
 
 # Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
 # regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
@@ -105,12 +106,17 @@ _BEDROCK_GPT_OSS_LEVELS = ("low", "medium", "high")
 _BEDROCK_QWEN_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _BEDROCK_XAI_LEVELS = ("low", "medium", "high", "xhigh")
 _BEDROCK_NOVA_LEVELS = ("low", "medium", "high")
+_BEDROCK_ERGO_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _GOOGLE_LEVELS = ("low", "medium", "high")
 _GOOGLE_MINIMAL_LEVELS = ("minimal", "low", "medium", "high")
+_GOOGLE_XHIGH_LEVELS = ("low", "medium", "high", "xhigh")
+_GEMINI_25_THINKING_BUDGETS = {"low": 2_048, "medium": 8_192, "high": 16_384}
 # Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 # Gemma 4 on Mantle only reasons at ``high``.
 _MODEL_LEVELS = {
     "google": (
+        ("gemini-4-neon", _GOOGLE_XHIGH_LEVELS),
+        ("gemini-4-hydrogen", _GOOGLE_XHIGH_LEVELS),
         ("gemini-3.1-flash-lite-image", ("minimal", "high")),
         ("gemini-3.6-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3.5-flash", _GOOGLE_MINIMAL_LEVELS),
@@ -173,6 +179,8 @@ def _bedrock_levels(model_id: str) -> tuple[str, ...]:
         return _ANTHROPIC_LEVELS if _claude_thinking_mode(family) is not None else ()
     if family.startswith("amazon.nova-2"):
         return _BEDROCK_NOVA_LEVELS
+    if family.startswith("amazon.ergo-"):
+        return _BEDROCK_ERGO_LEVELS
     if family.startswith(("openai.gpt-5.4", "openai.gpt-5.5")):
         return _BEDROCK_GPT_NO_MAX_LEVELS
     if family.startswith(("openai.gpt-6-astra", "openai.gpt-6.1-sol")):
@@ -206,6 +214,8 @@ def _bedrock_thinking(model_id: str, effort: str | None) -> dict | None:
         return _claude_thinking_block(family, effort, _claude_max_tokens(model_id))
     if family.startswith("amazon.nova-2"):
         return {"reasoningConfig": {"type": "enabled", "maxReasoningEffort": effort}}
+    if family.startswith("amazon.ergo-"):
+        return {"reasoning": {"effort": effort}}
     if family.startswith(_BEDROCK_GPT_PREFIXES):
         return {"reasoning": {"effort": effort}}
     if family.startswith("openai.gpt-oss-"):
@@ -309,16 +319,30 @@ def _bedrock_mantle(model_id: str, effort: str | None, web_search: bool, caching
     )
 
 
+_GEMINI_25_ID = re.compile(r"^(?:models/)?gemini-2\.5(?:-|$)")
+
+
+def _is_gemini_25(model_id: str) -> bool:
+    return _GEMINI_25_ID.match(model_id) is not None
+
+
 def _gemini(model_id: str, effort: str | None, web_search: bool, caching: bool) -> Model:
     # ``caching`` is unused: Gemini caches implicitly server-side (models 2.5 and newer).
     from google.genai import types as genai_types
     from strands.models.gemini import GeminiModel
 
+    is_gemini_25 = _is_gemini_25(model_id)
     extra: dict[str, Any] = {}
-    if effort is not None:
+    if is_gemini_25:
+        # Gemini 2.5 rejects ``thinking_level`` and expects an integer thinking budget.
+        # ``effort`` is None only for the explicit "off" case, which maps to a zero budget.
+        budget = 0 if effort is None else _GEMINI_25_THINKING_BUDGETS[effort]
+        extra["params"] = {"thinking_config": {"thinking_budget": budget}}
+    elif effort is not None:
         extra["params"] = {"thinking_config": {"thinking_level": effort}}
-    # ``gemini_tools`` is appended alongside function declarations, so search coexists with tools.
-    if web_search:
+    # Gemini 2.5 rejects native GoogleSearch combined with custom function declarations.
+    # Until the harness can distinguish that case, do not advertise the native tool for 2.5.
+    if web_search and not is_gemini_25:
         extra["gemini_tools"] = [genai_types.Tool(google_search=genai_types.GoogleSearch())]
     return GeminiModel(model_id=model_id, **extra)
 
@@ -447,6 +471,9 @@ def _has_web_search(provider_name: str, name: str) -> bool:
     provider = _PROVIDERS.get(provider_name)
     if provider is None or not provider.web_search:
         return False
+    # Gemini 2.5 rejects native search when custom function declarations are present.
+    if provider_name == "google" and _is_gemini_25(name):
+        return False
     # Only Mantle's GPT-5, GPT-6, and Daybreak models serve Bedrock Web Search; others reject the tool (HTTP 400).
     return provider_name != "bedrock-mantle" or name.startswith(_BEDROCK_GPT_PREFIXES)
 
@@ -538,7 +565,7 @@ def _supports_media(model: Model | ModelRouter | str | None) -> bool:
         return True
     provider_name, name = _split_provider(model or defaults.DEFAULT_MODEL)
     if provider_name == "bedrock":
-        return not _bedrock_family(name).startswith("openai.")
+        return not _bedrock_family(name).startswith(_BEDROCK_TEXT_ONLY_FAMILIES)
     return True
 
 
