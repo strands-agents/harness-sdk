@@ -124,6 +124,18 @@ describe('ModelContentBlockDeltaEvent.toJSON', () => {
     )
   })
 
+  it('encodes empty Uint8Array redactedContent as an empty string', () => {
+    const event = new ModelContentBlockDeltaEvent({
+      type: 'modelContentBlockDeltaEvent',
+      delta: { type: 'reasoningContentDelta', redactedContent: new Uint8Array(0) },
+    })
+
+    expect(event.toJSON()).toStrictEqual({
+      type: 'modelContentBlockDeltaEvent',
+      delta: { type: 'reasoningContentDelta', redactedContent: '' },
+    })
+  })
+
   it('preserves non-binary deltas unchanged', () => {
     const event = new ModelContentBlockDeltaEvent({
       type: 'modelContentBlockDeltaEvent',

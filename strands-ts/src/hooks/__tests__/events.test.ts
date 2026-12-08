@@ -869,16 +869,7 @@ describe('toJSON serialization', () => {
     it('encodes Uint8Array redactedContent in reasoningContentDelta as base64 without mutating the event', () => {
       const agent = new Agent()
       const bytes = new Uint8Array([1, 2, 3])
-      const plainStreamEvent = {
-        type: 'modelContentBlockDeltaEvent' as const,
-        delta: {
-          type: 'reasoningContentDelta' as const,
-          text: 'thinking',
-          signature: 'sig-1',
-          redactedContent: bytes,
-        },
-      }
-      const classStreamEvent = new ModelContentBlockDeltaEvent({
+      const streamEvent = new ModelContentBlockDeltaEvent({
         type: 'modelContentBlockDeltaEvent',
         delta: {
           type: 'reasoningContentDelta',
@@ -886,25 +877,8 @@ describe('toJSON serialization', () => {
         },
       })
 
-      const plainEvent = new ModelStreamUpdateEvent({ agent, event: plainStreamEvent, invocationState: {} })
-      expect(plainEvent.toJSON()).toStrictEqual({
-        type: 'modelStreamUpdateEvent',
-        event: {
-          type: 'modelContentBlockDeltaEvent',
-          delta: {
-            type: 'reasoningContentDelta',
-            text: 'thinking',
-            signature: 'sig-1',
-            redactedContent: 'AQID',
-          },
-        },
-      })
-      expect(JSON.parse(JSON.stringify(plainEvent))).toStrictEqual(plainEvent.toJSON())
-      expect(plainStreamEvent.delta.redactedContent).toBe(bytes)
-      expect(plainStreamEvent.delta.redactedContent).toStrictEqual(new Uint8Array([1, 2, 3]))
-
-      const classEvent = new ModelStreamUpdateEvent({ agent, event: classStreamEvent, invocationState: {} })
-      expect(classEvent.toJSON()).toStrictEqual({
+      const event = new ModelStreamUpdateEvent({ agent, event: streamEvent, invocationState: {} })
+      expect(JSON.parse(JSON.stringify(event))).toStrictEqual({
         type: 'modelStreamUpdateEvent',
         event: {
           type: 'modelContentBlockDeltaEvent',
@@ -914,65 +888,7 @@ describe('toJSON serialization', () => {
           },
         },
       })
-      expect(JSON.parse(JSON.stringify(classEvent))).toStrictEqual(classEvent.toJSON())
-      expect(classStreamEvent.delta.type === 'reasoningContentDelta' && classStreamEvent.delta.redactedContent).toBe(
-        bytes
-      )
-    })
-
-    it('handles empty Uint8Array, missing, and already-string redactedContent in reasoningContentDelta', () => {
-      const agent = new Agent()
-
-      const emptyBytesEvent = new ModelStreamUpdateEvent({
-        agent,
-        event: {
-          type: 'modelContentBlockDeltaEvent',
-          delta: { type: 'reasoningContentDelta', redactedContent: new Uint8Array(0) },
-        },
-        invocationState: {},
-      })
-      expect(emptyBytesEvent.toJSON()).toStrictEqual({
-        type: 'modelStreamUpdateEvent',
-        event: {
-          type: 'modelContentBlockDeltaEvent',
-          delta: { type: 'reasoningContentDelta', redactedContent: '' },
-        },
-      })
-
-      const textOnlyEvent = new ModelStreamUpdateEvent({
-        agent,
-        event: {
-          type: 'modelContentBlockDeltaEvent',
-          delta: { type: 'reasoningContentDelta', text: 'thought', signature: 'sig' },
-        },
-        invocationState: {},
-      })
-      expect(textOnlyEvent.toJSON()).toStrictEqual({
-        type: 'modelStreamUpdateEvent',
-        event: {
-          type: 'modelContentBlockDeltaEvent',
-          delta: { type: 'reasoningContentDelta', text: 'thought', signature: 'sig' },
-        },
-      })
-
-      const stringRedactedEvent = new ModelStreamUpdateEvent({
-        agent,
-        event: {
-          type: 'modelContentBlockDeltaEvent',
-          delta: {
-            type: 'reasoningContentDelta',
-            redactedContent: 'AQID' as unknown as Uint8Array,
-          },
-        },
-        invocationState: {},
-      })
-      expect(stringRedactedEvent.toJSON()).toStrictEqual({
-        type: 'modelStreamUpdateEvent',
-        event: {
-          type: 'modelContentBlockDeltaEvent',
-          delta: { type: 'reasoningContentDelta', redactedContent: 'AQID' },
-        },
-      })
+      expect(streamEvent.delta.type === 'reasoningContentDelta' && streamEvent.delta.redactedContent).toBe(bytes)
     })
 
     it('serializes redactedContent consistently as base64 across Agent.stream() events while preserving Uint8Array in memory', async () => {

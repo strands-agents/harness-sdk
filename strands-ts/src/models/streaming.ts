@@ -165,52 +165,12 @@ export class ModelContentBlockDeltaEvent
    * Called automatically by JSON.stringify().
    */
   toJSON(): Serialized<ModelContentBlockDeltaEventData> {
-    return {
-      type: this.type,
-      ...(this.contentBlockIndex !== undefined && { contentBlockIndex: this.contentBlockIndex }),
-      delta: serializeContentBlockDelta(this.delta),
+    const delta = this.delta
+    if (delta.type === 'reasoningContentDelta' && delta.redactedContent instanceof Uint8Array) {
+      return { type: this.type, delta: { ...delta, redactedContent: encodeBase64(delta.redactedContent) } }
     }
+    return { type: this.type, delta: delta as Serialized<ContentBlockDelta> }
   }
-}
-
-/**
- * Serializes a {@link ContentBlockDelta} for JSON transport, encoding binary
- * `redactedContent` as base64 without mutating the original delta.
- */
-function serializeContentBlockDelta(delta: ContentBlockDelta): Serialized<ContentBlockDelta> {
-  if (delta.type === 'reasoningContentDelta' && delta.redactedContent instanceof Uint8Array) {
-    return {
-      ...delta,
-      redactedContent: encodeBase64(delta.redactedContent),
-    }
-  }
-  return delta as Serialized<ContentBlockDelta>
-}
-
-/**
- * Serializes a {@link ModelStreamEvent} for JSON transport, encoding binary
- * fields (such as `reasoningContentDelta.redactedContent`) as base64 strings
- * without mutating the original event.
- *
- * @param event - The model stream event to serialize
- * @returns A JSON-compatible representation of the stream event
- * @internal
- */
-export function serializeModelStreamEvent(event: ModelStreamEvent): Serialized<ModelStreamEvent> {
-  if (event instanceof ModelContentBlockDeltaEvent) {
-    return event.toJSON()
-  }
-  if (
-    event.type === 'modelContentBlockDeltaEvent' &&
-    event.delta.type === 'reasoningContentDelta' &&
-    event.delta.redactedContent instanceof Uint8Array
-  ) {
-    return {
-      ...event,
-      delta: serializeContentBlockDelta(event.delta),
-    }
-  }
-  return event as Serialized<ModelStreamEvent>
 }
 
 /**
