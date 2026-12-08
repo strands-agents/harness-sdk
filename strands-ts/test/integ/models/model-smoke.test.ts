@@ -41,6 +41,12 @@ const rows: [SmokeProvider, string, number][] = [
   [smoke.mantle, 'openai.gpt-oss-120b', 128_000],
 ]
 
+// Per-model options for the tool-use turn. Bedrock serves some grok-4.7 turns in 20-120 s instead of about 1 s,
+// which ran past the 60 s default timeout on both attempts.
+const toolUseOptions: Record<string, { timeout: number; retry: number }> = {
+  'us.xai.grok-4.7': { timeout: 180_000, retry: 2 },
+}
+
 describe.each(rows)('Model smoke: $1', (provider, modelId, expectedWindow) => {
   const skip = provider.skip || (provider.nodeOnly && isInBrowser())
 
@@ -48,7 +54,7 @@ describe.each(rows)('Model smoke: $1', (provider, modelId, expectedWindow) => {
     expect(provider.create(modelId).getConfig().contextWindowLimit).toBe(expectedWindow)
   })
 
-  it.skipIf(skip)('completes a tool-using turn', async () => {
+  it.skipIf(skip)('completes a tool-using turn', toolUseOptions[modelId] ?? {}, async () => {
     const agent = new Agent({ model: provider.create(modelId), tools: [echoTool], printer: false })
 
     const result = await agent.invoke("Use the echo tool to echo the value 'pineapple'.")

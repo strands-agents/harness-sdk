@@ -1,28 +1,40 @@
-import { getSingletonHighlighter } from 'shiki'
-import { SDK_LANGUAGES, type SdkLanguage } from '../config/languages'
+import {
+  bundledLanguages,
+  bundledThemes,
+  createBundledHighlighter,
+  createOnigurumaEngine,
+  createSingletonShorthands,
+} from 'shiki'
+import { CODE_THEMES } from '../config/code-themes'
+import { DOGWOOD_GRAMMAR } from '../config/dogwood-grammar'
+import type { SdkLanguage } from '../config/languages'
 
-const themes = { light: 'github-light-default', dark: 'github-dark-default' } as const
+const { codeToTokensWithThemes } = createSingletonShorthands(
+  createBundledHighlighter({
+    langs: { ...bundledLanguages, [DOGWOOD_GRAMMAR.name]: DOGWOOD_GRAMMAR },
+    themes: bundledThemes,
+    engine: () => createOnigurumaEngine(import('shiki/wasm')),
+  })
+)
+
+type HighlightLanguage = Parameters<typeof codeToTokensWithThemes>[1]['lang']
+
+export async function highlightCodeRows(source: string, lang: HighlightLanguage) {
+  const lines = await codeToTokensWithThemes(source, { lang, themes: CODE_THEMES })
+  return lines.map((tokens, index) => ({
+    lineNo: index + 1,
+    tokens: tokens.map(({ content, variants }) => ({
+      text: content,
+      color: `light-dark(${variants.light?.color ?? 'currentColor'}, ${variants.dark?.color ?? 'currentColor'})`,
+    })),
+  }))
+}
 
 export async function highlightSdkExamples(examples: Record<SdkLanguage, string>) {
-  const highlighter = await getSingletonHighlighter({
-    langs: [...SDK_LANGUAGES],
-    themes: Object.values(themes),
-  })
-
-  function highlightedRows(lang: SdkLanguage) {
-    const lines = highlighter.codeToTokensWithThemes(examples[lang], { lang, themes })
-    return lines.map((tokens, index) => ({
-      lineNo: index + 1,
-      tokens: tokens.map(({ content, variants }) => ({
-        text: content,
-        color: `light-dark(${variants.light?.color ?? 'currentColor'}, ${variants.dark?.color ?? 'currentColor'})`,
-      })),
-    }))
-  }
-
-  return {
-    codePy: highlightedRows('python'),
-    codeTs: highlightedRows('typescript'),
-    codeRs: highlightedRows('rust'),
-  }
+  const [codePy, codeTs, codeRs] = await Promise.all([
+    highlightCodeRows(examples.python, 'python'),
+    highlightCodeRows(examples.typescript, 'typescript'),
+    highlightCodeRows(examples.rust, 'rust'),
+  ])
+  return { codePy, codeTs, codeRs }
 }
