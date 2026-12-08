@@ -361,6 +361,69 @@ def test_format_request_tool_message_with_document():
     assert tru_result["output"][1]["filename"] == "document.pdf"
 
 
+def test_format_request_tool_message_skips_location_source_document(caplog):
+    tool_result = {
+        "content": [
+            {"text": "see attached"},
+            {
+                "document": {
+                    "format": "pdf",
+                    "name": "report",
+                    "source": {"location": {"type": "s3", "s3Location": {"uri": "s3://bucket/report.pdf"}}},
+                },
+            },
+        ],
+        "status": "success",
+        "toolUseId": "c4",
+    }
+
+    with caplog.at_level(logging.WARNING, logger="strands.models.openai_responses"):
+        tru_result = OpenAIResponsesModel._format_request_tool_message(tool_result)
+
+    assert tru_result["call_id"] == "c4"
+    assert tru_result["output"] == "see attached"
+    assert "count=<1> | Location sources are not supported by OpenAI Responses" in caplog.text
+
+
+def test_format_request_logs_skipped_tool_result_blocks_once_per_request(model, caplog):
+    caplog.set_level(logging.WARNING, logger="strands.models.openai_responses")
+    s3_document = {
+        "document": {
+            "format": "pdf",
+            "name": "report",
+            "source": {"location": {"type": "s3", "s3Location": {"uri": "s3://bucket/report.pdf"}}},
+        },
+    }
+    messages = []
+    for turn in range(3):
+        tool_use_id = f"t{turn}"
+        messages.append(
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": tool_use_id, "name": "fetch", "input": {}}}]}
+        )
+        messages.append(
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "toolResult": {
+                            "toolUseId": tool_use_id,
+                            "status": "success",
+                            "content": [{"text": "ok"}, s3_document],
+                        }
+                    }
+                ],
+            }
+        )
+
+    request = model._format_request(messages)
+
+    tru_outputs = [item["output"] for item in request["input"] if item.get("type") == "function_call_output"]
+    assert tru_outputs == ["ok", "ok", "ok"]
+    messages_logged = [record.getMessage() for record in caplog.records]
+    assert len(messages_logged) == 1
+    assert "count=<3> | Location sources are not supported by OpenAI Responses" in messages_logged[0]
+
+
 def test_format_request_messages(system_prompt):
     messages = [
         {

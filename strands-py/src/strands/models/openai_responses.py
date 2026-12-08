@@ -978,7 +978,7 @@ class OpenAIResponsesModel(Model):
             ]
 
             formatted_tool_messages = [
-                cls._format_request_tool_message(content["toolResult"])
+                cls._format_request_tool_message(content["toolResult"], skipped_blocks=skipped)
                 for content in contents
                 if "toolResult" in content
             ]
@@ -1107,11 +1107,15 @@ class OpenAIResponsesModel(Model):
         }
 
     @classmethod
-    def _format_request_tool_message(cls, tool_result: ToolResult) -> dict[str, Any]:
+    def _format_request_tool_message(
+        cls, tool_result: ToolResult, skipped_blocks: Counter[str] | None = None
+    ) -> dict[str, Any]:
         """Format an OpenAI compatible tool message.
 
         Args:
             tool_result: Tool result collected from a tool execution.
+            skipped_blocks: Caller-owned counter for unsupported blocks. When given, the caller logs
+                the counts; otherwise they are logged before returning.
 
         Returns:
             OpenAI compatible tool message.
@@ -1124,10 +1128,14 @@ class OpenAIResponsesModel(Model):
             or an array of content objects when returning images/files.
             See: https://platform.openai.com/docs/guides/function-calling
         """
+        skipped: Counter[str] = Counter() if skipped_blocks is None else skipped_blocks
         output_parts: list[dict[str, Any]] = []
         has_media = False
 
         for content in tool_result["content"]:
+            if _has_location_source(cast(ContentBlock, content)):
+                skipped["Location sources are not supported by OpenAI Responses | skipping content block"] += 1
+                continue
             if "json" in content:
                 output_parts.append({"type": "input_text", "text": json.dumps(content["json"], ensure_ascii=False)})
             elif "text" in content:
@@ -1150,6 +1158,9 @@ class OpenAIResponsesModel(Model):
             output = output_parts
         else:
             output = "\n".join(part.get("text", "") for part in output_parts) if output_parts else ""
+
+        if skipped_blocks is None:
+            _log_skipped_blocks(logger, skipped)
 
         return {
             "type": "function_call_output",
