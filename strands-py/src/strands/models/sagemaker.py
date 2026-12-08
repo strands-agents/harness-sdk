@@ -151,6 +151,10 @@ def _parse_event_stream(body: Iterable[Any]) -> Iterator[dict[str, Any]]:
 
     Yields:
         One decoded JSON object per event.
+
+    Raises:
+        UnicodeDecodeError: If the stream is not valid UTF-8. A character cut off at the end of the
+            stream is reported once the stream ends, after the events before it are yielded.
     """
     buffer = ""
     decoder = codecs.getincrementaldecoder("utf-8")()
@@ -185,7 +189,8 @@ def _parse_event_stream(body: Iterable[Any]) -> Iterator[dict[str, Any]]:
             continue
         buffer = ""
         yield parsed
-    buffer += decoder.decode(b"", final=True)
+    # Raises UnicodeDecodeError if the stream ended mid-character.
+    decoder.decode(b"", final=True)
     if _strip_sse_framing(buffer) is not None:
         logger.warning("buffer=<%s> | stream ended with an undecoded partial event", buffer)
 
