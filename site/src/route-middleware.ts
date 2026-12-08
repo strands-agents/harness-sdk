@@ -193,10 +193,12 @@ export const onRequest = defineRouteMiddleware(async (context) => {
 
   // Integration docs pages open as a dialog over their type's catalog
   // (overrides/PageFrame.astro): the rail is the catalog's, with the type
-  // current, and the dialog has no room for an "On this page" column.
+  // current. The outline moves into the dialog (IntegrationModal.astro), so
+  // Starlight lays the page out as the catalog behind it, with no TOC column.
   const integrationType = integrationPageType(currentSlug)
   if (integrationType) {
     starlightRoute.sidebar = applyCollapse(await buildIntegrationsSidebar(catalogTypePath(integrationType)))
+    context.locals.integrationToc = starlightRoute.toc
     starlightRoute.toc = undefined
     starlightRoute.pagination = { prev: undefined, next: undefined }
     return

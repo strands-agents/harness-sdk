@@ -164,6 +164,27 @@ describe('integration docs dialog', () => {
     expect(page.dialog.open).toBe(false)
   })
 
+  it('highlights the outline entry for the heading scrolled past', async () => {
+    const page = loadPage(DOCS, docsHtml)
+    const links = Array.from(page.dialog.querySelectorAll<HTMLAnchorElement>('.integ-modal-toc a'))
+    expect(links.length).toBeGreaterThan(2)
+    // JSDOM has no layout: place the third heading just under the dialog's top
+    // edge and every later one far below it.
+    links.forEach((link, i) => {
+      const heading = page.dialog.querySelector<HTMLElement>(link.hash)!
+      heading.getBoundingClientRect = () => ({ top: i <= 2 ? i * 20 : 2000 + i }) as DOMRect
+    })
+    const scroller = page.dialog.querySelector<HTMLElement>('[data-integ-scroll]')!
+    Object.defineProperty(scroller, 'scrollTop', { configurable: true, value: 500 })
+    Object.defineProperty(scroller, 'clientHeight', { configurable: true, value: 600 })
+    Object.defineProperty(scroller, 'scrollHeight', { configurable: true, value: 5000 })
+
+    scroller.dispatchEvent(new page.win.Event('scroll'))
+
+    await vi.waitFor(() => expect(links[2]!.getAttribute('aria-current')).toBe('true'))
+    expect(links.filter((link) => link.hasAttribute('aria-current'))).toHaveLength(1)
+  })
+
   it('does not follow a failed load the reader has moved on from', async () => {
     const tools = '/docs/integrations/tools/'
     const page = loadPage(tools, built(tools))

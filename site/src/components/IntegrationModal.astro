@@ -25,6 +25,11 @@ interface Props {
   closeHref: string
 }
 const { open = false, closeHref } = Astro.props
+
+type TocItem = { depth: number; slug: string; text: string; children: TocItem[] }
+const flatten = (items: TocItem[]): TocItem[] => items.flatMap((item) => [item, ...flatten(item.children)])
+// The docs page's "On this page" outline, without Starlight's leading "Overview" entry.
+const outline = flatten((Astro.locals.integrationToc?.items ?? []) as TocItem[]).filter((item) => item.slug !== '_top')
 ---
 
 <dialog
@@ -45,7 +50,25 @@ const { open = false, closeHref } = Astro.props
         </svg>
       </a>
     </div>
-    <div data-integ-content><slot /></div>
+    <div data-integ-content>
+      <div class="integ-modal-body">
+        <div class="integ-modal-main"><slot /></div>
+        {
+          outline.length > 0 && (
+            <nav class="integ-modal-toc" aria-labelledby="integ-modal-toc-title">
+              <h2 id="integ-modal-toc-title">On this page</h2>
+              <ul>
+                {outline.map((item) => (
+                  <li class={`integ-modal-toc-depth-${item.depth}`}>
+                    <a href={`#${item.slug}`}>{item.text}</a>
+                  </li>
+                ))}
+              </ul>
+            </nav>
+          )
+        }
+      </div>
+    </div>
   </div>
 </dialog>
 

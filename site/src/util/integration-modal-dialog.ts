@@ -15,6 +15,9 @@ import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from './language-prefere
  */
 const DEPTH_KEY = 'integModal'
 
+/** How far below the dialog's top edge a heading counts as the one being read. */
+const OUTLINE_LINE_PX = 80
+
 /** Full-page navigations the dialog falls back to. Tests pass their own. */
 export interface Navigation {
   assign(url: string): void
@@ -151,6 +154,40 @@ export function initIntegrationModal(
     scroller.focus({ preventScroll: true })
   }
 
+  // "On this page": highlight the last heading scrolled past the top of the
+  // dialog (or the last one once the docs are scrolled to the end). Watches the
+  // dialog's own scrolling, which Starlight's window-based highlighting can't.
+  let outline: { link: HTMLAnchorElement; heading: HTMLElement }[] = []
+  let outlineFrame = 0
+  function trackOutline() {
+    outline = Array.from(dialog!.querySelectorAll<HTMLAnchorElement>('.integ-modal-toc a[href^="#"]')).flatMap(
+      (link) => {
+        const id = decodeURIComponent(link.hash.slice(1))
+        const heading = id ? content.querySelector<HTMLElement>(`#${win.CSS.escape(id)}`) : null
+        return heading ? [{ link, heading }] : []
+      }
+    )
+    markOutline()
+  }
+  function markOutline() {
+    outlineFrame = 0
+    const line = scroller.getBoundingClientRect().top + OUTLINE_LINE_PX
+    const atEnd = scroller.scrollTop > 0 && scroller.scrollTop + scroller.clientHeight >= scroller.scrollHeight - 2
+    let current = atEnd ? outline.at(-1) : undefined
+    if (!atEnd) for (const item of outline) if (item.heading.getBoundingClientRect().top <= line) current = item
+    for (const { link } of outline) {
+      if (link === current?.link) link.setAttribute('aria-current', 'true')
+      else link.removeAttribute('aria-current')
+    }
+  }
+  scroller.addEventListener(
+    'scroll',
+    () => {
+      if (!outlineFrame) outlineFrame = win.requestAnimationFrame(markOutline)
+    },
+    { passive: true }
+  )
+
   function scrollToHash(hash: string) {
     const id = decodeURIComponent(hash.slice(1))
     const target = id ? doc.getElementById(id) : null
@@ -187,6 +224,7 @@ export function initIntegrationModal(
     lockLanguageToggle(page)
     show(push)
     scrollToHash(url.hash)
+    trackOutline()
   }
 
   function hide() {
@@ -287,5 +325,6 @@ export function initIntegrationModal(
     const scrollTop = scroller.scrollTop
     show(false)
     scroller.scrollTop = scrollTop
+    trackOutline()
   }
 }

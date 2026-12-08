@@ -83,6 +83,70 @@ dialog.integ-modal .sl-container {
   --wide-grow: 0px;
 }
 
+/* "On this page" outline: a column beside the docs when the window has room
+   for both (the text column plus Starlight's TOC width), hidden otherwise.
+   The dialog widens only for docs that have an outline. */
+.integ-modal-toc {
+  display: none;
+}
+@media (min-width: 84rem) {
+  dialog.integ-modal:has(.integ-modal-toc) {
+    width: 78rem;
+  }
+  .integ-modal-body:has(> .integ-modal-toc) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) var(--sl-sidebar-width);
+    align-items: start;
+  }
+  .integ-modal-toc {
+    display: block;
+    position: sticky;
+    top: 0;
+    max-height: calc(100dvh - 4rem);
+    overflow-y: auto;
+    /* Clear the close button above it. */
+    padding: 3.75rem var(--sl-sidebar-pad-x) 1.5rem;
+    border-inline-start: 1px solid var(--sl-color-hairline);
+    scrollbar-width: none;
+  }
+}
+/* Same look as Starlight's right sidebar (PageSidebar.astro). */
+.integ-modal-toc h2 {
+  margin: 0 0 0.5rem;
+  color: var(--sl-color-white);
+  font-size: var(--sl-text-h5);
+  font-weight: 600;
+  line-height: var(--sl-line-height-headings);
+}
+.integ-modal-toc ul {
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.integ-modal-toc a {
+  display: block;
+  padding-block: 0.25rem;
+  font-size: var(--sl-text-xs);
+  line-height: 1.4;
+  color: var(--sl-color-gray-3);
+  text-decoration: none;
+  overflow-wrap: anywhere;
+}
+.integ-modal-toc a:hover {
+  color: var(--sl-color-white);
+}
+.integ-modal-toc a[aria-current='true'] {
+  color: var(--sl-color-text-accent);
+}
+.integ-modal-toc .integ-modal-toc-depth-3 a {
+  padding-inline-start: 1rem;
+}
+
+/* A heading jumped to from the outline keeps some space above it. */
+dialog.integ-modal [id] {
+  scroll-margin-top: 1.5rem;
+}
+
 /* Close button: pinned to the dialog's top-right corner while the content scrolls. */
 .integ-modal-bar {
   position: sticky;
