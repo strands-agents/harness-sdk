@@ -30,7 +30,7 @@ from ._model_info import SERVER_SIDE_SUMMARY_OFF, ChatCompletionsTools, ModelInf
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args
 from ._openai_cache import apply_cache_config
 from ._openai_errors import classify_openai_error
-from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
+from ._validation import _has_location_source, _log_skipped_blocks, _search_results_as_text, validate_config_keys
 from .model import BaseModelConfig, CacheConfig, Model
 
 logger = logging.getLogger(__name__)
@@ -460,7 +460,7 @@ class OpenAIModel(Model):
         formatted_messages = []
         skipped: Counter[str] = Counter()
 
-        for message in messages:
+        for message in _search_results_as_text(messages):
             contents = message["content"]
 
             # Filter out content blocks that shouldn't be formatted

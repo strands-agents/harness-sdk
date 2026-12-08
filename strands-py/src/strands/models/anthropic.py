@@ -182,7 +182,7 @@ _TEXT_FILE_FORMATS = frozenset({"csv", "html", "md", "txt"})
 
 # Anthropic accepts ``cache_control`` on these block types only; any other block is rejected.
 # https://docs.claude.com/en/docs/build-with-claude/prompt-caching
-_CACHEABLE_BLOCK_TYPES = frozenset({"document", "image", "text", "tool_result", "tool_use"})
+_CACHEABLE_BLOCK_TYPES = frozenset({"document", "image", "search_result", "text", "tool_result", "tool_use"})
 
 # The anthropic SDK added the output_config request parameter in 0.77.0, after transform_schema (0.75.0).
 _SDK_SUPPORTS_NATIVE_OUTPUT = tuple(int(part) for part in re.findall(r"\d+", anthropic.__version__)[:2]) >= (0, 77)
@@ -488,6 +488,19 @@ class AnthropicModel(Model):
 
             # Anthropic rejects reasoning text without a signature, which is how other model families emit it.
             return None
+
+        # https://platform.claude.com/docs/en/build-with-claude/search-results
+        if "searchResult" in content:
+            search_result = content["searchResult"]
+            formatted_search_result: dict[str, Any] = {
+                "content": [{"text": block["text"], "type": "text"} for block in search_result["content"]],
+                "source": search_result["source"],
+                "title": search_result["title"],
+                "type": "search_result",
+            }
+            if "citations" in search_result:
+                formatted_search_result["citations"] = {"enabled": search_result["citations"]["enabled"]}
+            return formatted_search_result
 
         if "text" in content:
             return {"text": content["text"], "type": "text"}
@@ -1006,6 +1019,8 @@ class AnthropicModel(Model):
                 formatted["location"] = web_location
 
             case "search_result_location":
+                if source := citation.get("source"):
+                    formatted["source"] = source
                 search_location: SearchResultLocationDict = {
                     "searchResultLocation": {
                         "searchResultIndex": citation.get("search_result_index", 0),

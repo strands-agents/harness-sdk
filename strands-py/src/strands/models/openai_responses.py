@@ -80,7 +80,7 @@ from ._model_info import (  # noqa: E402
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args  # noqa: E402
 from ._openai_cache import CACHE_LIFETIMES, apply_cache_config  # noqa: E402
 from ._openai_errors import classify_openai_error  # noqa: E402
-from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys  # noqa: E402
+from ._validation import _has_location_source, _log_skipped_blocks, _search_results_as_text, validate_config_keys  # noqa: E402
 from .model import BaseModelConfig, CacheConfig, Model  # noqa: E402
 
 logger = logging.getLogger(__name__)
@@ -940,7 +940,7 @@ class OpenAIResponsesModel(Model):
         formatted_messages: list[dict[str, Any]] = []
         skipped: Counter[str] = Counter() if skipped_blocks is None else skipped_blocks
 
-        for message in messages:
+        for message in _search_results_as_text(messages):
             role = message["role"]
             contents = message["content"]
 

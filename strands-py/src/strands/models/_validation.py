@@ -10,8 +10,9 @@ from typing import Any
 
 from typing_extensions import get_type_hints
 
-from ..types.content import ContentBlock
-from ..types.tools import ToolChoice
+from ..types.citations import SearchResultBlock
+from ..types.content import ContentBlock, Messages
+from ..types.tools import ToolChoice, ToolResultContent
 from .model import CacheConfig
 
 # Matches AWS region identifiers such as us-east-1, ap-southeast-1, and us-gov-east-1.
@@ -162,3 +163,50 @@ def _has_location_source(content: ContentBlock) -> bool:
     if "video" in content:
         return "location" in content["video"].get("source", {})
     return False
+
+
+def _search_result_text(search_result: SearchResultBlock) -> str:
+    """Render a search result as text: its source, its title, then its passages."""
+    passages = [block["text"] for block in search_result["content"]]
+    return "\n".join([f"Source: {search_result['source']}", f"Title: {search_result['title']}", *passages])
+
+
+def _has_search_result(block: ContentBlock) -> bool:
+    """Whether the block is a search result or a tool result that holds one."""
+    if "toolResult" in block:
+        return any("searchResult" in item for item in block["toolResult"]["content"])
+    return "searchResult" in block
+
+
+def _with_search_results_as_text(block: ContentBlock) -> ContentBlock:
+    """The block with a search result, its own or any in its tool result, replaced by a text block."""
+    if "searchResult" in block:
+        return {"text": _search_result_text(block["searchResult"])}
+    if "toolResult" not in block:
+        return block
+    tool_result = block["toolResult"]
+    content: list[ToolResultContent] = [
+        {"text": _search_result_text(item["searchResult"])} if "searchResult" in item else item
+        for item in tool_result["content"]
+    ]
+    return {**block, "toolResult": {**tool_result, "content": content}}
+
+
+def _search_results_as_text(messages: Messages) -> Messages:
+    """The messages with each search result, in a message or in a tool result, replaced by a text block.
+
+    For providers whose API has no search result block: the model still reads the source, title, and passages, but
+    cannot cite them.
+
+    Args:
+        messages: The messages to send. They are never changed.
+
+    Returns:
+        The messages to format.
+    """
+    if not any(_has_search_result(block) for message in messages for block in message["content"]):
+        return messages
+    return [
+        {**message, "content": [_with_search_results_as_text(block) for block in message["content"]]}
+        for message in messages
+    ]
