@@ -13,6 +13,8 @@ describe('getContextWindowLimit', () => {
     // Bedrock Amazon Nova
     expect(getContextWindowLimit('amazon.nova-pro-v1:0')).toBe(300_000)
     expect(getContextWindowLimit('amazon.nova-micro-v1:0')).toBe(128_000)
+    expect(getContextWindowLimit('amazon.ergo-1.0')).toBe(1_048_568)
+    expect(getContextWindowLimit('us.amazon.ergo-1.0')).toBe(1_048_568)
     // Bedrock Z.AI (GLM-5.3 resolves to its 1M window, not the 200K default: #5300)
     expect(getContextWindowLimit('zai.glm-4.7')).toBe(203_000)
     expect(getContextWindowLimit('zai.glm-4.7-flash')).toBe(203_000)
@@ -20,6 +22,9 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('zai.glm-5.3')).toBe(1_000_000)
     expect(getContextWindowLimit('us.zai.glm-5.3')).toBe(1_000_000)
     expect(getContextWindowLimit('global.zai.glm-5.3')).toBe(1_000_000)
+    expect(getContextWindowLimit('zai.glm-5.4')).toBe(1_000_000)
+    expect(getContextWindowLimit('us.zai.glm-5.4')).toBe(1_000_000)
+    expect(getContextWindowLimit('global.zai.glm-5.4')).toBe(1_000_000)
     // Bedrock Mistral
     expect(getContextWindowLimit('mistral.mistral-large-3-675b-instruct')).toBe(256_000)
     expect(getContextWindowLimit('mistral.ministral-3-14b-instruct')).toBe(128_000)
@@ -60,7 +65,9 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('gpt-oss-120b')).toBe(131_072)
     expect(getContextWindowLimit('gpt-oss-20b')).toBe(131_072)
     // Gemini
+    expect(getContextWindowLimit('gemini-4-neon')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-hydrogen')).toBe(1_048_576)
+    expect(getContextWindowLimit('gemini-4-carbon')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-4-argon')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-3.8-flash')).toBe(1_048_576)
     expect(getContextWindowLimit('gemini-3.7-flash')).toBe(1_048_576)
@@ -113,6 +120,8 @@ describe('getContextWindowLimit', () => {
     expect(getContextWindowLimit('openai.gpt-5.6-luna')).toBe(1_050_000)
     expect(getContextWindowLimit('openai.gpt-5.6-cyber')).toBe(1_050_000)
     expect(getContextWindowLimit('openai.gpt-daybreak-blue-5.6-sol')).toBe(1_050_000)
+    expect(getContextWindowLimit('openai.gpt-daybreak-blue-6-sol')).toBe(1_050_000)
+    expect(getContextWindowLimit('us.openai.gpt-daybreak-blue-6-luna')).toBe(1_050_000)
     expect(getContextWindowLimit('openai.gpt-5.5')).toBe(1_050_000)
     expect(getContextWindowLimit('openai.gpt-5.4')).toBe(1_050_000)
     expect(getContextWindowLimit('us.openai.gpt-5.5')).toBe(1_050_000)

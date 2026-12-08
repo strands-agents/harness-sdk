@@ -47,7 +47,7 @@ from ..types._events import (
     TypedEvent,
 )
 from ..types.agent import Limits
-from ..types.content import Message, Messages, split_system_prompt
+from ..types.content import Message, Messages, _ensure_tracking_id, split_system_prompt
 from ..types.event_loop import Metrics, Usage
 from ..types.exceptions import (
     ContextWindowOverflowException,
@@ -73,18 +73,29 @@ INITIAL_DELAY = 4
 MAX_DELAY = 240  # 4 minutes
 _MAX_EMPTY_TOOL_USE_RETRIES = 2
 
+# Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
+_REFUSAL_STOP_REASONS: frozenset[str] = frozenset({"content_filtered", "refusal"})
+
+_REFUSED_OUTPUT_PLACEHOLDER = (
+    "[This response was stopped by a safety filter (stop reason: {stop_reason}). "
+    "Its partial output was removed from the conversation.]"
+)
+
 
 def _has_tool_use_in_latest_message(messages: "Messages") -> bool:
-    """Check if the latest message contains any ToolUse content blocks.
+    """Check if the latest message is an assistant message containing any ToolUse content blocks.
 
     Args:
         messages: List of messages in the conversation.
 
     Returns:
-        True if the latest message contains at least one ToolUse content block, False otherwise.
+        True if the latest message has role ``"assistant"`` and contains at least one ToolUse content block,
+        False otherwise.
     """
     if len(messages) > 0:
         latest_message = messages[-1]
+        if latest_message.get("role") != "assistant":
+            return False
         content_blocks = latest_message.get("content", [])
 
         for content_block in content_blocks:
@@ -617,10 +628,25 @@ async def _handle_model_execution(
     cycle_trace.add_child(stream_trace)
 
     empty_tool_use_attempts = 0
+    is_retry_attempt = False
+    stop_reason: StopReason
+    message: Message
+    usage: Usage
+    metrics: Metrics
 
     # Retry loop - actual retry logic is handled by retry_strategy hook
     # Hooks control when to stop retrying via the event.retry flag
     while True:
+        if is_retry_attempt and agent._observe_cancellation():
+            stop_reason = "cancelled"
+            cancel_text = agent._cancel_message if agent._cancel_message is not None else "Cancelled by user"
+            message = {"role": "assistant", "content": [{"text": cancel_text}]}
+            usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+            metrics = {"latencyMs": 0}
+            message["metadata"] = {"usage": usage, "metrics": metrics}
+            yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
+            break
+
         try:
             # Estimate input tokens for the upcoming model call (non-fatal)
             projected_input_tokens: int | None = None
@@ -661,10 +687,10 @@ async def _handle_model_execution(
                     if isinstance(before_model_call_event.cancel, str)
                     else "model call denied by hook"
                 )
-                message: Message = {"role": "assistant", "content": [{"text": cancel_text}]}
-                stop_reason: StopReason = "end_turn"
-                usage: Usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
-                metrics: Metrics = {"latencyMs": 0}
+                message = {"role": "assistant", "content": [{"text": cancel_text}]}
+                stop_reason = "end_turn"
+                usage = {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0}
+                metrics = {"latencyMs": 0}
 
                 after_model_call_event = AfterModelCallEvent(
                     agent=agent,
@@ -678,6 +704,7 @@ async def _handle_model_execution(
                 await agent.hooks.invoke_callbacks_async(after_model_call_event)
 
                 if after_model_call_event.retry:
+                    is_retry_attempt = True
                     continue
                 yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
                 break
@@ -788,6 +815,7 @@ async def _handle_model_execution(
                     "stop_reason=<%s>, retry_requested=<True> | hook requested model retry",
                     stop_reason,
                 )
+                is_retry_attempt = True
                 continue  # Retry the model call
 
             if stop_reason == "tool_use" and not any("toolUse" in block for block in message["content"]):
@@ -799,6 +827,7 @@ async def _handle_model_execution(
                         "attempt=<%s> | tool_use stop with no toolUse blocks | retrying the model call",
                         empty_tool_use_attempts,
                     )
+                    is_retry_attempt = True
                     continue
 
             if stop_reason == "max_tokens":
@@ -831,6 +860,7 @@ async def _handle_model_execution(
                     type(e).__name__,
                 )
 
+                is_retry_attempt = True
                 continue  # Retry the model call
 
             # No retry requested, raise the exception
@@ -854,7 +884,9 @@ async def _handle_model_execution(
         stream_trace.end()
 
         # Add the response message to the conversation
-        await agent._append_messages(message, invocation_context=invocation_context)
+        await agent._append_messages(
+            _without_refused_output(message, stop_reason), invocation_context=invocation_context
+        )
 
         # Update metrics
         agent.event_loop_metrics.update_usage(usage)
@@ -865,6 +897,18 @@ async def _handle_model_execution(
         logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
         logger.debug("event loop cycle failed", exc_info=True)
         raise EventLoopException(e, invocation_state["request_state"]) from e
+
+
+def _without_refused_output(message: Message, stop_reason: StopReason) -> Message:
+    # A refused response must not be replayed: the partial output re-triggers the classifier on
+    # every later turn. Keep a placeholder so the history still alternates user and assistant.
+    if stop_reason not in _REFUSAL_STOP_REASONS:
+        return message
+    return {
+        "role": "assistant",
+        "content": [{"text": _REFUSED_OUTPUT_PLACEHOLDER.format(stop_reason=stop_reason)}],
+        "tracking_id": _ensure_tracking_id(message),
+    }
 
 
 def _structured_output_request(ctx: InvokeModelContext) -> "tuple[list[ToolSpec], type[BaseModel] | None]":
@@ -916,7 +960,7 @@ def _make_invoke_model_terminal(
         )
         with trace_api.use_span(model_invoke_span, end_on_exit=False):
             try:
-                async for event in ModelProxy(ctx.model).stream(
+                async for event in ModelProxy(ctx.model, agent).stream(
                     ctx.messages,
                     tool_specs,
                     system_prompt_str,

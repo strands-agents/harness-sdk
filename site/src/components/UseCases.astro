@@ -1,18 +1,33 @@
 ---
-import boxIcon from '../assets/use-cases/box.svg?raw';
-import robotIcon from '../assets/use-cases/robot.svg?raw';
-import chatIcon from '../assets/use-cases/chat.svg?raw';
-import hammerIcon from '../assets/use-cases/hammer.svg?raw';
-import arrow from '../assets/banner/arrow.svg?raw';
-import LanguageToggle from './LanguageToggle.astro';
+import arrow from '../assets/banner/arrow.svg?raw'
+import boxIcon from '../assets/use-cases/box.svg?raw'
+import chatIcon from '../assets/use-cases/chat.svg?raw'
+import hammerIcon from '../assets/use-cases/hammer.svg?raw'
+import robotIcon from '../assets/use-cases/robot.svg?raw'
+import { SDK_LANGUAGE_LABELS, type SdkLanguage } from '../config/languages'
+import leadRouterPython from '../content/docs/user-guide/harness/homepage-lead-router.py?raw'
+import leadRouterRust from '../content/docs/user-guide/harness/homepage-lead-router.rs?raw'
+import leadRouterTypeScript from '../content/docs/user-guide/harness/homepage-lead-router.ts?raw'
+import researchAgentPython from '../content/docs/user-guide/harness/homepage-research-agent.py?raw'
+import researchAgentRust from '../content/docs/user-guide/harness/homepage-research-agent.rs?raw'
+import researchAgentTypeScript from '../content/docs/user-guide/harness/homepage-research-agent.ts?raw'
+import supportPython from '../content/docs/user-guide/harness/homepage-support.py?raw'
+import supportRust from '../content/docs/user-guide/harness/homepage-support.rs?raw'
+import supportTypeScript from '../content/docs/user-guide/harness/homepage-support.ts?raw'
+import { highlightCodeRows } from '../util/highlight-sdk-examples'
+import LanguageToggle from './LanguageToggle.astro'
 
-// Token helpers keep the per-use-case code arrays readable. `kw` = keyword,
-// `str` = string literal; bare strings render in the default foreground.
-const kw = (text: string) => ({ text, color: 'var(--code-keyword)' })
-const str = (text: string) => ({ text, color: 'var(--code-string)' })
-const t = (text: string) => ({ text })
+interface UseCase {
+  id: string
+  icon: string
+  title: string
+  description: string
+  active: boolean
+  examples: { language: SdkLanguage; filename: string; source: string }[]
+  unsupportedLanguages?: SdkLanguage[]
+}
 
-const useCases = [
+const useCaseExamples: UseCase[] = [
   {
     id: 'automate',
     icon: boxIcon,
@@ -20,74 +35,22 @@ const useCases = [
     description:
       'Classify, score, and route. One agent, one job. Replace brittle scripts with tools that adapt when your process changes.',
     active: true,
-    filename: { ts: 'lead_router.ts', py: 'lead_router.py' },
-    ts: [
-      { line: 1, tokens: [kw('import'), t(' { createHarness } '), kw('from'), t(' '), str("'@strands-agents/harness'")] },
-      { line: 2, tokens: [kw('import'), t(' { tool } '), kw('from'), t(' '), str("'@strands-agents/sdk'")] },
-      { line: 3, tokens: [kw('import'), t(' z '), kw('from'), t(' '), str("'zod'")] },
-      { line: 4, tokens: [t('')] },
-      { line: 5, tokens: [kw('const'), t(' classifyLead = tool({')] },
-      { line: 6, tokens: [t('  name: '), str("'classify_lead'"), t(',')] },
-      { line: 7, tokens: [t('  description: '), str("'Score and classify a lead.'"), t(',')] },
-      { line: 8, tokens: [t('  inputSchema: z.object({')] },
-      { line: 9, tokens: [t('    email: z.string(),')] },
-      { line: 10, tokens: [t('    company: z.string(),')] },
-      { line: 11, tokens: [t('  }),')] },
-      { line: 12, tokens: [t('  callback: ({ email, company }) => {')] },
-      { line: 13, tokens: [t('    '), kw('const'), t(' data = crm.lookup(company)')] },
-      { line: 14, tokens: [t('    '), kw('return'), t(' {')] },
-      { line: 15, tokens: [t('      leadId: crm.createLead(email, company),')] },
-      { line: 16, tokens: [t('      score: computeIcpScore(data),')] },
-      { line: 17, tokens: [t('      segment: data.industry,')] },
-      { line: 18, tokens: [t('    }')] },
-      { line: 19, tokens: [t('  },')] },
-      { line: 20, tokens: [t('})')] },
-      { line: 21, tokens: [t('')] },
-      { line: 22, tokens: [kw('const'), t(' routeToRep = tool({')] },
-      { line: 23, tokens: [t('  name: '), str("'route_to_rep'"), t(',')] },
-      { line: 24, tokens: [t('  description: '), str("'Assign a lead to a rep.'"), t(',')] },
-      { line: 25, tokens: [t('  inputSchema: z.object({')] },
-      { line: 26, tokens: [t('    leadId: z.string(),')] },
-      { line: 27, tokens: [t('    region: z.string(),')] },
-      { line: 28, tokens: [t('  }),')] },
-      { line: 29, tokens: [t('  callback: ({ leadId, region }) => {')] },
-      { line: 30, tokens: [t('    '), kw('const'), t(' rep = crm.getRepForRegion(region)')] },
-      { line: 31, tokens: [t('    crm.assign(leadId, rep)')] },
-      { line: 32, tokens: [t('    '), kw('return'), t(' `Assigned to ${rep}`')] },
-      { line: 33, tokens: [t('  },')] },
-      { line: 34, tokens: [t('})')] },
-      { line: 35, tokens: [t('')] },
-      { line: 36, tokens: [kw('const'), t(' agent = '), kw('await'), t(' createHarness({')] },
-      { line: 37, tokens: [t('  tools: [classifyLead, routeToRep],')] },
-      { line: 38, tokens: [t('})')] },
-      { line: 39, tokens: [t('')] },
-      { line: 40, tokens: [kw('await'), t(' agent.invoke(')] },
-      { line: 41, tokens: [t('  '), str("'New lead: jane@acme.com, Acme Corp, US-West'")] },
-      { line: 42, tokens: [t(')')] },
-    ],
-    py: [
-      { line: 1, tokens: [kw('from'), t(' strands '), kw('import'), t(' tool')] },
-      { line: 2, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-      { line: 3, tokens: [t('')] },
-      { line: 4, tokens: [kw('@tool')] },
-      { line: 5, tokens: [kw('def'), t(' classify_lead(email: str, company: str) -> dict:')] },
-      { line: 6, tokens: [t('    '), str('"""Score and classify a lead."""')] },
-      { line: 7, tokens: [t('    data = crm.lookup(company)')] },
-      { line: 8, tokens: [t('    '), kw('return'), t(' {')] },
-      { line: 9, tokens: [t('        '), str('"lead_id"'), t(': crm.create_lead(email, company),')] },
-      { line: 10, tokens: [t('        '), str('"score"'), t(': compute_icp_score(data),')] },
-      { line: 11, tokens: [t('        '), str('"segment"'), t(': data['), str('"industry"'), t('],')] },
-      { line: 12, tokens: [t('    }')] },
-      { line: 13, tokens: [t('')] },
-      { line: 14, tokens: [kw('@tool')] },
-      { line: 15, tokens: [kw('def'), t(' route_to_rep(lead_id: str, region: str) -> str:')] },
-      { line: 16, tokens: [t('    '), str('"""Assign a lead to a rep."""')] },
-      { line: 17, tokens: [t('    rep = crm.get_rep_for_region(region)')] },
-      { line: 18, tokens: [t('    crm.assign(lead_id, rep)')] },
-      { line: 19, tokens: [t('    '), kw('return'), t(' f'), str('"Assigned to {rep}"')] },
-      { line: 20, tokens: [t('')] },
-      { line: 21, tokens: [t('agent = create_harness(tools=[classify_lead, route_to_rep])')] },
-      { line: 22, tokens: [t('agent('), str('"New lead: jane@acme.com, Acme Corp, US-West"'), t(')')] },
+    examples: [
+      {
+        language: 'typescript',
+        filename: 'lead_router.ts',
+        source: leadRouterTypeScript.trim(),
+      },
+      {
+        language: 'python',
+        filename: 'lead_router.py',
+        source: leadRouterPython.trim(),
+      },
+      {
+        language: 'rust',
+        filename: 'lead_router.rs',
+        source: leadRouterRust.trim(),
+      },
     ],
   },
   {
@@ -97,44 +60,22 @@ const useCases = [
     description:
       'Build assistants that reason over your own data by giving an agent retrieval tools. Strands harness manages context across turns, keeping the conversation within the model’s window.',
     active: false,
-    filename: { ts: 'support.ts', py: 'support.py' },
-    ts: [
-      { line: 1, tokens: [kw('import'), t(' { createHarness } '), kw('from'), t(' '), str("'@strands-agents/harness'")] },
-      { line: 2, tokens: [kw('import'), t(' { tool } '), kw('from'), t(' '), str("'@strands-agents/sdk'")] },
-      { line: 3, tokens: [kw('import'), t(' z '), kw('from'), t(' '), str("'zod'")] },
-      { line: 4, tokens: [t('')] },
-      { line: 5, tokens: [kw('const'), t(' issueRefund = tool({')] },
-      { line: 6, tokens: [t('  name: '), str("'issue_refund'"), t(',')] },
-      { line: 7, tokens: [t('  description: '), str("'Process a customer refund.'"), t(',')] },
-      { line: 8, tokens: [t('  inputSchema: z.object({ orderId: z.string(), amount: z.number() }),')] },
-      { line: 9, tokens: [t('  callback: ({ orderId, amount }) => payments.refund(orderId, amount),')] },
-      { line: 10, tokens: [t('})')] },
-      { line: 11, tokens: [t('')] },
-      { line: 12, tokens: [kw('const'), t(' agent = '), kw('await'), t(' createHarness({')] },
-      { line: 13, tokens: [t('  instructions: '), str("'Support assistant. Use the KB. Refunds require approval.'"), t(',')] },
-      { line: 14, tokens: [t('  tools: [issueRefund],')] },
-      { line: 15, tokens: [t('  mcpServers: { kb: { command: '), str("'uvx'"), t(', args: ['), str("'kb-server'"), t('] } },')] },
-      { line: 16, tokens: [t('  interventions: '), str("'Ask before issuing any refund.'"), t(',')] },
-      { line: 17, tokens: [t('})')] },
-      { line: 18, tokens: [t('')] },
-      { line: 19, tokens: [kw('await'), t(' agent.invoke('), str("'Order A1234 wants a $40 refund. Policy, and can you process it?'"), t(')')] },
-    ],
-    py: [
-      { line: 1, tokens: [kw('from'), t(' strands '), kw('import'), t(' tool')] },
-      { line: 2, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-      { line: 3, tokens: [t('')] },
-      { line: 4, tokens: [kw('@tool')] },
-      { line: 5, tokens: [kw('def'), t(' issue_refund(order_id: str, amount: float) -> str:')] },
-      { line: 6, tokens: [t('    '), str('"""Process a customer refund."""')] },
-      { line: 7, tokens: [t('    '), kw('return'), t(' payments.refund(order_id, amount)')] },
-      { line: 8, tokens: [t('')] },
-      { line: 9, tokens: [t('agent = create_harness(')] },
-      { line: 10, tokens: [t('    instructions='), str('"Support assistant. Use the KB. Refunds require approval."'), t(',')] },
-      { line: 11, tokens: [t('    tools=[issue_refund],')] },
-      { line: 12, tokens: [t('    mcp_servers={'), str('"kb"'), t(': {'), str('"command"'), t(': '), str('"uvx"'), t(', '), str('"args"'), t(': ['), str('"kb-server"'), t(']}},')] },
-      { line: 13, tokens: [t('    interventions='), str('"Ask before issuing any refund."'), t(',')] },
-      { line: 14, tokens: [t(')')] },
-      { line: 15, tokens: [t('agent('), str('"Order A1234 wants a $40 refund. Policy, and can you process it?"'), t(')')] },
+    examples: [
+      {
+        language: 'typescript',
+        filename: 'support.ts',
+        source: supportTypeScript.trim(),
+      },
+      {
+        language: 'python',
+        filename: 'support.py',
+        source: supportPython.trim(),
+      },
+      {
+        language: 'rust',
+        filename: 'support.rs',
+        source: supportRust.trim(),
+      },
     ],
   },
   {
@@ -142,29 +83,24 @@ const useCases = [
     icon: hammerIcon,
     title: 'Build research agents',
     description:
-      'Build agents that work autonomously through multi-step tasks, calling tools to gather and synthesize information. The agent loops on its own — you describe the goal, not the steps.',
+      'Build agents that work autonomously through multi-step tasks, calling tools to gather and synthesize information. The agent loops on its own. You describe the goal, not the steps.',
     active: false,
-    filename: { ts: 'research_agent.ts', py: 'research_agent.py' },
-    ts: [
-      { line: 1, tokens: [kw('import'), t(' { createHarness } '), kw('from'), t(' '), str("'@strands-agents/harness'")] },
-      { line: 2, tokens: [t('')] },
-      { line: 3, tokens: [t('// Web fetch and search are built in, on by default.')] },
-      { line: 4, tokens: [kw('const'), t(' agent = '), kw('await'), t(' createHarness({')] },
-      { line: 5, tokens: [t('  instructions: '), str("'Research the goal, fetch sources, cite them.'"), t(',')] },
-      { line: 6, tokens: [t('})')] },
-      { line: 7, tokens: [t('')] },
-      { line: 8, tokens: [kw('await'), t(' agent.invoke(')] },
-      { line: 9, tokens: [t('  '), str("'Summarize recent advances in solid-state batteries from https://en.wikipedia.org/wiki/Solid-state_battery'")] },
-      { line: 10, tokens: [t(')')] },
-    ],
-    py: [
-      { line: 1, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-      { line: 2, tokens: [t('')] },
-      { line: 3, tokens: [t('# Web fetch and search are built in, on by default.')] },
-      { line: 4, tokens: [t('agent = create_harness(instructions='), str('"Research the goal, fetch sources, cite them."'), t(')')] },
-      { line: 5, tokens: [t('agent(')] },
-      { line: 6, tokens: [t('    '), str('"Summarize recent advances in solid-state batteries from https://en.wikipedia.org/wiki/Solid-state_battery"')] },
-      { line: 7, tokens: [t(')')] },
+    examples: [
+      {
+        language: 'typescript',
+        filename: 'research_agent.ts',
+        source: researchAgentTypeScript.trim(),
+      },
+      {
+        language: 'python',
+        filename: 'research_agent.py',
+        source: researchAgentPython.trim(),
+      },
+      {
+        language: 'rust',
+        filename: 'research_agent.rs',
+        source: researchAgentRust.trim(),
+      },
     ],
   },
   {
@@ -172,35 +108,41 @@ const useCases = [
     icon: robotIcon,
     title: 'Control robots',
     description:
-      'Drive arms, humanoids, quadrupeds, and drones with natural language. One Robot() call gives an agent a MuJoCo simulation or a real robot — same code, sim or hardware.',
+      'Drive arms, humanoids, quadrupeds, and drones with natural language. One Robot() call gives an agent a MuJoCo simulation or a real robot with the same code.',
     active: false,
-    filename: { ts: 'robot_agent.py', py: 'robot_agent.py' },
-    ts: [
-      { line: 1, tokens: [str('# strands-robots is Python-first — toggle to Python for the sample.')] },
-      { line: 2, tokens: [t('')] },
-      { line: 3, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-      { line: 4, tokens: [kw('from'), t(' strands_robots '), kw('import'), t(' Robot')] },
-      { line: 5, tokens: [t('')] },
-      { line: 6, tokens: [t('robot = Robot('), str('"so100"'), t(')')] },
-      { line: 7, tokens: [t('create_harness(tools=[robot])('), str('"pick up the red cube"'), t(')')] },
-    ],
-    py: [
-      { line: 1, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-      { line: 2, tokens: [kw('from'), t(' strands_robots '), kw('import'), t(' Robot')] },
-      { line: 3, tokens: [t('')] },
-      { line: 4, tokens: [str('# MuJoCo sim by default — no GPU, no hardware.')] },
-      { line: 5, tokens: [str('# Pass mode="real" to drive a physical robot with the same code.')] },
-      { line: 6, tokens: [t('robot = Robot('), str('"so100"'), t(')')] },
-      { line: 7, tokens: [t('')] },
-      { line: 8, tokens: [t('agent = create_harness(tools=[robot])')] },
-      { line: 9, tokens: [t('agent('), str('"pick up the red cube"'), t(')')] },
-      { line: 10, tokens: [t('')] },
-      { line: 11, tokens: [str('# Every robot is a Zenoh peer — coordinate a fleet:')] },
-      { line: 12, tokens: [t('robot.mesh.tell(robot.mesh.peers['), str('0'), t(']['), str('"peer_id"'), t('],')] },
-      { line: 13, tokens: [t('                '), str('"hold the tray steady"'), t(')')] },
+    unsupportedLanguages: ['typescript', 'rust'],
+    examples: [
+      {
+        language: 'python',
+        filename: 'robot_agent.py',
+        source: `from strands_harness import create_harness
+from strands_robots import Robot
+
+robot = Robot("so100")
+
+agent = create_harness(tools=[robot])
+agent("pick up the red cube")
+
+robot.mesh.tell(robot.mesh.peers[0]["peer_id"],
+                "hold the tray steady")`,
+      },
     ],
   },
-];
+]
+
+const useCases = await Promise.all(
+  useCaseExamples.map(async ({ examples, ...useCase }) => ({
+    ...useCase,
+    panels: await Promise.all(
+      examples.map(async ({ language, filename, source }) => ({
+        language,
+        filename,
+        rows: await highlightCodeRows(source, language),
+      }))
+    ),
+  }))
+)
+const initialFilename = useCases[0].panels.find(({ language }) => language === 'typescript')?.filename
 
 ---
 
@@ -231,6 +173,7 @@ const useCases = [
           <li
             class:list={['use-cases__item', uc.active && 'is-active']}
             data-use-case={uc.id}
+            data-unsupported-languages={uc.unsupportedLanguages?.join(' ')}
           >
             {/* The whole item is a button so clicking anywhere selects the
                 use case and swaps the terminal to its code sample. */}
@@ -253,19 +196,14 @@ const useCases = [
       <!-- On mobile the terminal sits below all three use-case items (see the
            `order` in the mobile media query). On desktop it's the right-hand
            column, unaffected by `order`. -->
-      <div
-        class="terminal"
-        data-filenames={JSON.stringify(
-          Object.fromEntries(useCases.map((uc) => [uc.id, uc.filename]))
-        )}
-      >
+      <div class="terminal">
         <header class="terminal__header">
           <div class="terminal__dots" aria-hidden="true">
             <span class="terminal__dot terminal__dot--red"></span>
             <span class="terminal__dot terminal__dot--yellow"></span>
             <span class="terminal__dot terminal__dot--green"></span>
           </div>
-          <p class="terminal__filename" data-filename>{useCases[0].filename.ts}</p>
+          <p class="terminal__filename" data-filename>{initialFilename}</p>
           <button type="button" class="terminal__copy" aria-label="Copy code">
             <svg
               class="terminal__copy-icon terminal__copy-icon--copy"
@@ -309,45 +247,27 @@ const useCases = [
           </button>
         </header>
 
-        {/* One TS + one Python panel per use case. Only the active use case's
-            panel for the current language is visible; the rest are `hidden`.
-            The item buttons + language toggle swap visibility via data attrs. */}
-        {useCases.map((uc) => (
-          <Fragment>
-            <pre
-              class="terminal__code terminal__code--ts"
-              data-lang-code="typescript"
-              data-use-case-code={uc.id}
-              hidden={!uc.active}
-              tabindex="0"
-              role="region"
-              aria-label={`${uc.title} — TypeScript code example`}
-            ><code>{uc.ts.map((row) => (
-              <div class="terminal__row">
-                <span class="terminal__lineno">{row.line}</span>
-                <span class="terminal__line">{row.tokens.map((tok) => (
-                  tok.color ? <span style={`color: ${tok.color};`}>{tok.text}</span> : <span>{tok.text}</span>
-                ))}</span>
-              </div>
-            ))}</code></pre>
-            <pre
-              class="terminal__code terminal__code--py"
-              data-lang-code="python"
-              data-use-case-code={uc.id}
-              hidden
-              tabindex="0"
-              role="region"
-              aria-label={`${uc.title} — Python code example`}
-            ><code>{uc.py.map((row) => (
-              <div class="terminal__row">
-                <span class="terminal__lineno">{row.line}</span>
-                <span class="terminal__line">{row.tokens.map((tok) => (
-                  tok.color ? <span style={`color: ${tok.color};`}>{tok.text}</span> : <span>{tok.text}</span>
-                ))}</span>
-              </div>
-            ))}</code></pre>
-          </Fragment>
-        ))}
+        {useCases.flatMap((useCase) => useCase.panels.map(({ language, filename, rows }) => (
+          <pre
+            class="terminal__code"
+            data-lang-code={language}
+            data-use-case-code={useCase.id}
+            data-filename={filename}
+            hidden={!useCase.active || language !== 'typescript'}
+            tabindex="0"
+            role="region"
+            aria-label={`${useCase.title} — ${SDK_LANGUAGE_LABELS[language]} code example`}
+          ><code>{rows.map((row) => (
+            <div class="terminal__row">
+              <span class="terminal__lineno">{row.lineNo}</span>
+              <span class="terminal__line">{row.tokens.map((token) => (
+                <span style={`color: ${token.color};`}>{token.text}</span>
+              ))}</span>
+            </div>
+          ))}</code></pre>
+        )))}
+
+        <p class="terminal__unavailable" data-use-cases-unavailable aria-live="polite" hidden></p>
 
         <div class="terminal__toggle">
           <LanguageToggle />
@@ -504,6 +424,18 @@ const useCases = [
     color: var(--accent-green);
   }
 
+  /* Inactive items are buttons that swap the code sample. Lift them out of
+     the muted grey on hover and focus so they read as clickable. */
+  .use-cases__item:not(.is-active):hover,
+  .use-cases__item:not(.is-active):has(.use-cases__item-btn:focus-visible) {
+    color: var(--fg);
+  }
+
+  .use-cases__item:not(.is-active):hover .use-cases__item-icon,
+  .use-cases__item:not(.is-active):has(.use-cases__item-btn:focus-visible) .use-cases__item-icon {
+    color: var(--accent-green);
+  }
+
   .use-cases__item-icon :global(svg) {
     width: 30px;
     height: 28px;
@@ -549,6 +481,7 @@ const useCases = [
     position: relative;
     width: 660px;
     height: 496px;
+    color-scheme: var(--terminal-color-scheme);
     background: var(--terminal-bg);
     border: 1px solid var(--strands-grey-600);
     border-radius: 16px;
@@ -620,6 +553,11 @@ const useCases = [
     opacity: 0.8;
   }
 
+  .terminal__copy:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
   /* Taller hit area without changing the terminal header height. */
   .terminal__copy::before {
     content: '';
@@ -669,6 +607,17 @@ const useCases = [
 
   .terminal__code::-webkit-scrollbar {
     display: none;
+  }
+
+  .terminal__unavailable {
+    margin: 0;
+    padding: 20px;
+    height: 419px;
+    color: var(--terminal-fg);
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 14px;
+    line-height: 1.6;
+    text-align: center;
   }
 
   .terminal__row {
@@ -807,6 +756,7 @@ const useCases = [
 </style>
 
 <script>
+  import { SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
   import { attachCopyButton } from '../util/clipboard'
   import { LANGUAGE_STORAGE_KEY, DEFAULT_LANGUAGE_LABEL } from '../util/language-preference'
 
@@ -818,17 +768,34 @@ const useCases = [
   if (section) {
     const terminal = section.querySelector<HTMLElement>('.terminal');
     const filenameEl = terminal?.querySelector<HTMLElement>('[data-filename]');
-    const filenames: Record<string, { ts: string; py: string }> = JSON.parse(
-      terminal?.dataset.filenames || '{}'
-    );
+    const unavailableEl = terminal?.querySelector<HTMLElement>('[data-use-cases-unavailable]');
+    const copyButton = terminal?.querySelector<HTMLButtonElement>('.terminal__copy');
 
     const firstItem = section.querySelector<HTMLElement>('.use-cases__item.is-active');
-    let currentCase = firstItem?.dataset.useCase || Object.keys(filenames)[0] || '';
-    let currentLang: 'TypeScript' | 'Python' =
-      localStorage.getItem(LANGUAGE_STORAGE_KEY) === 'Python' ? 'Python' : DEFAULT_LANGUAGE_LABEL;
+    let currentCase = firstItem?.dataset.useCase || '';
+    let currentLang = currentLanguage();
+
+    function currentLanguage() {
+      try {
+        const stored = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+        return stored && (SDK_LANGUAGE_LABEL_LIST as readonly string[]).includes(stored)
+          ? stored
+          : DEFAULT_LANGUAGE_LABEL;
+      } catch {
+        return DEFAULT_LANGUAGE_LABEL;
+      }
+    }
 
     function render() {
-      const langCode = currentLang === 'Python' ? 'python' : 'typescript';
+      const languageLabel = currentLang.trim() || DEFAULT_LANGUAGE_LABEL;
+      const langCode = languageLabel.toLowerCase();
+      let activePanel: HTMLElement | undefined;
+      const currentItem = [...section!.querySelectorAll<HTMLElement>('.use-cases__item')].find(
+        (item) => item.dataset.useCase === currentCase
+      );
+      const unsupported = (currentItem?.dataset.unsupportedLanguages ?? '')
+        .split(' ')
+        .includes(langCode);
 
       // Show only the panel matching the current use case AND language.
       section!.querySelectorAll<HTMLElement>('.terminal__code').forEach((pre) => {
@@ -836,13 +803,28 @@ const useCases = [
           pre.dataset.useCaseCode === currentCase &&
           pre.dataset.langCode === langCode;
         pre.hidden = !match;
+        if (match) activePanel = pre;
       });
 
-      // Filename follows the use case + language.
-      if (filenameEl && filenames[currentCase]) {
+      if (filenameEl) {
         filenameEl.textContent =
-          currentLang === 'Python' ? filenames[currentCase].py : filenames[currentCase].ts;
+          activePanel?.dataset.filename ?? (unsupported ? 'Not available' : 'No example yet');
       }
+
+      if (unavailableEl) {
+        unavailableEl.dataset.languageAvailability = activePanel
+          ? 'available'
+          : unsupported
+            ? 'unsupported'
+            : 'undocumented';
+        unavailableEl.textContent = activePanel
+          ? ''
+          : unsupported
+            ? 'The Strands Robots library is not available for this SDK. Choose Python to view this example.'
+            : 'No example is available for this SDK yet.';
+        unavailableEl.hidden = Boolean(activePanel);
+      }
+      if (copyButton) copyButton.disabled = !activePanel;
 
       // Active use-case item styling + a11y state.
       section!.querySelectorAll<HTMLElement>('.use-cases__item').forEach((item) => {
@@ -867,8 +849,8 @@ const useCases = [
     // Language is driven by the shared <LanguageToggle/>, which broadcasts
     // lang-change site-wide; the terminal just re-renders to match.
     window.addEventListener('lang-change', (e: Event) => {
-      const lang = (e as CustomEvent).detail;
-      currentLang = lang === 'Python' ? 'Python' : 'TypeScript';
+      const lang = (e as CustomEvent<unknown>).detail;
+      currentLang = typeof lang === 'string' && lang.trim() ? lang.trim() : DEFAULT_LANGUAGE_LABEL;
       render();
     });
 
