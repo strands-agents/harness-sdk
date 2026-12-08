@@ -6,7 +6,7 @@ import { McpClient } from '../../mcp/index.js'
 import { McpTool } from '../../tools/mcp-tool.js'
 import { logger } from '../../logging/logger.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
-import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
+import { collectGenerator, TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
 import { createMockTool, createRandomTool } from '../../__fixtures__/tool-helpers.js'
 import { ConcurrentInvocationError } from '../../errors.js'
 import {
@@ -37,6 +37,7 @@ import {
   BeforeModelCallEvent,
   BeforeToolsEvent,
   InterruptEvent,
+  MessageAddedEvent,
 } from '../../hooks/events.js'
 import { BedrockModel } from '../../models/bedrock.js'
 import { ModelRouter } from '../../models/routing/router.js'
@@ -464,6 +465,93 @@ describe('Agent', () => {
 
         expect(result.toString()).toBe('Hello')
       })
+
+      it.each([
+        ['content block data', [{ toolUse: { toolUseId: 't1', name: 'probe', input: {} } }]],
+        [
+          'user message data',
+          [{ role: 'user' as const, content: [{ toolUse: { toolUseId: 't1', name: 'probe', input: {} } }] }],
+        ],
+      ])('rejects a toolUse block in a user prompt (%s) without breaking later calls', async (_, prompt) => {
+        const calls: string[] = []
+        const probe = createMockTool('probe', () => {
+          calls.push('called')
+          return 'ran'
+        })
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'world!' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({
+          model,
+          tools: [probe],
+          messages: [
+            { role: 'user', content: [{ text: 'earlier' }] },
+            { role: 'assistant', content: [{ toolUse: { toolUseId: 'a1', name: 'probe', input: {} } }] },
+          ],
+        })
+        const history = [...agent.messages]
+
+        await expect(agent.invoke(prompt)).rejects.toStrictEqual(
+          new TypeError("User messages cannot contain 'toolUse' content blocks.")
+        )
+
+        expect(calls).toEqual([])
+        expect(streamSpy).not.toHaveBeenCalled()
+        expect(agent.messages).toEqual(history)
+        const result = await agent.invoke('hello')
+        expect(result.toString()).toBe('world!')
+      })
+
+      it.each([
+        ['no prompt', []],
+        ['text prompt', 'hello'],
+      ])('does not run or repair a preseeded user toolUse (%s)', async (_, prompt) => {
+        const calls: string[] = []
+        const probe = createMockTool('probe', () => {
+          calls.push('called')
+          return 'ran'
+        })
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'from-model' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({
+          model,
+          tools: [probe],
+          messages: [{ role: 'user', content: [{ toolUse: { toolUseId: 't1', name: 'probe', input: {} } }] }],
+        })
+
+        const result = await agent.invoke(prompt)
+
+        expect(result.toString()).toBe('from-model')
+        expect(streamSpy).toHaveBeenCalledTimes(1)
+        expect(calls).toEqual([])
+        expect(
+          agent.messages.flatMap((message) => message.content).some((block) => block.type === 'toolResultBlock')
+        ).toBe(false)
+      })
+
+      it('accepts assistant toolUse paired with a user toolResult in prompt history', async () => {
+        const calls: string[] = []
+        const probe = createMockTool('probe', () => {
+          calls.push('called')
+          return 'ran'
+        })
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'continued' })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({ model, tools: [probe] })
+
+        const result = await agent.invoke([
+          { role: 'user', content: [{ text: 'earlier' }] },
+          { role: 'assistant', content: [{ toolUse: { toolUseId: 'h1', name: 'probe', input: {} } }] },
+          {
+            role: 'user',
+            content: [{ toolResult: { toolUseId: 'h1', status: 'success', content: [{ text: '1' }] } }],
+          },
+          { role: 'user', content: [{ text: 'now summarize' }] },
+        ])
+
+        expect(result.toString()).toBe('continued')
+        expect(streamSpy).toHaveBeenCalledTimes(1)
+        expect(calls).toEqual([])
+      })
     })
 
     describe('metrics getter', () => {
@@ -578,12 +666,11 @@ describe('Agent', () => {
         await expect(agent.invoke('Test')).rejects.toThrow(MaxTokensError)
 
         expect(meter.metrics.cycleCount).toBe(2)
-        // Only the first turn's usage is accumulated; the second turn throws
-        // MaxTokensError inside streamAggregated before metadata reaches updateCycle
+        // The second turn throws MaxTokensError after streaming its usage, which still counts
         expect(meter.metrics.accumulatedUsage).toStrictEqual({
-          inputTokens: 100,
-          outputTokens: 50,
-          totalTokens: 150,
+          inputTokens: 180,
+          outputTokens: 70,
+          totalTokens: 250,
         })
         expect(meter.metrics.accumulatedMetrics).toStrictEqual({
           latencyMs: expect.any(Number),
@@ -1233,7 +1320,6 @@ describe('Agent', () => {
 
         const contentBlocks = [
           new TextBlock('Text content'),
-          new ToolUseBlock({ name: 'tool1', toolUseId: 'id-1', input: { key: 'value' } }),
           new ToolResultBlock({
             toolUseId: 'id-1',
             status: 'success',
@@ -1289,13 +1375,6 @@ describe('Agent', () => {
         await agent.invoke([
           { text: 'Hello from data format' },
           {
-            toolUse: {
-              name: 'testTool',
-              toolUseId: 'id-1',
-              input: { key: 'value' },
-            },
-          },
-          {
             toolResult: {
               toolUseId: 'id-1',
               status: 'success' as const,
@@ -1335,10 +1414,14 @@ describe('Agent', () => {
         expect(agent.messages).toHaveLength(2)
         const userMessage = agent.messages[0]!
         expect(userMessage.role).toBe('user')
-        expect(userMessage.content).toHaveLength(10)
+        expect(userMessage.content).toHaveLength(9)
         expect(userMessage.content[0]).toEqual(new TextBlock('Hello from data format'))
         expect(userMessage.content[1]).toEqual(
-          new ToolUseBlock({ name: 'testTool', toolUseId: 'id-1', input: { key: 'value' } })
+          new ToolResultBlock({
+            toolUseId: 'id-1',
+            status: 'success',
+            content: [new TextBlock('Tool result'), new JsonBlock({ json: { result: 42 } })],
+          })
         )
       })
     })
@@ -2251,10 +2334,10 @@ describe('Agent', () => {
   })
 })
 
-describe('Agent._redactLastMessage', () => {
+describe('Agent._redactLastUserMessage', () => {
   const redactMessage = '[REDACTED]'
 
-  it('redacts last user message with only text blocks', () => {
+  it('redacts last user message with only text blocks', async () => {
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
 
@@ -2266,7 +2349,7 @@ describe('Agent._redactLastMessage', () => {
       })
     )
 
-    agent['_redactLastMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     const lastMessage = agent['messages'][agent['messages'].length - 1]!
     expect(lastMessage.role).toBe('user')
@@ -2275,7 +2358,7 @@ describe('Agent._redactLastMessage', () => {
     expect((lastMessage.content[0] as TextBlock).text).toBe(redactMessage)
   })
 
-  it('preserves the durable tracking id when redacting', () => {
+  it('preserves the durable tracking id when redacting', async () => {
     // Redaction rebuilds the message as a new Message that stays in history, so its tracking id
     // must survive.
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
@@ -2289,12 +2372,12 @@ describe('Agent._redactLastMessage', () => {
       })
     )
 
-    agent['_redactLastMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     expect(agent['messages'][agent['messages'].length - 1]!.trackingId).toBe('durable-1')
   })
 
-  it('preserves tool result blocks with redacted content', () => {
+  it('preserves tool result blocks with redacted content', async () => {
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
 
@@ -2319,7 +2402,7 @@ describe('Agent._redactLastMessage', () => {
       })
     )
 
-    agent['_redactLastMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     const lastMessage = agent['messages'][agent['messages'].length - 1]!
     expect(lastMessage.role).toBe('user')
@@ -2343,31 +2426,59 @@ describe('Agent._redactLastMessage', () => {
     expect((toolResult2.content[0] as TextBlock).text).toBe(redactMessage)
   })
 
-  it('does not redact when last message is not from user', () => {
+  it('does not redact when there is no user message', async () => {
+    using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
-
-    // Add an assistant message
     const assistantMessage = new Message({
       role: 'assistant',
       content: [new TextBlock('assistant response')],
     })
     agent['messages'].push(assistantMessage)
 
-    const originalContent = assistantMessage.content
-    agent['_redactLastMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
-    const lastMessage = agent['messages'][agent['messages'].length - 1]!
-    expect(lastMessage.role).toBe('assistant')
-    expect(lastMessage.content).toBe(originalContent)
+    expect(agent.messages).toEqual([assistantMessage])
+    expect(warnSpy).toHaveBeenCalledWith('received input redaction but no user message found | redaction skipped')
   })
 
-  it('handles empty messages array gracefully', () => {
+  it('redacts the user message when a hook appends an assistant message after it', async () => {
+    const model = new TestModelProvider(async function* () {
+      yield { type: 'modelMessageStartEvent', role: 'assistant' }
+      yield { type: 'modelContentBlockStartEvent' }
+      yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'INPUT BLOCKED!' } }
+      yield { type: 'modelContentBlockStopEvent' }
+      yield { type: 'modelMessageStopEvent', stopReason: 'guardrailIntervened' }
+      yield { type: 'modelRedactionEvent', inputRedaction: { replaceContent: redactMessage } }
+    })
+    const agent = new Agent({ model, printer: false })
+    const contextMessage = new Message({
+      role: 'assistant',
+      content: [new TextBlock('<user_context>likes cats</user_context>')],
+    })
+    agent.addHook(MessageAddedEvent, (event) => {
+      if (event.message.role === 'user') {
+        agent.messages.push(contextMessage)
+      }
+    })
+
+    await agent.invoke('Tell me something bad')
+
+    expect(agent.messages).toEqual([
+      new Message({ role: 'user', content: [new TextBlock(redactMessage)], trackingId: anyTrackingId }),
+      contextMessage,
+      new Message({ role: 'assistant', content: [new TextBlock('INPUT BLOCKED!')], trackingId: anyTrackingId }),
+    ])
+  })
+
+  it('handles empty messages array gracefully', async () => {
+    using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
 
-    expect(() => agent['_redactLastMessage'](redactMessage)).not.toThrow()
+    await expect(agent['_redactLastUserMessage'](redactMessage)).resolves.toBeUndefined()
     expect(agent['messages']).toHaveLength(0)
+    expect(warnSpy).toHaveBeenCalledWith('received input redaction but no user message found | redaction skipped')
   })
 })
 
@@ -2683,7 +2794,51 @@ describe('normalizeToolUseNames', () => {
     })
   })
 
+  describe('when the model stops on a refusal', () => {
+    const placeholder = (stopReason: string): string =>
+      `[This response was stopped by a safety filter (stop reason: ${stopReason}). Its partial output was removed from the conversation.]`
+
+    it.each(['contentFiltered', 'refusal'] as const)(
+      'should keep the partial %s output out of history and the next request',
+      async (stopReason) => {
+        const partial = new ReasoningBlock({ text: 'partial thought', signature: 'sig' })
+        const model = new MockMessageModel()
+          .addTurn([partial, new TextBlock('half an ans')], { stopReason })
+          .addTurn(new TextBlock('ok'))
+        const streamSpy = vi.spyOn(model, 'stream')
+        const agent = new Agent({ model, printer: false })
+
+        const first = await agent.invoke('first')
+        await agent.invoke('second')
+
+        const sentContent = (streamSpy.mock.calls[1]?.[0] as Message[]).flatMap((message) => message.content)
+        expect({
+          stopReason: first.stopReason,
+          lastMessage: first.lastMessage.content,
+          stored: agent.messages[1]?.content,
+          sameTurnId: agent.messages[1]?.trackingId === first.lastMessage.trackingId,
+          sentPlaceholder: sentContent.some(
+            (block) => block.type === 'textBlock' && block.text === placeholder(stopReason)
+          ),
+          sentPartial: sentContent.some((block) => block === partial || JSON.stringify(block).includes('half an ans')),
+        }).toStrictEqual({
+          stopReason,
+          lastMessage: [partial, new TextBlock('half an ans')],
+          stored: [new TextBlock(placeholder(stopReason))],
+          sameTurnId: true,
+          sentPlaceholder: true,
+          sentPartial: false,
+        })
+      }
+    )
+  })
+
   describe('MCP toolsChanged integration', () => {
+    const createMcpClient = (): McpClient =>
+      new McpClient({ transport: { start: vi.fn(), send: vi.fn(), close: vi.fn() } as never })
+    const createMcpTool = (client: McpClient, name: string): McpTool =>
+      new McpTool({ name, description: name, inputSchema: {}, client })
+
     it('removes old tools and adds new tools when onToolsChanged fires', async () => {
       const mcpClient = new McpClient({
         transport: { start: vi.fn(), send: vi.fn(), close: vi.fn() } as never,
@@ -2718,6 +2873,149 @@ describe('normalizeToolUseNames', () => {
       expect(agent.tools.find((t) => t.name === 'tool_b')!.description).toBe('B-updated')
 
       setterSpy.mockRestore()
+    })
+
+    it('registers clients in configured order when listTools resolves out of order', async () => {
+      const clientA = createMcpClient()
+      const clientB = createMcpClient()
+      const toolA = createMcpTool(clientA, 'a_tool')
+      const toolB = createMcpTool(clientB, 'b_tool')
+      let resolveA!: (tools: McpTool[]) => void
+      let resolveB!: (tools: McpTool[]) => void
+      vi.spyOn(clientA, 'listTools').mockReturnValue(
+        new Promise((resolve) => {
+          resolveA = resolve
+        })
+      )
+      vi.spyOn(clientB, 'listTools').mockReturnValue(
+        new Promise((resolve) => {
+          resolveB = resolve
+        })
+      )
+      const agent = new Agent({ model: new MockMessageModel(), tools: [clientA, clientB], printer: false })
+
+      const initialization = agent.initialize()
+      resolveB([toolB])
+      await Promise.resolve()
+      resolveA([toolA])
+      await initialization
+
+      expect(agent.tools.map((tool) => tool.name)).toEqual(['a_tool', 'b_tool'])
+    })
+
+    it('keeps a refresh that arrives while another client is still listing tools', async () => {
+      const clientA = createMcpClient()
+      const clientB = createMcpClient()
+      const initialA = createMcpTool(clientA, 'a_old')
+      const refreshedA = createMcpTool(clientA, 'a_new')
+      const toolB = createMcpTool(clientB, 'b_tool')
+      let resolveA!: (tools: McpTool[]) => void
+      let resolveB!: (tools: McpTool[]) => void
+      vi.spyOn(clientA, 'listTools').mockReturnValue(
+        new Promise((resolve) => {
+          resolveA = resolve
+        })
+      )
+      vi.spyOn(clientB, 'listTools').mockReturnValue(
+        new Promise((resolve) => {
+          resolveB = resolve
+        })
+      )
+      const callbacks = new Map<McpClient, (oldTools: string[], newTools: McpTool[]) => void>()
+      using _setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation(function (
+        this: McpClient,
+        callback
+      ) {
+        if (callback) callbacks.set(this, callback)
+      })
+      const agent = new Agent({ model: new MockMessageModel(), tools: [clientA, clientB], printer: false })
+
+      const initialization = agent.initialize()
+      expect(callbacks.get(clientA)).toBeDefined()
+      callbacks.get(clientA)!(['a_old'], [refreshedA])
+      resolveA([initialA])
+      resolveB([toolB])
+      await initialization
+
+      expect(agent.tools.map((tool) => tool.name)).toEqual(['a_new', 'b_tool'])
+    })
+
+    it('keeps refreshed tools in their client slot', async () => {
+      const clientA = createMcpClient()
+      const clientB = createMcpClient()
+      vi.spyOn(clientA, 'listTools').mockResolvedValue([createMcpTool(clientA, 'a_tool')])
+      vi.spyOn(clientB, 'listTools').mockResolvedValue([createMcpTool(clientB, 'b_tool')])
+      const callbacks = new Map<McpClient, (oldTools: string[], newTools: McpTool[]) => void>()
+      using _setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation(function (
+        this: McpClient,
+        callback
+      ) {
+        if (callback) callbacks.set(this, callback)
+      })
+      const localTool = createMockTool(
+        'local_tool',
+        () => new ToolResultBlock({ toolUseId: 'local', status: 'success', content: [] })
+      )
+      const agent = new Agent({
+        model: new MockMessageModel(),
+        tools: [localTool, clientA, clientB],
+        contextManager: 'auto',
+        printer: false,
+      })
+      await agent.initialize()
+
+      callbacks.get(clientA)!(['a_tool'], [createMcpTool(clientA, 'a_tool')])
+      expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_tool', 'b_tool', 'retrieve_context'])
+
+      callbacks.get(clientA)!(['a_tool'], [createMcpTool(clientA, 'a_one'), createMcpTool(clientA, 'a_two')])
+      expect(agent.tools.map((tool) => tool.name)).toEqual([
+        'local_tool',
+        'a_one',
+        'a_two',
+        'b_tool',
+        'retrieve_context',
+      ])
+    })
+
+    it('inserts tools from initially empty clients in configured order', async () => {
+      const clientA = createMcpClient()
+      const clientB = createMcpClient()
+      vi.spyOn(clientA, 'listTools').mockResolvedValue([])
+      vi.spyOn(clientB, 'listTools').mockResolvedValue([])
+      const callbacks = new Map<McpClient, (oldTools: string[], newTools: McpTool[]) => void>()
+      using _setterSpy = vi.spyOn(McpClient.prototype, 'onToolsChanged', 'set').mockImplementation(function (
+        this: McpClient,
+        callback
+      ) {
+        if (callback) callbacks.set(this, callback)
+      })
+      const localTool = createMockTool(
+        'local_tool',
+        () => new ToolResultBlock({ toolUseId: 'local', status: 'success', content: [] })
+      )
+      const agent = new Agent({
+        model: new MockMessageModel(),
+        tools: [localTool, clientA, clientB],
+        contextManager: 'auto',
+        printer: false,
+      })
+      await agent.initialize()
+      agent.toolRegistry.addOrReplace([
+        createMockTool(
+          'local_tool',
+          () => new ToolResultBlock({ toolUseId: 'local-replacement', status: 'success', content: [] })
+        ),
+      ])
+
+      callbacks.get(clientB)!([], [createMcpTool(clientB, 'b_tool')])
+      expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'b_tool', 'retrieve_context'])
+
+      callbacks.get(clientA)!([], [createMcpTool(clientA, 'a_tool')])
+      expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_tool', 'b_tool', 'retrieve_context'])
+
+      callbacks.get(clientA)!(['a_tool'], [])
+      callbacks.get(clientA)!([], [createMcpTool(clientA, 'a_next')])
+      expect(agent.tools.map((tool) => tool.name)).toEqual(['local_tool', 'a_next', 'b_tool', 'retrieve_context'])
     })
 
     describe('when a refreshed tool is invalid or taken', () => {
