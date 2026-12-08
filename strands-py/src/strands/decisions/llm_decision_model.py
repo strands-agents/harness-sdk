@@ -10,6 +10,8 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, ValidationError, create_model
 
+from ..models._model_proxy import ModelProxy
+from ..models._provider_name import _model_key
 from ..models.bedrock import BedrockModel
 from ..models.model import Model
 from ..types.content import ContentBlock, Message, Messages
@@ -37,7 +39,7 @@ class LLMDecisionModel(DecisionModel):
 
     Example:
         ```python
-        decision = LLMDecisionModel(model=BedrockModel())
+        decision = LLMDecisionModel(model=BedrockModel(strict_tools=True))
         result = await decision.ask(
             "The fruit is an apple",
             {
@@ -59,7 +61,10 @@ class LLMDecisionModel(DecisionModel):
         """Create an LLM-backed decision model.
 
         Args:
-            model: Underlying vended model. Defaults to a zero-config ``BedrockModel``.
+            model: Underlying vended model, forced to return the answers as its only possible response.
+                Defaults to a ``BedrockModel`` with strict tool use enabled so answers conform to the
+                schema. When passing your own model, enable your provider's strict mode (e.g.
+                ``strict_tools=True`` on ``BedrockModel``).
             system_prompt: System prompt used to frame the decision for the model. The SDK appends
                 mandatory output and prompt-injection rules that the prompt cannot override.
                 Defaults to a generic decision framing.
@@ -68,11 +73,14 @@ class LLMDecisionModel(DecisionModel):
             TypeError: If ``model`` is not a ``Model``.
         """
         super().__init__()
-        resolved_model = model if model is not None else BedrockModel()
+        resolved_model = model if model is not None else BedrockModel(strict_tools=True)
         if not isinstance(resolved_model, Model):
             raise TypeError("model must be a Model")
         self._model = resolved_model
         self._system_prompt = system_prompt
+
+    def _usage_model_key(self, result: DecisionResult) -> tuple[str | None, str | None]:
+        return _model_key(self._model)
 
     async def _ask(self, state: DecisionInput, questions: dict[str, Question], **kwargs: Any) -> DecisionResult:
         answer_model = _build_answer_model(questions)
@@ -85,15 +93,13 @@ class LLMDecisionModel(DecisionModel):
         latency_ms: int | None = None
 
         try:
-            async for event in self._model.structured_output(answer_model, messages, system_prompt=system_prompt):
+            async for event in ModelProxy(self._model).structured_output(
+                answer_model, messages, system_prompt=system_prompt
+            ):
                 chunk = event.get("event")
                 if isinstance(chunk, Mapping) and isinstance(metadata := chunk.get("metadata"), Mapping):
                     if isinstance(reported := metadata.get("usage"), Mapping):
-                        usage = Usage(
-                            inputTokens=reported.get("inputTokens", 0),
-                            outputTokens=reported.get("outputTokens", 0),
-                            totalTokens=reported.get("totalTokens", 0),
-                        )
+                        usage = cast(Usage, {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0, **reported})
                     if isinstance(metrics := metadata.get("metrics"), Mapping) and metrics.get("latencyMs"):
                         latency_ms = metrics["latencyMs"]
                 if "output" in event:

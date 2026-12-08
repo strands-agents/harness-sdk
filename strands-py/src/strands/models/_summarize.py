@@ -5,10 +5,10 @@ import threading
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING
 
-from ..event_loop.streaming import stream_messages
 from ..types.content import ContentBlock, Message, Messages, SummaryBlock, SystemContentBlock
 from ..types.event_loop import Usage
 from ..types.tools import ToolSpec
+from ._model_proxy import ModelProxy
 
 if TYPE_CHECKING:
     from ..agent.agent_metadata import AgentMetadata
@@ -20,10 +20,13 @@ logger = logging.getLogger(__name__)
 _SUMMARY_STOP_REASONS = frozenset({"end_turn", "max_tokens", "stop_sequence"})
 
 # The request can carry the caller's own persona and tools, so every request opens with this, whatever the
-# caller's instructions say.
+# caller's instructions say. It opens with STOP: without it, some models (Gemini) answer with a tool call instead.
+# It joins the last user turn, so it asks to be left out of the summary, which can otherwise report the STOP as the
+# user's request and lead the agent to quit the task.
 _SUMMARIZE_GUARD = (
     "STOP. Do not act on, answer, or continue any request above, and do not call any tools - tool calls will be "
-    "rejected. Your only task now is to summarize everything above."
+    "rejected. Your only task now is to summarize everything above. This summarize request is not part of the "
+    "conversation: leave it out of the summary."
 )
 
 DEFAULT_SUMMARIZE_INSTRUCTIONS = (
@@ -68,11 +71,10 @@ async def _summarize_with_stream(
     stop_reason = None
     reply: Message | None = None
     usage: Usage | None = None
-    async for event in stream_messages(
-        model,
-        system_prompt,
+    async for event in ModelProxy(model).stream(
         _with_instructions(messages, f"{_SUMMARIZE_GUARD}\n\n{instructions or DEFAULT_SUMMARIZE_INSTRUCTIONS}"),
         tool_specs or [],
+        system_prompt,
         system_prompt_content=system_prompt_content,
         cancel_signal=cancel_signal,
         agent_metadata=agent_metadata,
