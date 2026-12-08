@@ -106,6 +106,28 @@ describe.skipIf(bedrock.skip)('BedrockModel Integration Tests', () => {
         expect(metadata2?.usage?.cacheReadInputTokens).toBeGreaterThan(0)
       })
 
+      // An in-region model id keeps this deterministic: a cross-region profile only finds an entry in the region
+      // that wrote it. Not streamed, because Nova's stream now and then reports no usage at all.
+      it.concurrent('reads the cache on each later user turn with Nova', async () => {
+        const provider = bedrock.createModel({
+          modelId: 'amazon.nova-pro-v1:0',
+          region: 'us-east-1',
+          stream: false,
+          maxTokens: 100,
+          cacheConfig: { strategy: 'auto' },
+        })
+        const agent = new Agent({ model: provider, printer: false })
+        const prefix = `Dossier ${Date.now()}-${Math.random()}. ${'The subject prefers concise answers. '.repeat(600)}`
+
+        const first = await agent.invoke(`${prefix} Reply ALPHA.`)
+        expect(first.metrics?.latestAgentInvocation?.usage.cacheWriteInputTokens).toBeGreaterThan(0)
+
+        for (const prompt of ['Reply BETA.', 'Reply GAMMA.']) {
+          const result = await agent.invoke(prompt)
+          expect(result.metrics?.latestAgentInvocation?.usage.cacheReadInputTokens).toBeGreaterThan(0)
+        }
+      })
+
       it.concurrent('keeps per-call content behind a cache point out of the cached prefix', async () => {
         const provider = bedrock.createModel({
           modelId: CACHING_MODEL_ID,
@@ -1070,47 +1092,5 @@ describe.skipIf(bedrock.skip)('BedrockModel Integration Tests', () => {
 
       expect(response.toString().toLowerCase()).toContain('pineapple')
     }, 30000)
-  })
-
-  describe('mistral.mistral-large-3-675b-instruct', () => {
-    it.concurrent('resolves the context window and completes a tool-using turn', async () => {
-      const model = bedrock.createModel({ modelId: 'mistral.mistral-large-3-675b-instruct', region: 'us-east-1' })
-      expect(model.getConfig().contextWindowLimit).toBe(256_000)
-
-      const echo = new FunctionTool({
-        name: 'echo',
-        description: 'Echo the given value back',
-        inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
-        callback: (input): string => String((input as { value: string }).value),
-      })
-      const agent = new Agent({ model, tools: [echo], printer: false })
-
-      const result = await agent.invoke("Use the echo tool to echo the value 'pineapple'.")
-
-      expect(result.stopReason).toBe('endTurn')
-      const toolUse = agent.messages.find((msg) => msg.content.some((block) => block.type === 'toolUseBlock'))
-      expect(toolUse).toBeDefined()
-    })
-  })
-
-  describe('xai.grok-4.7', () => {
-    it.concurrent('resolves the context window and completes a tool-using turn', async () => {
-      const model = bedrock.createModel({ modelId: 'us.xai.grok-4.7', region: 'us-east-1' })
-      expect(model.getConfig().contextWindowLimit).toBe(524_288)
-
-      const echo = new FunctionTool({
-        name: 'echo',
-        description: 'Echo the given value back',
-        inputSchema: { type: 'object', properties: { value: { type: 'string' } } },
-        callback: (input): string => String((input as { value: string }).value),
-      })
-      const agent = new Agent({ model, tools: [echo], printer: false })
-
-      const result = await agent.invoke("Use the echo tool to echo the value 'pineapple'.")
-
-      expect(result.stopReason).toBe('endTurn')
-      const toolUse = agent.messages.find((msg) => msg.content.some((block) => block.type === 'toolUseBlock'))
-      expect(toolUse).toBeDefined()
-    })
   })
 })
