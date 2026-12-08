@@ -13,7 +13,7 @@ from strands.tools.structured_output._structured_output_context import (
     DEFAULT_STRUCTURED_OUTPUT_PROMPT,
     StructuredOutputContext,
 )
-from strands.tools.structured_output.structured_output_tool import StructuredOutputTool
+from strands.tools.structured_output._structured_output_tool import StructuredOutputTool
 from strands.types._events import EventLoopStopEvent
 from strands.types.exceptions import StructuredOutputException
 from tests.fixtures.mocked_model_provider import MockedModelProvider
