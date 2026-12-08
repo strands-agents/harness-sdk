@@ -295,7 +295,7 @@ function checkNameCollisions(sources: ReadonlyArray<readonly [string, boolean, T
 }
 
 /**
- * Creates the session directory private before any other plugin initializes. The stash keeps only
+ * Creates the session directory private before the stores can write. The stash keeps only
  * its own folder private and can write first: for initial messages, while the context manager initializes.
  */
 function sessionDirectoryPlugin(dir: string): Plugin {
