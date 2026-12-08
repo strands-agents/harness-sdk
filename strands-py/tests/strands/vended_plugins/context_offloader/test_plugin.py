@@ -1607,3 +1607,11 @@ class TestShouldOffloadCallback:
         await plugin._handle_tool_result(event)
 
         assert "[Offloaded:" in event.result["content"][0]["text"]
+
+
+class TestDeprecation:
+    """ContextOffloader is deprecated in favor of the context manager (#4918)."""
+
+    def test_construction_warns(self, storage):
+        with pytest.warns(DeprecationWarning, match="ContextOffloader is deprecated"):
+            ContextOffloader(storage=storage)

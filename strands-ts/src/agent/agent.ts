@@ -50,7 +50,7 @@ import type { LifecycleObserver } from '../types/lifecycle-observer.js'
 import { PluginRegistry } from '../plugins/registry.js'
 import { SlidingWindowConversationManager } from '../conversation-manager/sliding-window-conversation-manager.js'
 import { NullConversationManager } from '../conversation-manager/null-conversation-manager.js'
-import { ConversationManager } from '../conversation-manager/conversation-manager.js'
+import { ConversationManager, MIGRATION_GUIDE_URL } from '../conversation-manager/conversation-manager.js'
 import { AgentDelegation } from './agent-delegation.js'
 import type { Storage } from '../storage/storage.js'
 import { HookRegistryImplementation } from '../hooks/registry.js'
@@ -109,6 +109,7 @@ import { AgentMetrics, Meter } from '../telemetry/meter.js'
 import { context as otelContext, propagation } from '@opentelemetry/api'
 import type { AttributeValue } from '@opentelemetry/api'
 import { logger } from '../logging/logger.js'
+import { warnOnce } from '../logging/warn-once.js'
 import { CancelledError, CheckpointError, StructuredOutputError } from '../errors.js'
 import { DefaultModelRetryStrategy } from '../retry/default-model-retry-strategy.js'
 import type { RetryStrategy } from '../retry/retry-strategy.js'
@@ -230,6 +231,9 @@ export type AgentConfig = {
   /**
    * Conversation manager for handling message history and context overflow.
    * Defaults to SlidingWindowConversationManager with windowSize of 40.
+   *
+   * @deprecated Removed in v2.0.0. Use `contextManager` instead. See
+   * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
    */
   conversationManager?: ConversationManager
   /**
@@ -358,11 +362,21 @@ export type AgentConfig = {
  * When contextManager is undefined, falls back to the default SlidingWindowConversationManager.
  * When a preset, config object, instance, or false, uses NullConversationManager —
  * the ContextManager owns overflow recovery and proactive compression.
+ *
+ * A user-provided conversation manager is deprecated, so this is where the notice is raised: the
+ * parameter is the only place an explicit manager can be told apart from the internal default.
  */
 function resolveConversationManager(
   contextManager: ContextManagerStrategy | undefined,
   conversationManager: ConversationManager | undefined
 ): ConversationManager {
+  if (conversationManager) {
+    warnOnce(
+      logger,
+      'the conversationManager parameter is deprecated and is removed in v2.0.0 | use contextManager instead, ' +
+        `see ${MIGRATION_GUIDE_URL}`
+    )
+  }
   if (contextManager === undefined) {
     return conversationManager ?? new SlidingWindowConversationManager({ windowSize: 40 })
   }
