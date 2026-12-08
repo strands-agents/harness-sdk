@@ -1,6 +1,7 @@
 import { normalizeError } from '../../errors.js'
 import { AfterToolCallEvent, BeforeToolCallEvent, ToolStreamUpdateEvent } from '../../hooks/events.js'
 import { InterruptError, interruptFromAgent } from '../../interrupt.js'
+import { logger } from '../../logging/logger.js'
 import { createMiddlewareInterrupt } from '../../middleware/interrupt.js'
 import { ExecuteToolStage } from '../../middleware/index.js'
 import { deepCopy } from '../../types/json.js'
@@ -398,7 +399,18 @@ export abstract class ToolExecutor {
         } finally {
           // A consumer that stops early closes the tool's stream too, so the tool can stop its work. Not
           // awaited: the agent's cancel signal has not fired, so cleanup that waits on it would block the consumer.
-          void options.tracer.withSpanContext(toolSpan, () => toolGenerator.return(undefined as never)).catch(() => {})
+          const logCleanupError = (cleanupError: unknown): void =>
+            logger.warn(
+              `tool=<${toolUse.name}>, error=<${normalizeError(cleanupError).message}> | tool stream cleanup failed after early close`
+            )
+          // A FunctionTool reports a failing cleanup as an error result; another tool rejects.
+          void options.tracer
+            .withSpanContext(toolSpan, () => toolGenerator.return(undefined as never))
+            .then((closed) => {
+              if (closed.value instanceof ToolResultBlock && closed.value.error) {
+                logCleanupError(closed.value.error)
+              }
+            }, logCleanupError)
         }
 
         toolResult =

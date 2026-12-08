@@ -3,6 +3,7 @@ import { describe, expect, it, vi } from 'vitest'
 import { Agent } from '../../../agent/agent.js'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../../__fixtures__/tool-helpers.js'
+import { logger } from '../../../logging/logger.js'
 import { AfterToolCallEvent, BeforeToolCallEvent, ToolStreamUpdateEvent } from '../../../hooks/events.js'
 import { ExecuteToolStage } from '../../../middleware/stages.js'
 import { MiddlewareRegistry } from '../../../middleware/registry.js'
@@ -236,9 +237,12 @@ describe('ToolExecutor early exit', () => {
         } finally {
           await new Promise((resolve) => globalThis.setTimeout(resolve, 100))
           closed = true
+          // eslint-disable-next-line no-unsafe-finally
+          throw new Error('cleanup failed')
         }
       },
     })
+    const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const agent = new Agent({ model: new MockMessageModel(), tools: [tool], printer: false })
     const toolUseBlocks = [new ToolUseBlock({ name: 'streamer', toolUseId: 'streamer-1', input: {} })]
     const generator = executor.execute(createOptions(agent, new AbortController().signal), {
@@ -254,6 +258,12 @@ describe('ToolExecutor early exit', () => {
     }
     await generator.return(undefined as never)
     expect(closed).toBe(false)
-    await vi.waitFor(() => expect(closed).toBe(true))
+    await vi.waitFor(() =>
+      expect(warn).toHaveBeenCalledWith(
+        'tool=<streamer>, error=<cleanup failed> | tool stream cleanup failed after early close'
+      )
+    )
+    expect(closed).toBe(true)
+    warn.mockRestore()
   })
 })
