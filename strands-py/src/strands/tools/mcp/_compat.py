@@ -77,8 +77,8 @@ try:
     # mcp 2.x types every client transport as yielding a pair of the covariant
     # `ReadStream`/`WriteStream` protocols; the concrete memory streams are one
     # implementation among several.
-    from mcp.client._transport import ReadStream as MCPReadStream  # type: ignore[attr-defined]
-    from mcp.client._transport import WriteStream as MCPWriteStream  # type: ignore[attr-defined]
+    from mcp.client._transport import ReadStream as MCPReadStream  # type: ignore[import-not-found, attr-defined]
+    from mcp.client._transport import WriteStream as MCPWriteStream  # type: ignore[import-not-found, attr-defined]
 except ImportError:
     # mcp 1.x has no stream protocols: every transport yields anyio memory
     # object streams, so they are the common currency there.
