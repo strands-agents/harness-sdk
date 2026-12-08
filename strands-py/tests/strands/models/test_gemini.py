@@ -2302,3 +2302,37 @@ def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     assert len(messages_logged) == 2
     assert "count=<3> | Location sources are not supported by Gemini" in messages_logged[0]
     assert "count=<3> | cachePoint content block is not supported by Gemini" in messages_logged[1]
+
+
+def test_format_request_puts_function_responses_in_their_own_user_turn(model):
+    tool_use = {"toolUse": {"toolUseId": "c1", "name": "read_file", "input": {}}}
+    tool_result = {"toolResult": {"toolUseId": "c1", "status": "success", "content": [{"text": "lines"}]}}
+    messages = [
+        {"role": "user", "content": [{"text": "read it"}]},
+        {"role": "assistant", "content": [tool_use]},
+        {"role": "user", "content": [tool_result, {"text": "Now summarize."}]},
+    ]
+
+    request = model._format_request(messages, None, None, None)
+
+    tru_contents = [
+        (content["role"], [next(iter(part)) for part in content["parts"]]) for content in request["contents"]
+    ]
+    exp_contents = [
+        ("user", ["text"]),
+        ("model", ["function_call"]),
+        ("user", ["function_response"]),
+        ("user", ["text"]),
+    ]
+    assert tru_contents == exp_contents
+
+
+def test_format_request_keeps_a_turn_of_only_function_responses_whole(model):
+    results = [
+        {"toolResult": {"toolUseId": tool_use_id, "status": "success", "content": [{"text": "ok"}]}}
+        for tool_use_id in ("c1", "c2")
+    ]
+
+    request = model._format_request([{"role": "user", "content": results}], None, None, None)
+
+    assert [len(content["parts"]) for content in request["contents"]] == [2]
