@@ -9,8 +9,8 @@ sidebar:
 The search is the part of an optimization run that proposes new configurations. Each
 **proposer** owns some of your tunable values and suggests new ones for them; the
 optimizer scores what they propose and tells them how it went. The defaults work for most
-runs. This page is for when you want a different proposer for a value, or a different
-model rewriting your text.
+runs. This page is for when you want a different proposer for a value, a different
+model rewriting your text, or a rewriter that fits your Bedrock quota.
 
 ## What the search does by default
 
@@ -100,6 +100,39 @@ From the command line, `--reflection-model MODEL_ID` does the same for every tex
 The rewriter works through a shell confined to a temporary folder. That shell isn't a
 sandbox: it can reach the network and anything the user running the optimizer can read.
 Run it on a machine or container without credentials it doesn't need.
+
+## Fit the rewriter to your Bedrock quota
+
+To keep the rewriter inside your account's Bedrock quota, set its output limit and how long
+it waits out throttling:
+
+```python
+from strands_evals.optimization import Block, Reflection, Search
+
+rewriter = Reflection(
+    max_tokens=16_000,  # output tokens each reply may use
+    model_attempts=12,  # tries per model call on throttling or another transient error
+    max_retry_delay=600,  # longest wait between tries, in seconds
+)
+search = Search([Block(rewriter, "system_prompt")])
+```
+
+Bedrock counts a request's full `max_tokens` against your tokens-per-minute quota, even when
+the reply is short. The rewriter caps it at 32,000 by default; the default model would
+otherwise ask for 128,000. For a model whose output limit Strands doesn't know, the rewriter
+sends no limit and Bedrock's own default applies. A reply cut at the limit is sent back to be
+continued. If that happens three times in one rewrite, the search stops with an error that
+names `max_tokens`.
+
+A model call that fails on throttling, a service error, a timeout, or a lost connection is
+tried again. By default it's tried 8 times, with waits that double from 4 seconds up to 240,
+about 8 minutes in all, before its error stops the search. Raise `model_attempts` or
+`max_retry_delay` when capacity comes back slowly. Set `model_attempts=1` to fail fast, for
+example in a smoke test. Credential errors are never retried, since waiting doesn't fix them.
+
+The token limit applies to a model the rewriter builds from a model id. For a model you
+build yourself, set `max_tokens` on that model. The retry settings apply either way. From the command line, set all three on the `Reflection` in a
+`--search` module.
 
 ## Set the search from the command line
 
