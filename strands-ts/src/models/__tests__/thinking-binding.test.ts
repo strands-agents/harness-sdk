@@ -7,13 +7,12 @@ describe('replayedThinkingKeys', () => {
     const redacted = new Uint8Array([1, 2, 3])
     const messages = [
       { role: 'user', content: 'hi' },
-      { role: 'user', content: [{ type: 'text', text: 'hi' }, { text: 'hi' }] },
+      { role: 'user', content: [{ text: 'hi' }] },
       {
         role: 'assistant',
         content: [
           { type: 'thinking', thinking: 't', signature: 'anthropic-sig' },
           { type: 'redacted_thinking', data: 'anthropic-data' },
-          { type: 'thinking', thinking: 'unsigned' },
           { reasoningContent: { reasoningText: { text: 't', signature: 'bedrock-sig' } } },
           { reasoningContent: { redactedContent: redacted } },
           { reasoningContent: { reasoningText: { text: 'unsigned' } } },

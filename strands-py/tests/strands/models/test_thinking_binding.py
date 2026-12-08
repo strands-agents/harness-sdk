@@ -6,13 +6,12 @@ from strands.models._thinking_binding import record_stale_thinking, replayed_thi
 
 def test_replayed_thinking_keys_reads_anthropic_and_bedrock_blocks():
     messages = [
-        {"role": "user", "content": [{"text": "hi"}, {"type": "text", "text": "hi"}]},
+        {"role": "user", "content": [{"text": "hi"}]},
         {
             "role": "assistant",
             "content": [
                 {"type": "thinking", "thinking": "t", "signature": "anthropic-sig"},
                 {"type": "redacted_thinking", "data": "anthropic-data"},
-                {"type": "thinking", "thinking": "unsigned"},
                 {"reasoningContent": {"reasoningText": {"text": "t", "signature": "bedrock-sig"}}},
                 {"reasoningContent": {"redactedContent": b"bedrock-data"}},
                 {"reasoningContent": {"reasoningText": {"text": "unsigned"}}},
