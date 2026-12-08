@@ -17,14 +17,29 @@ import { Model, resolveConfigMetadata } from '../model.js'
 import type { CountTokensOptions, StreamOptions } from '../model.js'
 import type { Message } from '../../types/messages.js'
 import type { ModelStreamEvent, Usage } from '../streaming.js'
-import { ContextWindowOverflowError, ModelThrottledError, ProviderTokenCountError } from '../../errors.js'
+import {
+  ContextWindowOverflowError,
+  ModelThrottledError,
+  ModelNetworkError,
+  ProviderTokenCountError,
+} from '../../errors.js'
 import type { GoogleModelConfig, GoogleModelOptions, GoogleStreamState } from './types.js'
 export type { GoogleModelConfig, GoogleModelOptions }
-import { classifyGoogleError } from './errors.js'
+import { classifyGoogleError, type GoogleErrorType } from './errors.js'
 import { formatMessages, mapChunkToEvents } from './adapters.js'
 import { MODEL_DEFAULTS, defaultModelWarningMessage } from '../defaults.js'
+import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from '../model-info.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { logger } from '../../logging/logger.js'
+
+/**
+ * Builds the Strands error for each recognized Google error type.
+ */
+const GOOGLE_ERROR_FACTORIES: Record<GoogleErrorType, (error: Error) => Error> = {
+  contextOverflow: (error) => new ContextWindowOverflowError(error.message),
+  throttling: (error) => new ModelThrottledError(error.message, { cause: error }),
+  network: (error) => new ModelNetworkError(error.message, { cause: error }),
+}
 
 /**
  * Google model provider implementation.
@@ -36,7 +51,7 @@ import { logger } from '../../logging/logger.js'
  * ```typescript
  * const provider = new GoogleModel({
  *   apiKey: 'your-api-key',
- *   modelId: 'gemini-2.5-flash',
+ *   modelId: 'gemini-3.8-flash',
  *   params: { temperature: 0.7, maxOutputTokens: 1024 }
  * })
  *
@@ -70,13 +85,13 @@ export class GoogleModel extends Model<GoogleModelConfig> {
    * // With model configuration
    * const provider = new GoogleModel({
    *   apiKey: 'your-api-key',
-   *   modelId: 'gemini-2.5-flash',
+   *   modelId: 'gemini-3.8-flash',
    *   params: { temperature: 0.8, maxOutputTokens: 2048 }
    * })
    *
    * // Using environment variable for API key
    * const provider = new GoogleModel({
-   *   modelId: 'gemini-2.5-flash'
+   *   modelId: 'gemini-3.8-flash'
    * })
    *
    * // Using a pre-configured client instance
@@ -145,6 +160,17 @@ export class GoogleModel extends Model<GoogleModelConfig> {
    */
   getConfig(): GoogleModelConfig {
     return resolveConfigMetadata(this._config, this._config.modelId ?? MODEL_DEFAULTS.gemini.modelId)
+  }
+
+  /** The configured model ID, else the default one that gets sent. */
+  override get modelId(): string {
+    return this._config.modelId ?? MODEL_DEFAULTS.gemini.modelId
+  }
+
+  /** Turns `serverSideSummary` off and reports Gemini-signed reasoning as taken back; a `modelInfo` override wins. */
+  override get modelInfo(): ModelInfo {
+    const reasoning = { capabilities: { reasoningProvider: 'google' } }
+    return ModelInfo.merge(super.modelInfo, SERVER_SIDE_SUMMARY_OFF, reasoning, this._config.modelInfo)
   }
 
   /**
@@ -230,6 +256,7 @@ export class GoogleModel extends Model<GoogleModelConfig> {
       const stream = await this._client.models.generateContentStream(params)
 
       const streamState: GoogleStreamState = {
+        modelId: this.modelId,
         messageStarted: false,
         textContentBlockStarted: false,
         reasoningContentBlockStarted: false,
@@ -259,16 +286,7 @@ export class GoogleModel extends Model<GoogleModelConfig> {
         throw error
       }
       const errorType = classifyGoogleError(error)
-
-      if (errorType === 'contextOverflow') {
-        throw new ContextWindowOverflowError(error.message)
-      }
-
-      if (errorType === 'throttling') {
-        throw new ModelThrottledError(error.message, { cause: error })
-      }
-
-      throw error
+      throw errorType ? GOOGLE_ERROR_FACTORIES[errorType](error) : error
     }
   }
 
