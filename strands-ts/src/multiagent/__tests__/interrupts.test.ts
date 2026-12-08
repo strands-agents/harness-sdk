@@ -570,6 +570,17 @@ describe('Multi-agent interrupts: same-instance resume', () => {
       expectCompletedInterrupt(fixture, await fixture.orchestrator.invoke([response]))
     })
 
+    it.runIf(kind === 'Graph')('keeps the original input when an edge handler throws on a new task', async () => {
+      const fixture = createInterruptFixture(kind)
+      const response = await pauseInterruptedRun(fixture.orchestrator)
+      // Stands in for a user edge handler throwing inside resume-target discovery.
+      const graph = fixture.orchestrator as unknown as { _findResumeTargets: () => Promise<unknown> }
+      vi.spyOn(graph, '_findResumeTargets').mockRejectedValueOnce(new Error('edge failure'))
+
+      await expect(fixture.orchestrator.invoke('newer task')).rejects.toThrow('edge failure')
+      expectCompletedInterrupt(fixture, await fixture.orchestrator.invoke([response]))
+    })
+
     it('consumes an accepted resume before a later node hook throws', async () => {
       const fixture = createInterruptFixture(kind)
       const response = await pauseInterruptedRun(fixture.orchestrator)

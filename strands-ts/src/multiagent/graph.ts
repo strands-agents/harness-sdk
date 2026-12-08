@@ -318,12 +318,7 @@ export class Graph implements MultiAgent {
       // carries `'original task'` across the pause so resume can replay it.
       const resumeResponses = extractResumeResponses(input)
       interruptResponsesByNode = resumeResponses ? groupInterruptResponsesByNode(resumeResponses, state) : undefined
-      if (resumeResponses) {
-        contentInput = state._pendingInput as MultiAgentContentInput | undefined
-      } else {
-        contentInput = input as MultiAgentContentInput
-        state._pendingInput = contentInput
-      }
+      contentInput = (resumeResponses ? state._pendingInput : input) as MultiAgentContentInput | undefined
 
       targets = interruptResponsesByNode
         ? [...interruptResponsesByNode.keys()].map((id) => {
@@ -336,6 +331,8 @@ export class Graph implements MultiAgent {
             return node
           })
         : ((await this._findResumeTargets(state)) ?? [...this._sources])
+      // Stash only after edge handlers succeed so a restored pause keeps its original input.
+      if (!resumeResponses) state._pendingInput = input
       started = true
     } finally {
       if (!started && pending && !this._pendingInterruptState) this._pendingInterruptState = pending
