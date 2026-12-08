@@ -320,10 +320,21 @@ def _bedrock_mantle(model_id: str, effort: str | None, web_search: bool, caching
 
 
 _GEMINI_25_ID = re.compile(r"^(?:models/)?gemini-2\.5(?:-|$)")
+_GEMINI_25_PRO_ID = re.compile(r"^(?:models/)?gemini-2\.5-pro(?:-|$)")
+# Image and TTS Gemini 2.5 variants do not accept a thinking config.
+_GEMINI_25_NON_THINKING = re.compile(r"-(?:image|tts)(?:-|$)")
 
 
 def _is_gemini_25(model_id: str) -> bool:
     return _GEMINI_25_ID.match(model_id) is not None
+
+
+def _is_gemini_25_pro(model_id: str) -> bool:
+    return _GEMINI_25_PRO_ID.match(model_id) is not None
+
+
+def _gemini_25_supports_thinking(model_id: str) -> bool:
+    return _is_gemini_25(model_id) and _GEMINI_25_NON_THINKING.search(model_id) is None
 
 
 def _gemini(model_id: str, effort: str | None, web_search: bool, caching: bool) -> Model:
@@ -334,10 +345,17 @@ def _gemini(model_id: str, effort: str | None, web_search: bool, caching: bool) 
     is_gemini_25 = _is_gemini_25(model_id)
     extra: dict[str, Any] = {}
     if is_gemini_25:
-        # Gemini 2.5 rejects ``thinking_level`` and expects an integer thinking budget.
-        # ``effort`` is None only for the explicit "off" case, which maps to a zero budget.
-        budget = 0 if effort is None else _GEMINI_25_THINKING_BUDGETS[effort]
-        extra["params"] = {"thinking_config": {"thinking_budget": budget}}
+        if _gemini_25_supports_thinking(model_id):
+            # Gemini 2.5 rejects ``thinking_level`` and expects an integer thinking budget.
+            # Pro cannot disable thinking, so leave the config unset for the explicit "off";
+            # Flash and Flash-Lite accept a zero budget.
+            if effort is None:
+                if not _is_gemini_25_pro(model_id):
+                    extra["params"] = {"thinking_config": {"thinking_budget": 0}}
+            else:
+                budget = _GEMINI_25_THINKING_BUDGETS[effort]
+                extra["params"] = {"thinking_config": {"thinking_budget": budget}}
+        # Image/TTS 2.5 variants do not accept thinking_config at all.
     elif effort is not None:
         extra["params"] = {"thinking_config": {"thinking_level": effort}}
     # Gemini 2.5 rejects native GoogleSearch combined with custom function declarations.

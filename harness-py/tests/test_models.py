@@ -546,9 +546,41 @@ def test_google_gemini_25_maps_effort_to_thinking_budget(effort, budget):
     assert model.config["params"]["thinking_config"]["thinking_budget"] == budget
 
 
-def test_google_gemini_25_off_uses_zero_thinking_budget():
-    model = resolve("google/gemini-2.5-pro", effort="off")
+@pytest.mark.parametrize("model_id", ["gemini-2.5-flash", "gemini-2.5-flash-lite"])
+def test_google_gemini_25_off_uses_zero_thinking_budget(model_id):
+    model = resolve(f"google/{model_id}", effort="off")
     assert model.config["params"]["thinking_config"]["thinking_budget"] == 0
+
+
+def test_google_gemini_25_pro_off_omits_thinking_config():
+    model = resolve("google/gemini-2.5-pro", effort="off")
+    assert "params" not in model.config
+
+
+@pytest.mark.parametrize("model_id", ["gemini-2.5-flash-image", "gemini-2.5-flash-preview-tts"])
+def test_google_gemini_25_non_thinking_variants_omit_thinking_config(model_id):
+    model = resolve(f"google/{model_id}", effort="low")
+    assert "params" not in model.config
+
+
+def test_google_gemini_25_auto_uses_thinking_budget():
+    model = resolve("google/gemini-2.5-flash", effort="auto")
+    thinking = model.config["params"]["thinking_config"]
+    assert "thinking_budget" in thinking
+    assert "thinking_level" not in thinking
+
+
+def test_google_gemini_25_models_prefix_is_supported():
+    model = resolve("google/models/gemini-2.5-flash", effort="low")
+    assert model.config["model_id"] == "models/gemini-2.5-flash"
+    assert model.config["params"]["thinking_config"]["thinking_budget"] == 2_048
+    assert supports_web_search("google/models/gemini-2.5-flash") is False
+
+
+@pytest.mark.parametrize("effort", ["minimal", "xhigh", "max"])
+def test_google_gemini_25_rejects_unsupported_effort(effort):
+    with pytest.raises(ValueError, match="not supported by model gemini-2.5-flash"):
+        resolve("google/gemini-2.5-flash", effort=effort)
 
 
 def test_google_gemini_25_does_not_advertise_native_web_search():
