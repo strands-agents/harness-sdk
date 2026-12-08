@@ -1,12 +1,11 @@
 ---
+unsupportedLanguages: [TypeScript, Rust]
 title: Recovery strategy evaluator
 description: 'Score how well an agent recovers from tool failures with RecoveryStrategyEvaluator: alternative approaches, retries, and strategy variation.'
 tags: [error-handling, tool-evaluation, simulation]
 sidebar:
   label: "Recovery strategy"
 ---
-
-## Overview
 
 The `RecoveryStrategyEvaluator` scores the quality of an agent's recovery actions when tools fail. It evaluates whether the agent attempts alternative approaches, retries appropriately, and varies its strategies rather than repeating the same failed action. A complete example can be found [here](https://github.com/strands-agents/harness-sdk/blob/main/site/docs/examples/evals-sdk/chaos_recovery_strategy_evaluator.py).
 

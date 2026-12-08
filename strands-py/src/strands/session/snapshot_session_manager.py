@@ -29,7 +29,7 @@ from .._identifier import Identifier, is_uuid7
 from .._identifier import new_uuid7 as _new_snapshot_id
 from .._identifier import validate as validate_identifier
 from ..bidi.agent import BidiAgent
-from ..bidi.hooks import BidiAgentStopEvent
+from ..bidi.hooks import BidiAgentStopEvent, BidiBeforeConnectionRestartEvent
 from ..hooks.events import (
     AfterInvocationEvent,
     AfterMultiAgentInvocationEvent,
@@ -51,7 +51,7 @@ from ..types.session import decode_bytes_values, encode_bytes_values
 from .session_manager import SessionManager
 
 if TYPE_CHECKING:
-    from .._context_manager.stash import Stash
+    from .._context_manager.archive import Archive
     from ..multiagent.base import MultiAgentBase
 
 logger = logging.getLogger(__name__)
@@ -75,14 +75,15 @@ _SAVE_LATEST_STRATEGIES = get_args(SaveLatestStrategy)
 BidiAgentSaveLatestStrategy = Literal["message", "stop", "trigger"]
 """Controls how often a BidiAgent's ``snapshot_latest`` is saved automatically.
 
-- ``"message"``: after every message addition or replacement, plus the stop save below (default;
+- ``"message"``: after every message addition or replacement, plus the stop/restart save below (default;
   a streaming session has no invocation boundary, so a mid-session crash resumes at the last
   completed transcript entry instead of losing the connection's whole history).
-- ``"stop"``: only when the agent stops (lower I/O; a mid-session crash loses the in-flight history).
+- ``"stop"``: after the agent stops and before a connection restart (lower I/O; a crash loses
+  history since the last save).
 - ``"trigger"``: only when ``snapshot_trigger`` fires (or manually via ``save_snapshot``).
 
-A response completing is not a save point: a streaming session spans many responses, so the
-completion save runs on ``BidiAgentStopEvent``, not ``BidiResponseStopEvent``.
+A response completing is not a save point. Stop/restart saves and ``snapshot_trigger`` evaluation
+run on ``BidiAgentStopEvent`` and ``BidiBeforeConnectionRestartEvent``.
 """
 
 _BIDI_AGENT_SAVE_LATEST_STRATEGIES = get_args(BidiAgentSaveLatestStrategy)
@@ -201,13 +202,14 @@ def _deserialize_snapshot(data: bytes) -> Snapshot:
 
 @runtime_checkable
 class SnapshotTrigger(Protocol):
-    """Decides whether to write an immutable checkpoint after an invocation."""
+    """Decides whether to write an immutable checkpoint at a persistence boundary."""
 
     def __call__(self, *, agent_data: LocalAgent, **kwargs: Any) -> bool:
         """Return True to append an immutable snapshot for the given agent.
 
         Args:
-            agent_data: The agent that just completed an invocation, or the BidiAgent that just stopped.
+            agent_data: The agent that just completed an invocation, or the BidiAgent that just
+                stopped or is about to restart its connection.
             **kwargs: Additional keyword arguments for future extensibility.
 
         Returns:
@@ -227,8 +229,8 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
     Single agents get immutable time-travel snapshots via ``snapshot_trigger``. Graph and Swarm
     orchestrators are persisted latest-only: state is captured after each node (or each invocation,
     per ``multi_agent_save_latest_on``) and restored lazily on their first invocation. A BidiAgent
-    is restored before its connection starts and captured after each message and when it stops
-    (per ``bidi_agent_save_latest_on``).
+    is restored before its connection starts and captured after each message or stop and before
+    connection restarts (per ``bidi_agent_save_latest_on``).
 
     Example:
         ```python
@@ -266,9 +268,10 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
                 See :data:`BidiAgentSaveLatestStrategy`.
             multi_agent_save_latest_on: For Graph/Swarm orchestrators, when to overwrite the
                 orchestrator's ``snapshot_latest``. See :data:`MultiAgentSaveLatestStrategy`.
-            snapshot_trigger: Optional callback invoked after each invocation, or after a BidiAgent
-                stops; when it returns True an immutable snapshot is appended for checkpointing. An
-                immutable snapshot can also be forced at any point via :meth:`save_snapshot`.
+            snapshot_trigger: Optional callback invoked after each invocation, after a BidiAgent
+                stops, or before its connection restarts. When it returns True an immutable snapshot
+                is appended for checkpointing. An immutable snapshot can also be forced at any
+                point via :meth:`save_snapshot`.
             **kwargs: Additional keyword arguments for future extensibility.
 
         Raises:
@@ -305,7 +308,9 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         # Orchestrator ids restored this process, so restore runs once per orchestrator (lazily,
         # on its first invocation) rather than on every invocation.
         self._multi_agent_restored_ids: set[str] = set()
-        self._agent_stash: Stash | None = None
+        # Each orchestrator rebinds independently because synchronous invocations use fresh event loops.
+        self._multi_agent_save_locks: dict[str, tuple[asyncio.AbstractEventLoop, asyncio.Lock]] = {}
+        self._agent_archive: Archive | None = None
 
     @property
     def _resolved_storage(self) -> Storage:
@@ -335,8 +340,12 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
 
         if self._bidi_agent_save_latest_on == "message":
             registry.add_callback([MessageAddedEvent, MessageUpdatedEvent], self._on_bidi_message_changed)
-        # SDK_LAST so user stop hooks mutate state before the completion save captures it.
-        registry.add_callback(BidiAgentStopEvent, self._on_bidi_agent_stop, order=HookOrder.SDK_LAST)
+        # SDK_LAST so user stop/before-restart hooks mutate state before the save captures it.
+        registry.add_callback(
+            [BidiAgentStopEvent, BidiBeforeConnectionRestartEvent],
+            self._on_bidi_stop_or_restart,
+            order=HookOrder.SDK_LAST,
+        )
 
         # An orchestrator has no AgentInitializedEvent to lazily resolve storage from, so its hooks
         # are wired at its own init event.
@@ -360,8 +369,8 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         orchestrator = event.source
         if orchestrator.id in self._multi_agent_restored_ids:
             return
-        self._multi_agent_restored_ids.add(orchestrator.id)
         await self._restore_multi_agent(orchestrator)
+        self._multi_agent_restored_ids.add(orchestrator.id)
 
     async def _on_after_node_call(self, event: AfterNodeCallEvent) -> None:
         """Save latest orchestrator snapshot after each node completes."""
@@ -382,12 +391,25 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         load_snapshot(orchestrator, _deserialize_snapshot(data))
         return True
 
+    def _get_multi_agent_save_lock(self, orchestrator_id: str) -> asyncio.Lock:
+        """Return the active event loop's save lock for an orchestrator.
+
+        An orchestrator must not run concurrently across loops because its execution state is shared.
+        """
+        running_loop = asyncio.get_running_loop()
+        entry = self._multi_agent_save_locks.get(orchestrator_id)
+        if entry is None or entry[0] is not running_loop:
+            entry = (running_loop, asyncio.Lock())
+            self._multi_agent_save_locks[orchestrator_id] = entry
+        return entry[1]
+
     async def _save_multi_agent_latest(self, orchestrator: "MultiAgentBase") -> None:
         """Capture the orchestrator and overwrite its ``snapshot_latest``."""
         from ..multiagent._snapshot import take_snapshot
 
-        data = _serialize_snapshot(take_snapshot(orchestrator))
-        await self._resolved_storage.write(_multi_agent_latest_key(self.session_id, orchestrator.id), data)
+        async with self._get_multi_agent_save_lock(orchestrator.id):
+            data = _serialize_snapshot(take_snapshot(orchestrator))
+            await self._resolved_storage.write(_multi_agent_latest_key(self.session_id, orchestrator.id), data)
 
     # -- ABC methods (invoked synchronously by the Agent; bridge to async storage) --
 
@@ -406,7 +428,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             self._raw_storage = raw
             self._storage = _resolve_storage(raw)
         if agent.context_manager is not None:
-            self._agent_stash = agent.context_manager.stash
+            self._agent_archive = agent.context_manager.archive
         run_async(lambda: self._initialize_async(agent))
 
     def sync_agent(self, agent: LocalAgent, **kwargs: Any) -> None:
@@ -421,7 +443,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
     def redact_latest_message(self, redact_message: Message, agent: LocalAgent, **kwargs: Any) -> None:
         """Persist immediately after a guardrail redaction, under every strategy.
 
-        The Agent has already applied the redaction to ``agent.messages[-1]`` before
+        The Agent has already applied the redaction to the last user message before
         calling this, so re-capturing the agent flushes pre-redaction content out of
         the persisted latest snapshot. This flush happens regardless of ``save_latest_on``
         (including ``"trigger"``) because the Agent invokes this method directly, not through
@@ -431,7 +453,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
 
         Args:
             redact_message: The redacted replacement message (already applied by the Agent).
-            agent: Agent whose latest message was redacted.
+            agent: Agent whose last user message was redacted.
             **kwargs: Additional keyword arguments for future extensibility.
         """
         run_async(lambda: self._save_latest(agent))
@@ -518,7 +540,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             when ``is_latest=True`` (``snapshot_latest`` is not addressed by id).
         """
         snapshot = self._capture(agent)
-        await self._include_stash_data(agent, snapshot)
+        await self._include_archive_data(agent, snapshot)
         data = _serialize_snapshot(snapshot)
         snapshot_id = None if is_latest else _new_snapshot_id()
         key = _snapshot_key(self.session_id, agent.agent_id, snapshot_id=snapshot_id)
@@ -526,7 +548,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         return snapshot_id
 
     async def delete_session(self) -> None:
-        """Delete all snapshots and stash data for this session."""
+        """Delete all snapshots and archive data for this session."""
         storage = self._resolved_storage
         keys = await storage.list(_session_prefix(self.session_id))
         semaphore = asyncio.Semaphore(_DELETE_CONCURRENCY)
@@ -536,7 +558,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
                 await storage.delete(key)
 
         await asyncio.gather(*(_delete(key) for key in keys))
-        await self._delete_stash_data()
+        await self._delete_archive_data()
 
     # -- Async internals --
 
@@ -570,7 +592,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             return False
         snapshot = _deserialize_snapshot(data)
         agent.load_snapshot(snapshot)
-        await self._restore_stash_data(agent, snapshot)
+        await self._restore_archive_data(agent, snapshot)
         return True
 
     async def _save_latest(self, agent: LocalAgent) -> None:
@@ -585,7 +607,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         but never a ``snapshot_latest`` pointing at history that was never written.
         """
         snapshot = self._capture(agent)
-        await self._include_stash_data(agent, snapshot)
+        await self._include_archive_data(agent, snapshot)
         data = _serialize_snapshot(snapshot)
         await self._resolved_storage.write(
             _snapshot_key(self.session_id, agent.agent_id, snapshot_id=_new_snapshot_id()), data
@@ -624,25 +646,23 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         """
         await self._save_on_completion(event.agent, save_latest=self._save_latest_on != "trigger")
 
-    async def _on_bidi_agent_stop(self, event: BidiAgentStopEvent) -> None:
-        """Save latest when the streaming session stops and fire the immutable-checkpoint trigger.
+    async def _on_bidi_stop_or_restart(self, event: BidiAgentStopEvent | BidiBeforeConnectionRestartEvent) -> None:
+        """Save latest and evaluate the checkpoint trigger after stopping or before restarting.
 
-        A response completing is not a session boundary; the persistent connection is. Each
-        ``stop()`` call emits this event, so a repeated ``stop()`` repeats the completion save.
-        ``"message"`` also saves here so state mutated by stop hooks is captured.
+        ``"message"`` also saves here so state mutated by stop/before-restart hooks is captured.
         """
         await self._save_on_completion(event.agent, save_latest=self._bidi_agent_save_latest_on != "trigger")
 
     async def _save_on_completion(self, agent: LocalAgent, *, save_latest: bool) -> None:
-        """Apply the completion save decision shared by Agent invocations and BidiAgent stops.
+        """Apply the save decision shared by Agent invocations and BidiAgent stop/restart hooks.
 
-        When the trigger fires, the immutable+latest write subsumes the completion save, so the
+        When the trigger fires, the immutable+latest write subsumes the latest save, so the
         agent is captured only once even when ``save_latest`` is True.
 
         Args:
-            agent: The agent whose invocation completed or whose streaming session stopped.
+            agent: The agent whose invocation completed, or the BidiAgent stopping or about to restart.
             save_latest: Whether the caller's strategy saves ``snapshot_latest`` at this boundary.
-                A raising trigger saves regardless, so the completed turn is never lost.
+                A raising trigger saves regardless, so the latest state is still persisted.
         """
         triggered = False
         trigger_failed = False
@@ -650,7 +670,7 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
             try:
                 triggered = self._snapshot_trigger(agent_data=agent)
             except Exception:
-                # A caller's trigger raising must not discard the completed turn's latest save
+                # A caller's trigger raising must not discard the latest save.
                 trigger_failed = True
                 logger.exception(
                     "agent_id=<%s>, session_id=<%s> | snapshot_trigger raised; skipping immutable checkpoint",
@@ -671,101 +691,104 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         """
         return agent.take_snapshot(preset="session", include=["system_prompt"])
 
-    # -- Stash integration --
+    # -- Archive integration --
 
-    async def _include_stash_data(self, agent: LocalAgent, snapshot: Snapshot) -> None:
-        """Include context-manager stash data in a snapshot during save.
+    async def _include_archive_data(self, agent: LocalAgent, snapshot: Snapshot) -> None:
+        """Include context-manager archive data in a snapshot during save.
 
-        If the stash storage is durable, writes a lightweight external reference.
+        If the archive storage is durable, writes a lightweight external reference.
         If ephemeral (e.g. InMemoryStorage), serializes all entries inline.
 
-        Raises on failure so the caller never persists a snapshot with missing stash data
+        Raises on failure so the caller never persists a snapshot with missing archive data
         while the agent messages still carry ``[ref: ...]`` placeholders.
         """
         context_manager = agent.context_manager
-        if context_manager is None or context_manager.stash is None:
+        if context_manager is None or context_manager.archive is None:
             return
 
-        if context_manager.stash_is_durable:
-            snapshot.data["stash"] = {
+        if context_manager.archive_is_durable:
+            snapshot.data["archive"] = {
                 "location": "external",
-                "storage_type": context_manager.stash.storage_type_name,
+                "storage_type": context_manager.archive.storage_type_name,
             }
             return
 
-        entries = await context_manager.stash.take_snapshot()
+        entries = await context_manager.archive.take_snapshot()
         if entries:
-            snapshot.data["stash"] = {
+            snapshot.data["archive"] = {
                 "location": "inline",
                 "entries": entries,
             }
 
-    async def _restore_stash_data(self, agent: LocalAgent, snapshot: Snapshot) -> None:
-        """Restore context-manager stash data from a snapshot.
+    async def _restore_archive_data(self, agent: LocalAgent, snapshot: Snapshot) -> None:
+        """Restore context-manager archive data from a snapshot.
 
-        Storage errors are logged and swallowed so a stash failure never prevents session restore.
+        Storage errors are logged and swallowed so an archive failure never prevents session restore.
         """
-        stash_data = snapshot.data.get("stash")
-        if stash_data is None:
+        # ``stash`` is the pre-rename key. An inline snapshot under it holds the only copy of content the agent had
+        # already offloaded, so a read falls back to it; writes only ever go to ``archive``. The fallback outlives
+        # the deprecated names: an immutable snapshot is never rewritten, so a pre-rename checkpoint keeps the old
+        # key forever and no resume can migrate it forward.
+        archive_data = snapshot.data.get("archive") or snapshot.data.get("stash")
+        if archive_data is None:
             return
 
         context_manager = agent.context_manager
-        if context_manager is None or context_manager.stash is None:
+        if context_manager is None or context_manager.archive is None:
             return
 
         try:
-            location = stash_data.get("location")
+            location = archive_data.get("location")
             if location == "external":
-                snapshot_type = stash_data.get("storage_type", "")
-                if snapshot_type and snapshot_type != context_manager.stash.storage_type_name:
+                snapshot_type = archive_data.get("storage_type", "")
+                if snapshot_type and snapshot_type != context_manager.archive.storage_type_name:
                     logger.warning(
                         "session_id=<%s>, snapshot_storage=<%s>, current_storage=<%s> | "
-                        "stash storage type changed since snapshot was created, stash data may be inaccessible",
+                        "archive storage type changed since snapshot was created, archive data may be inaccessible",
                         self.session_id,
                         snapshot_type,
-                        context_manager.stash.storage_type_name,
+                        context_manager.archive.storage_type_name,
                     )
                 return
 
             if location == "inline":
-                entries = stash_data.get("entries", {})
-                await context_manager.stash.load_snapshot(entries)
+                entries = archive_data.get("entries", {})
+                await context_manager.archive.load_snapshot(entries)
         except Exception:
             logger.warning(
-                "session_id=<%s> | failed to restore stash data from snapshot, continuing without stash",
+                "session_id=<%s> | failed to restore archive data from snapshot, continuing without archive",
                 self.session_id,
             )
 
-    async def _delete_stash_data(self) -> None:
-        """Delete all stash data during session deletion.
+    async def _delete_archive_data(self) -> None:
+        """Delete all archive data during session deletion.
 
         When the manager was never initialized (no agent attached), falls back to
         deleting the ``context/<session_id>/`` prefix directly on the base storage so
-        stash data is not orphaned. This assumes the stash shares the same storage backend
-        as the session manager; if the stash was configured with a separate storage, the
+        archive data is not orphaned. This assumes the archive shares the same storage backend
+        as the session manager; if the archive was configured with a separate storage, the
         fallback will not find its data.
 
-        Storage errors are logged and swallowed so a stash failure never prevents session deletion.
+        Storage errors are logged and swallowed so an archive failure never prevents session deletion.
         """
         try:
-            if self._agent_stash is not None:
-                await self._agent_stash.clear()
-                await self._agent_stash.clear_session()
+            if self._agent_archive is not None:
+                await self._agent_archive.clear_session()
             elif self._raw_storage is not None:
-                from .._context_manager.stash import STASH_PREFIX
+                from .._context_manager.archive import ARCHIVE_PREFIX
 
-                prefix = f"{STASH_PREFIX}/{self.session_id}/"
+                prefix = f"{ARCHIVE_PREFIX}/{self.session_id}/"
                 keys = await self._raw_storage.list(prefix)
                 for key in keys:
                     await self._raw_storage.delete(key)
                 if keys:
                     logger.debug(
-                        "session_id=<%s>, keys=<%s> | deleted orphaned stash data via storage fallback",
+                        "session_id=<%s>, keys=<%s> | deleted orphaned archive data via storage fallback",
                         self.session_id,
                         len(keys),
                     )
         except Exception:
             logger.warning(
-                "session_id=<%s> | failed to delete stash data during session deletion",
+                "session_id=<%s> | failed to delete archive data during session deletion",
                 self.session_id,
             )
