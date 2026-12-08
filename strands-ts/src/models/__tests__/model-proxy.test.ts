@@ -1,11 +1,27 @@
 import { describe, it, expect, vi } from 'vitest'
 import { ModelProxy } from '../model-proxy.js'
-import type { StreamAggregatedResult } from '../model.js'
+import type { StreamAggregatedResult, StreamOptions } from '../model.js'
+import type { DeferredToolLoading } from '../model-info.js'
+import type { ToolSpec } from '../../tools/types.js'
 import { type ModelStreamEvent } from '../streaming.js'
 import { InvocationContextImpl } from '../../agent/invocation-context.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
-import { InjectedBlock, Message, TextBlock, ToolResultBlock, type ContentBlock } from '../../types/messages.js'
+import { TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
+import {
+  InjectedBlock,
+  Message,
+  ReasoningBlock,
+  SummaryBlock,
+  TextBlock,
+  ToolReferenceBlock,
+  ToolResultBlock,
+  UnknownBlock,
+  type ContentBlock,
+} from '../../types/messages.js'
+
+import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../../types/media.js'
+import type { ImageFormat } from '../../mime.js'
 
 function userMessage(text: string): Message {
   return new Message({ role: 'user', content: [new TextBlock(text)] })
@@ -88,6 +104,24 @@ describe('ModelProxy', () => {
   })
 
   describe('pass-through', () => {
+    it('closes the model stream when the consumer stops early', async () => {
+      let closed = false
+      const model = new TestModelProvider(async function* () {
+        try {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+        } finally {
+          closed = true
+        }
+      })
+
+      for await (const _event of new ModelProxy(model).streamAggregated([userMessage('go')])) {
+        break
+      }
+
+      expect(closed).toBe(true)
+    })
+
     it('yields the same events as the underlying model', async () => {
       const build = (): MockMessageModel =>
         new MockMessageModel().addTurn(
@@ -105,6 +139,158 @@ describe('ModelProxy', () => {
         ...direct.result,
         message: { ...direct.result.message, trackingId: anyTrackingId },
       })
+    })
+  })
+
+  describe('unknown blocks', () => {
+    it('gives a tool result whose content is all unknown a placeholder text', async () => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      const streamSpy = vi.spyOn(model, 'stream')
+      const unknown = new UnknownBlock({ futureBlock: { name: 'shell' } })
+      const kept = new ToolResultBlock({
+        toolUseId: 't-2',
+        status: 'success',
+        content: [new TextBlock('done'), unknown],
+      })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 't-1', status: 'success', content: [unknown, unknown] }), kept],
+          trackingId: 'msg-1',
+        }),
+      ]
+
+      await drain(new ModelProxy(model).streamAggregated(messages))
+
+      expect(streamSpy.mock.calls[0]![0]).toEqual([
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 't-1',
+              status: 'success',
+              content: [new TextBlock('[unsupported content omitted]')],
+            }),
+            kept,
+          ],
+          trackingId: 'msg-1',
+        }),
+      ])
+      expect(messages[0]!.content[0]).toEqual(
+        new ToolResultBlock({ toolUseId: 't-1', status: 'success', content: [unknown, unknown] })
+      )
+    })
+  })
+
+  describe('media the model does not accept', () => {
+    const bytes = new Uint8Array([1])
+    const png = new ImageBlock({ format: 'png', source: { bytes } })
+    const gif = new ImageBlock({ format: 'gif', source: { bytes } })
+    const docx = new DocumentBlock({ name: 'report', format: 'docx', source: { bytes } })
+    const mp4 = new VideoBlock({ format: 'mp4', source: { bytes } })
+
+    async function sent(messages: Message[], acceptedMimeTypes?: string[]): Promise<Message[]> {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      if (acceptedMimeTypes) model.updateConfig({ modelInfo: { capabilities: { acceptedMimeTypes } } })
+      const streamSpy = vi.spyOn(model, 'stream')
+      await drain(new ModelProxy(model).streamAggregated(messages))
+      return streamSpy.mock.calls[0]![0]
+    }
+
+    it('sends a text in place of each media block the model does not accept, in messages and tool results', async () => {
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('look'), png, gif, docx], trackingId: 'msg-1' }),
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 't-1', status: 'success', content: [mp4, png] })],
+          trackingId: 'msg-2',
+        }),
+      ]
+
+      expect(await sent(messages, ['image/png', 'application/pdf'])).toEqual([
+        new Message({
+          role: 'user',
+          content: [
+            new TextBlock('look'),
+            png,
+            new TextBlock("[image omitted: this model can't read image/gif]"),
+            new TextBlock(
+              `[document "report" omitted: this model can't read ${'application/vnd.openxmlformats-officedocument.wordprocessingml.document'}]`
+            ),
+          ],
+          trackingId: 'msg-1',
+        }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 't-1',
+              status: 'success',
+              content: [new TextBlock("[video omitted: this model can't read video/mp4]"), png],
+            }),
+          ],
+          trackingId: 'msg-2',
+        }),
+      ])
+      expect(messages[0]!.content[2]).toBe(gif)
+    })
+
+    it('passes a message through unchanged when the model accepts all of its media', async () => {
+      const message = new Message({ role: 'user', content: [png, mp4] })
+
+      expect((await sent([message], ['image/*', 'video/*']))[0]).toBe(message)
+    })
+
+    it('sends every block to a model without an accepted list', async () => {
+      const message = new Message({ role: 'user', content: [gif, docx, mp4] })
+
+      expect((await sent([message]))[0]).toBe(message)
+    })
+
+    it('counts the placeholder it would send', async () => {
+      const model = new MockMessageModel()
+      model.updateConfig({ modelInfo: { capabilities: { acceptedMimeTypes: ['image/png'] } } })
+      const countSpy = vi.spyOn(model, 'countTokens').mockResolvedValue(1)
+
+      await new ModelProxy(model).countTokens([new Message({ role: 'user', content: [gif] })])
+
+      expect(countSpy.mock.calls[0]![0][0]!.content).toEqual([
+        new TextBlock("[image omitted: this model can't read image/gif]"),
+      ])
+    })
+
+    it('keeps a tool result error and status, and a block whose format has no MIME type', async () => {
+      const heic = new ImageBlock({ format: 'heic' as ImageFormat, source: { bytes } })
+      const failed = new ToolResultBlock({
+        toolUseId: 't-1',
+        status: 'error',
+        content: [gif],
+        error: new Error('boom'),
+      })
+      const [message] = await sent([new Message({ role: 'user', content: [heic, failed] })], [])
+
+      expect(message!.content[0]).toBe(heic)
+      expect(message!.content[1]).toEqual(
+        new ToolResultBlock({
+          toolUseId: 't-1',
+          status: 'error',
+          content: [new TextBlock("[image omitted: this model can't read image/gif]")],
+          error: failed.error!,
+        })
+      )
+    })
+
+    it('replaces audio by its audio/* type', async () => {
+      const audio = new AudioBlock({ format: 'mp3', source: { bytes } })
+      const [message] = await sent([new Message({ role: 'user', content: [audio] })], ['image/*'])
+
+      expect(message!.content).toEqual([new TextBlock("[audio omitted: this model can't read audio/mp3]")])
+    })
+
+    it('sends only text to a text-only model', async () => {
+      const [message] = await sent([new Message({ role: 'user', content: [png] })], [])
+
+      expect(message!.content).toEqual([new TextBlock("[image omitted: this model can't read image/png]")])
     })
   })
 
@@ -316,6 +502,193 @@ describe('ModelProxy', () => {
       const messages = [userMessage('go')]
 
       expect(await sent(messages)).toBe(messages)
+    })
+  })
+
+  describe('deferred tools', () => {
+    const definition = {
+      name: 'shell',
+      description: 'Run a command',
+      inputSchema: { type: 'object' as const, properties: { command: { type: 'string' as const } } },
+    }
+    const history = (): Message[] => [
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({
+            toolUseId: 't-1',
+            status: 'success',
+            content: [new ToolReferenceBlock({ name: 'shell' })],
+          }),
+        ],
+        trackingId: 'msg-1',
+      }),
+    ]
+
+    /** Sends the history through the proxy and returns the tool result content the model received. */
+    async function sentContent(
+      deferredToolLoading?: DeferredToolLoading,
+      toolSpecs: ToolSpec[] = [definition]
+    ): Promise<ToolResultBlock['content']> {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      model.updateConfig({ modelInfo: { capabilities: { deferredToolLoading } } })
+      const streamSpy = vi.spyOn(model, 'stream')
+      await drain(new ModelProxy(model).streamAggregated(history(), { toolSpecs }))
+      return (streamSpy.mock.calls[0]![0][0]!.content[0] as ToolResultBlock).content
+    }
+
+    /** Sends a call that defers `shell` and pins `load_tools`, and returns the options the model received. */
+    async function sentOptions(deferredToolLoading: DeferredToolLoading): Promise<StreamOptions | undefined> {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      model.updateConfig({ modelInfo: { capabilities: { deferredToolLoading } } })
+      const streamSpy = vi.spyOn(model, 'stream')
+      await drain(
+        new ModelProxy(model).streamAggregated([userMessage('go')], {
+          toolSpecs: [definition, pinned],
+          deferredTools: new Set(['shell']),
+        })
+      )
+      return streamSpy.mock.calls[0]![1]
+    }
+    const pinned = { name: 'load_tools', description: 'Load tools.', inputSchema: { type: 'object' as const } }
+
+    it('sends a deferred spec as a stub with an open schema to a model that takes stubs', async () => {
+      expect((await sentOptions('stubs'))?.toolSpecs).toEqual([
+        {
+          name: 'shell',
+          description: 'Run a command\nCall load_tools with this name for its parameters first.',
+          inputSchema: { type: 'object' },
+        },
+        pinned,
+      ])
+    })
+
+    it.each([
+      ['a model that defers natively', 'native' as const],
+      ['a model without deferred tools', 'unsupported' as const],
+    ])('sends the deferred spec as it is to %s', async (_name, deferredToolLoading) => {
+      expect(await sentOptions(deferredToolLoading)).toMatchObject({
+        toolSpecs: [definition, pinned],
+        deferredTools: new Set(['shell']),
+      })
+    })
+
+    it('passes the reference to a model that defers tools natively, whose provider sends it', async () => {
+      expect(await sentContent('native')).toEqual([new ToolReferenceBlock({ name: 'shell' })])
+    })
+
+    it.each([
+      ['a model that takes stubs', 'stubs' as const],
+      ['a model without deferred tools', 'unsupported' as const],
+    ])("sends the call's parameters for the tool as text to %s", async (_name, deferredToolLoading) => {
+      const changed = { ...definition, inputSchema: { type: 'object' as const, properties: {} } }
+
+      expect(await sentContent(deferredToolLoading, [changed])).toEqual([
+        new TextBlock(`shell parameters: ${JSON.stringify(changed.inputSchema)}`),
+      ])
+    })
+
+    it('names the tool when the call does not include it', async () => {
+      expect(await sentContent(undefined, [])).toEqual([
+        new TextBlock("Loaded tool shell, which this request doesn't include."),
+      ])
+    })
+  })
+
+  describe('summary blocks', () => {
+    const summaryHistory = (): Message[] => [
+      new Message({
+        role: 'assistant',
+        content: [
+          new SummaryBlock({ provider: 'anthropic', signature: 'SIG', text: 'SUMMARY' }),
+          new TextBlock('next'),
+        ],
+      }),
+      userMessage('go'),
+    ]
+
+    it.each([undefined, false])(
+      'sends the summary text to a model with serverSideSummary %s',
+      async (serverSideSummary) => {
+        const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+        model.updateConfig({ modelInfo: { capabilities: { serverSideSummary } } })
+        const streamSpy = vi.spyOn(model, 'stream')
+        const messages = summaryHistory()
+
+        await drain(new ModelProxy(model).streamAggregated(messages))
+
+        const sent = streamSpy.mock.calls[0]![0]
+        expect(sent[0]!.content).toEqual([new TextBlock('SUMMARY'), new TextBlock('next')])
+        expect(messages[0]!.content[0]).toEqual(summaryHistory()[0]!.content[0])
+        expect(messages[0]!.content[0]).toBeInstanceOf(SummaryBlock)
+      }
+    )
+
+    it('keeps the summary block for a model with server-side summary', async () => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      model.updateConfig({ modelInfo: { capabilities: { serverSideSummary: true } } })
+      const streamSpy = vi.spyOn(model, 'stream')
+      const messages = summaryHistory()
+
+      await drain(new ModelProxy(model).streamAggregated(messages))
+
+      expect(streamSpy.mock.calls[0]![0]).toBe(messages)
+    })
+  })
+
+  // https://github.com/strands-agents/harness-sdk/issues/5937: a lone surrogate must never reach a provider
+  describe('lone surrogates', () => {
+    it('sends and counts well-formed text and leaves the messages it was given unchanged', async () => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      const streamSpy = vi.spyOn(model, 'stream')
+      const countSpy = vi.spyOn(model, 'countTokens')
+      const messages = [new Message({ role: 'user', content: [new TextBlock('a\ud83d')], trackingId: 'msg-1' })]
+      const proxy = new ModelProxy(model)
+
+      await drain(proxy.streamAggregated(messages, { systemPrompt: 's\ud83d' }))
+      await proxy.countTokens(messages, { systemPrompt: 's\ud83d' })
+
+      const wellFormed = [
+        [new Message({ role: 'user', content: [new TextBlock('a\ufffd')], trackingId: 'msg-1' })],
+        { systemPrompt: 's\ufffd' },
+      ]
+      expect(streamSpy.mock.calls[0]).toEqual(wellFormed)
+      expect(countSpy.mock.calls[0]).toEqual(wellFormed)
+      expect(messages[0]!.content).toEqual([new TextBlock('a\ud83d')])
+    })
+  })
+  describe('reasoning provider data', () => {
+    const tagged = new ReasoningBlock({ providerData: { provider: 'openai_responses', modelId: 'm', data: {} } })
+    const plain = new ReasoningBlock({ text: 'plain' })
+    const history = (): Message[] => [
+      userMessage('go'),
+      new Message({ role: 'assistant', content: [tagged, plain, new TextBlock('done')] }),
+      userMessage('next'),
+    ]
+
+    async function sent(accepts: boolean): Promise<ContentBlock[]> {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      if (accepts)
+        vi.spyOn(model, 'modelInfo', 'get').mockReturnValue({ capabilities: { reasoningProvider: 'openai_responses' } })
+      const spy = vi.spyOn(model, 'streamAggregated')
+      await drain(new ModelProxy(model).streamAggregated(history()))
+      return spy.mock.calls[0]![0][1]!.content
+    }
+
+    it('leaves reasoning with provider data out for a model that does not take it back', async () => {
+      expect(await sent(false)).toEqual([plain, new TextBlock('done')])
+    })
+
+    it('keeps a turn that held only dropped reasoning as blank text', async () => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'ok' })
+      const spy = vi.spyOn(model, 'streamAggregated')
+      const messages = [userMessage('go'), new Message({ role: 'assistant', content: [tagged] }), userMessage('next')]
+      await drain(new ModelProxy(model).streamAggregated(messages))
+      expect(spy.mock.calls[0]![0][1]!.content).toEqual([new TextBlock('[blank text]')])
+    })
+
+    it('sends reasoning with provider data to a model that takes it back', async () => {
+      expect(await sent(true)).toEqual([tagged, plain, new TextBlock('done')])
     })
   })
 })

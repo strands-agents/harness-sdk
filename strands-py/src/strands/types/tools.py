@@ -14,8 +14,10 @@ from typing import TYPE_CHECKING, Any, Generic, Literal, Protocol
 
 from typing_extensions import NotRequired, TypedDict, TypeVar
 
+from .citations import SearchResultBlock
 from .interrupt import _Interruptible
 from .media import DocumentContent, ImageContent
+from .offload import OffloadedBlock
 
 if TYPE_CHECKING:
     from ..agent.invocation_context import InvocationContext
@@ -93,12 +95,16 @@ class ToolResultContent(TypedDict, total=False):
         document: Document content returned by the tool.
         image: Image content returned by the tool.
         json: JSON-serializable data returned by the tool.
+        offloaded: Where a placeholder's text came from, when a context manager's strategy offloaded the content.
+        searchResult: A search result returned by the tool, which the model can cite. Only ``BedrockModel`` sends it.
         text: Text content returned by the tool.
     """
 
     document: DocumentContent
     image: ImageContent
     json: Any
+    offloaded: OffloadedBlock
+    searchResult: SearchResultBlock
     text: str
 
 

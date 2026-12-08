@@ -135,3 +135,31 @@ async def test_concurrent_executor_reraises_exceptions(
         await alist(stream)
 
     assert tool_results == []
+
+
+@pytest.mark.asyncio
+async def test_concurrent_executor_cancel_keeps_finished_results_in_request_order(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+):
+    tool_uses = [
+        {"name": "slow_tool", "toolUseId": "1", "input": {}},
+        {"name": "weather_tool", "toolUseId": "2", "input": {}},
+        {"name": "temperature_tool", "toolUseId": "3", "input": {}},
+    ]
+    stream = executor._execute(
+        agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+    )
+
+    # Consume one result; the other fast tool's result waits in the queue until the cancel drains it.
+    first_event = await anext(stream)
+    await asyncio.sleep(0.05)
+    with pytest.raises(asyncio.CancelledError):
+        await stream.athrow(asyncio.CancelledError())
+
+    assert isinstance(first_event, ToolResultEvent)
+    tru_results = tool_results
+    exp_results = [
+        {"toolUseId": "2", "status": "success", "content": [{"text": "sunny"}]},
+        {"toolUseId": "3", "status": "success", "content": [{"text": "75F"}]},
+    ]
+    assert tru_results == exp_results
