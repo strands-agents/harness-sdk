@@ -44,7 +44,7 @@ export class DecisionsAPIDecisionModel extends DecisionModel {
 
   /**
    * @param options - Provider, model, and confidence configuration.
-   * @throws Error if the API key, confidence threshold, or fetch implementation is invalid.
+   * @throws Error if the API key, model identifier, confidence threshold, or fetch implementation is invalid.
    */
   constructor(options: DecisionsAPIDecisionModelOptions = {}) {
     super()

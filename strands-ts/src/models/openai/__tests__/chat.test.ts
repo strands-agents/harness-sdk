@@ -4,12 +4,13 @@ import { isNode } from '../../../__fixtures__/environment.js'
 import { OpenAIModel } from '../index.js'
 import { formatChatRequest } from '../chat-adapter.js'
 import { ContextWindowOverflowError, ModelThrottledError } from '../../../errors.js'
-import { collectIterator } from '../../../__fixtures__/model-test-helpers.js'
+import { collectGenerator, collectIterator } from '../../../__fixtures__/model-test-helpers.js'
 import {
   Message,
   TextBlock,
   ToolUseBlock,
   ToolResultBlock,
+  JsonBlock,
   GuardContentBlock,
   OffloadedBlock,
   UnknownBlock,
@@ -451,6 +452,26 @@ describe('OpenAIModel', () => {
         ])
       )
       expect(captured.request.messages).toEqual([{ role: 'tool', tool_call_id: 'tu-1', content: 'first\nsecond' }])
+    })
+
+    it('serializes JSON tool result content into the tool message', async () => {
+      const captured: { request: any } = { request: null }
+      const provider = new OpenAIModel({ api: 'chat', client: createMockClientWithCapture(captured) })
+      await collectIterator(
+        provider.stream([
+          new Message({
+            role: 'user',
+            content: [
+              new ToolResultBlock({
+                toolUseId: 'tu-1',
+                status: 'success',
+                content: [new TextBlock('4'), new JsonBlock({ json: ['4'] })],
+              }),
+            ],
+          }),
+        ])
+      )
+      expect(captured.request.messages).toEqual([{ role: 'tool', tool_call_id: 'tu-1', content: '4\n["4"]' }])
     })
   })
 
@@ -1171,6 +1192,100 @@ describe('OpenAIModel', () => {
       // Both text and tool blocks should have stop events
       const stopEvents = events.filter((e) => e.type === 'modelContentBlockStopEvent')
       expect(stopEvents.length).toBeGreaterThan(0)
+    })
+
+    describe('aggregation', () => {
+      // Parallel tool_calls deltas carry two indexes whose blocks must not interleave:
+      // each call streams as its own start/deltas/stop sequence so streamAggregated
+      // keeps every call.
+      it('keeps every call from parallel tool_calls deltas', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield { choices: [{ delta: { role: 'assistant' }, index: 0 }] }
+          yield {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 0, id: 'call_1', type: 'function', function: { name: 'get_weather', arguments: '' } },
+                  ],
+                },
+                index: 0,
+              },
+            ],
+          }
+          yield {
+            choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '{"city":' } }] }, index: 0 }],
+          }
+          yield {
+            choices: [{ delta: { tool_calls: [{ index: 0, function: { arguments: '"Seattle"}' } }] }, index: 0 }],
+          }
+          yield {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    { index: 1, id: 'call_2', type: 'function', function: { name: 'get_time', arguments: '' } },
+                  ],
+                },
+                index: 0,
+              },
+            ],
+          }
+          yield {
+            choices: [{ delta: { tool_calls: [{ index: 1, function: { arguments: '{"tz":"PST"}' } }] }, index: 0 }],
+          }
+          yield { choices: [{ finish_reason: 'tool_calls', delta: {}, index: 0 }] }
+        })
+
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Weather and time in Seattle?')] })]
+
+        const { result } = await collectGenerator(provider.streamAggregated(messages))
+
+        expect(result.stopReason).toBe('toolUse')
+        expect(result.message.content).toEqual([
+          new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: { city: 'Seattle' } }),
+          new ToolUseBlock({ name: 'get_time', toolUseId: 'call_2', input: { tz: 'PST' } }),
+        ])
+      })
+
+      // Text streamed before tool_calls must close as its own block so both the text
+      // and the tool call survive aggregation.
+      it('keeps text streamed before tool_calls', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield { choices: [{ delta: { role: 'assistant' }, index: 0 }] }
+          yield { choices: [{ delta: { content: 'Let me check the weather for you.' }, index: 0 }] }
+          yield {
+            choices: [
+              {
+                delta: {
+                  tool_calls: [
+                    {
+                      index: 0,
+                      id: 'call_1',
+                      type: 'function',
+                      function: { name: 'get_weather', arguments: '{"city":"Seattle"}' },
+                    },
+                  ],
+                },
+                index: 0,
+              },
+            ],
+          }
+          yield { choices: [{ finish_reason: 'tool_calls', delta: {}, index: 0 }] }
+        })
+
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock("What's the weather in Seattle?")] })]
+
+        const { result } = await collectGenerator(provider.streamAggregated(messages))
+
+        expect(result.stopReason).toBe('toolUse')
+        expect(result.message.content).toEqual([
+          new TextBlock('Let me check the weather for you.'),
+          new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: { city: 'Seattle' } }),
+        ])
+      })
     })
   })
 
@@ -1982,9 +2097,30 @@ describe('OpenAIModel', () => {
       expect(userMsg.role).toBe('user')
       expect(userMsg.content).toHaveLength(2)
       expect(userMsg.content[0]).toEqual({ type: 'text', text: 'What is in this image?' })
-      expect(userMsg.content[1]).toEqual({
+      expect(userMsg.content[1]).toStrictEqual({
         type: 'image_url',
         image_url: { url: 'data:image/png;base64,SGVsbG8=' },
+      })
+    })
+
+    it('passes image detail through to image_url', async () => {
+      const captured: { request: any } = { request: null }
+      const mockClient = createMockClientWithCapture(captured)
+      const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new ImageBlock({ format: 'jpeg', source: { bytes: new TextEncoder().encode('image') }, detail: 'low' }),
+          ],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      expect(captured.request.messages[0].content[0]).toStrictEqual({
+        type: 'image_url',
+        image_url: { url: 'data:image/jpeg;base64,aW1hZ2U=', detail: 'low' },
       })
     })
 
