@@ -369,7 +369,8 @@ class GeminiModel(Model):
                     continue
                 parts.append(self._format_request_content_part(content, tool_use_id_to_name, skipped))
 
-            contents.extend(_split_function_responses(parts, role="user" if message["role"] == "user" else "model"))
+            if parts:
+                contents.extend(_split_function_responses(parts, role="user" if message["role"] == "user" else "model"))
 
         _log_skipped_blocks(logger, skipped)
         return contents
