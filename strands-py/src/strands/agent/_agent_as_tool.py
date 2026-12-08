@@ -29,22 +29,6 @@ DELEGATION_DESCRIPTION_SUFFIX = (
     " It should be the only tool called in the turn."
 )
 
-# Keys the parent's agent, event loop and tool executor write into invocation_state.
-_PARENT_LOOP_KEYS = frozenset(
-    {
-        "agent",
-        "model",
-        "messages",
-        "system_prompt",
-        "tool_config",
-        "request_state",
-        "event_loop_cycle_id",
-        "event_loop_cycle_span",
-        "event_loop_cycle_trace",
-        "event_loop_parent_cycle_id",
-    }
-)
-
 
 class _AgentAsTool(AgentTool):
     """Adapter that exposes an Agent as a tool for use by other agents.
@@ -193,7 +177,7 @@ class _AgentAsTool(AgentTool):
             sub-agent is interrupted, or ToolResultEvent with the final response.
         """
         # Imported here: strands.multiagent imports strands.agent, which imports this module.
-        from ..multiagent._agent_tool_streamer import _AgentToolStreamer, _ChildAgentAdapter
+        from ..multiagent._agent_tool_streamer import _AgentToolStreamer, _ChildAgentAdapter, _strip_parent_loop_keys
 
         tool_input = tool_use["input"]
         if isinstance(tool_input, dict):
@@ -265,10 +249,9 @@ class _AgentAsTool(AgentTool):
             # Join the request of the tool call so the sub-agent shares its limits and usage.
             invocation_context = tool_context.invocation_context if tool_context is not None else None
             # Forward a copy of the caller's keys only; the sub-agent's loop sets its own SDK keys.
-            child_state = {k: v for k, v in invocation_state.items() if k not in _PARENT_LOOP_KEYS}
             source = self._agent.stream_async(
                 prompt,
-                invocation_state=child_state,
+                invocation_state=_strip_parent_loop_keys(invocation_state),
                 cancel_signal=cancel_signal,
                 invocation_context=invocation_context,
             )

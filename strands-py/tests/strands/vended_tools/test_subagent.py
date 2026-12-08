@@ -541,12 +541,11 @@ async def test_depth_tracking():
 async def test_invocation_state_is_copied():
     child = _FakeChild(_FakeResult())
     parent = SimpleNamespace(state=AgentState(), messages=[], cancel_signal=None)
-    invocation_state = {"agent": parent, "scratch": 1}
+    invocation_state = {"agent": parent, "request_state": {}, "scratch": 1}
     tool = make_subagent(builder=lambda spec: child, presets={"generalist": GENERALIST})
     tool_use = {"toolUseId": "t1", "name": "subagent", "input": {"task": "x"}}
     [event async for event in tool.stream(tool_use, invocation_state)]
-    assert child.invocation_states[0] is not invocation_state
-    assert child.invocation_states[0]["scratch"] == 1
+    assert child.invocation_states[0] == {"scratch": 1}
 
 
 @pytest.mark.asyncio

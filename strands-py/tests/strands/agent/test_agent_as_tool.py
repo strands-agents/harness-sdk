@@ -843,11 +843,12 @@ def test_sub_agent_sees_caller_invocation_state_without_changing_the_parents():
         tools=[noop, child],
         callback_handler=None,
     )
-    state = {"auth": "tok"}
+    # A caller "result" key must not be taken for the sub-agent's final result event.
+    state = {"auth": "tok", "result": "caller"}
 
     result = parent("go", invocation_state=state)
 
-    assert seen == {"start": {"auth": "tok"}, "tool": ("tok", child)}
+    assert seen == {"start": {"auth": "tok", "result": "caller"}, "tool": ("tok", child)}
     assert result.message["content"] == [{"text": "parent done"}]
     assert state["agent"] is parent
     assert "child_written" not in state
