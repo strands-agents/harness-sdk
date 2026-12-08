@@ -14,7 +14,7 @@ from typing import TYPE_CHECKING, Any, Union, cast
 from ..tools.tools import PythonAgentTool
 from ..types.tools import ToolResult, ToolResultContent, ToolSpec
 from ..vended_plugins.context_offloader.search import _search_content
-from .content_rendering import flatten_messages_to_content
+from .content_rendering import _OMITTED_KINDS, flatten_messages_to_content
 from .methods.truncate import CHARS_PER_TOKEN
 from .placeholder import is_offloaded
 
@@ -50,11 +50,19 @@ def _create_retrieval_tool(archive: Archive, max_result_tokens: int | None = Non
         if not entries:
             return _error(
                 tool_use_id,
-                f'reference not found: {reference}. Pass only the <id> from the placeholder\'s "[ref: <id>]".',
+                f'reference not found: {reference}. Pass only the <id> from the placeholder\'s "[ref: <id>]". '
+                "If that is what you passed, the content is unavailable — do not retry.",
             )
         # A placeholder stands where the original content no longer is.
         if any(not isinstance(entry, list) and is_offloaded(entry) for entry in entries):
-            return _error(tool_use_id, f"original content for reference {reference} is no longer available")
+            return _error(
+                tool_use_id, f"original content for reference {reference} is no longer available — do not retry."
+            )
+        uncarried = _uncarried_media(entries)
+        if uncarried is not None:
+            return _error(
+                tool_use_id, f"content for reference {reference} is {uncarried}, which a tool result cannot carry"
+            )
 
         if inputs.get("pattern") is None and inputs.get("line_range") is None:
             return ToolResult(toolUseId=tool_use_id, status="success", content=_full_content(entries, max_chars))
@@ -128,6 +136,16 @@ async def _resolve_reference(archive: Archive, reference: str) -> list[_ArchiveE
         return [cast("_ArchiveEntry", entry) for entry in stored if entry is not None]
     exact = await archive.retrieve(reference)
     return [cast("_ArchiveEntry", exact)] if exact is not None else []
+
+
+def _uncarried_media(entries: list[_ArchiveEntry]) -> str | None:
+    """The kind of the first stored block that is media a tool result cannot carry, or None.
+
+    Only single blocks are checked: removed messages name such media with a placeholder when they are rendered.
+    """
+    return next(
+        (kind for entry in entries if not isinstance(entry, list) for kind in _OMITTED_KINDS if kind in entry), None
+    )
 
 
 def _full_content(entries: list[_ArchiveEntry], max_chars: int) -> list[ToolResultContent]:

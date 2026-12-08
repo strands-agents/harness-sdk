@@ -528,6 +528,11 @@ For the full list of input types, see the
 --8<-- "user-guide/sdk/model-providers/amazon-bedrock.ts:multimodal_full"
 ```
 
+To attach a JSON or XML file, use a `DocumentBlock` with `format: 'json'` or
+`format: 'xml'` and pass the file contents as text or UTF-8 bytes. `BedrockModel`
+sends these documents as `txt` in messages and tool results. Choose a model that
+accepts `txt` documents.
+
 For the full list of input types, see the
 [`ContentBlock` API reference](@api/typescript/ContentBlock).
 
@@ -784,6 +789,7 @@ family names these fields differently:
 |--------------|------------------|-----------|
 | Anthropic Claude | `thinking: {"type": "adaptive"}`, with depth set by `output_config.effort`. Claude Opus 4.5, Claude Sonnet 4.5, Claude Haiku 4.5, and older models take `thinking: {"type": "enabled", "budget_tokens": N}` instead | [Adaptive thinking](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-adaptive-thinking.html), [extended thinking](https://docs.aws.amazon.com/bedrock/latest/userguide/claude-messages-extended-thinking.html) |
 | OpenAI GPT | OpenAI Chat Completions fields, such as `reasoning_effort: "high"` (or `"low"` or `"medium"`) on gpt-oss models | [OpenAI models](https://docs.aws.amazon.com/bedrock/latest/userguide/model-parameters-openai.html) |
+| Amazon Ergo | `reasoning: {"effort": "medium"}`, with `"low"`, `"medium"`, `"high"`, `"xhigh"`, or `"max"`. The model always reasons, so `"none"` fails | [Amazon Ergo-1.0](https://docs.aws.amazon.com/bedrock/latest/userguide/model-card-amazon-ergo-1-0.html) |
 
 GPT models served only through the OpenAI-compatible endpoint, such as GPT-5.6, use the
 [OpenAI Responses provider](./openai-responses) instead of `BedrockModel`. Set OpenAI's
@@ -1336,13 +1342,13 @@ This typically indicates that the model requires Cross-Region Inference, as docu
 Instead of: 
 
 ```
-anthropic.claude-sonnet-5-5
+anthropic.claude-sonnet-5
 ```
 
 Use: 
 
 ```
-us.anthropic.claude-sonnet-5-5
+us.anthropic.claude-sonnet-5
 ```
 
 
@@ -1351,20 +1357,20 @@ If you encounter the error:
 
 > ValidationException: An error occurred (ValidationException) when calling the ConverseStream operation: The provided model identifier is invalid
 
-This is very likely due to calling Bedrock with an inference model id, such as: `us.anthropic.claude-sonnet-5-5` from a region that does not [support inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html). If so, pass in a valid model id, as follows:
+This is very likely due to calling Bedrock with an inference model id, such as: `us.anthropic.claude-sonnet-5` from a region that does not [support inference profiles](https://docs.aws.amazon.com/bedrock/latest/userguide/inference-profiles-support.html). If so, pass in a valid model id, as follows:
 
 <Tabs>
 <Tab label="Python">
 
 ```python
-agent = Agent(model="anthropic.claude-3-5-sonnet-20241022-v2:0")
+agent = Agent(model="anthropic.claude-sonnet-5")
 ```
 </Tab>
 <Tab label="TypeScript">
 
 ```typescript
 const agent = new Agent({ 
-  model: 'anthropic.claude-3-5-sonnet-20241022-v2:0' 
+  model: 'anthropic.claude-sonnet-5' 
 })
 ```
 </Tab>

@@ -353,6 +353,34 @@ mod resolve_model {
     }
 
     #[test]
+    fn sends_each_ergo_level_as_reasoning_effort_on_bedrock() {
+        for level in [Effort::Low, Effort::Medium, Effort::High, Effort::Xhigh, Effort::Max] {
+            assert_eq!(
+                plan("bedrock/us.amazon.ergo-1.0", level).additional_request_fields,
+                Some(json!({ "reasoning": { "effort": level.as_str() } }))
+            );
+        }
+    }
+
+    #[test]
+    fn runs_ergo_at_medium_by_default_and_sends_no_reasoning_field_when_off() {
+        for model_id in ["amazon.ergo-1.0", "us.amazon.ergo-1.0", "global.amazon.ergo-1.0"] {
+            let spec = format!("bedrock/{model_id}");
+            assert!(supports_thinking(Some(&spec.as_str().into())), "{spec}");
+            assert_eq!(
+                plan(&spec, Effort::Auto).additional_request_fields,
+                Some(json!({ "reasoning": { "effort": "medium" } })),
+                "{spec}"
+            );
+            assert_eq!(plan(&spec, Effort::Off).additional_request_fields, None, "{spec}");
+            assert!(
+                error(&spec, Effort::Minimal).contains(&format!("not supported by Bedrock model {model_id}")),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
     fn does_not_attach_claude_thinking_fields_to_an_unknown_bedrock_family() {
         assert_eq!(
             plan("bedrock/amazon.nova-pro-v1:0", Effort::Auto).additional_request_fields,
@@ -936,6 +964,7 @@ mod default_effort {
             ("bedrock/openai.gpt-oss-120b-1:0", "/reasoning_effort", "medium"),
             ("bedrock/qwen.qwen3-32b-v1:0", "/reasoning_effort", "high"),
             ("bedrock/us.xai.grok-4", "/reasoning_effort", "high"),
+            ("bedrock/us.amazon.ergo-1.0", "/reasoning/effort", "medium"),
             ("anthropic/claude-opus-5", "/output_config/effort", "high"),
             ("anthropic/claude-opus-5-5", "/output_config/effort", "medium"),
             ("anthropic/claude-haiku-5-5-20260601", "/output_config/effort", "medium"),
@@ -1288,6 +1317,14 @@ mod supports_media {
     fn is_false_for_openai_family_models_on_bedrock_converse() {
         assert!(!media("bedrock/us.openai.gpt-6-astra"));
         assert!(!media("bedrock/openai.gpt-5.6-sol"));
+    }
+
+    #[test]
+    fn is_false_for_ergo_on_bedrock_converse() {
+        assert!(!media("bedrock/amazon.ergo-1.0"));
+        assert!(!media("bedrock/us.amazon.ergo-1.0"));
+        assert!(!media("global.amazon.ergo-1.0"));
+        assert!(!supports_media(Some(&mock("us.amazon.ergo-1.0").into())));
     }
 
     #[test]

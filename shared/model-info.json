@@ -733,6 +733,19 @@
         "deferredToolLoading": "unsupported"
       }
     },
+    "amazon.ergo-1.0": {
+      "limits": {
+        "contextWindow": 1048568,
+        "maxOutputTokens": 131072
+      },
+      "capabilities": {
+        "promptCaching": "auto",
+        "forcedToolChoice": true,
+        "nativeStructuredOutput": true,
+        "defaultEffort": "medium",
+        "acceptedMimeTypes": []
+      }
+    },
     "zai.glm-4.7": {
       "limits": {
         "contextWindow": 203000
@@ -762,6 +775,16 @@
         "contextWindow": 1000000
       },
       "capabilities": {
+        "acceptedMimeTypes": ["application/*", "text/*"]
+      }
+    },
+    "zai.glm-5.4": {
+      "limits": {
+        "contextWindow": 1000000,
+        "maxOutputTokens": 128000
+      },
+      "capabilities": {
+        "nativeStructuredOutput": true,
         "acceptedMimeTypes": ["application/*", "text/*"]
       }
     },
@@ -920,6 +943,22 @@
       }
     },
     "openai.gpt-5.6-cyber": {
+      "limits": {
+        "contextWindow": 1050000
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
+      }
+    },
+    "openai.gpt-daybreak-blue-6-sol": {
+      "limits": {
+        "contextWindow": 1050000
+      },
+      "capabilities": {
+        "acceptedMimeTypes": ["image/*", "application/*", "text/*"]
+      }
+    },
+    "openai.gpt-daybreak-blue-6-luna": {
       "limits": {
         "contextWindow": 1050000
       },
@@ -1906,6 +1945,37 @@
       }
     },
     "gemini-4-hydrogen": {
+      "limits": {
+        "contextWindow": 1048576
+      },
+      "capabilities": {
+        "acceptedMimeTypes": [
+          "image/png",
+          "image/jpeg",
+          "image/webp",
+          "application/pdf",
+          "application/msword",
+          "application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+          "application/vnd.ms-excel",
+          "application/vnd.openxmlformats-officedocument.spreadsheetml.sheet",
+          "text/html",
+          "text/plain",
+          "text/markdown",
+          "video/x-flv",
+          "video/quicktime",
+          "video/mpeg",
+          "video/mp4",
+          "video/3gpp",
+          "video/webm",
+          "video/x-ms-wmv",
+          "audio/*",
+          "text/csv",
+          "application/json",
+          "application/xml"
+        ]
+      }
+    },
+    "gemini-4-carbon": {
       "limits": {
         "contextWindow": 1048576
       },

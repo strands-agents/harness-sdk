@@ -37,7 +37,13 @@ from .. import _identifier
 from .._async import run_async
 from ..background_tasks import BackgroundTasksConfig
 from ..event_loop._retry import ModelRetryStrategy
-from ..event_loop.event_loop import INITIAL_DELAY, MAX_ATTEMPTS, MAX_DELAY, event_loop_cycle
+from ..event_loop.event_loop import (
+    INITIAL_DELAY,
+    MAX_ATTEMPTS,
+    MAX_DELAY,
+    _has_tool_use_in_latest_message,
+    event_loop_cycle,
+)
 from ..experimental.checkpoint import Checkpoint, CheckpointPosition
 from ..tools._tool_helpers import generate_missing_tool_result_content
 from ..types._snapshot import (
@@ -216,6 +222,17 @@ def _raise_if_blank_user_message(messages: Messages) -> None:
     for message in messages:
         if message["role"] == "user" and all(_is_blank_text_block(block) for block in message["content"]):
             raise ValueError("Input prompt is blank. Provide non-blank text or at least one non-text content block.")
+
+
+def _raise_if_user_tool_use(messages: Messages) -> None:
+    """Reject a user message carrying a toolUse block before it enters the conversation.
+
+    toolUse blocks belong to assistant turns; accepting them on a user message is invalid
+    for model providers and must not trigger unmediated tool dispatch.
+    """
+    for message in messages:
+        if message["role"] == "user" and any("toolUse" in block for block in message["content"]):
+            raise ValueError("User messages cannot contain 'toolUse' content blocks.")
 
 
 class Agent(AgentBase, LocalAgent):
@@ -1994,7 +2011,7 @@ class Agent(AgentBase, LocalAgent):
                     and event.chunk.get("redactContent")
                     and event.chunk["redactContent"].get("redactUserContentMessage")
                 ):
-                    self._redact_last_user_message(str(event.chunk["redactContent"]["redactUserContentMessage"]))
+                    await self._redact_last_user_message(str(event.chunk["redactContent"]["redactUserContentMessage"]))
                 yield event
 
         return terminal
@@ -2092,21 +2109,6 @@ class Agent(AgentBase, LocalAgent):
 
         messages: Messages | None = None
         if prompt is not None:
-            # Check if the latest message is toolUse
-            if len(self.messages) > 0 and any("toolUse" in content for content in self.messages[-1]["content"]):
-                # Add toolResult message after to have a valid conversation
-                logger.info(
-                    "Agents latest message is toolUse, appending a toolResult message to have valid conversation."
-                )
-                tool_use_ids = [
-                    content["toolUse"]["toolUseId"] for content in self.messages[-1]["content"] if "toolUse" in content
-                ]
-                await self._append_messages(
-                    {
-                        "role": "user",
-                        "content": generate_missing_tool_result_content(tool_use_ids),
-                    }
-                )
             if isinstance(prompt, str):
                 # String input - convert to user message
                 messages = [{"role": "user", "content": [{"text": prompt}]}]
@@ -2139,6 +2141,20 @@ class Agent(AgentBase, LocalAgent):
         if messages is None:
             raise ValueError("Input prompt must be of type: `str | list[Contentblock] | Messages | None`.")
         _raise_if_blank_user_message(messages)
+        _raise_if_user_tool_use(messages)
+        # Validate before repairing so a rejected prompt leaves history unchanged
+        if prompt is not None and _has_tool_use_in_latest_message(self.messages):
+            # Add toolResult message after to have a valid conversation
+            logger.info("Agents latest message is toolUse, appending a toolResult message to have valid conversation.")
+            tool_use_ids = [
+                content["toolUse"]["toolUseId"] for content in self.messages[-1]["content"] if "toolUse" in content
+            ]
+            await self._append_messages(
+                {
+                    "role": "user",
+                    "content": generate_missing_tool_result_content(tool_use_ids),
+                }
+            )
         return messages
 
     def _start_agent_trace_span(self, messages: Messages) -> trace_api.Span:
@@ -2294,9 +2310,9 @@ class Agent(AgentBase, LocalAgent):
         if "state" in fields:
             data["state"] = self.state.get()
         if "conversation_manager_state" in fields:
-            data["conversation_manager_state"] = self.conversation_manager.get_state()
+            data["conversation_manager_state"] = copy.deepcopy(self.conversation_manager.get_state())
         if "interrupt_state" in fields:
-            data["interrupt_state"] = self._interrupt_state.to_dict()
+            data["interrupt_state"] = copy.deepcopy(self._interrupt_state.to_dict())
         if "system_prompt" in fields:
             # Store the content-block representation so round-trips preserve caching hints and
             # other block-level metadata.
@@ -2336,9 +2352,9 @@ class Agent(AgentBase, LocalAgent):
         if "state" in data:
             self.state = AgentState(data["state"])
         if "conversation_manager_state" in data:
-            self.conversation_manager.restore_from_session(data["conversation_manager_state"])
+            self.conversation_manager.restore_from_session(copy.deepcopy(data["conversation_manager_state"]))
         if "interrupt_state" in data:
-            self._interrupt_state = _InterruptState.from_dict(data["interrupt_state"])
+            self._interrupt_state = _InterruptState.from_dict(copy.deepcopy(data["interrupt_state"]))
         if "system_prompt" in data:
             self.system_prompt = copy.deepcopy(data["system_prompt"])
         if "model_state" in data:
@@ -2346,8 +2362,8 @@ class Agent(AgentBase, LocalAgent):
         if self._background_tasks is not None and "state" in data:
             self._background_tasks.load_state()
 
-    def _redact_last_user_message(self, redact_message: str) -> None:
-        """Redact the last user message in history and in the session.
+    async def _redact_last_user_message(self, redact_message: str) -> None:
+        """Redact the last user message in history, the archive, and the session.
 
         Args:
             redact_message: redact message to be replaced
@@ -2358,7 +2374,11 @@ class Agent(AgentBase, LocalAgent):
             logger.warning("no user message found to redact | guardrail redaction skipped")
             return
 
+        archive = self._context_manager.archive if self._context_manager is not None else None
+        owner_ids = archive.owner_ids_of(last_user_message) if archive is not None else []
         last_user_message["content"] = self._redact_user_content(last_user_message["content"], redact_message)
+        if archive is not None:
+            await archive.redact_message(last_user_message, owner_ids)
         if self._session_manager:
             self._session_manager.redact_latest_message(last_user_message, self)
 

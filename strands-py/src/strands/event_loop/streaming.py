@@ -460,8 +460,8 @@ async def process_stream(
         chunks: The chunks of the response stream from the model.
         start_time: Time when the model request is initiated
         cancel_signal: Optional threading.Event to check for cancellation during streaming.
-        invocation_context: The request the call's usage adds to once the stream ends. A cancelled stream adds the
-            usage reported before it stopped; a stream that raises adds nothing.
+        invocation_context: The request the call's usage adds to once the stream ends. A stream that is cancelled,
+            raises, or whose consumer stops adds the usage reported before it stopped.
         model_key: The provider name and model id the usage is recorded under; ``None`` for what is not known.
 
     Yields:
@@ -483,45 +483,56 @@ async def process_stream(
     usage: Usage = Usage(inputTokens=0, outputTokens=0, totalTokens=0)
     metrics: Metrics = Metrics(latencyMs=0, timeToFirstByteMs=0)
 
-    async for chunk in chunks:
-        # Check for cancellation during stream processing
-        if cancel_signal and cancel_signal.is_set():
-            logger.debug("cancellation detected during stream processing")
+    # Set while reported usage is not yet in the invocation context, for a stream that raises or whose consumer stops.
+    usage_unrecorded = False
+    try:
+        async for chunk in chunks:
+            # Check for cancellation during stream processing
+            if cancel_signal and cancel_signal.is_set():
+                logger.debug("cancellation detected during stream processing")
+                _record_usage(invocation_context, usage, model_key)
+                usage_unrecorded = False
+                # Return cancelled stop reason with cancellation message
+                # The incomplete message in state["message"] is discarded and never added to agent.messages
+                yield ModelStopReason(
+                    stop_reason="cancelled",
+                    message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
+                    usage=usage,
+                    metrics=metrics,
+                )
+                return
+
+            # Track first byte time when we get first content
+            if first_byte_time is None and ("contentBlockDelta" in chunk or "contentBlockStart" in chunk):
+                first_byte_time = time.time()
+            # Read before the chunk is yielded, so a consumer that stops on it still gets its usage counted.
+            if "metadata" in chunk:
+                time_to_first_byte_ms = (
+                    int(1000 * (first_byte_time - start_time)) if (start_time and first_byte_time) else None
+                )
+                usage, metrics = extract_usage_metrics(chunk["metadata"], time_to_first_byte_ms)
+                usage_unrecorded = True
+            yield ModelStreamChunkEvent(chunk=chunk)
+
+            if "messageStart" in chunk:
+                state["message"] = handle_message_start(chunk["messageStart"], state["message"])
+            elif "contentBlockStart" in chunk:
+                state["current_tool_use"] = handle_content_block_start(chunk["contentBlockStart"])
+            elif "contentBlockDelta" in chunk:
+                state, typed_event = handle_content_block_delta(chunk["contentBlockDelta"], state)
+                yield typed_event
+            elif "contentBlockStop" in chunk:
+                state = handle_content_block_stop(state)
+            elif "messageStop" in chunk:
+                saw_message_stop = True
+                stop_reason = handle_message_stop(chunk["messageStop"], state["message"].get("content", []))
+            elif "redactContent" in chunk:
+                handle_redact_content(chunk["redactContent"], state)
+    except BaseException:
+        # Usage the provider already reported is spent even though the call didn't finish.
+        if usage_unrecorded:
             _record_usage(invocation_context, usage, model_key)
-            # Return cancelled stop reason with cancellation message
-            # The incomplete message in state["message"] is discarded and never added to agent.messages
-            yield ModelStopReason(
-                stop_reason="cancelled",
-                message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
-                usage=usage,
-                metrics=metrics,
-            )
-            return
-
-        # Track first byte time when we get first content
-        if first_byte_time is None and ("contentBlockDelta" in chunk or "contentBlockStart" in chunk):
-            first_byte_time = time.time()
-        yield ModelStreamChunkEvent(chunk=chunk)
-
-        if "messageStart" in chunk:
-            state["message"] = handle_message_start(chunk["messageStart"], state["message"])
-        elif "contentBlockStart" in chunk:
-            state["current_tool_use"] = handle_content_block_start(chunk["contentBlockStart"])
-        elif "contentBlockDelta" in chunk:
-            state, typed_event = handle_content_block_delta(chunk["contentBlockDelta"], state)
-            yield typed_event
-        elif "contentBlockStop" in chunk:
-            state = handle_content_block_stop(state)
-        elif "messageStop" in chunk:
-            saw_message_stop = True
-            stop_reason = handle_message_stop(chunk["messageStop"], state["message"].get("content", []))
-        elif "metadata" in chunk:
-            time_to_first_byte_ms = (
-                int(1000 * (first_byte_time - start_time)) if (start_time and first_byte_time) else None
-            )
-            usage, metrics = extract_usage_metrics(chunk["metadata"], time_to_first_byte_ms)
-        elif "redactContent" in chunk:
-            handle_redact_content(chunk["redactContent"], state)
+        raise
 
     # A provider that aborts in flight ends the stream without messageStop; the in-loop check
     # above cannot see it, so report the cancellation here rather than a truncated end_turn.
@@ -542,7 +553,7 @@ async def process_stream(
 def _record_usage(
     invocation_context: InvocationContext | None, usage: Usage, model_key: tuple[str | None, str | None]
 ) -> None:
-    """Add a finished model call's usage to the request it ran in, if any, under the model that made the call."""
+    """Add a model call's reported usage to the request it ran in, if any, under the model that made the call."""
     if invocation_context is not None:
         invocation_context._record_usage(usage, *model_key)
 

@@ -37,7 +37,7 @@ import { ModelRouter } from '../models/routing/router.js'
 import type { BaseModelConfig, StreamAggregatedResult, StreamOptions } from '../models/model.js'
 import type { AgentMetadata } from './agent-metadata.js'
 import { ModelPlugin } from '../plugins/model-plugin.js'
-import { totalPromptTokens, isModelStreamEvent } from '../models/streaming.js'
+import { totalPromptTokens, isModelStreamEvent, type ModelMetadataEvent } from '../models/streaming.js'
 import { InvocationContextImpl, reachedLimit, resolveInvocationContext } from './invocation-context.js'
 import { ToolRegistry } from '../registry/tool-registry.js'
 import { StateStore } from '../state-store.js'
@@ -401,11 +401,16 @@ const DEFAULT_AGENT_NAME = 'Strands Agent'
 /** Default identifier assigned to agents when none is provided. */
 const DEFAULT_AGENT_ID = 'agent'
 
+const refusedOutputPlaceholder = (stopReason: StopReason): string =>
+  `[This response was stopped by a safety filter (stop reason: ${stopReason}). Its partial output was removed from the conversation.]`
+
+const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['contentFiltered', 'refusal'])
+
 /** Result returned by tool-execution generators, threading the AfterToolsEvent back to the main loop. */
 type ToolsExecutionResult = { message: Message; afterToolsEvent: AfterToolsEvent; toolsSkipped: boolean }
 
 /** Model reached by the middleware terminal; empty when the chain short-circuits or fails before reaching it. */
-type InvokedModelRef = { model?: Model }
+type InvokedModelRef = { model?: Model; finished?: ModelMetadataEvent | undefined }
 
 /** How a turn that ended without a tool call continues: retry with the structured output tool forced, or end. */
 type TextTurnOutcome = { retry: true } | { retry: false; stopReason: StopReason; structuredOutput?: JSONValue }
@@ -1930,7 +1935,7 @@ export class Agent implements LocalAgent, InvokableAgent {
               }
 
               // End of turn, carrying any structured output the retry returned as text.
-              yield this._appendMessage(modelResult.message, invocationState, invocationContext)
+              yield this._appendMessage(this._withoutRefusedOutput(modelResult), invocationState, invocationContext)
               result = new AgentResult({
                 invocationContext,
                 stopReason: textTurn.stopReason,
@@ -2586,6 +2591,7 @@ export class Agent implements LocalAgent, InvokableAgent {
         const model = invokedModelRef.model ?? selectedModel
 
         this._meter.updateCycle(result.metadata)
+        invokedModelRef.finished = undefined
 
         yield new ModelMessageEvent({
           invocationContext,
@@ -2622,6 +2628,8 @@ export class Agent implements LocalAgent, InvokableAgent {
 
         return result
       } catch (error) {
+        // A call that finished before something above the terminal threw is metered here.
+        this._meter.updateCycle(invokedModelRef.finished)
         const routedModel = this._modelRouter?.getRoutedModel(this, invocationState) ?? selectedModel
         // A failure before the terminal ran (e.g. in input middleware) is attributed to the routed model.
         const failedModel = invokedModelRef.model ?? routedModel
@@ -2668,7 +2676,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    *
    * @param invocationState - Per-invocation state shared across hooks and tools
    * @param selectedModel - Model the chain starts with; middleware may replace it
-   * @param invokedModelRef - Slot filled with the model the terminal actually invoked
+   * @param invokedModelRef - Slot filled with the model the terminal actually invoked and its finished call's metadata
    * @param toolChoice - Optional tool choice to force specific tool usage
    * @param projectedInputTokens - Estimated input token count for this call
    * @param structuredOutputSchema - Schema the call must produce, passed on the structured output retry
@@ -2741,12 +2749,13 @@ export class Agent implements LocalAgent, InvokableAgent {
             ctx.invocationState,
             invocationContext
           )
-          let iterResult = await gen.next()
+          let iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
           while (!iterResult.done) {
             yield iterResult.value
-            iterResult = await gen.next()
+            iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
           }
 
+          invokedModelRef.finished = iterResult.value.metadata
           const usage = iterResult.value.metadata?.usage
           const metrics = iterResult.value.metadata?.metrics
           self._tracer.endModelInvokeSpan(modelSpan, {
@@ -2809,13 +2818,18 @@ export class Agent implements LocalAgent, InvokableAgent {
     messages = fillEmptyAssistantMessages(normalizeToolUseNames(messages))
     const proxy = new ModelProxy(model, this)
     const streamGenerator = proxy.streamAggregated(messages, streamOptions, invocationContext)
+    let streamedMetadata: ModelMetadataEvent | undefined
     try {
       let result = await streamGenerator.next()
 
       while (!result.done) {
-        this._throwIfCancelled()
-
         const event = result.value
+        // Captured before the cancel check: the proxy counts this usage once the cancel error is thrown into it below.
+        if (isModelStreamEvent(event) && event.type === 'modelMetadataEvent') {
+          streamedMetadata = event
+        }
+
+        this._throwIfCancelled()
 
         if (isModelStreamEvent(event)) {
           // ModelStreamEvent: wrap in ModelStreamUpdateEvent
@@ -2830,6 +2844,11 @@ export class Agent implements LocalAgent, InvokableAgent {
       // result.done is true, result.value contains the return value
       return result.value
     } catch (error) {
+      // An error thrown here at a `yield` (a cancellation or a hook's) reaches the proxy, which counts the usage
+      // already reported and closes the model stream; a proxy that threw is already done, so this just rejects.
+      await streamGenerator.throw(error).catch(() => {})
+      // The provider already spent the usage a failed call reported; the agent loop sees no result to meter.
+      this._meter.updateCycle(streamedMetadata)
       // Provider transports typically surface cancellation as AbortError.
       // Preserve the Agent cancellation contract when the shared signal fired.
       this._throwIfCancelled()
@@ -2950,6 +2969,17 @@ export class Agent implements LocalAgent, InvokableAgent {
           content: [new TextBlock(message)],
         })
     )
+  }
+
+  // A refused response must not be replayed: the partial output re-triggers the classifier on
+  // every later turn. Keep a placeholder so the history still alternates user and assistant.
+  private _withoutRefusedOutput(modelResult: { message: Message; stopReason: StopReason }): Message {
+    if (!REFUSAL_STOP_REASONS.has(modelResult.stopReason)) return modelResult.message
+    return new Message({
+      role: 'assistant',
+      content: [new TextBlock(refusedOutputPlaceholder(modelResult.stopReason))],
+      trackingId: modelResult.message.trackingId,
+    })
   }
 
   /**

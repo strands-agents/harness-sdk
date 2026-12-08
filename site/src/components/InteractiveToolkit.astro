@@ -1,19 +1,17 @@
 ---
 import arrow from '../assets/banner/arrow.svg?raw';
 import { DECIDER_DEFAULT_MODEL, DECIDER_RECORDED_EXAMPLE } from '../config/decider-landing';
+import { HARNESS_LANDINGS } from '../config/harness-landing';
+import { highlightCodeRows, highlightSdkExamples } from '../util/highlight-sdk-examples';
 import { pathWithBase } from '../util/links';
 import InstallCommand from './InstallCommand.astro';
 import ToolkitTerminal from './ToolkitTerminal.astro';
 
-// Token helpers for the expanded-card code samples — same model + colors as
-// the Use Cases terminal. `kw` = keyword/decorator, `str` = string literal;
-// bare strings render in the default foreground.
-const kw = (text: string) => ({ text, color: 'var(--code-keyword)' });
-const str = (text: string) => ({ text, color: 'var(--code-string)' });
-const t = (text: string) => ({ text });
 const deciderChoiceArgument = `${DECIDER_RECORDED_EXAMPLE.choice.question}=${DECIDER_RECORDED_EXAMPLE.choice.criteria
   .map(({ label }) => label)
   .join(',')}`;
+const { install: harnessInstall, examples: harnessExamples } = HARNESS_LANDINGS.harness;
+const harnessCode = await highlightSdkExamples(harnessExamples);
 
 interface CodeRow {
   lineNo: number;
@@ -53,40 +51,16 @@ const cards: ToolkitCard[] = [
     headline: 'Start with a complete agent.',
     description:
       'Strands harness gives you an agent with tools, memory, session management, and context management already configured. Replace individual components to fit your use case.',
-    actionLabel: 'Build an agent',
-    actionAriaLabel: 'Build an agent with Strands harness',
+    actionLabel: 'Explore Strands harness',
+    actionAriaLabel: 'Explore Strands harness',
     install: {
-      pip: 'pip install strands-harness',
-      npm: 'npm install @strands-agents/harness',
-      cargo: 'cargo add strands-harness strands && cargo add tokio --features macros,rt-multi-thread',
+      pip: harnessInstall.python,
+      npm: harnessInstall.typescript,
+      cargo: harnessInstall.rust,
     },
     expanded: {
-      viewMoreHref: pathWithBase('/docs/user-guide/harness/quickstart/'),
-      codePy: [
-        { lineNo: 1, tokens: [kw('from'), t(' strands_harness '), kw('import'), t(' create_harness')] },
-        { lineNo: 2, tokens: [t('')] },
-        { lineNo: 3, tokens: [t('agent = create_harness()')] },
-        { lineNo: 4, tokens: [t('agent('), str('"Summarize what this repository does"'), t(')')] },
-      ],
-      codeTs: [
-        { lineNo: 1, tokens: [kw('import'), t(' { createHarness } '), kw('from'), t(' '), str('"@strands-agents/harness"')] },
-        { lineNo: 2, tokens: [t('')] },
-        { lineNo: 3, tokens: [kw('const'), t(' agent = '), kw('await'), t(' createHarness()')] },
-        { lineNo: 4, tokens: [kw('await'), t(' agent.invoke('), str('"Summarize what this repository does"'), t(')')] },
-      ],
-      codeRs: [
-        { lineNo: 1, tokens: [kw('use'), t(' strands_harness::{HarnessAgentOptions, create_harness};')] },
-        { lineNo: 2, tokens: [t('')] },
-        { lineNo: 3, tokens: [t('#[tokio::main]')] },
-        { lineNo: 4, tokens: [kw('async fn'), t(' main() -> strands::Result<()> {')] },
-        { lineNo: 5, tokens: [t('    '), kw('let'), t(' mut agent = create_harness(')] },
-        { lineNo: 6, tokens: [t('        HarnessAgentOptions::default(),')] },
-        { lineNo: 7, tokens: [t('    )')] },
-        { lineNo: 8, tokens: [t('    .await?;')] },
-        { lineNo: 9, tokens: [t('    agent.invoke('), str('"Summarize what this repository does"'), t(').await?;')] },
-        { lineNo: 10, tokens: [t('    agent.shutdown().await')] },
-        { lineNo: 11, tokens: [t('}')] },
-      ],
+      viewMoreHref: pathWithBase('/harness/'),
+      ...harnessCode,
     },
   },
   {
@@ -95,7 +69,7 @@ const cards: ToolkitCard[] = [
     actionLabel: 'Explore the SDK',
     actionAriaLabel: 'Explore the Harness SDK',
     expanded: {
-      viewMoreHref: pathWithBase('/docs/user-guide/sdk/'),
+      viewMoreHref: pathWithBase('/harness-sdk/'),
     },
   },
   {
@@ -103,27 +77,28 @@ const cards: ToolkitCard[] = [
     color: 'var(--card-accent-purple)',
     roleLabel: 'Sandbox agent work',
     description:
-      'Run coding agents like Claude Code in an OS-enforced sandbox. Choose which files, programs, and hosts they reach, and keep your keys out of their reach.',
+      'Run coding agents like Claude Code in an OS-enforced sandbox, with your keys kept out of reach.',
     actionLabel: 'Explore Strands Box',
     actionAriaLabel: 'Explore Strands Box',
     expanded: {
       viewMoreHref: pathWithBase('/box/'),
       code: {
         language: 'policy',
-        rows: [
-          { lineNo: 1, tokens: [kw('@id'), t('('), str('"no_deletes"'), t(')')] },
-          { lineNo: 2, tokens: [kw('forbid'), t(' (principal, action == Box::Action::'), str('"fs:delete"'), t(', resource);')] },
-          { lineNo: 3, tokens: [t('')] },
-          { lineNo: 4, tokens: [kw('@id'), t('('), str('"push_after_tests"'), t(')')] },
-          { lineNo: 5, tokens: [kw('forbid'), t(' (principal, action == Box::Action::'), str('"shell:spawn"'), t(', resource)')] },
-          { lineNo: 6, tokens: [kw('when'), t(' { context.input.program == '), str('"git"'), t(' &&')] },
-          { lineNo: 7, tokens: [t('       context.input has arg1 && context.input.arg1 == '), str('"push"'), t(' }')] },
-          { lineNo: 8, tokens: [kw('unless temporal'), t(' {')] },
-          { lineNo: 9, tokens: [t('  '), kw('formerly within'), t(' 1h (Box::Action::'), str('"shell:spawn"'), t('::response{')] },
-          { lineNo: 10, tokens: [t('    input.program: '), str('"npm"'), t(', input.arg1: '), str('"test"'), t(', output.status: 0')] },
-          { lineNo: 11, tokens: [t('  })')] },
-          { lineNo: 12, tokens: [t('};')] },
-        ],
+        rows: await highlightCodeRows(
+          `@id("no_deletes")
+forbid (principal, action == Box::Action::"fs:delete", resource);
+
+@id("push_after_tests")
+forbid (principal, action == Box::Action::"shell:spawn", resource)
+when { context.input.program == "git" &&
+       context.input has arg1 && context.input.arg1 == "push" }
+unless temporal {
+  formerly within 1h (Box::Action::"shell:spawn"::response{
+    input.program: "npm", input.arg1: "test", output.status: 0
+  })
+};`,
+          'dogwood'
+        ),
       },
     },
   },
@@ -136,23 +111,24 @@ const cards: ToolkitCard[] = [
     actionLabel: 'Run an evaluation',
     actionAriaLabel: 'Run an evaluation with Strands Evals',
     expanded: {
-      viewMoreHref: pathWithBase('/docs/user-guide/evals-sdk/'),
-      codePy: [
-        { lineNo: 1, tokens: [kw('from'), t(' strands '), kw('import'), t(' Agent')] },
-        { lineNo: 2, tokens: [kw('from'), t(' strands_evals '), kw('import'), t(' eval_task, Case, Experiment')] },
-        { lineNo: 3, tokens: [kw('from'), t(' strands_evals.evaluators '), kw('import'), t(' OutputEvaluator')] },
-        { lineNo: 4, tokens: [t('')] },
-        { lineNo: 5, tokens: [kw('@eval_task'), t('()')] },
-        { lineNo: 6, tokens: [kw('def'), t(' task():')] },
-        { lineNo: 7, tokens: [t('    '), kw('return'), t(' Agent(system_prompt='), str('"You are helpful."'), t(')')] },
-        { lineNo: 8, tokens: [t('')] },
-        { lineNo: 9, tokens: [t('cases = [Case[str, str](')] },
-        { lineNo: 10, tokens: [t('  input='), str('"Capital of France?"'), t(', expected_output='), str('"Paris"'), t(')]')] },
-        { lineNo: 11, tokens: [t('')] },
-        { lineNo: 12, tokens: [t('Experiment[str, str](cases=cases,')] },
-        { lineNo: 13, tokens: [t('  evaluators=[OutputEvaluator(rubric='), str('"Correct?"'), t(')],')] },
-        { lineNo: 14, tokens: [t(').run_evaluations(task)')] },
-      ],
+      viewMoreHref: pathWithBase('/evals/'),
+      codePy: await highlightCodeRows(
+        `from strands import Agent
+from strands_evals import eval_task, Case, Experiment
+from strands_evals.evaluators import OutputEvaluator
+
+@eval_task()
+def task():
+    return Agent(system_prompt="You are helpful.")
+
+cases = [Case[str, str](
+  input="Capital of France?", expected_output="Paris")]
+
+Experiment[str, str](cases=cases,
+  evaluators=[OutputEvaluator(rubric="Correct?")],
+).run_evaluations(task)`,
+        'python'
+      ),
     },
   },
   {
@@ -166,12 +142,13 @@ const cards: ToolkitCard[] = [
       viewMoreHref: pathWithBase('/decider/'),
       code: {
         language: 'shell',
-        rows: [
-          { lineNo: 1, tokens: [t('strands-decider ask \\')] },
-          { lineNo: 2, tokens: [t(`  ${DECIDER_DEFAULT_MODEL} \\`)] },
-          { lineNo: 3, tokens: [t('  --state '), str(`"${DECIDER_RECORDED_EXAMPLE.state}"`), t(' \\')] },
-          { lineNo: 4, tokens: [t('  --choice '), str(`"${deciderChoiceArgument}"`)] },
-        ],
+        rows: await highlightCodeRows(
+          `strands-decider ask \\
+  ${DECIDER_DEFAULT_MODEL} \\
+  --state "${DECIDER_RECORDED_EXAMPLE.state}" \\
+  --choice "${deciderChoiceArgument}"`,
+          'shellscript'
+        ),
       },
     },
   },
@@ -184,18 +161,19 @@ const cards: ToolkitCard[] = [
     actionLabel: 'Explore Strands Stash',
     actionAriaLabel: 'Explore Strands Stash',
     expanded: {
-      viewMoreHref: pathWithBase('/docs/user-guide/stash/overview/'),
+      viewMoreHref: pathWithBase('/stash/'),
       code: {
         language: 'shell',
-        rows: [
-          { lineNo: 1, tokens: [t("cat > stash.toml <<'EOF'")] },
-          { lineNo: 2, tokens: [t('mount_point = '), str('"/tmp/ops-context"')] },
-          { lineNo: 3, tokens: [t('harnesses = ['), str('"claude"'), t(']')] },
-          { lineNo: 4, tokens: [t('EOF')] },
-          { lineNo: 5, tokens: [t('stash create ops --config stash.toml --attach')] },
-          { lineNo: 6, tokens: [t('stash status ops   # wait for state: ready')] },
-          { lineNo: 7, tokens: [t('ls /tmp/ops-context/_sources/')] },
-        ],
+        rows: await highlightCodeRows(
+          `cat > stash.toml <<'EOF'
+mount_point = "/tmp/ops-context"
+harnesses = ["claude"]
+EOF
+stash create ops --config stash.toml --attach
+stash status ops   # wait for state: ready
+ls /tmp/ops-context/_sources/`,
+          'shellscript'
+        ),
       },
     },
   },

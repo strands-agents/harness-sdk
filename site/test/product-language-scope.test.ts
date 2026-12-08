@@ -167,7 +167,6 @@ describe('product documentation language scope', () => {
       'docs/user-guide/sdk/experimental/agent-config',
       'docs/user-guide/sdk/tools/vended-tools/file-editor',
       'docs/integrations/memory-stores/agentcore-memory-store',
-      'docs/integrations/integrations/welt',
       'docs/integrations/storage/github',
     ]) {
       expect(normalized(byId.get(id)?.data.unsupportedLanguages), id).toContain('rust')
