@@ -13,6 +13,7 @@ import {
   Message,
   SummaryBlock,
   TextBlock,
+  ToolReferenceBlock,
   ToolResultBlock,
   ToolUseBlock,
 } from '../../../types/messages.js'
@@ -236,6 +237,81 @@ describe('Offload builder', () => {
     expect((block.content[0] as TextBlock).text).toBe('[Dropped: ~25 tokens]')
   })
 
+  it('Offload.drop() keeps tool results made of tool references, which hold the loaded schemas', async () => {
+    const reference = new ToolReferenceBlock({ name: 'bash' })
+    const messages = [
+      new Message({
+        role: 'assistant',
+        content: [
+          new ToolUseBlock({ name: 'load_tools', toolUseId: 'load-1', input: { names: ['bash'] } }),
+          new ToolUseBlock({ name: 'bash', toolUseId: 'bash-1', input: {} }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'load-1', status: 'success', content: [reference] }),
+          new ToolResultBlock({ toolUseId: 'bash-1', status: 'success', content: [new TextBlock('x'.repeat(100))] }),
+        ],
+      }),
+    ]
+
+    const result = await Offload.drop('toolResults').when({}).apply(makeContext(messages))
+
+    expect(result).toBe(true)
+    const [loadResult, bashResult] = messages[1]!.content as ToolResultBlock[]
+    expect(loadResult!.content).toEqual([reference])
+    expect(bashResult!.content).toEqual([offloadPlaceholder('drop', '[Dropped: ~25 tokens]', undefined, 25)])
+  })
+
+  it("Offload.drop('toolResultErrors') keeps the answer to an early call of a deferred tool, which holds its reference", async () => {
+    const answer = [
+      new TextBlock('Not run: bash was called before its parameters were loaded. They are loaded now; call it again.'),
+      new ToolReferenceBlock({ name: 'bash' }),
+    ]
+    const messages = [
+      new Message({
+        role: 'assistant',
+        content: [
+          new ToolUseBlock({ name: 'bash', toolUseId: 'bash-1', input: {} }),
+          new ToolUseBlock({ name: 'read', toolUseId: 'read-1', input: {} }),
+        ],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'bash-1', status: 'error', content: answer }),
+          new ToolResultBlock({ toolUseId: 'read-1', status: 'error', content: [new TextBlock('x'.repeat(100))] }),
+        ],
+      }),
+    ]
+    const result = await Offload.drop('toolResultErrors').when({}).apply(makeContext(messages))
+    expect(result).toBe(true)
+    const [bashResult, readResult] = messages[1]!.content as ToolResultBlock[]
+    expect(bashResult!.content).toEqual(answer)
+    expect(readResult!.content).toEqual([offloadPlaceholder('drop', '[Dropped: ~25 tokens]', undefined, 25)])
+  })
+
+  it('Offload.drop() drops a load_tools result that holds text, like any other tool result', async () => {
+    const messages = [
+      new Message({
+        role: 'assistant',
+        content: [new ToolUseBlock({ name: 'load_tools', toolUseId: 'load-1', input: {} })],
+      }),
+      new Message({
+        role: 'user',
+        content: [
+          new ToolResultBlock({ toolUseId: 'load-1', status: 'success', content: [new TextBlock('x'.repeat(100))] }),
+        ],
+      }),
+    ]
+    const result = await Offload.drop('toolResults').when({}).apply(makeContext(messages))
+
+    expect(result).toBe(true)
+    const [loadResult] = messages[1]!.content as ToolResultBlock[]
+    expect(loadResult!.content).toEqual([offloadPlaceholder('drop', '[Dropped: ~25 tokens]', undefined, 25)])
+  })
+
   it('Offload.truncate with string[] target matches tool by name from assistant message', async () => {
     const largeText = 'x'.repeat(2500 * 4 + 100)
     const assistantMsg = new Message({
@@ -334,6 +410,14 @@ function textsOf(messages: Message[]): string[][] {
   return messages.map((message) => message.content.map((block) => (block as TextBlock).text))
 }
 
+/** A tool use and the user message holding its result. */
+function toolCall(name: string, toolUseId: string, text: string): [Message, Message] {
+  return [
+    new Message({ role: 'assistant', content: [new ToolUseBlock({ name, toolUseId, input: {} })] }),
+    makeToolResultMessage(text, toolUseId),
+  ]
+}
+
 describe('Offload message-level with role alternation', () => {
   it.each([
     ['assistantText', 'assistant'],
@@ -415,9 +499,9 @@ describe('Offload message-level with role alternation', () => {
       role: 'user',
       content: [new ToolResultBlock({ toolUseId: 'tu-1', status: 'success', content: [new TextBlock('result')] })],
     })
+    // The earlier step is a tool call too, so message 0 is the request that opened the turn.
     const q1 = new Message({ role: 'user', content: [new TextBlock('q1')] })
-    const a1 = new Message({ role: 'assistant', content: [new TextBlock('a1')] })
-    const q2 = new Message({ role: 'user', content: [new TextBlock('q2')] })
+    const [a1, q2] = toolCall('bash', 'tu-0', 'q2')
     const a3 = new Message({ role: 'assistant', content: [new TextBlock('a3')] })
     const messages = [q1, a1, q2, toolUse, toolResult, a3]
     const context = makeContext(messages)
@@ -432,14 +516,18 @@ describe('Offload message-level with role alternation', () => {
   })
 
   it('drop("*") acts when only message 0 precedes the candidates', async () => {
-    const messages = conversation(2)
+    const messages = [
+      new Message({ role: 'user', content: [new TextBlock('q1')] }),
+      ...toolCall('bash', 'tu-1', 'r1'),
+      new Message({ role: 'assistant', content: [new TextBlock('a2')] }),
+    ]
     const strategy = Offload.drop('*').when({ contextUtilization: '50%' })
     const context = makeContext(messages, 0.9)
 
     const result = await strategy.apply(context)
 
     expect(result).toBe(true)
-    expect(textsOf(messages)).toEqual([['q1'], ['a2', '[Dropped: earlier messages, ~2 tokens]']])
+    expect(textsOf(messages)).toEqual([['q1'], ['a2', '[Dropped: earlier messages, ~30 tokens]']])
   })
 
   it('message-level starts with user message after operation', async () => {
@@ -753,8 +841,7 @@ describe('overflow bypass', () => {
   it('message-level strategy fires on low utilization when overflow is set', async () => {
     const messages = [
       new Message({ role: 'user', content: [new TextBlock('q1')] }),
-      new Message({ role: 'assistant', content: [new TextBlock('a1')] }),
-      new Message({ role: 'user', content: [new TextBlock('q2')] }),
+      ...toolCall('bash', 'tu-1', 'r1'),
       new Message({ role: 'assistant', content: [new TextBlock('a2')] }),
     ]
     const strategy = Offload.drop('*').when({ contextUtilization: '85%' })
@@ -866,6 +953,59 @@ describe('insertMarker', () => {
 })
 
 describe('EmergencyTruncateStrategy', () => {
+  // Proactive gate: unlike makeContext, the caller controls both counts and the utilization estimate.
+  function makeProactiveContext(
+    messages: Message[],
+    countTokens: (messages: Message[]) => number,
+    utilization = 1.1
+  ): ContextState {
+    const agent = createMockAgent({
+      messages,
+      extra: {
+        id: 'test-agent',
+        model: {
+          countTokens: async (counted: Message[]) => countTokens(counted),
+          estimateUtilization: (tokens: number) => tokens / 100_000,
+        },
+      } as Partial<Agent>,
+    })
+    return { messages, agent, utilization }
+  }
+
+  function fiveMessages(): Message[] {
+    return [
+      text('user', 'pin'),
+      text('assistant', 'a1'),
+      text('user', 'u2'),
+      text('assistant', 'a2'),
+      text('user', 'u3'),
+    ]
+  }
+
+  it('truncates when the messages alone fill the window', async () => {
+    // The messages are what this strategy removes, so they are what it measures.
+    const messages = fiveMessages()
+    const context = makeProactiveContext(messages, () => 110_000, 0.2)
+    expect(await new EmergencyTruncateStrategy().apply(context)).toBe(true)
+    expect(messages.length).toBeLessThan(5)
+  })
+
+  it('skips when the messages fit and the request does not', async () => {
+    // The pipeline's utilization carries the system prompt and tool specs, which dropping messages cannot shrink.
+    const messages = fiveMessages()
+    const context = makeProactiveContext(messages, () => 1_000)
+    expect(await new EmergencyTruncateStrategy().apply(context)).toBe(false)
+    expect(messages).toHaveLength(5)
+  })
+
+  it('truncates on overflow even when the messages fit', async () => {
+    // An overflow signal is the provider's verdict on a request it refused, so it outranks the estimate.
+    const messages = fiveMessages()
+    const context = { ...makeProactiveContext(messages, () => 1_000, 0.2), overflow: true }
+    expect(await new EmergencyTruncateStrategy().apply(context)).toBe(true)
+    expect(messages.length).toBeLessThan(5)
+  })
+
   it('leaves a marker on the assistant message after the cut', async () => {
     const messages = [
       text('user', 'pin'),
