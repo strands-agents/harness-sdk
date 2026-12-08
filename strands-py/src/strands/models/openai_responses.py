@@ -148,7 +148,7 @@ def _format_input_image(image: ImageContent) -> dict[str, Any]:
         "type": "input_image",
         "image_url": _encode_media_to_data_url(image["source"]["bytes"], image["format"], "image"),
     }
-    if "detail" in image:
+    if image.get("detail") is not None:
         input_image["detail"] = image["detail"]
     return input_image
 

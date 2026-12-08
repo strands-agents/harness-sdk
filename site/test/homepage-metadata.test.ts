@@ -323,7 +323,7 @@ describe('homepage machine-readable metadata', () => {
         description: 'Run evaluations, detect failures, and measure agent behavior before deployment.',
         action: {
           text: 'Run an evaluation',
-          href: configuredPathWithBase('/docs/user-guide/evals-sdk/'),
+          href: configuredPathWithBase('/evals/'),
           ariaLabel: 'Run an evaluation with Strands Evals',
         },
       },
@@ -361,7 +361,7 @@ describe('homepage machine-readable metadata', () => {
         description: 'Mount memory, knowledge bases, and tools as files that agents can browse when they need context.',
         action: {
           text: 'Explore Strands Stash',
-          href: configuredPathWithBase('/docs/user-guide/stash/overview/'),
+          href: configuredPathWithBase('/stash/'),
           ariaLabel: 'Explore Strands Stash',
         },
       },
@@ -533,7 +533,7 @@ describe('homepage machine-readable metadata', () => {
     expect(markdown).toContain('# Strands Agents')
     expect(markdown).toContain('/docs/user-guide/sdk/quickstart/overview/index.md')
     expect(markdown).toContain('/box/index.md')
-    expect(markdown).toContain('/docs/user-guide/stash/overview/index.md')
+    expect(markdown).toContain('/stash/index.md')
     expect(markdown).toContain('/examples/')
     expect(markdown).toContain('/faq/index.md')
     expect(markdown).toContain('https://pypi.org/project/strands-agents/')
