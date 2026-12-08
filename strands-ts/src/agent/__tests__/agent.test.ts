@@ -2255,7 +2255,7 @@ describe('Agent', () => {
 describe('Agent._redactLastUserMessage', () => {
   const redactMessage = '[REDACTED]'
 
-  it('redacts last user message with only text blocks', () => {
+  it('redacts last user message with only text blocks', async () => {
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
 
@@ -2267,7 +2267,7 @@ describe('Agent._redactLastUserMessage', () => {
       })
     )
 
-    agent['_redactLastUserMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     const lastMessage = agent['messages'][agent['messages'].length - 1]!
     expect(lastMessage.role).toBe('user')
@@ -2276,7 +2276,7 @@ describe('Agent._redactLastUserMessage', () => {
     expect((lastMessage.content[0] as TextBlock).text).toBe(redactMessage)
   })
 
-  it('preserves the durable tracking id when redacting', () => {
+  it('preserves the durable tracking id when redacting', async () => {
     // Redaction rebuilds the message as a new Message that stays in history, so its tracking id
     // must survive.
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
@@ -2290,12 +2290,12 @@ describe('Agent._redactLastUserMessage', () => {
       })
     )
 
-    agent['_redactLastUserMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     expect(agent['messages'][agent['messages'].length - 1]!.trackingId).toBe('durable-1')
   })
 
-  it('preserves tool result blocks with redacted content', () => {
+  it('preserves tool result blocks with redacted content', async () => {
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
 
@@ -2320,7 +2320,7 @@ describe('Agent._redactLastUserMessage', () => {
       })
     )
 
-    agent['_redactLastUserMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     const lastMessage = agent['messages'][agent['messages'].length - 1]!
     expect(lastMessage.role).toBe('user')
@@ -2344,7 +2344,7 @@ describe('Agent._redactLastUserMessage', () => {
     expect((toolResult2.content[0] as TextBlock).text).toBe(redactMessage)
   })
 
-  it('does not redact when there is no user message', () => {
+  it('does not redact when there is no user message', async () => {
     using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
@@ -2354,7 +2354,7 @@ describe('Agent._redactLastUserMessage', () => {
     })
     agent['messages'].push(assistantMessage)
 
-    agent['_redactLastUserMessage'](redactMessage)
+    await agent['_redactLastUserMessage'](redactMessage)
 
     expect(agent.messages).toEqual([assistantMessage])
     expect(warnSpy).toHaveBeenCalledWith('received input redaction but no user message found | redaction skipped')
@@ -2389,12 +2389,12 @@ describe('Agent._redactLastUserMessage', () => {
     ])
   })
 
-  it('handles empty messages array gracefully', () => {
+  it('handles empty messages array gracefully', async () => {
     using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Response' })
     const agent = new Agent({ model })
 
-    expect(() => agent['_redactLastUserMessage'](redactMessage)).not.toThrow()
+    await expect(agent['_redactLastUserMessage'](redactMessage)).resolves.toBeUndefined()
     expect(agent['messages']).toHaveLength(0)
     expect(warnSpy).toHaveBeenCalledWith('received input redaction but no user message found | redaction skipped')
   })
