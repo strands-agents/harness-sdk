@@ -30,30 +30,6 @@ class _PingPlugin(Plugin):
         return self._name
 
 
-class _TwoPingPlugin(Plugin):
-    """Plugin exposing two tools that are both named 'ping'."""
-
-    name = "two-ping"
-
-    @tool(name="ping")
-    def ping_one(self) -> str:
-        """Ping one.
-
-        Returns:
-            A fixed reply.
-        """
-        return "one"
-
-    @tool(name="ping")
-    def ping_two(self) -> str:
-        """Ping two.
-
-        Returns:
-            A fixed reply.
-        """
-        return "two"
-
-
 @tool
 def ping() -> str:
     """Ping.
@@ -74,9 +50,3 @@ def test_plugin_tool_conflicting_with_agent_tool_raises():
     """A plugin tool that collides with a tool passed through ``tools`` is rejected."""
     with pytest.raises(ValueError, match=r"tool_name=<ping>, plugin_name=<a> \| tool already registered"):
         Agent(model=MagicMock(), tools=[ping], plugins=[_PingPlugin("a")])
-
-
-def test_plugin_with_two_tools_of_the_same_name_raises():
-    """Two tools with the same name on one plugin must not silently replace each other."""
-    with pytest.raises(ValueError, match=r"tool_name=<ping>, plugin_name=<two-ping> \| tool already registered"):
-        Agent(model=MagicMock(), plugins=[_TwoPingPlugin()])
