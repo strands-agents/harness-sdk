@@ -125,6 +125,10 @@ export type SlidingWindowConversationManagerConfig = {
  * - AfterInvocationEvent: Applies sliding window management after each invocation
  * - AfterModelCallEvent: Reduces context on overflow errors and requests retry (via super)
  * - BeforeModelCallEvent: Proactive compression when threshold is exceeded (via super)
+ *
+ * @deprecated Removed in v2.0.0. Pass `contextManager: { strategies: ['overflowProtection'] }` to the
+ * Agent, or a `ContextManager` built from `Offload.drop` strategies. See
+ * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
  */
 export class SlidingWindowConversationManager extends ConversationManager {
   private readonly _windowSize: number

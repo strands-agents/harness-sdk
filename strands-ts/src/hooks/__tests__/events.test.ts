@@ -20,10 +20,12 @@ import {
 import { Agent } from '../../agent/agent.js'
 import { AgentResult } from '../../types/agent.js'
 import { AgentMetrics } from '../../telemetry/meter.js'
-import { Message, TextBlock, ToolResultBlock, ToolUseBlock } from '../../types/messages.js'
+import { Message, ReasoningBlock, TextBlock, ToolResultBlock, ToolUseBlock } from '../../types/messages.js'
+import { ModelContentBlockDeltaEvent } from '../../models/streaming.js'
 import { FunctionTool } from '../../tools/function-tool.js'
 import { ToolStreamEvent } from '../../tools/tool.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 
 describe('InitializedEvent', () => {
   it('creates instance with correct properties', () => {
@@ -55,6 +57,7 @@ describe('BeforeInvocationEvent', () => {
       agent: agent,
       cancel: false,
       invocationState: {},
+      messages: [],
     })
     // @ts-expect-error verifying that property is readonly
     event.agent = new Agent()
@@ -81,6 +84,19 @@ describe('BeforeInvocationEvent', () => {
 
     event.cancel = 'unauthorized'
     expect(event.cancel).toBe('unauthorized')
+  })
+
+  it('allows messages to be mutated and replaced', () => {
+    const agent = new Agent()
+    const originalMessage = new Message({ role: 'user', content: [new TextBlock('original')] })
+    const event = new BeforeInvocationEvent({ agent, invocationState: {}, messages: [originalMessage] })
+
+    event.messages.push(new Message({ role: 'user', content: [new TextBlock('appended')] }))
+    expect(event.messages).toHaveLength(2)
+
+    const replacementMessages = [new Message({ role: 'user', content: [new TextBlock('replacement')] })]
+    event.messages = replacementMessages
+    expect(event.messages).toBe(replacementMessages)
   })
 })
 
@@ -787,9 +803,13 @@ describe('toJSON serialization', () => {
   })
 
   describe('BeforeInvocationEvent', () => {
-    it('excludes agent and returns only type', () => {
+    it('excludes agent, invocation state, and messages', () => {
       const agent = new Agent()
-      const event = new BeforeInvocationEvent({ agent, invocationState: {} })
+      const event = new BeforeInvocationEvent({
+        agent,
+        invocationState: {},
+        messages: [new Message({ role: 'user', content: [new TextBlock('sensitive input')] })],
+      })
       const json = JSON.parse(JSON.stringify(event))
 
       expect(json).toStrictEqual({ type: 'beforeInvocationEvent' })
@@ -844,6 +864,108 @@ describe('toJSON serialization', () => {
         type: 'modelStreamUpdateEvent',
         event: { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'Hi' } },
       })
+    })
+
+    it('encodes Uint8Array redactedContent in reasoningContentDelta as base64 without mutating the event', () => {
+      const agent = new Agent()
+      const bytes = new Uint8Array([1, 2, 3])
+      const streamEvent = new ModelContentBlockDeltaEvent({
+        type: 'modelContentBlockDeltaEvent',
+        delta: {
+          type: 'reasoningContentDelta',
+          redactedContent: bytes,
+        },
+      })
+
+      const event = new ModelStreamUpdateEvent({ agent, event: streamEvent, invocationState: {} })
+      expect(JSON.parse(JSON.stringify(event))).toStrictEqual({
+        type: 'modelStreamUpdateEvent',
+        event: {
+          type: 'modelContentBlockDeltaEvent',
+          delta: {
+            type: 'reasoningContentDelta',
+            redactedContent: 'AQID',
+          },
+        },
+      })
+      expect(streamEvent.delta.type === 'reasoningContentDelta' && streamEvent.delta.redactedContent).toBe(bytes)
+    })
+
+    it('serializes redactedContent consistently as base64 across Agent.stream() events while preserving Uint8Array in memory', async () => {
+      const redactedBytes = new Uint8Array([1, 2, 3])
+      const model = new MockMessageModel().addTurn({
+        type: 'reasoningBlock',
+        redactedContent: redactedBytes,
+      })
+      const agent = new Agent({ model, printer: false })
+
+      const serializedByType = new Map<string, Record<string, unknown>[]>()
+      let inMemoryDeltaBytes: Uint8Array | undefined
+      let inMemoryContentBlock: ReasoningBlock | undefined
+      let inMemoryMessageBlock: ReasoningBlock | undefined
+
+      for await (const event of agent.stream('hi')) {
+        const serialized = JSON.parse(JSON.stringify(event)) as Record<string, unknown>
+        const list = serializedByType.get(event.type) ?? []
+        list.push(serialized)
+        serializedByType.set(event.type, list)
+
+        if (
+          event instanceof ModelStreamUpdateEvent &&
+          event.event.type === 'modelContentBlockDeltaEvent' &&
+          event.event.delta.type === 'reasoningContentDelta'
+        ) {
+          inMemoryDeltaBytes = event.event.delta.redactedContent
+        } else if (event instanceof ContentBlockEvent && event.contentBlock instanceof ReasoningBlock) {
+          inMemoryContentBlock = event.contentBlock
+        } else if (event instanceof ModelMessageEvent && event.message.content[0] instanceof ReasoningBlock) {
+          inMemoryMessageBlock = event.message.content[0]
+        }
+      }
+
+      const deltaUpdate = serializedByType
+        .get('modelStreamUpdateEvent')
+        ?.find((e) => (e.event as { type: string }).type === 'modelContentBlockDeltaEvent')
+      expect(deltaUpdate).toStrictEqual({
+        type: 'modelStreamUpdateEvent',
+        event: {
+          type: 'modelContentBlockDeltaEvent',
+          delta: {
+            type: 'reasoningContentDelta',
+            redactedContent: 'AQID',
+          },
+        },
+      })
+
+      expect(serializedByType.get('contentBlockEvent')).toStrictEqual([
+        {
+          type: 'contentBlockEvent',
+          contentBlock: {
+            reasoning: {
+              redactedContent: 'AQID',
+            },
+          },
+        },
+      ])
+
+      expect(serializedByType.get('modelMessageEvent')).toStrictEqual([
+        {
+          type: 'modelMessageEvent',
+          message: {
+            role: 'assistant',
+            content: [{ reasoning: { redactedContent: 'AQID' } }],
+            trackingId: anyTrackingId,
+          },
+          stopReason: 'endTurn',
+        },
+      ])
+
+      expect(inMemoryDeltaBytes).toBeInstanceOf(Uint8Array)
+      expect(inMemoryDeltaBytes).toStrictEqual(new Uint8Array([1, 2, 3]))
+      expect(inMemoryContentBlock?.redactedContent).toBeInstanceOf(Uint8Array)
+      expect(inMemoryContentBlock?.redactedContent).toStrictEqual(new Uint8Array([1, 2, 3]))
+      expect(inMemoryMessageBlock?.redactedContent).toBeInstanceOf(Uint8Array)
+      expect(inMemoryMessageBlock?.redactedContent).toStrictEqual(new Uint8Array([1, 2, 3]))
     })
   })
 
@@ -1123,6 +1245,7 @@ describe('toJSON serialization completeness', () => {
     'cancel',
     'retry',
     'invocationState',
+    'messages',
     'selectedTool',
     'resume',
     'endTurn',
