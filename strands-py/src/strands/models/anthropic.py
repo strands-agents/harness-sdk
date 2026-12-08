@@ -48,7 +48,7 @@ from ._summarize import SummarizeResult
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
     StaleThinking,
-    forget_stale_thinking,
+    _stale_thinking_lock,
     is_thinking_binding_error,
     record_stale_thinking,
     replayed_thinking_keys,
@@ -1468,7 +1468,9 @@ class AnthropicModel(Model):
             except Exception:
                 # A rejected retry must not leave drop_block on for later requests.
                 if not yielded:
-                    forget_stale_thinking(self._stale_thinking, new_stale_thinking)
+                    with _stale_thinking_lock:
+                        for stale_key in new_stale_thinking:
+                            self._stale_thinking.pop(stale_key, None)
                 raise
             return
 

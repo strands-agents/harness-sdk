@@ -62,10 +62,3 @@ def record_stale_thinking(stale: StaleThinking, keys: Iterable[tuple[str, str | 
         stale.update(dict.fromkeys(keys))
         while len(stale) > _MAX_STALE_THINKING:
             del stale[next(iter(stale))]
-
-
-def forget_stale_thinking(stale: StaleThinking, keys: Iterable[tuple[str, str | bytes]]) -> None:
-    """Remove ``keys``, so a rejected retry leaves the recorded keys as they were."""
-    with _stale_thinking_lock:
-        for key in keys:
-            stale.pop(key, None)
