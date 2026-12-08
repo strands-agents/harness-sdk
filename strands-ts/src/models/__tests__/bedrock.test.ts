@@ -27,7 +27,7 @@ import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../../types/m
 import { CitationsBlock } from '../../types/citations.js'
 import type { StreamOptions } from '../model.js'
 import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
-import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+import { anyTrackingId, thinkingHistory } from '../../__fixtures__/message-helpers.js'
 import { NOOP_TOOL_SPEC } from '../../tools/noop-tool.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { logger } from '../../logging/logger.js'
@@ -2055,7 +2055,7 @@ describe('BedrockModel', () => {
         mockRejections(forcedRejection, bindingError)
         const provider = new BedrockModel({ modelId: 'm1', additionalRequestFields: { thinking } })
 
-        await collectIterator(provider.stream(messages, structuredOutputOptions))
+        await collectIterator(provider.stream(thinkingHistory('sig'), structuredOutputOptions))
 
         expect(
           sentRequests().map((request) => [mechanismOf(request), request.additionalModelRequestFields])
@@ -2119,7 +2119,7 @@ describe('BedrockModel', () => {
         thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
         anthropic_beta: ['other-beta', 'thinking-binding-controls-2026-08-01'],
       }
-      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+      const messages = thinkingHistory('sig')
       const forced = {
         toolSpecs: [
           { name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const, properties: {} } },
@@ -2159,6 +2159,11 @@ describe('BedrockModel', () => {
 
         expect(mockSend).toHaveBeenCalledTimes(3)
         expect(sentFields(command).at(-1)).toStrictEqual(dropBlockFields)
+
+        // A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
+        await collectIterator(provider.stream(thinkingHistory('other-sig')))
+
+        expect(sentFields(command).at(-1)).toStrictEqual({ thinking, anthropic_beta: ['other-beta'] })
         warnSpy.mockRestore()
       })
 
@@ -2168,12 +2173,17 @@ describe('BedrockModel', () => {
           fields: { thinking: { ...thinking, block_binding: { prefix_mismatch_behavior: 'error' } } },
         },
         { name: 'a forced tool and no thinking config', fields: undefined, options: forced },
-      ])('re-throws the binding error with $name', async ({ fields, options }) => {
+        {
+          name: 'no replayed thinking block',
+          fields: { thinking },
+          history: [new Message({ role: 'user', content: [new TextBlock('Hello')] })],
+        },
+      ])('re-throws the binding error with $name', async ({ fields, options, history }) => {
         const mockSend = vi.fn().mockRejectedValue(bindingError)
         mockBedrockClientImplementation({ send: mockSend })
         const provider = new BedrockModel({ modelId: 'm1', ...(fields && { additionalRequestFields: fields }) })
 
-        await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(
+        await expect(collectIterator(provider.stream(history ?? messages, options))).rejects.toThrow(
           'bound to a different conversation'
         )
         expect(mockSend).toHaveBeenCalledOnce()

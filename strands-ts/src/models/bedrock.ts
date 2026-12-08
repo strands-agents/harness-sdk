@@ -65,7 +65,13 @@ import {
 } from '../models/model.js'
 import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, acceptsMimeType } from './model-info.js'
 import { bedrockCacheModelInfo, bedrockLimitsCachePoints, bedrockTakesGptCachePoints } from './bedrock-cache.js'
-import { THINKING_BINDING_BETA, isThinkingBindingError, thinkingWithDropBlock } from './thinking-binding.js'
+import {
+  THINKING_BINDING_BETA,
+  isThinkingBindingError,
+  recordStaleThinking,
+  replayedThinkingKeys,
+  thinkingWithDropBlock,
+} from './thinking-binding.js'
 import type { ContentBlock, Message, ReasoningBlock, StopReason, ToolUseBlock } from '../types/messages.js'
 import type { AudioSource, ImageSource, VideoSource, DocumentBlock, DocumentSource } from '../types/media.js'
 import type { CitationsDelta, ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
@@ -569,7 +575,7 @@ function novaCachePointPositions(
 export class BedrockModel extends Model<BedrockModelConfig> {
   private _config: BedrockModelConfig
   private _client: BedrockRuntimeClient
-  private _dropStaleThinkingModelId: string | undefined
+  private _staleThinking = new Set<string>()
   /** The client's region, resolved before each request once Converse has refused cache points for this model ID. */
   private _region: string | undefined
 
@@ -1174,7 +1180,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   /**
    * Sends the request, retrying once with drop_block when an edit before replayed thinking made it stale.
    *
-   * The retry turns drop_block on for every later request to this model, since the stale blocks stay in history.
+   * The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
+   * blocks stay in history.
    *
    * @param request - Formatted Bedrock request
    * @param send - Sends a request to the Converse or ConverseStream API
@@ -1184,13 +1191,18 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     request: ConverseStreamCommandInput,
     send: (input: ConverseStreamCommandInput) => Promise<T>
   ): Promise<T> {
-    const sent = (this._dropStaleThinkingModelId === request.modelId && requestWithDropBlock(request)) || request
+    const stale =
+      this._staleThinking.size > 0 &&
+      replayedThinkingKeys(request.modelId, request.messages).some((key) => this._staleThinking.has(key))
+    const sent = (stale && requestWithDropBlock(request)) || request
     try {
       return await this._sendWithCachePointFallback(sent, send)
     } catch (error) {
       const isBindingError =
         error instanceof Error && error.name === 'ValidationException' && isThinkingBindingError(error)
-      const retryRequest = isBindingError ? requestWithDropBlock(sent) : undefined
+      const replayed = isBindingError ? replayedThinkingKeys(request.modelId, request.messages) : []
+      // Without a replayed key nothing latches, so like AnthropicModel it throws rather than retry every turn.
+      const retryRequest = replayed.length > 0 ? requestWithDropBlock(sent) : undefined
       if (!retryRequest) throw error
 
       logger.warn(
@@ -1198,7 +1210,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       )
       const response = await this._sendWithCachePointFallback(retryRequest, send)
       // Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-      this._dropStaleThinkingModelId = request.modelId
+      recordStaleThinking(this._staleThinking, replayed)
       return response
     }
   }
