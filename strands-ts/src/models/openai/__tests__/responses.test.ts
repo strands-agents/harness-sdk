@@ -21,6 +21,7 @@ import { ImageBlock, DocumentBlock } from '../../../types/media.js'
 import { CitationsBlock } from '../../../types/citations.js'
 import { StateStore } from '../../../state-store.js'
 import { logger } from '../../../logging/logger.js'
+import type { DocumentFormat } from '../../../mime.js'
 
 /**
  * Build a mock OpenAI client whose `responses.create` returns the given async generator.
@@ -577,6 +578,79 @@ describe("OpenAIModel (api: 'responses')", () => {
         },
       ])
     })
+
+    it('appends the format extension to a bare document name in a tool result', async () => {
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('read')] }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'doc_tool',
+              status: 'success',
+              content: [new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: new Uint8Array([1]) } })],
+            }),
+          ],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out.output).toEqual([
+        { type: 'input_file', file_data: 'data:application/pdf;base64,AQ==', filename: 'report.pdf' },
+      ])
+    })
+
+    it.each([
+      { name: 'report', format: 'pdf', expected: 'report.pdf' },
+      { name: 'report.pdf', format: 'pdf', expected: 'report.pdf' },
+      { name: 'REPORT.PDF', format: 'pdf', expected: 'REPORT.PDF' },
+      { name: 'notes.v2', format: 'txt', expected: 'notes.v2.txt' },
+      { name: 'report.pdf', format: 'txt', expected: 'report.pdf' },
+      { name: 'chart.png', format: 'pdf', expected: 'chart.png.pdf' },
+      { name: 'deck.pptx', format: 'txt', expected: 'deck.pptx' },
+    ] as const)('sends filename $expected for a user document named $name', async ({ name, format, expected }) => {
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new DocumentBlock({ name, format, source: { bytes: new Uint8Array([1, 2, 3]) } })],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      expect(req.input[0]).toEqual({
+        role: 'user',
+        content: [
+          {
+            type: 'input_file',
+            file_data: expect.stringMatching(/^data:[^;]+;base64,AQID$/),
+            filename: expected,
+          },
+        ],
+      })
+    })
+
+    it.each([
+      { name: 'script.py', format: 'x-python', expected: 'script.py' },
+      { name: 'notes.odt', format: 'vnd.oasis.opendocument.text', expected: 'notes.odt' },
+      { name: 'script', format: 'x-python', expected: 'script.x-python' },
+    ])(
+      'sends filename $expected for a document named $name with non-document format $format',
+      async ({ name, format, expected }) => {
+        const messages = [
+          new Message({
+            role: 'user',
+            content: [
+              new DocumentBlock({
+                name,
+                format: format as DocumentFormat,
+                source: { bytes: new Uint8Array([1, 2, 3]) },
+              }),
+            ],
+          }),
+        ]
+        const req = await runOnce({}, messages)
+        expect(req.input[0].content[0].filename).toBe(expected)
+      }
+    )
 
     it('keeps tool result output as a plain string when only text is present', async () => {
       const messages = [
