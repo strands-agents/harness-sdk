@@ -791,7 +791,7 @@ describe('Model', () => {
 
         const { result } = await collectGenerator(provider.streamAggregated(userMessages))
 
-        // The stop emits only the tool use, so the trailing reasoning 'second' is dropped (known limitation).
+        // Trailing reasoning under a pending tool use is dropped; see #6856
         expect(result.message.content).toEqual([
           new ReasoningBlock({ text: 'first', signature: 'SIG1' }),
           new ToolUseBlock({ name: 'test', toolUseId: 'tool-1', input: { value: 1 } }),
