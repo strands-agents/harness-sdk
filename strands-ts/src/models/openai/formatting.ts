@@ -48,10 +48,12 @@ const DOCUMENT_EXTENSIONS: ReadonlySet<string> = new Set([...DOCUMENT_FORMATS, '
  * Returns the document's name, appending its format as the extension when the name has no document extension.
  * OpenAI-compatible endpoints such as Bedrock Mantle reject a `filename` that has no extension.
  * A name that already carries a document extension is kept as-is, even if it differs from `format`,
- * because the endpoint treats the file by that extension.
+ * because the endpoint treats the file by that extension. A name with any extension is also kept when
+ * `format` is not a known document format (such as an A2A MIME-subtype fallback like `x-python`).
  */
 export function formatDocumentFilename(docBlock: DocumentBlock): string {
   const dot = docBlock.name.lastIndexOf('.')
-  if (dot !== -1 && DOCUMENT_EXTENSIONS.has(docBlock.name.slice(dot + 1).toLowerCase())) return docBlock.name
+  const ext = dot === -1 ? undefined : docBlock.name.slice(dot + 1).toLowerCase()
+  if (ext && (DOCUMENT_EXTENSIONS.has(ext) || !DOCUMENT_EXTENSIONS.has(docBlock.format))) return docBlock.name
   return `${docBlock.name}.${docBlock.format}`
 }

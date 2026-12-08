@@ -16,6 +16,7 @@ import { ImageBlock, DocumentBlock } from '../../../types/media.js'
 import { CitationsBlock } from '../../../types/citations.js'
 import { StateStore } from '../../../state-store.js'
 import { logger } from '../../../logging/logger.js'
+import type { DocumentFormat } from '../../../mime.js'
 
 /**
  * Build a mock OpenAI client whose `responses.create` returns the given async generator.
@@ -540,6 +541,30 @@ describe("OpenAIModel (api: 'responses')", () => {
         ],
       })
     })
+
+    it.each([
+      { name: 'script.py', format: 'x-python', expected: 'script.py' },
+      { name: 'notes.odt', format: 'vnd.oasis.opendocument.text', expected: 'notes.odt' },
+      { name: 'script', format: 'x-python', expected: 'script.x-python' },
+    ])(
+      'sends filename $expected for a document named $name with non-document format $format',
+      async ({ name, format, expected }) => {
+        const messages = [
+          new Message({
+            role: 'user',
+            content: [
+              new DocumentBlock({
+                name,
+                format: format as DocumentFormat,
+                source: { bytes: new Uint8Array([1, 2, 3]) },
+              }),
+            ],
+          }),
+        ]
+        const req = await runOnce({}, messages)
+        expect(req.input[0].content[0].filename).toBe(expected)
+      }
+    )
 
     it('keeps tool result output as a plain string when only text is present', async () => {
       const messages = [
