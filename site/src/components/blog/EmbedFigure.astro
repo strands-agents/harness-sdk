@@ -1,0 +1,49 @@
+---
+/**
+ * Full-width interactive figure embedded from public/embeds/.
+ *
+ * The embed page posts its rendered height (an `embed-height` message) whenever
+ * its content size changes, and the listener below applies it to the matching
+ * iframe, so the figure is never squashed or clipped at any viewport width.
+ */
+interface Props {
+  /** Path under the site base, e.g. 'embeds/my-figure.html' (no leading slash). */
+  src: string
+  title: string
+  /** Height in px used until the embed reports its real height. */
+  initialHeight?: number
+}
+
+const { src, title, initialHeight = 480 } = Astro.props
+---
+
+<iframe
+  class="embed-figure"
+  src={`${import.meta.env.BASE_URL}${src}`}
+  title={title}
+  loading="lazy"
+  scrolling="no"
+  style={`height: ${initialHeight}px`}></iframe>
+
+<script>
+  window.addEventListener('message', (e) => {
+    const data = e.data
+    if (!data || data.type !== 'embed-height' || typeof data.height !== 'number') return
+    for (const frame of document.querySelectorAll<HTMLIFrameElement>('iframe.embed-figure')) {
+      if (frame.contentWindow === e.source) frame.style.height = `${data.height}px`
+    }
+  })
+</script>
+
+<style>
+  .embed-figure {
+    display: block;
+    width: min(1040px, calc(100vw - 48px));
+    max-width: none;
+    position: relative;
+    left: 50%;
+    transform: translateX(-50%);
+    border: 0;
+    margin: 2.5rem 0;
+  }
+</style>
