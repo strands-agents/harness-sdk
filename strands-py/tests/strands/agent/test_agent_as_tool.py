@@ -810,6 +810,11 @@ def test_sub_agent_sees_caller_invocation_state_without_changing_the_parents():
         tool_context.invocation_state["child_written"] = True
         return "ok"
 
+    @tool
+    def noop() -> str:
+        """Do nothing."""
+        return "ok"
+
     def tool_use_message(name, tool_input):
         return {"role": "assistant", "content": [{"toolUse": {"toolUseId": name, "name": name, "input": tool_input}}]}
 
@@ -825,12 +830,17 @@ def test_sub_agent_sees_caller_invocation_state_without_changing_the_parents():
     child.hooks.add_callback(
         BeforeToolCallEvent, lambda e: seen.update(tool=(e.invocation_state["auth"], e.invocation_state["agent"]))
     )
+    # The child runs in the parent's second cycle, after the parent sets event_loop_parent_cycle_id.
     parent = Agent(
         name="parent",
         model=MockedModelProvider(
-            [tool_use_message("child", {"input": "hi"}), {"role": "assistant", "content": [{"text": "parent done"}]}]
+            [
+                tool_use_message("noop", {}),
+                tool_use_message("child", {"input": "hi"}),
+                {"role": "assistant", "content": [{"text": "parent done"}]},
+            ]
         ),
-        tools=[child],
+        tools=[noop, child],
         callback_handler=None,
     )
     state = {"auth": "tok"}
