@@ -864,6 +864,22 @@ def test_extract_usage_metrics_empty_metadata():
 
 
 @pytest.mark.parametrize(
+    ("event", "latency_ms", "exp_latency_ms"),
+    [
+        ({"metrics": {"latencyMs": 0}}, 250, 250),
+        ({"usage": {"inputTokens": 5, "outputTokens": 2, "totalTokens": 7}}, 180, 180),
+        ({"metrics": {"latencyMs": 420}}, 999, 420),
+        ({"metrics": {"latencyMs": 0}}, None, 0),
+    ],
+)
+def test_extract_usage_metrics_latency_fallback(event, latency_ms, exp_latency_ms):
+    """Test extract_usage_metrics falls back to latency_ms only when provider latency is missing or 0."""
+    _, tru_metrics = strands.event_loop.streaming.extract_usage_metrics(event, latency_ms=latency_ms)
+
+    assert tru_metrics["latencyMs"] == exp_latency_ms
+
+
+@pytest.mark.parametrize(
     ("response", "exp_events"),
     [
         # Standard Message
@@ -1135,6 +1151,34 @@ async def test_process_stream(response, exp_events, agenerator, alist):
     # Ensure that we're getting typed events coming out of process_stream
     non_typed_events = [event for event in tru_events if not isinstance(event, TypedEvent)]
     assert non_typed_events == []
+
+
+@pytest.mark.parametrize(
+    ("start_time", "times", "provider_latency_ms", "exp_metrics"),
+    [
+        (100.0, [100.125, 100.25], 0, {"latencyMs": 250, "timeToFirstByteMs": 125}),
+        (100.0, [100.125, 100.25], 123, {"latencyMs": 123, "timeToFirstByteMs": 125}),
+        (None, [100.125, 100.25], 0, {"latencyMs": 0}),
+        (100.0, [100.125, 99.5], 0, {"latencyMs": 0, "timeToFirstByteMs": 125}),
+    ],
+)
+@pytest.mark.asyncio
+async def test_process_stream_latency_fallback(start_time, times, provider_latency_ms, exp_metrics, agenerator, alist):
+    chunks = [
+        {"contentBlockDelta": {"delta": {"text": "hi"}}},
+        {
+            "metadata": {
+                "usage": {"inputTokens": 1, "outputTokens": 1, "totalTokens": 2},
+                "metrics": {"latencyMs": provider_latency_ms},
+            }
+        },
+    ]
+    with unittest.mock.patch("strands.event_loop.streaming.time.time", side_effect=times):
+        events = await alist(strands.event_loop.streaming.process_stream(agenerator(chunks), start_time=start_time))
+
+    stop_event = events[-1]
+    assert isinstance(stop_event, ModelStopReason)
+    assert stop_event["stop"][3] == exp_metrics
 
 
 @pytest.mark.parametrize(
