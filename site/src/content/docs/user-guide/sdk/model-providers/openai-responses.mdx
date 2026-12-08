@@ -517,7 +517,10 @@ OpenAI uses its default. See [Image detail](./openai#image-detail) for an exampl
 </Tab>
 <Tab label="Rust">
 
-Image detail is not supported in the Rust SDK.
+Set `detail` (`ImageDetail::Low`, `High`, or `Auto`) on an image block with
+`ImageBlock::with_detail` to choose the resolution the model processes the image at. When
+`detail` is not set, the provider sends no detail and OpenAI uses its default. See
+[Image detail](./openai#image-detail) for an example.
 </Tab>
 </Tabs>
 

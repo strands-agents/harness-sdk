@@ -391,8 +391,12 @@ for images in tool results. Other providers ignore it.
 <Tab label="Rust">
 
 ```rust
-// Not supported in Rust
+--8<-- "user-guide/sdk/model-providers/openai.rs:image_detail"
 ```
+
+When `detail` is not set, `OpenAIModel` sends no detail and OpenAI uses its default (`auto`).
+`OpenAIModel` sends `detail` with both the Chat Completions and the Responses API; other
+providers ignore it.
 </Tab>
 </Tabs>
 
