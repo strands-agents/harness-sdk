@@ -181,9 +181,10 @@ collides, and long-term memory
 supports a scoped store per tenant rather than one shared store. The session directory
 is a trusted data store: restrict filesystem permissions to the agent process, and note
 the Strands Harness SDK follows symlinked directories inside it. In TypeScript, the
-session directory and the files in it are created accessible to the owner only, and a
-session file that is itself a symlink is refused; in Python, they get the default
-permissions and a symlinked session file is read through.
+session directory is created accessible to the owner only; with `@strands-agents/sdk`
+1.29.0 or later, so are the files in it, and a session file that is itself a symlink is
+refused; in Python, they get the default permissions and a symlinked session file is
+read through.
 
 **Deletion.** Deleting a session removes its stored objects. Memory is plain files under
 the memory directory, so removing a tenant's memory means deleting its directory or
