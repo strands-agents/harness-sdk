@@ -1,4 +1,4 @@
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 
 import { Agent } from '../../../agent/agent.js'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
@@ -222,7 +222,7 @@ describe('ToolExecutor early exit', () => {
   it.each([
     ['sequential', new SequentialToolExecutor()],
     ['concurrent', new ConcurrentToolExecutor()],
-  ])('closes the tool stream when the consumer stops early (%s)', async (_label, executor) => {
+  ])('closes the tool stream early without waiting for its cleanup (%s)', async (_label, executor) => {
     let closed = false
     const tool = new FunctionTool({
       name: 'streamer',
@@ -234,6 +234,7 @@ describe('ToolExecutor early exit', () => {
           yield 'second'
           return 'unreachable'
         } finally {
+          await new Promise((resolve) => globalThis.setTimeout(resolve, 100))
           closed = true
         }
       },
@@ -252,6 +253,7 @@ describe('ToolExecutor early exit', () => {
       next = await generator.next()
     }
     await generator.return(undefined as never)
-    expect(closed).toBe(true)
+    expect(closed).toBe(false)
+    await vi.waitFor(() => expect(closed).toBe(true))
   })
 })

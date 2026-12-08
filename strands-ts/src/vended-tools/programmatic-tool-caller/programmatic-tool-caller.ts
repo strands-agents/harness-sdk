@@ -121,6 +121,8 @@ export interface MakeProgrammaticToolCallerOptions {
 }
 
 let montyRuntime: Promise<MontyModule> | undefined
+// The WebAssembly build delivers prints only when the code awaits a tool or ends.
+let printsAtToolCallsOnly = false
 
 /**
  * The Monty runtime: the native addon when it loads, else the bundled WebAssembly build, which runs
@@ -143,6 +145,7 @@ function loadMonty(): Promise<MontyModule> {
       logger.warn(
         `error=<${errorMessage(cause)}> | native monty addon did not load, falling back to the webassembly build`
       )
+      printsAtToolCallsOnly = true
       return monty
     }
   )
@@ -196,7 +199,7 @@ function unwrapResult(result: ToolResultBlock): unknown {
 
 class ToolTimedOut extends Error {}
 
-/** A fixed pool of slots; `run` waits for one, holds it for the callback, then hands it on. */
+/** A fixed pool of slots; `acquire` waits for one and resolves with the function that hands it on. */
 class Semaphore {
   private readonly waiters: (() => void)[] = []
   private free: number
@@ -205,15 +208,18 @@ class Semaphore {
     this.free = size
   }
 
-  async run<T>(callback: () => Promise<T>): Promise<T> {
+  async acquire(): Promise<() => void> {
     if (this.free === 0) {
       await new Promise<void>((resolve) => this.waiters.push(resolve))
     } else {
       this.free--
     }
-    try {
-      return await callback()
-    } finally {
+    let released = false
+    return () => {
+      if (released) {
+        return
+      }
+      released = true
       const next = this.waiters.shift()
       if (next) {
         next()
@@ -222,6 +228,12 @@ class Semaphore {
       }
     }
   }
+}
+
+/** One run's inner calls: the slots they share, and the tool name of each call the code has not seen end. */
+class Run {
+  readonly slots = new Semaphore(MAX_CONCURRENT_TOOL_CALLS)
+  readonly calls = new Map<object, string>()
 }
 
 /**
@@ -235,7 +247,7 @@ function makeToolFunction(
   toolName: string,
   parent: ToolContext,
   signal: AbortSignal,
-  slots: Semaphore,
+  run: Run,
   toolTimeout: number
 ): (...args: unknown[]) => Promise<unknown> {
   const toolFunction = async (...args: unknown[]): Promise<unknown> => {
@@ -243,7 +255,14 @@ function makeToolFunction(
     if (args.length > 1 || typeof input !== 'object' || input === null || Array.isArray(input)) {
       throw guestError('TypeError', `${toolName}() takes keyword arguments only, e.g. ${toolName}(key=value)`)
     }
-    return slots.run(() => callTool(agent, toolName, parent, signal, input as JSONValue, toolTimeout))
+    const call = {}
+    run.calls.set(call, toolName)
+    try {
+      const release = await run.slots.acquire()
+      return await callTool(agent, toolName, parent, signal, input as JSONValue, toolTimeout, release)
+    } finally {
+      run.calls.delete(call)
+    }
   }
   // The sandbox looks a function passed around as a value up again by its name.
   return Object.defineProperty(toolFunction, 'name', { value: toolName })
@@ -255,17 +274,22 @@ async function callTool(
   parent: ToolContext,
   signal: AbortSignal,
   input: JSONValue,
-  toolTimeout: number
+  toolTimeout: number,
+  release: () => void
 ): Promise<unknown> {
   // A cancelled run makes no further real tool calls (writes, shell, MCP) behind the model's back.
   if (signal.aborted) {
+    release()
     throw guestError('RuntimeError', 'programmatic_tool_caller was cancelled; no further tool calls are made.')
   }
   let result: ToolResultBlock
   try {
-    result = await withToolTimeout(signal, toolTimeout, (callSignal) =>
-      runInnerCall(agent, toolName, parent, callSignal, input)
-    )
+    result = await withToolTimeout(signal, toolTimeout, (callSignal) => {
+      const running = runInnerCall(agent, toolName, parent, callSignal, input)
+      // The slot stays taken until the tool settles, even when the code stopped waiting at the timeout.
+      void running.then(release, release)
+      return running
+    })
   } catch (error) {
     if (error instanceof ToolTimedOut) {
       throw guestError(
@@ -387,12 +411,12 @@ function buildExternalLookup(
   agent: LocalAgent,
   parent: ToolContext,
   signal: AbortSignal,
+  run: Run,
   toolTimeout: number
 ): Record<string, unknown> {
-  const slots = new Semaphore(MAX_CONCURRENT_TOOL_CALLS)
   const lookup: Record<string, unknown> = {}
   for (const name of available) {
-    lookup[name] = makeToolFunction(agent, name, parent, signal, slots, toolTimeout)
+    lookup[name] = makeToolFunction(agent, name, parent, signal, run, toolTimeout)
   }
 
   const aliases = new Map<string, string>()
@@ -549,11 +573,18 @@ export async function* streamPrints(
 }
 
 /** The error the tool reports for a failed run: what the code printed, then what went wrong. */
-function describeRunError(error: unknown, monty: MontyModule, output: Output, timeout: number): unknown {
+function describeRunError(
+  error: unknown,
+  monty: MontyModule,
+  output: Output,
+  timeout: number,
+  computing: boolean
+): unknown {
   if (error instanceof RunAbandoned) {
     const reason =
       error.reason === 'cancel' ? 'Execution cancelled.' : `Execution error: timed out after ${timeout / 1000} seconds.`
-    return new Error(output.withError(reason), { cause: error })
+    const lost = printsAtToolCallsOnly && computing ? ' Output printed since the last tool call may be missing.' : ''
+    return new Error(output.withError(reason + lost), { cause: error })
   }
   if (error instanceof monty.MontySyntaxError) {
     return new Error(cap(`Syntax error:\n${error.display('traceback')}`), { cause: error })
@@ -576,7 +607,15 @@ async function runCode(
   options: { allowedTools: string[] | undefined; timeout: number; toolTimeout: number }
 ): Promise<string> {
   const available = resolveAvailableTools(context.agent, options.allowedTools)
-  const externalLookup = buildExternalLookup(available, context.agent, context, controller.signal, options.toolTimeout)
+  const inner = new Run()
+  const externalLookup = buildExternalLookup(
+    available,
+    context.agent,
+    context,
+    controller.signal,
+    inner,
+    options.toolTimeout
+  )
 
   if (controller.signal.aborted) {
     throw new Error('Execution cancelled.')
@@ -591,6 +630,7 @@ async function runCode(
     throw error
   }
   let abandoned = false
+  let unfinished: string[]
   try {
     if (controller.signal.aborted) {
       throw new RunAbandoned('cancel')
@@ -602,9 +642,11 @@ async function runCode(
     // On timeout/cancel the run is abandoned; swallow the late rejection.
     run.catch(() => {})
     await withDeadline(run, options.timeout, controller.signal)
+    unfinished = [...new Set(inner.calls.values())].sort()
   } catch (error) {
     abandoned = error instanceof RunAbandoned
-    throw describeRunError(error, monty, output, options.timeout)
+    // A run awaiting a tool has delivered its prints; one cut off while computing may not have.
+    throw describeRunError(error, monty, output, options.timeout, inner.calls.size === 0)
   } finally {
     // Calls still queued or in flight must not outlive the run.
     controller.abort()
@@ -618,6 +660,15 @@ async function runCode(
     }
   }
 
+  if (unfinished.length > 0) {
+    throw new Error(
+      output.withError(
+        `Execution error: the code ended with calls to ${unfinished.map((name) => `'${name}'`).join(', ')} unfinished ` +
+          '(not awaited, or left behind by a failed asyncio.gather). They were cancelled and may have run ' +
+          'partly, fully, or not at all.'
+      )
+    )
+  }
   return output.text() || '(no output)'
 }
 

@@ -45,6 +45,24 @@ describe('programmatic_tool_caller Monty runtime', () => {
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('falling back to the webassembly build'))
   })
 
+  it('says prints may be missing when the WebAssembly build is cut off mid-computation', async () => {
+    failToLoad('@pydantic/monty')
+    vi.resetModules()
+    const { Agent } = await import('../../../agent/agent.js')
+    const { MockMessageModel } = await import('../../../__fixtures__/mock-message-model.js')
+    const { LIMITS, makeProgrammaticToolCaller } = await import('../programmatic-tool-caller.js')
+    const { logger } = await import('../../../logging/logger.js')
+    vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    LIMITS.maxFeedDurationSecs = 2
+    const agent = new Agent({ model: new MockMessageModel(), tools: [makeProgrammaticToolCaller({ timeout: 300 })] })
+
+    const result = await run(agent, "print('start')\nwhile True:\n    pass")
+
+    expect(text(result)).toMatch(
+      /timed out after 0\.3 seconds\. Output printed since the last tool call may be missing\.$/
+    )
+  })
+
   it('names the package to install when no build loads', async () => {
     failToLoad('@pydantic/monty')
     failToLoad('@pydantic/monty/wasm')

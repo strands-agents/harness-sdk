@@ -396,8 +396,9 @@ export abstract class ToolExecutor {
             toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
           }
         } finally {
-          // A consumer that stops early closes the tool's stream too, so the tool can stop its work.
-          await options.tracer.withSpanContext(toolSpan, () => toolGenerator.return(undefined as never))
+          // A consumer that stops early closes the tool's stream too, so the tool can stop its work. Not
+          // awaited: the agent's cancel signal has not fired, so cleanup that waits on it would block the consumer.
+          void options.tracer.withSpanContext(toolSpan, () => toolGenerator.return(undefined as never)).catch(() => {})
         }
 
         toolResult =
