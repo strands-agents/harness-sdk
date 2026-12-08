@@ -581,6 +581,32 @@ describe('Multi-agent interrupts: same-instance resume', () => {
       expectCompletedInterrupt(fixture, await fixture.orchestrator.invoke([response]))
     })
 
+    it('starts a new task clean after a rejected resume', async () => {
+      const fixture = createInterruptFixture(kind)
+      const response = await pauseInterruptedRun(fixture.orchestrator)
+      const unknown = new InterruptResponseContent({ interruptId: 'unknown-id', response: 'approved' })
+      await expect(fixture.orchestrator.invoke([unknown])).rejects.toThrow(/no node found with matching interrupt/)
+
+      const paused = await fixture.orchestrator.invoke('new task')
+      expect(paused.results.map(({ status }) => status)).toEqual([Status.INTERRUPTED])
+      const result = await fixture.orchestrator.invoke([response])
+      expect({ status: result.status, modelInputs: fixture.observations.modelInputs }).toEqual({
+        status: Status.COMPLETED,
+        modelInputs: [['new task']],
+      })
+    })
+
+    it('keeps the pause when a resume stream is abandoned before it starts', async () => {
+      const fixture = createInterruptFixture(kind)
+      const response = await pauseInterruptedRun(fixture.orchestrator)
+      const stream = fixture.orchestrator.stream([response])
+      // The first event is the before-invocation hook, so the run has not started yet.
+      await stream.next()
+      await stream.return(undefined as never)
+
+      expectCompletedInterrupt(fixture, await fixture.orchestrator.invoke([response]))
+    })
+
     it('consumes an accepted resume before a later node hook throws', async () => {
       const fixture = createInterruptFixture(kind)
       const response = await pauseInterruptedRun(fixture.orchestrator)

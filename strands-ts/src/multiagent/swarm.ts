@@ -16,6 +16,7 @@ import {
   recordHookInterrupt,
 } from './multiagent.js'
 import { InterruptError } from '../interrupt.js'
+import { isInterruptResponseContent } from '../types/interrupt.js'
 import { z } from 'zod'
 import { HookableEvent } from '../hooks/events.js'
 import { HookRegistryImplementation } from '../hooks/registry.js'
@@ -251,12 +252,16 @@ export class Swarm implements MultiAgent {
     // Hook invocation lives in `_stream` so hook-raised `InterruptError`s land in the
     // same frame as the execution loop.
     const gen = this._stream(input, invocationState, invocationContext, options?.cancelSignal)
-    let next = await gen.next()
-    while (!next.done) {
-      yield next.value
-      next = await gen.next()
+    try {
+      let next = await gen.next()
+      while (!next.done) {
+        yield next.value
+        next = await gen.next()
+      }
+      return next.value
+    } finally {
+      await gen.return(undefined as never)
     }
-    return next.value
   }
 
   private async *_stream(
@@ -271,8 +276,10 @@ export class Swarm implements MultiAgent {
     // Consume the pause synchronously so a concurrent resume cannot also read it; the
     // finally below restores it when this run never starts.
     delete this._pendingInterruptState
+    // Only a resume continues the pause; a new task starts clean.
+    const isResume = Array.isArray(input) && isInterruptResponseContent(input[0])
     const state =
-      pending ??
+      (isResume ? pending : undefined) ??
       new MultiAgentState({
         nodeIds: [...this.nodes.keys()],
       })

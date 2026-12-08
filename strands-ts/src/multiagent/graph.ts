@@ -15,7 +15,7 @@ import {
 } from './multiagent.js'
 import type { ContentBlock } from '../types/messages.js'
 import { TextBlock, contentBlockFromData } from '../types/messages.js'
-import type { InterruptResponseContent } from '../types/interrupt.js'
+import { isInterruptResponseContent, type InterruptResponseContent } from '../types/interrupt.js'
 import { InterruptError } from '../interrupt.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
@@ -286,7 +286,9 @@ export class Graph implements MultiAgent {
     // Consume the pause synchronously so a concurrent resume cannot also read it; the
     // finally below restores it when this run never starts.
     delete this._pendingInterruptState
-    const state = pending ?? new MultiAgentState({ nodeIds: [...this.nodes.keys()] })
+    // Only a resume continues the pause; a new task starts clean.
+    const isResume = Array.isArray(input) && isInterruptResponseContent(input[0])
+    const state = (isResume ? pending : undefined) ?? new MultiAgentState({ nodeIds: [...this.nodes.keys()] })
     // Rebound on every run: a resumed run reuses the state but may belong to another request.
     state._bindInvocationContext(invocationContext)
 
