@@ -987,7 +987,9 @@ def _make_invoke_model_terminal(
     return terminal
 
 
-async def _append_cancelled_tool_results(agent: "Agent", message: Message, tool_results: list[ToolResult]) -> None:
+async def _append_cancelled_tool_results(
+    agent: "Agent", message: Message, tool_results: list[ToolResult], invocation_context: InvocationContext
+) -> None:
     """Append the toolResult message for a tool batch that was cancelled while its tools were running.
 
     Tools that finished keep their real results. The others get the placeholder that the next invocation would otherwise
@@ -1007,22 +1009,27 @@ async def _append_cancelled_tool_results(agent: "Agent", message: Message, tool_
                 content.append({"toolResult": results_by_id[tool_use_id]})
             else:
                 content.extend(generate_missing_tool_result_content([tool_use_id]))
+    # Unlike a normal batch, this is saved before AfterToolsEvent, whose message has no placeholders.
     try:
-        await agent._append_messages({"role": "user", "content": content})
+        await agent._append_messages({"role": "user", "content": content}, invocation_context=invocation_context)
     except Exception:
         # Never replace the cancellation with an error from a message hook.
         logger.exception("tool_count=<%d> | failed to record the tool results of a cancelled tool batch", len(content))
 
 
 async def _close_batch_on_cancel(
-    agent: "Agent", message: Message, tool_results: list[ToolResult], tool_events: AsyncGenerator[TypedEvent, None]
+    agent: "Agent",
+    message: Message,
+    tool_results: list[ToolResult],
+    tool_events: AsyncGenerator[TypedEvent, None],
+    invocation_context: InvocationContext,
 ) -> AsyncGenerator[TypedEvent, None]:
     """Forward the events of a tool batch, recording its tool results if the batch is cancelled."""
     try:
         async for tool_event in tool_events:
             yield tool_event
     except asyncio.CancelledError:
-        await _append_cancelled_tool_results(agent, message, tool_results)
+        await _append_cancelled_tool_results(agent, message, tool_results, invocation_context)
         raise
 
 
@@ -1176,7 +1183,9 @@ async def _handle_tool_execution(
                 structured_output_context,
                 **_invocation_context_kwargs(agent.tool_executor._execute, invocation_context),
             )
-            async for tool_event in _close_batch_on_cancel(agent, message, tool_results, tool_events):
+            async for tool_event in _close_batch_on_cancel(
+                agent, message, tool_results, tool_events, invocation_context
+            ):
                 if isinstance(tool_event, ToolInterruptEvent):
                     interrupts.extend(tool_event["tool_interrupt_event"]["interrupts"])
 

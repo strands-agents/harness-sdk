@@ -2811,21 +2811,32 @@ async def test_event_loop_cycle_caller_cancel_keeps_finished_tool_results(
 async def test_event_loop_cycle_caller_cancel_survives_message_hook_error(
     agent, model, agenerator, alist, cancel_batch
 ):
+    hook_contexts = []
+
     def fail_on_tool_results(event):
         if _tool_result_messages([event.message]):
+            hook_contexts.append(event.invocation_context)
             raise RuntimeError("message hook failed")
 
     agent.hooks.add_callback(MessageAddedEvent, fail_on_tool_results)
     model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
 
+    invocation_context = _create_invocation_context()
+
     # The hook error is logged; the caller still gets its own CancelledError.
     await _cancel_when(
-        alist(strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={})), cancel_batch.fast_done
+        alist(
+            strands.event_loop.event_loop.event_loop_cycle(
+                agent=agent, invocation_state={}, invocation_context=invocation_context
+            )
+        ),
+        cancel_batch.fast_done,
     )
 
     tru_message = agent.messages[-1]
     exp_message = CANCEL_BATCH_RESULT_MESSAGE
     assert tru_message == exp_message
+    assert hook_contexts == [invocation_context]
 
 
 @pytest.mark.asyncio
