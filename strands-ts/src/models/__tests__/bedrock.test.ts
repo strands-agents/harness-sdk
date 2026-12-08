@@ -8,15 +8,17 @@ import {
   type ConverseStreamCommandInput,
 } from '@aws-sdk/client-bedrock-runtime'
 import { isNode } from '../../__fixtures__/environment.js'
+import { Agent } from '../../agent/agent.js'
 import { BedrockModel } from '../bedrock.js'
 import type { BedrockModelOptions } from '../bedrock.js'
-import { ContextWindowOverflowError, ModelThrottledError } from '../../errors.js'
+import { ContextWindowOverflowError, ModelNetworkError, ModelThrottledError } from '../../errors.js'
 import {
   Message,
   ReasoningBlock,
   ToolUseBlock,
   ToolResultBlock,
   JsonBlock,
+  ToolReferenceBlock,
   UnknownBlock,
 } from '../../types/messages.js'
 import type { SystemContentBlock } from '../../types/messages.js'
@@ -25,7 +27,7 @@ import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../../types/m
 import { CitationsBlock } from '../../types/citations.js'
 import type { StreamOptions } from '../model.js'
 import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
-import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+import { anyTrackingId, thinkingHistory } from '../../__fixtures__/message-helpers.js'
 import { NOOP_TOOL_SPEC } from '../../tools/noop-tool.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { logger } from '../../logging/logger.js'
@@ -451,6 +453,15 @@ describe('BedrockModel', () => {
   })
 
   describe('info', () => {
+    it('honors an explicit override of the media list', () => {
+      const provider = new BedrockModel({
+        modelId: 'us.anthropic.claude-sonnet-4-6',
+        modelInfo: { capabilities: { acceptedMimeTypes: ['text/plain'] } },
+      })
+
+      expect(provider.modelInfo.capabilities?.acceptedMimeTypes).toStrictEqual(['text/plain'])
+    })
+
     it('reads cache points for Claude model ids from the shared model info', () => {
       const provider = new BedrockModel({ modelId: 'us.anthropic.claude-sonnet-4-6' })
 
@@ -514,7 +525,7 @@ describe('BedrockModel', () => {
       )
     })
 
-    it.each(['us.openai.gpt-6-luna', 'openai.gpt-6.1-sol', 'openai.gpt-5.6-sol', 'us.xai.grok-4.7'])(
+    it.each(['us.openai.gpt-5.5', 'openai.gpt-5.4', 'us.xai.grok-4.7'])(
       'reports an OpenAI GPT or xAI model as implicitly cached and sends no cache point: %s',
       async (modelId) => {
         const provider = new BedrockModel({ modelId, cacheConfig: { strategy: 'auto' } })
@@ -606,6 +617,8 @@ describe('BedrockModel', () => {
       it.each([
         ['a listed model id', { modelId: 'anthropic.claude-sonnet-4-6' }, 128_000],
         ['a cross-region model id', { modelId: 'us.anthropic.claude-sonnet-4-6' }, 128_000],
+        ['GPT-6.2 Astra on Bedrock', { modelId: 'us.openai.gpt-6.2-astra' }, 128_000],
+        ['GPT-6.2 Sol on Bedrock', { modelId: 'global.openai.gpt-6.2-sol' }, 128_000],
         ['the SDK default model', {}, 128_000],
         ['an older Claude model', { modelId: 'anthropic.claude-3-5-sonnet-20241022-v2:0' }, 8192],
         [
@@ -952,7 +965,7 @@ describe('BedrockModel', () => {
             new ToolResultBlock({
               toolUseId: 'id-1',
               status: 'success',
-              content: [new TextBlock('loaded'), new UnknownBlock({ toolReference: { name: 'shell' } })],
+              content: [new TextBlock('loaded'), new UnknownBlock({ futureBlock: { name: 'shell' } })],
             }),
           ],
         }),
@@ -960,6 +973,26 @@ describe('BedrockModel', () => {
       await collectIterator(provider.stream(messages))
       expect(mockConverseStreamCommand.mock.lastCall?.[0]?.messages?.[0]?.content).toEqual([
         { toolResult: { toolUseId: 'id-1', content: [{ text: 'loaded' }], status: 'success' } },
+      ])
+    })
+
+    it('names the tool for a tool reference a modelInfo override lets through', async () => {
+      const provider = new BedrockModel({ modelInfo: { capabilities: { deferredToolLoading: 'native' } } })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'id-1',
+              status: 'success',
+              content: [new ToolReferenceBlock({ name: 'shell' })],
+            }),
+          ],
+        }),
+      ]
+      await collectIterator(provider.stream(messages))
+      expect(mockConverseStreamCommand.mock.lastCall?.[0]?.messages?.[0]?.content).toEqual([
+        { toolResult: { toolUseId: 'id-1', content: [{ text: 'Loaded shell.' }], status: 'success' } },
       ])
     })
 
@@ -1021,6 +1054,32 @@ describe('BedrockModel', () => {
       const toolConfig = call.toolConfig as { tools: Array<{ toolSpec?: { name: string } }> }
       expect(toolConfig.tools[0]!.toolSpec!.name).toBe('calc')
       expect(toolConfig.tools.length).toBe(1)
+    })
+
+    describe('deferred tools', () => {
+      it.each([
+        ['Claude', { modelId: 'us.anthropic.claude-opus-5-5' }, 'stubs'],
+        ['another model', { modelId: 'qwen.qwen3-235b-a22b-2507-v1:0' }, 'stubs'],
+        ['a model with strictTools', { modelId: 'us.anthropic.claude-opus-5-5', strictTools: true }, 'unsupported'],
+        ['a model that can not take stubs', { modelId: 'us.amazon.nova-pro-v1:0' }, 'unsupported'],
+      ])('reports deferredToolLoading for %s', (_name, config, expected) => {
+        expect(new BedrockModel(config).modelInfo.capabilities?.deferredToolLoading).toBe(expected)
+      })
+
+      it('sends a deferred tool as a full spec when called directly, since ModelProxy makes the stubs', async () => {
+        const provider = new BedrockModel({ modelId: 'us.anthropic.claude-opus-5-5' })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+        const inputSchema = { type: 'object' as const, properties: { expression: { type: 'string' as const } } }
+        collectIterator(
+          provider.stream(messages, {
+            toolSpecs: [{ name: 'calculator', description: 'Calculate', inputSchema }],
+            deferredTools: new Set(['calculator']),
+          })
+        )
+        expect(mockConverseStreamCommand.mock.lastCall?.[0]?.toolConfig?.tools).toStrictEqual([
+          { toolSpec: { name: 'calculator', description: 'Calculate', inputSchema: { json: inputSchema } } },
+        ])
+      })
     })
 
     it('formats tool specs without outputSchema in Bedrock requests', async () => {
@@ -1679,7 +1738,11 @@ describe('BedrockModel', () => {
       expect(events).toContainEqual({ type: 'modelContentBlockStartEvent' })
       expect(events).toContainEqual({
         type: 'modelContentBlockDeltaEvent',
-        delta: { type: 'reasoningContentDelta', redactedContent: redactedBytes },
+        delta: {
+          type: 'reasoningContentDelta',
+          redactedContent: redactedBytes,
+          providerData: { provider: 'anthropic', modelId: expect.any(String), data: {} },
+        },
       })
       expect(events).toContainEqual({ type: 'modelContentBlockStopEvent' })
       expect(events).toContainEqual({ stopReason: 'endTurn', type: 'modelMessageStopEvent' })
@@ -1947,18 +2010,18 @@ describe('BedrockModel', () => {
         expect(sentRequests().map(mechanismOf)).toStrictEqual(['forced', 'auto'])
       })
 
-      it.each(['us.anthropic.claude-opus-5-5', 'global.anthropic.claude-haiku-5-5'])(
-        'starts at native output for %s, which the shared model info says cannot be forced',
-        async (modelId) => {
-          const mockSend = mockRejections()
-          const provider = new BedrockModel({ modelId })
+      it.each([
+        'us.anthropic.claude-opus-5-5',
+        'global.anthropic.claude-haiku-5-5', // accepts forcing; false on purpose so the retry keeps thinking (#6236)
+      ])('starts at native output for %s, which the shared model info says cannot be forced', async (modelId) => {
+        const mockSend = mockRejections()
+        const provider = new BedrockModel({ modelId })
 
-          await collectIterator(provider.stream(messages, structuredOutputOptions))
+        await collectIterator(provider.stream(messages, structuredOutputOptions))
 
-          expect(mockSend).toHaveBeenCalledTimes(1)
-          expect(sentRequests().map(mechanismOf)).toStrictEqual(['native'])
-        }
-      )
+        expect(mockSend).toHaveBeenCalledTimes(1)
+        expect(sentRequests().map(mechanismOf)).toStrictEqual(['native'])
+      })
 
       it('skips native output when the info override says the model lacks it', async () => {
         mockRejections(forcedRejection)
@@ -1992,7 +2055,7 @@ describe('BedrockModel', () => {
         mockRejections(forcedRejection, bindingError)
         const provider = new BedrockModel({ modelId: 'm1', additionalRequestFields: { thinking } })
 
-        await collectIterator(provider.stream(messages, structuredOutputOptions))
+        await collectIterator(provider.stream(thinkingHistory('sig'), structuredOutputOptions))
 
         expect(
           sentRequests().map((request) => [mechanismOf(request), request.additionalModelRequestFields])
@@ -2056,7 +2119,7 @@ describe('BedrockModel', () => {
         thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } },
         anthropic_beta: ['other-beta', 'thinking-binding-controls-2026-08-01'],
       }
-      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+      const messages = thinkingHistory('sig')
       const forced = {
         toolSpecs: [
           { name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const, properties: {} } },
@@ -2096,6 +2159,11 @@ describe('BedrockModel', () => {
 
         expect(mockSend).toHaveBeenCalledTimes(3)
         expect(sentFields(command).at(-1)).toStrictEqual(dropBlockFields)
+
+        // A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
+        await collectIterator(provider.stream(thinkingHistory('other-sig')))
+
+        expect(sentFields(command).at(-1)).toStrictEqual({ thinking, anthropic_beta: ['other-beta'] })
         warnSpy.mockRestore()
       })
 
@@ -2105,12 +2173,17 @@ describe('BedrockModel', () => {
           fields: { thinking: { ...thinking, block_binding: { prefix_mismatch_behavior: 'error' } } },
         },
         { name: 'a forced tool and no thinking config', fields: undefined, options: forced },
-      ])('re-throws the binding error with $name', async ({ fields, options }) => {
+        {
+          name: 'no replayed thinking block',
+          fields: { thinking },
+          history: [new Message({ role: 'user', content: [new TextBlock('Hello')] })],
+        },
+      ])('re-throws the binding error with $name', async ({ fields, options, history }) => {
         const mockSend = vi.fn().mockRejectedValue(bindingError)
         mockBedrockClientImplementation({ send: mockSend })
         const provider = new BedrockModel({ modelId: 'm1', ...(fields && { additionalRequestFields: fields }) })
 
-        await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(
+        await expect(collectIterator(provider.stream(history ?? messages, options))).rejects.toThrow(
           'bound to a different conversation'
         )
         expect(mockSend).toHaveBeenCalledOnce()
@@ -2371,6 +2444,7 @@ describe('BedrockModel', () => {
           type: 'reasoningContentDelta',
           text: 'thinking...',
           signature: 'sig123',
+          providerData: { provider: 'anthropic', modelId: expect.any(String), data: {} },
         },
       })
       expect(events).toContainEqual({
@@ -2378,6 +2452,7 @@ describe('BedrockModel', () => {
         delta: {
           type: 'reasoningContentDelta',
           redactedContent: new Uint8Array(1),
+          providerData: { provider: 'anthropic', modelId: expect.any(String), data: {} },
         },
       })
     })
@@ -2673,6 +2748,194 @@ describe('BedrockModel', () => {
             // consume stream
           }
         }).rejects.toThrow('Request was throttled by the model provider')
+      })
+
+      it.each([
+        {
+          label: 'ThrottlingException with HTTP 429 metadata',
+          error: Object.assign(new Error('Too many tokens, please wait before trying again.'), {
+            name: 'ThrottlingException',
+            $metadata: { httpStatusCode: 429 },
+          }),
+        },
+        {
+          label: 'HTTP 429 metadata without ThrottlingException name',
+          error: Object.assign(new Error('Rate limit exceeded'), {
+            name: 'BedrockRuntimeServiceException',
+            $metadata: { httpStatusCode: 429 },
+          }),
+        },
+        {
+          label: 'TooManyRequestsException',
+          error: Object.assign(new Error('Too many requests'), {
+            name: 'TooManyRequestsException',
+          }),
+        },
+        {
+          label: 'throttling retryable trait',
+          error: Object.assign(new Error('Slow down'), {
+            name: 'ServiceException',
+            $retryable: { throttling: true },
+          }),
+        },
+      ])('maps request-level $label to ModelThrottledError on stream and streamAggregated', async ({ error }) => {
+        const mockSend = vi.fn().mockRejectedValue(error)
+        mockBedrockClientImplementation({ send: mockSend })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const streamError = await collectIterator(provider.stream(messages)).catch((caught: unknown) => caught)
+        expect(streamError).toBeInstanceOf(ModelThrottledError)
+        expect((streamError as ModelThrottledError).message).toBe(error.message)
+        expect((streamError as ModelThrottledError).cause).toBe(error)
+
+        const aggregatedError = await collectGenerator(provider.streamAggregated(messages)).catch(
+          (caught: unknown) => caught
+        )
+        expect(aggregatedError).toBeInstanceOf(ModelThrottledError)
+        expect((aggregatedError as ModelThrottledError).message).toBe(error.message)
+        expect((aggregatedError as ModelThrottledError).cause).toBe(error)
+      })
+
+      it('maps request-level ThrottlingException in non-streaming mode to ModelThrottledError', async () => {
+        const throttlingError = Object.assign(new Error('Too many tokens, please wait before trying again.'), {
+          name: 'ThrottlingException',
+          $metadata: { httpStatusCode: 429 },
+        })
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(throttlingError) })
+
+        const provider = new BedrockModel({ stream: false })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const caught = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+        expect(caught).toBeInstanceOf(ModelThrottledError)
+        expect((caught as ModelThrottledError).cause).toBe(throttlingError)
+      })
+    })
+
+    describe('network errors', () => {
+      it.each([
+        {
+          label: 'TimeoutError with ECONNRESET',
+          error: Object.assign(new Error('socket hang up'), { name: 'TimeoutError', code: 'ECONNRESET' }),
+        },
+        {
+          label: 'ECONNRESET socket error',
+          error: Object.assign(new Error('read ECONNRESET'), { code: 'ECONNRESET' }),
+        },
+        {
+          label: 'nested cause with ECONNREFUSED',
+          error: new Error('request failed', {
+            cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+          }),
+        },
+        {
+          label: 'nested undici transport code',
+          error: new Error('fetch failed', {
+            cause: Object.assign(new Error('other side closed'), { code: 'UND_ERR_SOCKET' }),
+          }),
+        },
+        {
+          label: 'HTTP/2 stream reset',
+          error: Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), {
+            code: 'ERR_HTTP2_STREAM_ERROR',
+          }),
+        },
+        {
+          label: 'HTTP/2 session closed',
+          error: Object.assign(new Error('Session closed with error code 2'), { code: 'ERR_HTTP2_SESSION_ERROR' }),
+        },
+        {
+          label: 'HTTP/2 GOAWAY',
+          error: Object.assign(new Error('New streams cannot be created after receiving a GOAWAY'), {
+            code: 'ERR_HTTP2_GOAWAY_SESSION',
+          }),
+        },
+        {
+          label: 'HTTP/2 pending stream canceled by a connect failure',
+          error: Object.assign(new Error('The pending stream has been canceled (caused by: connect ECONNREFUSED)'), {
+            code: 'ERR_HTTP2_STREAM_CANCEL',
+            cause: Object.assign(new Error('connect ECONNREFUSED'), { code: 'ECONNREFUSED' }),
+          }),
+        },
+        {
+          label: 'fetch TypeError',
+          error: new TypeError('Failed to fetch'),
+        },
+        {
+          label: 'NetworkingError',
+          error: Object.assign(new Error('connect ETIMEDOUT'), { name: 'NetworkingError' }),
+        },
+      ])('maps $label to ModelNetworkError on stream and streamAggregated', async ({ error }) => {
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(error) })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const streamError = await collectIterator(provider.stream(messages)).catch((caught: unknown) => caught)
+        expect(streamError).toBeInstanceOf(ModelNetworkError)
+        expect((streamError as ModelNetworkError).message).toBe(error.message)
+        expect((streamError as ModelNetworkError).cause).toBe(error)
+
+        const aggregatedError = await collectGenerator(provider.streamAggregated(messages)).catch(
+          (caught: unknown) => caught
+        )
+        expect(aggregatedError).toBeInstanceOf(ModelNetworkError)
+        expect((aggregatedError as ModelNetworkError).message).toBe(error.message)
+        expect((aggregatedError as ModelNetworkError).cause).toBe(error)
+      })
+
+      it('maps mid-stream connection failure to ModelNetworkError', async () => {
+        const disconnectError = Object.assign(new Error('Stream closed with error code NGHTTP2_INTERNAL_ERROR'), {
+          code: 'ERR_HTTP2_STREAM_ERROR',
+        })
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          throw disconnectError
+        })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const caught = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+        expect(caught).toBeInstanceOf(ModelNetworkError)
+        expect((caught as ModelNetworkError).cause).toBe(disconnectError)
+      })
+
+      it.each([
+        {
+          label: 'ValidationException',
+          error: new ValidationException({ message: 'Invalid parameter', $metadata: { httpStatusCode: 400 } }),
+        },
+        {
+          label: 'AccessDeniedException',
+          error: Object.assign(new Error('Access denied'), {
+            name: 'AccessDeniedException',
+            $metadata: { httpStatusCode: 403 },
+          }),
+        },
+        {
+          label: 'AbortError',
+          error: Object.assign(new Error('Request aborted'), { name: 'AbortError' }),
+        },
+        {
+          label: 'AbortError caused by AbortSignal.timeout',
+          error: Object.assign(new Error('Request aborted'), {
+            name: 'AbortError',
+            cause: new DOMException('The operation was aborted due to timeout', 'TimeoutError'),
+          }),
+        },
+      ])('does not misclassify $label as ModelThrottledError or ModelNetworkError', async ({ error }) => {
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(error) })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const caught = await collectIterator(provider.stream(messages)).catch((thrown: unknown) => thrown)
+        expect(caught).toBe(error)
+        expect(caught).not.toBeInstanceOf(ModelThrottledError)
+        expect(caught).not.toBeInstanceOf(ModelNetworkError)
       })
     })
   })
@@ -3331,6 +3594,29 @@ describe('BedrockModel', () => {
       const call = mockConverseStreamCommand.mock.lastCall?.[0]
       expect(call?.messages?.[0]?.content).toStrictEqual([
         { document: { name: 'readme', format: 'md', source: { bytes: new Uint8Array([1]) } } },
+      ])
+    })
+
+    it('places no fallback cache point after one dropped behind a leading document', async () => {
+      const provider = new BedrockModel({ cacheConfig: { strategy: 'auto' } })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new DocumentBlock({ name: 'readme', format: 'md', source: { bytes: new Uint8Array([1]) } }),
+            new CachePointBlock({ cacheType: 'default' }),
+            new TextBlock('per-call'),
+          ],
+        }),
+      ]
+
+      collectIterator(provider.stream(messages))
+
+      // The blocks after a caller-placed point are per-call content, so no fallback point lands after them.
+      const call = mockConverseStreamCommand.mock.lastCall?.[0]
+      expect(call?.messages?.[0]?.content).toStrictEqual([
+        { document: { name: 'readme', format: 'md', source: { bytes: new Uint8Array([1]) } } },
+        { text: 'per-call' },
       ])
     })
 
@@ -4021,7 +4307,18 @@ describe('BedrockModel', () => {
         expect(allCachePoints()).toStrictEqual([{ type: 'default' }])
       })
 
-      it('caches a plain-text user message that follows earlier tool calls', () => {
+      const chat = (...prompts: string[]): Message[] =>
+        prompts
+          .flatMap((prompt) => [
+            new Message({ role: 'assistant', content: [new TextBlock('Ok')] }),
+            new Message({ role: 'user', content: [new TextBlock(prompt)] }),
+          ])
+          .slice(1)
+      const userContent = (): unknown[] =>
+        (request()?.messages ?? []).filter((message) => message.role === 'user').map((message) => message.content)
+      const cachePoint = { cachePoint: { type: 'default' } }
+
+      it("keeps the earlier prompt's cache point when a plain-text user message follows tool calls", () => {
         const provider = new BedrockModel({ modelId: NOVA, cacheConfig: { strategy: 'auto' } })
         const messages = [
           ...toolTurn,
@@ -4032,9 +4329,102 @@ describe('BedrockModel', () => {
 
         collectIterator(provider.stream(messages, { toolSpecs }))
 
-        expect(lastContent()).toStrictEqual([{ text: 'Thanks' }, { cachePoint: { type: 'default' } }])
-        expect(allCachePoints()).toStrictEqual([{ type: 'default' }])
+        expect(request()?.messages?.[0]?.content).toStrictEqual([{ text: 'What is 6 x 7?' }, cachePoint])
+        expect(lastContent()).toStrictEqual([{ text: 'Thanks' }, cachePoint])
+        expect(allCachePoints()).toStrictEqual([{ type: 'default' }, { type: 'default' }])
       })
+
+      it('keeps cache points on the last three user messages with text', () => {
+        const provider = new BedrockModel({ modelId: NOVA, cacheConfig: { strategy: 'auto' } })
+
+        collectIterator(provider.stream(chat('One', 'Two', 'Three', 'Four')))
+
+        expect(userContent()).toStrictEqual([
+          [{ text: 'One' }],
+          [{ text: 'Two' }, cachePoint],
+          [{ text: 'Three' }, cachePoint],
+          [{ text: 'Four' }, cachePoint],
+        ])
+      })
+
+      it('keeps its cache points in place through a tool loop', () => {
+        const provider = new BedrockModel({ modelId: NOVA, cacheConfig: { strategy: 'auto' } })
+        const messages = [
+          ...chat('One', 'Two'),
+          new Message({ role: 'assistant', content: [new TextBlock('Ok')] }),
+          ...toolTurn,
+          new Message({ role: 'user', content: [toolResult] }),
+        ]
+
+        collectIterator(provider.stream(messages, { toolSpecs }))
+
+        expect(userContent()).toStrictEqual([
+          [{ text: 'One' }, cachePoint],
+          [{ text: 'Two' }, cachePoint],
+          [{ text: 'What is 6 x 7?' }, cachePoint],
+          [formattedToolResult],
+        ])
+      })
+
+      it.each([
+        { systemPoints: 1, marked: ['One', 'Two', 'Three'] },
+        { systemPoints: 2, marked: ['Two', 'Three'] },
+        { systemPoints: 3, marked: ['Three'] },
+        { systemPoints: 4, marked: [] },
+      ])(
+        'fits its conversation cache points in the four Converse accepts ($systemPoints in the system prompt)',
+        ({ systemPoints, marked }) => {
+          const provider = new BedrockModel({ modelId: NOVA, cacheConfig: { strategy: 'auto' } })
+          const systemPrompt = Array.from({ length: systemPoints }, () => [
+            new TextBlock('Be helpful'),
+            new CachePointBlock({ cacheType: 'default' }),
+          ]).flat()
+
+          collectIterator(provider.stream(chat('One', 'Two', 'Three'), { systemPrompt }))
+
+          expect(userContent()).toStrictEqual(
+            ['One', 'Two', 'Three'].map((text) => (marked.includes(text) ? [{ text }, cachePoint] : [{ text }]))
+          )
+          expect(allCachePoints().length).toBeLessThanOrEqual(4)
+        }
+      )
+
+      it.each([
+        { systemPoints: 0, marked: ['Two', 'Three'], callerPoint: [cachePoint] },
+        { systemPoints: 1, marked: ['Two', 'Three'], callerPoint: [cachePoint] },
+        { systemPoints: 2, marked: ['Three'], callerPoint: [cachePoint] },
+        { systemPoints: 3, marked: [], callerPoint: [cachePoint] },
+        { systemPoints: 4, marked: [], callerPoint: [] },
+      ])(
+        'keeps cache points on earlier user messages behind a caller-placed one ($systemPoints in the system prompt)',
+        ({ systemPoints, marked, callerPoint }) => {
+          const provider = new BedrockModel({ modelId: NOVA, cacheConfig: { strategy: 'auto' } })
+          const systemPrompt = Array.from({ length: systemPoints }, () => [
+            new TextBlock('Be helpful'),
+            new CachePointBlock({ cacheType: 'default' }),
+          ]).flat()
+          const messages = [
+            ...chat('One', 'Two', 'Three'),
+            new Message({ role: 'assistant', content: [new TextBlock('Ok')] }),
+            new Message({
+              role: 'user',
+              content: [
+                new TextBlock('Four'),
+                new CachePointBlock({ cacheType: 'default' }),
+                new TextBlock('per-call'),
+              ],
+            }),
+          ]
+
+          collectIterator(provider.stream(messages, { systemPrompt }))
+
+          expect(userContent()).toStrictEqual([
+            ...['One', 'Two', 'Three'].map((text) => (marked.includes(text) ? [{ text }, cachePoint] : [{ text }])),
+            [{ text: 'Four' }, ...callerPoint, { text: 'per-call' }],
+          ])
+          expect(allCachePoints().length).toBeLessThanOrEqual(4)
+        }
+      )
 
       it('keeps the tools cache point and TTL on Claude', () => {
         const provider = new BedrockModel({
@@ -4058,7 +4448,466 @@ describe('BedrockModel', () => {
       })
     })
 
-    it('inserts cache point before a non-PDF document block', async () => {
+    describe('OpenAI GPT cache points', () => {
+      const toolSpecs = [{ name: 'calculator', description: 'Calculate', inputSchema: { type: 'object' as const } }]
+      const toolUse = (toolUseId: string): Message =>
+        new Message({ role: 'assistant', content: [new ToolUseBlock({ name: 'calculator', toolUseId, input: {} })] })
+      const toolResult = (toolUseId: string): ToolResultBlock =>
+        new ToolResultBlock({ toolUseId, status: 'success', content: [new TextBlock('42')] })
+      const toolLoop = [
+        new Message({ role: 'user', content: [new TextBlock('What is 6 x 7?')] }),
+        toolUse('id-1'),
+        new Message({ role: 'user', content: [toolResult('id-1')] }),
+        toolUse('id-2'),
+        new Message({ role: 'user', content: [toolResult('id-2')] }),
+      ]
+
+      const request = (): ConverseStreamCommandInput | undefined => mockConverseStreamCommand.mock.lastCall?.[0]
+      const allCachePoints = (): unknown[] => {
+        const call = request()
+        const blocks = [
+          ...(call?.toolConfig?.tools ?? []),
+          ...(call?.system ?? []),
+          ...(call?.messages ?? []).flatMap((message) => message.content ?? []),
+        ]
+        return blocks.flatMap((block) => ('cachePoint' in block && block.cachePoint ? [block.cachePoint] : []))
+      }
+      const formattedToolUse = (toolUseId: string): unknown => ({
+        role: 'assistant',
+        content: [{ toolUse: expect.objectContaining({ toolUseId }) }],
+      })
+      const formattedToolResult = (toolUseId: string): unknown => ({
+        role: 'user',
+        content: [{ toolResult: expect.objectContaining({ toolUseId }) }],
+      })
+
+      it.each(['us.openai.gpt-6-luna', 'us.openai.gpt-5.6-sol', 'global.openai.gpt-6.2-astra'])(
+        'caches the system prompt and the prompt that started a tool loop but not the tool definitions: %s',
+        (modelId) => {
+          const provider = new BedrockModel({ modelId, cacheConfig: {} })
+
+          collectIterator(provider.stream(toolLoop, { systemPrompt: 'Be helpful', toolSpecs }))
+
+          expect(provider.modelInfo.capabilities?.promptCaching).toBe('cachePoints')
+          expect(request()?.system).toStrictEqual([{ text: 'Be helpful' }, { cachePoint: { type: 'default' } }])
+          expect(request()?.toolConfig?.tools).toStrictEqual([
+            { toolSpec: expect.objectContaining({ name: 'calculator' }) },
+          ])
+          expect(request()?.messages).toStrictEqual([
+            { role: 'user', content: [{ text: 'What is 6 x 7?' }, { cachePoint: { type: 'default' } }] },
+            formattedToolUse('id-1'),
+            formattedToolResult('id-1'),
+            formattedToolUse('id-2'),
+            formattedToolResult('id-2'),
+          ])
+          expect(warnOnce).not.toHaveBeenCalledWith(
+            expect.anything(),
+            expect.stringContaining('does not support automatic caching')
+          )
+        }
+      )
+
+      it('keeps per-call text after a tool result out of the cached prefix', () => {
+        const provider = new BedrockModel({ modelId: 'us.openai.gpt-6-luna', cacheConfig: {} })
+        const messages = [
+          ...toolLoop.slice(0, 2),
+          new Message({ role: 'user', content: [toolResult('id-1'), new TextBlock('<reminder>turn 2</reminder>')] }),
+        ]
+
+        collectIterator(provider.stream(messages, { systemPrompt: 'Be helpful', dynamicTrailingBlocks: 1 }))
+
+        expect(request()?.messages?.[0]?.content).toStrictEqual([
+          { text: 'What is 6 x 7?' },
+          { cachePoint: { type: 'default' } },
+        ])
+        expect(request()?.messages?.at(-1)?.content).toStrictEqual([
+          { toolResult: expect.objectContaining({ toolUseId: 'id-1' }) },
+          { text: '<reminder>turn 2</reminder>' },
+        ])
+      })
+
+      it('drops every configured TTL and warns', () => {
+        const modelId = 'us.openai.gpt-6-luna'
+        const provider = new BedrockModel({
+          modelId,
+          cacheConfig: { ttl: '1h', messagesTTL: '1h', systemPromptTTL: '1h' },
+        })
+
+        collectIterator(provider.stream(toolLoop, { systemPrompt: 'Be helpful', toolSpecs }))
+
+        expect(allCachePoints()).toStrictEqual([{ type: 'default' }, { type: 'default' }])
+        expect(warnOnce).toHaveBeenCalledWith(
+          expect.anything(),
+          `model_id=<${modelId}> | ttl is not supported by this model, using the default cache duration`
+        )
+      })
+
+      it('warns that an explicit toolsTTL has no effect', () => {
+        const modelId = 'us.openai.gpt-6-luna'
+        const provider = new BedrockModel({ modelId, cacheConfig: { toolsTTL: '1h' } })
+
+        collectIterator(provider.stream(toolLoop, { toolSpecs }))
+
+        expect(request()?.toolConfig?.tools).toStrictEqual([
+          { toolSpec: expect.objectContaining({ name: 'calculator' }) },
+        ])
+        expect(warnOnce).toHaveBeenCalledWith(
+          expect.anything(),
+          `model_id=<${modelId}>, toolsTTL=<1h> | this model accepts no tool-level cache point, tool definitions are cached only as part of the system prompt prefix`
+        )
+      })
+
+      it.each([
+        'openai.gpt-5.4',
+        'us.openai.gpt-5.5',
+        'openai.gpt-oss-120b-1:0',
+        'us.xai.grok-4.7',
+        'openai.gpt-5.6-cyber',
+      ])('sends no cache point for a model Converse does not take them for: %s', (modelId) => {
+        const provider = new BedrockModel({ modelId, cacheConfig: {} })
+
+        collectIterator(provider.stream(toolLoop, { systemPrompt: 'Be helpful', toolSpecs }))
+
+        expect(allCachePoints()).toStrictEqual([])
+      })
+    })
+
+    describe('cache point fallback', () => {
+      const unsupportedModel = Object.assign(
+        new Error(
+          'You invoked an unsupported model or your request did not allow prompt caching. See the documentation for more information.'
+        ),
+        { name: 'AccessDeniedException' }
+      )
+      const unsupportedField = new ValidationException({
+        message: "This model doesn't support the cachePoint field. Remove cachePoint and try again.",
+        $metadata: {},
+      })
+      const unsupportedAssistantField = new ValidationException({
+        message:
+          "This model doesn't support the cachePoint field for assistant messages. Remove cachePoint and try again.",
+        $metadata: {},
+      })
+      const toolSpecs = [{ name: 'calculator', description: 'Calculate', inputSchema: { type: 'object' as const } }]
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+      const options: StreamOptions = { systemPrompt: 'Be helpful', toolSpecs }
+      const streamResponse = (): { stream: AsyncIterable<unknown> } => ({
+        stream: (async function* (): AsyncGenerator<unknown> {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'Hi' } } }
+          yield { messageStop: { stopReason: 'end_turn' } }
+        })(),
+      })
+      const converseResponse = {
+        output: { message: { role: 'assistant', content: [{ text: 'Hi' }] } },
+        stopReason: 'end_turn',
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+      }
+      const fallbackWarning = (modelId: string, region = 'us-east-1'): string =>
+        `model_id=<${modelId}>, region=<${region}> | converse rejected cache points for this model, sending none`
+      const fallbackWarnings = (modelId: string): unknown[] =>
+        vi
+          .mocked(warnOnce)
+          .mock.calls.map(([, message]) => message)
+          .filter((message) => message.startsWith(`model_id=<${modelId}>, region=`))
+
+      const sentRequests = (
+        command: typeof ConverseStreamCommand | typeof ConverseCommand = ConverseStreamCommand
+      ): ConverseStreamCommandInput[] => vi.mocked(command).mock.calls.map((call) => call[0])
+      const cachePointCount = (sent: ConverseStreamCommandInput | undefined): number =>
+        [
+          ...(sent?.toolConfig?.tools ?? []),
+          ...(sent?.system ?? []),
+          ...(sent?.messages ?? []).flatMap((message) => message.content ?? []),
+        ].filter((block) => 'cachePoint' in block).length
+
+      /** Mocks send to reject with each error in turn, then return a successful response. */
+      const mockRejections = (stream: boolean, ...errors: Error[]): ReturnType<typeof vi.fn> => {
+        const mockSend = vi.fn()
+        for (const error of errors) mockSend.mockRejectedValueOnce(error)
+        mockSend.mockImplementation(async () => (stream ? streamResponse() : converseResponse))
+        mockBedrockClientImplementation({ send: mockSend })
+        return mockSend
+      }
+
+      beforeEach(() => {
+        clearStructuredOutputSupport()
+      })
+
+      // Each case latches its own model id, since the fallback lasts for the process.
+      it.each([
+        { name: 'a GPT-5.6+ id', config: { modelId: 'us.openai.gpt-6-sol' }, stream: true },
+        { name: 'a GPT-5.6+ id', config: { modelId: 'eu.openai.gpt-6-sol' }, stream: false },
+        {
+          name: 'a GPT id marked as taking cache points',
+          config: {
+            modelId: 'us.openai.gpt-5.2',
+            modelInfo: { capabilities: { promptCaching: 'cachePoints' as const } },
+          },
+          stream: true,
+        },
+      ])(
+        'resends without cache points after a prompt caching refusal and keeps them off for $name (stream: $stream)',
+        async ({ config, stream }) => {
+          const command = stream ? ConverseStreamCommand : ConverseCommand
+          const mockSend = mockRejections(stream, unsupportedModel)
+          const provider = new BedrockModel({ ...config, stream, cacheConfig: {} })
+
+          const events = await collectIterator(provider.stream(messages, options))
+
+          expect(events).toContainEqual(expect.objectContaining({ type: 'modelMessageStopEvent' }))
+          const [rejected, resent] = sentRequests(command)
+          expect(cachePointCount(rejected)).toBe(2)
+          expect(resent).toStrictEqual({
+            ...rejected,
+            system: [{ text: 'Be helpful' }],
+            messages: [{ role: 'user', content: [{ text: 'Hello' }] }],
+          })
+
+          const callerPlaced = [
+            new Message({
+              role: 'user',
+              content: [new TextBlock('Hello'), new CachePointBlock({ cacheType: 'default' })],
+            }),
+          ]
+          const systemPrompt = [new TextBlock('Be helpful'), new CachePointBlock({ cacheType: 'default' })]
+          await collectIterator(new BedrockModel({ ...config, stream, cacheConfig: {} }).stream(messages, options))
+          await collectIterator(new BedrockModel({ ...config, stream }).stream(callerPlaced, { systemPrompt }))
+
+          expect(mockSend).toHaveBeenCalledTimes(4)
+          expect(sentRequests(command).slice(2).map(cachePointCount)).toStrictEqual([0, 0])
+          expect(fallbackWarnings(config.modelId)).toStrictEqual([fallbackWarning(config.modelId)])
+        }
+      )
+
+      it('reports implicit caching for a GPT-5.6+ id once its cache points are refused', async () => {
+        mockRejections(true, unsupportedModel)
+        const provider = new BedrockModel({ modelId: 'apac.openai.gpt-6-sol', cacheConfig: {} })
+
+        await collectIterator(provider.stream(messages, options))
+
+        expect(provider.modelInfo.capabilities?.promptCaching).toBe('auto')
+      })
+
+      it.each([
+        {
+          name: 'a cachePoint field rejection',
+          error: unsupportedField,
+          modelId: 'us.openai.gpt-6.1-sol',
+          stream: true,
+        },
+        {
+          name: 'a cachePoint field rejection',
+          error: unsupportedField,
+          modelId: 'eu.openai.gpt-6.1-sol',
+          stream: false,
+        },
+        {
+          name: 'an assistant message cachePoint rejection',
+          error: unsupportedAssistantField,
+          modelId: 'us.openai.gpt-6.2-astra',
+          stream: true,
+        },
+        {
+          name: 'an assistant message cachePoint rejection',
+          error: unsupportedAssistantField,
+          modelId: 'eu.openai.gpt-6.2-astra',
+          stream: false,
+        },
+      ])(
+        'rethrows $name without resending or turning cache points off (stream: $stream)',
+        async ({ error, modelId, stream }) => {
+          const command = stream ? ConverseStreamCommand : ConverseCommand
+          const mockSend = mockRejections(stream, error)
+          const provider = new BedrockModel({ modelId, stream, cacheConfig: {} })
+
+          await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(error.message)
+          expect(mockSend).toHaveBeenCalledOnce()
+
+          await collectIterator(new BedrockModel({ modelId, stream, cacheConfig: {} }).stream(messages, options))
+
+          expect(sentRequests(command).map(cachePointCount)).toStrictEqual([2, 2])
+          expect(fallbackWarnings(modelId)).toStrictEqual([])
+        }
+      )
+
+      it.each([
+        { modelId: 'us.anthropic.claude-sonnet-4-6', cacheConfig: {} },
+        { modelId: 'us.meta.llama3-3-70b-instruct-v1:0', cacheConfig: { strategy: 'anthropic' as const } },
+        { modelId: 'mistral.mistral-large-2407-v1:0', cacheConfig: { strategy: 'anthropic' as const } },
+        { modelId: 'openai.gpt-oss-120b-1:0', cacheConfig: { strategy: 'anthropic' as const } },
+      ])(
+        'rethrows a prompt caching refusal without resending or turning cache points off: $modelId',
+        async (config) => {
+          const mockSend = mockRejections(true, unsupportedModel)
+          const provider = new BedrockModel(config)
+
+          await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(unsupportedModel.message)
+          expect(mockSend).toHaveBeenCalledOnce()
+
+          await collectIterator(new BedrockModel(config).stream(messages, options))
+
+          const [rejected, later] = sentRequests().map(cachePointCount)
+          expect(rejected).toBeGreaterThan(0)
+          expect(later).toBe(rejected)
+          expect(fallbackWarnings(config.modelId)).toStrictEqual([])
+        }
+      )
+
+      it('keeps cache points off only in the region that refused them', async () => {
+        const modelId = 'us.openai.gpt-5.6-luna'
+        const mockSend = mockRejections(true, unsupportedModel)
+
+        await collectIterator(
+          new BedrockModel({ modelId, region: 'us-west-2', cacheConfig: {} }).stream(messages, options)
+        )
+        await collectIterator(
+          new BedrockModel({ modelId, region: 'us-east-1', cacheConfig: {} }).stream(messages, options)
+        )
+        await collectIterator(
+          new BedrockModel({ modelId, region: 'us-west-2', cacheConfig: {} }).stream(messages, options)
+        )
+
+        expect(mockSend).toHaveBeenCalledTimes(4)
+        expect(sentRequests().map(cachePointCount)).toStrictEqual([2, 0, 2, 0])
+        expect(fallbackWarnings(modelId)).toStrictEqual([fallbackWarning(modelId, 'us-west-2')])
+      })
+
+      /** Spies on the requests a provider formats, before the fallback strips any cache point. */
+      const spyOnFormatted = (provider: BedrockModel): ReturnType<typeof vi.fn> =>
+        vi.spyOn(
+          provider as unknown as { _formatRequest: (...args: unknown[]) => ConverseStreamCommandInput },
+          '_formatRequest'
+        ) as unknown as ReturnType<typeof vi.fn>
+
+      it('formats the first request of a new instance in a refusing region without cache points', async () => {
+        const modelId = 'apac.openai.gpt-6.2-sol'
+        const mockSend = mockRejections(true, unsupportedModel)
+        await collectIterator(new BedrockModel({ modelId, cacheConfig: {} }).stream(messages, options))
+        const provider = new BedrockModel({ modelId, cacheConfig: {} })
+        const formatted = spyOnFormatted(provider)
+
+        await collectIterator(provider.stream(messages, options))
+
+        expect(mockSend).toHaveBeenCalledTimes(3)
+        expect(cachePointCount(formatted.mock.results[0]?.value)).toBe(0)
+        expect(cachePointCount(sentRequests()[2])).toBe(0)
+        expect(provider.modelInfo.capabilities?.promptCaching).toBe('auto')
+      })
+
+      it('strips a tools cache point and keeps the rest of the tool config', async () => {
+        const modelId = 'global.openai.gpt-5.6-terra'
+        const mockSend = mockRejections(true, unsupportedModel)
+        const twoTools = [
+          ...toolSpecs,
+          { name: 'clock', description: 'Tell the time', inputSchema: { type: 'object' as const } },
+        ]
+        const toolOptions: StreamOptions = { ...options, toolSpecs: twoTools, toolChoice: { any: {} } }
+        await collectIterator(new BedrockModel({ modelId, cacheConfig: {} }).stream(messages, toolOptions))
+        // In a refusing region the GPT placement rules no longer apply, so an explicit strategy places a tools point.
+        const provider = new BedrockModel({ modelId, cacheConfig: { strategy: 'anthropic' } })
+        const formatted = spyOnFormatted(provider)
+
+        await collectIterator(provider.stream(messages, toolOptions))
+
+        expect(mockSend).toHaveBeenCalledTimes(3)
+        const toolConfig = {
+          tools: [
+            { toolSpec: expect.objectContaining({ name: 'calculator' }) },
+            { toolSpec: expect.objectContaining({ name: 'clock' }) },
+          ],
+          toolChoice: { any: {} },
+        }
+        const placed: ConverseStreamCommandInput = formatted.mock.results[0]?.value
+        expect(placed.toolConfig).toStrictEqual({
+          ...toolConfig,
+          tools: [...toolConfig.tools, { cachePoint: { type: 'default' } }],
+        })
+        const sent = sentRequests()[2]
+        expect(cachePointCount(sent)).toBe(0)
+        expect(sent?.toolConfig).toStrictEqual(toolConfig)
+      })
+
+      it('keeps cache points on when the resend is rejected', async () => {
+        const modelId = 'us.openai.gpt-5.6-terra'
+        const throttle = Object.assign(new Error('Too many requests'), { name: 'ThrottlingException' })
+        mockRejections(true, unsupportedModel, throttle)
+        const provider = new BedrockModel({ modelId, cacheConfig: {} })
+
+        await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow('Too many requests')
+        await collectIterator(provider.stream(messages, options))
+
+        expect(sentRequests().map(cachePointCount)).toStrictEqual([2, 0, 2])
+        expect(fallbackWarnings(modelId)).toStrictEqual([])
+      })
+
+      it.each([
+        {
+          name: 'a different validation error',
+          error: new ValidationException({ message: 'Malformed input request', $metadata: {} }),
+        },
+        {
+          name: 'a throttle',
+          error: Object.assign(new Error('Too many requests'), { name: 'ThrottlingException' }),
+        },
+        {
+          name: 'the prompt caching message under another error name',
+          error: new Error(unsupportedModel.message),
+        },
+      ])('rethrows $name without resending or turning cache points off', async ({ error }) => {
+        const modelId = 'us.openai.gpt-6-astra'
+        const mockSend = mockRejections(true, error)
+        const provider = new BedrockModel({ modelId, cacheConfig: {} })
+
+        await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(error.message)
+        expect(mockSend).toHaveBeenCalledOnce()
+
+        await collectIterator(provider.stream(messages, options))
+
+        expect(sentRequests().map(cachePointCount)).toStrictEqual([2, 2])
+      })
+
+      it('rethrows a cache point rejection for a request without cache points', async () => {
+        const modelId = 'us.openai.gpt-6-astra'
+        const mockSend = mockRejections(true, unsupportedModel)
+        const provider = new BedrockModel({ modelId })
+
+        await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(unsupportedModel.message)
+        expect(mockSend).toHaveBeenCalledOnce()
+
+        await collectIterator(new BedrockModel({ modelId, cacheConfig: {} }).stream(messages, options))
+
+        expect(sentRequests().map(cachePointCount)).toStrictEqual([0, 2])
+      })
+
+      it('keeps the structured output mechanism when cache points are rejected', async () => {
+        const schema = z.object({ answer: z.string() })
+        const structuredOutputOptions: StreamOptions = {
+          systemPrompt: 'Be helpful',
+          toolSpecs: [
+            { name: 'strands_structured_output', description: 'Output', inputSchema: zodSchemaToJsonSchema(schema) },
+          ],
+          toolChoice: { tool: { name: 'strands_structured_output' } },
+          structuredOutputSchema: schema,
+        }
+        const mockSend = mockRejections(true, unsupportedModel)
+        const provider = new BedrockModel({ modelId: 'us.openai.gpt-6.2-sol', cacheConfig: {} })
+
+        await collectIterator(provider.stream(messages, structuredOutputOptions))
+        await collectIterator(provider.stream(messages, structuredOutputOptions))
+
+        expect(mockSend).toHaveBeenCalledTimes(3)
+        const [rejected, ...resent] = sentRequests()
+        const withoutCachePoints = {
+          ...rejected,
+          system: [{ text: 'Be helpful' }],
+          messages: [{ role: 'user', content: [{ text: 'Hello' }] }],
+        }
+        expect(resent).toStrictEqual([withoutCachePoints, withoutCachePoints])
+      })
+    })
+
+    it('inserts cache point before a trailing non-PDF document', async () => {
       const provider = new BedrockModel({ cacheConfig: { strategy: 'auto' } })
       const messages = [
         new Message({
@@ -4102,7 +4951,7 @@ describe('BedrockModel', () => {
       ])
     })
 
-    it('inserts cache point before the first non-PDF document in mixed content', async () => {
+    it('inserts cache point before the trailing non-PDF documents, after a PDF', async () => {
       const provider = new BedrockModel({ cacheConfig: { strategy: 'auto' } })
       const messages = [
         new Message({
@@ -4126,7 +4975,7 @@ describe('BedrockModel', () => {
       ])
     })
 
-    it('inserts cache point before the first of several non-PDF documents', async () => {
+    it('inserts cache point before a trailing run of non-PDF documents', async () => {
       const provider = new BedrockModel({ cacheConfig: { strategy: 'auto' } })
       const messages = [
         new Message({
@@ -4151,7 +5000,7 @@ describe('BedrockModel', () => {
       ])
     })
 
-    it('skips cache point when a non-PDF document is the first block', async () => {
+    it('appends cache point after text that follows a leading non-PDF document', async () => {
       const provider = new BedrockModel({ cacheConfig: { strategy: 'auto' } })
       const messages = [
         new Message({
@@ -4165,10 +5014,53 @@ describe('BedrockModel', () => {
 
       collectIterator(provider.stream(messages))
 
+      // Bedrock rejects a cache point only directly after a non-PDF document, so the end of the message is legal.
       const call = mockConverseStreamCommand.mock.lastCall?.[0]
       expect(call?.messages?.[0]?.content).toStrictEqual([
         { document: { name: 'data', format: 'csv', source: { bytes: new Uint8Array([1]) } } },
         { text: 'Analyze this file' },
+        { cachePoint: { type: 'default' } },
+      ])
+    })
+
+    it('appends cache point after text that follows a non-PDF document', async () => {
+      const provider = new BedrockModel({ cacheConfig: { strategy: 'auto' } })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new TextBlock('Here is a file'),
+            new DocumentBlock({ name: 'data', format: 'csv', source: { bytes: new Uint8Array([1]) } }),
+            new TextBlock('Analyze it'),
+          ],
+        }),
+      ]
+
+      collectIterator(provider.stream(messages))
+
+      const call = mockConverseStreamCommand.mock.lastCall?.[0]
+      expect(call?.messages?.[0]?.content).toStrictEqual([
+        { text: 'Here is a file' },
+        { document: { name: 'data', format: 'csv', source: { bytes: new Uint8Array([1]) } } },
+        { text: 'Analyze it' },
+        { cachePoint: { type: 'default' } },
+      ])
+    })
+
+    it('skips cache point when the message holds only non-PDF documents', async () => {
+      const provider = new BedrockModel({ cacheConfig: { strategy: 'auto' } })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new DocumentBlock({ name: 'data', format: 'csv', source: { bytes: new Uint8Array([1]) } })],
+        }),
+      ]
+
+      collectIterator(provider.stream(messages))
+
+      const call = mockConverseStreamCommand.mock.lastCall?.[0]
+      expect(call?.messages?.[0]?.content).toStrictEqual([
+        { document: { name: 'data', format: 'csv', source: { bytes: new Uint8Array([1]) } } },
       ])
     })
 
@@ -4711,9 +5603,10 @@ describe('BedrockModel', () => {
       )
     })
 
-    it('formats document block in tool result', async () => {
+    it('keeps PDF and sends XML as txt in a tool result', async () => {
       const provider = new BedrockModel()
-      const docBytes = new Uint8Array([7, 8, 9])
+      const pdf = new Uint8Array([7, 8, 9])
+      const xml = new TextEncoder().encode('<city>東京</city>')
       const messages = [
         new Message({
           role: 'user',
@@ -4721,13 +5614,16 @@ describe('BedrockModel', () => {
             new ToolResultBlock({
               toolUseId: 'tool-1',
               status: 'success',
-              content: [new DocumentBlock({ name: 'report.pdf', format: 'pdf', source: { bytes: docBytes } })],
+              content: [
+                new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: pdf } }),
+                new DocumentBlock({ name: 'city', format: 'xml', source: { bytes: xml } }),
+              ],
             }),
           ],
         }),
       ]
 
-      collectIterator(provider.stream(messages))
+      await collectIterator(provider.stream(messages))
 
       expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
         expect.objectContaining({
@@ -4738,7 +5634,10 @@ describe('BedrockModel', () => {
                 {
                   toolResult: {
                     toolUseId: 'tool-1',
-                    content: [{ document: { name: 'report.pdf', format: 'pdf', source: { bytes: docBytes } } }],
+                    content: [
+                      { document: { name: 'report', format: 'pdf', source: { bytes: pdf } } },
+                      { document: { name: 'city', format: 'txt', source: { bytes: xml } } },
+                    ],
                     status: 'success',
                   },
                 },
@@ -4747,6 +5646,31 @@ describe('BedrockModel', () => {
           ],
         })
       )
+    })
+
+    it('sends a JSON document in a tool result as txt with its S3 location', async () => {
+      const provider = new BedrockModel({ modelId: 'amazon.nova-pro-v1:0' })
+      const location = { uri: 's3://example-bucket/data.json', bucketOwner: '123456789012' }
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tool-1',
+              status: 'success',
+              content: [
+                new DocumentBlock({ name: 'data', format: 'json', source: { location: { type: 's3', ...location } } }),
+              ],
+            }),
+          ],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]?.toolResult?.content).toEqual([
+        { document: { name: 'data', format: 'txt', source: { s3Location: location } } },
+      ])
     })
 
     it('formats mixed text and media content in tool result', async () => {
@@ -4873,6 +5797,30 @@ describe('BedrockModel', () => {
       )
     })
 
+    it('does not send image detail to Bedrock', async () => {
+      const provider = new BedrockModel()
+      const imageBytes = new Uint8Array([1, 2, 3])
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ImageBlock({ format: 'png', source: { bytes: imageBytes }, detail: 'low' })],
+        }),
+      ]
+
+      collectIterator(provider.stream(messages))
+
+      expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
+        expect.objectContaining({
+          messages: [
+            {
+              role: 'user',
+              content: [{ image: { format: 'png', source: { bytes: imageBytes } } }],
+            },
+          ],
+        })
+      )
+    })
+
     it('formats top-level image block with S3 source', async () => {
       const provider = new BedrockModel()
       const messages = [
@@ -4951,6 +5899,66 @@ describe('BedrockModel', () => {
           ],
         })
       )
+    })
+
+    it.each([
+      { mode: 'streaming', stream: true, command: ConverseStreamCommand },
+      { mode: 'non-streaming', stream: false, command: ConverseCommand },
+    ])('sends JSON and XML attachments from an agent as txt in $mode requests', async ({ stream, command }) => {
+      if (!stream) {
+        mockBedrockClientImplementation({
+          send: vi.fn().mockResolvedValue({
+            output: { message: { role: 'assistant', content: [{ text: 'Hello' }] } },
+            stopReason: 'end_turn',
+            usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+            metrics: { latencyMs: 100 },
+          }),
+        })
+      }
+      const model = new BedrockModel({ modelId: 'us.anthropic.claude-sonnet-4-6', stream })
+      const agent = new Agent({ model, printer: false })
+      const json = '{\n  "name": "東京"\n}'
+      const xml = new TextEncoder().encode('<name>東京</name>')
+      const citations = { enabled: true }
+      const context = 'Customer data'
+
+      await agent.invoke([
+        new TextBlock('Read the attachments'),
+        new DocumentBlock({ name: 'record', format: 'json', source: { text: json }, citations, context }),
+        new DocumentBlock({ name: 'name', format: 'xml', source: { bytes: xml } }),
+      ])
+
+      expect(vi.mocked(command).mock.lastCall?.[0].messages?.[0]?.content).toEqual([
+        { text: 'Read the attachments' },
+        {
+          document: {
+            name: 'record',
+            format: 'txt',
+            source: { bytes: new TextEncoder().encode(json) },
+            citations,
+            context,
+          },
+        },
+        { document: { name: 'name', format: 'txt', source: { bytes: xml } } },
+      ])
+    })
+
+    it('omits JSON and XML attachments for a text-only model', async () => {
+      const model = new BedrockModel({ modelId: 'amazon.nova-micro-v1:0' })
+      const agent = new Agent({ model, printer: false })
+
+      await agent.invoke([
+        new TextBlock('Read the attachments'),
+        new DocumentBlock({ name: 'record', format: 'json', source: { text: '{"city":"Tokyo"}' } }),
+        new DocumentBlock({ name: 'city', format: 'xml', source: { text: '<city>Tokyo</city>' } }),
+      ])
+
+      expect(model.modelInfo.capabilities?.acceptedMimeTypes).toStrictEqual([])
+      expect(mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content).toStrictEqual([
+        { text: 'Read the attachments' },
+        { text: '[document "record" omitted: this model can\'t read application/json]' },
+        { text: '[document "city" omitted: this model can\'t read application/xml]' },
+      ])
     })
   })
 
@@ -6449,7 +7457,7 @@ describe('BedrockModel', () => {
         )
       })
 
-      it('skips wrapping images with unsupported formats (gif)', async () => {
+      it.each(['gif', 'webp'] as const)('skips wrapping images with unsupported formats (%s)', async (format) => {
         const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
         const imageBytes = new Uint8Array([1, 2, 3, 4])
         const provider = new BedrockModel({
@@ -6464,7 +7472,7 @@ describe('BedrockModel', () => {
             role: 'user',
             content: [
               new ImageBlock({
-                format: 'gif',
+                format,
                 source: { bytes: imageBytes },
               }),
             ],
@@ -6474,7 +7482,7 @@ describe('BedrockModel', () => {
         collectIterator(provider.stream(messages))
 
         expect(consoleWarnSpy).toHaveBeenCalledWith(
-          'image_format=<gif> | format not supported by bedrock guardrails | skipping guardContent wrap'
+          `image_format=<${format}> | format not supported by bedrock guardrails | skipping guardContent wrap`
         )
         expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
           expect.objectContaining({
@@ -6484,54 +7492,7 @@ describe('BedrockModel', () => {
                 content: [
                   {
                     image: {
-                      format: 'gif',
-                      source: { bytes: imageBytes },
-                    },
-                  },
-                ],
-              },
-            ],
-          })
-        )
-        consoleWarnSpy.mockRestore()
-      })
-
-      it('skips wrapping images with unsupported formats (webp)', async () => {
-        const consoleWarnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
-        const imageBytes = new Uint8Array([1, 2, 3, 4])
-        const provider = new BedrockModel({
-          guardrailConfig: {
-            guardrailIdentifier: 'my-guardrail-id',
-            guardrailVersion: '1',
-            guardLatestUserMessage: true,
-          },
-        })
-        const messages = [
-          new Message({
-            role: 'user',
-            content: [
-              new ImageBlock({
-                format: 'webp',
-                source: { bytes: imageBytes },
-              }),
-            ],
-          }),
-        ]
-
-        collectIterator(provider.stream(messages))
-
-        expect(consoleWarnSpy).toHaveBeenCalledWith(
-          'image_format=<webp> | format not supported by bedrock guardrails | skipping guardContent wrap'
-        )
-        expect(mockConverseStreamCommand).toHaveBeenLastCalledWith(
-          expect.objectContaining({
-            messages: [
-              {
-                role: 'user',
-                content: [
-                  {
-                    image: {
-                      format: 'webp',
+                      format,
                       source: { bytes: imageBytes },
                     },
                   },

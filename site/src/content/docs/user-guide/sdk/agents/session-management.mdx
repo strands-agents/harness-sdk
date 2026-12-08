@@ -7,11 +7,22 @@ sourceLinks:
   - path: strands-py/src/strands/session/snapshot_session_manager.py
   - path: strands-py/src/strands/session/file_session_manager.py
   - path: strands-py/src/strands/session/s3_session_manager.py
+  - path: strands-py/src/strands/session/repository_session_manager.py
+  - path: strands-py/src/strands/session/session_repository.py
   - path: strands-py/src/strands/storage/storage.py
   - path: strands-ts/src/session/session-manager.ts
+  - path: strands-rs/strands/src/session/session_manager.rs
+  - path: strands-rs/strands/src/storage/local_file_storage.rs
 ---
 
 Keep an agent's state and conversation history across restarts and requests. A session persists what the agent knows, so it can pick up where it left off even when your application restarts or runs across several machines.
+
+:::caution[Python repository-based session managers are deprecated]
+`RepositorySessionManager`, `FileSessionManager`, and `S3SessionManager` remain supported
+in v1 but will be removed in v2.0.0. Use `SnapshotSessionManager` for new sessions.
+`SnapshotSessionManager` cannot read repository-format records, so follow the
+[migration guide](./migrate-repository-sessions.mdx) to preserve existing data.
+:::
 
 ## What a session contains
 
@@ -60,6 +71,12 @@ agent = Agent(session_manager=session_manager)
 # Use the agent - all messages and state are automatically persisted
 agent("Hello!")  # This conversation is persisted
 ```
+
+`SnapshotSessionManager` is the recommended manager for new single-agent sessions.
+`FileSessionManager` and `S3SessionManager` remain supported as the
+[compatibility path](#storage-backends) for Graph, Swarm, and existing
+repository-format sessions.
+
 </Tab>
 <Tab label="TypeScript">
 
@@ -74,14 +91,28 @@ agent("Hello!")  # This conversation is persisted
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```bash
+cargo add tokio --features macros,rt-multi-thread
+```
+
+Attach a
+[`SessionManager`](@api/rust/strands/session/struct.SessionManager.html)
+backed by
+[`LocalFileStorage`](@api/rust/strands/storage/struct.LocalFileStorage.html):
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:basic_usage"
+```
+
+</Tab>
 </Tabs>
 
 Strands persists the conversation and its state to the underlying storage backend.
 
-In Python, `SnapshotSessionManager` is the recommended manager for new single-agent sessions. `FileSessionManager` and `S3SessionManager` remain supported as the [compatibility path](#storage-backends) for Graph, Swarm, and existing repository-format sessions. TypeScript uses a single `SessionManager` for both.
-
-`FileSessionManager` and `S3SessionManager` remain supported in Python, but use
-`SnapshotSessionManager` for new single-agent sessions.
+In Python, use `SnapshotSessionManager` for new sessions. TypeScript uses a single
+`SessionManager` for both single-agent and multi-agent sessions.
 
 ### Multi-agent sessions
 
@@ -91,7 +122,9 @@ Multi-agent systems (Graph/Swarm) can also use session management to persist the
 <Tab label="Python">
 
 :::caution
-Only the orchestrator should have a session manager. Agents inside a graph or swarm must not have their own session manager — Python raises a `ValueError` if you add an agent that has one to a Graph or Swarm.
+Only the orchestrator should have a session manager. Agents inside a graph or swarm
+must not have their own session manager. Adding one to a Graph or Swarm raises a
+`ValueError`.
 :::
 
 Pass an explicit storage backend to
@@ -145,18 +178,25 @@ Swarm works the same way:
 ```
 
 </Tab>
+<Tab label="Rust">
+
+Graph and Swarm are not available. Attach `SessionManager` to each single agent
+that needs persistent state.
+
+</Tab>
 </Tabs>
 
 Multi-agent session managers only track the current state of the Graph/Swarm execution and do not persist individual agent conversation histories.
 
 ## Reading the session ID
 
-An agent exposes its session identifier through a readable <Syntax py="agent.session_id" ts="agent.sessionId" /> property. When a session manager is attached, the property returns the manager's <Syntax py="session_id" ts="sessionId" /> (also readable directly on the session manager). Without a session manager, it returns a random 8-character hex string generated at construction, unique per agent instance but not persisted across restarts.
+An agent exposes its session identifier through <Syntax py="agent.session_id" ts="agent.sessionId" rs="agent.session_id()" />.
+When a session manager is attached, the value matches <Syntax py="session_id" ts="sessionId" rs="session_id()" /> on the manager.
+Without a session manager, the agent uses a generated, non-persisted identifier.
 
-Snapshot-based session managers accept any [Storage](../storage/index.mdx) backend, including
-`InMemoryStorage`, `LocalFileStorage`, `S3Storage`, and custom implementations. See
-[Storage](../storage/index.mdx) for backend configuration, tradeoffs, custom backends, and
-required S3 permissions.
+Snapshot-based session managers accept a [Storage](../storage/index.mdx) backend.
+See the storage guide for backend configuration, tradeoffs, and custom
+implementations.
 
 <Tabs>
 <Tab label="Python">
@@ -197,21 +237,37 @@ console.log(new Agent().sessionId) // e.g. "a1b2c3d4"
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:session_id"
+```
+
+</Tab>
 </Tabs>
 
 ## Storage backends
 
 [Storage](../storage/index.mdx) is the single place persistence backends are documented. How session management reaches a backend depends on the manager:
 
-- **`SnapshotSessionManager` (Python) and `SessionManager` (TypeScript)** compose the shared `Storage` abstraction: you pass any `Storage` backend and the manager persists snapshots through it. Manager-level storage takes precedence over an agent-level `storage`. If neither provides storage, Python falls back to `LocalFileStorage("./.strands/")` and TypeScript fails during initialization.
-- **`FileSessionManager` and `S3SessionManager` (Python, compatibility path)** configure storage directly with a storage directory or an S3 bucket. They do not take a `Storage` backend.
+- **`SnapshotSessionManager` (Python) and `SessionManager` (TypeScript)** use the
+  shared `Storage` abstraction. Manager-level storage takes precedence over agent-level
+  storage. If neither provides storage, Python falls back to
+  `LocalFileStorage("./.strands/")`, while TypeScript fails during initialization.
+- **Repository-based managers (Python, deprecated)** configure a storage directory or
+  Amazon S3 bucket directly. They do not accept a `Storage` backend. See
+  [Repository-based session managers](#repository-based-session-managers) for v1
+  configuration examples.
 
-The examples below show each form.
+Configure snapshot storage for each SDK:
 
 <Tabs>
 <Tab label="Python">
 
-The recommended `SnapshotSessionManager` accepts any [Storage](../storage/index.mdx) backend, so you choose durability the same way the offloader and memory subsystems do:
+The recommended `SnapshotSessionManager` accepts any
+[Storage](../storage/index.mdx) backend. Manager-level storage takes precedence
+over agent-level storage. Without either, it uses
+`LocalFileStorage("./.strands/")`.
 
 ```python
 from strands import Agent
@@ -233,38 +289,24 @@ session_manager = SnapshotSessionManager(
 agent = Agent(session_manager=session_manager)
 ```
 
-The repository-based managers cover Graph, Swarm, and existing repository-format sessions. They configure storage directly rather than through a `Storage` backend:
-
-| Session Manager | Persistence | Best for |
-|-----------------|-------------|----------|
-| [`FileSessionManager`](@api/python/strands.session.file_session_manager#FileSessionManager) | Local disk | Development, single-machine |
-| [`S3SessionManager`](@api/python/strands.session.s3_session_manager#S3SessionManager) | Amazon S3 | Production, distributed |
-
-```python
-from strands import Agent
-from strands.session import FileSessionManager, S3SessionManager
-
-# File-based persistence
-session_manager = FileSessionManager(
-    session_id="user-123",
-    storage_dir="/path/to/sessions",
-)
-
-# S3-based persistence
-session_manager = S3SessionManager(
-    session_id="user-123",
-    bucket="my-agent-sessions",
-    prefix="production/",
-)
-
-agent = Agent(session_manager=session_manager)
-```
-
 </Tab>
 <Tab label="TypeScript">
 
 Pass storage to `SessionManager` or to the agent. Manager-level storage takes precedence
 over agent-level storage. If neither provides storage, initialization fails.
+
+</Tab>
+<Tab label="Rust">
+
+Use `LocalFileStorage` for durable local sessions and `InMemoryStorage` for
+tests or short-lived processes. Manager-level storage takes precedence over
+agent-level storage. Initialization fails if neither provides storage:
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:storage_backends"
+```
+
+The SDK does not provide an S3 storage backend.
 
 </Tab>
 </Tabs>
@@ -273,10 +315,10 @@ over agent-level storage. If neither provides storage, initialization fails.
 
 ### Snapshot-based session managers
 
-`SnapshotSessionManager` in Python and `SessionManager` in TypeScript persist a complete
-point-in-time snapshot. For single agents, both restore `snapshot_latest` during
-initialization and support immutable checkpoints. For graph and swarm, both restore the
-latest orchestrator snapshot before the first invocation.
+Snapshot-based session managers persist a complete point-in-time snapshot. For
+single agents, they restore `snapshot_latest` during initialization and support
+immutable checkpoints. Multi-agent managers restore the latest orchestrator
+snapshot before the first invocation.
 
 **Single Agent Events**
 
@@ -303,6 +345,16 @@ latest orchestrator snapshot before the first invocation.
   strategies, but not for `trigger`.
 
 See [Basic Usage](#basic-usage) for configuration examples.
+
+</Tab>
+<Tab label="Rust">
+
+- **Agent initialization**: restores `snapshot_latest` when it exists.
+- **Agent invocation**: saves `snapshot_latest` after each invocation by default.
+- **Message addition**: saves after each message with `SaveLatestStrategy::Message`.
+- **Snapshot trigger**: creates an immutable snapshot when its callback returns `true`.
+- **Message redaction**: persists redacted content under message and invocation
+  strategies.
 
 </Tab>
 </Tabs>
@@ -334,17 +386,71 @@ See [Basic Usage](#basic-usage) for configuration examples.
 ```
 
 </Tab>
+<Tab label="Rust">
+
+Graph and Swarm session events are not available.
+
+</Tab>
 </Tabs>
 
 ### Repository-based session managers
 
-:::note[Python only]
-Repository-based session managers are available in the Python SDK only.
-:::
+Repository-based session managers persist session metadata, agent state, and individual
+messages as separate records through the `SessionRepository` interface.
+
+- **`RepositorySessionManager`** coordinates persistence through a custom
+  `SessionRepository` implementation.
+- **`FileSessionManager`** stores session records as local files.
+- **`S3SessionManager`** stores session records as Amazon S3 objects.
+
+Continue an existing repository-format session with its original manager, session ID,
+agent ID, and storage configuration. The manager restores those records when it
+initializes the agent and persists subsequent messages and state.
+
+#### Continue a session from local files
+
+To continue a session stored on local disk, configure `FileSessionManager` with its
+existing storage directory:
+
+```python
+from strands import Agent
+from strands.session import FileSessionManager
+
+session_manager = FileSessionManager(
+    session_id="user-123",
+    storage_dir="./repository-sessions",
+)
+agent = Agent(session_manager=session_manager)
+
+agent("Continue our previous conversation.")
+```
+
+#### Continue a session from Amazon S3
+
+To continue a session stored in Amazon S3, configure `S3SessionManager` with its existing
+bucket and prefix. Configure the standard Boto3 credential chain and grant the
+[required S3 permissions](../storage/index.mdx#required-s3-permissions).
+
+```python
+from strands import Agent
+from strands.session import S3SessionManager
+
+session_manager = S3SessionManager(
+    session_id="user-123",
+    bucket="my-agent-sessions",
+    prefix="production/",
+    region_name="us-west-2",
+)
+agent = Agent(session_manager=session_manager)
+
+agent("Continue our previous conversation.")
+```
 
 ## Immutable snapshots
 
-A [snapshot](./snapshots.mdx) captures agent state at a point in time. Snapshot-based session managers persist them for you: alongside `snapshot_latest`, `SnapshotSessionManager` (Python) and `SessionManager` (TypeScript) keep **immutable snapshots**, append-only checkpoints identified by UUID v7. These enable time-travel restore: you can restore the agent to any prior checkpoint, not just the latest state.
+A [snapshot](./snapshots.mdx) captures agent state at a point in time.
+Snapshot-based managers persist `snapshot_latest` and append-only immutable
+snapshots identified by UUID v7. You can restore the agent to any checkpoint.
 
 ### Creating immutable snapshots
 
@@ -375,11 +481,20 @@ agent = Agent(session_manager=session_manager)
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:snapshot_trigger"
+```
+
+</Tab>
 </Tabs>
 
 ### Listing and restoring snapshots
 
-Snapshot IDs are UUID v7, so they sort lexicographically in chronological order. Use <Syntax py="list_snapshot_ids" ts="listSnapshotIds" /> on the session manager to retrieve them, then pass a <Syntax py="snapshot_id" ts="snapshotId" /> to <Syntax py="restore_snapshot" ts="restoreSnapshot" />:
+Snapshot IDs are UUID v7, so they sort lexicographically in chronological
+order. Use <Syntax py="list_snapshot_ids" ts="listSnapshotIds" rs="list_snapshot_ids" />
+to retrieve them, then pass the selected ID to <Syntax py="restore_snapshot" ts="restoreSnapshot" rs="restore_snapshot" />:
 
 <Tabs>
 <Tab label="Python">
@@ -417,6 +532,13 @@ asyncio.run(restore())
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:list_and_restore"
+```
+
+</Tab>
 </Tabs>
 
 ## Deleting sessions
@@ -447,6 +569,13 @@ asyncio.run(session_manager.delete_session())
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/session-management.rs:delete_session"
+```
+
+</Tab>
 </Tabs>
 
 ## Data models
@@ -454,9 +583,13 @@ asyncio.run(session_manager.delete_session())
 <Tabs>
 <Tab label="Python">
 
-`SnapshotSessionManager` stores a single versioned [`Snapshot`](./snapshots.mdx) JSON blob whose `data` field carries the messages, agent state, conversation manager state, interrupt state, model state, and system prompt.
+`SnapshotSessionManager` stores one versioned [`Snapshot`](./snapshots.mdx) JSON blob.
+Its `data` field contains messages, agent state, conversation-manager state, interrupt
+state, model state, and the system prompt. It also includes context-manager stash data or
+a storage reference when present.
 
-The record-based models below apply to `FileSessionManager`, `S3SessionManager`, and `RepositorySessionManager`, which persist each message individually:
+The deprecated repository-based managers (`FileSessionManager`, `S3SessionManager`, and
+`RepositorySessionManager`) use the following record types:
 
 **Session**
 
@@ -497,16 +630,20 @@ These data models work together to provide a complete representation of an agent
 
 **Multi-Agent State**
 
-Multi-agent systems serialize their state as JSON objects containing:
+Multi-agent snapshots contain the orchestrator's current execution state:
 
-- **Orchestrator Configuration**: Settings, parameters, and execution preferences
-- **Node State**: Current execution state and node transition history
-- **Shared Context**: Cross-agent shared state and variables
+- Run status and the resume frontier
+- Node results, execution order, and interrupts
+- Usage, metrics, and Swarm shared context
+
+The application must reconstruct the Graph or Swarm topology and configuration before
+restoring this state.
 
 </Tab>
 <Tab label="TypeScript">
 
-The TypeScript SDK stores session state as a `Snapshot` object written to JSON. Each snapshot contains:
+The session manager stores state as a `Snapshot` object written to JSON. Each
+snapshot contains:
 
 - `data.messages`: The full conversation history
 - `data.state`: Agent key-value state
@@ -520,6 +657,14 @@ There are two kinds of snapshots:
 - **Immutable snapshots** (`immutable_history/snapshot_<uuid7>.json`): Append-only checkpoints created when `snapshotTrigger` fires. Used for time-travel restore.
 
 </Tab>
+<Tab label="Rust">
+
+`SessionManager` stores the versioned `Snapshot` JSON shape. Its data includes
+messages, agent state, system prompt, model state, and interrupt state. The
+manager maintains `snapshot_latest.json` and optional immutable snapshots under
+`immutable_history/`.
+
+</Tab>
 </Tabs>
 
 ## Third-party session managers
@@ -531,64 +676,26 @@ The following third-party session managers extend Strands with additional storag
 | AgentCoreMemorySessionManager | Amazon | Advanced memory with intelligent retrieval using Amazon Bedrock AgentCore Memory. Supports both short-term memory (STM) and long-term memory (LTM) with strategies for user preferences, facts, and session summaries. | [View Documentation](../../../integrations/session-managers/agentcore-memory.md) |
 | **Contribute Your Own** | Community | Have you built a session manager? Share it with the community! | [Learn How](/integrations/) |
 
-## Custom session repositories
+## Custom session storage
 
-For advanced use cases, you can implement your own session storage backend.
+Implement a custom storage backend when the built-in backends do not meet your needs.
 
 <Tabs>
 <Tab label="Python">
 
-For new single-agent sessions, implement a [custom `Storage` backend](../storage/index.mdx#custom-backends) and pass it to `SnapshotSessionManager`: the manager owns the session layout, so the backend only moves bytes.
+For new custom backends, implement the
+[`Storage` interface](../storage/index.mdx#custom-backends) and pass it to
+`SnapshotSessionManager`.
 
-To customize a repository-based session, implement the `SessionRepository` interface:
-
-```python
-from typing import Optional
-from strands import Agent
-from strands.session.repository_session_manager import RepositorySessionManager
-from strands.session.session_repository import SessionRepository
-from strands.types.session import Session, SessionAgent, SessionMessage
-
-class CustomSessionRepository(SessionRepository):
-    """Custom session repository implementation."""
-
-    def __init__(self):
-        """Initialize with your custom storage backend."""
-        # Initialize your storage backend (e.g., database connection)
-        self.db = YourDatabaseClient()
-
-    def create_session(self, session: Session) -> Session:
-        """Create a new session."""
-        self.db.sessions.insert(asdict(session))
-        return session
-
-    def read_session(self, session_id: str) -> Optional[Session]:
-        """Read a session by ID."""
-        data = self.db.sessions.find_one({"session_id": session_id})
-        if data:
-            return Session.from_dict(data)
-        return None
-
-    # Implement other required methods...
-    # create_agent, read_agent, update_agent
-    # create_message, read_message, update_message, list_messages
-
-# Use your custom repository with RepositorySessionManager
-custom_repo = CustomSessionRepository()
-session_manager = RepositorySessionManager(
-    session_id="user-789",
-    session_repository=custom_repo
-)
-
-agent = Agent(session_manager=session_manager)
-```
+Existing custom `SessionRepository` implementations remain supported in v1. Pass the
+repository instance to `RepositorySessionManager` as `session_repository`, then attach the
+manager to an agent as you would a built-in manager. Migrate the implementation to a
+custom `Storage` backend before v2.0.0.
 
 </Tab>
 <Tab label="TypeScript">
 
-The simplest approach is to pass any
-[Storage](../storage/index.mdx) backend directly: the
-`SessionManager` wraps it automatically. For full control,
+Pass any [Storage](../storage/index.mdx) backend directly to `SessionManager`. For full control,
 implement the `SnapshotStorage` interface:
 
 ```typescript
@@ -596,33 +703,43 @@ implement the `SnapshotStorage` interface:
 ```
 
 </Tab>
+<Tab label="Rust">
+
+Implement the `Storage` trait and pass the backend to `SessionManager`. The
+manager owns the key layout, serialization, and snapshot lifecycle.
+
+</Tab>
 </Tabs>
 
-This lets you store session data in any backend while reusing the built-in session management logic.
+The session manager owns the data layout while the storage backend moves bytes.
 
 ## Data layout
 
-Both file and S3 backends use the same key structure:
+Session managers use the following key layouts:
 
 <Tabs>
 <Tab label="Python">
 
-`SnapshotSessionManager` layout (recommended for new single-agent sessions). The `Storage` backend prepends a `session/` namespace, so the layout is byte-identical to the TypeScript SDK:
+`SnapshotSessionManager` stores snapshots under a `session/` namespace:
 
 ```
 <root>/
 └── session/
     └── <session_id>/
         └── scopes/
-            └── agent/
-                └── <agent_id>/
+            ├── agent/
+            │   └── <agent_id>/
+            │       └── snapshots/
+            │           ├── snapshot_latest.json
+            │           └── immutable_history/
+            │               └── snapshot_<uuid7>.json
+            └── multiAgent/
+                └── <orchestrator_id>/
                     └── snapshots/
-                        ├── snapshot_latest.json
-                        └── immutable_history/
-                            └── snapshot_<uuid7>.json
+                        └── snapshot_latest.json
 ```
 
-Repository-based layout (`FileSessionManager`, `S3SessionManager`):
+Deprecated repository-based layout (`FileSessionManager`, `S3SessionManager`):
 
 ```
 <root>/
@@ -638,6 +755,17 @@ Repository-based layout (`FileSessionManager`, `S3SessionManager`):
         └── multi_agent_<orchestrator_id>/
             └── multi_agent.json
 ```
+
+Using the same session ID and storage location does not migrate
+repository-based data to `SnapshotSessionManager`. Existing sessions can
+continue using their current manager, or applications can migrate the required
+state explicitly.
+
+`FileSessionManager` creates a new storage directory with mode `0o700`. It
+leaves existing permissions unchanged and, on POSIX systems, emits a
+`UserWarning` when the directory is accessible by group or others. It refuses
+to read or write a session file that is itself a symlink, but still follows
+symlinked directories.
 
 </Tab>
 <Tab label="TypeScript">
@@ -658,16 +786,39 @@ Repository-based layout (`FileSessionManager`, `S3SessionManager`):
                     └── snapshot_latest.json
 ```
 
+`FileStorage` and `LocalFileStorage` on the host filesystem create the storage
+root and new directories below it with mode `0o700`, and write files with mode
+`0o600`. They leave existing directory permissions unchanged; `FileStorage`
+logs a warning when the root is accessible by group or others. Both refuse to
+read or write a file that is itself a symlink, but still follow symlinked
+directories. A `LocalFileStorage` bound to a sandbox uses the sandbox's
+permissions and symlink handling.
+
+</Tab>
+<Tab label="Rust">
+
+```text
+<root>/
+└── session/
+    └── <session_id>/
+        └── scopes/
+            └── agent/
+                └── <agent_id>/
+                    └── snapshots/
+                        ├── snapshot_latest.json
+                        └── immutable_history/
+                            └── snapshot_<uuid7>.json
+```
+
 </Tab>
 </Tabs>
 
-Using the same session ID and storage location does not migrate repository-based Python
-data to `SnapshotSessionManager`. Existing sessions can continue using their current
-manager, or applications can migrate the required state explicitly.
-
 ## Sessions, agents, and concurrency
 
-Session management is designed around a single live writer per conversation: the session ID plus the agent ID (<Syntax py="agent_id" ts="id" />), or the orchestrator ID for a Graph or Swarm, address one conversation thread in storage.
+Session management is designed around a single live writer per conversation:
+the session ID plus the agent ID
+(<Syntax py="agent_id" ts="id" rs="id" />), or the orchestrator ID for a Graph
+or Swarm, address one conversation thread in storage.
 
 ### One conversation per session
 
@@ -681,7 +832,13 @@ Constructing an agent is cheap: it wires up tools, hooks, and plugins locally an
 
 The built-in session managers take no distributed lock, and the single-instance invocation guard is in-process, so neither can detect a second writer running elsewhere. Two patterns result:
 
-- **Two live agents addressing the same session ID and agent ID.** The default IDs (<Syntax py='agent_id="default"' ts="id: 'agent'" />) make this easy to do by accident, including across separate executions that each build their own agent. Overlapping invocations overwrite each other's turns, sequential ones merge two conversations into one history, and neither call errors.
+- **Two live agents addressing the same session ID and agent ID.** The default
+  IDs
+  (<Syntax py='agent_id="default"' ts="id: 'agent'" rs='.id("agent")' />)
+  make this easy to do by accident, including across separate executions that
+  each build their own agent. Overlapping invocations overwrite each other's
+  turns, sequential ones merge two conversations into one history, and neither
+  call errors.
 - **Two callers creating the same session at the same time.** Session creation is a check followed by a write, not an atomic operation, so simultaneous cold starts on a new session ID can both succeed, with the later write winning.
 
 ## Session persistence best practices
@@ -691,5 +848,12 @@ When implementing session persistence in your applications, consider these best 
 - **Use Unique Session IDs**: Generate unique session IDs for each user or conversation context to prevent data overlap.
 - **Session Cleanup**: Implement a strategy for cleaning up old or inactive sessions. Consider adding TTL (Time To Live) for sessions in production environments.
 - **Understand Persistence Triggers**: Remember that changes to agent state or messages are only persisted during specific lifecycle events.
-- **Concurrent Access**: Session managers are not thread-safe and take no distributed lock. See [Sessions, Agents, and Concurrency](#sessions-agents-and-concurrency).
-- **Secure Storage Directories**: The session storage directory is a trusted data store. Session state is trusted input, so do not load sessions from untrusted sources, such as session files inside a cloned repository. Restrict filesystem permissions so that only the agent process can read and write to it. The Python `FileSessionManager` and the TypeScript `FileStorage` and `LocalFileStorage` create new storage directories with mode `0o700` and new files with mode `0o600`. They leave an existing directory's permissions unchanged; on POSIX systems, `FileSessionManager` emits a `UserWarning` and `FileStorage` logs a warning if that directory is accessible by group or others. The Python `LocalFileStorage`, and any `LocalFileStorage` bound to a sandbox, create directories and files with the default permissions. In shared or multi-tenant environments (shared volumes, containers), be aware that the SDK follows symlinks in the session storage directory. The exceptions are the Python `FileSessionManager` and the TypeScript `FileStorage` and `LocalFileStorage`, which refuse to read or write a session file that is itself a symlink; they still follow symlinked directories. A `LocalFileStorage` bound to a sandbox is not an exception: its symlink handling is the sandbox's. If an attacker with write access to the storage directory creates a symlink (e.g., `message_0.json` pointing to an arbitrary file) and the SDK follows it, sensitive file contents could be loaded into the agent's conversation history.
+- **Concurrent Access**: Built-in session managers provide no cross-process or
+  distributed coordination. Use one live writer per conversation. See
+  [Sessions, Agents, and Concurrency](#sessions-agents-and-concurrency).
+- **Secure Storage Directories**: Treat the session storage directory as a trusted
+  data store. Session state is trusted input, so do not load session files from
+  untrusted sources, such as a cloned repository. Restrict filesystem permissions
+  to the agent process. In shared or multi-tenant environments, do not allow
+  untrusted users to create files or symlinks in the directory. A malicious link
+  could load sensitive file contents into the conversation history.
