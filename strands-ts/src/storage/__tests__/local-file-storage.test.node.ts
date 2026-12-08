@@ -232,6 +232,15 @@ describe('LocalFileStorage', () => {
         })
       })
 
+      it('refuses a namespace whose directory is the link', async () => {
+        vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        const namespaced = storage.namespace('ns').namespace('linked')
+
+        await expect(namespaced.read('secret.txt')).rejects.toMatchObject({ name: 'StorageError' })
+        await expect(namespaced.write('pwn.txt', data)).rejects.toMatchObject({ name: 'StorageError' })
+        expect(await readdir(outsideDir)).toEqual(['secret.txt'])
+      })
+
       it('refuses to delete through it', async () => {
         await expect(storage.delete('ns/linked/secret.txt')).rejects.toMatchObject({ name: 'StorageError' })
         expect(await readdir(outsideDir)).toEqual(['secret.txt'])
@@ -251,6 +260,7 @@ describe('LocalFileStorage', () => {
     })
 
     it('refuses to read a named pipe without blocking', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
       await mkdir(rootDir, { recursive: true })
       execFileSync('mkfifo', [join(rootDir, 'pipe')])
 

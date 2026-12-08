@@ -793,7 +793,9 @@ logs a warning when the root is accessible by group or others. Both refuse to
 read or write a file when the file, or any directory between the storage root
 and the file, is a symlink; the root itself and the directories above it may be
 symlinks. They also refuse to read anything that is not a regular file, such as
-a named pipe. A `LocalFileStorage` bound to a sandbox uses the sandbox's
+a named pipe. The directory checks run before the file is opened, so they do not
+stop a process with write access inside the root that swaps in a link at that
+moment. A `LocalFileStorage` bound to a sandbox uses the sandbox's
 permissions and symlink handling.
 
 </Tab>

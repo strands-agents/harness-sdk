@@ -314,6 +314,7 @@ export class LocalFileStorage implements Storage {
       const handle = await open(path, constants.O_RDONLY | (constants.O_NOFOLLOW ?? 0) | (constants.O_NONBLOCK ?? 0))
       try {
         if (!(await handle.stat()).isFile()) {
+          warnOnce(logger, `path=<${path}> | refusing to read a path that is not a regular file in local storage`)
           throw new StorageError(`Refusing to read '${normalized}': not a regular file in local storage`)
         }
         return new Uint8Array(await handle.readFile())
