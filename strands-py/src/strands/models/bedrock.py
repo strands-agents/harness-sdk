@@ -105,7 +105,6 @@ _MODELS_REJECT_REASONING_TEXT = [
 _SKIP_COUNT_TOKENS_MODELS: set[str] = set()
 
 
-
 def _strip_blank_json_keys(value: Any) -> Any:
     """Drop empty/whitespace-only object keys (recursively) for Bedrock Converse.
 
@@ -133,7 +132,8 @@ def _normalize_bedrock_tool_input(tool_input: Any) -> dict[str, Any]:
     """
     if not isinstance(tool_input, dict):
         return {}
-    return _strip_blank_json_keys(tool_input)
+    stripped: dict[str, Any] = _strip_blank_json_keys(tool_input)
+    return stripped
 
 
 def _clear_skip_count_tokens_cache() -> None:

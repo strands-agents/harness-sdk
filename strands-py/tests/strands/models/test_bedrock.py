@@ -2915,9 +2915,7 @@ def test_format_request_message_content_normalizes_non_dict_tool_use_input(model
         ({"list": [{"": 1, "v": 2}, {"  ": 3}]}, {"list": [{"v": 2}, {}]}),
     ],
 )
-def test_format_request_message_content_strips_blank_tool_use_input_keys(
-    model, tool_input, expected
-):
+def test_format_request_message_content_strips_blank_tool_use_input_keys(model, tool_input, expected):
     content = {
         "toolUse": {
             "toolUseId": "tool_001",
