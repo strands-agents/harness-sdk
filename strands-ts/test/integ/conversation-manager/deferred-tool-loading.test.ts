@@ -33,7 +33,7 @@ describe.each([
   {
     name: 'Gemini',
     provider: gemini,
-    createModel: (): Model => gemini.createModel({ modelId: 'gemini-2.5-flash' }),
+    createModel: (): Model => gemini.createModel({ modelId: 'gemini-3.8-flash' }),
     delivery: 'stubs',
   },
   {

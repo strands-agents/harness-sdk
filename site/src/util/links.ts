@@ -14,6 +14,8 @@ import { slug as githubSlug } from 'github-slugger'
  * - @api/python/strands.module.path#SubPath
  * - @api/typescript/ClassName
  * - @api/typescript/ClassName#method
+ * - @api/rust/strands/agent/struct.Agent.html
+ * - @api/rust/strands/agent/struct.Agent.html#method.stream
  *
  * @param link - The href to check
  * @returns true if the link uses @api shorthand
@@ -37,7 +39,12 @@ export function resolveApiShorthand(link: string): string {
   const pathPart = hashIndex !== -1 ? withoutPrefix.slice(0, hashIndex) : withoutPrefix
   const anchor = hashIndex !== -1 ? withoutPrefix.slice(hashIndex) : ''
 
-  // The path is already in the correct format (python/strands.module or typescript/ClassName)
+  // Rust API pages are raw rustdoc HTML rather than content-collection entries.
+  if (pathPart.startsWith('rust/')) {
+    return `/docs/api/rust/reference/${pathPart.slice('rust/'.length)}${anchor}`
+  }
+
+  // The path is already in the correct format (python/strands.module or typescript/ClassName).
   return `/docs/api/${pathPart}/${anchor}`
 }
 
@@ -361,11 +368,12 @@ export function resolveHref(
   // Handle @api shorthand links
   if (isApiShorthand(href)) {
     const resolved = resolveApiShorthand(href)
+    const isRustApiLink = href.startsWith('@api/rust/')
     // Extract the slug part (without leading/trailing slashes and anchor)
     const hashIndex = resolved.indexOf('#')
     const pathOnly = hashIndex !== -1 ? resolved.slice(0, hashIndex) : resolved
     const slugPart = pathOnly.replace(/^\//, '').replace(/\/$/, '')
-    const found = docSlugs.has(slugPart)
+    const found = isRustApiLink || docSlugs.has(slugPart)
     // Apply base path for @api links since they resolve to absolute paths
     return { resolvedHref: resolved, found }
   }
