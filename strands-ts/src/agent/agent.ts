@@ -2428,6 +2428,11 @@ export class Agent implements LocalAgent, InvokableAgent {
         throw new TypeError('Input prompt is blank. Provide non-blank text or at least one non-text content block.')
       }
     }
+    for (const message of messages) {
+      if (message.role === 'user' && message.content.some((block) => block.type === 'toolUseBlock')) {
+        throw new TypeError("User messages cannot contain 'toolUse' content blocks.")
+      }
+    }
     return messages
   }
 
