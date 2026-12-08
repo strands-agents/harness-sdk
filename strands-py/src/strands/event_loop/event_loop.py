@@ -994,6 +994,8 @@ async def _append_cancelled_tool_results(agent: "Agent", message: Message, tool_
     add for every tool in the batch.
     """
     if agent._interrupt_state.activated:
+        # The next resume closes the toolUse message; keep finished results so it doesn't rerun them.
+        agent._interrupt_state.set_pending_tool_results(tool_results)
         return
 
     results_by_id = {result["toolUseId"]: result for result in tool_results}

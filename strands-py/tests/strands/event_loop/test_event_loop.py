@@ -2829,13 +2829,14 @@ async def test_event_loop_cycle_caller_cancel_survives_message_hook_error(
 
 
 @pytest.mark.asyncio
-async def test_event_loop_cycle_caller_cancel_during_interrupt_resume_leaves_history_open(
+async def test_event_loop_cycle_caller_cancel_during_interrupt_resume_keeps_finished_tool_results(
     agent, model, agenerator, alist, cancel_batch
 ):
     def approve(event):
-        if event.tool_use["toolUseId"] == "slow-2":
-            event.interrupt("approval", reason="Approve?")
+        event.interrupt("approval", reason="Approve?")
 
+    # The concurrent executor interrupts both tools in one batch.
+    agent.tool_executor = ConcurrentToolExecutor()
     agent.hooks.add_callback(BeforeToolCallEvent, approve)
     model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
     events = await alist(strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={}))
@@ -2845,10 +2846,14 @@ async def test_event_loop_cycle_caller_cancel_during_interrupt_resume_leaves_his
 
     await _cancel_when(
         alist(strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={})),
-        cancel_batch.slow_started,
+        cancel_batch.fast_done,
     )
 
     # The next resume replays and closes the toolUse message, so nothing is appended here.
     tru_tool_result_messages = _tool_result_messages(agent.messages)
     exp_tool_result_messages = []
     assert tru_tool_result_messages == exp_tool_result_messages
+
+    tru_completed = agent._interrupt_state.pending_tool_execution.completed_tool_results
+    exp_completed = [CANCEL_BATCH_RESULT_MESSAGE["content"][0]["toolResult"]]
+    assert tru_completed == exp_completed
