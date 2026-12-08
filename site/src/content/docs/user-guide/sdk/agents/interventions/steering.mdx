@@ -107,6 +107,29 @@ The handler returns one of two actions:
 
 After-model steering lets handlers validate responses, ensure required tools are used before completion, or guide conversation flow based on output.
 
+## Custom steering handlers
+
+When your steering rules fit in plain code, subclass `SteeringHandler` and return an action from each steering moment you want to control.
+
+<Tabs>
+<Tab label="Python">
+
+Override the async `steer_before_tool` and `steer_after_model` methods. Both return `Proceed` by default, so override only the moments you need. Attach the handler with `plugins=[handler]`, like any other plugin. The handler below guides the agent to rewrite emails that use all-caps or excessive punctuation, and reads the tool ledger to retry the model if it tries to finish before an email was sent:
+
+```python
+--8<-- "user-guide/sdk/agents/interventions/steering.py:custom_steering"
+```
+
+A `Guide` from `steer_after_model` discards the response and calls the model again, so make sure the agent can satisfy the condition you check.
+
+</Tab>
+<Tab label="TypeScript">
+
+Override `beforeToolCall` and `afterModelCall`. See [Writing custom steering logic](#writing-custom-steering-logic) for the return types and an example.
+
+</Tab>
+</Tabs>
+
 ## Steering with natural language
 
 When you want to express steering rules in plain language rather than imperative code, use `LLMSteeringHandler`. It delegates each decision to an LLM that evaluates the pending tool call against your system prompt and the accumulated steering context.
