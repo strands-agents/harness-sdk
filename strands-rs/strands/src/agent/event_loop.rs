@@ -791,7 +791,11 @@ impl Agent {
             );
             return Ok(Step::Continue);
         };
-        self.append_message(run, model_result.message.clone()).await?;
+        self.append_message(
+            run,
+            without_refused_output(&model_result.message, &model_result.stop_reason),
+        )
+        .await?;
         let result = self.result(run, stop_reason, model_result.message);
         Ok(Step::Done(Box::new(with_structured_output(result, structured_output))))
     }
@@ -1672,6 +1676,19 @@ pub(crate) fn fill_empty_assistant_messages(mut messages: Vec<Message>) -> Vec<M
             .push(ContentBlock::Text(TextBlock::new(BLANK_TEXT_PLACEHOLDER)));
     }
     messages
+}
+
+// A refused response must not be replayed: the partial output re-triggers the classifier on
+// every later turn. Keep a placeholder so the history still alternates user and assistant.
+fn without_refused_output(message: &Message, stop_reason: &StopReason) -> Message {
+    if !matches!(stop_reason, StopReason::ContentFiltered | StopReason::Refusal) {
+        return message.clone();
+    }
+    let placeholder = format!(
+        "[This response was stopped by a safety filter (stop reason: {}). Its partial output was removed from the conversation.]",
+        stop_reason.as_str()
+    );
+    Message::new(Role::Assistant, vec![ContentBlock::text(placeholder)]).with_tracking_id(message.tracking_id())
 }
 
 /// Last-message redaction, tool-use name normalization and input normalization.
