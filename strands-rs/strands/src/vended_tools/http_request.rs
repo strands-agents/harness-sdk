@@ -42,7 +42,7 @@ fn input_schema() -> JsonSchema {
 }
 
 /// The redirects a request follows, as `fetch` does.
-const MAX_REDIRECTS: usize = 20;
+pub(crate) const MAX_REDIRECTS: usize = 20;
 
 /// The `fetch` message for a GET or HEAD request with a body.
 const GET_HEAD_BODY_MESSAGE: &str = "Request with GET/HEAD method cannot have body.";
@@ -54,17 +54,41 @@ pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
 }
 
+/// The client configuration for a caller that follows redirects itself: [`client_builder`] with
+/// every redirect response returned.
+pub(crate) fn manual_redirect_client_builder() -> reqwest::ClientBuilder {
+    client_builder().redirect(reqwest::redirect::Policy::none())
+}
+
 /// A lazily built HTTP client; the tool fails at call time when it cannot be built.
-#[derive(Default)]
 pub(crate) struct LazyClient {
     client: OnceLock<reqwest::Client>,
+    builder: fn() -> reqwest::ClientBuilder,
+}
+
+impl Default for LazyClient {
+    fn default() -> Self {
+        Self {
+            client: OnceLock::new(),
+            builder: client_builder,
+        }
+    }
 }
 
 impl LazyClient {
+    /// A client built from [`manual_redirect_client_builder`].
+    pub(crate) fn manual_redirects() -> Self {
+        Self {
+            client: OnceLock::new(),
+            builder: manual_redirect_client_builder,
+        }
+    }
+
     #[cfg(test)]
     pub(crate) fn with(client: reqwest::Client) -> Self {
         Self {
             client: OnceLock::from(client),
+            builder: client_builder,
         }
     }
 
@@ -72,7 +96,7 @@ impl LazyClient {
         if let Some(client) = self.client.get() {
             return Ok(client);
         }
-        let client = client_builder()
+        let client = (self.builder)()
             .build()
             .map_err(|error| ToolError::msg(format!("failed to create the HTTP client: {error}")))?;
         Ok(self.client.get_or_init(|| client))

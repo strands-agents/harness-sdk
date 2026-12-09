@@ -17,7 +17,12 @@ fn markdown_tool(options: MakeWebFetchOptions) -> FunctionTool {
         mode: Some(WebFetchMode::Markdown),
         ..options
     };
-    make_web_fetch_with(options, LazyClient::with(direct_client())).unwrap()
+    make_web_fetch_with(
+        options,
+        LazyClient::with(direct_client()),
+        address_guard::system_lookup(),
+    )
+    .unwrap()
 }
 
 fn agentic_tool(model: Option<MockModel>, options: MakeWebFetchOptions) -> FunctionTool {
@@ -25,7 +30,58 @@ fn agentic_tool(model: Option<MockModel>, options: MakeWebFetchOptions) -> Funct
         model: model.map(|model| Arc::new(model) as Arc<dyn Model>),
         ..options
     };
-    make_web_fetch_with(options, LazyClient::with(direct_client())).unwrap()
+    make_web_fetch_with(
+        options,
+        LazyClient::with(direct_client()),
+        address_guard::system_lookup(),
+    )
+    .unwrap()
+}
+
+type Hosts = &'static [(&'static str, &'static [&'static str])];
+
+const PUBLIC: &[&str] = &["93.184.216.34"];
+const INTERNAL: &[&str] = &["10.0.0.5"];
+
+/// A markdown tool that refuses private addresses. `hosts` is what the check resolves; the
+/// client connects each of those hosts to `server`, and returns redirects as `make_web_fetch`'s
+/// client does.
+fn guarded_tool(server: &TestServer, hosts: Hosts) -> FunctionTool {
+    guarded_tool_with(server, hosts, address_guard::table(hosts))
+}
+
+fn guarded_tool_with(server: &TestServer, hosts: Hosts, lookup: Lookup) -> FunctionTool {
+    let address: std::net::SocketAddr = server.url.trim_start_matches("http://").parse().unwrap();
+    let mut client = crate::vended_tools::http_request::manual_redirect_client_builder().no_proxy();
+    for (host, _) in hosts {
+        client = client.resolve(host, address);
+    }
+    let options = MakeWebFetchOptions::builder()
+        .mode(WebFetchMode::Markdown)
+        .allow_private_addresses(false)
+        .build();
+    make_web_fetch_with(options, LazyClient::with(client.build().unwrap()), lookup).unwrap()
+}
+
+/// `url` of `server` with `host` in place of the loopback address.
+fn url_at(server: &TestServer, host: &str, path: &str) -> String {
+    format!("http://{host}:{}{path}", port(server))
+}
+
+fn port(server: &TestServer) -> &str {
+    server.url.rsplit(':').next().unwrap()
+}
+
+fn redirect(status: &'static str, location: impl Into<String>) -> Reply {
+    Reply::Respond {
+        status,
+        headers: vec![("location", location.into())],
+        body: Vec::new(),
+    }
+}
+
+fn paths(server: &TestServer) -> Vec<String> {
+    server.requests().into_iter().map(|request| request.path).collect()
 }
 
 async fn serve(content_type: &'static str, body: &'static [u8]) -> TestServer {
@@ -387,4 +443,254 @@ fn decodes_windows_1252_and_utf_16() {
 fn truncates_at_utf_16_code_units_without_splitting_characters() {
     assert_eq!(truncate("ab\u{1F600}c".to_owned(), 3), "ab\n\n[content truncated]");
     assert_eq!(truncate("abc".to_owned(), 3), "abc");
+}
+
+#[tokio::test]
+async fn refuses_a_loopback_or_unspecified_url_without_sending_a_request() {
+    let server = serve("text/plain", b"secret").await;
+    let tool = guarded_tool_with(&server, &[], address_guard::system_lookup());
+    for host in [
+        "127.0.0.1",
+        "localhost",
+        "[::1]",
+        "0.0.0.0",
+        "2130706433",
+        "[::ffff:127.0.0.1]",
+    ] {
+        let message = error_text(&tool, json!({"url": url_at(&server, host, "/secret")}), &agent()).await;
+        assert!(message.contains("| fetch refused: "), "{host}: {message}");
+    }
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn refuses_a_host_that_is_not_public_without_sending_a_request() {
+    let server = serve("text/plain", b"secret").await;
+    let tool = guarded_tool(&server, &[("internal.example", INTERNAL)]);
+    let url = url_at(&server, "internal.example", "/");
+    let message = error_text(&tool, json!({"url": url}), &agent()).await;
+    assert_eq!(
+        message,
+        format!(
+            "url=<{url}> | fetch refused: host is or resolves to a loopback, link-local, private, or other \
+             non-public address (allowPrivateAddresses: false)"
+        )
+    );
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn refuses_a_host_with_one_address_that_is_not_public() {
+    let server = serve("text/plain", b"secret").await;
+    let tool = guarded_tool(&server, &[("mixed.example", &["93.184.216.34", "169.254.169.254"])]);
+    let message = error_text(&tool, json!({"url": url_at(&server, "mixed.example", "/")}), &agent()).await;
+    assert!(message.contains("| fetch refused: "), "{message}");
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn refuses_a_host_that_cannot_be_resolved() {
+    let server = serve("text/plain", b"secret").await;
+    let tool = guarded_tool(&server, &[]);
+    let url = url_at(&server, "unknown.example", "/");
+    let message = error_text(&tool, json!({"url": url}), &agent()).await;
+    assert_eq!(
+        message,
+        format!(
+            "url=<{url}> | fetch failed: could not check the host address (allowPrivateAddresses: false): no such host"
+        )
+    );
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn leaves_credentials_out_of_the_refusal_message() {
+    let server = serve("text/plain", b"secret").await;
+    let tool = guarded_tool(&server, &[("internal.example", INTERNAL)]);
+    let url = url_at(&server, "user:secret@internal.example", "/");
+    let message = error_text(&tool, json!({"url": url}), &agent()).await;
+    let shown = url_at(&server, "internal.example", "/");
+    assert!(
+        message.starts_with(&format!("url=<{shown}> | fetch refused: ")),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn fetches_a_public_host() {
+    let server = serve("text/plain", b"page").await;
+    let tool = guarded_tool(&server, &[("public.example", PUBLIC)]);
+    let result = ok_text(&tool, json!({"url": url_at(&server, "public.example", "/")}), &agent()).await;
+    assert_eq!(result, "page");
+}
+
+#[tokio::test]
+async fn refuses_a_redirect_to_a_loopback_address_without_requesting_it() {
+    let server = TestServer::start(|request| {
+        let host = request.header("host").unwrap_or_default();
+        let port = host.rsplit(':').next().unwrap_or_default();
+        match request.path.as_str() {
+            "/redirect" => redirect("302 Found", format!("http://127.0.0.1:{port}/secret")),
+            _ => Reply::ok("text/plain", "secret"),
+        }
+    })
+    .await;
+    let tool = guarded_tool(&server, &[("public.example", PUBLIC)]);
+    let message = error_text(
+        &tool,
+        json!({"url": url_at(&server, "public.example", "/redirect")}),
+        &agent(),
+    )
+    .await;
+    assert!(
+        message.starts_with(&format!("url=<{}/secret> | fetch refused: ", server.url)),
+        "{message}"
+    );
+    assert_eq!(paths(&server), ["/redirect"]);
+}
+
+#[tokio::test]
+async fn refuses_a_redirect_to_a_host_that_is_not_public() {
+    let server = TestServer::start(|request| {
+        let host = request.header("host").unwrap_or_default();
+        let port = host.rsplit(':').next().unwrap_or_default();
+        match request.path.as_str() {
+            "/" => redirect("302 Found", format!("http://internal.example:{port}/admin")),
+            _ => Reply::ok("text/plain", "secret"),
+        }
+    })
+    .await;
+    let tool = guarded_tool(&server, &[("public.example", PUBLIC), ("internal.example", INTERNAL)]);
+    let message = error_text(&tool, json!({"url": url_at(&server, "public.example", "/")}), &agent()).await;
+    assert!(
+        message.starts_with(&format!(
+            "url=<{}> | fetch refused: ",
+            url_at(&server, "internal.example", "/admin")
+        )),
+        "{message}"
+    );
+    assert_eq!(paths(&server), ["/"]);
+}
+
+#[tokio::test]
+async fn refuses_a_redirect_to_a_non_http_scheme() {
+    let server = TestServer::start(|_| redirect("302 Found", "ftp://example.com/file")).await;
+    let tool = guarded_tool(&server, &[("public.example", PUBLIC)]);
+    let message = error_text(&tool, json!({"url": url_at(&server, "public.example", "/")}), &agent()).await;
+    assert_eq!(
+        message,
+        "url=<ftp://example.com/file> | fetch failed: only http and https URLs are supported"
+    );
+    assert_eq!(paths(&server), ["/"]);
+}
+
+#[tokio::test]
+async fn follows_each_redirect_status_to_a_public_host_resolving_a_relative_location() {
+    for status in [
+        "301 Moved Permanently",
+        "302 Found",
+        "303 See Other",
+        "307 Temporary Redirect",
+        "308 Permanent Redirect",
+    ] {
+        let server = TestServer::start(move |request| match request.path.as_str() {
+            "/old" => redirect(status, "/moved"),
+            _ => Reply::ok("text/plain", "moved page"),
+        })
+        .await;
+        let tool = guarded_tool(&server, &[("public.example", PUBLIC)]);
+        let result = ok_text(
+            &tool,
+            json!({"url": url_at(&server, "public.example", "/old")}),
+            &agent(),
+        )
+        .await;
+        assert_eq!(result, "moved page", "{status}");
+        assert_eq!(paths(&server), ["/old", "/moved"], "{status}");
+    }
+}
+
+#[tokio::test]
+async fn follows_a_redirect_whose_location_is_raw_utf_8_to_the_same_url_fetch_would() {
+    let server = TestServer::start(|request| match request.path.as_str() {
+        "/utf8-redirect" => redirect("302 Found", "/café"),
+        _ => Reply::ok("text/plain", "page"),
+    })
+    .await;
+    let tool = guarded_tool(&server, &[("public.example", PUBLIC)]);
+    ok_text(
+        &tool,
+        json!({"url": url_at(&server, "public.example", "/utf8-redirect")}),
+        &agent(),
+    )
+    .await;
+    assert_eq!(paths(&server), ["/utf8-redirect", "/caf%C3%A9"]);
+}
+
+#[tokio::test]
+async fn stops_after_too_many_redirects() {
+    let server = TestServer::start(|_| redirect("302 Found", "/again")).await;
+    let tool = guarded_tool(&server, &[("public.example", PUBLIC)]);
+    let url = url_at(&server, "public.example", "/");
+    let message = error_text(&tool, json!({"url": url}), &agent()).await;
+    assert_eq!(message, format!("url=<{url}> | fetch failed: too many redirects"));
+    assert_eq!(server.requests().len(), 21);
+}
+
+#[tokio::test]
+async fn cancels_while_the_host_is_still_being_checked() {
+    let server = serve("text/plain", b"page").await;
+    let handle = CancelHandle::new();
+    let canceller = handle.clone();
+    let lookup: Lookup = Arc::new(move |_| {
+        canceller.cancel(CancelOptions::default());
+        Box::pin(futures::future::pending())
+    });
+    let tool = guarded_tool_with(&server, &[("public.example", PUBLIC)], lookup);
+    let result = run_with_signal(
+        &tool,
+        json!({"url": url_at(&server, "public.example", "/")}),
+        &agent(),
+        handle.signal(),
+    )
+    .await;
+    assert_eq!(text(&result), "Error: Web fetch tool request cancelled");
+    assert!(server.requests().is_empty());
+}
+
+#[tokio::test]
+async fn skips_the_check_and_follows_redirects_when_private_addresses_are_allowed() {
+    for allow in [None, Some(true)] {
+        let server = TestServer::start(|request| match request.path.as_str() {
+            "/redirect" => redirect("302 Found", "/secret"),
+            _ => Reply::ok("text/plain", "secret"),
+        })
+        .await;
+        let options = MakeWebFetchOptions {
+            mode: Some(WebFetchMode::Markdown),
+            allow_private_addresses: allow,
+            ..MakeWebFetchOptions::default()
+        };
+        // A check would fail: the lookup knows no host.
+        let tool = make_web_fetch_with(options, LazyClient::with(direct_client()), address_guard::table(&[])).unwrap();
+        let url = format!("{}/redirect", server.url.replace("127.0.0.1", "localhost"));
+        let result = ok_text(&tool, json!({"url": url}), &agent()).await;
+        assert_eq!(result, "secret", "{allow:?}");
+        assert_eq!(paths(&server), ["/redirect", "/secret"], "{allow:?}");
+    }
+}
+
+#[tokio::test]
+async fn make_web_fetch_refuses_a_loopback_url_when_private_addresses_are_not_allowed() {
+    let server = serve("text/plain", b"secret").await;
+    let tool = make_web_fetch(
+        MakeWebFetchOptions::builder()
+            .mode(WebFetchMode::Markdown)
+            .allow_private_addresses(false)
+            .build(),
+    )
+    .unwrap();
+    let message = error_text(&tool, json!({"url": server.url}), &agent()).await;
+    assert!(message.contains("| fetch refused: "), "{message}");
+    assert!(server.requests().is_empty());
 }

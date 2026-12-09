@@ -1,6 +1,7 @@
 //! The `web_fetch` tool: fetches an HTTP(S) URL and returns its content as markdown, or answers a
 //! prompt about it with an analyst agent so the page never enters the calling agent's context.
 
+mod address_guard;
 mod extract;
 
 use std::sync::{Arc, LazyLock};
@@ -8,7 +9,8 @@ use std::sync::{Arc, LazyLock};
 use regex::Regex;
 use serde_json::json;
 
-use super::http_request::LazyClient;
+use self::address_guard::Lookup;
+use super::http_request::{LazyClient, MAX_REDIRECTS};
 use super::input::InputReader;
 use crate::agent::{Agent, InvocationContext, InvokeOptions};
 use crate::cancel::CancelSignal;
@@ -46,6 +48,9 @@ const USER_AGENT: &str = "strands-agents-web-fetch/1.0";
 const ACCEPT: &str = "text/html,application/xhtml+xml;q=0.9,*/*;q=0.8";
 const TRUNCATED: &str = "\n\n[content truncated]";
 
+/// The statuses whose `Location` is followed, as `fetch` does.
+const REDIRECT_STATUSES: [u16; 5] = [301, 302, 303, 307, 308];
+
 const ANALYST_PROMPT: &str = concat!(
     "You answer a request about a single fetched web page. Use only the provided ",
     "content; if it does not contain the answer, say so plainly. Be concise and ",
@@ -82,6 +87,12 @@ pub struct MakeWebFetchOptions {
     pub model: Option<Arc<dyn Model>>,
     /// What the tool returns; [`WebFetchMode::Agentic`] when absent.
     pub mode: Option<WebFetchMode>,
+    /// Whether URLs whose host is, or resolves to, a loopback, link-local, private, or otherwise
+    /// non-public address are allowed; `true` when absent. Set it to `false` for agents that
+    /// handle untrusted input or run in production: such a URL, a redirect to one, and a host
+    /// this process cannot resolve (such as one only a proxy resolves) are then refused. The
+    /// check does not stop DNS rebinding.
+    pub allow_private_addresses: Option<bool>,
 }
 
 impl std::fmt::Debug for MakeWebFetchOptions {
@@ -92,6 +103,7 @@ impl std::fmt::Debug for MakeWebFetchOptions {
             .field("max_content_chars", &self.max_content_chars)
             .field("model", &self.model.as_ref().map(|model| model.model_id()))
             .field("mode", &self.mode)
+            .field("allow_private_addresses", &self.allow_private_addresses)
             .finish_non_exhaustive()
     }
 }
@@ -123,6 +135,8 @@ struct Settings {
     max_content_chars: usize,
     model: Option<Arc<dyn Model>>,
     client: LazyClient,
+    /// Resolves the hosts to check; `None` when private addresses are allowed.
+    guard: Option<Lookup>,
 }
 
 /// The default `web_fetch` tool, in agentic mode.
@@ -137,6 +151,7 @@ pub fn web_fetch() -> FunctionTool {
             max_content_chars: DEFAULT_MAX_CONTENT_CHARS,
             model: None,
             client: LazyClient::default(),
+            guard: None,
         },
     )
 }
@@ -147,6 +162,10 @@ pub fn web_fetch() -> FunctionTool {
 /// with the response charset, converts HTML and XML to markdown and truncates the result to
 /// `max_content_chars`. In markdown mode that is the result; in agentic mode a fresh analyst
 /// agent answers `prompt` from it. The request is cancelled with the call.
+///
+/// With `allow_private_addresses(false)` the tool resolves the host of the URL, and of every
+/// redirect, and refuses a loopback, link-local, private or otherwise non-public address
+/// before it sends a request.
 ///
 /// ```
 /// use strands::vended_tools::web_fetch::{MakeWebFetchOptions, WebFetchMode, make_web_fetch};
@@ -160,10 +179,21 @@ pub fn web_fetch() -> FunctionTool {
 ///
 /// When `max_bytes` or `max_content_chars` is 0.
 pub fn make_web_fetch(options: MakeWebFetchOptions) -> Result<FunctionTool> {
-    make_web_fetch_with(options, LazyClient::default())
+    // The check follows redirects itself, one checked hop at a time.
+    let client = if options.allow_private_addresses.unwrap_or(true) {
+        LazyClient::default()
+    } else {
+        LazyClient::manual_redirects()
+    };
+    make_web_fetch_with(options, client, address_guard::system_lookup())
 }
 
-pub(crate) fn make_web_fetch_with(options: MakeWebFetchOptions, client: LazyClient) -> Result<FunctionTool> {
+/// `client` must not follow redirects when `options` refuses private addresses.
+pub(crate) fn make_web_fetch_with(
+    options: MakeWebFetchOptions,
+    client: LazyClient,
+    lookup: Lookup,
+) -> Result<FunctionTool> {
     let mode = options.mode.unwrap_or_default();
     let max_bytes = options.max_bytes.unwrap_or(DEFAULT_MAX_BYTES);
     let max_content_chars = options.max_content_chars.unwrap_or(DEFAULT_MAX_CONTENT_CHARS);
@@ -187,6 +217,7 @@ pub(crate) fn make_web_fetch_with(options: MakeWebFetchOptions, client: LazyClie
         max_content_chars,
         model: options.model,
         client,
+        guard: (!options.allow_private_addresses.unwrap_or(true)).then_some(lookup),
     };
     Ok(build(name, description, settings))
 }
@@ -256,7 +287,7 @@ async fn analyze(model: Arc<dyn Model>, prompt: String, options: InvokeOptions) 
 
 async fn page_content(settings: &Settings, url: &str, signal: &CancelSignal) -> std::result::Result<String, ToolError> {
     let (content_type, raw) = tokio::select! {
-        fetched = fetch_once(&settings.client, url, settings.max_bytes) => fetched?,
+        fetched = fetch_once(settings, url) => fetched?,
         () = signal.cancelled() => return Err(ToolError::msg("Web fetch tool request cancelled")),
     };
     let content_type = content_type.to_lowercase();
@@ -284,27 +315,9 @@ fn truncate(content: String, max_chars: usize) -> String {
     format!("{}{TRUNCATED}", &content[..end])
 }
 
-async fn fetch_once(
-    client: &LazyClient,
-    url: &str,
-    max_bytes: usize,
-) -> std::result::Result<(String, String), ToolError> {
-    let Ok(parsed) = reqwest::Url::parse(url) else {
-        return Err(ToolError::msg(format!("url=<{url}> | fetch failed: invalid URL")));
-    };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(ToolError::msg(format!(
-            "url=<{url}> | fetch failed: only http and https URLs are supported"
-        )));
-    }
-    let mut response = client
-        .get()?
-        .get(parsed)
-        .header(reqwest::header::USER_AGENT, USER_AGENT)
-        .header(reqwest::header::ACCEPT, ACCEPT)
-        .send()
-        .await
-        .map_err(|error| ToolError::msg(format!("url=<{url}> | fetch failed: {error}")))?;
+async fn fetch_once(settings: &Settings, url: &str) -> std::result::Result<(String, String), ToolError> {
+    let max_bytes = settings.max_bytes;
+    let mut response = send(settings, url).await?;
     let status = response.status();
     if !status.is_success() {
         return Err(ToolError::msg(format!(
@@ -333,6 +346,86 @@ async fn fetch_once(
     }
     let text = decode(&body, &charset(&content_type));
     Ok((content_type, text))
+}
+
+/// Sends the GET, checking the target of every redirect hop unless private addresses are allowed.
+async fn send(settings: &Settings, url: &str) -> std::result::Result<reqwest::Response, ToolError> {
+    let mut target = parse_http_url(url)?;
+    let Some(lookup) = &settings.guard else {
+        return get(&settings.client, target, url).await;
+    };
+    let mut shown = url.to_owned();
+    for _ in 0..=MAX_REDIRECTS {
+        check_public(&target, lookup).await?;
+        let response = get(&settings.client, target.clone(), &shown).await?;
+        let Some(location) = redirect_location(&response) else {
+            return Ok(response);
+        };
+        let Ok(next) = target.join(&location) else {
+            return Err(ToolError::msg(format!(
+                "url=<{shown}> | fetch failed: invalid redirect location"
+            )));
+        };
+        shown = next.to_string();
+        target = parse_http_url(&shown)?;
+    }
+    Err(ToolError::msg(format!(
+        "url=<{url}> | fetch failed: too many redirects"
+    )))
+}
+
+fn parse_http_url(url: &str) -> std::result::Result<reqwest::Url, ToolError> {
+    let Ok(parsed) = reqwest::Url::parse(url) else {
+        return Err(ToolError::msg(format!("url=<{url}> | fetch failed: invalid URL")));
+    };
+    if !matches!(parsed.scheme(), "http" | "https") {
+        return Err(ToolError::msg(format!(
+            "url=<{url}> | fetch failed: only http and https URLs are supported"
+        )));
+    }
+    Ok(parsed)
+}
+
+async fn get(
+    client: &LazyClient,
+    target: reqwest::Url,
+    url: &str,
+) -> std::result::Result<reqwest::Response, ToolError> {
+    client
+        .get()?
+        .get(target)
+        .header(reqwest::header::USER_AGENT, USER_AGENT)
+        .header(reqwest::header::ACCEPT, ACCEPT)
+        .send()
+        .await
+        .map_err(|error| ToolError::msg(format!("url=<{url}> | fetch failed: {error}")))
+}
+
+/// The `Location` of a redirect response, decoded as UTF-8.
+fn redirect_location(response: &reqwest::Response) -> Option<String> {
+    if !REDIRECT_STATUSES.contains(&response.status().as_u16()) {
+        return None;
+    }
+    let location = response.headers().get(reqwest::header::LOCATION)?;
+    Some(String::from_utf8_lossy(location.as_bytes()).into_owned())
+}
+
+/// Fails unless the host of `url` resolves to public addresses only.
+async fn check_public(url: &reqwest::Url, lookup: &Lookup) -> std::result::Result<(), ToolError> {
+    // Credentials in the URL, such as those of a redirect location, stay out of error messages.
+    let mut shown = url.clone();
+    shown.set_username("").ok();
+    shown.set_password(None).ok();
+    match address_guard::is_public_host(url.host_str().unwrap_or_default(), lookup).await {
+        Ok(true) => Ok(()),
+        Ok(false) => Err(ToolError::msg(format!(
+            "url=<{shown}> | fetch refused: host is or resolves to a loopback, link-local, private, or other \
+             non-public address (allowPrivateAddresses: false)"
+        ))),
+        Err(error) => Err(ToolError::msg(format!(
+            "url=<{shown}> | fetch failed: could not check the host address (allowPrivateAddresses: false): {error}"
+        ))),
+    }
 }
 
 /// The `charset` parameter of a content type, lowercased; `utf-8` when absent.
