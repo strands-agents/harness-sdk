@@ -249,6 +249,15 @@ class TestTimeout:
             await tool(method="GET", url="https://example.com/", timeout=0)
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("timeout", [float("nan"), float("inf")])
+    async def test_rejects_non_finite_timeout(self, timeout):
+        # https://github.com/strands-agents/harness-sdk/issues/4245
+        client = httpx.AsyncClient(transport=_make_transport(lambda _r: httpx.Response(200)))
+        tool = make_http_request(client=client)
+        with pytest.raises(HttpRequestError, match="finite"):
+            await tool(method="GET", url="https://example.com/", timeout=timeout)
+
+    @pytest.mark.asyncio
     async def test_model_timeout_capped_by_client(self):
         async def slow_handler(_request: httpx.Request) -> httpx.Response:
             raise httpx.TimeoutException("timed out")
