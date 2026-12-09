@@ -1,7 +1,6 @@
 """Tests for _async module."""
 
 import asyncio
-import threading
 
 import pytest
 
@@ -28,7 +27,7 @@ def test_run_async_exception_propagation():
         run_async(async_with_exception)
 
 
-def test_run_async_waits_for_tracked_tasks_before_closing():
+def test_run_async_waits_for_tracked_tasks_before_returning():
     """Tracked tasks finish before the loop closes, including tasks tracked while waiting."""
     completed = []
 
@@ -50,21 +49,35 @@ def test_run_async_waits_for_tracked_tasks_before_closing():
     assert completed == ["first", "second"]
 
 
-def test_run_async_does_not_wait_for_tracked_tasks_on_another_loop():
-    """A task on a loop that outlives the bridge is left running, not awaited across loops."""
-    other_loop = asyncio.new_event_loop()
-    threading.Thread(target=other_loop.run_forever, daemon=True).start()
+def test_run_async_waits_for_tracked_tasks_before_raising():
+    """An error from the async function reaches the caller after tracked tasks finish."""
+    completed = []
 
-    async def start_on_other_loop():
-        async def start():
-            task = asyncio.ensure_future(asyncio.sleep(60))
-            track_run_async_task(task)
-            return task
+    async def write(name):
+        await asyncio.sleep(0.01)
+        completed.append(name)
 
-        return await asyncio.wrap_future(asyncio.run_coroutine_threadsafe(start(), other_loop))
+    async def start_write_then_raise():
+        track_run_async_task(asyncio.ensure_future(write("first")))
+        raise ValueError("test exception")
 
-    task = run_async(start_on_other_loop)
+    with pytest.raises(ValueError, match="test exception"):
+        run_async(start_write_then_raise)
+
+    assert completed == ["first"]
+
+
+@pytest.mark.asyncio
+async def test_run_async_skips_tracked_tasks_on_another_loop():
+    """A tracked task on the caller's loop is left running instead of awaited across loops."""
+    release = asyncio.Event()
+    task = asyncio.ensure_future(release.wait())
+
+    async def track():
+        track_run_async_task(task)
+
+    run_async(track)
 
     assert task.done() is False
-    other_loop.call_soon_threadsafe(task.cancel)
-    other_loop.call_soon_threadsafe(other_loop.stop)
+    release.set()
+    await task

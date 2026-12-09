@@ -8,7 +8,7 @@ from typing import TYPE_CHECKING, Any, Literal
 
 from opentelemetry import trace as trace_api
 
-from .._async import track_run_async_task
+from .._async import track_run_async_task, wait_for_tasks
 from ..hooks.events import MessageAddedEvent
 from ..injection._message_injection import _create_injection_middleware, _is_user_turn
 from ..injection._xml import _escape_xml_attr, _escape_xml_text
@@ -779,6 +779,4 @@ class MemoryManager(Plugin):
         if self._coordinator is not None:
             await self._coordinator.flush()
 
-        loop = asyncio.get_running_loop()
-        while pending := [task for task in self._background_tasks if task.get_loop() is loop and not task.done()]:
-            await asyncio.gather(*pending, return_exceptions=True)
+        await wait_for_tasks(self._background_tasks)

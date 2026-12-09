@@ -1039,11 +1039,11 @@ async def test_add_tool_wait_for_writes_false_returns_accepted_even_when_a_write
 
 
 def test_add_tool_wait_for_writes_false_write_finishes_before_a_sync_entry_point_returns():
-    completed: list[str] = []
+    completed = {"v": False}
 
     async def add_impl(content: str, _metadata: Any = None) -> None:
         await asyncio.sleep(0.01)
-        completed.append(content)
+        completed["v"] = True
 
     store = _store("notes", writable=True)
     store.add.side_effect = add_impl
@@ -1053,7 +1053,7 @@ def test_add_tool_wait_for_writes_false_write_finishes_before_a_sync_entry_point
     result = run_async(lambda: _tool_named(mm, "add_memory")(entries=["fact"]))
 
     assert result == {"accepted": 1}
-    assert completed == ["fact"]
+    assert completed["v"] is True
 
 
 # --------------------------------------------------------------------------- #
