@@ -1698,6 +1698,26 @@ mod structured_output {
     }
 
     #[tokio::test]
+    async fn throws_and_keeps_an_agent_tool_named_like_the_structured_output_tool() {
+        let model = MockModel::new();
+        let mut agent = Agent::builder()
+            .model(model.clone())
+            .tools([ok_tool(STRUCTURED_OUTPUT_TOOL_NAME, "1")])
+            .structured_output_schema_json(value_schema())
+            .printer(false)
+            .build()
+            .unwrap();
+        let error = agent.invoke("Test").await.unwrap_err();
+        assert!(matches!(error, Error::ToolValidation(_)));
+        assert_eq!(
+            error.to_string(),
+            "structured_output_schema adds a tool named 'strands_structured_output', and the agent already has one; rename the agent's tool"
+        );
+        assert!(agent.tool_registry().get(STRUCTURED_OUTPUT_TOOL_NAME).is_some());
+        assert_eq!(model.call_count(), 0);
+    }
+
+    #[tokio::test]
     async fn forces_structured_output_tool_when_model_does_not_use_it() {
         let model = MockModel::new()
             .with_turn("First response")

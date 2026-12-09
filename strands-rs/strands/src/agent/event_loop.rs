@@ -21,7 +21,7 @@ use super::result::AgentResult;
 use super::stream::Emitter;
 use super::tool_pipeline::{LoopEvent, ToolCallPipeline};
 use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
-use crate::error::{Error, Result};
+use crate::error::{Error, Result, ToolValidationError};
 use crate::hooks::{
     AfterInvocationEvent, AfterModelCallEvent, AfterToolsEvent, AgentResultEvent, AgentStreamEvent,
     BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolsEvent, ContentBlockEvent, EndTurn, InterruptEvent,
@@ -304,6 +304,16 @@ impl Agent {
         }
     }
 
+    fn add_structured_output_tool(&mut self, tool: &StructuredOutputTool) -> Result<()> {
+        if self.local.tool_registry().get(STRUCTURED_OUTPUT_TOOL_NAME).is_some() {
+            return Err(ToolValidationError::new(format!(
+                "structured_output_schema adds a tool named '{STRUCTURED_OUTPUT_TOOL_NAME}', and the agent already has one; rename the agent's tool"
+            ))
+            .into());
+        }
+        self.local.tool_registry_mut().add(tool.clone())
+    }
+
     fn set_structured_output_registered(&mut self, registered: bool) {
         if let Some(in_flight) = &mut self.in_flight {
             in_flight.structured_output_registered = registered;
@@ -508,7 +518,7 @@ impl Agent {
         let agent_span = self.start_agent_span(pending_input.as_ref());
 
         let outcome = match &structured_output_tool {
-            Some(tool) => match self.local.tool_registry_mut().add(tool.clone()) {
+            Some(tool) => match self.add_structured_output_tool(tool) {
                 Ok(()) => {
                     self.set_structured_output_registered(true);
                     let outcome = self
