@@ -7,10 +7,12 @@ import threading
 import time
 import warnings
 from collections.abc import AsyncGenerator, AsyncIterable
-from typing import Any
+from typing import TYPE_CHECKING, Any
+
+from pydantic import BaseModel
 
 from ..agent.agent_metadata import AgentMetadata
-from ..models.model import Model
+from ..agent.invocation_context import InvocationContext
 from ..tools import InvalidToolUseNameException
 from ..tools.tools import validate_tool_use_name
 from ..types._events import (
@@ -26,7 +28,7 @@ from ..types._events import (
     TypedEvent,
 )
 from ..types.citations import CitationsContentBlock
-from ..types.content import ContentBlock, Message, Messages, SystemContentBlock
+from ..types.content import ContentBlock, Message, Messages, ReasoningContentBlock, SystemContentBlock
 from ..types.streaming import (
     ContentBlockDeltaEvent,
     ContentBlockStart,
@@ -41,6 +43,9 @@ from ..types.streaming import (
     Usage,
 )
 from ..types.tools import ToolSpec, ToolUse
+
+if TYPE_CHECKING:
+    from ..models.model import Model
 
 logger = logging.getLogger(__name__)
 
@@ -249,6 +254,11 @@ def handle_content_block_delta(
         typed_event = CitationStreamEvent(delta=delta_content, citation=delta_content["citation"])
 
     elif "reasoningContent" in delta_content:
+        reasoning_delta = delta_content["reasoningContent"]
+        # A new reasoning payload after a signature starts a block, even under the same index.
+        if "signature" in state and ("text" in reasoning_delta or "redactedContent" in reasoning_delta):
+            _finalize_reasoning_text(state)
+
         if "text" in delta_content["reasoningContent"]:
             if "reasoningText" not in state:
                 state["reasoningText"] = ""
@@ -273,7 +283,29 @@ def handle_content_block_delta(
             state["redactedContent"] = state.get("redactedContent", b"") + redacted_content
             typed_event = ReasoningRedactedContentStreamEvent(redacted_content=redacted_content, delta=delta_content)
 
+        if "providerData" in reasoning_delta:
+            # A redacted payload becomes its own block, so its tag must not land on the reasoning text block.
+            key = "redactedProviderData" if "redactedContent" in reasoning_delta else "reasoningProviderData"
+            state[key] = reasoning_delta["providerData"]
+
     return state, typed_event
+
+
+def _finalize_reasoning_text(state: dict[str, Any]) -> None:
+    """Append only the pending reasoning text and consume its signature and provider data."""
+    provider_data = state.pop("reasoningProviderData", None)
+    if state["reasoningText"] or "signature" in state or provider_data:
+        reasoning: ReasoningContentBlock = {}
+        if state["reasoningText"] or "signature" in state:
+            reasoning["reasoningText"] = {"text": state["reasoningText"]}
+            # Consume the signature so it belongs to exactly this block and does not leak into the next one.
+            if (signature := state.pop("signature", None)) is not None:
+                reasoning["reasoningText"]["signature"] = signature
+        if provider_data:
+            reasoning["providerData"] = provider_data
+
+        state["content"].append({"reasoningContent": reasoning})
+        state["reasoningText"] = ""
 
 
 def handle_content_block_stop(state: dict[str, Any]) -> dict[str, Any]:
@@ -289,7 +321,6 @@ def handle_content_block_stop(state: dict[str, Any]) -> dict[str, Any]:
 
     current_tool_use = state["current_tool_use"]
     text = state["text"]
-    reasoning_text = state["reasoningText"]
     citations_content = state["citationsContent"]
     redacted_content = state.get("redactedContent")
 
@@ -316,7 +347,7 @@ def handle_content_block_stop(state: dict[str, Any]) -> dict[str, Any]:
         tool_use_name = current_tool_use.get("name", "")
 
         if not tool_use_id or not tool_use_name:
-            # Skip, don't raise: an empty tool_uses list still appends a valid toolResult, so the loop continues.
+            # Skip, don't raise: the event loop re-asks, then fails, a tool_use stop with no complete tool use block.
             logger.warning(
                 "tool_use_id=<%s>, tool_name=<%s> | incomplete tool use block, skipping content block "
                 "(model may be using a non-standard streaming format)",
@@ -336,7 +367,8 @@ def handle_content_block_stop(state: dict[str, Any]) -> dict[str, Any]:
         content.append({"toolUse": tool_use})
         state["current_tool_use"] = {}
 
-    elif text:
+    # Text, reasoning, and redacted blocks accumulate independently of the tool-use branch.
+    if text:
         if citations_content:
             citations_block: CitationsContentBlock = {"citations": citations_content, "content": [{"text": text}]}
             content.append({"citationsContent": citations_block})
@@ -345,23 +377,12 @@ def handle_content_block_stop(state: dict[str, Any]) -> dict[str, Any]:
             content.append({"text": text})
         state["text"] = ""
 
-    elif reasoning_text or "signature" in state:
-        content_block: ContentBlock = {
-            "reasoningContent": {
-                "reasoningText": {
-                    "text": state["reasoningText"],
-                }
-            }
-        }
-
-        # Consume the signature so it belongs to exactly this block and does not leak into the next one.
-        if (signature := state.pop("signature", None)) is not None:
-            content_block["reasoningContent"]["reasoningText"]["signature"] = signature
-
-        content.append(content_block)
-        state["reasoningText"] = ""
-    elif redacted_content:
-        content.append({"reasoningContent": {"redactedContent": redacted_content}})
+    _finalize_reasoning_text(state)
+    if redacted_content:
+        redacted: ReasoningContentBlock = {"redactedContent": redacted_content}
+        if provider_data := state.pop("redactedProviderData", None):
+            redacted["providerData"] = provider_data
+        content.append({"reasoningContent": redacted})
         state["redactedContent"] = b""
 
     return state
@@ -430,6 +451,8 @@ async def process_stream(
     chunks: AsyncIterable[StreamEvent],
     start_time: float | None = None,
     cancel_signal: threading.Event | None = None,
+    invocation_context: InvocationContext | None = None,
+    model_key: tuple[str | None, str | None] = (None, None),
 ) -> AsyncGenerator[TypedEvent, None]:
     """Processes the response stream from the API, constructing the final message and extracting usage metrics.
 
@@ -437,6 +460,9 @@ async def process_stream(
         chunks: The chunks of the response stream from the model.
         start_time: Time when the model request is initiated
         cancel_signal: Optional threading.Event to check for cancellation during streaming.
+        invocation_context: The request the call's usage adds to once the stream ends. A stream that is cancelled,
+            raises, or whose consumer stops adds the usage reported before it stopped.
+        model_key: The provider name and model id the usage is recorded under; ``None`` for what is not known.
 
     Yields:
         The reason for stopping, the constructed message, and the usage metrics.
@@ -457,48 +483,61 @@ async def process_stream(
     usage: Usage = Usage(inputTokens=0, outputTokens=0, totalTokens=0)
     metrics: Metrics = Metrics(latencyMs=0, timeToFirstByteMs=0)
 
-    async for chunk in chunks:
-        # Check for cancellation during stream processing
-        if cancel_signal and cancel_signal.is_set():
-            logger.debug("cancellation detected during stream processing")
-            # Return cancelled stop reason with cancellation message
-            # The incomplete message in state["message"] is discarded and never added to agent.messages
-            yield ModelStopReason(
-                stop_reason="cancelled",
-                message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
-                usage=usage,
-                metrics=metrics,
-            )
-            return
+    # Set while reported usage is not yet in the invocation context, for a stream that raises or whose consumer stops.
+    usage_unrecorded = False
+    try:
+        async for chunk in chunks:
+            # Check for cancellation during stream processing
+            if cancel_signal and cancel_signal.is_set():
+                logger.debug("cancellation detected during stream processing")
+                _record_usage(invocation_context, usage, model_key)
+                usage_unrecorded = False
+                # Return cancelled stop reason with cancellation message
+                # The incomplete message in state["message"] is discarded and never added to agent.messages
+                yield ModelStopReason(
+                    stop_reason="cancelled",
+                    message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
+                    usage=usage,
+                    metrics=metrics,
+                )
+                return
 
-        # Track first byte time when we get first content
-        if first_byte_time is None and ("contentBlockDelta" in chunk or "contentBlockStart" in chunk):
-            first_byte_time = time.time()
-        yield ModelStreamChunkEvent(chunk=chunk)
+            # Track first byte time when we get first content
+            if first_byte_time is None and ("contentBlockDelta" in chunk or "contentBlockStart" in chunk):
+                first_byte_time = time.time()
+            # Read before the chunk is yielded, so a consumer that stops on it still gets its usage counted.
+            if "metadata" in chunk:
+                time_to_first_byte_ms = (
+                    int(1000 * (first_byte_time - start_time)) if (start_time and first_byte_time) else None
+                )
+                usage, metrics = extract_usage_metrics(chunk["metadata"], time_to_first_byte_ms)
+                usage_unrecorded = True
+            yield ModelStreamChunkEvent(chunk=chunk)
 
-        if "messageStart" in chunk:
-            state["message"] = handle_message_start(chunk["messageStart"], state["message"])
-        elif "contentBlockStart" in chunk:
-            state["current_tool_use"] = handle_content_block_start(chunk["contentBlockStart"])
-        elif "contentBlockDelta" in chunk:
-            state, typed_event = handle_content_block_delta(chunk["contentBlockDelta"], state)
-            yield typed_event
-        elif "contentBlockStop" in chunk:
-            state = handle_content_block_stop(state)
-        elif "messageStop" in chunk:
-            saw_message_stop = True
-            stop_reason = handle_message_stop(chunk["messageStop"], state["message"].get("content", []))
-        elif "metadata" in chunk:
-            time_to_first_byte_ms = (
-                int(1000 * (first_byte_time - start_time)) if (start_time and first_byte_time) else None
-            )
-            usage, metrics = extract_usage_metrics(chunk["metadata"], time_to_first_byte_ms)
-        elif "redactContent" in chunk:
-            handle_redact_content(chunk["redactContent"], state)
+            if "messageStart" in chunk:
+                state["message"] = handle_message_start(chunk["messageStart"], state["message"])
+            elif "contentBlockStart" in chunk:
+                state["current_tool_use"] = handle_content_block_start(chunk["contentBlockStart"])
+            elif "contentBlockDelta" in chunk:
+                state, typed_event = handle_content_block_delta(chunk["contentBlockDelta"], state)
+                yield typed_event
+            elif "contentBlockStop" in chunk:
+                state = handle_content_block_stop(state)
+            elif "messageStop" in chunk:
+                saw_message_stop = True
+                stop_reason = handle_message_stop(chunk["messageStop"], state["message"].get("content", []))
+            elif "redactContent" in chunk:
+                handle_redact_content(chunk["redactContent"], state)
+    except BaseException:
+        # Usage the provider already reported is spent even though the call didn't finish.
+        if usage_unrecorded:
+            _record_usage(invocation_context, usage, model_key)
+        raise
 
     # A provider that aborts in flight ends the stream without messageStop; the in-loop check
     # above cannot see it, so report the cancellation here rather than a truncated end_turn.
     if not saw_message_stop and cancel_signal and cancel_signal.is_set():
+        _record_usage(invocation_context, usage, model_key)
         yield ModelStopReason(
             stop_reason="cancelled",
             message={"role": "assistant", "content": [{"text": "Cancelled by user"}]},
@@ -507,11 +546,20 @@ async def process_stream(
         )
         return
 
+    _record_usage(invocation_context, usage, model_key)
     yield ModelStopReason(stop_reason=stop_reason, message=state["message"], usage=usage, metrics=metrics)
 
 
+def _record_usage(
+    invocation_context: InvocationContext | None, usage: Usage, model_key: tuple[str | None, str | None]
+) -> None:
+    """Add a model call's reported usage to the request it ran in, if any, under the model that made the call."""
+    if invocation_context is not None:
+        invocation_context._record_usage(usage, *model_key)
+
+
 async def stream_messages(
-    model: Model,
+    model: "Model",
     system_prompt: str | None,
     messages: Messages,
     tool_specs: list[ToolSpec],
@@ -523,9 +571,11 @@ async def stream_messages(
     dynamic_trailing_blocks: int = 0,
     cancel_signal: threading.Event | None = None,
     agent_metadata: AgentMetadata | None = None,
+    structured_output_model: type[BaseModel] | None = None,
+    invocation_context: InvocationContext | None = None,
     **kwargs: Any,
 ) -> AsyncGenerator[TypedEvent, None]:
-    """Streams messages to the model and processes the response.
+    """Streams messages to the model and processes the response, through the SDK-internal ``ModelProxy``.
 
     Args:
         model: Model provider.
@@ -542,32 +592,29 @@ async def stream_messages(
         cancel_signal: Optional threading.Event to check for cancellation during streaming. Also
             forwarded to the model so a provider can abort an in-flight request.
         agent_metadata: Metadata of the invoking agent, forwarded to the model.
+        structured_output_model: Output model this call must produce, forwarded to the model so the provider can
+            choose how to enforce it.
+        invocation_context: The request the call's usage adds to once the stream ends.
         **kwargs: Additional keyword arguments for future extensibility.
 
     Yields:
         The reason for stopping, the final message, and the usage metrics
     """
-    logger.debug("model=<%s> | streaming messages", model)
+    # Lazy: _model_proxy imports this module at load time.
+    from ..models._model_proxy import ModelProxy
 
-    messages = _normalize_messages(messages)
-    # Whitelist only role and content before sending to the model provider.
-    # This ensures metadata (and any future non-model fields) never leak to providers.
-    messages = [Message(role=msg["role"], content=msg["content"]) for msg in messages]
-    start_time = time.time()
-
-    chunks = model.stream(
+    async for event in ModelProxy(model).stream(
         messages,
-        tool_specs if tool_specs else None,
+        tool_specs,
         system_prompt,
         tool_choice=tool_choice,
         system_prompt_content=system_prompt_content,
         invocation_state=invocation_state,
         model_state=model_state,
+        dynamic_trailing_blocks=dynamic_trailing_blocks,
         cancel_signal=cancel_signal,
         agent_metadata=agent_metadata,
-        # Omitted when zero, so an ordinary call's arguments are unchanged.
-        **({"dynamic_trailing_blocks": dynamic_trailing_blocks} if dynamic_trailing_blocks else {}),
-    )
-
-    async for event in process_stream(chunks, start_time, cancel_signal):
+        structured_output_model=structured_output_model,
+        invocation_context=invocation_context,
+    ):
         yield event

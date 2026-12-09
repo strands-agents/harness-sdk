@@ -4,16 +4,20 @@ from __future__ import annotations
 
 import asyncio
 import builtins
+import copy
 from typing import TYPE_CHECKING, Any
 
 from ..types.exceptions import StorageError
-from .storage import _NamespacedStorage, _normalize_key, _normalize_prefix
+from .storage import _NAMESPACED, _normalize_key, _normalize_prefix
 
 if TYPE_CHECKING:
     from .search.types import SearchStrategy
     from .storage import StorageSearchResult
 
 _S3_PAGE_SIZE = 1000
+_MANAGED_PUT_OBJECT_PARAMS = frozenset({"Bucket", "Key", "Body", "ContentType"})
+# SSE-C objects can only be read back with the same key, which read() never sends.
+_UNSUPPORTED_PUT_OBJECT_PARAMS = frozenset({"SSECustomerAlgorithm", "SSECustomerKey", "SSECustomerKeyMD5"})
 
 
 class S3Storage:
@@ -40,6 +44,7 @@ class S3Storage:
         boto_session: Any = None,
         boto_client_config: Any = None,
         search_strategy: SearchStrategy[S3Storage] | None = None,
+        put_object_kwargs: dict[str, Any] | None = None,
     ) -> None:
         """Initialize S3 storage.
 
@@ -51,22 +56,62 @@ class S3Storage:
             boto_client_config: Botocore Config object for the S3 client.
             search_strategy: Optional search strategy. When set, ``write()``
                 automatically indexes entries and ``search()`` delegates to the
-                strategy instead of the default keyword scan.
+                strategy instead of the default keyword scan. Use
+                ``S3VectorSearchStrategy`` for natural-language search via S3
+                Vectors; ``delete()`` then removes the matching vector.
+            put_object_kwargs: Extra parameters passed to every S3 ``put_object`` call, using boto3's
+                names (e.g. ``{"ServerSideEncryption": "aws:kms", "SSEKMSKeyId": "..."}``). Applies to
+                writes only; read, list and delete requests are unchanged.
 
         Raises:
-            StorageError: If both region_name and boto_session are provided.
+            StorageError: If both region_name and boto_session are provided, or put_object_kwargs
+                sets Bucket, Key, Body, ContentType, or an SSE-C parameter.
         """
         if region_name is not None and boto_session is not None:
             raise StorageError("Cannot specify both region_name and boto_session")
+        managed = _MANAGED_PUT_OBJECT_PARAMS.intersection(put_object_kwargs or {})
+        if managed:
+            raise StorageError(f"put_object_kwargs cannot set {', '.join(sorted(managed))}; S3Storage manages them")
+        unsupported = _UNSUPPORTED_PUT_OBJECT_PARAMS.intersection(put_object_kwargs or {})
+        if unsupported:
+            raise StorageError(
+                f"put_object_kwargs cannot set {', '.join(sorted(unsupported))}; SSE-C objects could not be read back"
+            )
 
         self._bucket = bucket
-        normalized = _normalize_prefix(prefix)
+        normalized = _normalize_prefix(prefix).rstrip("/")
         self._prefix = f"{normalized}/" if normalized else ""
         self._region_name = region_name
         self._boto_session = boto_session
         self._boto_client_config = boto_client_config
         self._search_strategy = search_strategy
+        self._put_object_kwargs = dict(put_object_kwargs or {})
         self._client: Any = None
+        # Set on instances returned by namespace(), so they share the root instance's client.
+        self._root: S3Storage | None = None
+
+    @property
+    def region_name(self) -> str | None:
+        """The configured region: ``region_name``, else the ``boto_session``'s region.
+
+        ``None`` when neither sets one and boto3's standard region resolution applies.
+        """
+        if self._region_name is not None:
+            return self._region_name
+        if self._boto_session is not None:
+            region: str | None = self._boto_session.region_name
+            return region
+        return None
+
+    @property
+    def boto_session(self) -> Any:
+        """The configured ``boto_session``, or ``None`` when none was given."""
+        return self._boto_session
+
+    @property
+    def prefix(self) -> str:
+        """The normalized key prefix (ending in ``/``), or ``""`` when none was configured."""
+        return self._prefix
 
     async def write(self, key: str, data: bytes) -> None:
         """Store data as an S3 object.
@@ -76,14 +121,17 @@ class S3Storage:
             data: Raw bytes to persist.
 
         Raises:
-            StorageError: If the write fails.
+            StorageError: If the write fails, or the search strategy fails to index the value (the
+                object is stored in that case).
         """
         normalized = _normalize_key(key)
         client = self._get_client()
         object_key = f"{self._prefix}{normalized}"
 
         try:
-            await asyncio.to_thread(client.put_object, Bucket=self._bucket, Key=object_key, Body=data)
+            await asyncio.to_thread(
+                client.put_object, **self._put_object_kwargs, Bucket=self._bucket, Key=object_key, Body=data
+            )
         except Exception as error:
             raise StorageError(f"Failed to write '{key}' to S3") from error
 
@@ -127,7 +175,8 @@ class S3Storage:
             key: The key to delete.
 
         Raises:
-            StorageError: If the delete fails.
+            StorageError: If the delete fails, or removing the vector fails (the object is deleted
+                in that case).
         """
         normalized = _normalize_key(key)
         client = self._get_client()
@@ -137,6 +186,15 @@ class S3Storage:
             await asyncio.to_thread(client.delete_object, Bucket=self._bucket, Key=object_key)
         except Exception as error:
             raise StorageError(f"Failed to delete '{key}' from S3") from error
+
+        if self._search_strategy is not None:
+            from .search.s3_vector import S3VectorSearchStrategy
+
+            if isinstance(self._search_strategy, S3VectorSearchStrategy):
+                try:
+                    await self._search_strategy.remove(self, normalized)
+                except Exception as error:
+                    raise StorageError(f"Deleted '{key}' but removing its search index entry failed") from error
 
     async def list(self, query: str = "") -> builtins.list[str]:
         """List S3 objects matching the given prefix.
@@ -200,27 +258,52 @@ class S3Storage:
 
         Returns:
             All matches with relevance scores, ranked best-first.
+
+        Raises:
+            StorageError: If the search strategy fails.
         """
         if self._search_strategy is not None:
-            return await self._search_strategy.search(self, query)
+            try:
+                return await self._search_strategy.search(self, query)
+            except Exception as error:
+                raise StorageError(f"Failed to search S3 bucket '{self._bucket}'") from error
 
         from .search.keyword import KeywordSearchStrategy
 
         return await KeywordSearchStrategy().search(self, query)
 
-    def namespace(self, prefix: str) -> _NamespacedStorage:
-        """Return a view of this storage with all keys prefixed.
+    def namespace(self, prefix: str) -> S3Storage:
+        """Return an ``S3Storage`` scoped to ``prefix`` within this storage's bucket and prefix.
+
+        The scoped instance shares this instance's S3 client, search strategy and put_object_kwargs.
+        Unlike a generic ``_NamespacedStorage`` wrapper, its ``search()`` only
+        lists and reads objects under the prefix and scores keys without it,
+        rather than scanning the whole bucket.
+
+        The shared search strategy receives the scoped instance and keys relative
+        to the prefix. A strategy that keeps its own index must not key it by those
+        relative keys alone; see ``SearchStrategy.index``.
 
         Args:
             prefix: Prefix to prepend to all keys.
 
         Returns:
-            A namespaced storage view.
+            An ``S3Storage`` scoped to the prefix.
         """
-        return _NamespacedStorage(self, prefix)
+        normalized = _normalize_prefix(prefix).rstrip("/")
+        # Copy this instance rather than constructing a new one, so a subclass's overrides and
+        # attributes carry over to the scoped instance. The shallow copy keeps the bucket, client
+        # settings and search strategy; its client always comes from _root.
+        scoped = copy.copy(self)
+        scoped._prefix = f"{self._prefix}{normalized}/" if normalized else self._prefix
+        scoped._root = self._root or self
+        scoped._namespaced = _NAMESPACED  # type: ignore[attr-defined]
+        return scoped
 
     def _get_client(self) -> Any:
         """Lazily create and cache the S3 client."""
+        if self._root is not None:
+            return self._root._get_client()
         if self._client is not None:
             return self._client
 
