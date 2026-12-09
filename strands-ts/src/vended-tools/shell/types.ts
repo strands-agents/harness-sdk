@@ -27,14 +27,24 @@ export type ShellResultKeys = 'output_error' | 'stdout_stderr'
  * Extends {@link BashTimeoutError} so that callers who caught the previous error
  * type keep working; new code should catch this instead.
  */
-export class ShellTimeoutError<T extends ShellOutput | ShellStdioOutput = ShellOutput> extends BashTimeoutError {
-  /** Output captured before the command was killed, when the sandbox reported it. Keys follow `resultKeys`. */
-  readonly partial?: T
+export class ShellTimeoutError extends BashTimeoutError {
+  /**
+   * Output captured before the command was killed, when the sandbox reported it. Set when the tool returns
+   * `{ output, error, exit_code }` (the default `resultKeys`).
+   */
+  readonly partial?: ShellOutput
 
-  constructor(message: string, partial?: T) {
+  /**
+   * The captured output under the keys `{ stdout, stderr, exit_code }`. Set instead of `partial` when the tool
+   * was made with `resultKeys: 'stdout_stderr'`.
+   */
+  readonly partialStdio?: ShellStdioOutput
+
+  constructor(message: string, partial?: ShellOutput, partialStdio?: ShellStdioOutput) {
     super(message)
     this.name = 'ShellTimeoutError'
     if (partial) this.partial = partial
+    if (partialStdio) this.partialStdio = partialStdio
   }
 }
 
