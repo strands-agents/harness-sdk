@@ -2574,3 +2574,8 @@ def test_tool_concurrency_group_survives_method_binding():
     tru_group = Holder().grouped.concurrency_group
     exp_group = "filesystem"
     assert tru_group == exp_group
+
+
+def test_tool_concurrency_group_is_keyword_only():
+    with pytest.raises(TypeError):
+        strands.tool(None, "A grouped tool.", None, "grouped_tool", False, "filesystem")
