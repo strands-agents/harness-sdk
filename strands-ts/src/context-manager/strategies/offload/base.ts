@@ -379,7 +379,7 @@ function isSummary(block: ContentBlock): boolean {
  * Puts `blocks` at the start of message 1, or in a new assistant message there.
  *
  * A provider's summary goes first, as it must; a placeholder goes after any leading reasoning, which Anthropic
- * requires to open the last assistant message.
+ * requires to open the last assistant message. A pointer to a summary after the next user message no longer holds.
  */
 function prependToHead(messages: Message[], blocks: ContentBlock[]): void {
   const head = messages[1]!
@@ -387,12 +387,15 @@ function prependToHead(messages: Message[], blocks: ContentBlock[]): void {
     messages.splice(1, 0, new Message({ role: 'assistant', content: blocks }))
     return
   }
-  const lead = head.content.findIndex((block) => !(block instanceof ReasoningBlock))
-  const end = lead === -1 ? head.content.length : lead
+  const content = head.content.filter(
+    (block) => !(block instanceof TextBlock && block.text === SUMMARY_FOLLOWS_NEXT_USER_MESSAGE)
+  )
+  const lead = content.findIndex((block) => !(block instanceof ReasoningBlock))
+  const end = lead === -1 ? content.length : lead
   const provided = blocks.filter((block) => block instanceof SummaryBlock)
   const placeholders = blocks.filter((block) => !(block instanceof SummaryBlock))
   messages[1] = head.with({
-    content: [...provided, ...head.content.slice(0, end), ...placeholders, ...head.content.slice(end)],
+    content: [...provided, ...content.slice(0, end), ...placeholders, ...content.slice(end)],
   })
 }
 

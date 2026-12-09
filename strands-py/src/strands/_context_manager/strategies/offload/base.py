@@ -461,12 +461,12 @@ def _prepend_to_head(messages: Messages, blocks: list[ContentBlock]) -> None:
     """Put ``blocks`` at the start of message 1, or in a new assistant message there.
 
     A provider's summary goes first, as it must; a placeholder goes after any leading reasoning, which Anthropic
-    requires to open the last assistant message.
+    requires to open the last assistant message. A pointer to a summary after the next user message no longer holds.
     """
     if messages[1]["role"] != "assistant":
         messages.insert(1, new_message("assistant", blocks))
         return
-    content = messages[1]["content"]
+    content = [block for block in messages[1]["content"] if block.get("text") != SUMMARY_FOLLOWS_NEXT_USER_MESSAGE]
     lead = next((index for index, block in enumerate(content) if "reasoningContent" not in block), len(content))
     provided = [block for block in blocks if "summary" in block]
     placeholders = [block for block in blocks if "summary" not in block]

@@ -12,6 +12,7 @@ import pytest
 from strands._context_manager.message_trimming import collect_removable_with_pair, insert_marker, repair_alternation
 from strands._context_manager.placeholder import (
     REMOVED_MESSAGES,
+    SUMMARY_FOLLOWS_NEXT_USER_MESSAGE,
     format_dropped,
     format_dropped_messages,
     format_elided,
@@ -19,7 +20,7 @@ from strands._context_manager.placeholder import (
     offload_placeholder,
 )
 from strands._context_manager.strategies.offload import Offload
-from strands._context_manager.strategies.offload.base import EmergencyTruncateStrategy
+from strands._context_manager.strategies.offload.base import TURN_OPENER_KEY, EmergencyTruncateStrategy
 from strands._context_manager.strategies.offload.conditions import ParsedCondition, ResolvedConditions, parse_condition
 from strands._context_manager.strategies.offload.target import OffloadTargetMatcher
 from strands.hooks.events import MessageAddedEvent
@@ -820,7 +821,7 @@ class TestEmergencyTruncate:
     @pytest.mark.parametrize("provider", [False, True], ids=["client_side", "server_side"])
     @pytest.mark.asyncio
     async def test_keeps_a_summary_of_earlier_messages_first_in_message_1(self, provider):
-        """The summary is the oldest content after message 0, and a provider's summary must lead its message."""
+        """Guards the summary of earlier messages being kept, first in message 1 as a provider's must be (#5565)."""
         summary = self._summary(provider)
         messages = [_text("user", "task"), Message(role="assistant", content=[ContentBlock(text="a0"), summary])]
         messages += [*_conversation(8)[2:], _text("user", "now")]
@@ -833,7 +834,7 @@ class TestEmergencyTruncate:
     @pytest.mark.parametrize("provider", [False, True], ids=["client_side", "server_side"])
     @pytest.mark.asyncio
     async def test_drops_the_oldest_tool_results_across_passes_while_keeping_the_summary(self, provider):
-        """Only the summary is kept, so the tool results around it go in order rather than piling up beside it."""
+        """Guards the oldest tool results going in order around a kept summary (#5565)."""
         summary = self._summary(provider)
         messages = self._tool_loop(summary, 8)
 
@@ -856,6 +857,27 @@ class TestEmergencyTruncate:
 
         assert messages[1]["content"][:2] == [reasoning, summary]
         assert _result_texts(messages) == ["r"]
+
+    @pytest.mark.asyncio
+    async def test_drops_the_pointer_to_a_summary_moved_before_the_opener(self):
+        """The pointer says the summary follows the next user message, which no longer holds once it moves."""
+        summary = self._summary(False)
+        opener = _text("user", "now")
+        opener["metadata"] = {"custom": {TURN_OPENER_KEY: True}}
+        calls = self._tool_loop(summary, 6)[1:]
+        messages = [
+            _text("user", "task"),
+            Message(
+                role="assistant", content=[offload_placeholder("summarize", SUMMARY_FOLLOWS_NEXT_USER_MESSAGE, None)]
+            ),
+            opener,
+            *calls,
+        ]
+
+        assert await EmergencyTruncateStrategy().apply(_context(messages, 1.1, True)) is True
+
+        assert messages[1]["content"] == [summary]
+        assert messages[2] is opener
 
     @pytest.mark.asyncio
     async def test_drops_a_summarized_block(self):

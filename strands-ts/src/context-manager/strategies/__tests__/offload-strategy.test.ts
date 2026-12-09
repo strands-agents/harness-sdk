@@ -1,12 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import { Offload } from '../offload/index.js'
-import { EmergencyTruncateStrategy } from '../offload/base.js'
+import { EmergencyTruncateStrategy, TURN_OPENER_KEY } from '../offload/base.js'
 import {
   formatDroppedMessages,
   formatElided,
   formatSummarized,
   offloadPlaceholder,
   REMOVED_MESSAGES,
+  SUMMARY_FOLLOWS_NEXT_USER_MESSAGE,
 } from '../../placeholder.js'
 import { parseCondition, ResolvedConditions } from '../offload/conditions.js'
 import type { OffloadConditions, Percent } from '../offload/conditions.js'
@@ -1068,7 +1069,7 @@ describe('EmergencyTruncateStrategy', () => {
     ['client-side', false],
     ['server-side', true],
   ])('keeps a %s summary of earlier messages first in message 1', async (_name, provider) => {
-    // The summary is the oldest content after message 0, and a provider's summary must lead its message.
+    // Guards the summary of earlier messages being kept, first in message 1 as a provider's must be (#5565).
     const block = summary(provider)
     const messages = [
       text('user', 'task'),
@@ -1085,7 +1086,7 @@ describe('EmergencyTruncateStrategy', () => {
     ['client-side', false],
     ['server-side', true],
   ])('drops the oldest tool results across passes while keeping a %s summary', async (_name, provider) => {
-    // Only the summary is kept, so the tool results around it go in order rather than piling up beside it.
+    // Guards the oldest tool results going in order around a kept summary (#5565).
     const block = summary(provider)
     const messages = toolLoop(block, 8)
     for (let pass = 0; pass < 3; pass++) {
@@ -1111,6 +1112,28 @@ describe('EmergencyTruncateStrategy', () => {
     expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
     expect(messages[1]!.content.slice(0, 2)).toEqual([reasoning, block])
     expect(resultTexts(messages)).toEqual(['r'])
+  })
+
+  it('drops the pointer to a summary moved before the opener', async () => {
+    // The pointer says the summary follows the next user message, which no longer holds once it moves.
+    const block = summary(false)
+    const opener = new Message({
+      role: 'user',
+      content: [new TextBlock('now')],
+      metadata: { custom: { [TURN_OPENER_KEY]: true } },
+    })
+    const messages = [
+      text('user', 'task'),
+      new Message({
+        role: 'assistant',
+        content: [offloadPlaceholder('summarize', SUMMARY_FOLLOWS_NEXT_USER_MESSAGE, undefined)],
+      }),
+      opener,
+      ...toolLoop(block, 6).slice(1),
+    ]
+    expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
+    expect(messages[1]!.content).toEqual([block])
+    expect(messages[2]).toBe(opener)
   })
 
   it('drops a summarized block', async () => {
