@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import {
   Interrupt,
   InterruptError,
@@ -11,6 +11,11 @@ import { Message, TextBlock, ToolResultBlock, ToolUseBlock, UnknownBlock } from 
 import { logger } from '../logging/logger.js'
 import { SessionError } from '../errors.js'
 import { anyTrackingId } from '../__fixtures__/message-helpers.js'
+
+// A regressed prototype-key test would otherwise leak Object.prototype.response into every later test.
+afterEach(() => {
+  delete (Object.prototype as { response?: unknown }).response
+})
 
 const pendingToolExecution: PendingToolExecution = {
   assistantMessageData: {

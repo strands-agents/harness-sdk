@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Agent } from '../agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
@@ -20,6 +20,11 @@ import { SNAPSHOT_SCHEMA_VERSION } from '../../types/snapshot.js'
 import type { Snapshot } from '../../types/snapshot.js'
 import type { JSONValue } from '../../types/json.js'
 import type { Tool } from '../../tools/tool.js'
+
+// A regressed prototype-key test would otherwise leak Object.prototype.response into every later test.
+afterEach(() => {
+  delete (Object.prototype as { response?: unknown }).response
+})
 
 /** Access the agent's internal interrupt state for test assertions. */
 function getPendingToolExecution(agent: Agent): PendingToolExecution | undefined {

@@ -117,7 +117,7 @@ import { CancelledError, CheckpointError, StructuredOutputError } from '../error
 import { DefaultModelRetryStrategy } from '../retry/default-model-retry-strategy.js'
 import type { RetryStrategy } from '../retry/retry-strategy.js'
 import { warnOnDuplicateRetryStrategyTypes } from '../retry/retry-strategy.js'
-import { InterruptError, InterruptState } from '../interrupt.js'
+import { InterruptError, InterruptState, type Interrupt } from '../interrupt.js'
 import { discardInterruptedTurn } from '../multiagent/agent-tool-streamer.js'
 import { Checkpoint, type CheckpointPosition, type CheckpointResumeContent } from '../experimental/checkpoint.js'
 import { isInterruptResponseContent, type InterruptResponseContent } from '../types/interrupt.js'
@@ -1528,7 +1528,10 @@ export class Agent implements LocalAgent, InvokableAgent {
     continuationEvent?: AfterInvocationEvent
   ): AsyncGenerator<AgentStreamEvent, AgentResult, undefined> {
     // Snapshot so a gate that re-reads its response after next() still resolves even if a tool cycle called deactivate().
-    const interruptsSnapshot = Object.assign(Object.create(null), this._interruptState.interrupts)
+    const interruptsSnapshot: Record<string, Interrupt> = Object.assign(
+      Object.create(null),
+      this._interruptState.interrupts
+    )
     const context: AgentStreamContext = {
       agent: this,
       args,
