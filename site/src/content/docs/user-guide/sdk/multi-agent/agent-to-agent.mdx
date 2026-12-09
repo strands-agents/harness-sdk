@@ -560,7 +560,7 @@ agents whose tools raise interrupts from Python or TypeScript.
 </Tab>
 </Tabs>
 
-Each interrupt has a server-generated id, and an answer is bound to the id of the interrupt that raised it. The server advertises the pending interrupts on the `input-required` status message as a `DataPart`, alongside the human-readable `TextPart`:
+Each interrupt has a server-generated id, and an answer is bound to the id of the interrupt that raised it. The server advertises the pending interrupts on the `input-required` status message as a data part, alongside the human-readable text part:
 
 ```json
 {
@@ -579,7 +579,7 @@ Each interrupt has a server-generated id, and an answer is bound to the id of th
 
 Treat `interruptId` as opaque: send it back exactly as you received it and never parse or build it, because its format differs between SDKs. `reason` is whatever the tool passed to `interrupt()`, or `null` when it has none. A reason that is not JSON-encodable arrives as its string form instead: a non-finite number like `NaN`, a custom object in Python, or a `BigInt` in TypeScript.
 
-To answer, send a new message with the task's `taskId` and `contextId`, containing a `DataPart` that echoes the `interruptId` back with the response:
+To answer, send a new message with the task's `taskId` and `contextId`, containing a data part that echoes the `interruptId` back with the response:
 
 ```json
 {
@@ -593,7 +593,12 @@ To answer, send a new message with the task's `taskId` and `contextId`, containi
 }
 ```
 
-The `response` becomes the return value of the `interrupt()` call that paused the tool. It is any JSON value except `null`, which the server refuses. `false` and `0` are fine. Answer several interrupts in one message by sending one `DataPart` for each.
+The `response` becomes the return value of the `interrupt()` call that paused the tool. It is any JSON value except `null`, which the server refuses. `false` and `0` are fine. Answer several interrupts in one message by sending one data part for each.
+
+A2A data parts carry numbers as protobuf `Value`, which has no integer type: a whole-number
+float like `1.0` is indistinguishable from the int `1` on the wire, so the server normalizes any
+whole float back to an int before it reaches `response`. A non-whole float such as `1.5` is
+unaffected.
 
 Reading the ids off the status message and answering them:
 
@@ -601,20 +606,21 @@ Reading the ids off the status message and answering them:
 <Tab label="Python">
 
 ```python
-from a2a.types import DataPart, Part
+from a2a.helpers import new_data_part
+from google.protobuf.json_format import MessageToDict
 
 # The task parked in input-required; read the interrupts it is waiting on.
 pending = next(
-    part.root.data["interrupts"]
+    MessageToDict(part.data)["interrupts"]
     for part in task.status.message.parts
-    if isinstance(part.root, DataPart) and "interrupts" in part.root.data
+    if part.HasField("data") and "interrupts" in MessageToDict(part.data)
 )
 
 # Answer each one on the same taskId.
 answers = [
-    Part(root=DataPart(data={
+    new_data_part({
         "interruptResponse": {"interruptId": item["interruptId"], "response": {"approved": True}}
-    }))
+    })
     for item in pending
 ]
 ```
@@ -664,7 +670,7 @@ Not available in Rust yet.
 
 A task with a pending interrupt also rejects an ordinary conversational message, so answer the interrupt to continue. The pending interrupt lives on the agent serving the context: if the server evicts that context and the agent has no session manager, the interrupt is lost, and a later answer is refused as if nothing were pending.
 
-A `DataPart` without an `interruptResponse` key is unaffected and continues to reach the agent as structured data.
+A data part without an `interruptResponse` key is unaffected and continues to reach the agent as structured data.
 
 ### Server Configuration and Deployment
 
