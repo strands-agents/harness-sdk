@@ -2243,8 +2243,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _addStructuredOutputTool(tool: StructuredOutputTool): void {
     if (this._toolRegistry.get(STRUCTURED_OUTPUT_TOOL_NAME)) {
       throw new ToolValidationError(
-        `structuredOutputSchema adds a tool named '${STRUCTURED_OUTPUT_TOOL_NAME}', and the agent already has one; ` +
-          "rename the agent's tool"
+        `Structured output requires adding a tool named '${STRUCTURED_OUTPUT_TOOL_NAME}', but the agent already has one.`
       )
     }
     this._toolRegistry.add(tool)
