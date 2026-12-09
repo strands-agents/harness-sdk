@@ -1,5 +1,11 @@
 """This package provides classes for managing conversation history during agent execution.
 
+Deprecated: Every manager in this package will be removed in v2.0.0, along with the Agent's
+``conversation_manager`` parameter. Use the Agent's ``context_manager`` parameter and
+:mod:`strands.context_manager` instead. See the
+[migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+for migration steps.
+
 It includes:
 
 - ConversationManager: Abstract base class defining the conversation management interface
