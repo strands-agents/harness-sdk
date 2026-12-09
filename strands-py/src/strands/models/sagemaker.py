@@ -1,6 +1,7 @@
 """Amazon SageMaker model provider."""
 
 import asyncio
+import codecs
 import json
 import logging
 import os
@@ -150,10 +151,15 @@ def _parse_event_stream(body: Iterable[Any]) -> Iterator[dict[str, Any]]:
 
     Yields:
         One decoded JSON object per event.
+
+    Raises:
+        UnicodeDecodeError: If the stream is not valid UTF-8. A character cut off at the end of the
+            stream is reported once the stream ends, after the events before it are yielded.
     """
     buffer = ""
+    decoder = codecs.getincrementaldecoder("utf-8")()
     for part in body:
-        buffer += part["PayloadPart"]["Bytes"].decode("utf-8")
+        buffer += decoder.decode(part["PayloadPart"]["Bytes"])
         logger.debug("buffer=<%s> | accumulated payload part", buffer)
         while "\n" in buffer:
             line, rest = buffer.split("\n", 1)
@@ -183,6 +189,8 @@ def _parse_event_stream(body: Iterable[Any]) -> Iterator[dict[str, Any]]:
             continue
         buffer = ""
         yield parsed
+    # Raises UnicodeDecodeError if the stream ended mid-character.
+    decoder.decode(b"", final=True)
     if _strip_sse_framing(buffer) is not None:
         logger.warning("buffer=<%s> | stream ended with an undecoded partial event", buffer)
 
@@ -202,7 +210,9 @@ class SageMakerAIModel(OpenAIModel):
             top_p: Nucleus sampling parameter (optional)
             top_k: Top-k sampling parameter (optional)
             stop: List of stop sequences to use for the model (optional)
-            tool_results_as_user_messages: Convert tool result to user messages (optional)
+            tool_results_as_user_messages: Send tool results as user messages, for endpoints that reject the
+                tool role (optional). Each result becomes its own user message, so parallel tool calls produce
+                consecutive user messages.
             additional_args: Additional request parameters, as supported by https://bit.ly/djl-lmi-request-schema
         """
 
@@ -369,9 +379,10 @@ class SageMakerAIModel(OpenAIModel):
                 message.pop("content", None)
             if message.get("role") == "tool" and self.payload_config.get("tool_results_as_user_messages", False):
                 # Convert tool message to user message
-                tool_call_id = message.get("tool_call_id", "ABCDEF")
+                tool_call_id = message.pop("tool_call_id", "ABCDEF")
                 content = message.get("content", "")
-                message = {"role": "user", "content": f"Tool call ID '{tool_call_id}' returned: {content}"}
+                message["role"] = "user"
+                message["content"] = f"Tool call ID '{tool_call_id}' returned: {content}"
             # Cannot have both reasoning_text and text - if "text", content becomes an array of content["text"]
             for c in message.get("content", []):
                 if "text" in c:
@@ -561,6 +572,10 @@ class SageMakerAIModel(OpenAIModel):
                     yield self.format_chunk({"chunk_type": "content_start", "data_type": "text"})
                     yield self.format_chunk({"chunk_type": "content_stop", "data_type": "text"})
 
+                # Some endpoints finish a tool call with "stop" or no finish reason at all.
+                if tool_calls and finish_reason in ("", "stop"):
+                    finish_reason = "tool_calls"
+
                 # Message close
                 yield self.format_chunk({"chunk_type": "message_stop", "data": finish_reason})
 
@@ -613,7 +628,9 @@ class SageMakerAIModel(OpenAIModel):
                             {"chunk_type": "content_delta", "data_type": "tool", "data": ToolCall(**tool_call)}
                         )
                         yield self.format_chunk({"chunk_type": "content_stop", "data_type": "tool"})
-                    message_stop_reason = "tool_calls"
+                    # Keep "length" and "content_filter" so a cut-off tool call doesn't run
+                    if message_stop_reason in (None, "stop"):
+                        message_stop_reason = "tool_calls"
 
                 # Message close
                 yield self.format_chunk({"chunk_type": "message_stop", "data": message_stop_reason})

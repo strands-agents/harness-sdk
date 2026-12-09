@@ -27,11 +27,19 @@ interface NavConfigItem {
 }
 type NavConfigEntry = string | NavConfigItem
 
-interface NavbarLink {
+export interface NavLink {
+  /** Display label for the link */
   label: string
+  /** URL path or full URL for external links */
   href: string
-  basePath?: string
+  /** Paths used for active state and sidebar filtering. Defaults to href. */
+  basePath?: string | string[]
+  /** Exclude sidebar and pagination links owned by a more specific nav section. */
+  excludeNestedSections?: boolean
+  /** Set to true for external links (opens in new tab) */
   external?: boolean
+  /** Set to 'right' to push this link to the right side of the nav bar */
+  align?: 'right'
 }
 
 export interface GitHubLink {
@@ -65,13 +73,22 @@ export interface Product {
   slug: string
   /** Homepage card color key (--card-accent-* in fonts.css), e.g. "teal". */
   accent?: string
+  /** Product landing page used by marketing surfaces and product switchers. */
   href: string
+  /** Docs hub used to scope docs navigation when it differs from the landing page. */
+  docsHref?: string
+  /** Shorter description used in the desktop and mobile navigation menus. */
+  navDescription?: string
   description: string
+  /** Source repository URL, e.g. "https://github.com/strands-agents/shell". */
+  repository: string
+  /** Implementation languages, e.g. ["Rust"]. */
+  languages: string[]
   pages?: ProductLink[]
 }
 
 interface NavigationConfig {
-  navbar: NavbarLink[]
+  navbar: NavLink[]
   sidebar: NavConfigItem[]
   products?: Product[]
   github: {
@@ -165,16 +182,34 @@ function convertExternalDocsItem(productId: string, ctx: ConvertContext): Starli
   if (!navigation) return null
 
   const groups = navigation.groups
-    .map((group) => ({
-      label: group.label,
-      items: group.items
-        .filter((item) => contentExists(item.slug, ctx.contentDir))
-        .map((item) => ({ label: item.label, slug: item.slug })),
-    }))
+    .map((group) => {
+      const items = group.items
+        .map((item) => convertExternalDocsNavItem(item, ctx))
+        .filter((item): item is StarlightSidebarItem => item !== null)
+      return { label: group.label, items }
+    })
     .filter((group) => group.items.length > 0)
 
   if (groups.length === 0) return null
   return { label: navigation.label, items: groups }
+}
+
+function convertExternalDocsNavItem(
+  item: { label: string; slug?: string; items?: unknown },
+  ctx: ConvertContext
+): StarlightSidebarItem | null {
+  if ('slug' in item && typeof item.slug === 'string') {
+    if (!contentExists(item.slug, ctx.contentDir)) return null
+    return { label: item.label, slug: item.slug }
+  }
+  if (Array.isArray(item.items)) {
+    const children = item.items
+      .map((child) => convertExternalDocsNavItem(child as { label: string; slug?: string; items?: unknown }, ctx))
+      .filter((child): child is StarlightSidebarItem => child !== null)
+    if (children.length === 0) return null
+    return { label: item.label, items: children }
+  }
+  return null
 }
 
 /**
@@ -209,7 +244,7 @@ export function loadSidebarFromConfig(
 /**
  * Load navbar links from navigation.yml config
  */
-export function loadNavbarFromConfig(configPath: string): NavbarLink[] {
+export function loadNavbarFromConfig(configPath: string): NavLink[] {
   const config = loadNavigationConfig(configPath)
   return config.navbar || []
 }
