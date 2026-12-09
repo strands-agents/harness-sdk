@@ -253,6 +253,9 @@ class ContextManager(Plugin):
         When context_manager is set, the ContextManager owns all context reduction and the
         conversation manager is set to a no-op internally.
 
+        A user-provided conversation manager is deprecated, so this is where the notice is raised: the
+        parameter is the only place an explicit manager can be told apart from the internal default.
+
         Args:
             context_manager: The facade value.
             conversation_manager: User-provided conversation manager.
@@ -261,6 +264,16 @@ class ContextManager(Plugin):
             The resolved conversation manager.
         """
         from ..agent.conversation_manager import NullConversationManager, SlidingWindowConversationManager
+        from ..agent.conversation_manager.conversation_manager import _MIGRATION_GUIDE_URL
+
+        if conversation_manager is not None:
+            warnings.warn(
+                "The conversation_manager parameter is deprecated and will be removed in v2.0.0. "
+                "Use the context_manager parameter instead. "
+                f"See the migration guide: {_MIGRATION_GUIDE_URL}",
+                DeprecationWarning,
+                stacklevel=3,
+            )
 
         if context_manager is None:
             return conversation_manager if conversation_manager is not None else SlidingWindowConversationManager()

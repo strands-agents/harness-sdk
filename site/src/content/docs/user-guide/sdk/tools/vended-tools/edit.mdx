@@ -8,7 +8,7 @@ sourceLinks:
   - path: strands-rs/strands/src/vended_tools/edit.rs
 ---
 
-Lets your agent make surgical, in-place changes to a text file by replacing an exact, unique string (`old_str` must appear in the file exactly once).
+Lets your agent make surgical, in-place changes to a text file by replacing an exact, unique string (`old_str` must appear in the file exactly once). In Python and TypeScript, line breaks in `old_str` match LF or CRLF, and `new_str` is written with the matched line's ending.
 
 The `edit` tool pairs with the `read` and `write` vended tools and supersedes `file_editor`.
 

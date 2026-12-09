@@ -184,6 +184,44 @@ export class Archive {
     }
   }
 
+  /**
+   * The ids a message's archived blocks are keyed under: its tool result ids and its tracking id.
+   * Redaction rewrites the content these ids come from, so read them before redacting.
+   *
+   * @param message - The message about to be redacted
+   * @returns The owner ids
+   */
+  ownerIdsOf(message: Message): string[] {
+    const toolUseIds = message.content
+      .filter((block): block is ToolResultBlock => block instanceof ToolResultBlock)
+      .map((block) => block.toolUseId)
+    return [...toolUseIds, message.trackingId]
+  }
+
+  /**
+   * Replace the blocks archived under `ownerIds` with the message's redacted content.
+   * Best-effort: a storage failure is logged, not thrown, so the caller can still redact elsewhere.
+   *
+   * @param message - The redacted message
+   * @param ownerIds - Ids from {@link ownerIdsOf}, read before redaction
+   */
+  async redactMessage(message: Message, ownerIds: readonly string[]): Promise<void> {
+    for (const ownerId of ownerIds) {
+      await this._deleteOwnedBy(ownerId)
+    }
+    await this.storeMessage(message)
+  }
+
+  private async _deleteOwnedBy(ownerId: string): Promise<void> {
+    try {
+      for (const key of await this.keysOf(ownerId)) {
+        await this.delete(key)
+      }
+    } catch (error) {
+      logger.warn(`ownerId=<${ownerId}>, error=<${error}> | failed to delete archived blocks`)
+    }
+  }
+
   private _isSkipped(
     block: ContentBlock,
     message: Message,

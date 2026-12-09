@@ -9,7 +9,8 @@
 //! Everything is read through the agent's sandbox, so it works against a local, Docker or SSH
 //! sandbox. Discovery (the directory walk, platform and working directory) runs once per agent;
 //! only the date is recomputed each turn. `AGENTS.md` contents are injected verbatim: repo docs
-//! are trusted, the same files the agent's `read` tool already surfaces.
+//! are trusted, the same files the agent's `read` tool already surfaces. Only `<system-reminder>`
+//! tags in them are escaped, so the file cannot end the injected block early.
 
 use std::sync::Arc;
 
@@ -148,7 +149,10 @@ fn render(gathered: &Gathered, date: &str) -> String {
     }
     let mut sections = vec![format!("<environment>\n{}\n</environment>", env.join("\n"))];
     if let Some(agents_md) = gathered.agents_md.as_deref().filter(|text| !text.is_empty()) {
-        sections.push(format!("<AGENTS.md>\n{agents_md}\n</AGENTS.md>"));
+        let escaped = agents_md
+            .replace("<system-reminder>", "<\\system-reminder>")
+            .replace("</system-reminder>", "<\\/system-reminder>");
+        sections.push(format!("<AGENTS.md>\n{escaped}\n</AGENTS.md>"));
     }
     if !gathered.other_agents.is_empty() {
         sections.push(format!(

@@ -12,6 +12,7 @@ import {
   TextBlock,
   ToolUseBlock,
   ToolResultBlock,
+  JsonBlock,
   OffloadedBlock,
   ReasoningBlock,
   UnknownBlock,
@@ -20,6 +21,7 @@ import { ImageBlock, DocumentBlock } from '../../../types/media.js'
 import { CitationsBlock } from '../../../types/citations.js'
 import { StateStore } from '../../../state-store.js'
 import { logger } from '../../../logging/logger.js'
+import type { DocumentFormat } from '../../../mime.js'
 
 /**
  * Build a mock OpenAI client whose `responses.create` returns the given async generator.
@@ -93,6 +95,16 @@ describe("OpenAIModel (api: 'responses')", () => {
       vi.stubEnv('OPENAI_API_KEY', '')
       const client = {} as OpenAI
       expect(() => new OpenAIModel({ api: 'responses', client })).not.toThrow()
+    })
+
+    it.each([
+      { name: 'apiKey', options: { apiKey: 'sk-test' } },
+      { name: 'clientConfig', options: { clientConfig: { baseURL: 'https://example.com/v1' } } },
+    ])('throws when a provided client is combined with $name', ({ options }) => {
+      const client = {} as OpenAI
+      expect(() => new OpenAIModel({ api: 'responses', client, ...options })).toThrow(
+        "'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'."
+      )
     })
   })
 
@@ -465,6 +477,25 @@ describe("OpenAIModel (api: 'responses')", () => {
       expect(out.output).toBe('[ERROR] boom')
     })
 
+    it('serializes JSON tool result content into the output string', async () => {
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('x')] }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 't1',
+              status: 'success',
+              content: [new TextBlock('4'), new JsonBlock({ json: ['4'] })],
+            }),
+          ],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out).toEqual({ type: 'function_call_output', call_id: 't1', output: '4\n["4"]' })
+    })
+
     it('emits an array output with input_image when a tool result carries image bytes', async () => {
       const imageBytes = new Uint8Array([1, 2, 3, 4])
       const messages = [
@@ -489,6 +520,45 @@ describe("OpenAIModel (api: 'responses')", () => {
       expect(out.output).toEqual([
         { type: 'input_text', text: 'here is the image' },
         { type: 'input_image', image_url: expect.stringMatching(/^data:image\/png;base64,/) },
+      ])
+    })
+
+    it.each([
+      { name: 'omits detail when unset', detail: undefined, expDetail: {} },
+      { name: 'sends detail when set', detail: 'high' as const, expDetail: { detail: 'high' } },
+    ])('$name on tool result images', async ({ detail, expDetail }) => {
+      const image = new ImageBlock({
+        format: 'png',
+        source: { bytes: new TextEncoder().encode('image') },
+        ...(detail && { detail }),
+      })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 'c2', status: 'success', content: [image] })],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out).toStrictEqual({
+        type: 'function_call_output',
+        call_id: 'c2',
+        output: [{ type: 'input_image', image_url: 'data:image/png;base64,aW1hZ2U=', ...expDetail }],
+      })
+    })
+
+    it.each([
+      { name: 'omits detail when unset', detail: undefined, expDetail: {} },
+      { name: 'sends detail when set', detail: 'low' as const, expDetail: { detail: 'low' } },
+    ])('$name on user message images', async ({ detail, expDetail }) => {
+      const image = new ImageBlock({
+        format: 'jpeg',
+        source: { bytes: new TextEncoder().encode('image') },
+        ...(detail && { detail }),
+      })
+      const req = await runOnce({}, [new Message({ role: 'user', content: [image] })])
+      expect(req.input[0].content).toStrictEqual([
+        { type: 'input_image', image_url: 'data:image/jpeg;base64,aW1hZ2U=', ...expDetail },
       ])
     })
 
@@ -518,6 +588,79 @@ describe("OpenAIModel (api: 'responses')", () => {
         },
       ])
     })
+
+    it('appends the format extension to a bare document name in a tool result', async () => {
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('read')] }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'doc_tool',
+              status: 'success',
+              content: [new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: new Uint8Array([1]) } })],
+            }),
+          ],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      const out = req.input.find((i: any) => i.type === 'function_call_output')
+      expect(out.output).toEqual([
+        { type: 'input_file', file_data: 'data:application/pdf;base64,AQ==', filename: 'report.pdf' },
+      ])
+    })
+
+    it.each([
+      { name: 'report', format: 'pdf', expected: 'report.pdf' },
+      { name: 'report.pdf', format: 'pdf', expected: 'report.pdf' },
+      { name: 'REPORT.PDF', format: 'pdf', expected: 'REPORT.PDF' },
+      { name: 'notes.v2', format: 'txt', expected: 'notes.v2.txt' },
+      { name: 'report.pdf', format: 'txt', expected: 'report.pdf' },
+      { name: 'chart.png', format: 'pdf', expected: 'chart.png.pdf' },
+      { name: 'deck.pptx', format: 'txt', expected: 'deck.pptx' },
+    ] as const)('sends filename $expected for a user document named $name', async ({ name, format, expected }) => {
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new DocumentBlock({ name, format, source: { bytes: new Uint8Array([1, 2, 3]) } })],
+        }),
+      ]
+      const req = await runOnce({}, messages)
+      expect(req.input[0]).toEqual({
+        role: 'user',
+        content: [
+          {
+            type: 'input_file',
+            file_data: expect.stringMatching(/^data:[^;]+;base64,AQID$/),
+            filename: expected,
+          },
+        ],
+      })
+    })
+
+    it.each([
+      { name: 'script.py', format: 'x-python', expected: 'script.py' },
+      { name: 'notes.odt', format: 'vnd.oasis.opendocument.text', expected: 'notes.odt' },
+      { name: 'script', format: 'x-python', expected: 'script.x-python' },
+    ])(
+      'sends filename $expected for a document named $name with non-document format $format',
+      async ({ name, format, expected }) => {
+        const messages = [
+          new Message({
+            role: 'user',
+            content: [
+              new DocumentBlock({
+                name,
+                format: format as DocumentFormat,
+                source: { bytes: new Uint8Array([1, 2, 3]) },
+              }),
+            ],
+          }),
+        ]
+        const req = await runOnce({}, messages)
+        expect(req.input[0].content[0].filename).toBe(expected)
+      }
+    )
 
     it('keeps tool result output as a plain string when only text is present', async () => {
       const messages = [

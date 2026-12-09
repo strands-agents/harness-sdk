@@ -121,7 +121,11 @@ what to do next. Read it from
   application-initiated stop. The incomplete assembled model message is omitted from the result and history. Streamed
   deltas already delivered to your consumer remain visible.
 - <Syntax py="content_filtered" ts="contentFiltered" rs="StopReason::ContentFiltered" /> or
-  <Syntax py="guardrail_intervened" ts="guardrailIntervened" rs="StopReason::GuardrailIntervened" />: apply your
+  <Syntax py="refusal" ts="refusal" rs="StopReason::Refusal" />: a safety filter stopped the model response. Apply
+  your application's policy rather than retrying blindly. The partial model message stays in
+  <Syntax py="result.message" ts="result.lastMessage" rs="result.last_message()" />. History stores a placeholder
+  message with the same tracking ID instead, so later requests do not send the partial output again.
+- <Syntax py="guardrail_intervened" ts="guardrailIntervened" rs="StopReason::GuardrailIntervened" />: apply your
   application's policy rather than retrying blindly.
 - <Syntax py="interrupt" ts="interrupt" rs="StopReason::Interrupt" />: collect the requested human input and resume the
   agent. See [Interrupts](../interrupts.md).
@@ -285,7 +289,7 @@ Two mechanisms give you more control:
 ### Handle a truncated model response
 
 When a single model response exceeds the provider's per-call output cap, the
-loop cannot continue from a partial message. This is distinct from the graceful
+loop stops. This is distinct from the graceful
 `limit_*` stop reasons: the loop raises
 <Syntax py="MaxTokensReachedException" ts="MaxTokensError" rs="MaxTokensError" /> rather than returning a result.
 
@@ -300,10 +304,10 @@ same agent again to continue from that history.
   </Tab>
   <Tab label="TypeScript">
 
-The raised `MaxTokensError` exposes the incomplete message through
-`partialMessage`, but the SDK does not add it to conversation history.
-Inspect it for diagnostics, then reduce the input, raise the provider's output
-cap, or start a smaller follow-up task.
+The SDK adds the truncated message to conversation history, with its tool uses
+replaced by text, before raising `MaxTokensError`. Invoke the same agent again
+to continue, or reduce the input, raise the provider's output cap, or split the
+task into smaller steps. The raw response stays available on `partialMessage`.
 
   </Tab>
   <Tab label="Rust">

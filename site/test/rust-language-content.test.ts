@@ -239,7 +239,7 @@ describe('Rust documentation language coverage', () => {
   })
 
   it('preserves the stored language on a language-specific route without a counterpart', () => {
-    const pathname = '/docs/user-guide/sdk/deploy/deploy_to_bedrock_agentcore/python/'
+    const pathname = '/docs/user-guide/sdk/deploy/deploy_to_docker/python/'
     const html = readFileSync(new URL(`../dist${pathname}index.html`, import.meta.url), 'utf8')
     const dom = new JSDOM(html, {
       runScripts: 'outside-only',
