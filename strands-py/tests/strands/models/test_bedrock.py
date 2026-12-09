@@ -7917,18 +7917,32 @@ def test_format_request_auto_system_prompt_ttl_string_sets_the_section_duration(
     assert tru_request["system"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
-def test_format_request_rejects_a_system_prompt_ttl_longer_than_the_cache_tools_ttl(
-    bedrock_client, messages, tool_spec
-):
-    """Two TTLs set by the caller that put a longer one after a shorter one cannot be sent."""
-    model = BedrockModel(
-        model_id="global.anthropic.claude-sonnet-4-6",
-        cache_config=CacheConfig(strategy="auto", ttl="5m", system_prompt_ttl="1h"),
-        cache_tools=CacheToolsConfig(ttl="5m"),
-    )
+def test_init_rejects_a_system_prompt_ttl_longer_than_the_cache_tools_ttl(bedrock_client):
+    """CacheConfig cannot see the model-level cache_tools, so the model checks the order when it is configured."""
+    _ = bedrock_client
+    with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.system_prompt_ttl=<1h>"):
+        BedrockModel(
+            model_id="global.anthropic.claude-sonnet-4-6",
+            cache_config=CacheConfig(strategy="auto", ttl="5m", system_prompt_ttl="1h"),
+            cache_tools=CacheToolsConfig(ttl="5m"),
+        )
 
-    with pytest.raises(ValueError, match="tools_ttl=<5m> is shorter than cache_config.system_prompt_ttl=<1h>"):
-        model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
+
+def test_update_config_rejects_a_cache_config_out_of_order_with_cache_tools_and_keeps_the_config(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_tools=CacheToolsConfig(ttl="5m"))
+
+    with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+        model.update_config(cache_config=CacheConfig(messages_ttl="1h"))
+
+    assert "cache_config" not in model.get_config()
+
+
+def test_section_ttls_are_the_provider_default_without_a_cache_config(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_tools="default")
+
+    assert model._section_ttls() == (None, None, None)
 
 
 def test_nova_model_converts_json_to_text_in_tool_result(bedrock_client):

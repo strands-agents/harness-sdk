@@ -142,12 +142,13 @@ describe('cacheConfig portability across providers', () => {
     expect(vercelAnthropic).toStrictEqual(expected)
   })
 
-  it('rejects ttls set on two sections that put a longer one after a shorter one', async () => {
+  it('rejects ttls set on two sections that put a longer one after a shorter one, at configuration', async () => {
     const cacheConfig = { toolsTTL: '5m', messagesTTL: '1h' }
     const error = 'cacheConfig.toolsTTL=<5m> is shorter than cacheConfig.messagesTTL=<1h>'
 
     expect(() => new BedrockModel({ cacheConfig })).toThrow(error)
     expect(() => new AnthropicModel({ apiKey: 'test', cacheConfig })).toThrow(error)
+    // VercelModel throws in its constructor, which this helper calls before streaming.
     await expect(vercelAnthropicSections(cacheConfig)).rejects.toThrow(error)
   })
 })

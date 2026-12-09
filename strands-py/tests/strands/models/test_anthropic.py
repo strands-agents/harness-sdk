@@ -2313,6 +2313,24 @@ class TestPromptCaching:
 
         assert [cache_control.get("ttl") for _, _, cache_control in breakpoints] == ["1h", "1h", "1h"]
 
+    def test_init_rejects_a_cache_tools_ttl_shorter_than_messages_ttl(self):
+        """CacheConfig cannot see the model-level cache_tools, so the model checks the order when it is configured."""
+        with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+            AnthropicModel(
+                model_id="claude-sonnet-4-6",
+                max_tokens=64,
+                cache_config=CacheConfig(messages_ttl="1h"),
+                cache_tools=CacheToolsConfig(ttl="5m"),
+            )
+
+    def test_update_config_rejects_a_cache_tools_ttl_shorter_than_messages_ttl(self, model):
+        model.update_config(cache_config=CacheConfig(messages_ttl="1h"))
+
+        with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+            model.update_config(cache_tools=CacheToolsConfig(ttl="5m"))
+
+        assert "cache_tools" not in model.get_config()
+
     def test_tools_ttl_string_sets_the_section_duration(self, model, messages, tool_specs):
         """A tools_ttl string sets the tools section's own duration rather than deriving from the shared ttl."""
         model.update_config(cache_config=CacheConfig(strategy="auto", ttl="1h", tools_ttl="5m"))

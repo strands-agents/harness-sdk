@@ -151,6 +151,7 @@ export class VercelModel extends Model<VercelModelConfig> {
   constructor(options: VercelModelOptions) {
     super()
     const { provider, modelId, maxTokens, ...callSettings } = options
+    validateCacheOrder(provider.provider, callSettings.cacheConfig)
     this._provider = provider
     this._config = {
       modelId: modelId ?? provider.modelId,
@@ -186,6 +187,7 @@ export class VercelModel extends Model<VercelModelConfig> {
   }
 
   updateConfig(config: VercelModelConfig): void {
+    validateCacheOrder(this._provider.provider, config.cacheConfig)
     this._config = { ...this._config, ...config }
   }
 
@@ -417,8 +419,7 @@ function applyBedrockCache(
     )
   }
 
-  // With no tools checkpoint here, toolsTTL takes no part in the TTL order.
-  const sections = resolveCacheSections({ ...cacheConfig, toolsTTL: false })
+  const sections = bedrockCacheSections(cacheConfig)
   const systemPrompt = bedrockCacheSection(sections.systemPromptTTL, modelId)
   if (systemPrompt.enabled) {
     const system = callOptions.prompt.find((message) => message.role === 'system')
@@ -434,6 +435,33 @@ function applyBedrockCache(
     )
     if (part) setBedrockCachePoint(part, messages.ttl)
   }
+}
+
+/**
+ * Resolves the cache sections for the amazon-bedrock adapter. It takes no tools checkpoint, so `toolsTTL` takes no
+ * part in the TTL order.
+ *
+ * @param cacheConfig - The caller's cache configuration
+ * @internal
+ */
+function bedrockCacheSections(cacheConfig: CacheConfig): ReturnType<typeof resolveCacheSections> {
+  return resolveCacheSections({ ...cacheConfig, toolsTTL: false })
+}
+
+/**
+ * Throws when `cacheConfig` puts a longer TTL after a shorter one on a provider that reads its cache checkpoints in
+ * order, so the conflict surfaces when the model is configured rather than on every request. OpenAI cache lifetimes
+ * have no such order.
+ *
+ * @param provider - The ai-sdk provider name
+ * @param cacheConfig - The caller's cache configuration
+ * @internal
+ */
+function validateCacheOrder(provider: string, cacheConfig: CacheConfig | undefined): void {
+  if (!cacheConfig) return
+  const family = provider.split('.')[0]
+  if (family === 'anthropic') resolveCacheSections(cacheConfig)
+  else if (family === 'amazon-bedrock') bedrockCacheSections(cacheConfig)
 }
 
 /**

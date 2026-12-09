@@ -59,8 +59,14 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
         ValueError: When TTLs set on two sections put a longer one after a shorter one.
     """
     tools_ttl = cache_config.tools_ttl
+    from_cache_tools = tools_ttl is None and bool(cache_tools)
     if tools_ttl is None and cache_tools:
         tools_ttl = (None if isinstance(cache_tools, str) else cache_tools.ttl) or True
+    # The setting a caller wrote, so an error names the field they can change.
+    fields = (
+        "cache_tools" if from_cache_tools else "cache_config.tools_ttl",
+        *(f"cache_config.{n}" for n in _SECTIONS[1:]),
+    )
     values = (tools_ttl, cache_config.system_prompt_ttl, cache_config.messages_ttl)
     enabled = (tools_ttl not in (None, False), values[1] is not False, values[2] is not False)
     # An empty string is no TTL of the section's own, so it inherits like an unset one.
@@ -73,9 +79,8 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
         earlier = next((index for index, rank in ranked[:position] if rank < later_rank), None)
         if earlier is not None:
             raise ValueError(
-                f"cache_config.{_SECTIONS[earlier]}=<{ttls[earlier]}> is shorter than"
-                f" cache_config.{_SECTIONS[later]}=<{ttls[later]}> | cache checkpoints are read as tools, system"
-                " prompt, messages, and a longer ttl may not follow a shorter one"
+                f"{fields[earlier]}=<{ttls[earlier]}> is shorter than {fields[later]}=<{ttls[later]}> | cache"
+                " checkpoints are read as tools, system prompt, messages, and a longer ttl may not follow a shorter one"
             )
 
     for index, rank in enumerate(ranks):
@@ -100,6 +105,21 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
             ttls[index] = ttls[cap]
 
     return SectionTTLs(*ttls)
+
+
+def check_section_ttls(config: Mapping[str, Any]) -> None:
+    """Raise when a model config's ``cache_config`` and deprecated ``cache_tools`` put TTLs out of order.
+
+    ``CacheConfig`` checks its own fields when it is built, but cannot see a model-level ``cache_tools``.
+
+    Args:
+        config: The model config, with any pending update merged in.
+
+    Raises:
+        ValueError: When TTLs set on two sections put a longer one after a shorter one.
+    """
+    if (cache_config := config.get("cache_config")) is not None:
+        section_ttls(cache_config, config.get("cache_tools"))
 
 
 def cache_point(ttl: str | None) -> CachePoint:

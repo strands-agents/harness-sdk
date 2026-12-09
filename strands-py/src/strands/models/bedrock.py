@@ -42,7 +42,14 @@ from ..types.exceptions import (
 )
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolSpec
-from ._cache_points import MAX_CACHE_POINTS, SectionTTLs, cache_point, section_ttls, step_back_over_documents
+from ._cache_points import (
+    MAX_CACHE_POINTS,
+    SectionTTLs,
+    cache_point,
+    check_section_ttls,
+    section_ttls,
+    step_back_over_documents,
+)
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._native_output import (
@@ -652,6 +659,7 @@ class BedrockModel(Model):
         guardrail_version = model_config.get("guardrail_version", self.config.get("guardrail_version"))
         if bool(guardrail_id) != bool(guardrail_version):
             raise ValueError("guardrail_id and guardrail_version must be set together")
+        check_section_ttls({**self.config, **model_config})
 
         self.config.update(model_config)
 

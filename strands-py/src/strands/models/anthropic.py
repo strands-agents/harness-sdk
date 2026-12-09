@@ -35,7 +35,7 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
-from ._cache_points import SectionTTLs, cache_control, section_ttls
+from ._cache_points import SectionTTLs, cache_control, check_section_ttls, section_ttls
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
@@ -323,6 +323,7 @@ class AnthropicModel(Model):
 
         validate_config_keys(model_config, self.AnthropicConfig)
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
+        check_section_ttls(model_config)
         self.config = AnthropicModel.AnthropicConfig(**model_config)
         self._resolve_max_tokens(self.config)
 
@@ -351,6 +352,7 @@ class AnthropicModel(Model):
             self._validate_anthropic_tools(model_config["anthropic_tools"])
 
         self._resolve_max_tokens(cast(AnthropicModel.AnthropicConfig, {**self.config, **model_config}))
+        check_section_ttls({**self.config, **model_config})
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         self.config.update(model_config)
 

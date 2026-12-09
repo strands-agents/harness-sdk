@@ -87,7 +87,7 @@ def test_cache_config_rejects_a_longer_ttl_set_after_a_shorter_one(config, exp_m
 
 
 def test_section_ttls_rejects_a_deprecated_cache_tools_ttl_shorter_than_a_later_one():
-    with pytest.raises(ValueError, match="cache_config.tools_ttl=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+    with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
         section_ttls(CacheConfig(messages_ttl="1h"), CacheToolsConfig(type="default", ttl="5m"))
 
 
