@@ -217,6 +217,41 @@ def _nova_cache_point_positions(
     return positions
 
 
+def _strip_blank_json_keys(value: Any) -> Any:
+    """Drop empty/whitespace-only object keys (recursively) for Bedrock Converse.
+
+    Bedrock rejects toolUse.input and toolResult json objects that contain blank keys
+    at any depth with a ValidationException. Models can emit such keys; a @tool with a
+    Pydantic input model ignores them, so the tool may succeed while a later
+    replay of the same history fails.
+
+    A key is blank when ``str.strip()`` leaves nothing. That also drops keys made only
+    of a few characters Bedrock accepts, such as U+00A0, which is simpler than tracking
+    Bedrock's undocumented set of rejected characters.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _strip_blank_json_keys(child)
+            for key, child in value.items()
+            if isinstance(key, str) and key.strip() != ""
+        }
+    if isinstance(value, list):
+        return [_strip_blank_json_keys(child) for child in value]
+    return value
+
+
+def _normalize_bedrock_tool_input(tool_input: Any) -> dict[str, Any]:
+    """Normalize toolUse.input before sending it to Bedrock Converse.
+
+    Non-dict inputs become ``{}`` (see #4625). Dict inputs also have blank keys
+    stripped, since Bedrock rejects them (#5667).
+    """
+    if not isinstance(tool_input, dict):
+        return {}
+    stripped: dict[str, Any] = _strip_blank_json_keys(tool_input)
+    return stripped
+
+
 def _clear_skip_count_tokens_cache() -> None:
     """Clear the cache of model IDs for which CountTokens API calls should be skipped."""
     _SKIP_COUNT_TOKENS_MODELS.clear()
@@ -870,6 +905,9 @@ class BedrockModel(Model):
         Returns:
             The blocks, with a cache point replaced rather than mutated since the caller owns the block.
         """
+        if not system_blocks:
+            return system_blocks
+
         ttl: str | None = None
         cache_config = self.config.get("cache_config")
         caching = cache_config is not None and self._cache_strategy == "anthropic"
@@ -1638,7 +1676,7 @@ class BedrockModel(Model):
                         formatted_content.append({"text": json.dumps(tool_result_content["json"])})
                     else:
                         # Handle json field since not in ContentBlock but valid in ToolResultContent
-                        formatted_content.append({"json": tool_result_content["json"]})
+                        formatted_content.append({"json": _strip_blank_json_keys(tool_result_content["json"])})
                 else:
                     formatted_message_content = self._format_request_message_content(
                         cast(ContentBlock, tool_result_content)
@@ -1658,10 +1696,9 @@ class BedrockModel(Model):
         # https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolUseBlock.html
         if "toolUse" in content:
             tool_use = content["toolUse"]
-            tool_input = tool_use.get("input")
             return {
                 "toolUse": {
-                    "input": tool_input if isinstance(tool_input, dict) else {},
+                    "input": _normalize_bedrock_tool_input(tool_use.get("input")),
                     "name": tool_use["name"],
                     "toolUseId": tool_use["toolUseId"],
                 }

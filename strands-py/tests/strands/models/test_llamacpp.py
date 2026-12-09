@@ -1217,3 +1217,25 @@ def test_format_request_logs_skipped_blocks_once_per_request(caplog):
     messages_logged = [record.getMessage() for record in caplog.records]
     assert len(messages_logged) == 1
     assert "count=<3> | Location sources are not supported by llama.cpp" in messages_logged[0]
+
+
+def test_format_request_skips_reasoning_content() -> None:
+    """Test that reasoningContent blocks from other providers are silently skipped."""
+    model = LlamaCppModel()
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"text": "Hello"},
+                {"reasoningContent": {"reasoningText": {"text": "Let me think...", "signature": "sig"}}},
+            ],
+        },
+    ]
+
+    # Should not raise — reasoningContent is silently dropped
+    request = model._format_request(messages)
+    # Only the text block should appear in the formatted request
+    user_messages = [m for m in request["messages"] if m["role"] == "user"]
+    assert len(user_messages) == 1
+    assert user_messages[0]["content"] == [{"type": "text", "text": "Hello"}]

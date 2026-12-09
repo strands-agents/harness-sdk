@@ -535,6 +535,8 @@ export class Tracer {
         ...(this._loopSpan && { parentSpan: this._loopSpan }),
       })
 
+      if (!span.isRecording()) return span
+
       if (this._useLatestConventions) {
         // The execute_tool span convention records tool inputs in the dedicated
         // gen_ai.tool.call.arguments span attribute (Opt-In), which spec-compliant
@@ -1167,6 +1169,8 @@ export class Tracer {
    * - Stable: Separate events per message (gen_ai.user.message, gen_ai.assistant.message, etc.)
    */
   private _addEventMessages(span: Span, messages: Message[]): void {
+    if (!span.isRecording()) return
+
     try {
       if (!Array.isArray(messages)) return
 
@@ -1359,7 +1363,7 @@ export class Tracer {
    * @param systemPrompt - The system prompt provided to the model
    */
   private _addSystemPromptEvent(span: Span, systemPrompt?: SystemPrompt): void {
-    if (systemPrompt === undefined) return
+    if (!span.isRecording() || systemPrompt === undefined) return
 
     if (this._useLatestConventions) {
       const parts = Tracer._mapSystemPromptToOtelParts(systemPrompt)
