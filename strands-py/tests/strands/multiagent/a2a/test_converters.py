@@ -160,7 +160,7 @@ def test_convert_an_offloaded_block_to_the_text_the_model_receives():
 
     parts = convert_content_blocks_to_parts(content_blocks)
 
-    assert [part.root for part in parts] == [TextPart(kind="text", text="[Dropped: ~1,200 tokens] [ref: tu-1]")]
+    assert parts == [Part(text="[Dropped: ~1,200 tokens] [ref: tu-1]")]
 
 
 def test_convert_task_artifact_update_event():
