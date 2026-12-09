@@ -308,7 +308,7 @@ def test_register_tool_raises_and_keeps_existing_tool_with_same_name(dynamic):
     registry.register_tool(user_tool)
     exp_registries = (dict(registry.registry), dict(registry.dynamic_tools))
 
-    with pytest.raises(ValueError, match="already exists"):
+    with pytest.raises(ValueError, match="Structured output requires adding a tool named 'SampleModel'"):
         context.register_tool(registry)
     context.cleanup(registry)
 
