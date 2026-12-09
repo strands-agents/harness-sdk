@@ -84,17 +84,21 @@ describe('namespace', () => {
 })
 
 describe('namespace key validation', () => {
-  const wrapWithoutNamespace = (base: InMemoryStorage): Storage => ({
-    write: (key, data) => base.write(key, data),
-    read: (key) => base.read(key),
-    delete: (key) => base.delete(key),
-    list: (query) => base.list(query),
-  })
+  // Custom Storage without namespace() that stores keys verbatim, so only the view validates them.
+  const mapStorage = (entries: [string, Uint8Array][] = []): Storage & { data: Map<string, Uint8Array> } => {
+    const data = new Map(entries)
+    return {
+      data,
+      write: async (key, value) => void data.set(key, value),
+      read: async (key) => data.get(key) ?? null,
+      delete: async (key) => void data.delete(key),
+      list: async (query) => [...data.keys()].filter((key) => key.startsWith(query)).sort(),
+    }
+  }
 
   it.each(['', '/', '///'])('rejects empty key %j on read, write, and delete without touching parent', async (key) => {
-    const base = new InMemoryStorage()
-    await base.write('prefix', new Uint8Array([1]))
-    const view = resolveNamespace(wrapWithoutNamespace(base), 'prefix')
+    const base = mapStorage([['prefix', new Uint8Array([1])]])
+    const view = resolveNamespace(base, 'prefix')
 
     await expect(view.read(key)).rejects.toThrow(StorageError)
     await expect(view.read(key)).rejects.toThrow('Storage key must not be empty')
@@ -103,21 +107,25 @@ describe('namespace key validation', () => {
     await expect(view.delete(key)).rejects.toThrow(StorageError)
     await expect(view.delete(key)).rejects.toThrow('Storage key must not be empty')
 
-    expect(await base.read('prefix')).toEqual(new Uint8Array([1]))
+    expect([...base.data]).toEqual([['prefix', new Uint8Array([1])]])
   })
 
   it('supports valid keys, empty list prefix, and nested namespaces on custom storage', async () => {
-    const base = new InMemoryStorage()
-    await base.write('prefix', new Uint8Array([1]))
-    await base.write('prefix/sub', new Uint8Array([2]))
-    const view = resolveNamespace(wrapWithoutNamespace(base), 'prefix')
+    const base = mapStorage([
+      ['prefix', new Uint8Array([1])],
+      ['prefix/sub', new Uint8Array([2])],
+    ])
+    const view = resolveNamespace(base, 'prefix')
 
     await view.write('child', new Uint8Array([3]))
     expect(await view.read('child')).toEqual(new Uint8Array([3]))
     expect(await view.list('')).toEqual(['child', 'sub'])
-    expect(await view.list('/')).toEqual(['child', 'sub'])
     await view.delete('child')
     expect(await view.read('child')).toBeNull()
+
+    await view.write('a//b/', new Uint8Array([4]))
+    expect(base.data.get('prefix/a//b/')).toEqual(new Uint8Array([4]))
+    base.data.delete('prefix/a//b/')
 
     const nested = view.namespace!('sub')
     for (const key of ['', '/', '///']) {
@@ -126,18 +134,6 @@ describe('namespace key validation', () => {
       await expect(nested.delete(key)).rejects.toThrow('Storage key must not be empty')
     }
 
-    expect(await base.read('prefix')).toEqual(new Uint8Array([1]))
-    expect(await base.read('prefix/sub')).toEqual(new Uint8Array([2]))
-  })
-
-  it('rejects traversal and backslash keys', async () => {
-    const base = new InMemoryStorage()
-    const view = namespace(wrapWithoutNamespace(base), 'prefix')
-
-    await expect(view.read('../secret')).rejects.toThrow(StorageError)
-    await expect(view.write('../secret', new Uint8Array([1]))).rejects.toThrow(StorageError)
-    await expect(view.delete('../secret')).rejects.toThrow(StorageError)
-    await expect(view.list('../')).rejects.toThrow(StorageError)
-    await expect(view.read('a\\b')).rejects.toThrow(StorageError)
+    expect([...base.data.keys()]).toEqual(['prefix', 'prefix/sub'])
   })
 })

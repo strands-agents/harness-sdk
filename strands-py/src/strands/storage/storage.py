@@ -214,21 +214,27 @@ class _NamespacedStorage:
         if getattr(storage, "_ephemeral", None) is _EPHEMERAL:
             self._ephemeral = _EPHEMERAL
 
+    def _full_key(self, key: str) -> str:
+        """Prefix key, rejecting a key with no segments since it would address the namespace itself."""
+        if not key.strip("/"):
+            raise StorageError("Storage key must not be empty")
+        return f"{self._prefix}{key}"
+
     async def write(self, key: str, data: bytes) -> None:
         """Store data under the prefixed key."""
-        await self._storage.write(f"{self._prefix}{_normalize_key(key)}", data)
+        await self._storage.write(self._full_key(key), data)
 
     async def read(self, key: str) -> bytes | None:
         """Read from the prefixed key."""
-        return await self._storage.read(f"{self._prefix}{_normalize_key(key)}")
+        return await self._storage.read(self._full_key(key))
 
     async def delete(self, key: str) -> None:
         """Delete the prefixed key."""
-        await self._storage.delete(f"{self._prefix}{_normalize_key(key)}")
+        await self._storage.delete(self._full_key(key))
 
     async def list(self, query: str = "") -> builtins.list[str]:
         """List keys under the prefix, stripping it from results."""
-        keys = await self._storage.list(f"{self._prefix}{_normalize_prefix(query)}")
+        keys = await self._storage.list(f"{self._prefix}{query}")
         return [key[len(self._prefix) :] for key in keys]
 
     async def search(self, query: str) -> builtins.list[StorageSearchResult]:

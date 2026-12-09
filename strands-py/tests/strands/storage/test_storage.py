@@ -194,9 +194,11 @@ class TestNamespacedStorage:
         await view.write("child", b"value")
         assert await view.read("child") == b"value"
         assert await view.list("") == ["child", "sub"]
-        assert await view.list("/") == ["child", "sub"]
         await view.delete("child")
         assert await view.read("child") is None
+
+        await view.write("a//b/", b"verbatim")
+        assert backend.data.pop("prefix/a//b/") == b"verbatim"
 
         nested = view.namespace("sub")
         for empty_key in ("", "/", "///"):
@@ -208,21 +210,6 @@ class TestNamespacedStorage:
                 await nested.delete(empty_key)
 
         assert backend.data == {"prefix": b"parent", "prefix/sub": b"sub-parent"}
-
-    @pytest.mark.asyncio
-    async def test_rejects_traversal_and_backslash_keys(self):
-        view = _NamespacedStorage(_DictStorage(), "prefix")
-
-        with pytest.raises(StorageError, match="path segments are not allowed"):
-            await view.read("../secret")
-        with pytest.raises(StorageError, match="path segments are not allowed"):
-            await view.write("../secret", b"x")
-        with pytest.raises(StorageError, match="path segments are not allowed"):
-            await view.delete("../secret")
-        with pytest.raises(StorageError, match="path segments are not allowed"):
-            await view.list("../")
-        with pytest.raises(StorageError, match="backslashes are not allowed"):
-            await view.read("a\\b")
 
 
 class TestStorageProtocol:
