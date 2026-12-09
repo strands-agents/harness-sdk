@@ -41,7 +41,8 @@ describe.skipIf(!existsSync(pythonExecutable))('Python worker provider resolutio
     await Promise.all(backends.splice(0).map((backend) => backend.dispose()))
     applyProviderEnvironmentValues({})
     vi.unstubAllEnvs()
-    await rm(root, { recursive: true, force: true })
+    // Windows holds the directory briefly after a worker exits.
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   })
 
   async function openAgent(
