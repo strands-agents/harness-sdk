@@ -2,7 +2,6 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import { parse } from 'node-html-parser'
 import { describe, expect, it } from 'vitest'
-import { expectedCanonical } from './site-metadata'
 
 import {
   DECIDER_DECISION_EXAMPLES,
@@ -17,7 +16,9 @@ import {
   DECIDER_REPOSITORY_URL,
   buildDeciderLandingMarkdown,
 } from '../src/config/decider-landing'
+import { PRODUCTION_ORIGIN } from '../src/config/deployment'
 import { getProductContent } from '../src/config/product-content'
+import { expectedCanonical } from './site-metadata'
 
 function configuredPathWithBase(value: string): string {
   const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -26,7 +27,7 @@ function configuredPathWithBase(value: string): string {
 }
 
 function configuredCanonical(value: string): string {
-  const origin = (process.env.SITE_DOMAIN ?? 'https://strandsagents.com').replace(/\/$/, '')
+  const origin = (process.env.SITE_DOMAIN ?? PRODUCTION_ORIGIN).replace(/\/$/, '')
   return `${origin}${configuredPathWithBase(value)}`
 }
 

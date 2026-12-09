@@ -18,6 +18,7 @@ import {
   BOX_REPOSITORY_URL,
   buildBoxLandingMarkdown,
 } from '../src/config/box-landing'
+import { PRODUCTION_ORIGIN } from '../src/config/deployment'
 import { getProductContent } from '../src/config/product-content'
 import { expectedCanonical } from './site-metadata'
 
@@ -32,7 +33,7 @@ function configuredHref(value: string): string {
 }
 
 function configuredCanonical(value: string): string {
-  const origin = (process.env.SITE_DOMAIN ?? 'https://strandsagents.com').replace(/\/$/, '')
+  const origin = (process.env.SITE_DOMAIN ?? PRODUCTION_ORIGIN).replace(/\/$/, '')
   return `${origin}${configuredPathWithBase(value)}`
 }
 
