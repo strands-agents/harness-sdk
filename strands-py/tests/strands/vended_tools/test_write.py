@@ -85,6 +85,23 @@ class TestWrite:
         assert result == f"Wrote 2 lines to {file_path}."
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            ("a\nb", "2 lines"),
+            ("a\n", "1 line"),
+            ("a\n\n", "2 lines"),
+            ("\n", "1 line"),
+            ("\n\n", "2 lines"),
+            ("a\r\nb\r\n", "2 lines"),
+        ],
+    )
+    async def test_line_endings(self, write_tool, ctx, tmp_path, content, expected):
+        file_path = str(tmp_path / "f.txt")
+        result = await write_tool(path=file_path, content=content, tool_context=ctx)
+        assert result == f"Wrote {expected} to {file_path}."
+
+    @pytest.mark.asyncio
     async def test_creates_parent_directories(self, write_tool, ctx, tmp_path):
         nested = tmp_path / "a" / "b" / "c.txt"
         await write_tool(path=str(nested), content="deep", tool_context=ctx)
