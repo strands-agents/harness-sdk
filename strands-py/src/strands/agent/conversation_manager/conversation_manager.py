@@ -4,6 +4,8 @@ import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, TypedDict, Union
 
+from typing_extensions import deprecated
+
 from ...hooks.events import BeforeModelCallEvent
 from ...hooks.registry import HookProvider, HookRegistry
 from ...types.content import Message
@@ -15,6 +17,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_COMPRESSION_THRESHOLD = 0.7
+
+_MIGRATION_GUIDE_URL = "https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api"
+
+
+def _deprecation_message(name: str, replacement: str) -> str:
+    """Build the deprecation notice for a conversation manager.
+
+    Args:
+        name: The deprecated class name.
+        replacement: Sentence describing the ``context_manager`` equivalent.
+
+    Returns:
+        The notice shared by the ``@deprecated`` marker and the runtime warning.
+    """
+    return (
+        f"{name} is deprecated and will be removed in v2.0.0. {replacement} "
+        f"See the migration guide: {_MIGRATION_GUIDE_URL}"
+    )
 
 
 class ProactiveCompressionConfig(TypedDict, total=False):
@@ -29,8 +49,22 @@ class ProactiveCompressionConfig(TypedDict, total=False):
     compression_threshold: float
 
 
+@deprecated(
+    _deprecation_message(
+        "ConversationManager",
+        "Implement a context strategy and pass it to the Agent's context_manager parameter instead.",
+    ),
+    # Subclasses are still constructed internally for the default and no-op paths; the runtime notice is
+    # raised from the Agent instead, where an explicitly supplied manager can be told apart from a default.
+    category=None,
+)
 class ConversationManager(ABC, HookProvider):
     """Abstract base class for managing conversation history.
+
+    Deprecated: This class will be removed in v2.0.0. Implement a context strategy and pass it through
+    the Agent's ``context_manager`` parameter instead. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+    for migration steps.
 
     This class provides an interface for implementing conversation management strategies to control the size of message
     arrays/conversation histories, helping to:
@@ -44,8 +78,9 @@ class ConversationManager(ABC, HookProvider):
     hook registration chain.
 
     The primary responsibility of a ConversationManager is overflow recovery: when the model encounters a context
-    window overflow, :meth:`reduce_context` is called with ``e`` set and MUST reduce the history enough for the next
-    model call to succeed.
+    window overflow, :meth:`reduce_context` is called with ``e`` set and MUST make progress reducing the history
+    or re-raise; the agent retries the model call and calls it again while the overflow persists. Each retry
+    nests one level deeper, so each call should remove a substantial amount, not one small piece.
 
     Subclasses can enable proactive compression by passing ``proactive_compression`` in the constructor.
     When enabled, the base class registers a ``BeforeModelCallEvent`` hook that checks projected input tokens
@@ -192,7 +227,9 @@ class ConversationManager(ABC, HookProvider):
 
         Called in two scenarios:
         1. **Reactive** (e is set): A context window overflow occurred. The implementation
-           MUST remove enough history for the next model call to succeed, or re-raise the error.
+           MUST make progress reducing the history, or re-raise the error; the agent retries the
+           model call and calls again while the overflow persists. Retries nest (one recursion level
+           per round), so each call should remove a substantial amount.
         2. **Proactive** (e is None): The compression threshold was exceeded. This is best-effort —
            returning without reduction or raising is acceptable; the model call proceeds regardless.
 
@@ -203,7 +240,7 @@ class ConversationManager(ABC, HookProvider):
                 This list is modified in-place.
             e: The exception that triggered the context reduction, if any.
                 When set, this is a reactive overflow recovery call — the implementation MUST
-                reduce enough history for the next model call to succeed.
+                make progress reducing the history or re-raise.
                 When None, this is a proactive compression call — best-effort reduction to avoid
                 hitting the context window limit.
             **kwargs: Additional keyword arguments for future extensibility. The SDK passes
