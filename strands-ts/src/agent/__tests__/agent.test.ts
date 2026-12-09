@@ -2062,7 +2062,7 @@ describe('Agent', () => {
       const agent = new Agent({ model, tools: [tool], structuredOutputSchema: z.object({ value: z.number() }) })
 
       await expect(agent.invoke('Test')).rejects.toThrow(
-        "Structured output requires adding a tool named 'strands_structured_output', but the agent already has one."
+        "Tool with name 'strands_structured_output' already registered"
       )
       expect(agent.toolRegistry.get(STRUCTURED_OUTPUT_TOOL_NAME)).toBe(tool)
       expect(model.callCount).toBe(0)
