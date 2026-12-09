@@ -15,7 +15,7 @@ const execFileAsync = promisify(execFile)
 // Temporary combined preview for harness-sdk#6648 and samples#356. Remove before merge.
 const previewPullRequest = '6648'
 const previewBranch = 'codex/cross-language-workshop-preview'
-const previewSamplesRevision = 'f445983122ebed83ed3d5d18e9a3e13f70007c33'
+const previewSamplesRevision = 'ae3e2e126153a2e1edd3bd00b7c2df3e4149d8cd'
 
 function argument(name: string): string | undefined {
   const index = process.argv.indexOf(`--${name}`)

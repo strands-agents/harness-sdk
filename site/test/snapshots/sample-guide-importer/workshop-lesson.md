@@ -9,7 +9,7 @@ Riley has asked the support team where order ORD-123 is. Start with one agent re
 
 **Harness (recommended):** Harness assembles the agent from the lesson's model, prompt, tools, and safe workshop defaults.
 
-**Strands Harness SDK:** Using the Strands SDK directly assembles the same lesson inputs without the Harness convenience layer. The shared factory in the complete sample contains provider-specific constructor details.
+**Strands SDK (direct):** Using the Strands SDK directly assembles the same lesson inputs without the Harness convenience layer. The shared factory in the complete sample contains provider-specific constructor details.
 
 **Shared:** Prompts, tools, schemas, and application contracts are shared by both paths.
 
@@ -30,7 +30,7 @@ fn main() { println!("rust lesson"); }
 cargo run --features bedrock --example first_agent
 ```
 
-**Strands Harness SDK**
+**Strands SDK (direct)**
 
 ```bash
 STRANDS_IMPLEMENTATION=sdk cargo run --features bedrock --example first_agent

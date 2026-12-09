@@ -999,7 +999,7 @@ function workshopImplementationMarkdown(lesson: ManifestWorkshopLesson): string[
     },
     application: {
       harness: 'Model-backed runs still use Harness by default.',
-      sdk: 'Set `STRANDS_IMPLEMENTATION=sdk` on a model-backed run to use direct Strands Harness SDK assembly.',
+      sdk: 'Set `STRANDS_IMPLEMENTATION=sdk` on a model-backed run to use direct Strands SDK assembly.',
       shared: 'This step belongs to the application or deployment boundary, so its implementation is shared.',
     },
   }[lesson.implementation]
@@ -1009,7 +1009,7 @@ function workshopImplementationMarkdown(lesson: ManifestWorkshopLesson): string[
     '',
     `**Harness (recommended):** ${guidance.harness}`,
     '',
-    `**Strands Harness SDK:** ${guidance.sdk}`,
+    `**Strands SDK (direct):** ${guidance.sdk}`,
     '',
     `**Shared:** ${guidance.shared}`,
   ]
@@ -1027,7 +1027,7 @@ function workshopRunMarkdown(lesson: ManifestWorkshopLesson, run: string): strin
     '',
     codeBlock(run, 'bash'),
     '',
-    '**Strands Harness SDK**',
+    '**Strands SDK (direct)**',
     '',
     codeBlock(`STRANDS_IMPLEMENTATION=sdk ${run}`, 'bash'),
   ]
