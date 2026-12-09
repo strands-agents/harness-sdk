@@ -7,6 +7,17 @@ function splitRepo(full: string): { owner: string; repo: string } {
   return { owner, repo }
 }
 
+/**
+ * Rate limiting must fail the release, not produce a file with missing
+ * entries: the sync skips releases that already have a file, so a degraded
+ * file would never be regenerated.
+ */
+export function throwIfRateLimited(e: any, what: string): void {
+  if (e?.status === 403 || e?.status === 429) {
+    throw new Error(`rate limited ${what} -- re-run once the limit resets`)
+  }
+}
+
 /** Build the injected Client from a token. `warn` receives best-effort,
  *  non-fatal degradation messages (missing PR, rate-limit on file list, etc.). */
 export function makeClient(token: string, warn: (msg: string) => void = () => {}): Client {
@@ -84,6 +95,7 @@ export function makeClient(token: string, warn: (msg: string) => void = () => {}
         }
         return { commits, truncated: typeof total === 'number' && total > commits.length }
       } catch (e: any) {
+        throwIfRateLimited(e, `comparing ${repoFull} ${base}...${head}`)
         warn(`compare ${repoFull} ${base}...${head}: ${e.status || e.message} -- no entries derived`)
         return { commits: [], truncated: false }
       }
@@ -101,6 +113,7 @@ export function makeClient(token: string, warn: (msg: string) => void = () => {}
           .filter((pr: any) => pr.merged_at)
           .map((pr: any) => ({ number: pr.number, title: pr.title, user: pr.user ? pr.user.login : null }))
       } catch (e: any) {
+        throwIfRateLimited(e, `listing PRs for ${repoFull}@${sha}`)
         if (e.status !== 404) warn(`commit ${repoFull}@${sha} pulls: ${e.status || e.message} -- skipped`)
         return []
       }
