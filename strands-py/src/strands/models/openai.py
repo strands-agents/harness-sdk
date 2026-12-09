@@ -7,6 +7,8 @@ import base64
 import json
 import logging
 import mimetypes
+import re
+import warnings
 from collections import Counter
 from collections.abc import AsyncGenerator, AsyncIterator
 from contextlib import asynccontextmanager
@@ -24,6 +26,7 @@ from ..types.exceptions import ContextWindowOverflowException, ModelThrottledExc
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse
 from ._defaults import resolve_config_metadata
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ChatCompletionsTools, ModelInfo, lookup_chat_completions_tools
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args
 from ._openai_cache import apply_cache_config
 from ._openai_errors import classify_openai_error
@@ -43,6 +46,66 @@ class Client(Protocol):
     def chat(self) -> Any:
         """Chat completions interface."""
         ...
+
+
+# DocumentFormat plus json and xml (TypeScript SDK document formats) and pptx, which Mantle accepts.
+_DOCUMENT_EXTENSIONS = frozenset(
+    {"pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml", "pptx"}
+)
+
+
+def _format_document_filename(name: str, document_format: str) -> str:
+    """Append the format as an extension unless the name already has a document extension.
+
+    OpenAI-compatible endpoints such as Bedrock Mantle reject a ``filename`` without one. A name with any extension
+    is also kept when ``document_format`` is not a known document format (e.g. an A2A fallback like ``x-python``).
+    """
+    _, dot, ext = name.rpartition(".")
+    if dot and ext and (ext.lower() in _DOCUMENT_EXTENSIONS or document_format not in _DOCUMENT_EXTENSIONS):
+        return name
+    return f"{name}.{document_format}"
+
+
+# The OpenAI API and Bedrock Mantle, where the tool limits in the shared model info were measured.
+_TOOL_LIMITS_HOST = re.compile(r"api\.openai\.com|bedrock-mantle\.[a-z0-9-]+\.api\.aws")
+
+
+def _has_openai_tool_limits(client: Any) -> bool:
+    """Whether the client targets an endpoint the shared tool limits were measured on."""
+    host = getattr(getattr(client, "base_url", None), "host", None)
+    return isinstance(host, str) and _TOOL_LIMITS_HOST.fullmatch(host.lower()) is not None
+
+
+def _apply_chat_completions_tools(client: Any, request: dict[str, Any]) -> ChatCompletionsTools | None:
+    """Turn reasoning off in a request with tools when the model accepts them only that way and none is asked for.
+
+    Returns:
+        The limit OpenAI's Chat Completions API puts on the request's tools, None when it has none or the client
+        targets an endpoint the limits were not measured on.
+    """
+    if not request.get("tools") or not _has_openai_tool_limits(client):
+        return None
+    model_id = request["model"]
+    limit = lookup_chat_completions_tools(model_id)
+    if limit == "reasoningOff" and request.get("reasoning_effort") is None:
+        # Caller depth varies, so stacklevel=1 pins dedup to this line (once per model id).
+        warnings.warn(
+            f"model_id=<{model_id}> | this model accepts tools on the Chat Completions API only with reasoning"
+            " off, sending reasoning_effort='none'; use OpenAIResponsesModel to keep reasoning",
+            stacklevel=1,
+        )
+        request["reasoning_effort"] = "none"
+    return limit
+
+
+def _with_responses_hint(error: openai.BadRequestError, model_id: str) -> openai.BadRequestError:
+    """Add the way out to OpenAI's rejection of tools for a model that accepts none on Chat Completions."""
+    return openai.BadRequestError(
+        f"{error.message} {model_id} does not accept tools on the Chat Completions API with any reasoning_effort."
+        " Use OpenAIResponsesModel instead.",
+        response=error.response,
+        body=error.body,
+    )
 
 
 class OpenAIModel(Model):
@@ -161,6 +224,15 @@ class OpenAIModel(Model):
             OpenAIModel.OpenAIConfig, resolve_config_metadata(self.config, str(self.config.get("model_id", "")))
         )
 
+    @property
+    @override
+    def model_info(self) -> ModelInfo:
+        """Reports server-side summary as off, which a ``model_info`` override still wins over.
+
+        The Chat Completions API has no server-side summary, including for Claude models served through it.
+        """
+        return ModelInfo.merge(super().model_info, SERVER_SIDE_SUMMARY_OFF, self.get_config().get("model_info"))
+
     @classmethod
     def format_request_message_content(cls, content: ContentBlock, **kwargs: Any) -> dict[str, Any]:
         """Format an OpenAI compatible content block.
@@ -181,7 +253,7 @@ class OpenAIModel(Model):
             return {
                 "file": {
                     "file_data": f"data:{mime_type};base64,{file_data}",
-                    "filename": content["document"]["name"],
+                    "filename": _format_document_filename(content["document"]["name"], content["document"]["format"]),
                 },
                 "type": "file",
             }
@@ -192,7 +264,7 @@ class OpenAIModel(Model):
 
             return {
                 "image_url": {
-                    "detail": "auto",
+                    "detail": content["image"].get("detail") or "auto",
                     "format": mime_type,
                     "url": f"data:{mime_type};base64,{image_data}",
                 },
@@ -264,7 +336,7 @@ class OpenAIModel(Model):
         content: str | list[dict[str, Any]]
         if has_non_text:
             # Keep array format when images/documents are present so that
-            # _split_tool_message_images can extract them into a user message.
+            # _split_tool_message_media can extract them into a user message.
             content = merged
         else:
             # All text — the loop already merged adjacent blocks with "\n",
@@ -277,18 +349,35 @@ class OpenAIModel(Model):
             "content": content,
         }
 
-    @classmethod
-    def _split_tool_message_images(cls, tool_message: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
-        """Split a tool message into text-only tool message and optional user message with images.
+    @staticmethod
+    def _belongs_in_user_message(item: dict[str, Any]) -> bool:
+        """Whether a tool-message part has to travel in a user message.
 
-        OpenAI API restricts images to user role messages only. This method extracts any image
-        content from a tool message and returns it separately as a user message.
+        Images always do: the Chat Completions tool role takes text only. A document does
+        only when that API can accept it there, which is a PDF; other document types stay
+        in the tool message, where LiteLLM turns them into a native tool-result document.
+        Moving those would not make an OpenAI request valid and would break that path.
+        """
+        if item.get("type") == "image_url":
+            return True
+        if item.get("type") != "file":
+            return False
+        file_data = item.get("file", {}).get("file_data", "")
+        return isinstance(file_data, str) and file_data.startswith("data:application/pdf")
+
+    @classmethod
+    def _split_tool_message_media(cls, tool_message: dict[str, Any]) -> tuple[dict[str, Any], dict[str, Any] | None]:
+        """Split a tool message into a text-only tool message and an optional user message with media.
+
+        The Chat Completions tool role accepts text only, so images and documents have to
+        travel in the user role. This method extracts both and returns them separately, in
+        the order they appeared.
 
         Args:
-            tool_message: A formatted tool message that may contain images.
+            tool_message: A formatted tool message that may contain images or documents.
 
         Returns:
-            A tuple of (tool_message_without_images, user_message_with_images_or_None).
+            A tuple of (tool_message_without_media, user_message_with_media_or_None).
         """
         if tool_message.get("role") != "tool":
             return tool_message, None
@@ -297,35 +386,48 @@ class OpenAIModel(Model):
         if not isinstance(content, list):
             return tool_message, None
 
-        # Separate image and non-image content
+        # Separate media and text content
         text_content = []
-        image_content = []
+        media_content = []
 
         for item in content:
-            if isinstance(item, dict) and item.get("type") == "image_url":
-                image_content.append(item)
+            if isinstance(item, dict) and cls._belongs_in_user_message(item):
+                media_content.append(item)
             else:
                 text_content.append(item)
 
-        # If no images found, return original message
-        if not image_content:
+        # If no media found, return original message
+        if not media_content:
             return tool_message, None
 
         # Let the user know that we are modifying the messages for OpenAI compatibility
         logger.warning(
-            "tool_call_id=<%s> | Moving image from tool message to a new user message for OpenAI compatibility",
+            "tool_call_id=<%s> | Moving %s from tool message to a new user message for OpenAI compatibility",
             tool_message["tool_call_id"],
+            " and ".join(sorted({"document" if item.get("type") == "file" else "image" for item in media_content})),
         )
 
-        # Append a message to the text content to inform the model about the upcoming image
-        text_content.append(
-            {
-                "type": "text",
-                "text": (
-                    "Tool successfully returned an image. The image is being provided in the following user message."
-                ),
-            }
-        )
+        # Append a message to the text content to inform the model about the upcoming media
+        if any(item.get("type") == "image_url" for item in media_content):
+            text_content.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "Tool successfully returned an image. The image is being provided in the following"
+                        " user message."
+                    ),
+                }
+            )
+        if any(item.get("type") == "file" for item in media_content):
+            text_content.append(
+                {
+                    "type": "text",
+                    "text": (
+                        "Tool successfully returned a document. The document is being provided in the following"
+                        " user message."
+                    ),
+                }
+            )
 
         # Create the clean tool message with the updated text content
         tool_message_clean = {
@@ -334,10 +436,10 @@ class OpenAIModel(Model):
             "content": text_content,
         }
 
-        # Create user message with only images
-        user_message_with_images = {"role": "user", "content": image_content}
+        # Create user message with only the media
+        user_message_with_media = {"role": "user", "content": media_content}
 
-        return tool_message_clean, user_message_with_images
+        return tool_message_clean, user_message_with_media
 
     @classmethod
     def _format_request_tool_choice(cls, tool_choice: ToolChoice | None) -> dict[str, Any]:
@@ -442,7 +544,7 @@ class OpenAIModel(Model):
             # All tool messages must be grouped together before any user messages with images
             user_messages_with_images = []
             for tool_msg in formatted_tool_messages:
-                tool_msg_clean, user_msg_with_images = cls._split_tool_message_images(tool_msg)
+                tool_msg_clean, user_msg_with_images = cls._split_tool_message_media(tool_msg)
                 formatted_messages.append(tool_msg_clean)
                 if user_msg_with_images:
                     user_messages_with_images.append(user_msg_with_images)
@@ -541,9 +643,17 @@ class OpenAIModel(Model):
         if stream:
             request["stream_options"] = stream_options
 
-        apply_cache_config(request, cast(CacheConfig | None, self.config.get("cache_config")), agent_metadata)
+        apply_cache_config(request, self._routing_cache_config(), agent_metadata)
 
         return request
+
+    def _routing_cache_config(self) -> CacheConfig | None:
+        """The cache config the OpenAI routing fields are built from.
+
+        A subclass that applies some fields itself returns a narrower config, so they are neither mapped onto
+        OpenAI's fields nor reported as having no effect.
+        """
+        return cast(CacheConfig | None, self.config.get("cache_config"))
 
     def format_chunk(self, event: dict[str, Any], **kwargs: Any) -> StreamEvent:
         """Format an OpenAI response event into a standardized message chunk.
@@ -737,6 +847,7 @@ class OpenAIModel(Model):
         # client. The asyncio event loop does not allow connections to be shared. For more details, please refer to
         # https://github.com/encode/httpx/discussions/2959.
         async with self._get_client() as client:
+            tool_limit = _apply_chat_completions_tools(client, request)
             try:
                 response = await client.chat.completions.create(**request)
 
@@ -819,6 +930,13 @@ class OpenAIModel(Model):
                 if error_kind == "context_overflow":
                     logger.warning("OpenAI threw context window overflow error")
                     raise ContextWindowOverflowException(str(error)) from error
+                # OpenAI names this param in both of its rejections: tools with reasoning, and "none" unsupported.
+                if (
+                    tool_limit == "unsupported"
+                    and isinstance(error, openai.BadRequestError)
+                    and error.param == "reasoning_effort"
+                ):
+                    raise _with_responses_hint(error, request["model"]) from error
                 raise
         logger.debug("finished streaming response from model")
 
