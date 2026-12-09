@@ -1431,6 +1431,106 @@ describe('BedrockModel', () => {
       expect(call?.messages?.[1]?.content).toEqual([...expReasoning, { text: 'Response' }])
     })
 
+    const APPLICATION_INFERENCE_PROFILE_ARN =
+      'arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc123'
+    const ALL_REASONING = [SIGNED_REASONING, UNSIGNED_REASONING, REDACTED_REASONING]
+
+    it.each([
+      // true removes every block: the model's own signed and redacted reasoning, and what an ARN hides.
+      { modelId: 'global.anthropic.claude-opus-5', dropReasoning: true, expReasoning: [] },
+      { modelId: 'openai.gpt-oss-120b-1:0', dropReasoning: true, expReasoning: [] },
+      { modelId: APPLICATION_INFERENCE_PROFILE_ARN, dropReasoning: true, expReasoning: [] },
+      // false sends every block, also the ones the model is known to reject.
+      { modelId: 'global.anthropic.claude-opus-5', dropReasoning: false, expReasoning: ALL_REASONING },
+      { modelId: 'us.amazon.nova-pro-v1:0', dropReasoning: false, expReasoning: ALL_REASONING },
+      { modelId: 'us.deepseek.r1-v1:0', dropReasoning: false, expReasoning: ALL_REASONING },
+    ])(
+      'dropReasoning $dropReasoning overrides what $modelId rejects',
+      async ({ modelId, dropReasoning, expReasoning }) => {
+        const provider = new BedrockModel({ modelId, dropReasoning })
+        const messages = [
+          new Message({ role: 'user', content: [new TextBlock('Hello')] }),
+          new Message({
+            role: 'assistant',
+            content: [signedBlock, unsignedBlock, redactedBlock, new TextBlock('Response')],
+          }),
+        ]
+
+        await collectIterator(provider.stream(messages))
+
+        const call = mockConverseStreamCommand.mock.lastCall?.[0]
+        expect(call?.messages?.[1]?.content).toEqual([...expReasoning, { text: 'Response' }])
+      }
+    )
+
+    it('dropReasoning keeps tool use and the stored messages', async () => {
+      const provider = new BedrockModel({ modelId: 'global.anthropic.claude-opus-5', dropReasoning: true })
+      const assistantContent = [
+        signedBlock,
+        redactedBlock,
+        new ToolUseBlock({ name: 'lookup', toolUseId: 't1', input: { q: 'x' } }),
+      ]
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('Hello')] }),
+        new Message({ role: 'assistant', content: assistantContent }),
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('found')] })],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      const call = mockConverseStreamCommand.mock.lastCall?.[0]
+      expect(call?.messages).toEqual([
+        { role: 'user', content: [{ text: 'Hello' }] },
+        { role: 'assistant', content: [{ toolUse: { name: 'lookup', toolUseId: 't1', input: { q: 'x' } } }] },
+        {
+          role: 'user',
+          content: [{ toolResult: { toolUseId: 't1', content: [{ text: 'found' }], status: 'success' } }],
+        },
+      ])
+      expect(messages[1]?.content).toEqual(assistantContent)
+    })
+
+    it.each([
+      { dropReasoning: true, expContent: [{ text: 'Response' }] },
+      { dropReasoning: false, expContent: [SIGNED_REASONING, UNSIGNED_REASONING, { text: 'Response' }] },
+    ])('dropReasoning $dropReasoning applies when stream is false', async ({ dropReasoning, expContent }) => {
+      mockBedrockClientImplementation({
+        send: async () => ({
+          output: { message: { role: 'assistant', content: [{ text: 'Hello' }] } },
+          stopReason: 'end_turn',
+          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        }),
+      })
+      const provider = new BedrockModel({ modelId: 'openai.gpt-oss-120b-1:0', stream: false, dropReasoning })
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('Hello')] }),
+        new Message({ role: 'assistant', content: [signedBlock, unsignedBlock, new TextBlock('Response')] }),
+        new Message({ role: 'user', content: [new TextBlock('Follow up')] }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      const call = vi.mocked(ConverseCommand).mock.lastCall?.[0]
+      expect(call?.messages?.[1]?.content).toEqual(expContent)
+    })
+
+    it('updateConfig turns dropReasoning on', async () => {
+      const provider = new BedrockModel({ modelId: APPLICATION_INFERENCE_PROFILE_ARN })
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('Hello')] }),
+        new Message({ role: 'assistant', content: [redactedBlock, new TextBlock('Response')] }),
+      ]
+
+      provider.updateConfig({ dropReasoning: true })
+      await collectIterator(provider.stream(messages))
+
+      const call = mockConverseStreamCommand.mock.lastCall?.[0]
+      expect(call?.messages?.[1]?.content).toEqual([{ text: 'Response' }])
+    })
+
     it('formats cache point blocks in messages', async () => {
       const provider = new BedrockModel()
       const messages = [

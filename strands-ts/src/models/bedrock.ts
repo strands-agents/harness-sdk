@@ -416,6 +416,18 @@ export interface BedrockModelConfig extends BaseModelConfig {
   includeToolResultStatus?: 'auto' | boolean
 
   /**
+   * Flag to remove reasoning blocks from messages before sending them to the model.
+   * - `true`: Remove every reasoning block, the model's own included. Set it when the conversation may contain
+   *   reasoning produced by a different model, which some models reject. Do not set it on a Claude model that uses
+   *   tools with thinking enabled: Claude needs its thinking blocks back during tool use
+   * - `false`: Send every reasoning block
+   * - Not set (default): Remove only the blocks the model is known to reject
+   *
+   * The stored messages are not changed.
+   */
+  dropReasoning?: boolean
+
+  /**
    * Guardrail configuration for content filtering and safety controls.
    * @see https://docs.aws.amazon.com/bedrock/latest/userguide/guardrails.html
    */
@@ -1459,7 +1471,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       const shouldApplyGuardBlocks = idx === lastUserTextIdx
       const content = message.content
         .filter((block: ContentBlock) => {
-          if (block.type !== 'reasoningBlock' || !this._rejectsReasoningBlock(block)) return true
+          if (block.type !== 'reasoningBlock' || !this._shouldDropReasoning(block)) return true
           droppedReasoningContent = true
           return false
         })
@@ -1478,7 +1490,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
     if (droppedReasoningContent) {
       logger.debug(
-        `model_id=<${this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId}> | dropped reasoningContent blocks the model does not accept`
+        `model_id=<${this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId}> | filtered reasoningContent blocks from messages`
       )
     }
 
@@ -1501,6 +1513,16 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     if (!this._namesAnthropic() || (!delta.signature && !delta.redactedContent)) return delta
     const modelId = this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId
     return { ...delta, providerData: { provider: 'anthropic', modelId, data: {} } }
+  }
+
+  /**
+   * Determines whether a reasoning block should be removed from request messages.
+   *
+   * @param block - Reasoning block replayed from message history
+   * @returns True if `dropReasoning` says so, or, when it is not set, if the model rejects the block
+   */
+  private _shouldDropReasoning(block: ReasoningBlock): boolean {
+    return this._config.dropReasoning ?? this._rejectsReasoningBlock(block)
   }
 
   /**
