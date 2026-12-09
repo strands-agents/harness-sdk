@@ -9,6 +9,7 @@ import sdkSetupPlugin from './src/plugins/vite-plugin-sdk-setup.ts'
 import remarkReadingTime from './src/plugins/remark-reading-time.ts'
 import watchNavigationPlugin from './src/plugins/vite-plugin-watch-navigation.ts'
 import legacyRedirectPages from './src/plugins/legacy-redirect-pages.ts'
+import previewIndexing from './src/plugins/preview-indexing.ts'
 import legacyRoutes from './src/config/legacy-routes.json'
 import { CODE_THEMES } from './src/config/code-themes.ts'
 import { DOGWOOD_GRAMMAR } from './src/config/dogwood-grammar.ts'
@@ -29,8 +30,8 @@ const sidebar = loadSidebarFromConfig(
 )
 
 const base = process.env.ASTRO_BASE_PATH || '/'
-// Absolute URLs (canonical, og:image) use this origin, so a preview build points them at its own host.
-const site = (process.env.SITE_DOMAIN || 'https://strandsagents.com').replace(/\/$/, '')
+const productionSite = 'https://strandsagents.com'
+const site = (process.env.SITE_DOMAIN || productionSite).replace(/\/$/, '')
 
 // Register published legacy URLs as static routes, then replace internal
 // redirect stubs with the target page HTML after the build.
@@ -163,5 +164,7 @@ export default defineConfig({
       }
     }),
     legacyRedirectPages(redirects, base),
+    // Include the final legacy redirects and raw HTML copied from public/.
+    ...(/^\/pr-cms-\d+\/?$/.test(base) ? [previewIndexing(base, site, productionSite)] : []),
   ],
 })

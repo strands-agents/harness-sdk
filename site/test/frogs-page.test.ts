@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import { parse } from 'node-html-parser'
 import { describe, expect, it } from 'vitest'
+import { expectedCanonical } from './site-metadata'
 
 function configuredPathWithBase(value: string): string {
   const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -37,7 +38,7 @@ describe('Frogs page', () => {
       imageExists: existsSync(new URL('../dist/frogs-preview.jpg', import.meta.url)),
     }).toEqual({
       title,
-      canonical,
+      canonical: expectedCanonical('/frogs/', canonical),
       favicon: configuredPathWithBase('/favicon.svg'),
       meta: {
         viewport: 'width=device-width, initial-scale=1',

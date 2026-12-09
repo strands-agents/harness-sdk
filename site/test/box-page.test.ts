@@ -19,6 +19,7 @@ import {
   buildBoxLandingMarkdown,
 } from '../src/config/box-landing'
 import { getProductContent } from '../src/config/product-content'
+import { expectedCanonical } from './site-metadata'
 
 function configuredPathWithBase(value: string): string {
   const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -159,7 +160,9 @@ describe('Box landing page', () => {
 
     expect(page.querySelector('title')?.text).toBe(BOX_LANDING_TITLE)
     expect(page.querySelector('meta[name="description"]')?.getAttribute('content')).toBe(BOX_LANDING_DESCRIPTION)
-    expect(page.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(canonical)
+    expect(page.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(
+      expectedCanonical('/box/', canonical)
+    )
     expect(page.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href')).toBe(
       configuredPathWithBase('/box/index.md')
     )

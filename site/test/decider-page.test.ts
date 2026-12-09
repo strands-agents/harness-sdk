@@ -2,6 +2,7 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import { parse } from 'node-html-parser'
 import { describe, expect, it } from 'vitest'
+import { expectedCanonical } from './site-metadata'
 
 import {
   DECIDER_DECISION_EXAMPLES,
@@ -181,7 +182,9 @@ describe('Decider landing page', () => {
 
     expect(page.querySelector('title')?.text).toBe(DECIDER_LANDING_TITLE)
     expect(page.querySelector('meta[name="description"]')?.getAttribute('content')).toBe(DECIDER_LANDING_DESCRIPTION)
-    expect(page.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(canonical)
+    expect(page.querySelector('link[rel="canonical"]')?.getAttribute('href')).toBe(
+      expectedCanonical('/decider/', canonical)
+    )
     expect(page.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href')).toBe(
       configuredPathWithBase('/decider/index.md')
     )
