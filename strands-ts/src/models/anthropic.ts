@@ -8,8 +8,9 @@ import {
   type SummarizeOptions,
   resolveConfigMetadata,
   resolveMaxTokens,
-  resolveCacheSection,
+  resolveCacheSections,
   type CacheConfig,
+  type CacheSection,
   type ResolvedCacheSection,
 } from '../models/model.js'
 import {
@@ -414,6 +415,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
 
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     if (modelConfig.modelId === undefined) {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.anthropic.modelId))
@@ -474,6 +476,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   updateConfig(modelConfig: AnthropicModelConfig): void {
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     this._config = { ...this._config, ...modelConfig }
   }
@@ -568,7 +571,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       thinking = request.thinking
       requestMessages = request.messages
       toolForced = isToolForced(request)
-      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages))
+      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages), options?.cancelSignal)
       const usage = createEmptyUsage()
 
       while (true) {
@@ -844,7 +847,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       ...rest,
       compaction: { type: 'summarize', ...(options?.instructions && { instructions: options.instructions }) },
     } as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming
-    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA])
+    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA], options?.cancelSignal)
 
     // On-demand compaction is only on the beta endpoint, which a narrower injected client may not have.
     const beta = (this._client as Partial<Pick<Anthropic, 'beta'>>).beta
@@ -857,6 +860,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       response = await beta.messages.stream(params, requestOptions).finalMessage()
     } catch (error) {
       if (!(error instanceof Anthropic.APIError)) throw this._translateError(error)
+      // A cancel aborts the request; the base implementation then sends nothing, so this is no failure.
+      if (options?.cancelSignal?.aborted) return { content: [] }
       logger.warn(
         `model_id=<${this._config.modelId}>, error=<${error.message}> | compaction request failed | summarizing client-side`
       )
@@ -907,7 +912,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   private _buildRequestOptions(
     request: Anthropic.MessageStreamParams,
-    extra: string[] = []
+    extra: string[] = [],
+    cancelSignal?: AbortSignal
   ): Anthropic.RequestOptions | undefined {
     const required = [
       ...extra,
@@ -918,8 +924,11 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     // Request headers replace client headers of the same name, so betas set on the client are carried over.
     if (required.length > 0 && betas.length === 0) betas = this._clientBetas
     betas = [...new Set([...betas, ...required])]
-    if (betas.length === 0) return undefined
-    return { headers: { 'anthropic-beta': betas.join(',') } }
+    if (betas.length === 0 && !cancelSignal) return undefined
+    return {
+      ...(betas.length > 0 && { headers: { 'anthropic-beta': betas.join(',') } }),
+      ...(cancelSignal && { signal: cancelSignal }),
+    }
   }
 
   /** The compaction beta when `messages` carry a compaction block this model sends as one. */
@@ -986,7 +995,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   }
 
   /** Resolves a cache section, disabled when `cacheConfig` is unset or its strategy is unknown. */
-  private _cacheSection(section: 'toolsTTL' | 'messagesTTL' | 'systemPromptTTL'): ResolvedCacheSection {
+  private _cacheSection(section: CacheSection): ResolvedCacheSection {
     const cacheConfig = this._config.cacheConfig
     if (!cacheConfig) {
       return { enabled: false }
@@ -1005,7 +1014,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       return { enabled: false }
     }
 
-    return resolveCacheSection(cacheConfig[section], cacheConfig.ttl)
+    return resolveCacheSections(cacheConfig)[section]
   }
 
   /** Builds an Anthropic `cache_control` value. A falsy `ttl` leaves the API default. */

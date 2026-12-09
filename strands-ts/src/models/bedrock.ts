@@ -54,11 +54,12 @@ import { FetchHttpHandler, type FetchHttpHandlerOptions } from '@smithy/fetch-ht
 import {
   type BaseModelConfig,
   type CacheConfig,
+  type CacheSection,
   type CacheTTL,
   type CountTokensOptions,
   Model,
   type StreamOptions,
-  resolveCacheSection,
+  resolveCacheSections,
   resolveConfigMetadata,
   resolveMaxTokens,
   type ResolvedCacheSection,
@@ -244,8 +245,8 @@ const DEFAULT_REDACT_OUTPUT_MESSAGE = '[Assistant output redacted.]'
  * unsupported values with `ValidationException`.
  *
  * Bedrock also requires checkpoint TTLs to be **non-increasing** across
- * `toolConfig` → system → messages — setting a longer TTL on a later checkpoint than an
- * earlier one will be rejected by the service.
+ * `toolConfig` → system → messages. See {@link CacheConfig.ttl} for how the cache sections
+ * are kept in that order.
  *
  * @see https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CachePointBlock.html
  */
@@ -642,6 +643,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       modelId: MODEL_DEFAULTS.bedrock.modelId,
       ...modelConfig,
     }
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     if (modelConfig.modelId === undefined) {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.bedrock.modelId))
@@ -796,14 +798,14 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
-   * Resolves a cache section against `cacheConfig.ttl`, dropping the TTL with a one-time warning when the model
-   * rejects one.
+   * Resolves a cache section against the whole `cacheConfig`, dropping the TTL with a one-time warning when the
+   * model rejects one.
    *
-   * @param section - The section's own setting
+   * @param section - The section to resolve
    * @returns The resolved section
    */
-  private _cacheSection(section: boolean | CacheTTL | undefined): ResolvedCacheSection {
-    const resolved = resolveCacheSection(section, this._config.cacheConfig?.ttl)
+  private _cacheSection(section: CacheSection): ResolvedCacheSection {
+    const resolved = resolveCacheSections(this._config.cacheConfig ?? {})[section]
     if (!resolved.ttl || !this._limitsCachePoints()) {
       return resolved
     }
@@ -833,7 +835,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
       return { enabled: false }
     }
-    return this._cacheSection(toolsTTL)
+    return this._cacheSection('toolsTTL')
   }
 
   /**
@@ -886,16 +888,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       return
     }
     this._dropUnsupportedSystemTTLs(system)
-    const cacheConfig = this._config.cacheConfig
-    const systemSection = this._cacheSection(cacheConfig?.systemPromptTTL)
-    let ttl = systemSection.ttl
-
-    if (ttl && typeof cacheConfig?.systemPromptTTL !== 'string') {
-      const toolsPoint = request.toolConfig?.tools?.find((tool) => 'cachePoint' in tool)
-      if (toolsPoint && 'cachePoint' in toolsPoint && toolsPoint.cachePoint?.ttl !== ttl) {
-        ttl = undefined
-      }
-    }
+    const ttl = this._cacheSection('systemPromptTTL').ttl
 
     for (const block of system) {
       if ('cachePoint' in block && block.cachePoint && !block.cachePoint.ttl) {
@@ -923,6 +916,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * ```
    */
   updateConfig(modelConfig: BedrockModelConfig): void {
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
     this._config = { ...this._config, ...modelConfig }
   }
 
@@ -1366,7 +1360,6 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       request.toolConfig = toolConfig
     }
 
-    // Runs after toolConfig so the tools checkpoint ahead of the system one is known.
     this._applySystemCacheTTL(request)
 
     // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
@@ -1483,9 +1476,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       )
     }
 
-    const messagesCache = this._shouldEnableCaching()
-      ? this._cacheSection(this._config.cacheConfig?.messagesTTL)
-      : { enabled: false }
+    const messagesCache = this._shouldEnableCaching() ? this._cacheSection('messagesTTL') : { enabled: false }
     if (messagesCache.enabled) {
       this._injectCachePoint(formattedMessages, messagesCache.ttl, dynamicTrailingBlocks, systemCachePoints)
     }

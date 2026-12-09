@@ -11,6 +11,7 @@ import pytest
 from strands import Agent
 from strands.models.openai import OpenAIModel
 from strands.models.openai_responses import OpenAIResponsesModel
+from tests_integ.conftest import retry_on_flaky
 
 _REGION = "us-east-1"
 _MODEL_ID = "openai.gpt-oss-120b"
@@ -51,6 +52,12 @@ def test_agent_invoke(model):
     assert "4" in str(result) or "four" in str(result).lower()
 
 
+@retry_on_flaky(
+    "Mantle sometimes fails the turn after the overflow with an in-stream server error, which arrives "
+    "after HTTP 200 and so is not retried by the OpenAI client or the agent.",
+    retry_on=["The server had an error while processing your request"],
+)
+@pytest.mark.timeout(240)
 def test_responses_context_overflow_recovers(model):
     """Agent context management recovers from a live Mantle Responses overflow."""
     messages = [
