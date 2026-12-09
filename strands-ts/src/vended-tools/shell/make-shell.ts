@@ -32,7 +32,7 @@ export interface MakeShellOptions {
   /** Timeout in seconds used when the model omits `timeout`. Defaults to 120. */
   defaultTimeout?: number
   /**
-   * `'output_error'` (default) returns `{ output, error, exit_code }`; `'stdout_stderr'` returns
+   * `'outputError'` (default) returns `{ output, error, exit_code }`; `'stdoutStderr'` returns
    * `{ stdout, stderr, exit_code }`. Also picks the default description.
    */
   resultKeys?: ShellResultKeys
@@ -82,10 +82,10 @@ export function makeShell(
       .optional()
       .meta({ default: defaultTimeout, description: 'Optional per-execution timeout in seconds.' }),
   })
-  if (options.resultKeys !== undefined && !['output_error', 'stdout_stderr'].includes(options.resultKeys)) {
-    throw new Error(`resultKeys must be 'output_error' or 'stdout_stderr', got '${String(options.resultKeys)}'`)
+  if (options.resultKeys !== undefined && !['outputError', 'stdoutStderr'].includes(options.resultKeys)) {
+    throw new Error(`resultKeys must be 'outputError' or 'stdoutStderr', got '${String(options.resultKeys)}'`)
   }
-  const stdio = options.resultKeys === 'stdout_stderr'
+  const stdio = options.resultKeys === 'stdoutStderr'
   const toResult = (stdout: string, stderr: string, exitCode: number): ShellOutput | ShellStdioOutput =>
     stdio ? { stdout, stderr, exit_code: exitCode } : { output: stdout, error: stderr, exit_code: exitCode }
 

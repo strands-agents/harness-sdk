@@ -267,15 +267,15 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
   })
 
   describe('resultKeys', () => {
-    it("'stdout_stderr' returns stdout, stderr, and exit_code", async () => {
-      const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdout_stderr' })
+    it("'stdoutStderr' returns stdout, stderr, and exit_code", async () => {
+      const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdoutStderr' })
       const result = await sandboxShell.invoke({ command: 'echo out; echo warn >&2; exit 3' }, context)
 
       expect(result).toStrictEqual({ stdout: 'out\n', stderr: 'warn\n', exit_code: 3 })
     })
 
-    it("'stdout_stderr' puts the timeout partial on partialStdio and in the message", async () => {
-      const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdout_stderr' })
+    it("'stdoutStderr' puts the timeout partial on partialStdio and in the message", async () => {
+      const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdoutStderr' })
       const error = await sandboxShell
         .invoke({ command: 'echo partial; echo warn >&2; sleep 5', timeout: 0.3 }, context)
         .catch((e) => e)
@@ -296,13 +296,16 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
       expect(error.partialStdio).toBeUndefined()
     })
 
-    it('rejects an unknown resultKeys value', () => {
-      expect(() => makeShell({ resultKeys: 'stdout' } as unknown as MakeShellOptions)).toThrow(/resultKeys must be/)
+    // 'stdout_stderr' is the Python spelling: it must fail loudly here instead of falling back to the default keys.
+    it.each(['stdout', 'stdout_stderr', 'output_error'])('rejects an unknown resultKeys value (%s)', (value) => {
+      expect(() => makeShell({ resultKeys: value } as unknown as MakeShellOptions)).toThrow(
+        `resultKeys must be 'outputError' or 'stdoutStderr', got '${value}'`
+      )
     })
 
     it('defaults the description to match the keys; an explicit description wins', () => {
-      expect(makeShell({ resultKeys: 'stdout_stderr' }).description).toBe(SANDBOX_SHELL_STDIO_DESCRIPTION)
-      expect(makeShell({ resultKeys: 'stdout_stderr', description: 'custom' }).description).toBe('custom')
+      expect(makeShell({ resultKeys: 'stdoutStderr' }).description).toBe(SANDBOX_SHELL_STDIO_DESCRIPTION)
+      expect(makeShell({ resultKeys: 'stdoutStderr', description: 'custom' }).description).toBe('custom')
     })
   })
 })
