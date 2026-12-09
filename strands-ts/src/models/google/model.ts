@@ -28,6 +28,7 @@ export type { GoogleModelConfig, GoogleModelOptions }
 import { classifyGoogleError, type GoogleErrorType } from './errors.js'
 import { formatMessages, mapChunkToEvents } from './adapters.js'
 import { MODEL_DEFAULTS, defaultModelWarningMessage } from '../defaults.js'
+import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from '../model-info.js'
 import { warnOnce } from '../../logging/warn-once.js'
 import { logger } from '../../logging/logger.js'
 
@@ -50,7 +51,7 @@ const GOOGLE_ERROR_FACTORIES: Record<GoogleErrorType, (error: Error) => Error> =
  * ```typescript
  * const provider = new GoogleModel({
  *   apiKey: 'your-api-key',
- *   modelId: 'gemini-2.5-flash',
+ *   modelId: 'gemini-3.8-flash',
  *   params: { temperature: 0.7, maxOutputTokens: 1024 }
  * })
  *
@@ -84,13 +85,13 @@ export class GoogleModel extends Model<GoogleModelConfig> {
    * // With model configuration
    * const provider = new GoogleModel({
    *   apiKey: 'your-api-key',
-   *   modelId: 'gemini-2.5-flash',
+   *   modelId: 'gemini-3.8-flash',
    *   params: { temperature: 0.8, maxOutputTokens: 2048 }
    * })
    *
    * // Using environment variable for API key
    * const provider = new GoogleModel({
-   *   modelId: 'gemini-2.5-flash'
+   *   modelId: 'gemini-3.8-flash'
    * })
    *
    * // Using a pre-configured client instance
@@ -164,6 +165,12 @@ export class GoogleModel extends Model<GoogleModelConfig> {
   /** The configured model ID, else the default one that gets sent. */
   override get modelId(): string {
     return this._config.modelId ?? MODEL_DEFAULTS.gemini.modelId
+  }
+
+  /** Turns `serverSideSummary` off and reports Gemini-signed reasoning as taken back; a `modelInfo` override wins. */
+  override get modelInfo(): ModelInfo {
+    const reasoning = { capabilities: { reasoningProvider: 'google' } }
+    return ModelInfo.merge(super.modelInfo, SERVER_SIDE_SUMMARY_OFF, reasoning, this._config.modelInfo)
   }
 
   /**
@@ -249,9 +256,11 @@ export class GoogleModel extends Model<GoogleModelConfig> {
       const stream = await this._client.models.generateContentStream(params)
 
       const streamState: GoogleStreamState = {
+        modelId: this.modelId,
         messageStarted: false,
         textContentBlockStarted: false,
         reasoningContentBlockStarted: false,
+        deferredSignatures: [],
         hasToolCalls: false,
         inputTokens: 0,
         outputTokens: 0,
@@ -356,6 +365,14 @@ export class GoogleModel extends Model<GoogleModelConfig> {
     // Spread params object for forward compatibility
     if (this._config.params) {
       Object.assign(config, this._config.params)
+    }
+
+    // Abort the in-flight HTTP request when the caller cancels the stream. Runs after the params spread
+    // so an abortSignal configured in params is combined with the caller's signal, not replacing it.
+    if (options?.cancelSignal) {
+      config.abortSignal = config.abortSignal
+        ? AbortSignal.any([config.abortSignal, options.cancelSignal])
+        : options.cancelSignal
     }
 
     // Gemini Developer API requires this flag when mixing function declarations with built-in tools.

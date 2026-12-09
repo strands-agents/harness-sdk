@@ -55,6 +55,15 @@ async def test_edit_requires_unique_match(ctx, tmp_path):
         await edit._tool_func(path=path, old_str="dup", new_str="x", tool_context=ctx)
 
 
+@pytest.mark.parametrize("content", ["", "hello\n"])
+async def test_edit_rejects_empty_old_str(ctx, tmp_path, content):
+    path = str(tmp_path / "f.txt")
+    await write._tool_func(path=path, content=content, tool_context=ctx)
+    with pytest.raises(ValueError, match="old_str must not be empty"):
+        await edit._tool_func(path=path, old_str="", new_str="x", tool_context=ctx)
+    assert (tmp_path / "f.txt").read_text() == content
+
+
 async def test_relative_path_rejected(ctx):
     with pytest.raises(ValueError, match="not absolute"):
         await read._tool_func(path="relative/path", tool_context=ctx)

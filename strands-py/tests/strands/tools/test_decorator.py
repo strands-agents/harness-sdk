@@ -2,9 +2,11 @@
 Tests for the function-based tool decorator pattern.
 """
 
+import dataclasses
 import warnings
 from asyncio import Queue
 from collections.abc import AsyncGenerator
+from functools import wraps
 from typing import Annotated, Any
 from unittest.mock import MagicMock
 
@@ -39,6 +41,18 @@ def identity_invoke_async():
 @pytest.fixture
 def identity_tool(request):
     return request.getfixturevalue(request.param)
+
+
+@pytest.fixture(scope="module")
+def identity_invoke_wrapped_async():
+    async def identity(a: int):
+        return a
+
+    @wraps(identity)
+    def wrapper(*args, **kwargs):
+        return identity(*args, **kwargs)
+
+    return strands.tool(wrapper)
 
 
 def test__init__invalid_name():
@@ -91,6 +105,22 @@ def test_tool_spec(identity_tool):
     assert tru_spec == exp_spec
 
 
+def test_tool_spec_excludes_var_args_and_kwargs():
+    # GH#6096: *args and **kwargs are not tool inputs and must be excluded from the schema.
+    @strands.tool
+    def lookup(query: str, *args, **kwargs):
+        """Look something up.
+
+        Args:
+            query: What to look up.
+        """
+        return query
+
+    schema = lookup.tool_spec["inputSchema"]["json"]
+    assert set(schema["properties"]) == {"query"}
+    assert schema["required"] == ["query"]
+
+
 @pytest.mark.parametrize("identity_tool", ["identity_invoke", "identity_invoke_async"], indirect=True)
 def test_tool_type(identity_tool):
     tru_type = identity_tool.tool_type
@@ -116,7 +146,9 @@ def test_get_display_properties(identity_tool):
     assert tru_properties == exp_properties
 
 
-@pytest.mark.parametrize("identity_tool", ["identity_invoke", "identity_invoke_async"], indirect=True)
+@pytest.mark.parametrize(
+    "identity_tool", ["identity_invoke", "identity_invoke_async", "identity_invoke_wrapped_async"], indirect=True
+)
 @pytest.mark.asyncio
 async def test_stream(identity_tool, alist):
     stream = identity_tool.stream({"toolUseId": "t1", "input": {"a": 2}}, {})
@@ -1734,6 +1766,70 @@ async def test_tool_async_generator():
 
 
 @pytest.mark.asyncio
+async def test_tool_async_function_behind_sync_decorator_is_awaited():
+    """Regression test for #4410: a sync wrapper around an async tool returns a coroutine that must be awaited."""
+    calls: list[str] = []
+
+    def sync_decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    @strands.tool
+    @sync_decorator
+    async def lookup_customer(name: str) -> str:
+        """Look up a customer.
+
+        Args:
+            name: Customer name.
+        """
+        calls.append(name)
+        return f"found {name}"
+
+    tool_use: ToolUse = {"toolUseId": "t1", "name": "lookup_customer", "input": {"name": "Acme"}}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        events = [event async for event in lookup_customer.stream(tool_use, {})]
+
+    assert calls == ["Acme"]
+    assert events == [ToolResultEvent({"toolUseId": "t1", "status": "success", "content": [{"text": "found Acme"}]})]
+
+
+@pytest.mark.asyncio
+async def test_tool_async_generator_behind_sync_decorator_is_streamed():
+    """A sync wrapper around an async generator tool returns an async generator that must be streamed."""
+
+    def sync_decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    @strands.tool
+    @sync_decorator
+    async def stream_customer(name: str):
+        """Stream a customer lookup.
+
+        Args:
+            name: Customer name.
+        """
+        yield "working"
+        yield f"found {name}"
+
+    tool_use: ToolUse = {"toolUseId": "t1", "name": "stream_customer", "input": {"name": "Acme"}}
+    events = [event async for event in stream_customer.stream(tool_use, {})]
+
+    assert events == [
+        ToolStreamEvent(tool_use, "working"),
+        ToolStreamEvent(tool_use, "found Acme"),
+        ToolResultEvent({"toolUseId": "t1", "status": "success", "content": [{"text": "found Acme"}]}),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_tool_async_generator_exceptions_result_in_error():
     """Test that async generators handle exceptions."""
 
@@ -2229,3 +2325,213 @@ def test_tool_nullable_optional_field_simplifies_anyof():
     # Since tag is not required, anyOf should be simplified away
     assert "anyOf" not in schema["properties"]["tag"]
     assert schema["properties"]["tag"]["type"] == "string"
+
+
+class Payload(BaseModel):
+    name: str
+    count: int
+
+
+@pytest.mark.asyncio
+async def test_basemodel_parameter_is_coerced_from_dict():
+    """With typed_input=True, a nested BaseModel parameter arrives as that model, not a dict (#4383)."""
+
+    @strands.tool(typed_input=True)
+    def takes_a_model(payload: Payload) -> str:
+        """Accept a nested model.
+
+        Args:
+            payload: A Payload object.
+        """
+        return f"received {type(payload).__name__}: {payload!r}"
+
+    spec = takes_a_model.tool_spec["inputSchema"]["json"]["properties"]["payload"]
+    assert spec["$ref"] == "#/$defs/Payload"
+
+    validated = takes_a_model._metadata.validate_input({"payload": {"name": "a", "count": 1}})
+    assert isinstance(validated["payload"], Payload)
+    assert validated["payload"].name == "a"
+
+    tool_use = {"toolUseId": "test-id", "input": {"payload": {"name": "a", "count": 1}}}
+    events = [event async for event in takes_a_model.stream(tool_use, {})]
+    text = events[-1]["tool_result"]["content"][0]["text"]
+    assert text.startswith("received Payload:")
+    assert "name='a'" in text
+    assert "count=1" in text
+
+
+@pytest.mark.asyncio
+async def test_basemodel_parameter_stays_a_dict_by_default():
+    """Without typed_input, a BaseModel parameter is still passed as a dict, so subscripting keeps working (#4383)."""
+
+    @strands.tool
+    def takes_a_model(payload: Payload) -> str:
+        """Accept a nested model.
+
+        Args:
+            payload: A Payload object.
+        """
+        return payload["name"]
+
+    validated = takes_a_model._metadata.validate_input({"payload": {"name": "a", "count": 1}})
+    assert validated == {"payload": {"name": "a", "count": 1}}
+
+    tool_use = {"toolUseId": "test-id", "input": {"payload": {"name": "a", "count": 1}}}
+    events = [event async for event in takes_a_model.stream(tool_use, {})]
+    assert events[-1]["tool_result"]["status"] == "success"
+    assert events[-1]["tool_result"]["content"][0]["text"] == "a"
+
+
+def test_basemodel_parameter_rejects_invalid_payload():
+    """An invalid nested payload fails input validation, not the tool body (#4383)."""
+
+    @strands.tool(typed_input=True)
+    def takes_a_model(payload: Payload) -> str:
+        """Accept a nested model."""
+        return payload.name
+
+    with pytest.raises(ValueError, match="Validation failed"):
+        takes_a_model._metadata.validate_input({"payload": {"name": "a"}})
+
+
+def test_basemodel_parameters_in_containers_are_coerced_from_dicts():
+    """Models nested in containers arrive as models too (#4383)."""
+
+    @strands.tool(typed_input=True)
+    def takes_models(items: list[Payload], maybe: Payload | None = None) -> str:
+        """Accept nested models.
+
+        Args:
+            items: Payload objects.
+            maybe: An optional Payload.
+        """
+        return ""
+
+    validated = takes_models._metadata.validate_input(
+        {"items": [{"name": "a", "count": 1}], "maybe": {"name": "b", "count": 2}}
+    )
+    assert validated["items"] == [Payload(name="a", count=1)]
+    assert isinstance(validated["items"][0], Payload)
+    assert isinstance(validated["maybe"], Payload)
+
+
+def test_dict_parameter_is_copied_from_tool_input():
+    """Mutating a dict tool arg must not rewrite tool_use input (#4383)."""
+
+    @strands.tool(typed_input=True)
+    def takes_config(config: dict) -> str:
+        """Accept a config mapping.
+
+        Args:
+            config: Arbitrary config.
+        """
+        config["db"]["host"] = config["db"]["host"].lower()
+        config["tags"].append("normalized")
+        return config["db"]["host"]
+
+    tool_input = {"config": {"db": {"host": "PROD-DB"}, "tags": ["a"]}}
+    validated = takes_config._metadata.validate_input(tool_input)
+    validated["config"]["db"]["host"] = "changed"
+    validated["config"]["tags"].append("mutated")
+    assert tool_input["config"]["db"]["host"] == "PROD-DB"
+    assert tool_input["config"]["tags"] == ["a"]
+
+
+def test_model_and_dataclass_instances_are_copied_from_tool_input():
+    """Instances passed in tool input are copied like dicts, so the tool can't mutate the caller's objects."""
+
+    @dataclasses.dataclass
+    class Box:
+        tags: list
+
+    class Holder(BaseModel):
+        tags: list[str]
+
+    @strands.tool(typed_input=True)
+    def takes_objects(box: Box, holder: Holder) -> str:
+        """Accept objects.
+
+        Args:
+            box: A dataclass.
+            holder: A model.
+        """
+        return ""
+
+    box, holder = Box(tags=["a"]), Holder(tags=["b"])
+    validated = takes_objects._metadata.validate_input({"box": box, "holder": holder})
+    assert validated["box"] is not box
+    assert validated["holder"] is not holder
+    validated["box"].tags.append("mutated")
+    validated["holder"].tags.append("mutated")
+    assert box.tags == ["a"]
+    assert holder.tags == ["b"]
+
+
+def test_live_object_is_not_deep_copied():
+    """Objects that are not containers stay shared. Deep copy would reject a live handle."""
+
+    class Live:
+        def __deepcopy__(self, memo):
+            raise TypeError("cannot copy live handle")
+
+    @strands.tool(typed_input=True)
+    def takes_handle(handle: Any, config: dict) -> str:
+        """Accept a live handle.
+
+        Args:
+            handle: An open resource.
+            config: A mapping.
+        """
+        return "ok"
+
+    handle = Live()
+    tool_input = {"handle": handle, "config": {"n": 1}}
+    validated = takes_handle._metadata.validate_input(tool_input)
+    assert validated["handle"] is handle
+    validated["config"]["n"] = 2
+    assert tool_input["config"]["n"] == 1
+
+
+def test_model_instance_keeps_fields_set():
+    """Copying a model from tool input keeps model_fields_set, so exclude_unset dumps don't change."""
+
+    class Settings(BaseModel):
+        name: str
+        retries: int = 3
+        tags: list[str] = []
+
+    @strands.tool(typed_input=True)
+    def takes_settings(settings: Settings) -> str:
+        """Accept settings.
+
+        Args:
+            settings: A Settings object.
+        """
+        return settings.model_dump_json(exclude_unset=True)
+
+    original = Settings(name="a", tags=["x"])
+    validated = takes_settings._metadata.validate_input({"settings": original})
+    copied = validated["settings"]
+    assert copied is not original
+    assert copied.model_fields_set == {"name", "tags"}
+    assert copied.model_dump(exclude_unset=True) == {"name": "a", "tags": ["x"]}
+    copied.tags.append("mutated")
+    assert original.tags == ["x"]
+
+    agent = Agent(tools=[takes_settings], callback_handler=None)
+    result = agent.tool.takes_settings(settings=Settings(name="b"))
+    assert result["status"] == "success"
+    assert result["content"][0]["text"] == '{"name":"b"}'
+
+
+def test_typed_input_is_keyword_only():
+    """typed_input can only be passed by keyword."""
+
+    def f(x: int) -> int:
+        """Return x."""
+        return x
+
+    with pytest.raises(TypeError):
+        strands.tool(None, None, None, None, False, True)  # type: ignore[call-overload]
+    with pytest.raises(TypeError):
+        strands.tools.decorator.FunctionToolMetadata(f, None, True)  # type: ignore[call-arg]
