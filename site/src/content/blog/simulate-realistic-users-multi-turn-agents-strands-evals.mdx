@@ -14,7 +14,7 @@ canonicalUrl: "https://aws.amazon.com/blogs/machine-learning/simulate-realistic-
 draft: false
 ---
 
-Evaluating single-turn agent interactions follows a pattern that most teams understand well. You provide an input, collect the output, and judge the result. Frameworks like [Strands Evaluation SDK](https://github.com/strands-agents/evals) make this process systematic through evaluators that assess helpfulness, faithfulness, and tool usage. In a [previous blog post](/blog/evaluating-ai-agents-practical-guide-strands-evals), we covered how to build comprehensive evaluation suites for AI agents using these capabilities. However, production conversations rarely stop at one turn.
+Evaluating single-turn agent interactions follows a pattern that most teams understand well. You provide an input, collect the output, and judge the result. Frameworks like [Strands Evaluation SDK](https://github.com/strands-agents/evals) make this process systematic through evaluators that assess helpfulness, faithfulness, and tool usage. In a [previous blog post](/blog/evaluating-ai-agents-practical-guide-strands-evals/), we covered how to build comprehensive evaluation suites for AI agents using these capabilities. However, production conversations rarely stop at one turn.
 
 Real users engage in exchanges that unfold over multiple turns. They ask follow-up questions when answers are incomplete, change direction when new information surfaces, and express frustration when their needs go unmet. A travel assistant that handles "Book me a flight to Paris" well in isolation might struggle when the same user follows up with "Actually, can we look at trains instead?" or "What about hotels near the Eiffel Tower?" Testing these dynamic patterns requires more than static test cases with fixed inputs and expected outputs.
 
@@ -60,7 +60,7 @@ Each response from the simulated user also includes structured reasoning alongsi
 
 ## Getting started with ActorSimulator
 
-To get started, you will need to install the Strands Evaluation SDK using: `pip install strands-agents-evals`. For a step-by-step setup, you can refer to our [documentation](https://strandsagents.com/latest/user-guide/sdk/observability-evaluation/evals/) or our [previous blog](/blog/evaluating-ai-agents-practical-guide-strands-evals) for more details. Putting these concepts into practice requires minimal code. You define a test case with an input query and a task description that captures the user's goal. ActorSimulator handles profile generation, conversation management, and goal tracking automatically.
+To get started, you will need to install the Strands Evaluation SDK using: `pip install strands-agents-evals`. For a step-by-step setup, you can refer to our [documentation](https://strandsagents.com/latest/user-guide/sdk/observability-evaluation/evals/) or our [previous blog](/blog/evaluating-ai-agents-practical-guide-strands-evals/) for more details. Putting these concepts into practice requires minimal code. You define a test case with an input query and a task description that captures the user's goal. ActorSimulator handles profile generation, conversation management, and goal tracking automatically.
 
 The following example evaluates a travel assistant agent through a multi-turn simulated conversation.
 
