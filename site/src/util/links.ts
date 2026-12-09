@@ -3,6 +3,10 @@
  * using slugs everywhere, though that's always an option.
  */
 
+// github-slugger is what Astro uses internally for default slug generation;
+// pathToDocsSlug relies on it to stay byte-compatible with Astro's ids.
+import { slug as githubSlug } from 'github-slugger'
+
 /**
  * Check if a link uses the @api shorthand format.
  * Supported formats:
@@ -10,6 +14,8 @@
  * - @api/python/strands.module.path#SubPath
  * - @api/typescript/ClassName
  * - @api/typescript/ClassName#method
+ * - @api/rust/strands/agent/struct.Agent.html
+ * - @api/rust/strands/agent/struct.Agent.html#method.stream
  *
  * @param link - The href to check
  * @returns true if the link uses @api shorthand
@@ -33,7 +39,12 @@ export function resolveApiShorthand(link: string): string {
   const pathPart = hashIndex !== -1 ? withoutPrefix.slice(0, hashIndex) : withoutPrefix
   const anchor = hashIndex !== -1 ? withoutPrefix.slice(hashIndex) : ''
 
-  // The path is already in the correct format (python/strands.module or typescript/ClassName)
+  // Rust API pages are raw rustdoc HTML rather than content-collection entries.
+  if (pathPart.startsWith('rust/')) {
+    return `/docs/api/rust/reference/${pathPart.slice('rust/'.length)}${anchor}`
+  }
+
+  // The path is already in the correct format (python/strands.module or typescript/ClassName).
   return `/docs/api/${pathPart}/${anchor}`
 }
 
@@ -73,6 +84,14 @@ export function pathWithBase(path: string): string {
 }
 
 /**
+ * Build a site URL with the configured origin and base path.
+ * Returns a base-aware path when SITE_DOMAIN is not set.
+ */
+export function siteLink(path: string): string {
+  return getSiteOrigin() + pathWithBase(path)
+}
+
+/**
  * Normalize a file path or href to a slug by removing extensions and index/README suffixes.
  * This is the shared logic used by both content collection ID generation and link resolution.
  *
@@ -105,6 +124,35 @@ export function normalizePathToSlug(path: string): string {
   }
 
   return result
+}
+
+/**
+ * Derive the docs content-collection ID (slug) for a content file path:
+ * an explicit frontmatter `slug` wins, otherwise the path is normalized and
+ * each segment slugified the same way Astro's default loader does.
+ *
+ * Single source of truth shared by content.config.ts (generateDocsId) and
+ * redirect.static.ts, which must agree on ids or redirect stubs point at 404s.
+ *
+ * @param entryPath - Content-collection-relative file path (e.g. `docs/user-guide/state.mdx`)
+ * @param slugOverride - The frontmatter `slug` value, if any
+ */
+export function pathToDocsSlug(entryPath: string, slugOverride?: unknown): string {
+  if (slugOverride) {
+    return `${slugOverride}`
+  }
+
+  const normalized = normalizePathToSlug(entryPath)
+
+  // Root README/index -> 'index' (Starlight convention for the homepage)
+  if (!normalized) {
+    return 'index'
+  }
+
+  return normalized
+    .split('/')
+    .map((segment) => githubSlug(segment))
+    .join('/')
 }
 
 /**
@@ -320,11 +368,12 @@ export function resolveHref(
   // Handle @api shorthand links
   if (isApiShorthand(href)) {
     const resolved = resolveApiShorthand(href)
+    const isRustApiLink = href.startsWith('@api/rust/')
     // Extract the slug part (without leading/trailing slashes and anchor)
     const hashIndex = resolved.indexOf('#')
     const pathOnly = hashIndex !== -1 ? resolved.slice(0, hashIndex) : resolved
     const slugPart = pathOnly.replace(/^\//, '').replace(/\/$/, '')
-    const found = docSlugs.has(slugPart)
+    const found = isRustApiLink || docSlugs.has(slugPart)
     // Apply base path for @api links since they resolve to absolute paths
     return { resolvedHref: resolved, found }
   }

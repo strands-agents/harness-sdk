@@ -41,9 +41,10 @@ export class ContextWindowOverflowError extends ModelError {
    * Creates a new ContextWindowOverflowError.
    *
    * @param message - Error message describing the context overflow
+   * @param options - Optional error options including the cause
    */
-  constructor(message: string) {
-    super(message)
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
     this.name = 'ContextWindowOverflowError'
   }
 }
@@ -130,6 +131,52 @@ export class ModelThrottledError extends ModelError {
     super(message, options)
     this.name = 'ModelThrottledError'
   }
+}
+
+/**
+ * Error thrown when the network connection to the model provider fails, before or while the response
+ * is received.
+ *
+ * Retrying the same request may succeed. The default model retry strategy retries it, like
+ * {@link ModelThrottledError}.
+ */
+export class ModelNetworkError extends ModelError {
+  /**
+   * Creates a new ModelNetworkError.
+   *
+   * @param message - Error message describing the network failure
+   * @param options - Optional error options including cause for error chaining
+   */
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'ModelNetworkError'
+  }
+}
+
+/**
+ * Lower-cased `TypeError` messages that `fetch` implementations use when the connection fails.
+ */
+const FETCH_NETWORK_ERROR_MESSAGES = new Set([
+  'failed to fetch', // Chromium, before a response
+  'network error', // Chromium, while reading the response body
+  'fetch failed', // Node.js (undici)
+  'networkerror when attempting to fetch resource', // Firefox
+  'load failed', // Safari
+  'network request failed', // React Native
+  'the internet connection appears to be offline', // Safari, offline
+])
+
+/**
+ * Whether `error` is a `fetch` network failure rather than an HTTP error response.
+ *
+ * @param error - The error a request or response read rejected with
+ * @returns True for the network-failure `TypeError` of any supported runtime
+ *
+ * @internal
+ */
+export function isFetchNetworkError(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false
+  return FETCH_NETWORK_ERROR_MESSAGES.has(error.message.toLowerCase().replace(/\.$/, ''))
 }
 
 /**
@@ -252,5 +299,35 @@ export class DefaultNotConfiguredError extends Error {
   constructor(message: string) {
     super(message)
     this.name = 'DefaultNotConfiguredError'
+  }
+}
+
+/**
+ * Error thrown when a storage operation fails.
+ *
+ * Wraps backend-specific errors (filesystem, S3, network) with a uniform type
+ * that consumers can catch without knowing which backend is in use.
+ */
+export class StorageError extends Error {
+  /**
+   * Creates a new StorageError.
+   *
+   * @param message - Error message describing the storage failure
+   * @param options - Optional error options including cause for error chaining
+   */
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'StorageError'
+  }
+}
+
+/**
+ * Error thrown when checkpoint operations fail (e.g. an incompatible schema
+ * version when resuming a durable run). See the experimental checkpoint module.
+ */
+export class CheckpointError extends Error {
+  constructor(message: string) {
+    super(message)
+    this.name = 'CheckpointError'
   }
 }

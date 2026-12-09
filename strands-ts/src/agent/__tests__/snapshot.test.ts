@@ -10,10 +10,14 @@ import {
   takeSnapshot,
   loadSnapshot,
 } from '../snapshot.js'
-import { Message, TextBlock, ToolUseBlock, ToolResultBlock } from '../../types/messages.js'
+import { Message, TextBlock, ToolUseBlock, ToolResultBlock, UnknownBlock } from '../../types/messages.js'
 import { TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
+import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+import { logger } from '../../logging/logger.js'
+import { InterruptState, type InterruptStateData } from '../../interrupt.js'
+import { deepCopy } from '../../types/json.js'
 
 // Fixed timestamp for testing
 const MOCK_TIMESTAMP = '2026-01-15T12:00:00.000Z'
@@ -104,7 +108,7 @@ describe('Snapshot API', () => {
         schemaVersion: SNAPSHOT_SCHEMA_VERSION,
         createdAt: MOCK_TIMESTAMP,
         data: {
-          messages: [{ role: 'user', content: [{ text: 'Hello' }] }],
+          messages: [{ role: 'user', content: [{ text: 'Hello' }], trackingId: anyTrackingId }],
           state: { key: 'value' },
           systemPrompt: 'Test prompt',
           modelState: {},
@@ -180,7 +184,75 @@ describe('Snapshot API', () => {
       loadSnapshot(agent, snapshot)
 
       expect(agent.messages).toHaveLength(1)
-      expect(agent.messages[0]).toEqual(new Message({ role: 'user', content: [new TextBlock('Restored message')] }))
+      expect(agent.messages[0]).toEqual(
+        new Message({
+          role: 'user',
+          content: [new TextBlock('Restored message')],
+          trackingId: anyTrackingId,
+        })
+      )
+    })
+
+    it('restores a message with a content block type this version does not recognize, unchanged', () => {
+      using _warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const savedMessage = {
+        role: 'user',
+        content: [{ text: 'Restored message' }, { futureBlock: { value: 1 } }],
+        trackingId: 'durable-1',
+      }
+      const snapshot: Snapshot = {
+        scope: 'agent',
+        schemaVersion: '1.0',
+        createdAt: createTimestamp(),
+        data: { messages: [savedMessage] },
+        appData: {},
+      }
+
+      loadSnapshot(agent, snapshot)
+
+      expect(agent.messages).toEqual([
+        new Message({
+          role: 'user',
+          content: [new TextBlock('Restored message'), new UnknownBlock({ futureBlock: { value: 1 } })],
+          trackingId: 'durable-1',
+        }),
+      ])
+      expect(takeSnapshot(agent, { preset: 'session' }).data.messages).toEqual([savedMessage])
+    })
+
+    it('restores a tool result holding content this version does not recognize, unchanged', () => {
+      using _warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const savedMessage = {
+        role: 'user',
+        content: [
+          {
+            toolResult: {
+              toolUseId: 'tool-1',
+              status: 'success',
+              content: [{ futureBlock: { name: 'shell' } }],
+            },
+          },
+        ],
+        trackingId: 'durable-1',
+      }
+      const snapshot: Snapshot = {
+        scope: 'agent',
+        schemaVersion: '1.0',
+        createdAt: createTimestamp(),
+        data: { messages: [savedMessage] },
+        appData: {},
+      }
+
+      loadSnapshot(agent, snapshot)
+
+      expect(agent.messages[0]!.content).toEqual([
+        new ToolResultBlock({
+          toolUseId: 'tool-1',
+          status: 'success',
+          content: [new UnknownBlock({ futureBlock: { name: 'shell' } })],
+        }),
+      ])
+      expect(takeSnapshot(agent, { preset: 'session' }).data.messages).toEqual([savedMessage])
     })
 
     it('restores state from snapshot', () => {
@@ -435,6 +507,49 @@ describe('Snapshot API', () => {
 
       expect(finalResult.stopReason).toBe('endTurn')
     })
+
+    it.each([
+      ['capture', false],
+      ['restore', true],
+    ])('keeps snapshot interrupt state independent of live mutations (%s)', (_, restore) => {
+      const expState: InterruptStateData = {
+        interrupts: {
+          'tool-1': { id: 'tool-1', name: 'approval', reason: ['original'], response: ['yes'], source: 'hook' },
+        } as InterruptStateData['interrupts'],
+        activated: true,
+        pendingToolExecution: {
+          assistantMessageData: {
+            role: 'assistant',
+            content: [{ toolUse: { toolUseId: 'tool-1', name: 'example', input: { value: 'original' } } }],
+          },
+          completedToolResults: {
+            'tool-1': { toolResult: { toolUseId: 'tool-1', status: 'success', content: [{ text: 'original' }] } },
+          },
+        },
+        context: { nested: ['original'] },
+      }
+      let agent = createTestAgent()
+      const agentRecord = agent as unknown as { _interruptState: InterruptState }
+      agentRecord._interruptState = InterruptState.fromJSON(deepCopy(expState) as unknown as InterruptStateData)
+      const snapshot = takeSnapshot(agent, { include: ['interrupts'] })
+      if (restore) {
+        agent = createTestAgent()
+        loadSnapshot(agent, snapshot)
+      }
+
+      const state = (agent as unknown as { _interruptState: InterruptState })._interruptState
+      const pending = state.pendingToolExecution as unknown as {
+        assistantMessageData: { content: { toolUse: { input: { value: string } } }[] }
+        completedToolResults: Record<string, { toolResult: { content: { text: string }[] } }>
+      }
+      ;(state.context.nested as string[]).push('mutated')
+      ;(state.interrupts['tool-1']!.reason as string[]).push('mutated')
+      ;(state.interrupts['tool-1']!.response as string[]).push('mutated')
+      pending.assistantMessageData.content[0]!.toolUse.input.value = 'mutated'
+      pending.completedToolResults['tool-1']!.toolResult.content[0]!.text = 'mutated'
+
+      expect(snapshot.data.interrupts).toStrictEqual(expState)
+    })
   })
 })
 
@@ -465,8 +580,8 @@ describe('Agent.takeSnapshot / Agent.loadSnapshot (public API)', () => {
       createdAt: MOCK_TIMESTAMP,
       data: {
         messages: [
-          { role: 'user', content: [{ text: 'Hello' }] },
-          { role: 'assistant', content: [{ text: 'Hi!' }] },
+          { role: 'user', content: [{ text: 'Hello' }], trackingId: anyTrackingId },
+          { role: 'assistant', content: [{ text: 'Hi!' }], trackingId: anyTrackingId },
         ],
         state: { counter: 42 },
         systemPrompt: 'Be helpful',

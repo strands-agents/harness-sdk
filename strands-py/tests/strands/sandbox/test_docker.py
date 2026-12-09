@@ -5,13 +5,14 @@ assert the ``docker exec`` argv the sandbox builds; the process pump
 (``_stream_process``) is mocked, so no Docker daemon is required.
 """
 
+import threading
 import unittest.mock
 
 import pytest
 
 from strands.sandbox.docker import DockerSandbox
 from strands.sandbox.types import ExecutionResult
-from strands.vended_tools.bash.types import SANDBOX_BASH_DESCRIPTION
+from strands.vended_tools.shell.types import SANDBOX_SHELL_DESCRIPTION
 
 
 @pytest.fixture
@@ -85,11 +86,13 @@ async def test_passes_env_as_e_flags_before_container(mock_stream_process):
 
 
 @pytest.mark.asyncio
-async def test_forwards_timeout_and_enoent_message(mock_stream_process):
-    await DockerSandbox("my-container").execute("sleep 10", timeout=5)
+async def test_forwards_timeout_cancel_signal_and_enoent_message(mock_stream_process):
+    cancel_signal = threading.Event()
+    await DockerSandbox("my-container").execute("sleep 10", timeout=5, cancel_signal=cancel_signal)
     assert mock_stream_process.call_args.kwargs == {
         "timeout": 5,
         "enoent_message": "docker is not installed or not on PATH",
+        "cancel_signal": cancel_signal,
     }
 
 
@@ -99,13 +102,13 @@ async def test_rejects_invalid_env_var_names(mock_stream_process):
         await DockerSandbox("my-container").execute("cmd", env={"FOO=bar BAZ": "val"})
 
 
-def test_get_tools_vends_file_editor_and_bash():
+def test_get_tools_vends_file_editor_and_shell():
     tools = DockerSandbox("my-container").get_tools()
-    assert [t.tool_name for t in tools] == ["sandbox_file_editor", "sandbox_bash"]
+    assert [t.tool_name for t in tools] == ["sandbox_file_editor", "sandbox_shell"]
 
 
-def test_get_tools_bash_description_names_container():
+def test_get_tools_shell_description_names_container():
     tools = DockerSandbox("my-container").get_tools()
-    bash_tool = next(t for t in tools if t.tool_name == "sandbox_bash")
-    assert SANDBOX_BASH_DESCRIPTION in bash_tool.tool_spec["description"]
-    assert "my-container" in bash_tool.tool_spec["description"]
+    shell_tool = next(t for t in tools if t.tool_name == "sandbox_shell")
+    assert SANDBOX_SHELL_DESCRIPTION in shell_tool.tool_spec["description"]
+    assert "my-container" in shell_tool.tool_spec["description"]

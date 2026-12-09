@@ -1,4 +1,6 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
+import type { ToolContext } from '../../../tools/tool.js'
+import type { LocalAgent } from '../../../types/agent.js'
 import { httpRequest } from '../http-request.js'
 
 describe('httpRequest tool', () => {
@@ -200,17 +202,14 @@ describe('httpRequest tool', () => {
   })
 
   describe('error handling', () => {
-    it('throws timeout error when request exceeds timeout', async () => {
-      globalThis.fetch = vi.fn().mockImplementation(
-        async (_url, _options) =>
-          new Promise((_resolve, reject) => {
-            globalThis.setTimeout(() => {
-              const error = new Error('The operation was aborted')
-              error.name = 'AbortError'
-              reject(error)
-            }, 100)
-          })
-      )
+    // https://github.com/strands-agents/harness-sdk/issues/6427
+    it('throws its own timeout error when fetch rejects with the timeout signal reason', async () => {
+      globalThis.fetch = vi.fn((_url, options) => {
+        const signal = options?.signal as AbortSignal
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(signal.reason), { once: true })
+        })
+      })
 
       await expect(
         httpRequest.invoke({
@@ -218,7 +217,7 @@ describe('httpRequest tool', () => {
           url: 'https://slow-api.example.com',
           timeout: 0.1,
         })
-      ).rejects.toThrow('Request timed out')
+      ).rejects.toThrow('Request timed out after 0.1 seconds: GET https://slow-api.example.com')
     })
 
     it('throws error for network failures', async () => {
@@ -230,6 +229,45 @@ describe('httpRequest tool', () => {
           url: 'https://invalid-domain.com',
         })
       ).rejects.toThrow('Network error: Failed to fetch')
+    })
+
+    it('uses context.cancelSignal when it differs from the agent signal', async () => {
+      let requestSignal: AbortSignal | undefined
+      globalThis.fetch = vi.fn((_url, options) => {
+        const signal = options?.signal as AbortSignal
+        requestSignal = signal
+        return new Promise<Response>((_resolve, reject) => {
+          signal.addEventListener('abort', () => reject(new DOMException('The operation was aborted', 'AbortError')), {
+            once: true,
+          })
+        })
+      })
+      const executionController = new AbortController()
+      const agentController = new AbortController()
+      const context: ToolContext = {
+        toolUse: {
+          name: 'http_request',
+          toolUseId: 'task-http',
+          input: { method: 'GET', url: 'https://slow-api.example.com' },
+        },
+        agent: { cancelSignal: agentController.signal } as LocalAgent,
+        invocationState: {},
+        cancelSignal: executionController.signal,
+        interrupt: vi.fn() as ToolContext['interrupt'],
+      }
+
+      const request = httpRequest.invoke(
+        {
+          method: 'GET',
+          url: 'https://slow-api.example.com',
+        },
+        context
+      )
+      await vi.waitFor(() => expect(requestSignal).toBeDefined())
+      const cancelled = expect(request).rejects.toThrow('Request cancelled: GET https://slow-api.example.com')
+      executionController.abort()
+
+      await cancelled
     })
   })
 })

@@ -1,3 +1,4 @@
+import asyncio
 import json
 import logging
 import os
@@ -11,6 +12,7 @@ from opentelemetry.trace import (
     StatusCode,  # type: ignore
 )
 
+from strands._context_manager.placeholder import offload_placeholder
 from strands.memory.types import MemoryEntry
 from strands.telemetry.tracer import JSONEncoder, Tracer, get_tracer, serialize
 from strands.types.content import ContentBlock
@@ -60,6 +62,88 @@ def test_init_default():
     assert tracer.service_name == "strands.telemetry.tracer"
     assert tracer.tracer_provider is not None
     assert tracer.tracer is not None
+
+
+@pytest.mark.parametrize("disable_var", ["OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"])
+def test_init_disabled_uses_noop_tracer_over_global_provider(disable_var, monkeypatch):
+    """When disabled, the Tracer instance emits through a no-op provider even if a real
+    provider is registered globally — the tracer reads from global, so gating only the
+    StrandsTelemetry setup is not enough to silence it (#1059)."""
+    from opentelemetry.sdk.trace import TracerProvider as SDKTracerProvider
+    from opentelemetry.trace import NoOpTracer, NoOpTracerProvider
+
+    for name in ("OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
+    # Host app owns OTel: a real provider is globally registered.
+    real_provider = SDKTracerProvider()
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer_provider", return_value=real_provider):
+        monkeypatch.setenv(disable_var, "true")
+        tracer = Tracer()
+
+    assert isinstance(tracer.tracer_provider, NoOpTracerProvider)
+    assert isinstance(tracer.tracer, NoOpTracer)
+    span = tracer.tracer.start_span("s")
+    assert span.is_recording() is False
+
+
+def test_disabled_agent_keeps_host_spans_parented_and_unpolluted(monkeypatch):
+    """With STRANDS_OTEL_DISABLED set and a real provider owned by the host, no Strands span is
+    exported, a host span opened inside a tool stays in the host's trace under its parent, and
+    AgentResult metrics are still collected (#1059)."""
+    from opentelemetry.sdk.trace import TracerProvider as SDKTracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from strands import Agent, tool
+    from tests.fixtures.mocked_model_provider import MockedModelProvider
+
+    exporter = InMemorySpanExporter()
+    provider = SDKTracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    host_tracer = provider.get_tracer("host")
+
+    @tool
+    def host_work() -> str:
+        """Open a host-owned span while Strands is executing the tool."""
+        with host_tracer.start_as_current_span("host.inner"):
+            return "done"
+
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "host_work", "input": {}}}]},
+            {"role": "assistant", "content": [{"text": "finished"}]},
+        ]
+    )
+
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    monkeypatch.setenv("STRANDS_OTEL_DISABLED", "true")
+    with (
+        mock.patch("strands.telemetry.tracer._tracer_instance", None),
+        mock.patch("strands.telemetry.tracer.trace_api.get_tracer_provider", return_value=provider),
+    ):
+        agent = Agent(model=model, tools=[host_work], callback_handler=None)
+        with host_tracer.start_as_current_span("host.request"):
+            result = agent("go")
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    assert set(spans) == {"host.request", "host.inner"}
+    outer, inner = spans["host.request"], spans["host.inner"]
+    assert inner.context.trace_id == outer.context.trace_id
+    assert inner.parent is not None
+    assert inner.parent.span_id == outer.context.span_id
+    assert result.metrics.traces
+
+
+def test_init_enabled_uses_global_provider(monkeypatch):
+    """With no disable env var, the Tracer instance uses the global provider unchanged."""
+    for name in ("OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
+    sentinel_provider = mock.MagicMock()
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer_provider", return_value=sentinel_provider):
+        tracer = Tracer()
+
+    assert tracer.tracer_provider is sentinel_provider
+    sentinel_provider.get_tracer.assert_called_once_with(tracer.service_name)
 
 
 def test_start_span_no_tracer():
@@ -157,6 +241,43 @@ def test_end_span_with_error_prefers_explicit_message(mock_span):
     mock_span.end.assert_called_once()
 
 
+@pytest.mark.parametrize(
+    "cancellation",
+    [asyncio.CancelledError(), KeyboardInterrupt(), SystemExit()],
+)
+def test_end_span_with_cancellation(mock_span, cancellation):
+    """Cancelled spans end with UNSET status and a cancellation type attribute."""
+    tracer = Tracer()
+
+    tracer.end_span_with_cancellation(mock_span, cancellation)
+
+    mock_span.set_attribute.assert_any_call("strands.cancellation.type", type(cancellation).__name__)
+    mock_span.set_status.assert_not_called()
+    mock_span.record_exception.assert_not_called()
+    mock_span.end.assert_called_once()
+
+
+def test_end_span_with_cancellation_not_recording(mock_span):
+    """No-op when the span is not recording."""
+    mock_span.is_recording.return_value = False
+    tracer = Tracer()
+
+    tracer.end_span_with_cancellation(mock_span, asyncio.CancelledError())
+
+    mock_span.set_attribute.assert_not_called()
+    mock_span.end.assert_not_called()
+
+
+def test_end_span_with_cancellation_attribute_error(mock_span):
+    """Span is still ended even when set_attribute raises."""
+    mock_span.set_attribute.side_effect = RuntimeError("oops")
+    tracer = Tracer()
+
+    tracer.end_span_with_cancellation(mock_span, asyncio.CancelledError())
+
+    mock_span.end.assert_called_once()
+
+
 def test_start_model_invoke_span(mock_tracer):
     """Test starting a model invoke span."""
     with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
@@ -201,6 +322,77 @@ def test_start_model_invoke_span(mock_tracer):
         )
         assert calls[1] == mock.call("gen_ai.user.message", attributes={"content": json.dumps(messages[0]["content"])})
         assert span is not None
+
+
+def test_start_model_invoke_span_maps_injected_blocks_to_text_parts_in_latest_conventions(mock_tracer, monkeypatch):
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
+        tracer = Tracer()
+        tracer.tracer = mock_tracer
+        mock_span = mock.MagicMock()
+        mock_tracer.start_span.return_value = mock_span
+        messages = [
+            {"role": "user", "content": [{"text": "Hi"}, {"injected": {"text": "cwd: /repo", "source": "env"}}]},
+        ]
+
+        tracer.start_model_invoke_span(messages=messages)
+
+        detail_calls = [
+            call for call in mock_span.add_event.call_args_list if "gen_ai.input.messages" in call[1]["attributes"]
+        ]
+        parsed = json.loads(detail_calls[0][1]["attributes"]["gen_ai.input.messages"])
+        assert parsed[0]["parts"] == [{"type": "text", "content": "Hi"}, {"type": "text", "content": "cwd: /repo"}]
+
+
+def test_start_model_invoke_span_records_an_offloaded_block_as_text(mock_tracer, monkeypatch):
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
+        tracer = Tracer()
+        tracer.tracer = mock_tracer
+        mock_span = mock.MagicMock()
+        mock_tracer.start_span.return_value = mock_span
+        placeholder = offload_placeholder("drop", "[Dropped: ~1,200 tokens]", "tu-1", 1200)
+
+        tracer.start_model_invoke_span(messages=[{"role": "user", "content": [placeholder]}])
+
+        detail_calls = [
+            call for call in mock_span.add_event.call_args_list if "gen_ai.input.messages" in call[1]["attributes"]
+        ]
+        parsed = json.loads(detail_calls[0][1]["attributes"]["gen_ai.input.messages"])
+        assert parsed == [
+            {"role": "user", "parts": [{"type": "text", "content": "[Dropped: ~1,200 tokens] [ref: tu-1]"}]}
+        ]
+
+
+def test_start_model_invoke_span_records_what_a_tool_results_placeholder_stands_for(mock_tracer, monkeypatch):
+    """A placeholder inside a tool result keeps its bookkeeping in the span, so a trace shows what was offloaded."""
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
+        tracer = Tracer()
+        tracer.tracer = mock_tracer
+        mock_span = mock.MagicMock()
+        mock_tracer.start_span.return_value = mock_span
+        placeholder = offload_placeholder("truncate", "[Truncated: 1 block, ~900 tokens]", "tu-1", 900)
+        tool_result = {"toolUseId": "tu-1", "status": "success", "content": [placeholder]}
+
+        tracer.start_model_invoke_span(messages=[{"role": "user", "content": [{"toolResult": tool_result}]}])
+
+        detail_calls = [
+            call for call in mock_span.add_event.call_args_list if "gen_ai.input.messages" in call[1]["attributes"]
+        ]
+        parsed = json.loads(detail_calls[0][1]["attributes"]["gen_ai.input.messages"])
+        assert parsed[0]["parts"] == [
+            {
+                "type": "tool_call_response",
+                "id": "tu-1",
+                "response": [
+                    {
+                        "text": "[Truncated: 1 block, ~900 tokens] [ref: tu-1]",
+                        "offloaded": {"method": "truncate", "ref": "tu-1", "tokens": 900},
+                    }
+                ],
+            }
+        ]
 
 
 def test_start_model_invoke_span_latest_conventions(mock_tracer, monkeypatch):
@@ -395,6 +587,93 @@ def test_end_model_invoke_span_latest_conventions(mock_span, monkeypatch):
         mock_span.end.assert_called_once()
 
 
+def test_end_model_invoke_span_latest_conventions_maps_reasoning_text_to_reasoning_part(mock_span, monkeypatch):
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
+    tracer = Tracer()
+    message = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "Multiply 17 by 23.", "signature": "sig-secret"}}},
+            {"text": "391"},
+        ],
+    }
+
+    usage = Usage(inputTokens=10, outputTokens=20, totalTokens=30)
+    tracer.end_model_invoke_span(mock_span, message, usage, Metrics(latencyMs=20), "end_turn")
+
+    output_messages = mock_span.add_event.call_args.kwargs["attributes"]["gen_ai.output.messages"]
+    assert json.loads(output_messages) == [
+        {
+            "role": "assistant",
+            "parts": [
+                {"type": "reasoning", "content": "Multiply 17 by 23."},
+                {"type": "text", "content": "391"},
+            ],
+            "finish_reason": "end_turn",
+        }
+    ]
+    assert "sig-secret" not in output_messages
+
+
+@pytest.mark.parametrize("reasoning_content", [{"redactedContent": b"\x01\x02\x03"}, {"reasoningText": None}])
+def test_end_model_invoke_span_latest_conventions_does_not_export_redacted_reasoning(
+    mock_span, monkeypatch, reasoning_content
+):
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
+    tracer = Tracer()
+    message = {"role": "assistant", "content": [{"reasoningContent": reasoning_content}, {"text": "done"}]}
+
+    usage = Usage(inputTokens=10, outputTokens=20, totalTokens=30)
+    tracer.end_model_invoke_span(mock_span, message, usage, Metrics(latencyMs=20), "end_turn")
+
+    output_messages = mock_span.add_event.call_args.kwargs["attributes"]["gen_ai.output.messages"]
+    parts = json.loads(output_messages)[0]["parts"]
+    assert parts == [{"type": "reasoningContent"}, {"type": "text", "content": "done"}]
+
+
+def test_end_model_invoke_span_stable_conventions_maps_reasoning_text_to_reasoning_part(mock_span):
+    tracer = Tracer()
+    message = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "Multiply 17 by 23.", "signature": "sig-secret"}}},
+            {"text": "391"},
+        ],
+    }
+
+    usage = Usage(inputTokens=10, outputTokens=20, totalTokens=30)
+    tracer.end_model_invoke_span(mock_span, message, usage, Metrics(latencyMs=20), "end_turn")
+
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.choice",
+        attributes={
+            "finish_reason": "end_turn",
+            "message": json.dumps([{"type": "reasoning", "text": "Multiply 17 by 23."}, {"text": "391"}]),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "reasoning_content",
+    [
+        {"redactedContent": b"\x01\x02\x03"},
+        {"reasoningText": None},
+        {"reasoningText": {"text": "", "signature": "sig-secret"}},
+    ],
+)
+def test_end_model_invoke_span_stable_conventions_does_not_export_reasoning_without_text(mock_span, reasoning_content):
+    tracer = Tracer()
+    message = {"role": "assistant", "content": [{"reasoningContent": reasoning_content}, {"text": "done"}]}
+
+    usage = Usage(inputTokens=10, outputTokens=20, totalTokens=30)
+    tracer.end_model_invoke_span(mock_span, message, usage, Metrics(latencyMs=20), "end_turn")
+
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.choice",
+        attributes={"finish_reason": "end_turn", "message": json.dumps([{"text": "done"}])},
+    )
+
+
 def test_start_tool_call_span(mock_tracer):
     """Test starting a tool call span."""
     with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
@@ -453,6 +732,7 @@ def test_start_tool_call_span_latest_conventions(mock_tracer, monkeypatch):
                 "gen_ai.tool.call.id": "123",
             }
         )
+        mock_span.set_attribute.assert_any_call("gen_ai.tool.call.arguments", serialize(tool["input"]))
         mock_span.add_event.assert_called_with(
             "gen_ai.client.inference.operation.details",
             attributes={
@@ -497,7 +777,6 @@ def test_start_swarm_call_span_with_string_task(mock_tracer):
             {
                 "gen_ai.operation.name": "invoke_swarm",
                 "gen_ai.system": "strands-agents",
-                "gen_ai.agent.name": "swarm",
                 "workflow_id": "wf-789",
                 "priority": "high",
             }
@@ -526,7 +805,6 @@ def test_start_swarm_span_with_contentblock_task(mock_tracer):
             {
                 "gen_ai.operation.name": "invoke_swarm",
                 "gen_ai.system": "strands-agents",
-                "gen_ai.agent.name": "swarm",
             }
         )
         mock_span.add_event.assert_any_call(
@@ -584,7 +862,6 @@ def test_start_swarm_span_with_contentblock_task_latest_conventions(mock_tracer,
             {
                 "gen_ai.operation.name": "invoke_swarm",
                 "gen_ai.provider.name": "strands-agents",
-                "gen_ai.agent.name": "swarm",
             }
         )
         mock_span.add_event.assert_any_call(
@@ -688,7 +965,12 @@ def test_end_tool_call_span_latest_conventions(mock_span, monkeypatch):
 
     tracer.end_tool_call_span(mock_span, tool_result)
 
-    mock_span.set_attributes.assert_called_once_with({"gen_ai.tool.status": "success"})
+    mock_span.set_attributes.assert_called_once_with(
+        {
+            "gen_ai.tool.status": "success",
+            "gen_ai.tool.call.result": serialize(tool_result.get("content")),
+        }
+    )
     mock_span.add_event.assert_called_with(
         "gen_ai.client.inference.operation.details",
         attributes={
@@ -709,6 +991,19 @@ def test_end_tool_call_span_latest_conventions(mock_span, monkeypatch):
         },
     )
     mock_span.set_status.assert_called_once_with(StatusCode.OK)
+    mock_span.end.assert_called_once()
+
+
+def test_end_tool_call_span_latest_conventions_error_omits_result(mock_span, monkeypatch):
+    """The gen_ai.tool.call.result attribute is scoped to successful executions and omitted on error status."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
+    tracer = Tracer()
+    tool_result = {"toolUseId": "abc", "status": "error", "content": [{"text": "tool exploded"}]}
+
+    tracer.end_tool_call_span(mock_span, tool_result)
+
+    mock_span.set_attributes.assert_called_once_with({"gen_ai.tool.status": "error"})
+    mock_span.set_status.assert_called_once_with(StatusCode.ERROR, "tool exploded")
     mock_span.end.assert_called_once()
 
 
@@ -849,7 +1144,7 @@ def test_end_event_loop_cycle_span_latest_conventions(mock_span, monkeypatch):
     mock_span.add_event.assert_called_with(
         "gen_ai.client.inference.operation.details",
         attributes={
-            "gen_ai.output.messages": serialize(
+            "gen_ai.input.messages": serialize(
                 [
                     {
                         "role": "assistant",
@@ -869,6 +1164,31 @@ def test_end_event_loop_cycle_span_latest_conventions(mock_span, monkeypatch):
     mock_span.end.assert_called_once()
 
 
+def test_end_event_loop_cycle_span_stable_conventions_maps_reasoning_text_to_reasoning_part(mock_span):
+    tracer = Tracer()
+    message = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "Multiply 17 by 23.", "signature": "sig-secret"}}},
+            {"toolUse": {"toolUseId": "calc-1", "name": "calc", "input": {"expression": "17 * 23"}}},
+        ],
+    }
+    tool_result_message = {
+        "role": "user",
+        "content": [{"toolResult": {"toolUseId": "calc-1", "status": "success", "content": [{"text": "391"}]}}],
+    }
+
+    tracer.end_event_loop_cycle_span(mock_span, message, tool_result_message)
+
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.choice",
+        attributes={
+            "message": json.dumps([{"type": "reasoning", "text": "Multiply 17 by 23."}, message["content"][1]]),
+            "tool.result": json.dumps(tool_result_message["content"]),
+        },
+    )
+
+
 def test_start_agent_span(mock_tracer):
     """Test starting an agent span."""
     with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
@@ -882,6 +1202,7 @@ def test_start_agent_span(mock_tracer):
         model_id = "test-model"
         tools = [{"name": "weather_tool"}]
         custom_attrs = {"custom_attr": "value"}
+        system_prompt = "You are a helpful assistant"
 
         span = tracer.start_agent_span(
             custom_trace_attributes=custom_attrs,
@@ -889,6 +1210,7 @@ def test_start_agent_span(mock_tracer):
             messages=[{"content": content, "role": "user"}],
             model_id=model_id,
             tools=tools,
+            system_prompt=system_prompt,
         )
 
         mock_tracer.start_span.assert_called_once()
@@ -904,6 +1226,9 @@ def test_start_agent_span(mock_tracer):
                 "gen_ai.agent.tools": json.dumps(tools),
                 "custom_attr": "value",
             }
+        )
+        mock_span.add_event.assert_any_call(
+            "gen_ai.system.message", attributes={"content": serialize([{"text": system_prompt}])}
         )
         mock_span.add_event.assert_any_call("gen_ai.user.message", attributes={"content": json.dumps(content)})
         assert span is not None
@@ -923,6 +1248,7 @@ def test_start_agent_span_latest_conventions(mock_tracer, monkeypatch):
         model_id = "test-model"
         tools = [{"name": "weather_tool"}]
         custom_attrs = {"custom_attr": "value"}
+        system_prompt = "You are a helpful assistant"
 
         span = tracer.start_agent_span(
             custom_trace_attributes=custom_attrs,
@@ -930,6 +1256,7 @@ def test_start_agent_span_latest_conventions(mock_tracer, monkeypatch):
             messages=[{"content": content, "role": "user"}],
             model_id=model_id,
             tools=tools,
+            system_prompt=system_prompt,
         )
 
         mock_tracer.start_span.assert_called_once()
@@ -943,6 +1270,7 @@ def test_start_agent_span_latest_conventions(mock_tracer, monkeypatch):
                 "gen_ai.request.model": model_id,
                 "gen_ai.agent.tools": json.dumps(tools),
                 "custom_attr": "value",
+                "gen_ai.system_instructions": serialize([{"type": "text", "content": system_prompt}]),
             }
         )
         mock_span.add_event.assert_any_call(
@@ -954,6 +1282,34 @@ def test_start_agent_span_latest_conventions(mock_tracer, monkeypatch):
             },
         )
         assert span is not None
+
+
+def test_start_agent_span_records_system_instructions(mock_tracer, monkeypatch):
+    """Test that agent system prompts use the semantic-convention attribute."""
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
+        tracer = Tracer()
+        tracer.tracer = mock_tracer
+
+        mock_span = mock.MagicMock()
+        mock_tracer.start_span.return_value = mock_span
+
+        system_prompt_content = [{"text": "Be helpful"}, {"cachePoint": {"type": "default"}}]
+        tracer.start_agent_span(
+            messages=[],
+            agent_name="TestAgent",
+            system_prompt="ignored string",
+            system_prompt_content=system_prompt_content,
+        )
+
+        set_attrs_call = mock_span.set_attributes.call_args_list[0][0][0]
+        assert set_attrs_call["gen_ai.system_instructions"] == serialize(
+            [
+                {"type": "text", "content": "Be helpful"},
+                {"type": "cachePoint", "content": {"type": "default"}},
+            ]
+        )
+        assert "system_prompt" not in set_attrs_call
 
 
 def test_end_agent_span(mock_span):
@@ -978,6 +1334,8 @@ def test_end_agent_span(mock_span):
             "gen_ai.usage.completion_tokens": 100,
             "gen_ai.usage.output_tokens": 100,
             "gen_ai.usage.total_tokens": 150,
+            "gen_ai.usage.cache_read.input_tokens": 0,
+            "gen_ai.usage.cache_creation.input_tokens": 0,
             "gen_ai.usage.cache_read_input_tokens": 0,
             "gen_ai.usage.cache_write_input_tokens": 0,
         }
@@ -1014,6 +1372,8 @@ def test_end_agent_span_with_langfuse_observation_type(mock_span, monkeypatch):
             "gen_ai.usage.completion_tokens": 100,
             "gen_ai.usage.output_tokens": 100,
             "gen_ai.usage.total_tokens": 150,
+            "gen_ai.usage.cache_read.input_tokens": 0,
+            "gen_ai.usage.cache_creation.input_tokens": 0,
             "gen_ai.usage.cache_read_input_tokens": 0,
             "gen_ai.usage.cache_write_input_tokens": 0,
         }
@@ -1042,6 +1402,7 @@ def test_end_agent_span_latest_conventions(mock_span, monkeypatch):
 
     tracer.end_agent_span(mock_span, mock_response)
 
+    # Opted into the latest conventions: semconv cache names only, deprecated aliases suppressed.
     mock_span.set_attributes.assert_called_once_with(
         {
             "gen_ai.usage.prompt_tokens": 50,
@@ -1049,8 +1410,8 @@ def test_end_agent_span_latest_conventions(mock_span, monkeypatch):
             "gen_ai.usage.completion_tokens": 100,
             "gen_ai.usage.output_tokens": 100,
             "gen_ai.usage.total_tokens": 150,
-            "gen_ai.usage.cache_read_input_tokens": 0,
-            "gen_ai.usage.cache_write_input_tokens": 0,
+            "gen_ai.usage.cache_read.input_tokens": 0,
+            "gen_ai.usage.cache_creation.input_tokens": 0,
         }
     )
     mock_span.add_event.assert_called_with(
@@ -1096,6 +1457,77 @@ def test_end_agent_span_uses_per_invocation_usage_when_opted_in(mock_span, monke
     assert call_args["gen_ai.usage.total_tokens"] == 150
     assert call_args["gen_ai.usage.prompt_tokens"] == 100
     assert call_args["gen_ai.usage.completion_tokens"] == 50
+
+
+def _agent_response_with_usage():
+    mock_metrics = mock.MagicMock()
+    mock_metrics.accumulated_usage = {"inputTokens": 300, "outputTokens": 30, "totalTokens": 330}
+    mock_response = mock.MagicMock()
+    mock_response.metrics = mock_metrics
+    mock_response.stop_reason = "end_turn"
+    mock_response.__str__ = mock.MagicMock(return_value="Agent response")
+    return mock_response
+
+
+def test_end_agent_span_omits_usage_when_usage_on_model_spans_only(mock_span, monkeypatch):
+    """With gen_ai_usage_on_model_spans_only, the agent span carries no usage, so summing spans counts calls once."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_usage_on_model_spans_only")
+    tracer = Tracer()
+
+    tracer.end_agent_span(mock_span, _agent_response_with_usage())
+
+    mock_span.set_attributes.assert_not_called()
+    mock_span.add_event.assert_any_call(
+        "gen_ai.choice",
+        attributes={"message": "Agent response", "finish_reason": "end_turn"},
+    )
+    mock_span.set_status.assert_called_once_with(StatusCode.OK)
+    mock_span.end.assert_called_once()
+
+
+def test_end_agent_span_keeps_langfuse_observation_type_when_usage_on_model_spans_only(mock_span, monkeypatch):
+    """The Langfuse observation type does not depend on usage being on the span."""
+    monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://us.cloud.langfuse.com")
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_usage_on_model_spans_only")
+    tracer = Tracer()
+
+    tracer.end_agent_span(mock_span, _agent_response_with_usage())
+
+    mock_span.set_attributes.assert_called_once_with({"langfuse.observation.type": "span"})
+
+
+def test_usage_on_model_spans_only_overrides_latest_invocation_tokens(mock_span, monkeypatch, caplog):
+    """Both opt-ins set: the agent span carries no usage, and the ignored one is reported once."""
+    monkeypatch.setenv(
+        "OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_use_latest_invocation_tokens,gen_ai_usage_on_model_spans_only"
+    )
+    with caplog.at_level(logging.WARNING):
+        tracer = Tracer()
+
+    tracer.end_agent_span(mock_span, _agent_response_with_usage())
+
+    assert caplog.text.count("gen_ai_use_latest_invocation_tokens is ignored") == 1
+    mock_span.set_attributes.assert_not_called()
+
+
+def test_end_model_invoke_span_keeps_usage_when_usage_on_model_spans_only(mock_span, monkeypatch):
+    """The chat span still carries the call's usage."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_usage_on_model_spans_only")
+    tracer = Tracer()
+    message = {"role": "assistant", "content": [{"text": "Response"}]}
+
+    tracer.end_model_invoke_span(
+        mock_span, message, Usage(inputTokens=10, outputTokens=20, totalTokens=30), Metrics(latencyMs=20), "end_turn"
+    )
+
+    attributes = mock_span.set_attributes.call_args[0][0]
+    assert {key: value for key, value in attributes.items() if key.startswith("gen_ai.usage.")} == {
+        "gen_ai.usage.prompt_tokens": 10,
+        "gen_ai.usage.input_tokens": 10,
+        "gen_ai.usage.completion_tokens": 20,
+        "gen_ai.usage.output_tokens": 20,
+        "gen_ai.usage.total_tokens": 30,
+    }
 
 
 def test_end_agent_span_warns_when_opted_in_but_no_invocations(mock_span, monkeypatch, caplog):
@@ -1145,7 +1577,49 @@ def test_end_model_invoke_span_with_cache_metrics(mock_span):
             "gen_ai.usage.completion_tokens": 20,
             "gen_ai.usage.output_tokens": 20,
             "gen_ai.usage.total_tokens": 30,
+            "gen_ai.usage.cache_read.input_tokens": 5,
+            "gen_ai.usage.cache_creation.input_tokens": 3,
             "gen_ai.usage.cache_read_input_tokens": 5,
+            "gen_ai.usage.cache_write_input_tokens": 3,
+            "gen_ai.server.request.duration": 10,
+            "gen_ai.server.time_to_first_token": 5,
+        }
+    )
+    mock_span.set_status.assert_called_once_with(StatusCode.OK)
+    mock_span.end.assert_called_once()
+
+
+def test_end_model_invoke_span_counts_disjoint_cache_tokens(mock_span):
+    """Regression for #3546: input_tokens is the total prompt when cache is additional to inputTokens.
+
+    On disjoint providers (Bedrock/Anthropic) inputTokens + outputTokens != totalTokens, so the cache
+    reads/writes are additional and count toward the prompt the model processed. gen_ai.usage.input_tokens
+    (and its prompt_tokens alias) report 38, not the bare inputTokens of 10.
+    """
+    tracer = Tracer()
+    message = {"role": "assistant", "content": [{"text": "Response"}]}
+    usage = Usage(
+        inputTokens=10,
+        outputTokens=20,
+        totalTokens=58,
+        cacheReadInputTokens=25,
+        cacheWriteInputTokens=3,
+    )
+    stop_reason: StopReason = "end_turn"
+    metrics = Metrics(latencyMs=10, timeToFirstByteMs=5)
+
+    tracer.end_model_invoke_span(mock_span, message, usage, metrics, stop_reason)
+
+    mock_span.set_attributes.assert_called_once_with(
+        {
+            "gen_ai.usage.prompt_tokens": 38,
+            "gen_ai.usage.input_tokens": 38,
+            "gen_ai.usage.completion_tokens": 20,
+            "gen_ai.usage.output_tokens": 20,
+            "gen_ai.usage.total_tokens": 58,
+            "gen_ai.usage.cache_read.input_tokens": 25,
+            "gen_ai.usage.cache_creation.input_tokens": 3,
+            "gen_ai.usage.cache_read_input_tokens": 25,
             "gen_ai.usage.cache_write_input_tokens": 3,
             "gen_ai.server.request.duration": 10,
             "gen_ai.server.time_to_first_token": 5,
@@ -1183,12 +1657,91 @@ def test_end_agent_span_with_cache_metrics(mock_span):
             "gen_ai.usage.completion_tokens": 100,
             "gen_ai.usage.output_tokens": 100,
             "gen_ai.usage.total_tokens": 150,
+            "gen_ai.usage.cache_read.input_tokens": 25,
+            "gen_ai.usage.cache_creation.input_tokens": 10,
             "gen_ai.usage.cache_read_input_tokens": 25,
             "gen_ai.usage.cache_write_input_tokens": 10,
         }
     )
     mock_span.set_status.assert_called_once_with(StatusCode.OK)
     mock_span.end.assert_called_once()
+
+
+def test_end_agent_span_counts_disjoint_cache_tokens(mock_span):
+    """Regression for #3546: input_tokens is the total prompt when cache is additional to inputTokens.
+
+    On disjoint providers (Bedrock/Anthropic) inputTokens + outputTokens != totalTokens, so the cache
+    reads/writes are additional and count toward the prompt the model processed. gen_ai.usage.input_tokens
+    (and its prompt_tokens alias) report 85, not the bare inputTokens of 50.
+    """
+    tracer = Tracer()
+
+    mock_metrics = mock.MagicMock()
+    mock_metrics.accumulated_usage = {
+        "inputTokens": 50,
+        "outputTokens": 100,
+        "totalTokens": 185,
+        "cacheReadInputTokens": 25,
+        "cacheWriteInputTokens": 10,
+    }
+
+    mock_response = mock.MagicMock()
+    mock_response.metrics = mock_metrics
+    mock_response.stop_reason = "end_turn"
+    mock_response.__str__ = mock.MagicMock(return_value="Agent response")
+
+    tracer.end_agent_span(mock_span, mock_response)
+
+    mock_span.set_attributes.assert_called_once_with(
+        {
+            "gen_ai.usage.prompt_tokens": 85,
+            "gen_ai.usage.input_tokens": 85,
+            "gen_ai.usage.completion_tokens": 100,
+            "gen_ai.usage.output_tokens": 100,
+            "gen_ai.usage.total_tokens": 185,
+            "gen_ai.usage.cache_read.input_tokens": 25,
+            "gen_ai.usage.cache_creation.input_tokens": 10,
+            "gen_ai.usage.cache_read_input_tokens": 25,
+            "gen_ai.usage.cache_write_input_tokens": 10,
+        }
+    )
+    mock_span.set_status.assert_called_once_with(StatusCode.OK)
+    mock_span.end.assert_called_once()
+
+
+def test_end_model_invoke_span_dual_emits_semconv_and_deprecated_cache_names(mock_span):
+    """Cache usage is emitted under both the semconv names and the deprecated pre-semconv aliases.
+
+    Regression for https://github.com/strands-agents/harness-sdk/issues/3754.
+    """
+    tracer = Tracer()
+    message = {"role": "assistant", "content": [{"text": "Response"}]}
+    usage = Usage(inputTokens=10, outputTokens=4, totalTokens=14, cacheReadInputTokens=5848)
+    metrics = Metrics(latencyMs=0, timeToFirstByteMs=0)
+
+    tracer.end_model_invoke_span(mock_span, message, usage, metrics, "end_turn")
+
+    emitted = mock_span.set_attributes.call_args[0][0]
+    assert emitted["gen_ai.usage.cache_read.input_tokens"] == 5848
+    # deprecated alias kept so existing consumers keep resolving, value-identical to the semconv name
+    assert emitted["gen_ai.usage.cache_read_input_tokens"] == 5848
+
+
+def test_end_model_invoke_span_latest_conventions_suppresses_deprecated_cache_names(mock_span, monkeypatch):
+    """Opting into the latest conventions emits the semconv cache names only, without the deprecated aliases."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
+    tracer = Tracer()
+    message = {"role": "assistant", "content": [{"text": "Response"}]}
+    usage = Usage(inputTokens=10, outputTokens=4, totalTokens=14, cacheReadInputTokens=5848, cacheWriteInputTokens=3)
+    metrics = Metrics(latencyMs=0, timeToFirstByteMs=0)
+
+    tracer.end_model_invoke_span(mock_span, message, usage, metrics, "end_turn")
+
+    emitted = mock_span.set_attributes.call_args[0][0]
+    assert emitted["gen_ai.usage.cache_read.input_tokens"] == 5848
+    assert emitted["gen_ai.usage.cache_creation.input_tokens"] == 3
+    assert "gen_ai.usage.cache_read_input_tokens" not in emitted
+    assert "gen_ai.usage.cache_write_input_tokens" not in emitted
 
 
 def test_get_tracer_singleton():
@@ -1708,7 +2261,7 @@ def test_start_agent_span_includes_tool_definitions_when_enabled(monkeypatch):
 
 
 def test_end_model_invoke_span_langfuse_adds_attributes(mock_span, monkeypatch):
-    """Test that end_model_invoke_span adds attributes via set_attributes for Langfuse."""
+    """Test that end_model_invoke_span records content on span attributes, not an event, for Langfuse."""
     monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
     monkeypatch.setenv("OTEL_EXPORTER_OTLP_ENDPOINT", "https://us.cloud.langfuse.com")
 
@@ -1744,10 +2297,9 @@ def test_end_model_invoke_span_langfuse_adds_attributes(mock_span, monkeypatch):
         }
     )
 
-    mock_span.add_event.assert_called_with(
-        "gen_ai.client.inference.operation.details",
-        attributes={"gen_ai.output.messages": expected_output},
-    )
+    # Content is recorded once as a span attribute; the deprecated content event is not duplicated.
+    content_event_names = [call.args[0] for call in mock_span.add_event.call_args_list]
+    assert "gen_ai.client.inference.operation.details" not in content_event_names
 
 
 def test_end_model_invoke_span_non_langfuse_no_extra_attributes(mock_span, monkeypatch):
@@ -2094,3 +2646,462 @@ class TestIsLangfuse:
         monkeypatch.delenv("OTEL_EXPORTER_OTLP_TRACES_ENDPOINT", raising=False)
         tracer = Tracer()
         assert tracer.is_langfuse is False
+
+
+class TestSpanAttributeRedaction:
+    """Tests for GDPR-compliant redaction of sensitive span attributes."""
+
+    def _user_message(self):
+        return [{"role": "user", "content": [{"text": "secret user input"}]}]
+
+    def _assistant_message(self):
+        return {"role": "assistant", "content": [{"text": "secret model output"}]}
+
+    def test_redaction_disabled_by_default(self, mock_tracer, monkeypatch):
+        """No env var set: sensitive content is emitted verbatim (backward compatible)."""
+        monkeypatch.delenv("OTEL_SEMCONV_STABILITY_OPT_IN", raising=False)
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_model_invoke_span(messages=self._user_message(), model_id="m")
+
+            mock_span.add_event.assert_any_call(
+                "gen_ai.user.message",
+                attributes={"content": json.dumps([{"text": "secret user input"}])},
+            )
+
+    def test_redaction_disabled_when_other_tokens_present(self, mock_tracer, monkeypatch):
+        """Other opt-in tokens must not accidentally enable redaction."""
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental,gen_ai_tool_definitions")
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_model_invoke_span(messages=self._user_message(), model_id="m")
+
+            input_messages = serialize([{"role": "user", "parts": [{"type": "text", "content": "secret user input"}]}])
+            mock_span.add_event.assert_any_call(
+                "gen_ai.client.inference.operation.details",
+                attributes={"gen_ai.input.messages": input_messages},
+            )
+
+    def test_empty_unredacted_list_redacts_everything(self, mock_tracer, monkeypatch):
+        """gen_ai_unredacted_attributes= (empty) redacts all sensitive attributes."""
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_unredacted_attributes=")
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_model_invoke_span(messages=self._user_message(), model_id="m", system_prompt="secret system")
+            tracer.end_model_invoke_span(
+                mock_span,
+                self._assistant_message(),
+                Usage(inputTokens=1, outputTokens=2, totalTokens=3),
+                Metrics(latencyMs=0, timeToFirstByteMs=0),
+                "end_turn",
+            )
+
+            mock_span.add_event.assert_any_call("gen_ai.system.message", attributes={"content": "[REDACTED]"})
+            mock_span.add_event.assert_any_call("gen_ai.user.message", attributes={"content": "[REDACTED]"})
+            mock_span.add_event.assert_any_call(
+                "gen_ai.choice",
+                attributes={"finish_reason": "end_turn", "message": "[REDACTED]"},
+            )
+
+    def test_explicit_allowlist_with_semicolon(self, mock_tracer, monkeypatch):
+        """Allowlisted attributes pass through; others redact."""
+        monkeypatch.setenv(
+            "OTEL_SEMCONV_STABILITY_OPT_IN",
+            "gen_ai_latest_experimental,gen_ai_unredacted_attributes=gen_ai.input.messages;gen_ai.system_instructions",
+        )
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_model_invoke_span(messages=self._user_message(), model_id="m", system_prompt="visible system")
+            tracer.end_model_invoke_span(
+                mock_span,
+                self._assistant_message(),
+                Usage(inputTokens=1, outputTokens=2, totalTokens=3),
+                Metrics(latencyMs=0, timeToFirstByteMs=0),
+                "end_turn",
+            )
+
+            visible_input = serialize([{"role": "user", "parts": [{"type": "text", "content": "secret user input"}]}])
+            visible_system = serialize([{"type": "text", "content": "visible system"}])
+            mock_span.add_event.assert_any_call(
+                "gen_ai.client.inference.operation.details",
+                attributes={"gen_ai.system_instructions": visible_system},
+            )
+            mock_span.add_event.assert_any_call(
+                "gen_ai.client.inference.operation.details",
+                attributes={"gen_ai.input.messages": visible_input},
+            )
+            mock_span.add_event.assert_any_call(
+                "gen_ai.client.inference.operation.details",
+                attributes={"gen_ai.output.messages": "[REDACTED]"},
+            )
+
+    def test_glob_match_for_output_messages(self, mock_tracer, monkeypatch):
+        """A trailing `*` glob matches by prefix."""
+        monkeypatch.setenv(
+            "OTEL_SEMCONV_STABILITY_OPT_IN",
+            "gen_ai_latest_experimental,gen_ai_unredacted_attributes=gen_ai.output.*",
+        )
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_model_invoke_span(messages=self._user_message(), model_id="m")
+            tracer.end_model_invoke_span(
+                mock_span,
+                self._assistant_message(),
+                Usage(inputTokens=1, outputTokens=2, totalTokens=3),
+                Metrics(latencyMs=0, timeToFirstByteMs=0),
+                "end_turn",
+            )
+
+            visible_output = serialize(
+                [
+                    {
+                        "role": "assistant",
+                        "parts": [{"type": "text", "content": "secret model output"}],
+                        "finish_reason": "end_turn",
+                    }
+                ]
+            )
+            mock_span.add_event.assert_any_call(
+                "gen_ai.client.inference.operation.details",
+                attributes={"gen_ai.input.messages": "[REDACTED]"},
+            )
+            mock_span.add_event.assert_any_call(
+                "gen_ai.client.inference.operation.details",
+                attributes={"gen_ai.output.messages": visible_output},
+            )
+
+    def test_redaction_preserves_tool_metadata(self, mock_tracer, monkeypatch):
+        """Tool name, ID, and status are preserved; only payload content is redacted."""
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_unredacted_attributes=")
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tool = {"name": "calculator", "toolUseId": "abc", "input": {"expression": "2+2"}}
+            tracer.start_tool_call_span(tool)
+            tracer.end_tool_call_span(
+                mock_span,
+                {"toolUseId": "abc", "status": "success", "content": [{"text": "4"}]},
+            )
+
+            start_attrs = mock_span.set_attributes.call_args_list[0][0][0]
+            assert start_attrs["gen_ai.tool.name"] == "calculator"
+            assert start_attrs["gen_ai.tool.call.id"] == "abc"
+
+            mock_span.add_event.assert_any_call(
+                "gen_ai.tool.message",
+                attributes={"role": "tool", "content": "[REDACTED]", "id": "abc"},
+            )
+            mock_span.add_event.assert_any_call(
+                "gen_ai.choice",
+                attributes={"message": "[REDACTED]", "id": "abc"},
+            )
+
+    def test_parser_handles_kv_and_bare_tokens(self, monkeypatch):
+        """Parser keeps bare flags working alongside the new key=value token."""
+        monkeypatch.setenv(
+            "OTEL_SEMCONV_STABILITY_OPT_IN",
+            " gen_ai_latest_experimental ,gen_ai_unredacted_attributes=gen_ai.input.messages ,gen_ai_tool_definitions",
+        )
+        tracer = Tracer()
+        assert tracer.use_latest_genai_conventions is True
+        assert tracer._include_tool_definitions is True
+        assert tracer._redaction_enabled is True
+        assert "gen_ai.input.messages" in tracer._unredacted_exact
+
+    def test_assistant_message_uses_output_key_for_redaction(self, mock_tracer, monkeypatch):
+        """Assistant messages in legacy `_add_event_messages` use the output-messages policy."""
+        monkeypatch.setenv(
+            "OTEL_SEMCONV_STABILITY_OPT_IN",
+            "gen_ai_unredacted_attributes=gen_ai.output.*",
+        )
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_span.is_recording.return_value = True
+
+            messages = [
+                {"role": "user", "content": [{"text": "user query"}]},
+                {"role": "assistant", "content": [{"text": "assistant reply"}]},
+            ]
+            tracer._add_event_messages(mock_span, messages)
+
+            mock_span.add_event.assert_any_call("gen_ai.user.message", attributes={"content": "[REDACTED]"})
+            mock_span.add_event.assert_any_call(
+                "gen_ai.assistant.message",
+                attributes={"content": serialize([{"text": "assistant reply"}])},
+            )
+
+    def test_system_instructions_redacted_in_latest_conventions(self, mock_tracer, monkeypatch):
+        """gen_ai.system_instructions must be redacted under an empty allowlist (latest conventions)."""
+        monkeypatch.setenv(
+            "OTEL_SEMCONV_STABILITY_OPT_IN",
+            "gen_ai_latest_experimental,gen_ai_unredacted_attributes=",
+        )
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_span.is_recording.return_value = True
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_model_invoke_span(
+                messages=[{"role": "user", "content": [{"text": "hi"}]}],
+                model_id="m",
+                system_prompt="confidential system prompt",
+            )
+
+            mock_span.add_event.assert_any_call(
+                "gen_ai.client.inference.operation.details",
+                attributes={"gen_ai.system_instructions": "[REDACTED]"},
+            )
+
+    def test_agent_system_instructions_redacted(self, mock_tracer, monkeypatch):
+        """Agent system instructions follow the configured redaction policy."""
+        monkeypatch.setenv(
+            "OTEL_SEMCONV_STABILITY_OPT_IN",
+            "gen_ai_latest_experimental,gen_ai_unredacted_attributes=",
+        )
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_agent_span(
+                messages=[],
+                agent_name="TestAgent",
+                system_prompt="confidential system prompt",
+            )
+
+            set_attrs_call = mock_span.set_attributes.call_args_list[0][0][0]
+            assert set_attrs_call["gen_ai.system_instructions"] == "[REDACTED]"
+            assert "system_prompt" not in set_attrs_call
+
+    def test_model_id_and_operation_never_redacted(self, mock_tracer, monkeypatch):
+        """Structural span attributes (model id, tool name, operation) are never replaced."""
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_unredacted_attributes=")
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_model_invoke_span(
+                messages=[{"role": "user", "content": [{"text": "hi"}]}],
+                model_id="anthropic.claude-v3",
+            )
+
+            set_attrs_call = mock_span.set_attributes.call_args_list[0][0][0]
+            assert set_attrs_call["gen_ai.request.model"] == "anthropic.claude-v3"
+            assert set_attrs_call["gen_ai.operation.name"] == "chat"
+            assert "[REDACTED]" not in set_attrs_call.values()
+
+    def test_glob_only_trailing_star(self, monkeypatch):
+        """Only trailing `*` is treated as a glob; other entries are exact-match."""
+        monkeypatch.setenv(
+            "OTEL_SEMCONV_STABILITY_OPT_IN",
+            "gen_ai_unredacted_attributes=gen_ai.output.*;gen_ai.exact.name",
+        )
+        tracer = Tracer()
+        assert tracer._is_attribute_unredacted("gen_ai.output.messages")
+        assert tracer._is_attribute_unredacted("gen_ai.output.anything.else")
+        assert tracer._is_attribute_unredacted("gen_ai.exact.name")
+        assert not tracer._is_attribute_unredacted("gen_ai.input.messages")
+
+    def test_tool_result_cycle_span_uses_input_messages_key(self, mock_tracer, monkeypatch):
+        """tool_result_message in end_event_loop_cycle_span emits under gen_ai.input.messages, not output.messages."""
+        monkeypatch.setenv(
+            "OTEL_SEMCONV_STABILITY_OPT_IN",
+            "gen_ai_latest_experimental,gen_ai_unredacted_attributes=gen_ai.input.messages",
+        )
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_span.is_recording.return_value = True
+
+            message = {"role": "assistant", "content": [{"text": "calling tool"}]}
+            tool_result_message = {"role": "tool", "content": [{"text": "tool output"}]}
+
+            tracer.end_event_loop_cycle_span(mock_span, message, tool_result_message)
+
+            expected_payload = serialize(
+                [
+                    {
+                        "role": "tool",
+                        "parts": tracer._map_content_blocks_to_otel_parts([{"text": "tool output"}]),
+                    }
+                ]
+            )
+            mock_span.add_event.assert_any_call(
+                "gen_ai.client.inference.operation.details",
+                attributes={"gen_ai.input.messages": expected_payload},
+            )
+            all_attr_keys = set()
+            for call in mock_span.add_event.call_args_list:
+                attrs = call.kwargs.get("attributes") or (call.args[1] if len(call.args) > 1 else {})
+                all_attr_keys.update(attrs.keys())
+            assert "gen_ai.output.messages" not in all_attr_keys, (
+                "tool_result_message must not be emitted under gen_ai.output.messages"
+            )
+
+    def test_legacy_tool_result_redacts_under_input_messages_policy(self, mock_tracer, monkeypatch):
+        """Legacy gen_ai.choice path: tool.result field redacted under gen_ai.input.messages policy."""
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_unredacted_attributes=")
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_span.is_recording.return_value = True
+            message = {"role": "assistant", "content": [{"text": "visible"}]}
+            tool_result_message = {"role": "tool", "content": [{"text": "secret result"}]}
+            tracer.end_event_loop_cycle_span(mock_span, message, tool_result_message)
+            call_kwargs = {
+                k: v
+                for call in mock_span.add_event.call_args_list
+                for k, v in (call.kwargs.get("attributes") or {}).items()
+            }
+            assert call_kwargs.get("tool.result") == "[REDACTED]"
+
+
+class TestSpanAttributesOnly:
+    """Tests for the gen_ai_span_attributes_only opt-in.
+
+    With the opt-in set, the latest-convention message content is recorded as span attributes
+    rather than a deprecated span event, for backends that cannot read span events.
+    """
+
+    def _user_message(self):
+        return [{"role": "user", "content": [{"text": "hello"}]}]
+
+    def test_flag_parsed_from_env(self, mock_tracer, monkeypatch):
+        """The opt-in token is parsed off OTEL_SEMCONV_STABILITY_OPT_IN."""
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental,gen_ai_span_attributes_only")
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            assert tracer._span_attributes_only is True
+
+    def test_flag_defaults_off(self, mock_tracer, monkeypatch):
+        """Absent the token, the flag is off and output stays event-based."""
+        monkeypatch.delenv("OTEL_SEMCONV_STABILITY_OPT_IN", raising=False)
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            assert tracer._span_attributes_only is False
+
+    def test_content_written_to_span_attributes_not_events(self, mock_tracer, monkeypatch):
+        """Message content is stamped on the span and no content event is emitted."""
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental,gen_ai_span_attributes_only")
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_model_invoke_span(messages=self._user_message(), model_id="m")
+
+            input_messages = serialize([{"role": "user", "parts": [{"type": "text", "content": "hello"}]}])
+            mock_span.set_attributes.assert_any_call({"gen_ai.input.messages": input_messages})
+            event_names = [call.args[0] for call in mock_span.add_event.call_args_list]
+            assert "gen_ai.client.inference.operation.details" not in event_names
+
+    def test_no_effect_without_latest_conventions(self, mock_tracer, monkeypatch):
+        """The flag only applies to latest conventions; legacy per-message events are unchanged."""
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_span_attributes_only")
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            tracer.tracer = mock_tracer
+            mock_span = mock.MagicMock()
+            mock_tracer.start_span.return_value = mock_span
+
+            tracer.start_model_invoke_span(messages=self._user_message(), model_id="m")
+
+            mock_span.add_event.assert_any_call(
+                "gen_ai.user.message",
+                attributes={"content": json.dumps([{"text": "hello"}])},
+            )
+
+    def test_empty_attributes_records_nothing(self, mock_tracer, monkeypatch):
+        """With no attributes, neither a span attribute nor an event is recorded."""
+        monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_span_attributes_only")
+        with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
+            tracer = Tracer()
+            mock_span = mock.MagicMock()
+
+            tracer._add_event(mock_span, "gen_ai.user.message", event_attributes=None, to_span_attributes=True)
+
+            mock_span.set_attributes.assert_not_called()
+            mock_span.add_event.assert_not_called()
+
+
+def _start_span_calls(tracer):
+    messages = [{"role": "user", "content": [{"text": "Hello"}]}]
+    tool = {"name": "test-tool", "toolUseId": "123", "input": {"param": "value"}}
+    return {
+        "model": lambda: tracer.start_model_invoke_span(messages=messages, model_id="m", system_prompt="sys"),
+        "cycle": lambda: tracer.start_event_loop_cycle_span({"event_loop_cycle_id": "c"}, messages=messages),
+        "agent": lambda: tracer.start_agent_span(messages=messages, agent_name="a"),
+        "tool": lambda: tracer.start_tool_call_span(tool),
+    }
+
+
+@pytest.mark.parametrize("span_type", ["model", "cycle", "agent", "tool"])
+@pytest.mark.parametrize("semconv", ["", "gen_ai_latest_experimental"])
+def test_start_span_skips_serialization_when_not_recording(mock_tracer, monkeypatch, span_type, semconv):
+    """Span content is not serialized for a span that will not be exported."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", semconv)
+    tracer = Tracer()
+    tracer.tracer = mock_tracer
+
+    mock_span = mock.MagicMock()
+    mock_span.is_recording.return_value = False
+    mock_tracer.start_span.return_value = mock_span
+
+    with mock.patch("strands.telemetry.tracer.serialize") as mock_serialize:
+        span = _start_span_calls(tracer)[span_type]()
+
+    assert span is mock_span
+    mock_serialize.assert_not_called()
+    mock_span.add_event.assert_not_called()
+
+
+@pytest.mark.parametrize("span_type", ["model", "cycle", "agent", "tool"])
+@pytest.mark.parametrize("semconv", ["", "gen_ai_latest_experimental"])
+def test_start_span_serializes_when_recording(mock_tracer, monkeypatch, span_type, semconv):
+    """A recording span still receives its serialized content."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", semconv)
+    tracer = Tracer()
+    tracer.tracer = mock_tracer
+
+    mock_span = mock.MagicMock()
+    mock_span.is_recording.return_value = True
+    mock_tracer.start_span.return_value = mock_span
+
+    with mock.patch("strands.telemetry.tracer.serialize", wraps=serialize) as mock_serialize:
+        _start_span_calls(tracer)[span_type]()
+
+    mock_serialize.assert_called()
+    mock_span.add_event.assert_called()

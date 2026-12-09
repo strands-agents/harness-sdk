@@ -44,9 +44,9 @@ export const httpRequest = tool({
   callback: async (input, context) => {
     const { method, url, headers, body, timeout = 30 } = input
 
-    // Abort on timeout or agent cancellation, whichever comes first
+    // Abort on timeout or tool-execution cancellation, whichever comes first
     const timeoutSignal = AbortSignal.timeout(timeout * 1000)
-    const signal = context ? AbortSignal.any([timeoutSignal, context.agent.cancelSignal]) : timeoutSignal
+    const signal = context ? AbortSignal.any([timeoutSignal, context.cancelSignal]) : timeoutSignal
 
     try {
       const fetchOptions: RequestInit = { method, signal }
@@ -77,7 +77,8 @@ export const httpRequest = tool({
         body: responseBody,
       }
     } catch (error) {
-      if (error instanceof Error && error.name === 'AbortError') {
+      // AbortSignal.timeout() rejects fetch with a TimeoutError, not an AbortError
+      if (error instanceof Error && (error.name === 'AbortError' || error.name === 'TimeoutError')) {
         const reason = timeoutSignal.aborted ? `timed out after ${timeout} seconds` : 'cancelled'
         throw new Error(`Request ${reason}: ${method} ${url}`, { cause: error })
       }

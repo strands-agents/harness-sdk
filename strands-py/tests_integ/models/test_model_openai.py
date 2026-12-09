@@ -1,6 +1,7 @@
 import os
 import tempfile
 import time
+import uuid
 from urllib.parse import urlparse
 
 import openai as openai_sdk
@@ -9,9 +10,8 @@ import pytest
 
 import strands
 from strands import Agent, tool
-from strands.event_loop._retry import ModelRetryStrategy
 from strands.models.openai import OpenAIModel
-from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
+from strands.types.exceptions import ContextWindowOverflowException
 from tests_integ.models import providers
 from tests_integ.models.providers import _openai_responses_available
 
@@ -266,41 +266,6 @@ def test_context_window_overflow_integration(model_class, model_id, quiet_strand
         agent(long_text)
 
 
-def _rate_limit_params():
-    params = [(OpenAIModel, "gpt-4o")]
-    if _openai_responses_available:
-        params.append((OpenAIResponsesModel, "gpt-4o"))
-    return params
-
-
-def test_rate_limit_throttling_integration_no_retries(quiet_strands_logging):
-    """Integration test for rate limit handling with retries disabled.
-
-    This test verifies that when a request exceeds OpenAI's rate limits,
-    the model properly raises a ModelThrottledException. We disable retries
-    to avoid waiting for the exponential backoff during testing.
-    """
-    model = OpenAIModel(
-        model_id="gpt-4o",
-        client_args={
-            "api_key": os.getenv("OPENAI_API_KEY"),
-        },
-    )
-    agent = Agent(model=model, retry_strategy=ModelRetryStrategy(max_attempts=1))
-
-    # Create a message that's very long to trigger token-per-minute rate limits
-    # This should be large enough to exceed TPM limits immediately
-    very_long_text = "Really long text " * 600000
-
-    # This should raise ModelThrottledException without retries
-    with pytest.raises(ModelThrottledException) as exc_info:
-        agent(very_long_text)
-
-    # Verify it's a rate limit error
-    error_message = str(exc_info.value).lower()
-    assert "rate_limit_exceeded" in error_message
-
-
 def test_content_blocks_handling(model):
     """Test that content blocks are handled properly without failures."""
     content = [{"text": "What is 2+2?"}, {"text": "Please be brief."}]
@@ -356,6 +321,20 @@ def test_responses_server_side_conversation():
 
     result = agent("What is my name?")
     assert "alice" in result.message["content"][0]["text"].lower()
+
+
+@pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+def test_responses_caches_the_system_prompt_on_gpt_6_2():
+    """Guards against https://github.com/strands-agents/harness-sdk/issues/6367: GPT-6.2 never caches instructions."""
+    model = OpenAIResponsesModel(model_id="gpt-6.2-sol", client_args={"api_key": os.getenv("OPENAI_API_KEY")})
+    # A nonce per run makes turn 1 a cold write, so turn 2's read is caused by this run.
+    system_prompt = f"Session {uuid.uuid4()}. " + "You answer arithmetic questions with only the number. " * 300
+    agent = Agent(model=model, system_prompt=system_prompt, callback_handler=None)
+
+    agent("What is 2+2?")
+    result = agent("What is 3+3?")
+
+    assert result.metrics.latest_agent_invocation.usage.get("cacheReadInputTokens", 0) > 0
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")

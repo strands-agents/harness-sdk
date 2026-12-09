@@ -1,5 +1,10 @@
 import type { AttributeValue } from '@opentelemetry/api'
 import type { InvocationState, InvokableAgent } from '../types/agent.js'
+import {
+  type InvocationContext,
+  type InvocationContextImpl,
+  resolveInvocationContext,
+} from '../agent/invocation-context.js'
 import type { MultiAgentContentInput, MultiAgentInput, MultiAgentInvokeOptions } from './multiagent.js'
 import {
   applyOrchestratorHookResponses,
@@ -10,7 +15,8 @@ import {
 } from './multiagent.js'
 import type { ContentBlock } from '../types/messages.js'
 import { TextBlock, contentBlockFromData } from '../types/messages.js'
-import type { InterruptResponseContent } from '../types/interrupt.js'
+import { STRUCTURED_OUTPUT_TOOL_NAME } from '../tools/structured-output-tool.js'
+import { isInterruptResponseContent, type InterruptResponseContent } from '../types/interrupt.js'
 import { InterruptError } from '../interrupt.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
@@ -20,7 +26,7 @@ import type { HookCallback, HookableEventConstructor, HookCleanup } from '../hoo
 import type { MultiAgentPlugin } from './plugins.js'
 import type { SessionManager } from '../session/session-manager.js'
 import { MultiAgentPluginRegistry } from './plugins.js'
-import type { NodeDefinition } from './nodes.js'
+import type { NodeDefinition, NodeInputOptions } from './nodes.js'
 import { AgentNode, MultiAgentNode, Node } from './nodes.js'
 import { MultiAgentState, MultiAgentResult, NodeResult, Status } from './state.js'
 import type { MultiAgent } from './multiagent.js'
@@ -39,10 +45,18 @@ import {
 } from './events.js'
 import type { EdgeDefinition } from './edge.js'
 import { Edge } from './edge.js'
-import { Queue } from './queue.js'
+import { Queue } from '../queue.js'
 import { Tracer } from '../telemetry/tracer.js'
 import type { Span } from '@opentelemetry/api'
 import { normalizeError } from '../errors.js'
+
+/**
+ * Data produced by a running node: a streaming event, a completion signal, or an error.
+ */
+type NodeExecutionOutput =
+  | { type: 'event'; node: Node; event: MultiAgentStreamEvent }
+  | { type: 'result'; node: Node; result: NodeResult }
+  | { type: 'error'; node: Node; error: Error }
 
 /**
  * Runtime configuration for graph execution.
@@ -113,8 +127,9 @@ export interface GraphOptions extends GraphConfig {
  *   scheduling the next set of nodes.
  * - Agent nodes are stateless by default (snapshot/restore on each execution). Python
  *   accumulates agent state across executions unless `reset_on_revisit` is enabled.
- * - Node failures produce a FAILED result, allowing parallel paths to continue.
- *   MultiAgent-level limits (maxSteps) throw exceptions. Python does the inverse:
+ * - Node failures produce a FAILED result, allowing parallel paths to continue; this
+ *   includes a node whose agent reaches a request limit ({@link MultiAgentInvokeOptions.limits}).
+ *   The graph's own `maxSteps` and `timeout` throw exceptions. Python does the inverse:
  *   node failures throw exceptions (fail-fast), while limit violations return a
  *   FAILED result.
  *
@@ -136,6 +151,8 @@ export class Graph implements MultiAgent {
   private readonly _pluginRegistry: MultiAgentPluginRegistry
   private readonly _hookRegistry: HookRegistryImplementation
   private readonly _sources: Node[]
+  /** Whether the topology can ever run two nodes in parallel. Gates per-node printer buffering. */
+  private readonly _canRunConcurrently: boolean
   private readonly _tracer: Tracer
   readonly sessionManager?: SessionManager | undefined
   private _initialized: boolean
@@ -168,6 +185,7 @@ export class Graph implements MultiAgent {
     this.edges = this._resolveEdges(edges)
     this._sources = this._resolveSources(sources)
     this._validateSources()
+    this._canRunConcurrently = this._computeCanRunConcurrently()
 
     this.sessionManager = sessionManager
 
@@ -240,9 +258,11 @@ export class Graph implements MultiAgent {
     // child agent so mutations in one node are visible in the next.
     const invocationState: InvocationState = options?.invocationState ?? {}
 
+    const invocationContext = resolveInvocationContext(options)
+
     // Hook invocation lives in `_stream` so hook-raised `InterruptError`s land in the
     // same frame as the execution loop.
-    const gen = this._stream(input, invocationState, options?.cancelSignal)
+    const gen = this._stream(input, invocationState, invocationContext, options?.cancelSignal)
     try {
       let next = await gen.next()
       while (!next.done) {
@@ -258,14 +278,22 @@ export class Graph implements MultiAgent {
   private async *_stream(
     input: MultiAgentInput,
     invocationState: InvocationState,
+    invocationContext: InvocationContextImpl,
     externalCancelSignal?: AbortSignal
   ): AsyncGenerator<MultiAgentStreamEvent, MultiAgentResult, undefined> {
     // Reuse state from a prior INTERRUPTED run so `graph.invoke(responses)` can
     // resume on the same instance without a SessionManager.
-    const state = this._pendingInterruptState ?? new MultiAgentState({ nodeIds: [...this.nodes.keys()] })
+    const pending = this._pendingInterruptState
+    // Consume the pause synchronously so a concurrent resume cannot also read it; the
+    // finally below restores it when this run never starts.
     delete this._pendingInterruptState
+    // Only a resume continues the pause; a new task starts clean.
+    const isResume = Array.isArray(input) && isInterruptResponseContent(input[0])
+    const state = (isResume ? pending : undefined) ?? new MultiAgentState({ nodeIds: [...this.nodes.keys()] })
+    // Rebound on every run: a resumed run reuses the state but may belong to another request.
+    state._bindInvocationContext(invocationContext)
 
-    const queue = new Queue()
+    const queue = new Queue<NodeExecutionOutput>()
     const streams = new Map<string, Promise<void>>()
 
     const multiAgentSpan = this._tracer.startMultiAgentSpan({
@@ -274,39 +302,44 @@ export class Graph implements MultiAgent {
       input,
     })
 
-    // SessionManager (or plugins) may restore state.results here via the hook
-    yield* this._emit(new BeforeMultiAgentInvocationEvent({ orchestrator: this, state, invocationState }))
-
-    // Resume input bypasses dependency resolution (routed by interrupt id). On fresh
-    // runs, stash the input so resume can replay it to hook-gated nodes that never ran.
-    //
-    // Example: Source node A has a `BeforeNodeCallEvent` hook that interrupts. The user
-    // calls `graph.invoke('original task')`, the hook fires before A executes, the run
-    // pauses with status INTERRUPTED. On resume, `graph.invoke([response])` only carries
-    // the response — A still needs `'original task'` as its input because A never ran
-    // and has no snapshot or upstream results to fall back on. `state._pendingInput`
-    // carries `'original task'` across the pause so resume can replay it.
-    const resumeResponses = extractResumeResponses(input)
-    const interruptResponsesByNode = resumeResponses ? groupInterruptResponsesByNode(resumeResponses, state) : undefined
     let contentInput: MultiAgentContentInput | undefined
-    if (resumeResponses) {
-      contentInput = state._pendingInput as MultiAgentContentInput | undefined
-    } else {
-      contentInput = input as MultiAgentContentInput
-      state._pendingInput = contentInput
-    }
+    let targets: Node[]
+    let interruptResponsesByNode: Map<string, InterruptResponseContent[]> | undefined
+    let started = false
+    try {
+      // SessionManager (or plugins) may restore state.results here via the hook
+      yield* this._emit(new BeforeMultiAgentInvocationEvent({ orchestrator: this, state, invocationState }))
 
-    const targets = interruptResponsesByNode
-      ? [...interruptResponsesByNode.keys()].map((id) => {
-          const node = this.nodes.get(id)
-          if (!node) {
-            throw new Error(
-              `node_id=<${id}>, graph_id=<${this.id}> | resume response targets a node missing from the graph; topology changed between save and resume?`
-            )
-          }
-          return node
-        })
-      : ((await this._findResumeTargets(state)) ?? [...this._sources])
+      // Resume input bypasses dependency resolution (routed by interrupt id). On fresh
+      // runs, stash the input so resume can replay it to hook-gated nodes that never ran.
+      //
+      // Example: Source node A has a `BeforeNodeCallEvent` hook that interrupts. The user
+      // calls `graph.invoke('original task')`, the hook fires before A executes, the run
+      // pauses with status INTERRUPTED. On resume, `graph.invoke([response])` only carries
+      // the response — A still needs `'original task'` as its input because A never ran
+      // and has no snapshot or upstream results to fall back on. `state._pendingInput`
+      // carries `'original task'` across the pause so resume can replay it.
+      const resumeResponses = extractResumeResponses(input)
+      interruptResponsesByNode = resumeResponses ? groupInterruptResponsesByNode(resumeResponses, state) : undefined
+      contentInput = (resumeResponses ? state._pendingInput : input) as MultiAgentContentInput | undefined
+
+      targets = interruptResponsesByNode
+        ? [...interruptResponsesByNode.keys()].map((id) => {
+            const node = this.nodes.get(id)
+            if (!node) {
+              throw new Error(
+                `node_id=<${id}>, graph_id=<${this.id}> | resume response targets a node missing from the graph; topology changed between save and resume?`
+              )
+            }
+            return node
+          })
+        : ((await this._findResumeTargets(state)) ?? [...this._sources])
+      // Stash only after edge handlers succeed so a restored pause keeps its original input.
+      if (!resumeResponses) state._pendingInput = input
+      started = true
+    } finally {
+      if (!started && pending && !this._pendingInterruptState) this._pendingInterruptState = pending
+    }
 
     // Wall-clock timeout for the whole graph invocation. External cancellation is kept
     // on its own signal so the loop's abort checks below can distinguish the two causes
@@ -359,7 +392,10 @@ export class Graph implements MultiAgent {
             continue
           }
 
-          streams.set(node.id, this._streamNode(node, nodeInput, state, queue, nodeSpan, invocationState, cancelSignal))
+          streams.set(
+            node.id,
+            this._streamNode(node, nodeInput, state, queue, nodeSpan, invocationState, invocationContext, cancelSignal)
+          )
         }
 
         await queue.wait()
@@ -413,6 +449,7 @@ export class Graph implements MultiAgent {
         results: state.results,
         content: this._resolveContent(state),
         duration: Date.now() - state.startTime,
+        invocationContext,
       })
       // Stash on interrupt so same-instance resume has state; otherwise start fresh.
       if (result.status === Status.INTERRUPTED) {
@@ -508,9 +545,10 @@ export class Graph implements MultiAgent {
     node: Node,
     input: MultiAgentInput,
     state: MultiAgentState,
-    queue: Queue,
+    queue: Queue<NodeExecutionOutput>,
     nodeSpan: Span | null,
     invocationState: InvocationState,
+    invocationContext: InvocationContext,
     executionSignal?: AbortSignal
   ): Promise<void> {
     // Per-node timeout only applies to AgentNode; a nested MultiAgentNode manages
@@ -524,9 +562,13 @@ export class Graph implements MultiAgent {
     const cancelSignal = signals.length > 0 ? AbortSignal.any(signals) : undefined
 
     try {
-      const gen = this._tracer.withSpanContext(nodeSpan, () =>
-        node.stream(input, state, { invocationState, ...(cancelSignal && { cancelSignal }) })
-      )
+      const nodeOptions: NodeInputOptions = {
+        invocationState,
+        invocationContext,
+        ...(cancelSignal && { cancelSignal }),
+        ...(this._canRunConcurrently && { bufferOutput: true }),
+      }
+      const gen = this._tracer.withSpanContext(nodeSpan, () => node.stream(input, state, nodeOptions))
       let next = await this._tracer.withSpanContext(nodeSpan, () => gen.next())
       while (!next.done) {
         await queue.send({ type: 'event', node, event: next.value })
@@ -683,6 +725,18 @@ export class Graph implements MultiAgent {
   }
 
   /**
+   * Static check: can two nodes ever run in parallel? False when `maxConcurrency` is 1,
+   * there's a single source, and no node has more than one outgoing edge.
+   */
+  private _computeCanRunConcurrently(): boolean {
+    if (this.config.maxConcurrency < 2) return false
+    if (this._sources.length > 1) return true
+    const fanOut = new Map<string, number>()
+    for (const e of this.edges) fanOut.set(e.source.id, (fanOut.get(e.source.id) ?? 0) + 1)
+    return [...fanOut.values()].some((count) => count > 1)
+  }
+
+  /**
    * Identifies terminus nodes and returns their combined content.
    * A terminus node is where an execution path ended: completed with no
    * downstream progress, or failed/cancelled.
@@ -741,11 +795,30 @@ export class Graph implements MultiAgent {
     const deps: ContentBlock[] = []
     for (const edge of this.edges.filter((e) => e.target.id === node.id)) {
       const ns = state.node(edge.source.id)!
-      if (ns.content.length > 0) {
-        const content = ns.content.filter((block) => block.type !== 'reasoningBlock')
-        if (content.length > 0) {
-          deps.push(new TextBlock(`[node: ${edge.source.id}]`), ...content)
+      // User messages cannot carry tool blocks. Surface validated structuredOutput once;
+      // fall back to each toolUse input for nested MultiAgentNode (no validated value).
+      const validated = ns.results[ns.results.length - 1]?.structuredOutput
+      const content: ContentBlock[] = []
+      let validatedEmitted = false
+      for (const block of ns.content) {
+        if (block.type === 'reasoningBlock' || block.type === 'toolResultBlock') continue
+        if (block.type === 'toolUseBlock') {
+          if (block.name === STRUCTURED_OUTPUT_TOOL_NAME) {
+            if (validated !== undefined) {
+              if (!validatedEmitted) {
+                content.push(new TextBlock(JSON.stringify(validated)))
+                validatedEmitted = true
+              }
+            } else {
+              content.push(new TextBlock(JSON.stringify(block.input)))
+            }
+          }
+          continue
         }
+        content.push(block)
+      }
+      if (content.length > 0) {
+        deps.push(new TextBlock(`[node: ${edge.source.id}]`), ...content)
       }
     }
 

@@ -135,6 +135,13 @@ class TestParseFrontmatter:
         assert frontmatter["description"] == "has --- inside"
         assert body == "Body here."
 
+    def test_frontmatter_with_utf8_bom(self):
+        """A leading UTF-8 BOM does not hide the opening delimiter. Guards strands-agents/harness-sdk#6451."""
+        content = "\ufeff---\nname: test-skill\ndescription: A test\n---\nBody here."
+        frontmatter, body = _parse_frontmatter(content)
+        assert frontmatter == {"name": "test-skill", "description": "A test"}
+        assert body == "Body here."
+
 
 class TestValidateSkillName:
     """Tests for _validate_skill_name (lenient validation)."""
@@ -280,6 +287,21 @@ class TestFixYamlColons:
         raw = "  - item one\n  - item two"
         assert _fix_yaml_colons(raw) == raw
 
+    def test_escapes_double_quotes_in_value(self):
+        """Test that embedded double quotes are escaped before wrapping."""
+        raw = 'description: Use when: user says "hello"'
+        assert _fix_yaml_colons(raw) == r'description: "Use when: user says \"hello\""'
+
+    def test_escapes_backslashes_in_value(self):
+        """Test that backslashes (e.g. Windows paths or escape sequences) are escaped before wrapping."""
+        raw = r"description: Use when: path is C:\Users\test\notes"
+        assert _fix_yaml_colons(raw) == r'description: "Use when: path is C:\\Users\\test\\notes"'
+
+    def test_escapes_backslashes_and_quotes_together(self):
+        """Test that backslashes are escaped before double quotes, including a trailing backslash."""
+        raw = 'description: Use when: user says "C:\\temp\\new" \\'
+        assert _fix_yaml_colons(raw) == 'description: "Use when: user says \\"C:\\\\temp\\\\new\\" \\\\"'
+
 
 class TestParseFrontmatterYamlFallback:
     """Tests for YAML colon-quoting fallback in _parse_frontmatter."""
@@ -292,12 +314,27 @@ class TestParseFrontmatterYamlFallback:
         assert "Use when" in frontmatter["description"]
         assert body == "Body."
 
+    def test_fallback_preserves_embedded_quotes_and_backslashes(self):
+        """Test that colon fallback parses values containing quotes and backslashes verbatim."""
+        content = '---\nname: my-skill\ndescription: Use when: user says "hello" at C:\\Users\\test\\new\\\n---\nBody.'
+        frontmatter, body = _parse_frontmatter(content)
+        assert frontmatter["name"] == "my-skill"
+        assert frontmatter["description"] == 'Use when: user says "hello" at C:\\Users\\test\\new\\'
+        assert body == "Body."
+
     def test_fallback_preserves_valid_yaml(self):
         """Test that valid YAML is parsed normally without triggering fallback."""
         content = "---\nname: my-skill\ndescription: A simple description\n---\nBody."
         frontmatter, body = _parse_frontmatter(content)
         assert frontmatter["name"] == "my-skill"
         assert frontmatter["description"] == "A simple description"
+
+    def test_unrepairable_yaml_raises_value_error(self):
+        """Frontmatter the colon-quoting fallback cannot repair raises ValueError, not a raw
+        yaml.YAMLError, honoring the documented contract. Guards strands-agents/harness-sdk#4155."""
+        content = '---\nname: my-skill\ndescription: "unterminated\n---\nBody.'
+        with pytest.raises(ValueError, match="malformed YAML frontmatter"):
+            _parse_frontmatter(content)
 
 
 def _make_skill_dir(parent: Path, name: str, description: str = "A test skill", body: str = "Instructions.") -> Path:
@@ -421,6 +458,17 @@ class TestSkillFromFile:
         skill = Skill.from_file(tmp_path / "valid-skill", strict=True)
         assert skill.name == "valid-skill"
 
+    def test_from_file_with_utf8_bom(self, tmp_path):
+        """A SKILL.md saved with a UTF-8 BOM loads from disk. Guards strands-agents/harness-sdk#6451."""
+        skill_dir = tmp_path / "test-skill"
+        skill_dir.mkdir()
+        (skill_dir / "SKILL.md").write_text(
+            "\ufeff---\nname: test-skill\ndescription: A test\n---\nBody here.", encoding="utf-8"
+        )
+        skill = Skill.from_file(skill_dir)
+        assert skill.name == "test-skill"
+        assert skill.instructions == "Body here."
+
 
 class TestSkillFromDirectory:
     """Tests for Skill.from_directory."""
@@ -464,6 +512,20 @@ class TestSkillFromDirectory:
         """Test FileNotFoundError for nonexistent directory."""
         with pytest.raises(FileNotFoundError):
             Skill.from_directory(tmp_path / "nonexistent")
+
+    def test_malformed_skill_does_not_abort_siblings(self, tmp_path, caplog):
+        """Test no skip for malformed YAML skills"""
+        _make_skill_dir(tmp_path, "good-skill")
+
+        bad_dir = tmp_path / "bad-skill"
+        bad_dir.mkdir()
+        (bad_dir / "SKILL.md").write_text('---\nname: bad-skill\ndescription: "unterminated\n---\nBody.')
+
+        with caplog.at_level(logging.WARNING):
+            skills = Skill.from_directory(tmp_path)
+
+        assert [s.name for s in skills] == ["good-skill"]
+        assert "skipping skill due to error: malformed YAML frontmatter" in caplog.text
 
     def test_loads_mismatched_name_with_warning(self, tmp_path, caplog):
         """Test that skills with name/directory mismatch are loaded with a warning."""

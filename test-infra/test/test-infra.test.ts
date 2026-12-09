@@ -200,6 +200,83 @@ test('internal mode with RUNNER_ROLES adds AssumeRole trust for those roles', ()
   }
 });
 
+test('internal mode grants the Mantle actions the base-path drift tests need', () => {
+  const template = synth({ internal: true });
+
+  const policies = template.findResources('AWS::IAM::Policy');
+  const actions = Object.values(policies).flatMap((p: any) =>
+    (p.Properties?.PolicyDocument?.Statement ?? []).flatMap((s: any) => s.Action ?? []),
+  );
+
+  // The Mantle routing drift tests skip without ListModels. See #3654.
+  expect(actions).toEqual(
+    expect.arrayContaining([
+      'bedrock-mantle:CreateInference',
+      'bedrock-mantle:CallWithBearerToken',
+      'bedrock-mantle:ListModels',
+    ]),
+  );
+});
+
+test('internal mode grants AgentCore web search for the harness web_search tests', () => {
+  const template = synth({ internal: true });
+
+  const statements = Object.values(template.findResources('AWS::IAM::Policy')).flatMap(
+    (p: any) => p.Properties?.PolicyDocument?.Statement ?? [],
+  );
+  expect(statements).toEqual(
+    expect.arrayContaining([
+      expect.objectContaining({
+        Action: 'bedrock-agentcore:InvokeWebSearch',
+        Resource: 'arn:aws:bedrock-agentcore:*:aws:tool/web-search.v1',
+      }),
+    ]),
+  );
+});
+
+test('internal mode grants the permissions Bidi integration tests need', () => {
+  const template = synth({ internal: true });
+
+  const policies = template.findResources('AWS::IAM::Policy');
+  const statements = Object.values(policies).flatMap(
+    (p: any) => p.Properties?.PolicyDocument?.Statement ?? [],
+  );
+  const pollyStatement = statements.find(
+    (statement: any) => statement.Action === 'polly:SynthesizeSpeech',
+  );
+
+  expect(pollyStatement?.Resource).toBe('*');
+});
+
+test('internal mode grants the Bedrock models the integ suites invoke', () => {
+  const template = synth({ internal: true });
+
+  const policies = template.findResources('AWS::IAM::Policy');
+  const statements = Object.values(policies).flatMap(
+    (p: any) => p.Properties?.PolicyDocument?.Statement ?? [],
+  );
+  const invokeStatement = statements.find(
+    (statement: any) =>
+      Array.isArray(statement.Action) && statement.Action.includes('bedrock:InvokeModelWithResponseStream'),
+  );
+
+  // The resources are wildcards, so the action list is what keeps this statement narrow.
+  expect(invokeStatement).toEqual({
+    Effect: 'Allow',
+    Action: [
+      'bedrock:InvokeModel',
+      'bedrock:InvokeModelWithResponseStream',
+      'bedrock:ListAsyncInvokes',
+      'bedrock:GetAsyncInvoke',
+    ],
+    Resource: [
+      'arn:aws:bedrock:*::foundation-model/*',
+      'arn:aws:bedrock:*:*:inference-profile/*',
+      'arn:aws:bedrock:*:*:async-invoke/*',
+    ],
+  });
+});
+
 test('community mode does not attach the legacy broad policy', () => {
   const template = synth({ internal: false });
 
@@ -231,6 +308,40 @@ test('persistent bucket policy grants access without DeleteBucket', () => {
     expect.arrayContaining(['s3:PutObject', 's3:GetObject', 's3:CreateBucket', 's3:ListBucket', 's3:DeleteObject']),
   );
   expect(persistentStmt.Action).not.toContain('s3:DeleteBucket');
+});
+
+test('S3 vector search grants are scoped to the test-strands-s3v- prefix', () => {
+  const template = synth({ internal: true });
+
+  const policies = template.findResources('AWS::IAM::Policy');
+  const statements = Object.values(policies).flatMap(
+    (p: any) => p.Properties?.PolicyDocument?.Statement ?? [],
+  );
+  const bucketStmt = statements.find(
+    (s: any) =>
+      Array.isArray(s.Action) &&
+      s.Action.includes('s3:CreateBucket') &&
+      JSON.stringify(s.Resource).includes('test-strands-s3v-*'),
+  );
+  const vectorsStmt = statements.find(
+    (s: any) => Array.isArray(s.Action) && s.Action.includes('s3vectors:CreateVectorBucket'),
+  );
+
+  expect(bucketStmt.Resource).toEqual(expect.arrayContaining(['arn:aws:s3:::test-strands-s3v-*']));
+  expect(bucketStmt.Action).toEqual(
+    expect.arrayContaining([
+      's3:CreateBucket',
+      's3:DeleteBucket',
+      's3:ListBucket',
+      's3:PutObject',
+      's3:GetObject',
+      's3:DeleteObject',
+    ]),
+  );
+  expect(vectorsStmt.Resource).toEqual([
+    'arn:aws:s3vectors:*:*:bucket/test-strands-s3v-*',
+    'arn:aws:s3vectors:*:*:bucket/test-strands-s3v-*/index/*',
+  ]);
 });
 
 // --- Feature Toggling ---

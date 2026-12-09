@@ -1,7 +1,7 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { SshSandbox } from '../ssh.js'
 import { streamProcess } from '../stream-process.js'
-import { SANDBOX_BASH_DESCRIPTION } from '../../vended-tools/bash/types.js'
+import { SANDBOX_SHELL_DESCRIPTION } from '../../vended-tools/shell/types.js'
 
 vi.mock('../stream-process.js', () => ({
   streamProcess: vi.fn(async function* () {
@@ -114,6 +114,8 @@ describe('SshSandbox', () => {
           'BatchMode=yes',
           '-p',
           '22',
+          '-o',
+          'LogLevel=ERROR',
           '--',
           'user@server.com',
           "cd '/remote/path' && echo hi",
@@ -137,6 +139,8 @@ describe('SshSandbox', () => {
         'BatchMode=yes',
         '-p',
         '22',
+        '-o',
+        'LogLevel=ERROR',
         '--',
         'h',
         "cd '/w' && ls",
@@ -164,6 +168,8 @@ describe('SshSandbox', () => {
         '22',
         '-i',
         '/home/user/.ssh/key',
+        '-o',
+        'LogLevel=ERROR',
         '--',
         'h',
         "cd '/w' && ls",
@@ -185,6 +191,8 @@ describe('SshSandbox', () => {
         'BatchMode=yes',
         '-p',
         '2222',
+        '-o',
+        'LogLevel=ERROR',
         '--',
         'h',
         "cd '/w' && ls",
@@ -214,6 +222,8 @@ describe('SshSandbox', () => {
         'ConnectTimeout=5',
         '-o',
         'ServerAliveInterval=30',
+        '-o',
+        'LogLevel=ERROR',
         '--',
         'h',
         "cd '/w' && ls",
@@ -235,6 +245,8 @@ describe('SshSandbox', () => {
         'BatchMode=yes',
         '-p',
         '22',
+        '-o',
+        'LogLevel=ERROR',
         '--',
         'h',
         "cd '/path/with spaces/and'\\''quotes' && ls",
@@ -256,6 +268,8 @@ describe('SshSandbox', () => {
         'BatchMode=yes',
         '-p',
         '22',
+        '-o',
+        'LogLevel=ERROR',
         '--',
         'h',
         "cd '/override' && ls",
@@ -293,6 +307,8 @@ describe('SshSandbox', () => {
         'BatchMode=yes',
         '-p',
         '22',
+        '-o',
+        'LogLevel=ERROR',
         '--',
         'h',
         "cd '/w' && export FOO='bar' BAZ='qux' && echo $FOO",
@@ -313,14 +329,14 @@ describe('SshSandbox', () => {
   describe('getTools', () => {
     it('vends the sandbox-routed fileEditor and bash tools', () => {
       const tools = new SshSandbox({ host: 'myhost', workingDir: '/workspace' }).getTools()
-      expect(tools.map((t) => t.name)).toStrictEqual(['sandbox_file_editor', 'sandbox_bash'])
+      expect(tools.map((t) => t.name)).toStrictEqual(['sandbox_file_editor', 'sandbox_shell'])
     })
 
     it('vends bash with the sandbox description', () => {
       const tools = new SshSandbox({ host: 'myhost', workingDir: '/workspace' }).getTools()
-      const bashTool = tools.find((t) => t.name === 'sandbox_bash')!
-      expect(bashTool.description).toContain(SANDBOX_BASH_DESCRIPTION)
-      expect(bashTool.description).toContain('myhost')
+      const shellTool = tools.find((t) => t.name === 'sandbox_shell')!
+      expect(shellTool.description).toContain(SANDBOX_SHELL_DESCRIPTION)
+      expect(shellTool.description).toContain('myhost')
     })
   })
 })

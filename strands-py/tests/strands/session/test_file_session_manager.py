@@ -27,6 +27,12 @@ def file_manager(temp_dir):
     return FileSessionManager(session_id="test", storage_dir=temp_dir)
 
 
+def test__init__emits_deprecation_warning(temp_dir):
+    """FileSessionManager is deprecated in favor of SnapshotSessionManager."""
+    with pytest.warns(DeprecationWarning, match="FileSessionManager is deprecated"):
+        FileSessionManager(session_id="test", storage_dir=temp_dir)
+
+
 @pytest.fixture
 def sample_session():
     """Create sample session for testing."""
@@ -213,6 +219,26 @@ def test_create_message(file_manager, sample_session, sample_agent, sample_messa
     with open(message_path) as f:
         data = json.load(f)
         assert data["message_id"] == sample_message.message_id
+
+
+def test_message_durable_id_persists(file_manager, sample_session, sample_agent):
+    """The durable message id is written to disk and survives a create/read round-trip."""
+    file_manager.create_session(sample_session)
+    file_manager.create_agent(sample_session.session_id, sample_agent)
+
+    message = SessionMessage.from_message(
+        message={"role": "user", "content": [ContentBlock(text="Hello")], "tracking_id": "durable-1"},
+        index=0,
+    )
+    file_manager.create_message(sample_session.session_id, sample_agent.agent_id, message)
+
+    message_path = file_manager._get_message_path(sample_session.session_id, sample_agent.agent_id, message.message_id)
+    with open(message_path) as f:
+        data = json.load(f)
+    assert data["message"]["tracking_id"] == "durable-1"
+
+    result = file_manager.read_message(sample_session.session_id, sample_agent.agent_id, message.message_id)
+    assert result.to_message()["tracking_id"] == "durable-1"
 
 
 def test_read_message(file_manager, sample_session, sample_agent, sample_message):

@@ -9,7 +9,7 @@ import { streamProcess } from './stream-process.js'
 import type { ExecutionResult, StreamChunk } from './types.js'
 import type { Tool } from '../tools/tool.js'
 import { makeFileEditor, DEFAULT_FILE_EDITOR_DESCRIPTION } from '../vended-tools/file-editor/index.js'
-import { makeBash, SANDBOX_BASH_DESCRIPTION } from '../vended-tools/bash/index.js'
+import { makeShell, SANDBOX_SHELL_DESCRIPTION } from '../vended-tools/shell/index.js'
 
 // Known-safe SSH options. Options that execute commands, tunnel traffic, or load
 // external config are excluded. Reviewed and approved by AppSec.
@@ -141,6 +141,12 @@ export class SshSandbox extends PosixShellSandbox {
       sshArgs.push('-o', opt)
     }
 
+    // ssh "first obtained value wins" for -o: this trails the user's sshOptions
+    // so a caller-supplied LogLevel takes precedence, while unopinionated
+    // callers get a quiet stderr (OpenSSH 10.1+ otherwise emits a post-quantum
+    // advisory warning on every connection).
+    sshArgs.push('-o', 'LogLevel=ERROR')
+
     // ssh requires the hostname and command after all flags. Furthermore, '--'
     // terminates flag parsing so the host is always treated as a positional argument.
     // Without this, a host like '-oProxyCommand=evil' would be parsed as a flag,
@@ -160,9 +166,9 @@ export class SshSandbox extends PosixShellSandbox {
         name: 'sandbox_file_editor',
         description: `${DEFAULT_FILE_EDITOR_DESCRIPTION} Files are on host "${this.host}".`,
       }),
-      makeBash(this, {
-        name: 'sandbox_bash',
-        description: `${SANDBOX_BASH_DESCRIPTION} Runs on host "${this.host}". Working directory: ${this.workingDir}.`,
+      makeShell(this, {
+        name: 'sandbox_shell',
+        description: `${SANDBOX_SHELL_DESCRIPTION} Runs on host "${this.host}". Working directory: ${this.workingDir}.`,
       }),
     ]
   }

@@ -52,13 +52,20 @@ The `team/` folder holds the rest of our shared context: the full [tenets](./tea
 
 ## Development Environment
 
-This is a monorepo containing the Python SDK, TypeScript SDK, and documentation site. Each has its own toolchain:
+This is a monorepo containing the Strands harness, Python SDK, TypeScript SDK, Rust SDK, CLI, MCP server, documentation site, and integ test infrastructure. Each has its own toolchain:
 
 | Area | Directory | Toolchain |
 |------|-----------|-----------|
-| Python SDK | `strands-py/` | hatch |
-| TypeScript SDK | `strands-ts/` | npm workspace |
-| Docs site | `site/` | Astro (npm) |
+| Python harness | [`harness-py/`](./harness-py/) | hatch |
+| Rust harness | [`harness-rs/`](./harness-rs/) | cargo |
+| TypeScript harness | [`harness-ts/`](./harness-ts/) | npm |
+| CLI | [`strands-cli/`](./strands-cli/) | npm |
+| Python SDK | [`strands-py/`](./strands-py/) | hatch |
+| Rust SDK | [`strands-rs/`](./strands-rs/) | cargo workspace |
+| TypeScript SDK | [`strands-ts/`](./strands-ts/) | npm workspace |
+| MCP server | [`strands-mcp/`](./strands-mcp/) | hatch |
+| Docs site | [`site/`](./site/) | Astro (npm) |
+| Integ test infrastructure | [`test-infra/`](./test-infra/) | AWS CDK (npm) |
 
 ### Python SDK
 
@@ -171,6 +178,29 @@ alter a structural file (`package.json`, `package-lock.json`, a `strands-ts`
 `test/integ/__fixtures__/`, or a TypeScript CI workflow), the full
 integration suite runs automatically.
 
+### Rust SDK and harness
+
+The Rust SDK (`strands-rs/`) and harness (`harness-rs/`) are crates in one cargo workspace rooted at the repository
+root. They need Rust 1.96 or later (the MSRV); install a toolchain with [rustup](https://rustup.rs/). The toolchain is
+pinned in `rust-toolchain.toml`, which rustup picks up automatically. Run the checks
+from the repository root:
+
+```bash
+cargo fmt --all --check                                              # formatting
+cargo clippy --workspace --all-targets --all-features -- -D warnings  # lints
+cargo test --workspace --all-features                                # unit tests, doctests and README examples
+cargo test --workspace --no-default-features                         # the build without optional providers
+RUSTDOCFLAGS="-D warnings" cargo doc --workspace --all-features --no-deps
+cargo deny check                                                     # licenses, bans and sources
+```
+
+Live tests against model providers are `#[ignore]`d and skip without credentials; run them with
+`cargo test -p strands --all-features -- --ignored live_`. The wire fixtures in `strands-rs/conformance/fixtures/`
+are written by the TypeScript SDK (`npx tsx strands-rs/conformance/generate.ts`), and the Rust tests read them back
+byte for byte. [`strands-rs/AGENTS.md`](./strands-rs/AGENTS.md) and
+[`strands-rs/docs/TESTING.md`](./strands-rs/docs/TESTING.md) cover the full gate list, the code rules and how parity
+with the other SDKs is tracked.
+
 ### Documentation Site
 
 The documentation site uses Astro with the Starlight theme.
@@ -186,6 +216,47 @@ npm run typecheck:snippets # type check code examples
 
 For docs contribution guidelines, see [site/CONTRIBUTING.md](./site/CONTRIBUTING.md).
 
+### PR Size and Complexity
+
+Every PR is labeled with a `size/*` and a `complexity/*` label. Both are
+informational — they help reviewers budget attention and neither blocks a merge.
+
+You can see the same numbers before you push. From the repository root:
+
+```bash
+npm run complexity:setup   # once, to install the analyzers
+npm run complexity         # report labels for your branch vs origin/main
+```
+
+Python contributors can use hatch instead, from `strands-py/`:
+
+```bash
+cd strands-py
+hatch run complexity
+```
+
+**`size/*`** counts changed lines in source and prose, and **excludes tests,
+lockfiles, and snapshots**. Thorough tests should never push a PR into a bigger
+bucket, so write as many as the change deserves.
+
+**`complexity/*`** reports the [cognitive complexity](https://www.sonarsource.com/docs/CognitiveComplexity.pdf)
+of the most complex function your diff touches — roughly, how hard the control
+flow is to hold in your head. It scores only the functions you actually
+changed, and a touched function counts only if your change *increased* its
+score over the merge base, so pre-existing complexity is never billed to you;
+a PR that touches functions without increasing any lands at `complexity/low`.
+`complexity/high` (above 25) is a hint
+that a function may be worth splitting, not a rule; sometimes a complex
+function is the honest solution.
+
+A docs-only or test-only PR touches no SDK source and gets no complexity label.
+
+The labels exist because review attention is the scarcest resource this
+project has: they let maintainers triage which PRs need an unhurried senior
+read, and they give you the same signal locally before a reviewer sees it. The
+reasoning, the scoring model, and the practices that keep code under the
+thresholds live in [team/COMPLEXITY.md](./team/COMPLEXITY.md).
+
 ## Using AI Tools
 
 We love AI. We build with coding agents every day, and you're welcome to use them too — they're a great way to move fast and explore a codebase.
@@ -196,7 +267,7 @@ A few things that help us help you:
 
 - **Keep changes small and incremental.** A focused PR that does one thing is far easier for us to understand, guide, and merge than a large one that touches many areas. When in doubt, split it up.
 - **Open an issue first for anything significant**, so we can align on the approach before you (or your agent) invest the time.
-- **Review every line your agent generates.** Delete what you don't need, simplify what's over-engineered, and make sure tests actually exercise the behavior — not just pass.
+- **Review every line your agent generates.** Delete what you don't need, simplify what's over-engineered, and make sure tests actually exercise the behavior — not just pass. Trim comments that narrate the agent's reasoning: a comment should state only what a reader cannot infer from the code.
 
 High-quality PRs get reviewed faster and are far more likely to be accepted. Taking the time to understand and trim your changes is the single best thing you can do to get them merged.
 

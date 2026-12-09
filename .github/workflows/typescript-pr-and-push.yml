@@ -6,7 +6,7 @@ on:
     branches: [ main ]
     paths:
       - 'strands-ts/**'
-      - 'strandly/**'
+      - 'shared/**'
       - 'package.json'
       - 'package-lock.json'
       - '.github/workflows/typescript-*'

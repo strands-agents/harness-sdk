@@ -14,21 +14,49 @@ defaults:
 jobs:
   ci:
     name: CI
-    runs-on: ubuntu-latest
+    runs-on: strands-agents_ubuntu-latest_4-core
     steps:
       - name: Checkout
         uses: actions/checkout@v7
+        with:
+          fetch-depth: 0
+
+      - name: Checkout samples
+        uses: actions/checkout@v7
+        with:
+          repository: strands-agents/samples
+          ref: main
+          path: samples-source
+          persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
-          node-version: '22'
+          node-version-file: .node-version
+
+      - name: Setup Python
+        uses: actions/setup-python@v7.1.0
+        with:
+          python-version: '3.12'
 
       - name: Install dependencies
         run: npm ci
 
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
+
+      - name: Check formatting
+        run: npm run format:check
+
       - name: Build
         run: npm run cms:build
+        # The full docs build (~890 pages + generated API reference) peaks above
+        # Node's default heap on the runner; raise the ceiling to avoid an OOM.
+        env:
+          NODE_OPTIONS: --max-old-space-size=4096
+          SAMPLES_SOURCE_DIR: ${{ github.workspace }}/samples-source
+          SAMPLES_REQUIRE_SOURCE: '1'
 
       - name: Typecheck
         run: npm run typecheck
@@ -40,8 +68,24 @@ jobs:
       - name: Re-link SDK types
         run: npm install
 
+      - name: Build TypeScript harness against local SDK
+        run: |
+          npm ci
+          npm install --no-save ../strands-ts
+          # Resolve the linked SDK's peer dependencies from the harness's dependency tree.
+          npm run build -- --preserveSymlinks
+        working-directory: harness-ts
+
       - name: Typecheck snippets
         run: npm run typecheck:snippets
+
+      - name: Check homepage Python example syntax
+        run: python -m py_compile src/content/docs/user-guide/harness/homepage-*.py
+
+      - name: Run the Evals landing example
+        run: |
+          python -m pip install strands-agents-evals==1.13.2
+          python src/content/docs/user-guide/evals-sdk/landing-example.py
 
       - name: Test
         run: npm test

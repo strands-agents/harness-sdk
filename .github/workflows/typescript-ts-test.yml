@@ -13,11 +13,13 @@ jobs:
     permissions:
       contents: read
     runs-on: ${{ matrix.os }}
+    # The Windows legs take about 9 min and the slowest passing run took 17; 30 min replaces the 6-hour default.
+    timeout-minutes: 30
     strategy:
       fail-fast: false
       matrix:
-        node-version: [20, 22, 24]
-        os: [ubuntu-latest, windows-latest, macos-latest]
+        node-version: [22, 24]
+        os: [strands-agents_ubuntu-latest_4-core, strands-agents_windows-latest_4-core, macos-latest]
 
     steps:
       - name: Checkout code
@@ -27,7 +29,7 @@ jobs:
           persist-credentials: false
 
       - name: Setup Node.js
-        uses: actions/setup-node@v6
+        uses: actions/setup-node@v7
         with:
           node-version: ${{ matrix.node-version }}
           package-manager-cache: false
@@ -39,11 +41,14 @@ jobs:
         run: npm run test:browser:install
 
       - name: Run unit tests
+        # Below the job timeout, so a hung run fails this step by name and the artifacts still upload.
+        timeout-minutes: 20
         run: npm run test:all:coverage
 
       - name: Upload test artifacts
         if: always()
-        uses: actions/upload-artifact@v7
+        continue-on-error: true # the artifacts are diagnostics; an upload outage should not fail a passing run
+        uses: actions/upload-artifact@v7.0.2
         with:
           name: test-artifacts-${{ matrix.node-version }}-${{ matrix.os }}
           path: ./strands-ts/test/.artifacts/

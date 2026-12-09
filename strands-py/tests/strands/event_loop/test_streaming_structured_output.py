@@ -6,7 +6,7 @@ import pytest
 from pydantic import BaseModel
 
 import strands.event_loop.streaming
-from strands.tools.structured_output.structured_output_tool import StructuredOutputTool
+from strands.tools.structured_output._structured_output_tool import StructuredOutputTool
 from strands.types._events import TypedEvent
 
 
@@ -68,6 +68,8 @@ async def test_stream_messages_with_tool_choice(agenerator, alist):
         system_prompt_content=[{"text": "test prompt"}],
         invocation_state=None,
         model_state=None,
+        cancel_signal=None,
+        agent_metadata=None,
     )
 
     # Verify we get the expected events
@@ -135,6 +137,8 @@ async def test_stream_messages_with_forced_structured_output(agenerator, alist):
         system_prompt_content=[{"text": "Extract user information"}],
         invocation_state=None,
         model_state=None,
+        cancel_signal=None,
+        agent_metadata=None,
     )
 
     assert len(tru_events) > 0

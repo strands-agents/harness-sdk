@@ -1,7 +1,7 @@
 /**
  * Media and document content types for multimodal AI interactions.
  *
- * This module provides types for handling images, videos, and documents
+ * This module provides types for handling audio, images, videos, and documents
  * with support for multiple sources (bytes, S3, URLs, files).
  */
 
@@ -9,8 +9,8 @@ import type { Serialized, MaybeSerializedInput, JSONSerializable } from './json.
 import { omitUndefined } from './json.js'
 import { TextBlock, type TextBlockData } from './messages.js'
 
-export type { ImageFormat, VideoFormat, DocumentFormat, MediaFormat } from '../mime.js'
-import type { ImageFormat, VideoFormat, DocumentFormat } from '../mime.js'
+export type { AudioFormat, ImageFormat, VideoFormat, DocumentFormat, MediaFormat } from '../mime.js'
+import type { AudioFormat, ImageFormat, VideoFormat, DocumentFormat } from '../mime.js'
 
 /**
  * Cross-platform base64 encoding function that works in both browser and Node.js environments.
@@ -135,6 +135,106 @@ export class S3Location implements S3LocationData, JSONSerializable<S3LocationDa
 }
 
 /**
+ * Source for an audio block (Data version).
+ */
+export type AudioSourceData = { bytes: Uint8Array } | { location: S3LocationData }
+
+/**
+ * Source for an audio block (Class version).
+ */
+export type AudioSource =
+  { type: 'audioSourceBytes'; bytes: Uint8Array } | { type: 'audioSourceS3Location'; location: S3Location }
+
+/**
+ * Data for an audio block.
+ */
+export interface AudioBlockData {
+  /** Audio format. */
+  format: AudioFormat
+
+  /** Audio source. */
+  source: AudioSourceData
+}
+
+/**
+ * Audio content block.
+ */
+export class AudioBlock implements AudioBlockData, JSONSerializable<{ audio: Serialized<AudioBlockData> }> {
+  /** Discriminator for audio content. */
+  readonly type = 'audioBlock' as const
+
+  /** Audio format. */
+  readonly format: AudioFormat
+
+  /** Audio source. */
+  readonly source: AudioSource
+
+  constructor(data: AudioBlockData) {
+    this.format = data.format
+    this.source = this._convertSource(data.source)
+  }
+
+  private _convertSource(source: AudioSourceData): AudioSource {
+    if ('bytes' in source) {
+      return {
+        type: 'audioSourceBytes',
+        bytes: source.bytes,
+      }
+    }
+    if ('location' in source) {
+      return {
+        type: 'audioSourceS3Location',
+        location: new S3Location(source.location),
+      }
+    }
+    throw new Error('Invalid audio source')
+  }
+
+  /**
+   * Serializes the AudioBlock to a JSON-compatible ContentBlockData object.
+   * Called automatically by JSON.stringify().
+   * Uint8Array bytes are encoded as a base64 string.
+   *
+   * @returns Wrapped audio block data
+   */
+  toJSON(): { audio: Serialized<AudioBlockData> } {
+    const source: Serialized<AudioSourceData> =
+      this.source.type === 'audioSourceBytes'
+        ? { bytes: encodeBase64(this.source.bytes) }
+        : { location: this.source.location.toJSON() }
+
+    return {
+      audio: {
+        format: this.format,
+        source,
+      },
+    }
+  }
+
+  /**
+   * Creates an AudioBlock instance from its wrapped data format.
+   * Base64-encoded bytes are decoded back to Uint8Array.
+   *
+   * @param data - Wrapped AudioBlockData to deserialize
+   * @returns AudioBlock instance
+   */
+  static fromJSON(data: { audio: MaybeSerializedInput<AudioBlockData> }): AudioBlock {
+    const audio = data.audio
+    const source: AudioSourceData =
+      'bytes' in audio.source
+        ? {
+            bytes: typeof audio.source.bytes === 'string' ? decodeBase64(audio.source.bytes) : audio.source.bytes,
+          }
+        : { location: audio.source.location }
+
+    return new AudioBlock({
+      format: audio.format,
+      source,
+    })
+  }
+}
+
+/**
  * Source for an image (Data version).
  * Supports multiple formats for different providers.
  */
@@ -152,6 +252,11 @@ export type ImageSource =
   | { type: 'imageSourceUrl'; url: string }
 
 /**
+ * Resolution a model processes an image at.
+ */
+export type ImageDetail = 'low' | 'high' | 'auto'
+
+/**
  * Data for an image block.
  */
 export interface ImageBlockData {
@@ -164,6 +269,12 @@ export interface ImageBlockData {
    * Image source.
    */
   source: ImageSourceData
+
+  /**
+   * Resolution the model processes the image at. Used by the OpenAI Chat Completions and Responses
+   * APIs; ignored by other providers.
+   */
+  detail?: ImageDetail
 }
 
 /**
@@ -185,9 +296,17 @@ export class ImageBlock implements ImageBlockData, JSONSerializable<{ image: Ser
    */
   readonly source: ImageSource
 
+  /**
+   * Resolution the model processes the image at.
+   */
+  readonly detail?: ImageDetail
+
   constructor(data: ImageBlockData) {
     this.format = data.format
     this.source = this._convertSource(data.source)
+    if (data.detail != null) {
+      this.detail = data.detail
+    }
   }
 
   private _convertSource(source: ImageSourceData): ImageSource {
@@ -227,10 +346,11 @@ export class ImageBlock implements ImageBlockData, JSONSerializable<{ image: Ser
       source = { location: this.source.location.toJSON() }
     }
     return {
-      image: {
+      image: omitUndefined({
         format: this.format,
         source,
-      },
+        detail: this.detail,
+      }),
     }
   }
 
@@ -252,10 +372,14 @@ export class ImageBlock implements ImageBlockData, JSONSerializable<{ image: Ser
     } else {
       source = { location: image.source.location }
     }
-    return new ImageBlock({
+    const result: ImageBlockData = {
       format: image.format,
       source,
-    })
+    }
+    if (image.detail != null) {
+      result.detail = image.detail
+    }
+    return new ImageBlock(result)
   }
 }
 
@@ -268,8 +392,7 @@ export type VideoSourceData = { bytes: Uint8Array } | { location: S3LocationData
  * Source for a video (Class version).
  */
 export type VideoSource =
-  | { type: 'videoSourceBytes'; bytes: Uint8Array }
-  | { type: 'videoSourceS3Location'; location: S3Location }
+  { type: 'videoSourceBytes'; bytes: Uint8Array } | { type: 'videoSourceS3Location'; location: S3Location }
 
 /**
  * Data for a video block.

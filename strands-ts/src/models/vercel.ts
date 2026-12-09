@@ -7,6 +7,7 @@
  * @see https://github.com/vercel/ai/tree/main/packages/provider/src/language-model/v3
  */
 import type {
+  JSONObject,
   LanguageModelV3,
   LanguageModelV3CallOptions,
   LanguageModelV3FilePart,
@@ -21,6 +22,7 @@ import type {
   LanguageModelV3ToolResultOutput,
   LanguageModelV3ToolResultPart,
   LanguageModelV3Usage,
+  SharedV3ProviderOptions,
 } from '@ai-sdk/provider'
 import { APICallError } from '@ai-sdk/provider'
 import type { SystemPrompt, StopReason } from '../types/messages.js'
@@ -28,7 +30,18 @@ import type { ToolChoice, ToolSpec } from '../tools/types.js'
 import type { ModelStreamEvent, Usage } from './streaming.js'
 import { Message, TextBlock, type ToolResultContent } from '../types/messages.js'
 import { encodeBase64, ImageBlock, DocumentBlock, VideoBlock } from '../types/media.js'
-import { Model, type BaseModelConfig, type StreamOptions } from './model.js'
+import {
+  Model,
+  resolveCacheSection,
+  type BaseModelConfig,
+  type CacheConfig,
+  type CacheTTL,
+  type ResolvedCacheSection,
+  type StreamOptions,
+} from './model.js'
+import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from './model-info.js'
+import { bedrockCacheModelInfo, bedrockLimitsCachePoints } from './bedrock-cache.js'
+import { resolveOpenAICache, warnUnsupportedRetention } from './openai/cache.js'
 import {
   ModelContentBlockDeltaEvent,
   ModelContentBlockStartEvent,
@@ -37,9 +50,16 @@ import {
   ModelMessageStopEvent,
   ModelMetadataEvent,
 } from './streaming.js'
-import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../errors.js'
+import {
+  ContextWindowOverflowError,
+  ModelError,
+  ModelThrottledError,
+  ModelNetworkError,
+  isFetchNetworkError,
+} from '../errors.js'
 import { toMimeType } from '../mime.js'
 import { logger } from '../logging/logger.js'
+import { warnOnce } from '../logging/warn-once.js'
 
 /**
  * Error message patterns that indicate context window overflow.
@@ -72,7 +92,18 @@ type LanguageModelCallSettings = Omit<LanguageModelV3CallOptions, 'prompt' | 'to
  * Note: `maxTokens` (from BaseModelConfig) maps to `maxOutputTokens` in the underlying call.
  * If both are set, `maxOutputTokens` takes precedence.
  */
-export interface VercelModelConfig extends BaseModelConfig, LanguageModelCallSettings {}
+export interface VercelModelConfig extends BaseModelConfig, LanguageModelCallSettings {
+  /**
+   * Caching configuration, routed by the underlying Vercel provider. Anthropic honors every placement
+   * field (`ttl`, `toolsTTL`, `systemPromptTTL`, `messagesTTL`); Bedrock honors `systemPromptTTL` and
+   * `messagesTTL`, caches tools as part of that prefix (so `toolsTTL` is inert), and under the default
+   * `'auto'` strategy caches only models known to support it; OpenAI honors `cacheKey` and a retention
+   * `ttl`; every other provider ignores it with a one-time warning. On Bedrock, where the conversation cache point
+   * may go follows `modelId`, so set it to the underlying model when the provider's id does not name it, like an
+   * application inference profile ARN for Nova.
+   */
+  cacheConfig?: CacheConfig
+}
 
 /**
  * Options for creating a VercelModel instance.
@@ -98,7 +129,7 @@ export interface VercelModelOptions extends Partial<VercelModelConfig> {
  * import { bedrock } from '@ai-sdk/amazon-bedrock'
  *
  * const agent = new Agent({
- *   model: new VercelModel({ provider: bedrock('us.anthropic.claude-sonnet-4-20250514-v1:0') }),
+ *   model: new VercelModel({ provider: bedrock('global.anthropic.claude-sonnet-4-6') }),
  * })
  *
  * for await (const event of agent.stream('Hello!')) {
@@ -132,6 +163,28 @@ export class VercelModel extends Model<VercelModelConfig> {
     return { ...this._config }
   }
 
+  /**
+   * The model the model info describes: the configured `modelId`, else the wrapped provider's. Set it
+   * when the provider's id does not name the model, like a gateway or a Bedrock inference profile ARN.
+   */
+  override get modelId(): string {
+    return this._config.modelId ?? this._provider.modelId
+  }
+
+  /**
+   * Turns `serverSideSummary` off, and on Bedrock reports how Converse caches the model where that differs from the
+   * shared model info; a `modelInfo` override still wins over both.
+   */
+  override get modelInfo(): ModelInfo {
+    const bedrock = this._provider.provider.split('.')[0] === 'amazon-bedrock'
+    return ModelInfo.merge(
+      super.modelInfo,
+      SERVER_SIDE_SUMMARY_OFF,
+      bedrock ? bedrockCacheModelInfo(this.modelId) : undefined,
+      this._config.modelInfo
+    )
+  }
+
   updateConfig(config: VercelModelConfig): void {
     this._config = { ...this._config, ...config }
   }
@@ -141,7 +194,7 @@ export class VercelModel extends Model<VercelModelConfig> {
     const tools = options?.toolSpecs ? formatTools(options.toolSpecs) : undefined
     const toolChoice = options?.toolChoice ? formatToolChoice(options.toolChoice) : undefined
 
-    const { modelId: _, maxTokens, ...callSettings } = this._config
+    const { modelId: _, maxTokens, cacheConfig, modelInfo: _modelInfo, ...callSettings } = this._config
 
     const callOptions: LanguageModelV3CallOptions = {
       prompt,
@@ -150,6 +203,15 @@ export class VercelModel extends Model<VercelModelConfig> {
       ...(maxTokens != null && { maxOutputTokens: maxTokens }),
       ...callSettings,
     }
+
+    applyVercelCacheConfig(
+      callOptions,
+      this._provider.provider,
+      this.modelId,
+      cacheConfig,
+      this.modelInfo,
+      options?.dynamicTrailingBlocks
+    )
 
     let result
     try {
@@ -160,6 +222,8 @@ export class VercelModel extends Model<VercelModelConfig> {
 
     const reader = result.stream.getReader()
     const incrementalToolCallIds = new Set<string>()
+    const clientToolInputStarts = new Set<string>()
+    let sawToolUse = false
     try {
       while (true) {
         let readResult
@@ -172,12 +236,36 @@ export class VercelModel extends Model<VercelModelConfig> {
         if (done) break
         if (value.type === 'tool-input-start') {
           incrementalToolCallIds.add(value.id)
+          // Only client-executed tool calls need the agent to run them; provider-executed calls
+          // were already handled by the provider, so they must not drive the promotion below.
+          // Remember the flag here, but don't promote yet: a block that never closes produces no
+          // ToolUseBlock in the aggregator, and promoting the stop reason for it would leave the
+          // agent with stopReason toolUse and zero tool blocks — an invariant violation.
+          if (value.providerExecuted !== true) {
+            clientToolInputStarts.add(value.id)
+          }
+        }
+        if (value.type === 'tool-input-end' && clientToolInputStarts.has(value.id)) {
+          sawToolUse = true
         }
         // Skip complete tool-call events when we already received incremental tool-input-* events for the same call
         if (value.type === 'tool-call' && incrementalToolCallIds.has(value.toolCallId)) {
           continue
         }
-        yield* mapStreamPart(value)
+        if (value.type === 'tool-call' && value.providerExecuted !== true) {
+          sawToolUse = true
+        }
+        for (const event of mapStreamPart(value)) {
+          // Some community providers (e.g. ai-sdk-ollama) stream tool-call blocks but still report
+          // finish_reason "stop", which maps to endTurn and would leave the agent skipping tool
+          // execution. Decide from the streamed content, not just the provider's finish label: if any
+          // client tool use block completed, promote the terminating endTurn to toolUse. See #3185.
+          if (event.type === 'modelMessageStopEvent' && sawToolUse && event.stopReason === 'endTurn') {
+            yield new ModelMessageStopEvent({ ...event, stopReason: 'toolUse' })
+          } else {
+            yield event
+          }
+        }
       }
     } finally {
       reader.releaseLock()
@@ -186,10 +274,339 @@ export class VercelModel extends Model<VercelModelConfig> {
 }
 
 /**
+ * Applies a `CacheConfig` to a Vercel call by the underlying provider. See
+ * {@link VercelModelConfig.cacheConfig} for the per-provider routing.
+ *
+ * @param provider - The wrapped ai-sdk provider name, whose namespace picks the route
+ * @param modelId - The model the model info describes, which decides the per-model cache rules
+ * @param modelInfo - What the SDK knows about the wrapped model; decides the default `'auto'` strategy
+ * @param dynamicTrailingBlocks - Trailing content parts of the last user message a context injector
+ * rebuilds every call; the conversation breakpoint stays ahead of them so the cached prefix is stable.
+ * @internal
+ */
+function applyVercelCacheConfig(
+  callOptions: LanguageModelV3CallOptions,
+  provider: string,
+  modelId: string,
+  cacheConfig: CacheConfig | undefined,
+  modelInfo: ModelInfo,
+  dynamicTrailingBlocks = 0
+): void {
+  if (!cacheConfig) return
+
+  // The segment before the first '.' is the provider namespace in the ai-sdk
+  switch (provider.split('.')[0]) {
+    case 'anthropic':
+      if (!infoForbidsAutoCaching(cacheConfig, modelInfo, modelId)) {
+        applyAnthropicCache(callOptions, cacheConfig, dynamicTrailingBlocks)
+      }
+      break
+    case 'amazon-bedrock':
+      applyBedrockCache(callOptions, cacheConfig, dynamicTrailingBlocks, modelId, modelInfo)
+      break
+    case 'openai':
+      if (!infoForbidsAutoCaching(cacheConfig, modelInfo, modelId)) {
+        applyOpenAICache(callOptions, cacheConfig)
+      }
+      break
+    default:
+      warnOnce(logger, `provider=<${provider}> | cacheConfig is not supported for this vercel provider, ignoring`)
+  }
+}
+
+/**
+ * Reports whether the default `'auto'` strategy is turned off by a `promptCaching: 'unsupported'` override,
+ * warning once when it is. An explicit strategy is never turned off.
+ *
+ * @param cacheConfig - The caller's cache configuration
+ * @param modelInfo - What the SDK knows about the model
+ * @param modelId - The model id, used in the warning
+ * @returns True when caching must be skipped
+ * @internal
+ */
+function infoForbidsAutoCaching(cacheConfig: CacheConfig, modelInfo: ModelInfo, modelId: string): boolean {
+  const auto = (cacheConfig.strategy ?? 'auto') === 'auto'
+  if (!auto || modelInfo.capabilities?.promptCaching !== 'unsupported') return false
+  warnOnce(
+    logger,
+    `model_id=<${modelId}> | cacheConfig is enabled but the model info says this model does not support prompt caching, ignoring`
+  )
+  return true
+}
+
+/**
+ * Reports whether the configured cache strategy is supported
+ *
+ * @internal
+ */
+function isCacheStrategySupported(cacheConfig: CacheConfig): boolean {
+  const strategy = cacheConfig.strategy ?? 'auto'
+  if (strategy !== 'auto' && strategy !== 'anthropic') {
+    warnOnce(logger, `strategy=<${strategy}> | unknown cache strategy, prompt caching disabled`)
+    return false
+  }
+  return true
+}
+
+/**
+ * Injects Anthropic `cacheControl` breakpoints
+ *
+ * @internal
+ */
+function applyAnthropicCache(
+  callOptions: LanguageModelV3CallOptions,
+  cacheConfig: CacheConfig,
+  dynamicTrailingBlocks: number
+): void {
+  if (!isCacheStrategySupported(cacheConfig)) return
+
+  const tools = resolveCacheSection(cacheConfig.toolsTTL, cacheConfig.ttl)
+  if (tools.enabled) {
+    // Anthropic caches the whole prefix up to the last function tool, so one breakpoint on it covers
+    // every tool definition; provider-defined tools carry no providerOptions and are skipped.
+    for (let index = (callOptions.tools?.length ?? 0) - 1; index >= 0; index--) {
+      const tool = callOptions.tools?.[index]
+      if (tool?.type === 'function') {
+        setAnthropicCacheControl(tool, tools.ttl)
+        break
+      }
+    }
+  }
+
+  const systemPrompt = resolveCacheSection(cacheConfig.systemPromptTTL, cacheConfig.ttl)
+  if (systemPrompt.enabled) {
+    const system = callOptions.prompt.find((message) => message.role === 'system')
+    if (system) setAnthropicCacheControl(system, systemPrompt.ttl)
+  }
+
+  const messages = resolveCacheSection(cacheConfig.messagesTTL, cacheConfig.ttl)
+  if (messages.enabled) {
+    // ai-sdk honors cacheControl on any user content or tool-result part, so place it on the durable part directly
+    // (message-level would land on the last part, ahead of no per-call content).
+    const part = conversationCachePart(callOptions.prompt, dynamicTrailingBlocks, () => true)
+    if (part) setAnthropicCacheControl(part, messages.ttl)
+  }
+}
+
+/**
+ * Injects Bedrock `cachePoint` breakpoints on system and the conversation, the latter on the last durable part
+ * the model takes one after (see `bedrockAcceptsCachePointAfter`).
+ *
+ * @param modelId - The model the model info describes, which decides the per-model cache rules
+ * @param modelInfo - What the SDK knows about the wrapped model; the default `'auto'` strategy follows its
+ * `promptCaching`, falling back to the Claude name test for unlisted ids, matching `BedrockModel`
+ * @internal
+ */
+function applyBedrockCache(
+  callOptions: LanguageModelV3CallOptions,
+  cacheConfig: CacheConfig,
+  dynamicTrailingBlocks: number,
+  modelId: string,
+  modelInfo: ModelInfo
+): void {
+  if (!isCacheStrategySupported(cacheConfig)) return
+  if (!bedrockModelSupportsCaching(cacheConfig, modelId, modelInfo)) return
+
+  // The amazon-bedrock ai-sdk adapter accepts no tool-level cache point, so toolsTTL does nothing here.
+  // Tool definitions are cached only as part of the system/messages prefix.
+  if (cacheConfig.toolsTTL !== undefined && cacheConfig.toolsTTL !== true) {
+    warnOnce(
+      logger,
+      `toolsTTL=<${cacheConfig.toolsTTL}> | toolsTTL has no effect on the amazon-bedrock vercel adapter, it accepts no tool-level cache point`
+    )
+  }
+
+  const systemPrompt = bedrockCacheSection(cacheConfig.systemPromptTTL, cacheConfig, modelId)
+  if (systemPrompt.enabled) {
+    const system = callOptions.prompt.find((message) => message.role === 'system')
+    if (system) setBedrockCachePoint(system, systemPrompt.ttl)
+  }
+
+  const messages = bedrockCacheSection(cacheConfig.messagesTTL, cacheConfig, modelId)
+  if (messages.enabled) {
+    const part = conversationCachePart(
+      callOptions.prompt,
+      dynamicTrailingBlocks,
+      bedrockAcceptsCachePointAfter(modelId)
+    )
+    if (part) setBedrockCachePoint(part, messages.ttl)
+  }
+}
+
+/**
+ * Resolves a Bedrock cache section against `cacheConfig.ttl`, dropping the TTL with a one-time warning when the
+ * wrapped model rejects one (matching `BedrockModel`).
+ *
+ * @param section - The section's own setting
+ * @param cacheConfig - The caller's cache configuration
+ * @param modelId - The wrapped Bedrock model id
+ * @internal
+ */
+function bedrockCacheSection(
+  section: boolean | CacheTTL | undefined,
+  cacheConfig: CacheConfig,
+  modelId: string
+): ResolvedCacheSection {
+  const resolved = resolveCacheSection(section, cacheConfig.ttl)
+  if (!resolved.ttl || !bedrockLimitsCachePoints(modelId)) return resolved
+  warnOnce(logger, `model_id=<${modelId}> | ttl is not supported by this model, using the default cache duration`)
+  return { enabled: resolved.enabled }
+}
+
+/**
+ * Reports whether the wrapped Bedrock model takes cache points. An explicit `'anthropic'` strategy
+ * opts in regardless; the default `'auto'` caches when `modelInfo` says `'cachePoints'`, or when the id is
+ * unlisted and names Claude, warning once and skipping otherwise (mirroring `BedrockModel`).
+ *
+ * @param cacheConfig - The caller's cache configuration
+ * @param modelId - The wrapped Bedrock model id, used in the skip warning
+ * @param modelInfo - What the SDK knows about the wrapped model
+ * @internal
+ */
+function bedrockModelSupportsCaching(cacheConfig: CacheConfig, modelId: string, modelInfo: ModelInfo): boolean {
+  if ((cacheConfig.strategy ?? 'auto') !== 'auto') return true
+
+  const promptCaching = modelInfo.capabilities?.promptCaching
+  // Unlisted ids (a Claude release newer than the data, a prompt-router or custom-model ARN)
+  // keep the historical name test so caching does not turn off until the data catches up.
+  const supported =
+    promptCaching === undefined
+      ? modelId.toLowerCase().includes('claude') || modelId.toLowerCase().includes('anthropic')
+      : promptCaching === 'cachePoints'
+  // A model the provider caches implicitly needs no cache points, so it gets no warning.
+  if (!supported && promptCaching !== 'auto') {
+    warnOnce(
+      logger,
+      `model_id=<${modelId}> | cacheConfig is enabled but this bedrock model is not known to support automatic caching, ignoring`
+    )
+  }
+  return supported
+}
+
+/**
+ * Picks which parts the wrapped Bedrock model takes a cache point directly after: text only on Nova, which keeps the
+ * point on the last text ahead of a tool loop's results. Every other model gets the Claude rule, after anything but a
+ * non-PDF document, tool results included, as `BedrockModel` does for an id it cannot place.
+ *
+ * @param modelId - The model the model info describes
+ * @internal
+ */
+function bedrockAcceptsCachePointAfter(modelId: string): (part: CacheablePart) => boolean {
+  if (bedrockLimitsCachePoints(modelId)) return (part) => part.type === 'text'
+  return (part) => part.type === 'tool-result' || !blocksCachePoint(part)
+}
+
+/**
+ * Reports whether Claude on Bedrock forbids a cache point directly after this part. The adapter turns every
+ * non-image file part into a document, and Claude rejects a cache point after a non-PDF document (a PDF
+ * document is fine). Nova follows a stricter rule, text only.
+ *
+ * @internal
+ */
+function blocksCachePoint(part: LanguageModelV3TextPart | LanguageModelV3FilePart): boolean {
+  return part.type === 'file' && !part.mediaType.startsWith('image/') && part.mediaType !== 'application/pdf'
+}
+
+/** A user-turn part a conversation cache breakpoint can sit on. */
+type CacheablePart = LanguageModelV3TextPart | LanguageModelV3FilePart | LanguageModelV3ToolResultPart
+
+/**
+ * Finds the part the single conversation breakpoint sits on: the last user or tool-result part the provider accepts
+ * a breakpoint after. `VercelModel` sends a user message's tool results as `tool` messages ahead of its other
+ * content, so both are read in prompt order. Returns undefined when none qualifies, so the caller skips the point.
+ *
+ * `dynamicTrailingBlocks` counts the trailing parts a context injector rebuilds every call (e.g. a per-turn
+ * reminder); the breakpoint stays ahead of them, or the cached prefix changes every call and is written but never
+ * read. Anthropic looks for the previous call's entry only about 20 blocks back from the point, so a call adding
+ * more blocks than that since the last one, like a wide round of parallel tool use, writes the prefix without
+ * reading it.
+ *
+ * @internal
+ */
+function conversationCachePart(
+  prompt: LanguageModelV3Prompt,
+  dynamicTrailingBlocks: number,
+  accepts: (part: CacheablePart) => boolean
+): CacheablePart | undefined {
+  const parts = prompt.flatMap((message): CacheablePart[] => {
+    if (message.role === 'user') return message.content
+    if (message.role === 'tool') return message.content.filter((part) => part.type === 'tool-result')
+    return []
+  })
+  for (let index = parts.length - 1 - dynamicTrailingBlocks; index >= 0; index--) {
+    const part = parts[index]!
+    if (accepts(part)) return part
+  }
+  logger.debug('no durable part to cache after, skipped conversation cache point')
+  return undefined
+}
+
+/**
+ * Sets the Anthropic `cacheControl` breakpoint, preserving other options.
+ *
+ * @internal
+ */
+function setAnthropicCacheControl(target: { providerOptions?: SharedV3ProviderOptions }, ttl?: CacheTTL): void {
+  target.providerOptions = {
+    ...target.providerOptions,
+    anthropic: {
+      ...target.providerOptions?.anthropic,
+      cacheControl: ttl ? { type: 'ephemeral', ttl } : { type: 'ephemeral' },
+    },
+  }
+}
+
+/**
+ * Sets the Bedrock `cachePoint` breakpoint on a system message or user content part, preserving other
+ * options.
+ *
+ * @internal
+ */
+function setBedrockCachePoint(target: { providerOptions?: SharedV3ProviderOptions }, ttl?: CacheTTL): void {
+  target.providerOptions = {
+    ...target.providerOptions,
+    bedrock: {
+      ...target.providerOptions?.bedrock,
+      cachePoint: ttl ? { type: 'default', ttl } : { type: 'default' },
+    },
+  }
+}
+
+/**
+ * Maps a `CacheConfig` onto `providerOptions.openai`.
+ *
+ * ai-sdk translates the camelCase options to the wire `prompt_cache_key`/`prompt_cache_retention`,
+ * so the Vercel path writes camelCase.
+ *
+ * @internal
+ */
+function applyOpenAICache(callOptions: LanguageModelV3CallOptions, cacheConfig: CacheConfig): void {
+  const openai: JSONObject = { ...callOptions.providerOptions?.openai }
+  const openaiCache = resolveOpenAICache(cacheConfig)
+
+  if (openaiCache.cacheKey !== undefined && openai.promptCacheKey === undefined) {
+    openai.promptCacheKey = openaiCache.cacheKey
+  }
+
+  // Leave an explicit promptCacheRetention untouched; otherwise map a retention ttl or, if it names
+  // no retention literal, warn that it was ignored.
+  if (openai.promptCacheRetention === undefined) {
+    if (openaiCache.retention !== undefined) openai.promptCacheRetention = openaiCache.retention
+    else if (cacheConfig.ttl !== undefined) warnUnsupportedRetention(cacheConfig.ttl)
+  }
+
+  // Nothing to cache on (e.g. placement-only config) — leave providerOptions untouched rather than
+  // injecting an empty openai namespace.
+  if (Object.keys(openai).length > 0) {
+    callOptions.providerOptions = { ...callOptions.providerOptions, openai }
+  }
+}
+
+/**
  * Classifies an error from doStream into the appropriate Strands error type.
  *
  * @param error - The error thrown by the Vercel provider
- * @returns A classified error (ContextWindowOverflowError, ModelThrottledError, or ModelError)
+ * @returns A classified error (ContextWindowOverflowError, ModelThrottledError, ModelNetworkError, or ModelError)
  */
 function classifyError(error: unknown): Error {
   const message = error instanceof Error ? error.message : String(error)
@@ -210,7 +627,20 @@ function classifyError(error: unknown): Error {
     return new ContextWindowOverflowError(message)
   }
 
+  if (isNetworkError(error)) {
+    return new ModelNetworkError(`Language model stream error: ${message}`, { cause: error })
+  }
+
   return new ModelError(`Language model stream error: ${message}`, { cause: error })
+}
+
+/**
+ * Whether a Vercel provider error is a network failure. In Node, ai-sdk wraps fetch failures as a
+ * retryable `APICallError` with no status code; in browsers they surface as a raw `TypeError`.
+ */
+function isNetworkError(error: unknown): boolean {
+  if (isFetchNetworkError(error)) return true
+  return APICallError.isInstance(error) && error.isRetryable && error.statusCode === undefined
 }
 
 /**
@@ -413,8 +843,11 @@ function formatMessages(messages: Message[], systemPrompt?: SystemPrompt): Langu
 }
 
 /**
- * Formats a Strands user message to LanguageModelV3 format.
- * Tool result blocks are extracted into separate tool messages.
+ * Formats a Strands user message to LanguageModelV3 format. Tool result blocks are extracted into
+ * separate `tool` messages, always emitted before the text/media `user` message regardless of their
+ * order within the source message. A provider adapter re-merges the split messages in prompt order,
+ * so leading with the tool results keeps each one adjacent to the assistant tool call it answers
+ * (tool_use → tool_result) — the LanguageModelV3 prompt itself carries no such adjacency guarantee.
  *
  * @param message - The user message to format
  * @param prompt - The prompt array to push formatted messages into
@@ -442,18 +875,20 @@ function formatUserMessage(message: Message, prompt: LanguageModelV3Prompt, tool
           output: formatToolResultOutput(block.status, block.content),
         })
         break
+      case 'unknownBlock':
+        break
       default:
         logger.warn(`block_type=<${block.type}> | unsupported content type in vercel user message, skipping`)
         break
     }
   }
 
-  if (content.length > 0) {
-    prompt.push({ role: 'user', content })
-  }
-
   for (const result of toolResults) {
     prompt.push({ role: 'tool', content: [result] })
+  }
+
+  if (content.length > 0) {
+    prompt.push({ role: 'user', content })
   }
 }
 
@@ -493,6 +928,8 @@ function formatAssistantMessage(message: Message, prompt: LanguageModelV3Prompt)
       case 'documentBlock':
       case 'videoBlock':
         content.push(...formatMediaBlock(block))
+        break
+      case 'unknownBlock':
         break
       default:
         logger.warn(`block_type=<${block.type}> | unsupported content type in vercel assistant message, skipping`)
@@ -616,6 +1053,8 @@ function formatToolResultOutput(
         }
         break
       }
+      case 'unknownBlock':
+        break
       default:
         logger.warn(
           `block_type=<${(c as unknown as { type: string }).type}> | unsupported content type in vercel tool result, skipping`
