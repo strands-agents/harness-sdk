@@ -412,16 +412,18 @@ async def _end_structured_output_turn(
 ) -> AsyncGenerator[TypedEvent, None]:
     """End a turn that finished without a tool call while structured output is requested.
 
-    Returns the forced retry's text as the structured output when it validates. Otherwise forces the
-    structured output tool and runs another cycle, unless a limit is reached: the call then stops
-    with the model's reply before the structured output prompt is added.
+    Returns the turn's text as the structured output when it validates, on the forced retry or on a first
+    attempt that asked for native structured output. Otherwise forces the structured output tool and runs
+    another cycle, unless a limit is reached: the call then stops with the model's reply before the
+    structured output prompt is added.
     """
-    # The forced retry may end in JSON text when the provider could not force the tool, and so may a first attempt
-    # sent with native structured output
-    if structured_output_context.force_attempted:
-        structured_output = _structured_output_from_forced_text(structured_output_context, message, invocation_context)
-    else:
-        structured_output = _structured_output_from_native_text(agent, structured_output_context, message)
+    # The forced retry may end in JSON text when the provider could not force the tool, and a first attempt that
+    # asked for native structured output ends in JSON text
+    structured_output = (
+        _structured_output_from_forced_text(structured_output_context, message, invocation_context)
+        if structured_output_context.force_attempted
+        else _structured_output_from_native_text(agent.model, structured_output_context, message)
+    )
     if structured_output is not None:
         yield StructuredOutputEvent(structured_output=structured_output)
         tracer.end_event_loop_cycle_span(cycle_span, message)
@@ -459,36 +461,34 @@ async def _end_structured_output_turn(
         yield typed_event
 
 
-def _native_output_from_start(model: "Model", structured_output_context: StructuredOutputContext) -> bool:
-    """Whether the first model call of a structured output request asks the provider for native structured output.
+def _native_output_from_start(model: "Model", structured_output_model: "type[BaseModel] | None") -> bool:
+    """Whether the first attempt asks for native structured output instead of offering the structured output tool.
 
-    Only for a provider whose native output keeps tool calls available, a model the model info marks as supporting
-    native output, and an output model native output can represent. Otherwise the first call offers the structured
-    output tool without native output, and native output is tried only on the forced retry.
+    Only on a provider whose native output keeps tool calls available, for a model the model info marks as
+    supporting native output, and with an output model native output can represent.
     """
-    output_model = structured_output_context.structured_output_model
     return (
-        output_model is not None
+        structured_output_model is not None
         and getattr(model, "_native_output_allows_tool_calls", False) is True
         and model.model_info.capabilities.native_structured_output is True
-        and find_unsupported_native_output_feature(output_model.model_json_schema()) is None
+        and find_unsupported_native_output_feature(structured_output_model.model_json_schema()) is None
     )
 
 
 def _structured_output_from_native_text(
-    agent: "Agent", structured_output_context: StructuredOutputContext, message: Message
+    model: "Model", structured_output_context: StructuredOutputContext, message: Message
 ) -> "BaseModel | None":
     """Validate the text that ended a first attempt sent with native structured output.
 
-    Returns ``None`` when the attempt was not sent with native output or the text does not validate; the forced
+    Returns ``None`` when the attempt did not ask for native output or the text does not validate; the forced
     retry then runs as it would without native output, and the failure is not counted as an attempt.
     """
-    if not _native_output_from_start(agent.model, structured_output_context):
+    if not _native_output_from_start(model, structured_output_context.structured_output_model):
         return None
     try:
         return structured_output_context.result_from_text(message)
     except StructuredOutputException:
-        logger.debug("native structured output text did not validate | forcing the structured output tool")
+        logger.debug("native structured output did not validate | forcing the structured output tool")
         return None
 
 
@@ -789,7 +789,7 @@ async def _handle_model_execution(
                 structured_output_model=(
                     structured_output_context.structured_output_model
                     if structured_output_context.forced_mode
-                    or _native_output_from_start(agent.model, structured_output_context)
+                    or _native_output_from_start(agent.model, structured_output_context.structured_output_model)
                     else None
                 ),
                 invocation_context=invocation_context,

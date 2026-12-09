@@ -46,6 +46,15 @@ For each call with a schema:
    stream the call, it's on the final result event.
 5. Strands removes the structured output tool when the invocation ends.
 
+In Python, the Amazon Bedrock provider skips the tool for a model the
+[shared model info](https://github.com/strands-agents/harness-sdk/blob/main/shared/model-info.json)
+marks as having native structured output. From the first model call, Strands asks
+Bedrock to make the model's reply match your schema, and the model returns the object
+as JSON text. The model can still call your other tools first. The request sends your
+schema once, so tool rules such as Claude's limits on property names don't apply. Since
+no structured output tool call takes place, tool hooks don't fire for it. If the reply
+doesn't validate, Strands runs the [forced tool call](#forced-tool-call) retry as usual.
+
 ## Schemas
 
 A schema lists the fields the object must have. Strands builds the tool from it, so the
@@ -271,14 +280,6 @@ structured output tool without requiring it, so the result is best effort. A sch
 that native structured output can't represent, such as one with <Syntax py="dict" ts="record" rs="untyped JSON" plain />, tuple, or untyped
 fields, goes straight to that
 best-effort retry, and Strands warns about it.
-
-In Python, the Amazon Bedrock provider doesn't wait for the retry. When the shared model
-info marks a model as supporting native structured output, Strands asks for it from the
-first model call, and the model returns the object as JSON text instead of calling the
-structured output tool. The model can still call your other tools first. A native
-structured output request sends your schema once, in the output configuration, and leaves
-the structured output tool out, so tool rules such as limits on input field names don't
-apply to it. If the reply doesn't validate, the retry above runs as usual.
 
 <Tabs>
 <Tab label="Python">

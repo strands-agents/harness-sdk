@@ -268,25 +268,33 @@ def _native_output_config(structured_output_model: type[BaseModel]) -> dict[str,
     }
 
 
-def _remove_output_tool(request: dict[str, Any], structured_output_model: type[BaseModel]) -> None:
-    """Remove the structured output tool from a native output request.
+def _tool_blocks(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tool use and tool result blocks of a Converse conversation."""
+    return [
+        block for message in messages for block in message["content"] if "toolUse" in block or "toolResult" in block
+    ]
 
-    Native output returns the result as text, so the tool is not needed, and Converse would still validate its input
-    schema against tool rules that native output does not apply, such as Claude's limits on property names. The tool
-    stays when the conversation already holds a call to it, or when it is the only tool and the conversation holds tool
-    blocks, since Converse rejects tool blocks in a request that defines no tools.
+
+def _remove_output_tool(request: dict[str, Any], output_tool_name: str) -> None:
+    """Remove the structured output tool from a native output request, which returns the result as text.
+
+    Without the tool, the schema is sent once, and Converse doesn't check it against tool input schema rules such as
+    Claude's limits on property names. The tool stays when the conversation already calls it. When no other tool is
+    left and the conversation holds tool blocks, the no-op tool takes its place, since Converse rejects tool blocks in
+    a request that defines no tools.
     """
     tool_config = request.get("toolConfig")
     if not tool_config:
         return
-    name = structured_output_model.__name__
-    blocks = [block for message in request.get("messages", []) for block in message.get("content", [])]
-    if any(block.get("toolUse", {}).get("name") == name for block in blocks):
+    tool_blocks = _tool_blocks(request["messages"])
+    if any(block.get("toolUse", {}).get("name") == output_tool_name for block in tool_blocks):
         return
-    tools = [tool for tool in tool_config["tools"] if tool.get("toolSpec", {}).get("name") != name]
+    tools = [tool for tool in tool_config["tools"] if tool.get("toolSpec", {}).get("name") != output_tool_name]
     if any("toolSpec" in tool for tool in tools):
         request["toolConfig"] = {**tool_config, "tools": tools}
-    elif not any("toolUse" in block or "toolResult" in block for block in blocks):
+    elif tool_blocks:
+        request["toolConfig"] = {**tool_config, "tools": [{"toolSpec": noop_tool.tool_spec}]}
+    else:
         del request["toolConfig"]
 
 
@@ -1495,7 +1503,7 @@ class BedrockModel(Model):
                 **request.get("outputConfig", {}),
                 **_native_output_config(structured_output_model),
             }
-            _remove_output_tool(variant, structured_output_model)
+            _remove_output_tool(variant, structured_output_model.__name__)
         return variant
 
     @staticmethod
