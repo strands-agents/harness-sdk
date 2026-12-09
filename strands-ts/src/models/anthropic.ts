@@ -8,11 +8,18 @@ import {
   type SummarizeOptions,
   resolveConfigMetadata,
   resolveMaxTokens,
-  resolveCacheSection,
+  resolveCacheSections,
   type CacheConfig,
+  type CacheSection,
   type ResolvedCacheSection,
 } from '../models/model.js'
-import { THINKING_BINDING_BETA, isThinkingBindingError, thinkingWithDropBlock } from './thinking-binding.js'
+import {
+  THINKING_BINDING_BETA,
+  isThinkingBindingError,
+  recordStaleThinking,
+  replayedThinkingKeys,
+  thinkingWithDropBlock,
+} from './thinking-binding.js'
 import {
   handleRejectedMechanism,
   structuredOutputMechanisms,
@@ -120,6 +127,17 @@ function isBedrockRuntimeClient(client: unknown): boolean {
   }
   const baseURL = (client as { baseURL?: unknown } | null)?.baseURL
   return typeof baseURL === 'string' && /\bbedrock-runtime\./.test(baseURL)
+}
+
+/**
+ * The `max_tokens` set through `params`, which counts as configured because it overrides `maxTokens` on the wire.
+ *
+ * @param config - The model config
+ * @returns `params.max_tokens`, or undefined when it is not a number
+ */
+function paramsMaxTokens(config: AnthropicModelConfig): number | undefined {
+  const maxTokens = config.params?.max_tokens
+  return typeof maxTokens === 'number' ? maxTokens : undefined
 }
 
 /**
@@ -372,6 +390,7 @@ export interface AnthropicModelOptions extends AnthropicModelConfig {
   /**
    * Pre-built client for any Anthropic Messages API endpoint, such as `Anthropic`, or
    * `AnthropicBedrock` / `AnthropicBedrockMantle` from `@anthropic-ai/bedrock-sdk`.
+   * Cannot be combined with `apiKey` or `clientConfig`.
    */
   client?: AnthropicMessagesClient
   clientConfig?: ClientOptions
@@ -380,7 +399,7 @@ export interface AnthropicModelOptions extends AnthropicModelConfig {
 export class AnthropicModel extends Model<AnthropicModelConfig> {
   private _config: AnthropicModelConfig
   private _client: AnthropicMessagesClient
-  private _dropStaleThinkingModelId: string | undefined
+  private _staleThinking = new Set<string>()
   private _clientBetas: string[]
   // Unknown for an injected client, which may not be this SDK's `Anthropic` (e.g. a Bedrock or Vertex client).
   private _apiVersion: string | undefined
@@ -389,6 +408,9 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   constructor(options?: AnthropicModelOptions) {
     super()
     const { apiKey, client, clientConfig, ...modelConfig } = options || {}
+    if (client && (apiKey !== undefined || Object.keys(clientConfig ?? {}).length > 0)) {
+      throw new Error("'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'.")
+    }
     this._clientBetas = headerBetas(clientConfig?.defaultHeaders)
 
     this._config = {
@@ -397,12 +419,17 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
 
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     if (modelConfig.modelId === undefined) {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.anthropic.modelId))
     }
 
-    if (modelConfig.maxTokens === undefined && modelConfig.modelInfo?.limits?.maxOutputTokens === undefined) {
+    if (
+      modelConfig.maxTokens === undefined &&
+      paramsMaxTokens(modelConfig) === undefined &&
+      modelConfig.modelInfo?.limits?.maxOutputTokens === undefined
+    ) {
       warnOnce(logger, defaultMaxTokensWarningMessage(this._resolvedMaxTokens()))
     }
 
@@ -453,6 +480,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   updateConfig(modelConfig: AnthropicModelConfig): void {
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     this._config = { ...this._config, ...modelConfig }
   }
@@ -460,14 +488,17 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   getConfig(): AnthropicModelConfig {
     const modelId = this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId
     const config = resolveConfigMetadata(this._config, modelId)
-    return config.maxTokens === undefined ? { ...config, maxTokens: this._resolvedMaxTokens() } : config
+    return { ...config, maxTokens: this._resolvedMaxTokens() }
   }
 
   /**
-   * The `maxTokens` to send: the user's value, else the model's output ceiling (see
-   * `resolveMaxTokens`), else the fixed default. Resolved on each read so it follows `updateConfig({ modelId })`.
+   * The `maxTokens` to send: `params.max_tokens` (spread into the request last, so it is what goes on the wire), else
+   * the user's value, else the model's output ceiling (see `resolveMaxTokens`), else the fixed default. Resolved on
+   * each read so it follows `updateConfig({ modelId })`.
    */
   private _resolvedMaxTokens(): number {
+    const fromParams = paramsMaxTokens(this._config)
+    if (fromParams !== undefined) return fromParams
     const modelId = this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId
     return resolveMaxTokens(this._config, modelId) ?? MODEL_DEFAULTS.anthropic.maxTokens
   }
@@ -531,6 +562,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
    */
   async *stream(messages: Message[], options?: StreamOptions): AsyncIterable<ModelStreamEvent> {
     let thinking: Anthropic.ThinkingConfigParam | undefined
+    let requestMessages: Anthropic.MessageParam[] = []
     let toolForced = false
     let continuations = 0
     const mechanism = this._structuredOutputMechanism(options)
@@ -541,8 +573,9 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         options
       )
       thinking = request.thinking
+      requestMessages = request.messages
       toolForced = isToolForced(request)
-      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages))
+      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages), options?.cancelSignal)
       const usage = createEmptyUsage()
 
       while (true) {
@@ -717,18 +750,19 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         return
       }
     } catch (unknownError) {
-      if (
+      const newStaleThinking =
         continuations === 0 &&
         (unknownError as { status?: number }).status === 400 &&
         isThinkingBindingError(unknownError) &&
         thinkingWithDropBlock(thinking, toolForced)
-      ) {
-        // Stale blocks stay in history, so drop_block stays on for every later request to this model.
+          ? replayedThinkingKeys(this._config.modelId, requestMessages).filter((key) => !this._staleThinking.has(key))
+          : []
+      if (newStaleThinking.length > 0) {
+        // Stale blocks stay in history, so drop_block stays on for every later request that replays them.
         logger.warn(
           `model_id=<${this._config.modelId}> | history edit invalidated replayed thinking blocks, retrying with drop_block`
         )
-        const previous = this._dropStaleThinkingModelId
-        this._dropStaleThinkingModelId = this._config.modelId
+        recordStaleThinking(this._staleThinking, newStaleThinking)
         let yielded = false
         try {
           for await (const event of this.stream(messages, options)) {
@@ -737,7 +771,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
           }
         } catch (error) {
           // A rejected retry must not leave drop_block on for later requests.
-          if (!yielded) this._dropStaleThinkingModelId = previous
+          if (!yielded) for (const key of newStaleThinking) this._staleThinking.delete(key)
           throw error
         }
         return
@@ -760,7 +794,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
     const lowered = error.message.toLowerCase()
     if (CONTEXT_WINDOW_OVERFLOW_ERRORS.some((msg) => lowered.includes(msg))) {
-      return new ContextWindowOverflowError(error.message)
+      return new ContextWindowOverflowError(error.message, { cause: error })
     }
 
     const err = unknownError as Error & { status?: number; type?: string }
@@ -817,7 +851,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       ...rest,
       compaction: { type: 'summarize', ...(options?.instructions && { instructions: options.instructions }) },
     } as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming
-    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA])
+    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA], options?.cancelSignal)
 
     // On-demand compaction is only on the beta endpoint, which a narrower injected client may not have.
     const beta = (this._client as Partial<Pick<Anthropic, 'beta'>>).beta
@@ -830,6 +864,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       response = await beta.messages.stream(params, requestOptions).finalMessage()
     } catch (error) {
       if (!(error instanceof Anthropic.APIError)) throw this._translateError(error)
+      // A cancel aborts the request; the base implementation then sends nothing, so this is no failure.
+      if (options?.cancelSignal?.aborted) return { content: [] }
       logger.warn(
         `model_id=<${this._config.modelId}>, error=<${error.message}> | compaction request failed | summarizing client-side`
       )
@@ -880,19 +916,23 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   private _buildRequestOptions(
     request: Anthropic.MessageStreamParams,
-    extra: string[] = []
+    extra: string[] = [],
+    cancelSignal?: AbortSignal
   ): Anthropic.RequestOptions | undefined {
     const required = [
       ...extra,
-      ...(this._dropsStaleThinking() ? [THINKING_BINDING_BETA] : []),
+      ...(this._dropsStaleThinking(request) ? [THINKING_BINDING_BETA] : []),
       ...(request.messages.some((message) => 'clear_at' in message) ? [TURN_SCOPED_SYSTEM_BETA] : []),
     ]
     let betas = this._config.betas ?? []
     // Request headers replace client headers of the same name, so betas set on the client are carried over.
     if (required.length > 0 && betas.length === 0) betas = this._clientBetas
     betas = [...new Set([...betas, ...required])]
-    if (betas.length === 0) return undefined
-    return { headers: { 'anthropic-beta': betas.join(',') } }
+    if (betas.length === 0 && !cancelSignal) return undefined
+    return {
+      ...(betas.length > 0 && { headers: { 'anthropic-beta': betas.join(',') } }),
+      ...(cancelSignal && { signal: cancelSignal }),
+    }
   }
 
   /** The compaction beta when `messages` carry a compaction block this model sends as one. */
@@ -915,9 +955,12 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     } as unknown as Anthropic.ContentBlockParam
   }
 
-  /** Whether a binding error already turned drop_block on for the configured model. */
-  private _dropsStaleThinking(): boolean {
-    return this._dropStaleThinkingModelId === this._config.modelId
+  /** Whether `request` replays a thinking block a binding error showed to be stale for the configured model. */
+  private _dropsStaleThinking(request: Anthropic.MessageStreamParams): boolean {
+    return (
+      this._staleThinking.size > 0 &&
+      replayedThinkingKeys(this._config.modelId, request.messages).some((key) => this._staleThinking.has(key))
+    )
   }
 
   /** Resolves the `anthropic-version` the built client sends, and where it comes from for error messages. */
@@ -956,7 +999,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   }
 
   /** Resolves a cache section, disabled when `cacheConfig` is unset or its strategy is unknown. */
-  private _cacheSection(section: 'toolsTTL' | 'messagesTTL' | 'systemPromptTTL'): ResolvedCacheSection {
+  private _cacheSection(section: CacheSection): ResolvedCacheSection {
     const cacheConfig = this._config.cacheConfig
     if (!cacheConfig) {
       return { enabled: false }
@@ -975,7 +1018,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       return { enabled: false }
     }
 
-    return resolveCacheSection(cacheConfig[section], cacheConfig.ttl)
+    return resolveCacheSections(cacheConfig)[section]
   }
 
   /** Builds an Anthropic `cache_control` value. A falsy `ttl` leaves the API default. */
@@ -1131,7 +1174,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       body.anthropic_version ??= BEDROCK_INVOKE_MODEL_API_VERSION
     }
     this._rejectRemovedSamplingParams(request)
-    const dropBlockThinking = this._dropsStaleThinking()
+    const dropBlockThinking = this._dropsStaleThinking(request)
       ? thinkingWithDropBlock(request.thinking, isToolForced(request))
       : undefined
     if (dropBlockThinking) request.thinking = dropBlockThinking

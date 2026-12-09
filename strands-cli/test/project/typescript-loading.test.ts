@@ -90,7 +90,8 @@ console.log(JSON.stringify({options: loaded.options, agents}))
   }
 }
 
-describe('TypeScript source loading', () => {
+// Each test starts a tsx subprocess that takes 2-5 s on a busy runner, so the 5 s default is too tight.
+describe('TypeScript source loading', { timeout: 30_000 }, () => {
   it.each([
     {
       session: '{ id: "authored", dir: "custom-sessions" }',
@@ -638,7 +639,7 @@ const timer = setInterval(() => {
     expect(await readFile(project().entrypoint, 'utf8')).toBe(authored)
     await backend.dispose()
     await stopped(previous)
-  }, 30000)
+  }, 60_000)
 
   it('shouldLeaveTheDevWorkspaceOutOfExportsWhenItIsInsideTheProject', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'exported'\n")

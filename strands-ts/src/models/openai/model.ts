@@ -126,6 +126,10 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
       throw new Error("'bedrockMantleConfig' cannot be combined with a pre-built 'client'.")
     }
 
+    if (client && (apiKey !== undefined || Object.keys(clientConfig ?? {}).length > 0)) {
+      throw new Error("'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'.")
+    }
+
     if (client) {
       this._client = client
     } else if (bedrockMantleConfig) {
@@ -258,8 +262,8 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
       const streamState: ChatStreamState = {
         messageStarted: false,
         textContentBlockStarted: false,
+        toolCalls: new Map(),
       }
-      const activeToolCalls = new Map<number, boolean>()
 
       let bufferedUsage: {
         type: 'modelMetadataEvent'
@@ -296,7 +300,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
           continue
         }
 
-        const events = mapChatChunkToEvents(chunk, streamState, activeToolCalls)
+        const events = mapChatChunkToEvents(chunk, streamState)
         for (const event of events) {
           if (event.type === 'modelMessageStopEvent' && bufferedUsage) {
             yield bufferedUsage
@@ -375,7 +379,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
     }
 
     if (kind === 'contextOverflow') {
-      return new ContextWindowOverflowError(err.message)
+      return new ContextWindowOverflowError(err.message, { cause: err })
     }
 
     return error

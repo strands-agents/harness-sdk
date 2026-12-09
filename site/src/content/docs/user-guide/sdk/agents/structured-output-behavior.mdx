@@ -5,7 +5,7 @@ description: >-
   call, and read the validated object. Covers validation retries and errors.
 tags: [structured-output, error-handling]
 sourceLinks:
-  - path: strands-py/src/strands/tools/structured_output/structured_output_tool.py
+  - path: strands-py/src/strands/tools/structured_output/_structured_output_tool.py
   - path: strands-py/src/strands/event_loop/event_loop.py
   - path: strands-ts/src/tools/structured-output-tool.ts
   - path: strands-ts/src/agent/agent.ts
@@ -86,6 +86,9 @@ JSON Schema.
 
 Strands adds an instruction to the tool description telling the model to call the tool
 last, after any other tools it needs.
+
+If the agent already has a tool with that name, the call fails with an error before the
+model runs.
 
 ## Agent and call schemas
 

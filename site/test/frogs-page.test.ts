@@ -2,6 +2,8 @@ import { existsSync, readFileSync } from 'node:fs'
 
 import { parse } from 'node-html-parser'
 import { describe, expect, it } from 'vitest'
+import { PRODUCTION_ORIGIN } from '../src/config/deployment'
+import { expectedCanonical } from './site-metadata'
 
 function configuredPathWithBase(value: string): string {
   const base = (process.env.ASTRO_BASE_PATH ?? '/').replace(/\/$/, '')
@@ -12,7 +14,7 @@ function configuredPathWithBase(value: string): string {
 describe('Frogs page', () => {
   it('publishes the game preview and permits photo downloads', () => {
     const page = parse(readFileSync(new URL('../dist/frogs/index.html', import.meta.url), 'utf8'))
-    const origin = new URL(process.env.SITE_DOMAIN ?? 'https://strandsagents.com').origin
+    const origin = new URL(process.env.SITE_DOMAIN ?? PRODUCTION_ORIGIN).origin
     const canonical = new URL(configuredPathWithBase('/frogs/'), origin).href
     const image = new URL(configuredPathWithBase('/frogs-preview.jpg'), origin).href
     const title = 'Stranded in New York'
@@ -37,7 +39,7 @@ describe('Frogs page', () => {
       imageExists: existsSync(new URL('../dist/frogs-preview.jpg', import.meta.url)),
     }).toEqual({
       title,
-      canonical,
+      canonical: expectedCanonical('/frogs/', canonical),
       favicon: configuredPathWithBase('/favicon.svg'),
       meta: {
         viewport: 'width=device-width, initial-scale=1',

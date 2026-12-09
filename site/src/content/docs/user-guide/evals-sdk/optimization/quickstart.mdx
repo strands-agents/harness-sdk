@@ -203,8 +203,13 @@ print(result.summary())
 
 `run()` writes everything to a run folder under `optimization/runs/` in the working
 directory and returns the result when the run ends. To watch the run fill in as it goes,
-run `strands-evals ui .` from that directory. Use `await optimizer.run_async()` inside an
-event loop.
+run `strands-evals ui .` from that directory.
+
+`run()` runs on its own event loop in a worker thread, sizes that loop's thread pool from
+`max_workers`, and turns a Ctrl-C into a cancelled run. Inside an event loop (a notebook,
+an async app), use `await optimizer.run_async()`: it runs on your loop and uses its thread
+pool, so with a high `max_workers` give the loop a larger one first
+(`loop.set_default_executor`). It warns when the pool is too small.
 
 ```text
 # Example output (abridged):

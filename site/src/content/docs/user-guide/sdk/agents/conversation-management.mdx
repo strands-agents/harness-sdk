@@ -23,6 +23,32 @@ you want sensible defaults wired up for you rather than configuring a manager by
 hand, start with [Manage the context window](../context-management); the managers
 documented here are the mechanism underneath it.
 
+<Tabs>
+<Tab label="Python">
+
+:::caution[Deprecated]
+Conversation managers and the `conversation_manager` parameter are deprecated and
+are removed in v2.0.0. Use the `context_manager` parameter instead. See
+[Migrating to the strategy API](../context-management#migrating-to-the-strategy-api).
+:::
+
+</Tab>
+<Tab label="TypeScript">
+
+:::caution[Deprecated]
+Conversation managers and the `conversationManager` parameter are deprecated and
+are removed in v2.0.0. Use the `contextManager` parameter instead. See
+[Migrating to the strategy API](../context-management#migrating-to-the-strategy-api).
+:::
+
+</Tab>
+<Tab label="Rust">
+
+Conversation managers remain supported. Migrating to `context_manager` is optional.
+
+</Tab>
+</Tabs>
+
 ## Built-in Conversation Managers
 
 Pick a conversation manager based on how you want history trimmed. Each one implements the `ConversationManager` interface with a different strategy. Use one of the three built in:

@@ -58,7 +58,8 @@ pub use registry::ToolRegistry;
 pub use schema::{SchemaValidator, normalize_schema, schema_for};
 pub(crate) use source::SourceParts;
 pub use source::ToolSource;
-pub use structured_output_tool::{STRUCTURED_OUTPUT_TOOL_NAME, StructuredOutputTool};
+pub use structured_output_tool::STRUCTURED_OUTPUT_TOOL_NAME;
+pub(crate) use structured_output_tool::StructuredOutputTool;
 #[doc(hidden)]
 pub use tool::SdkToolRole;
 pub(crate) use tool::{DelegationToken, InterruptFn, has_sdk_tool_role};

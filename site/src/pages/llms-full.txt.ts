@@ -14,7 +14,9 @@ import {
 } from '../config/faq'
 import { buildBoxLandingMarkdown } from '../config/box-landing'
 import { buildDeciderLandingMarkdown } from '../config/decider-landing'
+import { HARNESS_LANDINGS, buildHarnessLandingMarkdown, type HarnessProduct } from '../config/harness-landing'
 import { getProductContent } from '../config/product-content'
+import { PRODUCT_LANDINGS, buildProductLandingMarkdown } from '../config/product-landing'
 
 export const GET: APIRoute = async () => {
   const allDocs = await getCollection('docs', ({ data }) => !data.draft && data.externalDocs?.status !== 'preview')
@@ -30,6 +32,16 @@ export const GET: APIRoute = async () => {
   )
   lines.push('')
 
+  const harnessProducts = Object.keys(HARNESS_LANDINGS) as HarnessProduct[]
+  for (const project of harnessProducts) {
+    lines.push((await buildHarnessLandingMarkdown(project, 2)).trim())
+    lines.push('')
+    lines.push(`Source: ${siteLink(`/${project}/index.md`)}`)
+    lines.push('')
+    lines.push('---')
+    lines.push('')
+  }
+
   lines.push(buildBoxLandingMarkdown(2, boxContent).trim())
   lines.push('')
   lines.push(`Source: ${siteLink('/box/index.md')}`)
@@ -43,6 +55,15 @@ export const GET: APIRoute = async () => {
   lines.push('')
   lines.push('---')
   lines.push('')
+
+  for (const page of PRODUCT_LANDINGS) {
+    lines.push((await buildProductLandingMarkdown(page, 2)).trim())
+    lines.push('')
+    lines.push(`Source: ${siteLink(`/${page.slug}/index.md`)}`)
+    lines.push('')
+    lines.push('---')
+    lines.push('')
+  }
 
   lines.push(`## ${FAQ_TITLE}`)
   lines.push('')
