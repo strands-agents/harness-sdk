@@ -35,7 +35,7 @@ import httpx
 
 from ...agent.invocation_context import _create_auxiliary_invocation_context
 from ...sandbox.base import Sandbox
-from ...sandbox.errors import SandboxTimeoutError
+from ...sandbox.errors import SandboxAbortError, SandboxTimeoutError
 from ...tools.decorator import tool
 from ...types.tools import ToolContext
 from .types import WEB_FETCH_DESCRIPTION_AGENTIC, WEB_FETCH_DESCRIPTION_MARKDOWN
@@ -403,10 +403,13 @@ async def _fetch_sandbox(
     # A body that fills ``limit`` bytes has pushed the trailer out, so it is over ``max_bytes``.
     limit = max_bytes + _TRAILER_BYTES
     try:
-        build = _powershell_curl_command if await _shell_of(sandbox) == "powershell" else _curl_command
-        result = await sandbox.execute(build(url, max_bytes, limit), timeout=_TIMEOUT_SECONDS + 5)
+        build = _powershell_curl_command if await _shell_of(sandbox, cancel_signal) == "powershell" else _curl_command
+        command = build(url, max_bytes, limit)
+        result = await sandbox.execute(command, timeout=_TIMEOUT_SECONDS + 5, cancel_signal=cancel_signal)
     except SandboxTimeoutError as error:
         raise WebFetchError(f"Fetch timed out: {url!r}") from error
+    except SandboxAbortError as error:
+        raise asyncio.CancelledError("Web fetch tool request cancelled") from error
 
     return _parse_curl_result(result, url, max_bytes, limit)
 
@@ -446,11 +449,11 @@ async def _cancellable(
         task.cancel()
 
 
-async def _shell_of(sandbox: Sandbox) -> Literal["sh", "powershell"]:
+async def _shell_of(sandbox: Sandbox, cancel_signal: threading.Event | None) -> Literal["sh", "powershell"]:
     """Return the shell ``sandbox`` runs commands in, probing it the first time."""
     key = id(sandbox)
     if key not in _shells:
-        result = await sandbox.execute(_SHELL_PROBE, timeout=_TIMEOUT_SECONDS)
+        result = await sandbox.execute(_SHELL_PROBE, timeout=_TIMEOUT_SECONDS, cancel_signal=cancel_signal)
         edition = result.stdout.strip()
         if result.exit_code != 0 or edition not in ("", "Desktop", "Core"):
             raise WebFetchError("Fetch failed: the sandbox option needs a POSIX shell or PowerShell in the sandbox")

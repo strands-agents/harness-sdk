@@ -20,7 +20,7 @@ from bs4 import BeautifulSoup
 import strands.agent.agent as agent_module
 from strands.agent.invocation_context import _create_invocation_context, _reached_limit
 from strands.sandbox import ExecutionResult
-from strands.sandbox.errors import SandboxTimeoutError
+from strands.sandbox.errors import SandboxAbortError, SandboxTimeoutError
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from strands.types.tools import ToolContext, ToolUse
 from strands.vended_tools.web_fetch import (
@@ -1335,6 +1335,23 @@ class TestSandbox:
             )
         await asyncio.sleep(0)
         assert stopped == [True]
+
+    @pytest.mark.asyncio
+    async def test_sandbox_abort_on_the_cancel_signal_is_a_cancellation(self):
+        cancel = threading.Event()
+        signals: list[threading.Event | None] = []
+
+        class _AbortingSandbox(_Sandbox):
+            async def execute(self, command, *, cancel_signal=None, **kwargs):
+                signals.append(cancel_signal)
+                if command == _SHELL_PROBE:
+                    return await super().execute(command, **kwargs)
+                raise SandboxAbortError("aborted")
+
+        tool = make_web_fetch(mode="markdown", sandbox=True)
+        with pytest.raises(asyncio.CancelledError):
+            await tool(url="https://example.com/", tool_context=_sandbox_ctx(_AbortingSandbox(), cancel))
+        assert signals == [cancel, cancel]
 
     @pytest.mark.skipif(shutil.which("curl") is None, reason="curl not installed")
     @pytest.mark.asyncio
