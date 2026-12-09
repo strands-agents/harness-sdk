@@ -3,7 +3,10 @@
 from __future__ import annotations
 
 import builtins
+import errno
+import logging
 import os
+import stat
 import uuid
 import warnings
 from pathlib import Path
@@ -18,14 +21,58 @@ if TYPE_CHECKING:
     from .search.types import SandboxSafeSearchStrategy, SearchStrategy
     from .storage import StorageSearchResult
 
+logger = logging.getLogger(__name__)
+
 _INTERNAL_PREFIX = ".__strands_"
+_BINARY = getattr(os, "O_BINARY", 0)
+_NOFOLLOW = getattr(os, "O_NOFOLLOW", 0)
+_NONBLOCK = getattr(os, "O_NONBLOCK", 0)
+
+
+def _has_link_below(root: str, path: str) -> bool:
+    """Return whether ``path``, or a directory between ``root`` and it, is a symbolic link.
+
+    ``root`` and the directories above it may be links; the walk stops at the first path that does not exist yet.
+    """
+    current = os.path.abspath(root)
+    for segment in os.path.relpath(os.path.abspath(path), current).split(os.sep):
+        current = os.path.join(current, segment)
+        try:
+            if stat.S_ISLNK(os.lstat(current).st_mode):
+                return True
+        except OSError:
+            return False
+    return False
+
+
+def _make_private_dirs(root: str, path: str) -> None:
+    """Create ``root``, ``path`` and each missing directory between them with mode ``0o700``.
+
+    Directories above ``root`` keep the default mode.
+    """
+    current = os.path.abspath(root)
+    os.makedirs(os.path.dirname(current), exist_ok=True)
+    segments = os.path.relpath(os.path.abspath(path), current).split(os.sep)
+    for segment in [os.curdir, *segments]:
+        current = os.path.normpath(os.path.join(current, segment))
+        try:
+            os.mkdir(current, 0o700)
+        except OSError:
+            # As in os.makedirs: an existing directory may report EACCES or EROFS rather than EEXIST.
+            if not os.path.isdir(current):
+                raise
 
 
 class LocalFileStorage:
     """Persists each key as a file under a base directory.
 
     Key segments separated by '/' map to directory segments. Writes on the host
-    filesystem are atomic (write to temp file, then rename).
+    filesystem are atomic (write to temp file, then rename). On the host filesystem,
+    directories it creates from the base directory down, and the files it writes, are
+    accessible to the owner only. A key whose file, or a directory below the base
+    directory on the way to it, is a symbolic link is refused, and a key that is not a
+    regular file is not read. When bound to a sandbox, permissions and symbolic link
+    handling depend on the sandbox.
 
     Example:
         ```python
@@ -76,6 +123,8 @@ class LocalFileStorage:
                 f"{type(search_strategy).__name__} requires host filesystem access and cannot be used with a sandbox"
             )
         self._base_dir = os.path.normpath(base_dir)
+        # Base directory of the storage this instance was namespaced from, or its own.
+        self._root_dir = self._base_dir
         self._sandbox = sandbox
         self._search_strategy = search_strategy
 
@@ -121,7 +170,7 @@ class LocalFileStorage:
             data: Raw bytes to persist.
 
         Raises:
-            StorageError: If the write fails.
+            StorageError: If the key's file or a directory on the way to it is a symbolic link, or the write fails.
         """
         normalized = _normalize_key(key)
         path = self._path_for(normalized)
@@ -131,12 +180,16 @@ class LocalFileStorage:
                 await self._sandbox.write_file(path, data)
                 return
 
+            if _has_link_below(self._root_dir, path):
+                raise StorageError(f"Refusing to write '{key}' through a symbolic link in local storage")
             parent = os.path.dirname(path)
-            os.makedirs(parent, exist_ok=True)
+            _make_private_dirs(self._root_dir, parent)
 
             tmp_path = os.path.join(parent, f"{_INTERNAL_PREFIX}tmp_{uuid.uuid4().hex}")
+            flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | _NOFOLLOW | _BINARY
+            fd = os.open(tmp_path, flags, 0o600)
             try:
-                with open(tmp_path, "wb") as f:
+                with os.fdopen(fd, "wb") as f:
                     f.write(data)
                 os.replace(tmp_path, path)
             except BaseException:
@@ -166,7 +219,8 @@ class LocalFileStorage:
             The file contents as bytes, or None if the file does not exist.
 
         Raises:
-            StorageError: If the read fails for a reason other than a missing file.
+            StorageError: If the key's file or a directory on the way to it is a symbolic link, the key's file is not
+                a regular file, or the read fails for a reason other than a missing file.
         """
         normalized = _normalize_key(key)
         path = self._path_for(normalized)
@@ -175,12 +229,26 @@ class LocalFileStorage:
             if self._sandbox is not None:
                 return await self._sandbox.read_file(path)
 
-            with open(path, "rb") as f:
+            if _has_link_below(self._root_dir, path):
+                raise self._refuse_link_read(key, path)
+            # O_NOFOLLOW (not on Windows) also refuses a link swapped in after the check above, and
+            # O_NONBLOCK keeps a named pipe at the key from blocking the open.
+            with os.fdopen(os.open(path, os.O_RDONLY | _NOFOLLOW | _NONBLOCK | _BINARY), "rb") as f:
+                if not stat.S_ISREG(os.fstat(f.fileno()).st_mode):
+                    logger.warning(
+                        "path=<%s> | refusing to read a path that is not a regular file in local storage", path
+                    )
+                    raise StorageError(f"Refusing to read '{key}': not a regular file in local storage")
                 return f.read()
         except (FileNotFoundError, NotADirectoryError):
             return None
         except StorageError:
             raise
+        except OSError as error:
+            # ELOOP on Linux and macOS, EMLINK on FreeBSD.
+            if error.errno in (errno.ELOOP, errno.EMLINK):
+                raise self._refuse_link_read(key, path) from error
+            raise StorageError(f"Failed to read '{key}'") from error
         except Exception as error:
             raise StorageError(f"Failed to read '{key}'") from error
 
@@ -191,7 +259,7 @@ class LocalFileStorage:
             key: The key to delete.
 
         Raises:
-            StorageError: If the delete fails.
+            StorageError: If a directory on the way to the key's file is a symbolic link, or the delete fails.
         """
         normalized = _normalize_key(key)
         path = self._path_for(normalized)
@@ -204,6 +272,9 @@ class LocalFileStorage:
                     pass
                 return
 
+            # A link at the key itself is safe to delete: unlink removes the link, not its target.
+            if _has_link_below(self._root_dir, os.path.dirname(path)):
+                raise StorageError(f"Refusing to delete '{key}' through a symbolic link in local storage")
             try:
                 os.unlink(path)
             except (FileNotFoundError, NotADirectoryError):
@@ -272,11 +343,21 @@ class LocalFileStorage:
         sub_dir = os.path.join(self._base_dir, *normalized.split("/")) if normalized else self._base_dir
         scoped = LocalFileStorage(sub_dir, sandbox=self._sandbox, search_strategy=self._search_strategy)  # type: ignore[arg-type]
         scoped._namespaced = _NAMESPACED  # type: ignore[attr-defined]
+        scoped._root_dir = self._root_dir
         return scoped
 
     def _path_for(self, key: str) -> str:
         """Map a normalized key to a filesystem path."""
         return os.path.join(self._base_dir, key)
+
+    @staticmethod
+    def _refuse_link_read(key: str, path: str) -> StorageError:
+        """Log and build the error for a read refused because of a symbolic link.
+
+        Callers such as keyword search skip a key that fails to read, so the refusal is also logged.
+        """
+        logger.warning("path=<%s> | refusing to read symbolic link in local storage", path)
+        return StorageError(f"Refusing to read '{key}' through a symbolic link in local storage")
 
     def _list_keys_host(self, prefix: str) -> builtins.list[str]:
         """Recursively walk the base directory to find all stored keys."""

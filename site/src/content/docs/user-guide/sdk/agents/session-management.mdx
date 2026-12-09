@@ -770,6 +770,17 @@ repository-based data to `SnapshotSessionManager`. Existing sessions can
 continue using their current manager, or applications can migrate the required
 state explicitly.
 
+`LocalFileStorage` on the host filesystem creates the storage root and new
+directories below it with mode `0o700`, and writes files with mode `0o600`. It
+leaves existing directory permissions unchanged. It refuses to read or write a
+file when the file, or any directory between the storage root and the file, is a
+symlink; the root itself and the directories above it may be symlinks. It also
+refuses to read anything that is not a regular file, such as a named pipe. The
+directory checks run before the file is opened, so they do not stop a process
+with write access inside the root that swaps in a link at that moment. A
+`LocalFileStorage` bound to a sandbox uses the sandbox's permissions and symlink
+handling.
+
 `FileSessionManager` creates a new storage directory with mode `0o700`. It
 leaves existing permissions unchanged and, on POSIX systems, emits a
 `UserWarning` when the directory is accessible by group or others. It refuses
