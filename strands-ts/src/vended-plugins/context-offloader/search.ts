@@ -5,6 +5,11 @@
  * text content, with output capped to a character budget.
  */
 
+/** A window notice a tool appends after paged output, e.g. read's "[Showing lines 1-2000 of 4001. ...]". */
+const WINDOW_NOTICE = /^\[([^[\]]*[0-9]+-[0-9]+ of [0-9]+[^[\]]*)\]$/
+/** Real notices run ~60-100 chars; a longer last line is data, not a notice, and is never echoed back. */
+const MAX_WINDOW_NOTICE_LENGTH = 200
+
 /** Cuts output at the last newline before {@link maxChars} and appends a truncation message. */
 function truncate(output: string, maxChars: number, message: string): string {
   if (output.length <= maxChars) return output
@@ -30,9 +35,9 @@ function formatLines(lines: string[], indices: number[], matchedSet: Set<number>
   return output.join('\n')
 }
 
-// Mitigates ReDoS from overly long patterns. Short pathological patterns (e.g. `(a+)+$`)
-// are still possible but unlikely since the agent provides the pattern, not end users.
 const MAX_PATTERN_LENGTH = 200
+// Best-effort heuristic; does not catch all catastrophic patterns (e.g. (.*a){12}$).
+const NESTED_QUANTIFIER = /[+*]\s*\)\s*[+*]/
 
 /** Finds lines matching a pattern, expands with context, and formats with truncation. */
 function searchByPattern(
@@ -47,6 +52,7 @@ function searchByPattern(
   let regex: RegExp
   const truncated = pattern.length > MAX_PATTERN_LENGTH ? pattern.slice(0, MAX_PATTERN_LENGTH) : pattern
   try {
+    if (NESTED_QUANTIFIER.test(truncated)) throw new Error('ReDoS')
     regex = new RegExp(truncated)
   } catch {
     regex = new RegExp(truncated.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
@@ -112,7 +118,13 @@ export function isSearchableContent(contentType: string): boolean {
  * @param text - The full text content to search
  * @param input - Search parameters (pattern, line_range, context_lines)
  * @param maxChars - Maximum output size in characters; results are truncated beyond this
- * @returns Formatted search results with line numbers, or an error/empty message
+ * @param detectWindowNotice - Whether a trailing window notice adds the note; off when the text joins several outputs
+ * @returns Formatted search results with line numbers, or a message saying the content held no match. When the
+ *   content ends with a window notice (e.g. `read`'s pagination footer), a note that the rest of the original output
+ *   is not stored under this reference is appended.
+ * @throws If `line_range` is inverted or starts past the end of the content. Callers are tools, and the
+ *   tool factory turns a throw into an error-status result; returning the message would report the
+ *   failure as a success.
  */
 export function searchContent(
   text: string,
@@ -121,7 +133,8 @@ export function searchContent(
     line_range?: { start: number; end: number } | undefined
     context_lines: number
   },
-  maxChars: number
+  maxChars: number,
+  detectWindowNotice = true
 ): string {
   const lines = text.split('\n')
   const totalLines = lines.length
@@ -130,23 +143,42 @@ export function searchContent(
     return 'Content is empty (0 lines).'
   }
 
+  let last = totalLines - 1
+  while (last > 0 && lines[last] === '') last--
+  const lastLine = lines[last]!
+  const notice =
+    detectWindowNotice && totalLines > 1 && lastLine.length <= MAX_WINDOW_NOTICE_LENGTH
+      ? WINDOW_NOTICE.exec(lastLine)
+      : null
+  const note = notice
+    ? `\n\n[This reference holds only a window of the original output ("${notice[1]}"). ` +
+      'The rest is not stored here; call the original tool again with an offset to get it.]'
+    : ''
+
   let scopeStart = 0
   let scopeEnd = totalLines - 1
   if (input.line_range) {
     if (input.line_range.start > input.line_range.end) {
-      return `Error: line_range.start (${input.line_range.start}) must be <= line_range.end (${input.line_range.end}).`
+      throw new Error(
+        `line_range.start (${input.line_range.start}) must be <= line_range.end (${input.line_range.end}).`
+      )
     }
     if (input.line_range.start > totalLines) {
-      return `Error: line_range.start (${input.line_range.start}) is beyond content length (${totalLines} lines).`
+      throw new Error(
+        `line_range.start (${input.line_range.start}) is beyond content length (${totalLines} lines).${note}`
+      )
     }
     scopeStart = input.line_range.start - 1
     scopeEnd = Math.min(input.line_range.end - 1, totalLines - 1)
   }
 
+  let result: string
   if (input.pattern) {
     const scopeLabel = input.line_range ? ` in lines ${input.line_range.start}-${scopeEnd + 1}` : ''
-    return searchByPattern(lines, input.pattern, scopeStart, scopeEnd, input.context_lines, maxChars, scopeLabel)
+    result = searchByPattern(lines, input.pattern, scopeStart, scopeEnd, input.context_lines, maxChars, scopeLabel)
+  } else {
+    result = searchByLineRange(lines, scopeStart, scopeEnd, totalLines, maxChars)
   }
 
-  return searchByLineRange(lines, scopeStart, scopeEnd, totalLines, maxChars)
+  return result + note
 }

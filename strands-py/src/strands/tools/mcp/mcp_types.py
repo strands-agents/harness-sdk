@@ -1,15 +1,35 @@
 """Type definitions for MCP integration."""
 
+from collections.abc import Callable
 from contextlib import AbstractAsyncContextManager
-from typing import Any, Literal
+from typing import TYPE_CHECKING, Any, Literal
 
 from anyio.streams.memory import MemoryObjectReceiveStream, MemoryObjectSendStream
 from mcp.shared.memory import MessageStream
 from mcp.shared.message import SessionMessage
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import NotRequired, Protocol, TypedDict
 
 from ...types.tools import ToolResult
-from ._compat import GetSessionIdCallback
+from ._compat import GetSessionIdCallback, MCPReadStream, MCPWriteStream
+
+if TYPE_CHECKING:
+    from .mcp_agent_tool import MCPAgentTool
+
+
+class ToolsChangedCallback(Protocol):
+    """Called after the server announces a tool list change and the client refreshes it.
+
+    Implemented by a plain function as well — the `**kwargs` tail lets the calling
+    convention grow new keyword arguments without breaking existing callbacks.
+    """
+
+    def __call__(self, previous_names: list[str], refreshed_tools: list["MCPAgentTool"], **kwargs: Any) -> None:
+        """Handle a refresh, given the previous tool names and the refreshed tool instances."""
+        ...
+
+
+ToolsChanged = Callable[[list[str], "list[MCPAgentTool]"], None] | ToolsChangedCallback
+"""A tools-changed handler: the `**kwargs`-ready protocol or a plain two-argument callable."""
 
 
 class MCPClientCredentials(TypedDict):
@@ -26,11 +46,16 @@ class MCPClientCredentials(TypedDict):
             advertises its own scopes (via the `WWW-Authenticate` header or its
             protected-resource / authorization-server metadata), the server's list is used
             instead and this value is ignored.
+        issuer: The issuer URL of the authorization server the credentials belong to. When
+            set, the credentials are only sent to that authorization server; when omitted,
+            they go to whichever one the MCP server advertises. Requires `mcp` 1.30.0 or
+            later on the 1.x line, or 2.2.0 or later.
     """
 
     client_id: str
     client_secret: str
     scopes: NotRequired[list[str]]
+    issuer: NotRequired[str]
 
 
 """
@@ -66,7 +91,8 @@ async def my_transport_implementation():
 _MessageStreamWithGetSessionIdCallback = tuple[
     MemoryObjectReceiveStream[SessionMessage | Exception], MemoryObjectSendStream[SessionMessage], GetSessionIdCallback
 ]
-MCPTransport = AbstractAsyncContextManager[MessageStream | _MessageStreamWithGetSessionIdCallback]
+_MCPStreamPair = tuple[MCPReadStream[SessionMessage | Exception], MCPWriteStream[SessionMessage]]
+MCPTransport = AbstractAsyncContextManager[_MCPStreamPair | MessageStream | _MessageStreamWithGetSessionIdCallback]
 
 
 class MCPToolResult(ToolResult):

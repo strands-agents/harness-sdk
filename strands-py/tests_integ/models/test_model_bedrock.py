@@ -3,6 +3,7 @@ import uuid
 
 import pydantic
 import pytest
+from botocore.exceptions import ClientError
 
 import strands
 from strands import Agent, tool
@@ -237,6 +238,9 @@ def test_invoke_multi_modal_input(streaming_agent, yellow_img):
     assert "yellow" in text
 
 
+_AUDIO_UNSUPPORTED_MESSAGE = "Model does not support audio modality"
+
+
 def test_invoke_audio_input(pineapple_audio):
     model = BedrockModel(
         model_id="mistral.voxtral-small-24b-2507",
@@ -250,7 +254,13 @@ def test_invoke_audio_input(pineapple_audio):
         {"audio": {"format": "mp3", "source": {"bytes": pineapple_audio}}},
     ]
 
-    result = agent(content)
+    try:
+        result = agent(content)
+    except ClientError as error:
+        # A service-side Bedrock rejection, not an SDK defect; the test resumes once Bedrock serves audio again.
+        if _AUDIO_UNSUPPORTED_MESSAGE in str(error):
+            pytest.skip(f"Bedrock rejected audio input: {error}")
+        raise
     text = result.message["content"][0]["text"].lower()
 
     assert "pineapple" in text
@@ -298,6 +308,44 @@ def test_document_citations_streaming(streaming_agent, letter_pdf):
     streaming_agent("What is your favorite part?")
 
 
+_RETURNS_SOURCE = "https://example.com/kb/returns"
+
+
+@strands.tool
+def search_knowledge_base(query: str) -> dict:
+    """Search the company knowledge base.
+
+    Args:
+        query: What to search for.
+    """
+    search_result = {
+        "source": _RETURNS_SOURCE,
+        "title": "Return policy",
+        "content": [{"text": "Opened items can be returned within 14 days for store credit."}],
+        "citations": {"enabled": True},
+    }
+    return {"status": "success", "content": [{"searchResult": search_result}]}
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "non_streaming"])
+def test_search_result_citations(streaming):
+    agent = Agent(
+        model=BedrockModel(streaming=streaming), tools=[search_knowledge_base], load_tools_from_directory=False
+    )
+
+    agent("Can I return an opened item? Search the knowledge base and cite what you find.")
+
+    tru_sources = {
+        citation.get("source")
+        for content in agent.messages[-1]["content"]
+        for citation in content.get("citationsContent", {}).get("citations", [])
+    }
+    assert _RETURNS_SOURCE in tru_sources
+
+    # Validate message structure is valid in multi-turn
+    agent("Summarize that in one sentence.")
+
+
 def test_structured_output_multi_modal_input(streaming_agent, yellow_img, yellow_color):
     content = [
         {"text": "Is this image red, blue, or yellow?"},
@@ -319,7 +367,7 @@ def test_reasoning_content_in_messages_with_thinking_disabled():
     """Test that messages with reasoningContent are accepted when thinking is explicitly disabled."""
     # First, get a real reasoning response with thinking enabled
     thinking_model = BedrockModel(
-        model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
+        model_id="global.anthropic.claude-sonnet-4-6",
         additional_request_fields={
             "thinking": {
                 "type": "enabled",
@@ -335,7 +383,7 @@ def test_reasoning_content_in_messages_with_thinking_disabled():
 
     # Now create a model with thinking disabled and use the messages from the thinking session
     disabled_model = BedrockModel(
-        model_id="us.anthropic.claude-sonnet-4-20250514-v1:0",
+        model_id="global.anthropic.claude-sonnet-4-6",
         additional_request_fields={
             "thinking": {
                 "type": "disabled",
@@ -532,7 +580,7 @@ def test_prompt_caching_backward_compatibility_no_ttl(quiet_strands_logging):
 class TestCountTokens:
     @pytest.fixture
     def model(self):
-        return BedrockModel(model_id="anthropic.claude-sonnet-4-20250514-v1:0", use_native_token_count=True)
+        return BedrockModel(model_id="anthropic.claude-sonnet-4-6", use_native_token_count=True)
 
     @pytest.fixture
     def messages(self):
@@ -811,6 +859,28 @@ def test_a_cache_boundary_keeps_per_call_content_out_of_the_cached_prefix(quiet_
     )
 
 
+def test_nova_reads_the_cache_on_a_later_user_turn():
+    """Automatic caching on Nova reads on each follow-up user turn what the earlier turns wrote.
+
+    An in-region model id keeps this deterministic: a cross-region profile only finds an entry in the
+    region that wrote it. Not streamed, because Nova's stream now and then reports no usage at all.
+    """
+    model = BedrockModel(
+        model_id="amazon.nova-pro-v1:0",
+        region_name="us-east-1",
+        streaming=False,
+        cache_config=CacheConfig(strategy="auto"),
+    )
+    agent = Agent(model=model, load_tools_from_directory=False, callback_handler=None)
+
+    first = agent(f"{_durable_prefix()} Reply ALPHA.")
+    assert first.metrics.latest_agent_invocation.usage.get("cacheWriteInputTokens", 0) > 0
+
+    for prompt in ("Reply BETA.", "Reply GAMMA."):
+        usage = agent(prompt).metrics.latest_agent_invocation.usage
+        assert usage.get("cacheReadInputTokens", 0) > 0, f"'{prompt}' rewrote the conversation instead of reading it"
+
+
 def test_a_leading_cache_point_is_accepted(quiet_strands_logging):
     """A cache point with nothing ahead of it is replaced by automatic placement.
 
@@ -860,6 +930,8 @@ def test_a_caller_ttl_does_not_conflict_with_the_tools_ttl(quiet_strands_logging
     assert result.metrics.latest_agent_invocation.usage.get("cacheWriteInputTokens", 0) > 0
 
 
+# A ~100 KB PDF plus the SDK's throttling backoff can outlast the global 90s timeout.
+@pytest.mark.timeout(300)
 @pytest.mark.parametrize("document_format", ["csv", "pdf"])
 def test_a_cache_point_after_a_document_is_accepted(quiet_strands_logging, letter_pdf, document_format):
     """Bedrock refuses a cache point directly after a non-PDF document but allows one after a PDF.
@@ -878,6 +950,6 @@ def test_a_cache_point_after_a_document_is_accepted(quiet_strands_logging, lette
     model = BedrockModel(model_id=_CACHE_TTL_MODEL_ID, cache_config=CacheConfig(strategy="auto"))
     agent = Agent(model=model, load_tools_from_directory=False, callback_handler=None)
 
-    result = agent([{"text": _durable_prefix()}, document, {"cachePoint": {"type": "default"}}, {"text": "Summarize."}])
+    result = agent([{"text": _durable_prefix()}, document, {"cachePoint": {"type": "default"}}, {"text": "Reply OK."}])
 
     assert result.stop_reason == "end_turn"

@@ -9,6 +9,13 @@ from __future__ import annotations
 import re
 
 _MAX_PATTERN_LENGTH = 200
+# Best-effort heuristic; does not catch all catastrophic patterns (e.g. (.*a){12}$).
+_NESTED_QUANTIFIER = re.compile(r"[+*]\s*\)\s*[+*]")
+_MATCH_LINE = re.compile(r"^>", re.MULTILINE)
+# A window notice a tool appends after paged output, e.g. read's "[Showing lines 1-2000 of 4001. ...]".
+_WINDOW_NOTICE = re.compile(r"^\[([^\[\]]*[0-9]+-[0-9]+ of [0-9]+[^\[\]]*)\]$")
+# Real notices run ~60-100 chars; a longer last line is data, not a notice, and is never echoed back.
+_MAX_WINDOW_NOTICE_LENGTH = 200
 
 _TEXT_APPLICATION_TYPES = frozenset(
     {
@@ -38,6 +45,7 @@ def _search_content(
     line_range: tuple[int, int] | None = None,
     context_lines: int = 5,
     max_chars: int = 10_000,
+    detect_window_notice: bool = True,
 ) -> str:
     """Search offloaded text content by pattern or line range.
 
@@ -47,9 +55,12 @@ def _search_content(
         line_range: Tuple of (start, end) 1-indexed inclusive line numbers.
         context_lines: Lines before and after each match.
         max_chars: Maximum output size in characters; results are truncated beyond this.
+        detect_window_notice: Whether a trailing window notice adds the note; off when the text joins several outputs.
 
     Returns:
-        Formatted search results with line numbers, or a message reporting empty content or no matches.
+        Formatted search results with line numbers, or a message reporting empty content or no matches. When the
+        content ends with a window notice (e.g. ``read``'s pagination footer), a note that the rest of the original
+        output is not stored under this reference is appended.
 
     Raises:
         ValueError: If line_range is not a 1-indexed, non-empty range within the content.
@@ -59,6 +70,16 @@ def _search_content(
 
     if total_lines == 0 or (total_lines == 1 and lines[0] == ""):
         return "Content is empty (0 lines)."
+
+    last = next((line for line in reversed(lines) if line), "")
+    is_notice = detect_window_notice and total_lines > 1 and len(last) <= _MAX_WINDOW_NOTICE_LENGTH
+    notice = _WINDOW_NOTICE.fullmatch(last) if is_notice else None
+    note = (
+        f'\n\n[This reference holds only a window of the original output ("{notice.group(1)}"). '
+        "The rest is not stored here; call the original tool again with an offset to get it.]"
+        if notice
+        else ""
+    )
 
     scope_start = 0
     scope_end = total_lines - 1
@@ -70,7 +91,7 @@ def _search_content(
         if start > end:
             raise ValueError(f"line_range.start ({start}) must be <= line_range.end ({end}).")
         if start > total_lines:
-            raise ValueError(f"line_range.start ({start}) is beyond content length ({total_lines} lines).")
+            raise ValueError(f"line_range.start ({start}) is beyond content length ({total_lines} lines).{note}")
         scope_start = start - 1
         scope_end = min(end - 1, total_lines - 1)
 
@@ -78,18 +99,26 @@ def _search_content(
 
     if pattern:
         scope_label = f" in lines {line_range[0]}-{scope_end + 1}" if line_range else ""
-        return _search_by_pattern(lines, pattern, scope_start, scope_end, context_lines, max_chars, scope_label)
+        result = _search_by_pattern(lines, pattern, scope_start, scope_end, context_lines, max_chars, scope_label)
+    else:
+        result = _search_by_line_range(lines, scope_start, scope_end, total_lines, max_chars)
 
-    return _search_by_line_range(lines, scope_start, scope_end, total_lines, max_chars)
+    return result + note
 
 
 def _truncate(output: str, max_chars: int, message: str) -> str:
-    """Cut output at the last newline before max_chars and append a truncation message."""
+    """Cut output at the last newline before max_chars and append a truncation message.
+
+    When the first matched line (``>`` prefix) within the budget begins after that newline, cut at
+    ``max_chars`` instead so the matched line stays visible.
+    """
     if len(output) <= max_chars:
         return output
 
     cut = output.rfind("\n", 0, max_chars)
-    slice_end = cut if cut > 0 else max_chars
+    first_match = _MATCH_LINE.search(output, 0, max_chars)
+    drops_first_match = first_match is not None and first_match.start() > cut
+    slice_end = cut if cut > 0 and not drops_first_match else max_chars
 
     return output[:slice_end] + f"\n\n[{message}]"
 
@@ -122,6 +151,8 @@ def _search_by_pattern(
     safe_input = pattern[:_MAX_PATTERN_LENGTH] if len(pattern) > _MAX_PATTERN_LENGTH else pattern
 
     try:
+        if _NESTED_QUANTIFIER.search(safe_input):
+            raise re.error("nested quantifier")
         regex = re.compile(safe_input)
     except re.error:
         regex = re.compile(re.escape(safe_input))

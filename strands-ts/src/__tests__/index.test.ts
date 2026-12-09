@@ -5,6 +5,7 @@ describe('index', () => {
   describe('when importing from main entry point', () => {
     it('exports error classes', () => {
       expect(SDK.ContextWindowOverflowError).toBeDefined()
+      expect(SDK.InterruptError).toBeDefined()
     })
 
     it('exports BedrockModel', () => {
@@ -34,7 +35,14 @@ describe('index', () => {
       expect(SDK).not.toHaveProperty('ToolExecutor')
     })
 
+    it('exports ModelInfo.merge', () => {
+      expect(SDK.ModelInfo.merge({ limits: { contextWindow: 1 } }, { limits: { contextWindow: 2 } })).toEqual({
+        limits: { contextWindow: 2 },
+      })
+    })
+
     it('exports model routing values', () => {
+      expect(SDK.ClassifierStrategy).toBeDefined()
       expect(SDK.FallbackStrategy).toBeDefined()
       expect(SDK.ModelRouter).toBeDefined()
       expect(SDK.RoutingCandidate).toBeDefined()
@@ -48,9 +56,11 @@ describe('index', () => {
         contextError: typeof SDK.ContextWindowOverflowError
         // Model provider
         provider: typeof SDK.BedrockModel
+        backgroundTasksConfig: SDK.BackgroundTasksConfig
       } = {
         contextError: SDK.ContextWindowOverflowError,
         provider: SDK.BedrockModel,
+        backgroundTasksConfig: { waitForCompletion: false, maxConcurrency: 2, timeout: 5_000 },
       }
       expect(_typeCheck).toBeDefined()
     })

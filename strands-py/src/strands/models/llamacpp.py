@@ -14,6 +14,7 @@ import json
 import logging
 import mimetypes
 import time
+from collections import Counter
 from collections.abc import AsyncGenerator
 from typing import (
     Any,
@@ -26,15 +27,60 @@ from pydantic import BaseModel
 from typing_extensions import Unpack, override
 
 from ..types.content import ContentBlock, Messages, SystemContentBlock
+from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolSpec
-from ._validation import _has_location_source, validate_config_keys, warn_on_tool_choice_not_supported
-from .model import BaseModelConfig, Model
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
+from ._native_output import with_schema_instructions
+from ._validation import (
+    _has_location_source,
+    _log_skipped_blocks,
+    validate_config_keys,
+    warn_on_cache_config_not_supported,
+    warn_on_tool_choice_not_supported,
+)
+from .model import BaseModelConfig, CacheConfig, Model
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
+
+
+def _apply_cache_config(request: dict[str, Any], cache_config: CacheConfig | None) -> None:
+    """Pin llama.cpp's server-side prompt caching on from a CacheConfig.
+
+    llama.cpp uses the shared prompt prefix server-side by default; setting ``cache_prompt`` keeps
+    caching on. It has no per-field cache controls, so every other CacheConfig field is ignored.
+
+    Args:
+        request: The llama.cpp request dict to mutate.
+        cache_config: The provider's configured cache settings, if any.
+    """
+    if cache_config is None:
+        return
+    if "cache_prompt" not in request:
+        request["cache_prompt"] = True
+    warn_on_cache_config_not_supported(cache_config, "llama.cpp", supported=set())
+
+
+def _format_usage(data: Any) -> Usage:
+    """Build a Usage from a llama.cpp usage payload.
+
+    Args:
+        data: The usage payload from the server's final stream chunk.
+
+    Returns:
+        The standardized token usage.
+    """
+    usage: Usage = {
+        "inputTokens": data.prompt_tokens,
+        "outputTokens": data.completion_tokens,
+        "totalTokens": data.total_tokens,
+    }
+    if cached_tokens := getattr(data, "cached_tokens", 0):
+        usage["cacheReadInputTokens"] = cached_tokens
+    return usage
 
 
 class LlamaCppModel(Model):
@@ -128,11 +174,16 @@ class LlamaCppModel(Model):
             use_native_token_count: Whether to use the native llama.cpp /tokenize endpoint.
                 When True, count_tokens() calls the server's tokenize endpoint for accurate counts.
                 When False (default), skips the API call and uses the local estimator.
+            cache_config: Prompt-caching configuration. llama.cpp reuses the shared prompt prefix
+                server-side by default. A CacheConfig pins ``cache_prompt: true`` on each request. An
+                explicit ``params["cache_prompt"]`` takes precedence. llama.cpp has no per-field cache
+                controls, so every other CacheConfig field is ignored.
         """
 
         model_id: str
         params: dict[str, Any] | None
         use_native_token_count: bool
+        cache_config: CacheConfig | None
 
     def __init__(
         self,
@@ -186,6 +237,15 @@ class LlamaCppModel(Model):
         validate_config_keys(model_config, self.LlamaCppConfig)
         self.config.update(model_config)
 
+    @property
+    @override
+    def model_info(self) -> ModelInfo:
+        """Reports server-side summary as off, which a ``model_info`` override still wins over.
+
+        The llama.cpp server has no server-side summary, including for Claude models served through it.
+        """
+        return ModelInfo.merge(super().model_info, SERVER_SIDE_SUMMARY_OFF, self.get_config().get("model_info"))
+
     @override
     def get_config(self) -> LlamaCppConfig:
         """Get the llama.cpp model configuration.
@@ -223,7 +283,7 @@ class LlamaCppModel(Model):
             image_data = base64.b64encode(content["image"]["source"]["bytes"]).decode("utf-8")
             return {
                 "image_url": {
-                    "detail": "auto",
+                    "detail": content["image"].get("detail") or "auto",
                     "format": mime_type,
                     "url": f"data:{mime_type};base64,{image_data}",
                 },
@@ -294,6 +354,7 @@ class LlamaCppModel(Model):
             Formatted messages array compatible with llama.cpp.
         """
         formatted_messages: list[dict[str, Any]] = []
+        skipped: Counter[str] = Counter()
 
         # Add system prompt if provided
         if system_prompt:
@@ -305,10 +366,10 @@ class LlamaCppModel(Model):
             # Filter out location sources and unsupported block types
             filtered_contents = []
             for content in contents:
-                if any(block_type in content for block_type in ["toolResult", "toolUse"]):
+                if any(block_type in content for block_type in ["toolResult", "toolUse", "reasoningContent"]):
                     continue
                 if _has_location_source(content):
-                    logger.warning("Location sources are not supported by llama.cpp | skipping content block")
+                    skipped["Location sources are not supported by llama.cpp | skipping content block"] += 1
                     continue
                 filtered_contents.append(content)
 
@@ -335,14 +396,17 @@ class LlamaCppModel(Model):
                 if "toolResult" in content
             ]
 
+            # Tool results must immediately follow tool calls, before any injected user text.
+            formatted_messages.extend(formatted_tool_messages)
+
             formatted_message = {
                 "role": message["role"],
                 "content": formatted_contents,
                 **({} if not formatted_tool_calls else {"tool_calls": formatted_tool_calls}),
             }
             formatted_messages.append(formatted_message)
-            formatted_messages.extend(formatted_tool_messages)
 
+        _log_skipped_blocks(logger, skipped)
         return [message for message in formatted_messages if message["content"] or "tool_calls" in message]
 
     def _format_request(
@@ -437,6 +501,7 @@ class LlamaCppModel(Model):
                 if param in llamacpp_specific_params:
                     request[param] = value
 
+        _apply_cache_config(request, cast(CacheConfig | None, self.config.get("cache_config")))
         return request
 
     def _format_chunk(self, event: dict[str, Any]) -> StreamEvent:
@@ -493,11 +558,7 @@ class LlamaCppModel(Model):
             case "metadata":
                 return {
                     "metadata": {
-                        "usage": {
-                            "inputTokens": event["data"].prompt_tokens,
-                            "outputTokens": event["data"].completion_tokens,
-                            "totalTokens": event["data"].total_tokens,
-                        },
+                        "usage": _format_usage(event["data"]),
                         "metrics": {
                             "latencyMs": event.get("latency_ms", 0),
                         },
@@ -602,67 +663,69 @@ class LlamaCppModel(Model):
             logger.debug("request=<%s>", request)
 
             logger.debug("invoking model")
-            response = await self.client.post("/v1/chat/completions", json=request)
-            response.raise_for_status()
+            async with self.client.stream("POST", "/v1/chat/completions", json=request) as response:
+                if not response.is_success:
+                    await response.aread()
+                response.raise_for_status()
 
-            logger.debug("got response from model")
-            yield self._format_chunk({"chunk_type": "message_start"})
-            yield self._format_chunk({"chunk_type": "content_start", "data_type": "text"})
+                logger.debug("got response from model")
+                yield self._format_chunk({"chunk_type": "message_start"})
+                yield self._format_chunk({"chunk_type": "content_start", "data_type": "text"})
 
-            tool_calls: dict[int, list] = {}
-            usage_data = None
-            finish_reason = None
+                tool_calls: dict[int, list] = {}
+                usage_data = None
+                finish_reason = None
 
-            async for line in response.aiter_lines():
-                if not line.strip() or not line.startswith("data: "):
-                    continue
+                async for line in response.aiter_lines():
+                    if not line.strip() or not line.startswith("data: "):
+                        continue
 
-                data_content = line[6:]  # Remove "data: " prefix
-                if data_content.strip() == "[DONE]":
-                    break
+                    data_content = line[6:]  # Remove "data: " prefix
+                    if data_content.strip() == "[DONE]":
+                        break
 
-                try:
-                    event = json.loads(data_content)
-                except json.JSONDecodeError:
-                    continue
+                    try:
+                        event = json.loads(data_content)
+                    except json.JSONDecodeError:
+                        continue
 
-                # Handle usage information
-                if "usage" in event:
-                    usage_data = event["usage"]
-                    continue
+                    # Handle usage information
+                    if "usage" in event:
+                        usage_data = event["usage"]
+                        continue
 
-                if not event.get("choices"):
-                    continue
+                    if not event.get("choices"):
+                        continue
 
-                choice = event["choices"][0]
-                delta = choice.get("delta", {})
+                    choice = event["choices"][0]
+                    delta = choice.get("delta", {})
 
-                # Handle content deltas
-                if "content" in delta and delta["content"]:
-                    yield self._format_chunk(
-                        {
-                            "chunk_type": "content_delta",
-                            "data_type": "text",
-                            "data": delta["content"],
-                        }
-                    )
+                    # Handle content deltas
+                    if "content" in delta and delta["content"]:
+                        yield self._format_chunk(
+                            {
+                                "chunk_type": "content_delta",
+                                "data_type": "text",
+                                "data": delta["content"],
+                            }
+                        )
 
-                # Handle tool calls
-                if "tool_calls" in delta:
-                    for tool_call in delta["tool_calls"]:
-                        index = tool_call["index"]
-                        if index not in tool_calls:
-                            tool_calls[index] = []
-                        tool_calls[index].append(tool_call)
+                    # Handle tool calls
+                    if "tool_calls" in delta:
+                        for tool_call in delta["tool_calls"]:
+                            index = tool_call["index"]
+                            if index not in tool_calls:
+                                tool_calls[index] = []
+                            tool_calls[index].append(tool_call)
 
-                # Capture the finish reason but do NOT break here: current
-                # llama.cpp server ordering is
-                #   finish -> usage -> [DONE]
-                # so a `break` would drop the trailing usage payload and the
-                # resulting `metadata` chunk would never reach the caller.
-                # Mirrors the OpenAI provider's drain-after-finish behavior.
-                if choice.get("finish_reason"):
-                    finish_reason = choice.get("finish_reason")
+                    # Capture the finish reason but do NOT break here: current
+                    # llama.cpp server ordering is
+                    #   finish -> usage -> [DONE]
+                    # so a `break` would drop the trailing usage payload and the
+                    # resulting `metadata` chunk would never reach the caller.
+                    # Mirrors the OpenAI provider's drain-after-finish behavior.
+                    if choice.get("finish_reason"):
+                        finish_reason = choice.get("finish_reason")
 
             yield self._format_chunk({"chunk_type": "content_stop"})
 
@@ -713,8 +776,11 @@ class LlamaCppModel(Model):
 
                 yield self._format_chunk({"chunk_type": "content_stop"})
 
-            # Send stop reason
-            if finish_reason == "tool_calls" or tool_calls:
+            # Send stop reason. A "length" finish wins over collected tool calls: the
+            # server hit max_tokens, so any tool call arguments may be cut off.
+            if finish_reason == "length":
+                stop_reason = "length"
+            elif finish_reason == "tool_calls" or tool_calls:
                 stop_reason = "tool_calls"  # Changed from "tool_use" to match format_chunk expectations
             else:
                 stop_reason = finish_reason or "end_turn"
@@ -724,6 +790,8 @@ class LlamaCppModel(Model):
             if usage_data:
                 # Calculate latency
                 latency_ms = int((time.perf_counter() - start_time) * 1000)
+                # cached_tokens is the length of the prompt prefix llama.cpp reused from its KV cache.
+                cached_tokens = (usage_data.get("prompt_tokens_details") or {}).get("cached_tokens", 0)
                 yield self._format_chunk(
                     {
                         "chunk_type": "metadata",
@@ -734,6 +802,7 @@ class LlamaCppModel(Model):
                                 "prompt_tokens": usage_data.get("prompt_tokens", 0),
                                 "completion_tokens": usage_data.get("completion_tokens", 0),
                                 "total_tokens": usage_data.get("total_tokens", 0),
+                                "cached_tokens": cached_tokens,
                             },
                         )(),
                         "latency_ms": latency_ms,
@@ -756,6 +825,8 @@ class LlamaCppModel(Model):
                     raise ContextWindowOverflowException(f"Context window exceeded: {error_msg}") from e
             elif e.response.status_code == 503:
                 raise ModelThrottledException("llama.cpp server is busy or overloaded") from e
+            elif e.response.status_code == 429:
+                raise ModelThrottledException("llama.cpp server is rate limiting requests") from e
             raise
         except Exception as e:
             # Handle other potential errors like rate limiting
@@ -793,22 +864,19 @@ class LlamaCppModel(Model):
         # Get the JSON schema from the Pydantic model
         schema = output_model.model_json_schema()
 
-        # Store current params to restore later
-        params = self.config.get("params", {})
-        original_params = dict(params) if isinstance(params, dict) else {}
+        # Swap in a new dict so the caller's params object is never mutated, then restore that same object.
+        missing = object()
+        saved_params = self.config.get("params", missing)
+        base_params = saved_params if isinstance(saved_params, dict) else {}
 
         try:
-            # Configure for JSON output with schema constraint
-            params = self.config.get("params", {})
-            if not isinstance(params, dict):
-                params = {}
-            params["json_schema"] = schema
-            params["cache_prompt"] = True
-            self.config["params"] = params
+            self.config["params"] = {**base_params, "json_schema": schema, "cache_prompt": True}
 
             # Collect the response
             response_text = ""
-            async for event in self.stream(prompt, system_prompt=system_prompt, **kwargs):
+            async for event in self.stream(
+                prompt, system_prompt=with_schema_instructions(system_prompt, schema), **kwargs
+            ):
                 if "contentBlockDelta" in event:
                     delta = event["contentBlockDelta"]["delta"]
                     if "text" in delta:
@@ -822,5 +890,7 @@ class LlamaCppModel(Model):
             yield {"output": output_instance}
 
         finally:
-            # Restore original configuration
-            self.config["params"] = original_params
+            if saved_params is missing:
+                self.config.pop("params", None)
+            else:
+                self.config["params"] = saved_params
