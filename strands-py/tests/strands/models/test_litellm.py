@@ -10,13 +10,13 @@ import litellm
 import pydantic
 import pytest
 from litellm import Usage
-from litellm.exceptions import ContextWindowExceededError
+from litellm.exceptions import ContextWindowExceededError, RateLimitError
 
 import strands
 from strands.agent import AgentMetadata
 from strands.models import CacheConfig, ModelCapabilities, ModelInfo
 from strands.models.litellm import LiteLLMModel
-from strands.types.exceptions import ContextWindowOverflowException
+from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 
 
 @pytest.fixture
@@ -619,6 +619,35 @@ async def test_context_window_maps_to_typed_exception(litellm_acompletion, model
     with pytest.raises(ContextWindowOverflowException):
         async for _ in model.stream([{"role": "user", "content": [{"text": "x"}]}]):
             pass
+
+
+@pytest.mark.asyncio
+async def test_rate_limit_maps_to_throttled_exception(litellm_acompletion, model, alist):
+    """Test that a LiteLLM RateLimitError is mapped to ModelThrottledException."""
+    litellm_acompletion.side_effect = RateLimitError(message="slow down", model="x", llm_provider="y")
+
+    with pytest.raises(ModelThrottledException, match="slow down"):
+        await alist(model.stream([{"role": "user", "content": [{"text": "x"}]}]))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("supports_schema", [True, False])
+@pytest.mark.parametrize(
+    ("litellm_error", "exp_exception"),
+    [
+        (RateLimitError(message="slow down", model="x", llm_provider="y"), ModelThrottledException),
+        (ContextWindowExceededError(message="too long", model="x", llm_provider="y"), ContextWindowOverflowException),
+    ],
+)
+async def test_structured_output_maps_litellm_errors(
+    litellm_acompletion, model, test_output_model_cls, alist, supports_schema, litellm_error, exp_exception
+):
+    """Test that both structured output paths map LiteLLM errors to the SDK's exceptions."""
+    litellm_acompletion.side_effect = litellm_error
+
+    with unittest.mock.patch.object(strands.models.litellm, "supports_response_schema", return_value=supports_schema):
+        with pytest.raises(exp_exception):
+            await alist(model.structured_output(test_output_model_cls, [{"role": "user", "content": [{"text": "x"}]}]))
 
 
 def test_format_request_messages_with_system_prompt_content():
