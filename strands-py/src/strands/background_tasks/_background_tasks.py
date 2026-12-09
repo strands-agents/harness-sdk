@@ -67,7 +67,7 @@ class _BackgroundTasks(Plugin):
             config: Background tool execution configuration.
 
         Raises:
-            TypeError: If a tool is assigned conflicting execution modes.
+            TypeError: If a tool is assigned conflicting execution modes, or a mode is given a string instead of a list.
         """
         validate_config_keys(config, BackgroundTasksConfig)
         self._config = config
