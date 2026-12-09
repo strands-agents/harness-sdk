@@ -1667,6 +1667,29 @@ describe('Tracer', () => {
       expect(stringifyCalls).toBeGreaterThan(0)
       expect(mockSpan.calls.addEvent.length).toBeGreaterThan(0)
     })
+
+    it.each(['', 'gen_ai_latest_experimental'])(
+      'skips tool result serialization when not recording (semconv=%s)',
+      (semconv) => {
+        vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', semconv)
+        const tracer = new Tracer()
+        vi.spyOn(mockSpan, 'isRecording').mockReturnValue(false)
+        const toolResult = new ToolResultBlock({
+          toolUseId: 'call-1',
+          status: 'success',
+          content: [new TextBlock('42')],
+        })
+        const stringify = vi.spyOn(JSON, 'stringify')
+
+        tracer.endToolCallSpan(mockSpan, { toolResult })
+        const stringifyCalls = stringify.mock.calls.length
+        stringify.mockRestore()
+
+        expect(stringifyCalls).toBe(0)
+        expect(mockSpan.calls.addEvent).toStrictEqual([])
+        expect(mockSpan.calls.end).toHaveLength(1)
+      }
+    )
   })
 
   describe('currentSpanContext', () => {

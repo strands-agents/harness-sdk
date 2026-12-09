@@ -593,7 +593,8 @@ export class Tracer {
     try {
       const attributes: Record<string, AttributeValue> = {}
 
-      if (toolResult) {
+      // A span that is not recording drops its attributes and events, so skip serializing the result.
+      if (toolResult && span.isRecording()) {
         const statusStr = typeof toolResult.status === 'string' ? toolResult.status : String(toolResult.status)
         attributes['gen_ai.tool.status'] = statusStr
 
