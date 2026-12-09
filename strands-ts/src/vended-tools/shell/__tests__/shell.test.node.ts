@@ -4,6 +4,7 @@ import {
   makeShell,
   ShellTimeoutError,
   ShellExecutionError,
+  SANDBOX_SHELL_DESCRIPTION,
   SANDBOX_SHELL_STDIO_DESCRIPTION,
   type MakeShellOptions,
   type ShellOutput,
@@ -267,11 +268,34 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
   })
 
   describe('resultKeys', () => {
-    it("'stdoutStderr' returns stdout, stderr, and exit_code", async () => {
-      const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdoutStderr' })
-      const result = await sandboxShell.invoke({ command: 'echo out; echo warn >&2; exit 3' }, context)
+    // Pins the result that existing callers read: the opt-in must not change it.
+    it.each([[{}], [{ resultKeys: 'outputError' as const }]])(
+      'keeps output, error, and exit_code by default (%o)',
+      async (options) => {
+        const { sandboxShell, context } = createSandboxShell(options)
+        const result = await sandboxShell.invoke({ command: 'echo out; echo warn >&2; exit 3' }, context)
 
-      expect(result).toStrictEqual({ stdout: 'out\n', stderr: 'warn\n', exit_code: 3 })
+        expect(result).toStrictEqual({ output: 'out\n', error: 'warn\n', exit_code: 3 })
+        expect(sandboxShell.description).toBe(SANDBOX_SHELL_DESCRIPTION)
+      }
+    )
+
+    it.each([
+      ['echo out', { stdout: 'out\n', stderr: '', exit_code: 0 }],
+      ['echo out; echo warn >&2; exit 3', { stdout: 'out\n', stderr: 'warn\n', exit_code: 3 }],
+    ])("'stdoutStderr' returns stdout, stderr, and exit_code (%s)", async (command, expected) => {
+      const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdoutStderr' })
+
+      expect(await sandboxShell.invoke({ command }, context)).toStrictEqual(expected)
+    })
+
+    it("'stdoutStderr' keeps large output on both streams apart", async () => {
+      const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdoutStderr' })
+      const command = "head -c 300000 /dev/zero | tr '\\0' o; head -c 200000 /dev/zero | tr '\\0' e >&2"
+
+      const result = await sandboxShell.invoke({ command }, context)
+
+      expect(result).toStrictEqual({ stdout: 'o'.repeat(300000), stderr: 'e'.repeat(200000), exit_code: 0 })
     })
 
     it("'stdoutStderr' puts the timeout partial on partialStdio and in the message", async () => {
@@ -294,6 +318,20 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
 
       expect(error.partial).toStrictEqual({ output: 'partial\n', error: '', exit_code: 124 })
       expect(error.partialStdio).toBeUndefined()
+    })
+
+    it("'stdoutStderr' uses the same keys for the partial output of a cancelled call", async () => {
+      const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdoutStderr' })
+      const controller = new AbortController()
+      setTimeout(() => controller.abort(), 300)
+
+      const error = await sandboxShell
+        .invoke({ command: 'echo partial; echo warn >&2; sleep 60' }, { ...context, cancelSignal: controller.signal })
+        .catch((e) => e)
+
+      expect(error).toBeInstanceOf(SandboxAbortError)
+      const partial = { stdout: 'partial\n', stderr: 'warn\n', exit_code: 130 }
+      expect(error.message).toBe(`Execution aborted\n${JSON.stringify(partial)}`)
     })
 
     // 'stdout_stderr' is the Python spelling: it must fail loudly here instead of falling back to the default keys.
@@ -323,6 +361,10 @@ describe('deprecated makeBash alias', () => {
 
   it('an explicit name still wins', () => {
     expect(makeBash({ name: 'sandbox_bash' }).name).toBe('sandbox_bash')
+  })
+
+  it('forwards resultKeys', () => {
+    expect(makeBash({ resultKeys: 'stdoutStderr' }).description).toBe(SANDBOX_SHELL_STDIO_DESCRIPTION)
   })
 })
 
