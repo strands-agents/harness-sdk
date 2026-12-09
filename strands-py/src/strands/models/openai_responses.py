@@ -67,6 +67,7 @@ from ..types.content import (  # noqa: E402
 )
 from ..types.event_loop import Usage  # noqa: E402
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException  # noqa: E402
+from ..types.media import ImageContent  # noqa: E402
 from ..types.streaming import StreamEvent  # noqa: E402
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse  # noqa: E402
 from ._defaults import resolve_config_metadata  # noqa: E402
@@ -81,6 +82,7 @@ from ._openai_cache import CACHE_LIFETIMES, apply_cache_config  # noqa: E402
 from ._openai_errors import classify_openai_error  # noqa: E402
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys  # noqa: E402
 from .model import BaseModelConfig, CacheConfig, Model  # noqa: E402
+from .openai import _format_document_filename  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -129,6 +131,27 @@ def _encode_media_to_data_url(data: bytes, format_ext: str, media_type: str = "i
     mime_type = mimetypes.types_map.get(f".{format_ext}", _DEFAULT_MIME_TYPE)
     encoded_data = base64.b64encode(data).decode("utf-8")
     return f"data:{mime_type};base64,{encoded_data}"
+
+
+def _format_input_image(image: ImageContent) -> dict[str, Any]:
+    """Format an image block as a Responses API input_image part.
+
+    Args:
+        image: Image content block.
+
+    Returns:
+        Responses API input_image part.
+
+    Raises:
+        ValueError: If the image size exceeds the maximum allowed size.
+    """
+    input_image: dict[str, Any] = {
+        "type": "input_image",
+        "image_url": _encode_media_to_data_url(image["source"]["bytes"], image["format"], "image"),
+    }
+    if image.get("detail") is not None:
+        input_image["detail"] = image["detail"]
+    return input_image
 
 
 class _ToolCallInfo(TypedDict):
@@ -956,7 +979,7 @@ class OpenAIResponsesModel(Model):
             ]
 
             formatted_tool_messages = [
-                cls._format_request_tool_message(content["toolResult"])
+                cls._format_request_tool_message(content["toolResult"], skipped_blocks=skipped)
                 for content in contents
                 if "toolResult" in content
             ]
@@ -1048,15 +1071,11 @@ class OpenAIResponsesModel(Model):
         if "document" in content:
             doc = content["document"]
             data_url = _encode_media_to_data_url(doc["source"]["bytes"], doc["format"], "document")
-            name = doc.get("name", "document")
-            suffix = f".{doc['format']}"
-            filename = name if name.endswith(suffix) else f"{name}{suffix}"
+            filename = _format_document_filename(doc.get("name", "document"), doc["format"])
             return {"type": "input_file", "filename": filename, "file_data": data_url}
 
         if "image" in content:
-            img = content["image"]
-            data_url = _encode_media_to_data_url(img["source"]["bytes"], img["format"], "image")
-            return {"type": "input_image", "image_url": data_url}
+            return _format_input_image(content["image"])
 
         if "text" in content:
             text_type = "output_text" if role == "assistant" else "input_text"
@@ -1087,11 +1106,15 @@ class OpenAIResponsesModel(Model):
         }
 
     @classmethod
-    def _format_request_tool_message(cls, tool_result: ToolResult) -> dict[str, Any]:
+    def _format_request_tool_message(
+        cls, tool_result: ToolResult, skipped_blocks: Counter[str] | None = None
+    ) -> dict[str, Any]:
         """Format an OpenAI compatible tool message.
 
         Args:
             tool_result: Tool result collected from a tool execution.
+            skipped_blocks: Caller-owned counter for unsupported blocks. When given, the caller logs
+                the counts; otherwise they are logged before returning.
 
         Returns:
             OpenAI compatible tool message.
@@ -1104,26 +1127,26 @@ class OpenAIResponsesModel(Model):
             or an array of content objects when returning images/files.
             See: https://platform.openai.com/docs/guides/function-calling
         """
+        skipped: Counter[str] = Counter() if skipped_blocks is None else skipped_blocks
         output_parts: list[dict[str, Any]] = []
         has_media = False
 
         for content in tool_result["content"]:
+            if _has_location_source(cast(ContentBlock, content)):
+                skipped["Location sources are not supported by OpenAI Responses | skipping content block"] += 1
+                continue
             if "json" in content:
                 output_parts.append({"type": "input_text", "text": json.dumps(content["json"], ensure_ascii=False)})
             elif "text" in content:
                 output_parts.append({"type": "input_text", "text": content["text"]})
             elif "image" in content:
                 has_media = True
-                img = content["image"]
-                data_url = _encode_media_to_data_url(img["source"]["bytes"], img["format"], "image")
-                output_parts.append({"type": "input_image", "image_url": data_url})
+                output_parts.append(_format_input_image(content["image"]))
             elif "document" in content:
                 has_media = True
                 doc = content["document"]
                 data_url = _encode_media_to_data_url(doc["source"]["bytes"], doc["format"], "document")
-                name = doc.get("name", "document")
-                suffix = f".{doc['format']}"
-                filename = name if name.endswith(suffix) else f"{name}{suffix}"
+                filename = _format_document_filename(doc.get("name", "document"), doc["format"])
                 output_parts.append({"type": "input_file", "filename": filename, "file_data": data_url})
 
         # Return array if has media content, otherwise join as string for simpler text-only cases
@@ -1132,6 +1155,9 @@ class OpenAIResponsesModel(Model):
             output = output_parts
         else:
             output = "\n".join(part.get("text", "") for part in output_parts) if output_parts else ""
+
+        if skipped_blocks is None:
+            _log_skipped_blocks(logger, skipped)
 
         return {
             "type": "function_call_output",

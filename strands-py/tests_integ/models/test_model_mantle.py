@@ -14,6 +14,8 @@ from strands.models.openai_responses import OpenAIResponsesModel
 
 _REGION = "us-east-1"
 _MODEL_ID = "openai.gpt-oss-120b"
+# Served from /openai/v1, which rejects a document filename without an extension.
+_DOCUMENT_MODEL_ID = "openai.gpt-6-luna"
 
 
 @pytest.fixture
@@ -103,3 +105,23 @@ def test_reasoning_content_multi_turn(bedrock_mantle_config):
 
     # Second turn should not raise despite reasoningContent in message history
     agent("What about 3+3?")
+
+
+@pytest.mark.parametrize("model_class", [OpenAIModel, OpenAIResponsesModel], ids=["chat", "responses"])
+def test_bare_named_pdf_document(model_class, bedrock_mantle_config, letter_pdf):
+    model = model_class(model_id=_DOCUMENT_MODEL_ID, bedrock_mantle_config=bedrock_mantle_config)
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"document": {"name": "letter", "format": "pdf", "source": {"bytes": letter_pdf}}},
+                {"text": "Summarize this document briefly."},
+            ],
+        }
+    ]
+    agent = Agent(model=model, messages=messages, callback_handler=None)
+
+    result = agent()
+
+    assert result.stop_reason == "end_turn"
+    assert len(str(result)) > 10

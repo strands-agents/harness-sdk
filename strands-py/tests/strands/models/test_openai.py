@@ -143,7 +143,7 @@ def test__init__unknown_model_no_context_window_limit(openai_client):
             {
                 "file": {
                     "file_data": "data:application/pdf;base64,ZG9jdW1lbnQ=",
-                    "filename": "test doc",
+                    "filename": "test doc.pdf",
                 },
                 "type": "file",
             },
@@ -154,6 +154,42 @@ def test__init__unknown_model_no_context_window_limit(openai_client):
                 "image": {
                     "format": "jpg",
                     "source": {"bytes": b"image"},
+                },
+            },
+            {
+                "image_url": {
+                    "detail": "auto",
+                    "format": "image/jpeg",
+                    "url": "data:image/jpeg;base64,aW1hZ2U=",
+                },
+                "type": "image_url",
+            },
+        ),
+        # Image with detail
+        (
+            {
+                "image": {
+                    "format": "jpg",
+                    "source": {"bytes": b"image"},
+                    "detail": "low",
+                },
+            },
+            {
+                "image_url": {
+                    "detail": "low",
+                    "format": "image/jpeg",
+                    "url": "data:image/jpeg;base64,aW1hZ2U=",
+                },
+                "type": "image_url",
+            },
+        ),
+        # Image with null detail
+        (
+            {
+                "image": {
+                    "format": "jpg",
+                    "source": {"bytes": b"image"},
+                    "detail": None,
                 },
             },
             {

@@ -812,6 +812,53 @@ async def test_stream_response_tool_use(gemini_client, model, messages, agenerat
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize(
+    "finish_reason,stop_reason",
+    [
+        ("STOP", "tool_use"),
+        (None, "tool_use"),
+        ("MAX_TOKENS", "max_tokens"),
+        ("SAFETY", "guardrail_intervened"),
+        ("RECITATION", "content_filtered"),
+    ],
+)
+async def test_stream_response_tool_use_keeps_abnormal_finish_reason(
+    gemini_client, model, messages, agenerator, alist, finish_reason, stop_reason
+):
+    # https://github.com/strands-agents/harness-sdk/issues/6080
+    # A function call in a truncated or blocked turn must not hide the server's finish reason.
+    gemini_client.aio.models.generate_content_stream.return_value = agenerator(
+        [
+            genai.types.GenerateContentResponse(
+                candidates=[
+                    genai.types.Candidate(
+                        content=genai.types.Content(
+                            parts=[
+                                genai.types.Part(
+                                    function_call=genai.types.FunctionCall(
+                                        args={"expression": "2+2"},
+                                        id="c1",
+                                        name="calculator",
+                                    ),
+                                ),
+                            ],
+                        ),
+                    ),
+                ],
+            ),
+            genai.types.GenerateContentResponse(
+                candidates=[genai.types.Candidate(finish_reason=finish_reason)],
+            ),
+        ]
+    )
+
+    tru_chunks = await alist(model.stream(messages))
+
+    assert {"contentBlockStart": {"start": {"toolUse": {"name": "calculator", "toolUseId": "c1"}}}} in tru_chunks
+    assert tru_chunks[-1] == {"messageStop": {"stopReason": stop_reason}}
+
+
+@pytest.mark.asyncio
 async def test_stream_response_tool_use_with_thought_signature(gemini_client, model, messages, agenerator, alist):
     """Test that tool use responses with thought_signature include reasoningSignature."""
     gemini_client.aio.models.generate_content_stream.return_value = agenerator(
@@ -1506,6 +1553,58 @@ async def test_structured_output(gemini_client, model, messages, model_id, weath
         "model": model_id,
     }
     gemini_client.aio.models.generate_content.assert_called_with(**exp_request)
+
+
+@pytest.mark.asyncio
+async def test_structured_output_throttled_exception(gemini_client, model, messages, weather_output):
+    """Regression test for https://github.com/strands-agents/harness-sdk/issues/5980.
+
+    structured_output() must map Gemini 429s to ModelThrottledException, matching stream().
+    """
+    gemini_client.aio.models.generate_content.side_effect = genai.errors.ClientError(
+        429, {"error": {"status": "RESOURCE_EXHAUSTED", "message": "Resource exhausted. Please try again later."}}
+    )
+
+    with pytest.raises(ModelThrottledException, match="Resource exhausted. Please try again later."):
+        await anext(model.structured_output(type(weather_output), messages))
+
+
+@pytest.mark.asyncio
+async def test_structured_output_throttled_exception_server_error(gemini_client, model, messages, weather_output):
+    """structured_output() must map Gemini 503 ServerError to ModelThrottledException, matching stream()."""
+    gemini_client.aio.models.generate_content.side_effect = genai.errors.ServerError(
+        503, {"error": {"code": 503, "status": "UNAVAILABLE", "message": "The model is overloaded."}}
+    )
+
+    with pytest.raises(ModelThrottledException, match="The model is overloaded."):
+        await anext(model.structured_output(type(weather_output), messages))
+
+
+@pytest.mark.asyncio
+async def test_structured_output_throttled_exception_by_status(gemini_client, model, messages, weather_output):
+    """structured_output() maps RESOURCE_EXHAUSTED and UNAVAILABLE status to ModelThrottledException."""
+    gemini_client.aio.models.generate_content.side_effect = genai.errors.ClientError(
+        400, {"error": {"status": "RESOURCE_EXHAUSTED", "message": "Resource exhausted."}}
+    )
+
+    with pytest.raises(ModelThrottledException, match="Resource exhausted."):
+        await anext(model.structured_output(type(weather_output), messages))
+
+
+@pytest.mark.asyncio
+async def test_structured_output_context_overflow_exception(gemini_client, model, messages, weather_output):
+    gemini_client.aio.models.generate_content.side_effect = genai.errors.ClientError(
+        400,
+        {
+            "error": {
+                "message": "request exceeds the maximum number of tokens (100)",
+                "status": "INVALID_ARGUMENT",
+            },
+        },
+    )
+
+    with pytest.raises(ContextWindowOverflowException, match="exceeds the maximum number of tokens"):
+        await anext(model.structured_output(type(weather_output), messages))
 
 
 def test_gemini_tools_validation_rejects_function_declarations(model_id):
@@ -2250,3 +2349,37 @@ def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     assert len(messages_logged) == 2
     assert "count=<3> | Location sources are not supported by Gemini" in messages_logged[0]
     assert "count=<3> | cachePoint content block is not supported by Gemini" in messages_logged[1]
+
+
+def test_format_request_puts_function_responses_in_their_own_user_turn(model):
+    tool_use = {"toolUse": {"toolUseId": "c1", "name": "read_file", "input": {}}}
+    tool_result = {"toolResult": {"toolUseId": "c1", "status": "success", "content": [{"text": "lines"}]}}
+    messages = [
+        {"role": "user", "content": [{"text": "read it"}]},
+        {"role": "assistant", "content": [tool_use]},
+        {"role": "user", "content": [tool_result, {"text": "Now summarize."}]},
+    ]
+
+    request = model._format_request(messages, None, None, None)
+
+    tru_contents = [
+        (content["role"], [next(iter(part)) for part in content["parts"]]) for content in request["contents"]
+    ]
+    exp_contents = [
+        ("user", ["text"]),
+        ("model", ["function_call"]),
+        ("user", ["function_response"]),
+        ("user", ["text"]),
+    ]
+    assert tru_contents == exp_contents
+
+
+def test_format_request_keeps_a_turn_of_only_function_responses_whole(model):
+    results = [
+        {"toolResult": {"toolUseId": tool_use_id, "status": "success", "content": [{"text": "ok"}]}}
+        for tool_use_id in ("c1", "c2")
+    ]
+
+    request = model._format_request([{"role": "user", "content": results}], None, None, None)
+
+    assert [len(content["parts"]) for content in request["contents"]] == [2]

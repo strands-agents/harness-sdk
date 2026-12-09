@@ -9,27 +9,28 @@ import {
   BOX_EXAMPLE_BOUNDARY_LABEL,
   BOX_OVERVIEW_DESCRIPTION,
 } from '../../config/box-landing'
+import { highlightCodeRows } from '../../util/highlight-sdk-examples'
 import { pathWithBase } from '../../util/links'
 import ToolkitTerminal from '../ToolkitTerminal.astro'
 
 const isExternal = (href: string) => href.startsWith('http')
 const linkHref = (href: string) => (isExternal(href) ? href : pathWithBase(href))
-const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
-  const panel = BOX_BOUNDARY_PANELS[index]
-  if (!panel) throw new Error(`Missing Box boundary panel for ${capability.id}`)
+const capabilityCards = await Promise.all(
+  BOX_CAPABILITIES.map(async (capability, index) => {
+    const panel = BOX_BOUNDARY_PANELS[index]
+    if (!panel) throw new Error(`Missing Box boundary panel for ${capability.id}`)
 
-  return {
-    ...capability,
-    panel,
-    terminalCode: {
-      language: panel.id === 'policy' ? ('policy' as const) : ('toml' as const),
-      rows: panel.code.split('\n').map((line, lineIndex) => ({
-        lineNo: lineIndex + 1,
-        tokens: [{ text: line }],
-      })),
-    },
-  }
-})
+    const language = panel.id === 'policy' ? 'policy' : 'toml'
+    return {
+      ...capability,
+      panel,
+      terminalCode: {
+        language,
+        rows: await highlightCodeRows(panel.code, language === 'policy' ? 'dogwood' : 'toml'),
+      },
+    }
+  })
+)
 ---
 
 <section class="box-start" aria-labelledby="box-start-product">
@@ -559,7 +560,7 @@ const capabilityCards = BOX_CAPABILITIES.map((capability, index) => {
 
   .box-start__decision-state--allowed,
   .box-start__decision-state--routed {
-    color: var(--code-string);
+    color: var(--terminal-success);
   }
 
   .box-start__decision-state--blocked {

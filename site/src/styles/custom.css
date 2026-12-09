@@ -225,6 +225,7 @@ html[data-embed] {
 html[data-embed] .page > header.header,
 html[data-embed] .page > nav.sidebar,
 html[data-embed] .right-sidebar-container,
+html[data-embed] .announcement,
 html[data-embed] .main-pane main > .content-panel footer,
 html[data-embed] .site-footer,
 html[data-embed] .integrations-back {
@@ -240,6 +241,7 @@ html[data-embed] .integrations-back {
 .page[data-accent='blue'] { --product-accent: var(--card-accent-blue); }
 .page[data-accent='purple'] { --product-accent: var(--card-accent-purple); }
 .page[data-accent='red'] { --product-accent: var(--card-accent-red); }
+.page[data-accent='cyan'] { --product-accent: var(--card-accent-cyan); }
 .page[data-accent] .product-switcher__slug {
 	color: var(--product-accent);
 }
