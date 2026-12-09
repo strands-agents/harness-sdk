@@ -9,6 +9,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::input::InputReader;
+use super::lines::split_lines;
 use super::paths::validate_absolute_path;
 use super::resolve_sandbox;
 use crate::sandbox::Sandbox;
@@ -198,7 +199,10 @@ fn numbered_window(
     limit: Option<u64>,
     max_bytes: usize,
 ) -> Result<String, ToolError> {
-    let lines: Vec<&str> = content.split('\n').collect();
+    let lines = split_lines(content);
+    if lines.is_empty() {
+        return Ok("[File is empty.]".to_owned());
+    }
     let start = offset.map_or(0, |offset| usize::try_from(offset - 1).unwrap_or(usize::MAX));
     let count = usize::try_from(limit.unwrap_or(READ_DEFAULT_LIMIT)).unwrap_or(usize::MAX);
     let end = start.saturating_add(count).min(lines.len());

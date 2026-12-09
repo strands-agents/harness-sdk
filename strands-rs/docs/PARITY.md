@@ -5,12 +5,12 @@ Sweep (`python3 strands-rs/docs/parity-sweep.py --write`, strands-ts at the pin)
 
 | | Count |
 |---|---|
-| TS spec files | 286 (226 unit, 60 integ) |
-| In-scope spec files | 202 |
+| TS spec files | 287 (227 unit, 60 integ) |
+| In-scope spec files | 203 |
 | Out-of-scope spec files | 84 |
-| TS cases in in-scope rows | 5108 (4837 unit, 271 integ) |
-| Ported cases | 4406 (4359 unit, 47 integ) |
-| `it(...)`/`test(...)` call sites in in-scope specs | 5031 |
+| TS cases in in-scope rows | 5117 (4846 unit, 271 integ) |
+| Ported cases | 4415 (4368 unit, 47 integ) |
+| `it(...)`/`test(...)` call sites in in-scope specs | 5040 |
 
 The last row counts call sites in the TS source; `it.each` tables and `describe.each` blocks count once there, while row totals count the cases they generate where the porter expanded them.
 <!-- parity-sweep:end -->
@@ -166,10 +166,11 @@ Each row maps one TS spec file to the Rust test module that ports it. `Ported` c
 | `src/mcp/__tests__/config.test.node.ts` | `strands/src/mcp/tests/config.rs`, `strands/tests/mcp.rs` (file config with the stdio test server) | 45 / 48 | Not ported: the 3 `tasksConfig` cases (MCP tasks are out of v0.1). The environment and home directory come through `LoadEnv` (no `process.env` mutation); transports are checked as the resolved stdio/HTTP/SSE parameters and the client's `Debug`; the filter and prefix cases list tools through an in-memory server with the resolved options. Rust adds typed `McpServerConfig` maps (`IndexMap` and `BTreeMap`), a client that fails to build under `continueOnError`, the `Unsupported transport type: <value>` failure (TS reaches it only with an untyped config) and `allowPrivateAddresses` |
 | `src/mcp/__tests__/config.test.browser.ts` | none | out of scope | browser-only slot error; `load_servers` exists wherever the crate builds |
 | `src/mcp/__tests__/{task-client,task-transport}.test.ts`, `task-client-legacy.test.node.ts`, `task-client-stdio.test.node.ts` | none | out of scope | MCP tasks (SEP-2663 and the 2025-11-25 task protocol, `submitTool`/`getTask`/`updateTask`/`cancelTask`, `TasksConfig`; 48 cases) come later ([RFC: v0.1 scope](../../team/designs/0022-rust-sdk.md#decision-v01-scope)) |
+| `src/vended-tools/__tests__/lines.test.ts` | `strands/src/vended_tools/lines.rs` | 1 / 1 | The `it.each` is one test looping over its rows |
 | `src/vended-tools/__tests__/paths.test.ts` | `strands/src/vended_tools/paths.rs` | 7 / 7 | Rust adds a lowercase drive letter and a drive-relative path |
 | `src/vended-tools/shell/__tests__/shell.test.node.ts` | `strands/src/vended_tools/shell/tests.rs` | 14 / 20 | Not ported: the pre-rename `BashTimeoutError`/`BashSessionError` subclass checks, the three deprecated `makeBash` cases and the pre-rename `bash` barrel (deprecated aliases, [RFC: no deprecated or Rust-only APIs](../../team/designs/0022-rust-sdk.md#decision-no-deprecated-or-rust-only-apis)). The partial-output timeouts use 1 s instead of 0.3 s, as the sandbox suites. Unix only, as in TS. Rust adds the agent-sandbox fallback, the validation text and the process-group kill on timeout |
-| `src/vended-tools/read/__tests__/read.test.node.ts` | `strands/src/vended_tools/read/tests.rs` | 32 / 34 | Not ported: "bound sandbox does not require context" and "unbound sandbox requires context" (a Rust tool always has a context). Each `it.each` is one test looping over its rows. Unix only, as in TS. Rust adds integer-valued floats (`3.0`) accepted as `offset`/`limit`, as zod's `.int()` does |
-| `src/vended-tools/write/__tests__/write.test.node.ts` | `strands/src/vended_tools/write.rs` | 11 / 11 | The agent-sandbox checks use a recording sandbox instead of a `vi.fn` spy |
+| `src/vended-tools/read/__tests__/read.test.node.ts` | `strands/src/vended_tools/read/tests.rs` | 39 / 41 | Not ported: "bound sandbox does not require context" and "unbound sandbox requires context" (a Rust tool always has a context). Each `it.each` is one test looping over its rows. Unix only, as in TS. Rust adds integer-valued floats (`3.0`) accepted as `offset`/`limit`, as zod's `.int()` does |
+| `src/vended-tools/write/__tests__/write.test.node.ts` | `strands/src/vended_tools/write.rs` | 12 / 12 | The agent-sandbox checks use a recording sandbox instead of a `vi.fn` spy |
 | `src/vended-tools/edit/__tests__/edit.test.node.ts` | `strands/src/vended_tools/edit.rs` | 13 / 13 | The exploding agent sandbox is a recording sandbox that fails every read |
 | `src/vended-tools/file-editor/__tests__/file-editor.test.node.ts` | none | 0 / 67 | Not ported: `fileEditor` is deprecated in TS and the Rust crates ship no deprecated items; `edit`, `read` and `write` cover it |
 | `src/vended-tools/bash/__tests__/bash.test.node.ts` | `strands/src/vended_tools/bash/tests.rs` | 41 / 47 | The split UTF-8 case runs real commands (`printf` with multi-byte and truncated sequences) instead of a mocked `spawn` feeding one byte at a time: the tool decodes each command's bytes once at the end, so chunk boundaries cannot split a character. Not ported: "requires context for bash operations", the two module-export cases and the three process-exit cleanup cases (Node lifecycle events; sessions end on drop). Grouped tests: `accepts_valid_execute_and_restart_commands` (2 cases), `rejects_invalid_input` (invalid mode, valid and negative timeout), `validates_command_is_required_for_execute_mode` (the four missing or empty command cases), `executes_command_and_returns_output` (also "returns empty stderr on success"), `handles_command_with_empty_or_whitespace_output` (2), `has_the_tool_name_description_and_spec` (3), `error_classes_have_correct_properties` (2). Unix only, as in TS. Rust adds recovery after a timeout, the process-group kill on timeout and a call dropped mid-command stopping the session (`ps`-based parts skip without `ps`) |

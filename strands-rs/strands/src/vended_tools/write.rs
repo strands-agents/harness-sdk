@@ -6,6 +6,7 @@ use std::sync::Arc;
 use serde_json::json;
 
 use super::input::InputReader;
+use super::lines::split_lines;
 use super::paths::validate_absolute_path;
 use super::resolve_sandbox;
 use crate::sandbox::Sandbox;
@@ -89,11 +90,7 @@ async fn run(sandbox: &dyn Sandbox, input: &JsonValue) -> Result<JsonValue, Tool
     let (path, content) = (path.unwrap_or_default(), content.unwrap_or_default());
     validate_absolute_path(path)?;
     sandbox.write_text(path, content).await?;
-    let line_count = if content.is_empty() {
-        0
-    } else {
-        content.matches('\n').count() + 1
-    };
+    let line_count = split_lines(content).len();
     let noun = if line_count == 1 { "line" } else { "lines" };
     Ok(format!("Wrote {line_count} {noun} to {path}.").into())
 }
@@ -198,12 +195,35 @@ mod tests {
             assert_eq!(message, format!("Wrote 1 line to {}.", path.display()));
         }
 
+        // Regression test for https://github.com/strands-agents/harness-sdk/issues/6097: a trailing
+        // newline ends the last line and does not start another one.
         #[tokio::test]
-        async fn trailing_newline_counts_the_empty_tail() {
+        async fn trailing_newline_does_not_count_an_empty_tail() {
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("tail.txt");
             let message = write_file(&path, "a\nb\n").await;
-            assert_eq!(message, format!("Wrote 3 lines to {}.", path.display()));
+            assert_eq!(message, format!("Wrote 2 lines to {}.", path.display()));
+        }
+
+        #[tokio::test]
+        async fn counts_the_lines() {
+            let dir = tempfile::tempdir().unwrap();
+            let path = dir.path().join("f.txt");
+            for (content, expected) in [
+                ("a\nb", "2 lines"),
+                ("a\n", "1 line"),
+                ("a\n\n", "2 lines"),
+                ("\n", "1 line"),
+                ("\n\n", "2 lines"),
+                ("a\r\nb\r\n", "2 lines"),
+            ] {
+                let message = write_file(&path, content).await;
+                assert_eq!(
+                    message,
+                    format!("Wrote {expected} to {}.", path.display()),
+                    "{content:?}"
+                );
+            }
         }
 
         #[tokio::test]

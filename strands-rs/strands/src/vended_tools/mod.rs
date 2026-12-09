@@ -17,6 +17,7 @@ pub mod edit;
 pub mod handoff_to_user;
 pub mod http_request;
 mod input;
+mod lines;
 #[cfg(feature = "mcp")]
 pub mod mcp_router;
 pub mod notebook;
