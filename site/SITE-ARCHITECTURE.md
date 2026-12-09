@@ -1115,7 +1115,7 @@ SITE_DOMAIN=https://strandsagents.com npm run build
 
 Without `SITE_DOMAIN`, links remain relative (e.g. `/user-guide/quickstart/`). With it set, they become absolute (e.g. `https://strandsagents.com/user-guide/quickstart/`).
 
-`SITE_DOMAIN` also sets Astro's `site`, which canonical URLs and every `og:image` and `twitter:image` use. It defaults to `https://strandsagents.com`, so a preview build sets it to the preview's own origin to make share images resolve there.
+`SITE_DOMAIN` also sets Astro's `site`, the origin for canonical URLs and share images. It defaults to `https://strandsagents.com`. PR previews build under `/pr-cms-<number>/`. After redirects are generated, the `preview-indexing` integration adds `noindex` to preview HTML and points local canonical links to their production paths. External canonical links retain their destination.
 
 ## Blog
 

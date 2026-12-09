@@ -172,6 +172,26 @@ agent = Agent(model=model)
 This also turns off the reads you get when a request does extend the previous one, so
 use it only when your agent's context changes on every call.
 
+### Features that change the cached prefix
+
+A provider reuses a cached request only up to the first point where the new request
+differs. The following Strands features change earlier messages, the tool list, or the
+model by design. They work as intended, but while one of them is active, part of what was
+cached is never read back, and each change pays for a new cache write.
+
+| Feature | What changes | How often |
+| --- | --- | --- |
+| [`SlidingWindowConversationManager`](../agents/conversation-management.md#slidingwindowconversationmanager), the default conversation manager (40 messages) | The oldest messages are trimmed, so the history starts at a later message | After each invocation once the history is longer than the window, and more often when it manages context during the agent loop |
+| The <Syntax py="stale_tool_cleanup" ts="staleToolCleanup" rs="StaleToolCleanup" /> [preset](../context-management/presets.md), or an offload strategy with <Syntax py="preserve_recent" ts="preserveRecent" rs="preserve_recent" /> | Tool results outside the newest N are dropped | Before each model call once there are more than N tool results |
+| The <Syntax py="proactive_summarization" ts="proactiveSummarization" rs="ProactiveSummarization" /> preset, or proactive compression on a conversation manager | The oldest messages are replaced by a summary | Each time context use reaches the threshold (70% by default) |
+| [Model routing](./model-routing.md) | Each candidate model has its own cache | Each time routing picks a different model |
+| [Structured output](../agents/structured-output.md) | The output tool is in the tool list for that invocation only, and a forced retry changes the tool choice | Each invocation that asks for structured output |
+| Changing the tools or the system prompt during a conversation | Everything after the change | Each change |
+
+The [automatic context management mode](../context-management/built-in-modes.md)
+rewrites history less often. It truncates large tool results when they are added and
+summarizes only when context use reaches 85%.
+
 ## Provider limits
 
 Each model provider sets its own limits on caching, such as which models cache, the
