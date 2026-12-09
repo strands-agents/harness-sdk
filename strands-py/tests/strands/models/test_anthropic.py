@@ -2293,6 +2293,26 @@ class TestPromptCaching:
             ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
         ]
 
+    def test_messages_ttl_raises_the_inherited_tools_and_system_ttls(self, model, messages, tool_specs):
+        """A longer messages_ttl lifts the earlier checkpoints: the API rejects a longer TTL after a shorter one."""
+        model.update_config(cache_config=CacheConfig(tools_ttl=True, messages_ttl="1h"))
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt="static"))
+
+        assert breakpoints == [
+            ("tools", "t2", {"type": "ephemeral", "ttl": "1h"}),
+            ("system", "text", {"type": "ephemeral", "ttl": "1h"}),
+            ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
+        ]
+
+    def test_empty_tools_ttl_inherits_the_shared_ttl(self, model, messages, tool_specs):
+        """An empty tools_ttl is no TTL of its own, matching the TypeScript SDK."""
+        model.update_config(cache_config=CacheConfig(ttl="1h", tools_ttl=""))
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt="static"))
+
+        assert [cache_control.get("ttl") for _, _, cache_control in breakpoints] == ["1h", "1h", "1h"]
+
     def test_tools_ttl_string_sets_the_section_duration(self, model, messages, tool_specs):
         """A tools_ttl string sets the tools section's own duration rather than deriving from the shared ttl."""
         model.update_config(cache_config=CacheConfig(strategy="auto", ttl="1h", tools_ttl="5m"))
@@ -2301,7 +2321,7 @@ class TestPromptCaching:
 
         assert breakpoints == [
             ("tools", "t2", {"type": "ephemeral", "ttl": "5m"}),
-            ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
+            ("messages", 0, {"type": "ephemeral", "ttl": "5m"}),
         ]
 
     def test_tools_ttl_true_without_shared_ttl_stays_untimed(self, model, messages, tool_specs):
@@ -2343,7 +2363,7 @@ class TestPromptCaching:
 
         assert breakpoints == [
             ("tools", "t2", {"type": "ephemeral", "ttl": "5m"}),
-            ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
+            ("messages", 0, {"type": "ephemeral", "ttl": "5m"}),
         ]
 
     def test_tools_ttl_false_overrides_deprecated_cache_tools(self, model, messages, tool_specs):

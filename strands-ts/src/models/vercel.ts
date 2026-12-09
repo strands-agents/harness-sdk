@@ -32,7 +32,7 @@ import { Message, TextBlock, type ToolResultContent } from '../types/messages.js
 import { encodeBase64, ImageBlock, DocumentBlock, VideoBlock } from '../types/media.js'
 import {
   Model,
-  resolveCacheSection,
+  resolveCacheSections,
   type BaseModelConfig,
   type CacheConfig,
   type CacheTTL,
@@ -360,7 +360,8 @@ function applyAnthropicCache(
 ): void {
   if (!isCacheStrategySupported(cacheConfig)) return
 
-  const tools = resolveCacheSection(cacheConfig.toolsTTL, cacheConfig.ttl)
+  const sections = resolveCacheSections(cacheConfig)
+  const tools = sections.toolsTTL
   if (tools.enabled) {
     // Anthropic caches the whole prefix up to the last function tool, so one breakpoint on it covers
     // every tool definition; provider-defined tools carry no providerOptions and are skipped.
@@ -373,13 +374,13 @@ function applyAnthropicCache(
     }
   }
 
-  const systemPrompt = resolveCacheSection(cacheConfig.systemPromptTTL, cacheConfig.ttl)
+  const systemPrompt = sections.systemPromptTTL
   if (systemPrompt.enabled) {
     const system = callOptions.prompt.find((message) => message.role === 'system')
     if (system) setAnthropicCacheControl(system, systemPrompt.ttl)
   }
 
-  const messages = resolveCacheSection(cacheConfig.messagesTTL, cacheConfig.ttl)
+  const messages = sections.messagesTTL
   if (messages.enabled) {
     // ai-sdk honors cacheControl on any user content or tool-result part, so place it on the durable part directly
     // (message-level would land on the last part, ahead of no per-call content).
@@ -416,13 +417,15 @@ function applyBedrockCache(
     )
   }
 
-  const systemPrompt = bedrockCacheSection(cacheConfig.systemPromptTTL, cacheConfig, modelId)
+  // With no tools checkpoint here, toolsTTL takes no part in the TTL order.
+  const sections = resolveCacheSections({ ...cacheConfig, toolsTTL: false })
+  const systemPrompt = bedrockCacheSection(sections.systemPromptTTL, modelId)
   if (systemPrompt.enabled) {
     const system = callOptions.prompt.find((message) => message.role === 'system')
     if (system) setBedrockCachePoint(system, systemPrompt.ttl)
   }
 
-  const messages = bedrockCacheSection(cacheConfig.messagesTTL, cacheConfig, modelId)
+  const messages = bedrockCacheSection(sections.messagesTTL, modelId)
   if (messages.enabled) {
     const part = conversationCachePart(
       callOptions.prompt,
@@ -434,20 +437,14 @@ function applyBedrockCache(
 }
 
 /**
- * Resolves a Bedrock cache section against `cacheConfig.ttl`, dropping the TTL with a one-time warning when the
- * wrapped model rejects one (matching `BedrockModel`).
+ * Drops a resolved Bedrock cache section's TTL with a one-time warning when the wrapped model rejects one
+ * (matching `BedrockModel`).
  *
- * @param section - The section's own setting
- * @param cacheConfig - The caller's cache configuration
+ * @param resolved - The resolved section
  * @param modelId - The wrapped Bedrock model id
  * @internal
  */
-function bedrockCacheSection(
-  section: boolean | CacheTTL | undefined,
-  cacheConfig: CacheConfig,
-  modelId: string
-): ResolvedCacheSection {
-  const resolved = resolveCacheSection(section, cacheConfig.ttl)
+function bedrockCacheSection(resolved: ResolvedCacheSection, modelId: string): ResolvedCacheSection {
   if (!resolved.ttl || !bedrockLimitsCachePoints(modelId)) return resolved
   warnOnce(logger, `model_id=<${modelId}> | ttl is not supported by this model, using the default cache duration`)
   return { enabled: resolved.enabled }

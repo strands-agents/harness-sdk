@@ -6,11 +6,15 @@ go, how many a request carries and which TTL it gets live here so they stay the 
 
 import functools
 import logging
+import warnings
 from collections.abc import Callable, Mapping, Sequence
-from typing import Any, TypeVar
+from typing import TYPE_CHECKING, Any, NamedTuple, TypeVar
 
 from ..types.content import CachePoint, ContentBlock, Message, Messages, SystemContentBlock
 from ._model_proxy import _latest_user_index
+
+if TYPE_CHECKING:
+    from .model import CacheConfig, CacheToolsConfig
 
 logger = logging.getLogger(__name__)
 
@@ -20,9 +24,77 @@ MAX_CACHE_POINTS = 4
 _BlockT = TypeVar("_BlockT", ContentBlock, SystemContentBlock)
 
 
-def section_ttl(section: bool | str | None, ttl: str | None) -> str | None:
-    """The TTL for a cache section: its own TTL string, else the config-wide ``ttl``."""
-    return section if isinstance(section, str) else ttl
+# The TTLs with a known duration, ranked shortest first. A point with no TTL takes the five-minute default.
+_TTL_RANK = {"5m": 0, "1h": 1}
+
+# The cache sections, in the order providers read their checkpoints.
+_SECTIONS = ("tools_ttl", "system_prompt_ttl", "messages_ttl")
+
+
+class SectionTTLs(NamedTuple):
+    """The TTL of each cache section, in the order providers read their checkpoints. None is the provider default."""
+
+    tools: str | None
+    system_prompt: str | None
+    messages: str | None
+
+
+def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConfig | None" = None) -> SectionTTLs:
+    """The TTL of each cache section, resolved so that no checkpoint carries a longer TTL than one ahead of it.
+
+    Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock reject a longer TTL
+    after a shorter one. A TTL set on a section itself is kept as written. A section that only inherits
+    ``cache_config.ttl`` or the provider default bends to fit: it is raised to a longer TTL set on a later section, or
+    lowered, with a warning, to a shorter TTL set on an earlier one. TTLs other than ``"5m"`` and ``"1h"`` take no part
+    in the ordering. A disabled section takes no part either, and keeps the TTL it would inherit.
+
+    Args:
+        cache_config: The caller's cache configuration.
+        cache_tools: The deprecated model-level ``cache_tools``, standing in for an unset ``tools_ttl``.
+
+    Returns:
+        The TTL of each section.
+
+    Raises:
+        ValueError: When TTLs set on two sections put a longer one after a shorter one.
+    """
+    tools_ttl = cache_config.tools_ttl
+    if tools_ttl is None and cache_tools:
+        tools_ttl = (None if isinstance(cache_tools, str) else cache_tools.ttl) or True
+    values = (tools_ttl, cache_config.system_prompt_ttl, cache_config.messages_ttl)
+    enabled = (tools_ttl not in (None, False), values[1] is not False, values[2] is not False)
+    # An empty string is no TTL of the section's own, so it inherits like an unset one.
+    own = [isinstance(value, str) and value != "" for value in values]
+    ttls = [value if isinstance(value, str) and value else (cache_config.ttl or None) for value in values]
+    ranks = [_TTL_RANK.get(ttl or "5m") if on else None for ttl, on in zip(ttls, enabled, strict=True)]
+    ranked = [(index, rank) for index, rank in enumerate(ranks) if own[index] and rank is not None]
+
+    for position, (later, later_rank) in enumerate(ranked):
+        earlier = next((index for index, rank in ranked[:position] if rank < later_rank), None)
+        if earlier is not None:
+            raise ValueError(
+                f"cache_config.{_SECTIONS[earlier]}=<{ttls[earlier]}> is shorter than"
+                f" cache_config.{_SECTIONS[later]}=<{ttls[later]}> | cache checkpoints are read as tools, system"
+                " prompt, messages, and a longer ttl may not follow a shorter one"
+            )
+
+    for index, rank in enumerate(ranks):
+        if own[index] or rank is None:
+            continue
+        floor = next((other for other, other_rank in ranked if other > index and other_rank > rank), None)
+        cap = next((other for other, other_rank in reversed(ranked) if other < index and other_rank < rank), None)
+        if floor is not None:
+            ttls[index] = ttls[floor]
+        elif cap is not None:
+            # Caller depth varies, so stacklevel=1 pins dedup to this line (once per distinct config shape).
+            warnings.warn(
+                f"section=<{_SECTIONS[index]}>, ttl=<{ttls[index]}>, {_SECTIONS[cap]}=<{ttls[cap]}> | lowered the"
+                " inherited cache ttl, a longer ttl may not follow a shorter one",
+                stacklevel=1,
+            )
+            ttls[index] = ttls[cap]
+
+    return SectionTTLs(*ttls)
 
 
 def cache_point(ttl: str | None) -> CachePoint:

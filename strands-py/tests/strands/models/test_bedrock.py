@@ -7290,8 +7290,34 @@ def test_format_request_tools_ttl_string_sets_the_section_duration(bedrock_clien
     assert tru_point == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
-def test_format_request_tools_ttl_string_stands_the_system_point_down(bedrock_client, messages, tool_spec):
-    """A shorter tools_ttl leaves the auto system cache point at the provider default."""
+def test_format_request_messages_ttl_raises_the_system_point_without_tools(bedrock_client, messages):
+    """A longer messages_ttl lifts the inherited system TTL, so the system point does not sit at 5m ahead of 1h."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(messages_ttl="1h"))
+
+    request = model.format_request(messages, system_prompt_content=[{"text": "static"}])
+
+    assert request["system"] == [{"text": "static"}, {"cachePoint": {"type": "default", "ttl": "1h"}}]
+    assert {"cachePoint": {"type": "default", "ttl": "1h"}} in request["messages"][-1]["content"]
+
+
+def test_format_request_messages_ttl_raises_the_deprecated_cache_tools_point(bedrock_client, messages, tool_spec):
+    """A cache_tools carrying no TTL of its own is lifted to a longer messages_ttl too."""
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="global.anthropic.claude-sonnet-4-6",
+        cache_config=CacheConfig(messages_ttl="1h"),
+        cache_tools="default",
+    )
+
+    request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
+
+    assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    assert request["system"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+
+
+def test_format_request_tools_ttl_string_lowers_the_system_point(bedrock_client, messages, tool_spec):
+    """A shorter tools_ttl lowers the inherited ttl of the auto system cache point to match."""
     _ = bedrock_client
     model = BedrockModel(
         model_id="global.anthropic.claude-sonnet-4-6",
@@ -7301,7 +7327,7 @@ def test_format_request_tools_ttl_string_stands_the_system_point_down(bedrock_cl
     request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
 
     assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert {"cachePoint": {"type": "default"}} in request["system"]
+    assert {"cachePoint": {"type": "default", "ttl": "5m"}} in request["system"]
 
 
 def test_format_request_tools_ttl_true_without_shared_ttl_stays_untimed(bedrock_client, messages, tool_spec):
@@ -7506,12 +7532,10 @@ def test_format_request_does_not_mutate_the_system_blocks_the_caller_owns(bedroc
     assert cache_point == {"type": "default"}
 
 
-def test_format_request_leaves_a_system_cache_point_alone_behind_a_shorter_tools_ttl(
+def test_format_request_fills_a_system_cache_point_with_the_ttl_lowered_to_a_shorter_tools_ttl(
     bedrock_client, messages, tool_spec
 ):
-    """Bedrock rejects a TTL longer than an earlier checkpoint's, so filling the configured ttl in behind a
-    shorter tools TTL would trade one rejected request for another.
-    """
+    """Bedrock rejects a TTL longer than an earlier checkpoint's, so the inherited ttl drops to the tools one."""
     _ = bedrock_client
     model = BedrockModel(
         cache_config=CacheConfig(strategy="anthropic", ttl="1h"), cache_tools=CacheToolsConfig(ttl="5m")
@@ -7521,7 +7545,7 @@ def test_format_request_leaves_a_system_cache_point_alone_behind_a_shorter_tools
     tru_request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
 
     assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert tru_request["system"][1] == {"cachePoint": {"type": "default"}}
+    assert tru_request["system"][1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
 def test_format_request_fills_the_configured_ttl_into_an_untimed_tools_cache_point(bedrock_client, messages, tool_spec):
@@ -7620,8 +7644,8 @@ def test_format_request_applies_the_configured_ttl_behind_a_matching_tools_ttl(b
     assert tru_request["system"][1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
-def test_format_request_applies_the_configured_ttl_when_the_request_carries_no_tools(bedrock_client, messages):
-    """No tool specs means no tools checkpoint ahead of the system one, so nothing constrains the fill-in."""
+def test_format_request_keeps_the_ttl_within_a_shorter_tools_ttl_without_tools(bedrock_client, messages):
+    """The order is settled from the config, so a section's TTL does not change with the tools of one call."""
     _ = bedrock_client
     model = BedrockModel(
         cache_config=CacheConfig(strategy="anthropic", ttl="1h"), cache_tools=CacheToolsConfig(ttl="5m")
@@ -7630,7 +7654,7 @@ def test_format_request_applies_the_configured_ttl_when_the_request_carries_no_t
 
     tru_point = model.format_request(messages, system_prompt_content=system_blocks)["system"][1]
 
-    assert tru_point == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    assert tru_point == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
 def test_format_request_drops_an_empty_system_cache_point_ttl_when_none_is_configured(bedrock_client, messages):
@@ -7648,10 +7672,10 @@ def test_format_request_drops_an_empty_system_cache_point_ttl_when_none_is_confi
     assert tru_point == {"cachePoint": {"type": "default"}}
 
 
-def test_format_request_drops_an_empty_system_cache_point_ttl_behind_a_shorter_tools_ttl(
+def test_format_request_fills_an_empty_system_cache_point_ttl_with_a_shorter_tools_ttl(
     bedrock_client, messages, tool_spec
 ):
-    """The fill-in stands down behind a shorter tools TTL, but the caller's empty TTL still must not ship."""
+    """A caller's empty TTL is filled with the system section's TTL, lowered to the shorter tools one."""
     _ = bedrock_client
     model = BedrockModel(
         cache_config=CacheConfig(strategy="anthropic", ttl="1h"), cache_tools=CacheToolsConfig(ttl="5m")
@@ -7661,7 +7685,7 @@ def test_format_request_drops_an_empty_system_cache_point_ttl_behind_a_shorter_t
     tru_request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
 
     assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert tru_request["system"][1] == {"cachePoint": {"type": "default"}}
+    assert tru_request["system"][1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
 def test_format_request_drops_a_null_system_cache_point_ttl(bedrock_client, messages):
@@ -7867,14 +7891,8 @@ def test_format_request_auto_leaves_a_single_point_for_the_deprecated_cache_prom
     assert tru_request["system"] == [{"text": "static"}, {"cachePoint": {"type": "default"}}]
 
 
-def test_format_request_auto_stands_the_system_cache_point_down_behind_a_shorter_tools_ttl(
-    bedrock_client, messages, tool_spec
-):
-    """The auto-injected system point must not land a longer TTL behind a shorter tools checkpoint.
-
-    Guards the bare-inject path: writing cache_config.ttl onto the point at injection time would leave a
-    longer TTL behind the 5m tools point and trip Bedrock's non-increasing rule.
-    """
+def test_format_request_auto_lowers_the_system_cache_point_to_a_shorter_tools_ttl(bedrock_client, messages, tool_spec):
+    """The auto-injected system point must not land a longer TTL behind a shorter tools checkpoint."""
     model = BedrockModel(
         model_id="global.anthropic.claude-sonnet-4-6",
         cache_config=CacheConfig(strategy="auto", ttl="1h"),
@@ -7884,7 +7902,7 @@ def test_format_request_auto_stands_the_system_cache_point_down_behind_a_shorter
     tru_request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
 
     assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert tru_request["system"] == [{"text": "static"}, {"cachePoint": {"type": "default"}}]
+    assert tru_request["system"] == [{"text": "static"}, {"cachePoint": {"type": "default", "ttl": "5m"}}]
 
 
 def test_format_request_auto_system_prompt_ttl_string_sets_the_section_duration(bedrock_client, messages):
@@ -7899,23 +7917,18 @@ def test_format_request_auto_system_prompt_ttl_string_sets_the_section_duration(
     assert tru_request["system"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
 
 
-def test_format_request_auto_system_prompt_ttl_string_is_honored_behind_a_differing_tools_ttl(
+def test_format_request_rejects_a_system_prompt_ttl_longer_than_the_cache_tools_ttl(
     bedrock_client, messages, tool_spec
 ):
-    """An explicit system_prompt_ttl string is honored verbatim, unlike a derived TTL which stands down.
-
-    Mirrors the TS systemPromptTTL contract: the caller owns cross-section ordering when they set the string.
-    """
+    """Two TTLs set by the caller that put a longer one after a shorter one cannot be sent."""
     model = BedrockModel(
         model_id="global.anthropic.claude-sonnet-4-6",
         cache_config=CacheConfig(strategy="auto", ttl="5m", system_prompt_ttl="1h"),
         cache_tools=CacheToolsConfig(ttl="5m"),
     )
 
-    tru_request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
-
-    assert tru_request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "5m"}}
-    assert tru_request["system"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    with pytest.raises(ValueError, match="tools_ttl=<5m> is shorter than cache_config.system_prompt_ttl=<1h>"):
+        model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "static"}])
 
 
 def test_nova_model_converts_json_to_text_in_tool_result(bedrock_client):

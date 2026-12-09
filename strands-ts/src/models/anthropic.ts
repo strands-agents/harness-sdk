@@ -8,8 +8,9 @@ import {
   type SummarizeOptions,
   resolveConfigMetadata,
   resolveMaxTokens,
-  resolveCacheSection,
+  resolveCacheSections,
   type CacheConfig,
+  type CacheSection,
   type ResolvedCacheSection,
 } from '../models/model.js'
 import {
@@ -414,6 +415,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
 
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     if (modelConfig.modelId === undefined) {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.anthropic.modelId))
@@ -474,6 +476,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   updateConfig(modelConfig: AnthropicModelConfig): void {
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     this._config = { ...this._config, ...modelConfig }
   }
@@ -986,7 +989,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   }
 
   /** Resolves a cache section, disabled when `cacheConfig` is unset or its strategy is unknown. */
-  private _cacheSection(section: 'toolsTTL' | 'messagesTTL' | 'systemPromptTTL'): ResolvedCacheSection {
+  private _cacheSection(section: CacheSection): ResolvedCacheSection {
     const cacheConfig = this._config.cacheConfig
     if (!cacheConfig) {
       return { enabled: false }
@@ -1005,7 +1008,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       return { enabled: false }
     }
 
-    return resolveCacheSection(cacheConfig[section], cacheConfig.ttl)
+    return resolveCacheSections(cacheConfig)[section]
   }
 
   /** Builds an Anthropic `cache_control` value. A falsy `ttl` leaves the API default. */
