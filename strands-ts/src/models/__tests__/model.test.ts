@@ -15,7 +15,7 @@ import {
 import { CitationsBlock } from '../../types/citations.js'
 import { TestModelProvider, collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { MaxTokensError, ModelError } from '../../errors.js'
-import { Model, resolveCacheSections } from '../model.js'
+import { limitCachePoints, Model, resolveCacheSections } from '../model.js'
 import { ModelInfo } from '../model-info.js'
 import type { BaseModelConfig, CacheConfig, StreamOptions } from '../model.js'
 import { createEmptyUsage, isModelStreamEvent, type ModelStreamEvent, type Usage } from '../streaming.js'
@@ -2036,5 +2036,53 @@ describe('resolveCacheSections', () => {
 
     expect(warnSpy).not.toHaveBeenCalled()
     warnSpy.mockRestore()
+  })
+})
+
+describe('limitCachePoints', () => {
+  const isPoint = (part: string): boolean => part.startsWith('P')
+  const points = (sections: string[][] | undefined): string[][] | undefined =>
+    sections?.map((parts) => parts.filter(isPoint))
+
+  it.each<[string, string[][], string[][]]>([
+    [
+      'the tools point, which the last system point covers',
+      [
+        ['t', 'P1'],
+        ['s', 'P2', 's', 'P3', 's', 'P4'],
+        ['m', 'P5'],
+      ],
+      [[], ['P2', 'P3', 'P4'], ['P5']],
+    ],
+    [
+      'the earliest points, keeping the last ahead of the conversation and the last in it',
+      [['P1'], ['P2'], ['P3'], ['P4'], ['P5'], ['P6']],
+      [[], ['P2'], [], ['P4'], ['P5'], ['P6']],
+    ],
+  ])('drops %s', (_label, sections, expected) => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const original = sections.map((parts) => [...parts])
+
+    expect(points(limitCachePoints(sections, 2, isPoint, () => undefined))).toStrictEqual(expected)
+    expect(sections).toStrictEqual(original)
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the earliest cache points over the limit'))
+    warnSpy.mockRestore()
+  })
+
+  it('leaves a request within the limit alone', () => {
+    expect(limitCachePoints([['P1'], ['P2', 'P3'], ['P4']], 2, isPoint, () => undefined)).toBeUndefined()
+  })
+
+  it('keeps a part without its point', () => {
+    const sections = [[{ p: 1 }], [{ p: 2 }, { p: 3 }, { p: 4 }], [{ p: 5 }]]
+
+    const limited = limitCachePoints<{ p?: number; stripped?: number }>(
+      sections,
+      2,
+      (part) => part.p !== undefined,
+      (part) => ({ stripped: part.p! })
+    )
+
+    expect(limited).toStrictEqual([[{ stripped: 1 }], [{ p: 2 }, { p: 3 }, { p: 4 }], [{ p: 5 }]])
   })
 })

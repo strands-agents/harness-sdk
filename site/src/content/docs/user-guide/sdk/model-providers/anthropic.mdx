@@ -566,8 +566,10 @@ Two constraints are specific to this API:
   automatic placement applies instead.
 - **Maximum of four cache points per request**, shared across the tool definitions, the
   system prompt, and the messages. Automatic placement uses one per part it caches, so
-  hand-placing several of your own alongside it can exceed the limit, and the API rejects
-  the request.
+  hand-placing several of your own alongside it can exceed the limit. In Python and
+  TypeScript, Strands then drops the earliest points and logs a warning. It always keeps
+  the last point ahead of the conversation and the last one in it, and each dropped point's
+  content is still cached by a later point.
 
 A prompt below the model's minimum cacheable length is not cached: if both cache metrics
 stay at zero, that is the likely cause. See

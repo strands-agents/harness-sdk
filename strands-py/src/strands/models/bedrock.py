@@ -47,6 +47,7 @@ from ._cache_points import (
     SectionTTLs,
     cache_point,
     check_section_ttls,
+    limit_cache_points,
     section_ttls,
     step_back_over_documents,
 )
@@ -417,6 +418,30 @@ def _request_without_cache_points(request: dict[str, Any]) -> dict[str, Any] | N
     if tools is not None:
         stripped["toolConfig"] = {**tool_config, "tools": [tool for tool in tools if "cachePoint" not in tool]}
     return stripped
+
+
+def _limit_cache_points(request: dict[str, Any]) -> None:
+    """Drop cache point blocks over the request's limit, the earliest first.
+
+    Each point is a block of its own, so dropping one removes the block. The lists are replaced, never changed.
+    """
+    tool_config = request.get("toolConfig") or {}
+    messages = request["messages"]
+    limited = limit_cache_points(
+        [list(tool_config.get("tools") or []), list(request.get("system") or []), *(m["content"] for m in messages)],
+        2,
+        lambda block: "cachePoint" in block,
+        lambda block: None,
+    )
+    if limited is None:
+        return
+    if tool_config.get("tools"):
+        request["toolConfig"] = {**tool_config, "tools": limited[0]}
+    if request.get("system"):
+        request["system"] = limited[1]
+    request["messages"] = [
+        {**message, "content": content} for message, content in zip(messages, limited[2:], strict=True)
+    ]
 
 
 class BedrockModel(Model):
@@ -824,6 +849,8 @@ class BedrockModel(Model):
             ),
             "inferenceConfig": inference_config,
         }
+        # Before additional_args, whose objects belong to the caller and are sent as written.
+        _limit_cache_points(request)
         request.update(additional_args)
         request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
         return request

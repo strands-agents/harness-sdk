@@ -2620,6 +2620,30 @@ describe('AnthropicModel', () => {
       expect(captured.request.system[0].cache_control).toEqual({ type: 'ephemeral', ttl: '1h' })
     })
 
+    it('drops the tools cache point when a request would carry more than four', async () => {
+      // Three caller-placed system points plus the tools and message points make five; the API accepts four.
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: {} })
+      const systemPrompt = [
+        new TextBlock('a'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('b'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('c'),
+        new CachePointBlock({ cacheType: 'default' }),
+      ]
+      const toolSpecs = [{ name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const } }]
+
+      await collectIterator(provider.stream([userMessage('Hi')], { systemPrompt, toolSpecs }))
+
+      expect(breakpoints(captured.request).map((point) => (point as unknown[])[0])).toEqual([
+        'system',
+        'system',
+        'system',
+        'messages',
+      ])
+    })
+
     it('raises the system cache point to a longer messagesTTL behind it', async () => {
       const { captured, mockClient } = setupCapture()
       const provider = new AnthropicModel({ client: mockClient, cacheConfig: { messagesTTL: '1h' } })

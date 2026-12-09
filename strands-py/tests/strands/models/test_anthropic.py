@@ -2291,6 +2291,18 @@ class TestPromptCaching:
             ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
         ]
 
+    def test_drops_the_tools_cache_point_over_the_limit(self, model, messages, tool_specs, caplog):
+        """Three caller-placed system points plus the tools and message points make five; the API accepts four."""
+        model.update_config(cache_config=CacheConfig(tools_ttl=True))
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt_content=system))
+
+        assert len(breakpoints) == self.MAX_BREAKPOINTS
+        assert [section for section, _, _ in breakpoints] == ["system", "system", "system", "messages"]
+        assert "count=<1>, limit=<4> | dropped the earliest cache points over the limit" in caplog.text
+
     def test_messages_ttl_raises_the_inherited_tools_and_system_ttls(self, model, messages, tool_specs):
         """A longer messages_ttl lifts the earlier checkpoints: the API rejects a longer TTL after a shorter one."""
         model.update_config(cache_config=CacheConfig(tools_ttl=True, messages_ttl="1h"))

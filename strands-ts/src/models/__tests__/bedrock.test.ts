@@ -3908,6 +3908,24 @@ describe('BedrockModel', () => {
         new CachePointBlock({ cacheType: 'default', ...(ttl === undefined ? {} : { ttl }) }),
       ]
 
+      it('drops the tools cache point when a request would carry more than four', async () => {
+        // Three caller-placed system points plus the tools and message points make five; Bedrock accepts four.
+        const provider = new BedrockModel({ cacheConfig: {} })
+        const systemPrompt = [
+          new TextBlock('a'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('b'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('c'),
+          new CachePointBlock({ cacheType: 'default' }),
+        ]
+
+        collectIterator(provider.stream(messages, { toolSpecs, systemPrompt }))
+
+        const [tools, conversation] = cachePoints()
+        expect([tools, systemCachePoints().length, conversation]).toStrictEqual([undefined, 3, { type: 'default' }])
+      })
+
       it('raises the system cache point to a longer messagesTTL when the request carries no tools', async () => {
         const provider = new BedrockModel({ cacheConfig: { messagesTTL: '1h' } })
 
