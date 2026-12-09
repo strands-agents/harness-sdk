@@ -1,0 +1,96 @@
+// Lay hand-written curation over a generated release file. Generated files live
+// on the `data/changelog` branch and are rewritten by the sync workflow without
+// review; curation (a `highlights:` summary and a markdown body) lives on main
+// in src/content/changelog-curated/<sdk>/<file>.md, so it goes through normal
+// review. A curated file holds only those two parts:
+//
+//   ---
+//   highlights: |
+//     One-paragraph summary shown above the entry list.
+//   ---
+//
+//   Optional markdown body, rendered below the entries.
+//
+// Pure string functions, so they are unit-testable without the filesystem.
+
+import yaml from 'js-yaml'
+
+export interface ReleaseFileParts {
+  /** Frontmatter lines without the `---` fences and without any highlights block. */
+  frontmatter: string[]
+  highlights: string | null
+  body: string
+}
+
+const FRONTMATTER = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/
+
+/** Split a generated release file into frontmatter, highlights and body. */
+export function parseReleaseFile(text: string, name = 'release file'): ReleaseFileParts {
+  const m = text.match(FRONTMATTER)
+  if (!m) throw new Error(`${name}: missing YAML frontmatter`)
+  const frontmatter: string[] = []
+  const highlightLines: string[] = []
+  let inHighlights = false
+  for (const line of m[1].split('\n')) {
+    if (/^highlights:\s*\|/.test(line)) {
+      inHighlights = true
+      continue
+    }
+    // A block scalar ends at the next unindented, non-empty line.
+    if (inHighlights && (line === '' || /^\s/.test(line))) {
+      highlightLines.push(line.replace(/^ {1,2}/, ''))
+      continue
+    }
+    inHighlights = false
+    frontmatter.push(line)
+  }
+  const highlights = highlightLines.join('\n').trim()
+  return { frontmatter, highlights: highlights || null, body: m[2].trim() }
+}
+
+/** Read a curated file. Only `highlights` is allowed in its frontmatter. */
+export function parseCuratedFile(text: string, name = 'curated file'): { highlights: string | null; body: string } {
+  const m = text.match(FRONTMATTER)
+  if (!m) return { highlights: null, body: text.trim() }
+  const data = (yaml.load(m[1]) ?? {}) as Record<string, unknown>
+  if (typeof data !== 'object' || Array.isArray(data)) throw new Error(`${name}: frontmatter must be a mapping`)
+  const unknown = Object.keys(data).filter((k) => k !== 'highlights')
+  if (unknown.length) {
+    throw new Error(
+      `${name}: only "highlights" can be curated; ${unknown.join(', ')} come from the generated release file`
+    )
+  }
+  if (data.highlights != null && typeof data.highlights !== 'string') {
+    throw new Error(`${name}: highlights must be a string`)
+  }
+  const highlights = typeof data.highlights === 'string' ? data.highlights.trim() : ''
+  return { highlights: highlights || null, body: m[2].trim() }
+}
+
+/** Render parts back into a release file, placing highlights where renderMarkdown does. */
+export function renderReleaseFile(parts: ReleaseFileParts): string {
+  const lines = [...parts.frontmatter]
+  if (parts.highlights) {
+    // Same indentation as renderMarkdown, blank lines included.
+    const block = ['highlights: |', ...parts.highlights.split('\n').map((l) => `  ${l}`)]
+    const at = lines.findIndex((l) => /^(entries|newContributors):/.test(l))
+    lines.splice(at < 0 ? lines.length : at, 0, ...block)
+  }
+  const body = parts.body.replace(/\s+$/, '')
+  return ['---', ...lines, '---'].join('\n') + '\n' + (body ? '\n' + body + '\n' : '')
+}
+
+/**
+ * Apply a curated file to a generated release file. Curated highlights and body
+ * replace the generated ones; a part the curated file leaves empty keeps the
+ * generated value.
+ */
+export function applyCuration(generated: string, curated: string, name = 'release file'): string {
+  const parts = parseReleaseFile(generated, name)
+  const c = parseCuratedFile(curated, name)
+  return renderReleaseFile({
+    frontmatter: parts.frontmatter,
+    highlights: c.highlights ?? parts.highlights,
+    body: c.body || parts.body,
+  })
+}

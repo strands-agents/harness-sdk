@@ -428,9 +428,11 @@ export const collections = {
     }),
     schema: catalogEntrySchema,
   }),
+  // Generated release notes, fetched from the changelog-data branch with
+  // curation applied (scripts/changelog/fetch.ts, run by prebuild/predev).
   changelog: defineCollection({
     loader: glob({
-      base: 'src/content/changelog',
+      base: '.build/changelog',
       pattern: '**/*.{md,mdx}',
     }),
     schema: changelogFrontmatterSchema,

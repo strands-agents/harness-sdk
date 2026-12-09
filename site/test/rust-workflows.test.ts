@@ -42,7 +42,7 @@ describe('Rust workflow integration', () => {
 
   it('runs changelog sync immediately for Rust releases', () => {
     const workflow = loadWorkflow('changelog-sync.yml')
-    const condition = workflow.jobs?.sync?.if
+    const condition = workflow.jobs?.['generate-data']?.if
 
     expect(condition).toContain("startsWith(github.event.release.tag_name, 'rust/v')")
     expect(condition).toContain("startsWith(github.event.release.tag_name, 'harness-rust/v')")
