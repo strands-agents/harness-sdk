@@ -143,7 +143,7 @@ def test__init__unknown_model_no_context_window_limit(openai_client):
             {
                 "file": {
                     "file_data": "data:application/pdf;base64,ZG9jdW1lbnQ=",
-                    "filename": "test doc",
+                    "filename": "test doc.pdf",
                 },
                 "type": "file",
             },
