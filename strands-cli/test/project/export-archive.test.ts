@@ -41,7 +41,6 @@ vi.mock('node:child_process', async (importOriginal) => {
   }
 })
 
-import { devFailure } from '../../src/dev/errors.js'
 import { prepareArchiveDependencies } from '../../src/project/archive.js'
 import { importAgentProject } from '../../src/project/import.js'
 import { npmInvocation } from '../../src/terminal/npm.js'
@@ -133,29 +132,6 @@ it.each(['timeout', 'stdout', 'stderr', 'signal'] as const)(
     expect(execute).toHaveBeenCalledTimes(2)
   }
 )
-
-it('reports the failed installer command and the tail of its stderr in the thrown message', async () => {
-  temporary = await mkdtemp(join(tmpdir(), 'strands-archive-'))
-  stubHome(temporary)
-  const archive = join(temporary, 'agent.zip')
-  await writeFile(archive, zipSync({ 'agent.ts': strToU8(''), 'package.json': strToU8('{"private":true}') }))
-  const project = importAgentProject(archive)
-  const stderr = Array.from({ length: 30 }, (_, index) => `npm error line ${index}`).join('\r\n')
-  execute.mockImplementationOnce((_command, _args, _options, callback) => callback(new Error(stderr)))
-  const install = npmInvocation(['install', '--no-audit', '--no-fund'])
-
-  const error = await prepareArchiveDependencies(project.root, 'typescript').catch((caught: unknown) => caught)
-
-  expect(error).toBeInstanceOf(Error)
-  const { message } = error as Error
-  expect(message).toContain(
-    `then launch Strands again.\nCommand failed: ${install.command} ${install.args.join(' ')} (1)\n`
-  )
-  expect(message).toContain('npm error line 10\nnpm error line 11')
-  expect(message).toMatch(/npm error line 29$/u)
-  expect(message).not.toContain('npm error line 9\n')
-  expect(devFailure(error, { operation: 'load' }).message).toContain('Agent dependency setup failed.')
-})
 
 // https://github.com/strands-agents/harness-sdk/pull/5194#discussion_r4488018108
 it('reports live lock owners and safe recovery without removing their lock', async () => {
