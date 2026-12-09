@@ -1880,6 +1880,31 @@ describe('BedrockModel', () => {
           expected: ContextWindowOverflowError,
         },
         {
+          name: 'ContextWindowOverflowError for Claude media limit (#6402)',
+          error: new ValidationException({
+            message: 'The model returned the following errors: Too much media: 0 document pages + 101 images > 100',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
+          name: 'ContextWindowOverflowError for Claude images and documents limit (#6402)',
+          error: new ValidationException({
+            message: 'The model returned the following errors: too many images and documents: 601 + 0 > 600',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
+          name: 'ContextWindowOverflowError for OpenAI image input limit (#6402)',
+          error: new ValidationException({
+            message:
+              'The model returned the following errors: Request contains 101 image inputs but this model supports at most 100.',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
           name: 'ValidationException for invalid input',
           error: new ValidationException({ message: 'ValidationException', $metadata: {} }),
           expected: ValidationException,

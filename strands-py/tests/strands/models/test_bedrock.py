@@ -3034,6 +3034,10 @@ async def test_add_note_on_validation_exception_throughput(bedrock_client, model
         "This model's maximum context length is 202752 tokens.",
         # Nova wording (#5739)
         "Input Tokens Exceeded: Number of input tokens exceeds maximum length. Please update the input to try again.",
+        # Media-limit wording (#6402)
+        "Too much media: 0 document pages + 101 images > 100",
+        "too many images and documents: 601 + 0 > 600",
+        "Request contains 101 image inputs but this model supports at most 100.",
     ],
 )
 @pytest.mark.asyncio
@@ -3050,6 +3054,53 @@ async def test_stream_context_window_overflow(overflow_message, bedrock_client, 
 
     with pytest.raises(ContextWindowOverflowException):
         await alist(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_agent_recovers_from_media_limit_error(bedrock_client):
+    """Replace old tool result images and retry when Bedrock rejects the request for too much media (#6402)."""
+    image = {"image": {"format": "png", "source": {"bytes": b"png"}}}
+    messages = [
+        {"role": "user", "content": [{"text": "Take a screenshot."}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "screenshot", "input": {}}}]},
+        {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [image]}}]},
+        {"role": "assistant", "content": [{"text": "Done."}]},
+    ]
+    media_limit_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "The model returned the following errors: "
+                "Too much media: 0 document pages + 101 images > 100",
+            }
+        },
+        "ConverseStream",
+    )
+    answer = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "One."}}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {"messageStop": {"stopReason": "end_turn"}},
+    ]
+    outcomes = iter([media_limit_error, answer])
+    requests = []
+
+    def converse_stream(**request):
+        requests.append(copy.deepcopy(request))
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return {"stream": iter(outcome)}
+
+    bedrock_client.converse_stream.side_effect = converse_stream
+    agent = strands.Agent(model=BedrockModel(model_id="m1"), messages=messages, callback_handler=None)
+
+    result = await agent.invoke_async("How many screenshots did you take?")
+
+    assert result.stop_reason == "end_turn"
+    assert len(requests) == 2
+    assert requests[0]["messages"][2]["content"][0]["toolResult"]["content"] == [image]
+    assert requests[1]["messages"][2]["content"][0]["toolResult"]["content"] == [{"text": "[image: png, 3 bytes]"}]
 
 
 @pytest.mark.asyncio
