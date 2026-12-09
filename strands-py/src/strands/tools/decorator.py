@@ -823,10 +823,11 @@ def tool(  # type: ignore
         typed_input: When True, each argument is passed with the type its annotation declares after validation, so a
             BaseModel parameter receives a model instance instead of a dict. Defaults to False, which passes
             BaseModel values as plain dicts.
-        strict: Optional Boolean that ensures the model will only output tool calls containing parameters
-            that perfectly match the defined input schema. Note: When using strict mode, optional parameters
-            must be explicitly typed as nullable (e.g., `Optional[str]`), otherwise the model will be forced
-            to generate a value for them.
+        strict: When True, model providers that support strict tool use constrain the model's tool calls to
+            match the input schema exactly. When False, strict mode is off for this tool, which overrides
+            Bedrock's model-level `strict_tools`. Providers without strict tool use ignore it. OpenAI strict
+            mode requires every parameter, so the model also fills parameters that have defaults. To let the
+            model pass None, type the parameter as nullable without a default (e.g. `note: str | None`).
 
     Returns:
         An AgentTool that also mimics the original function when invoked
