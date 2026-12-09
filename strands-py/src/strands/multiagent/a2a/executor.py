@@ -44,6 +44,9 @@ from ...types._snapshot import Snapshot
 from ...types.content import ContentBlock
 from ...types.interrupt import InterruptResponse, InterruptResponseContent
 from ...types.media import (
+    AudioContent,
+    AudioFormat,
+    AudioSource,
     DocumentContent,
     DocumentSource,
     ImageContent,
@@ -129,6 +132,28 @@ class StrandsA2AExecutor(AgentExecutor):
 
     # Handle special cases where format differs from extension
     FORMAT_MAPPINGS = {"jpg": "jpeg", "htm": "html", "3gp": "three_gp", "3gpp": "three_gp", "3g2": "three_gp"}
+
+    # Audio MIME types to audio formats; audio content only accepts these formats
+    AUDIO_FORMATS: dict[str, AudioFormat] = {
+        "audio/mpeg": "mp3",
+        "audio/mp3": "mp3",
+        "audio/opus": "opus",
+        "audio/wav": "wav",
+        "audio/x-wav": "wav",
+        "audio/wave": "wav",
+        "audio/vnd.wave": "wav",
+        "audio/aac": "aac",
+        "audio/flac": "flac",
+        "audio/x-flac": "flac",
+        "audio/mp4": "mp4",
+        "audio/m4a": "m4a",
+        "audio/x-m4a": "m4a",
+        "audio/ogg": "ogg",
+        "audio/x-matroska": "mkv",
+        "audio/x-aac": "x-aac",
+        "audio/pcm": "pcm",
+        "audio/webm": "webm",
+    }
 
     # Cap on concurrently tracked A2A contexts. Beyond this, the least-recently-used context is
     # evicted to bound memory in long-running servers.
@@ -595,7 +620,9 @@ class StrandsA2AExecutor(AgentExecutor):
             logger.warning("task_id=<%s> | cannot cancel, already in terminal state", task.id)
             raise ServerError(error=UnsupportedOperationError()) from None
 
-    def _get_file_type_from_mime_type(self, mime_type: str | None) -> Literal["document", "image", "video", "unknown"]:
+    def _get_file_type_from_mime_type(
+        self, mime_type: str | None
+    ) -> Literal["audio", "document", "image", "video", "unknown"]:
         """Classify file type based on MIME type.
 
         Args:
@@ -607,8 +634,15 @@ class StrandsA2AExecutor(AgentExecutor):
         if not mime_type:
             return "unknown"
 
-        mime_type = mime_type.lower()
+        raw_mime_type = mime_type
+        mime_type = self._normalize_mime_type(mime_type)
 
+        if mime_type.startswith("audio/"):
+            # Unrecognized audio falls back to a document
+            if mime_type in self.AUDIO_FORMATS:
+                return "audio"
+            logger.warning("mime_type=<%s> | unsupported audio MIME type, treating as document", raw_mime_type)
+            return "unknown"
         if mime_type.startswith("image/"):
             return "image"
         elif mime_type.startswith("video/"):
@@ -635,7 +669,10 @@ class StrandsA2AExecutor(AgentExecutor):
         if not mime_type:
             return self.DEFAULT_FORMATS.get(file_type, "txt")
 
-        mime_type = mime_type.lower()
+        mime_type = self._normalize_mime_type(mime_type)
+
+        if file_type == "audio" and mime_type in self.AUDIO_FORMATS:
+            return self.AUDIO_FORMATS[mime_type]
 
         # Extract subtype from MIME type and check existing format mappings
         if "/" in mime_type:
@@ -652,6 +689,11 @@ class StrandsA2AExecutor(AgentExecutor):
 
         # Fallback to defaults for unknown MIME types
         return self.DEFAULT_FORMATS.get(file_type, "txt")
+
+    @staticmethod
+    def _normalize_mime_type(mime_type: str) -> str:
+        """Strip MIME parameters (e.g. ``; charset=utf-8``) and lowercase the type."""
+        return mime_type.split(";", 1)[0].strip().lower()
 
     def _strip_file_extension(self, file_name: str) -> str:
         """Strip the file extension from a file name.
@@ -818,7 +860,16 @@ class StrandsA2AExecutor(AgentExecutor):
                         except Exception as e:
                             raise ValueError(f"Failed to decode base64 data for file '{raw_file_name}': {e}") from e
 
-                        if file_type == "image":
+                        if file_type == "audio":
+                            content_blocks.append(
+                                ContentBlock(
+                                    audio=AudioContent(
+                                        format=file_format,  # type: ignore
+                                        source=AudioSource(bytes=decoded_bytes),
+                                    )
+                                )
+                            )
+                        elif file_type == "image":
                             content_blocks.append(
                                 ContentBlock(
                                     image=ImageContent(
