@@ -1,5 +1,5 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
-import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, writeFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readdirSync, readFileSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { fileURLToPath } from 'node:url'
@@ -824,6 +824,30 @@ describe('createHarness', () => {
       } finally {
         warn.mockRestore()
       }
+    })
+
+    it('refuses a session folder that is a symbolic link before anything is stashed', async () => {
+      const parent = makeTempDir()
+      const dir = join(parent, 'sessions')
+      const outside = join(parent, 'outside')
+      mkdirSync(dir, { recursive: true })
+      mkdirSync(outside)
+      symlinkSync(outside, join(dir, 'linked'))
+      const agent = await createHarness({
+        model: new RetrievingModel(),
+        messages: [{ role: 'user', content: [{ text: 'Earlier question' }] }],
+        session: { id: 'linked', dir },
+        builtinTools: [],
+        builtinPlugins: [],
+        memory: false,
+        skills: false,
+        printer: false,
+      })
+
+      await expect(agent.initialize()).rejects.toThrow(
+        `Refusing to use session folder ${join(dir, 'linked')}: it is a symbolic link.`
+      )
+      expect(readdirSync(outside)).toEqual([])
     })
   })
 
