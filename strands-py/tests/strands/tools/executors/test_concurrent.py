@@ -281,3 +281,158 @@ async def test_concurrent_executor_interrupt_stops_remaining_group_calls(
     tru_result_ids = [result["toolUseId"] for result in tool_results]
     exp_result_ids = ["3"]
     assert tru_result_ids == exp_result_ids
+
+
+@pytest.mark.asyncio
+async def test_concurrent_executor_runs_ungrouped_and_differently_grouped_calls_concurrently(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context, alist
+):
+    started = []
+    all_started = asyncio.Event()
+
+    async def wait_for_peers(name):
+        started.append(name)
+        if len(started) == 4:
+            all_started.set()
+        await asyncio.wait_for(all_started.wait(), timeout=1)
+        return name
+
+    @strands.tool(name="first_plain_tool")
+    async def first_plain_tool():
+        return await wait_for_peers("first_plain_tool")
+
+    @strands.tool(name="second_plain_tool")
+    async def second_plain_tool():
+        return await wait_for_peers("second_plain_tool")
+
+    @strands.tool(name="file_tool", concurrency_group="filesystem")
+    async def file_tool():
+        return await wait_for_peers("file_tool")
+
+    @strands.tool(name="browser_tool", concurrency_group="browser")
+    async def browser_tool():
+        return await wait_for_peers("browser_tool")
+
+    tools = [first_plain_tool, second_plain_tool, file_tool, browser_tool]
+    for registered_tool in tools:
+        agent.tool_registry.register_tool(registered_tool)
+
+    tool_uses = [{"name": tool.tool_name, "toolUseId": tool.tool_name, "input": {}} for tool in tools]
+    stream = executor._execute(
+        agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+    )
+    await alist(stream)
+
+    tru_groups = [tool.concurrency_group for tool in tools]
+    exp_groups = [None, None, "filesystem", "browser"]
+    assert tru_groups == exp_groups
+
+    tru_statuses = [result["status"] for result in tool_results]
+    exp_statuses = ["success"] * 4
+    assert tru_statuses == exp_statuses
+
+
+@pytest.mark.asyncio
+async def test_concurrent_executor_failed_call_releases_its_group(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context, alist
+):
+    @strands.tool(name="failing_file_tool", concurrency_group="filesystem")
+    def failing_file_tool():
+        raise ValueError("disk full")
+
+    @strands.tool(name="follower_file_tool", concurrency_group="filesystem")
+    def follower_file_tool():
+        return "follower"
+
+    agent.tool_registry.register_tool(failing_file_tool)
+    agent.tool_registry.register_tool(follower_file_tool)
+
+    tool_uses = [
+        {"name": "failing_file_tool", "toolUseId": "1", "input": {}},
+        {"name": "follower_file_tool", "toolUseId": "2", "input": {}},
+    ]
+    stream = executor._execute(
+        agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+    )
+    await alist(stream)
+
+    tru_statuses = [(result["toolUseId"], result["status"]) for result in tool_results]
+    exp_statuses = [("1", "error"), ("2", "success")]
+    assert tru_statuses == exp_statuses
+
+
+@pytest.mark.asyncio
+async def test_concurrent_executor_agent_cancel_skips_remaining_group_calls(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context, alist
+):
+    ran = []
+
+    @strands.tool(name="cancelling_file_tool", concurrency_group="filesystem")
+    def cancelling_file_tool():
+        ran.append("cancelling_file_tool")
+        agent._cancel_signal.set()
+        return "first"
+
+    @strands.tool(name="follower_file_tool", concurrency_group="filesystem")
+    def follower_file_tool():
+        ran.append("follower_file_tool")
+        return "follower"
+
+    agent.tool_registry.register_tool(cancelling_file_tool)
+    agent.tool_registry.register_tool(follower_file_tool)
+
+    tool_uses = [
+        {"name": "cancelling_file_tool", "toolUseId": "1", "input": {}},
+        {"name": "follower_file_tool", "toolUseId": "2", "input": {}},
+    ]
+    stream = executor._execute(
+        agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+    )
+    await alist(stream)
+
+    tru_ran = ran
+    exp_ran = ["cancelling_file_tool"]
+    assert tru_ran == exp_ran
+
+    tru_results = tool_results
+    exp_results = [
+        {"toolUseId": "1", "status": "success", "content": [{"text": "first"}]},
+        {"toolUseId": "2", "status": "error", "content": [{"text": "Tool execution cancelled"}]},
+    ]
+    assert tru_results == exp_results
+
+
+@pytest.mark.asyncio
+async def test_concurrent_executor_cancel_keeps_finished_group_results_in_request_order(
+    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+):
+    @strands.tool(name="file_tool", concurrency_group="filesystem")
+    def file_tool(name: str):
+        return name
+
+    agent.tool_registry.register_tool(file_tool)
+
+    tool_uses = [
+        {"name": "file_tool", "toolUseId": "1", "input": {"name": "first"}},
+        {"name": "weather_tool", "toolUseId": "2", "input": {}},
+        {"name": "file_tool", "toolUseId": "3", "input": {"name": "second"}},
+        {"name": "slow_tool", "toolUseId": "4", "input": {}},
+    ]
+    stream = executor._execute(
+        agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+    )
+
+    # Consume two results so the group's second call runs; its result waits in the queue until the cancel drains it.
+    await anext(stream)
+    await anext(stream)
+    await asyncio.sleep(0.05)
+    with pytest.raises(asyncio.CancelledError):
+        await stream.athrow(asyncio.CancelledError())
+
+    tru_results = tool_results
+    exp_results = [
+        {"toolUseId": "1", "status": "success", "content": [{"text": "first"}]},
+        {"toolUseId": "2", "status": "success", "content": [{"text": "sunny"}]},
+        {"toolUseId": "3", "status": "success", "content": [{"text": "second"}]},
+    ]
+    assert tru_results == exp_results
