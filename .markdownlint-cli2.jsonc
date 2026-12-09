@@ -1,0 +1,9 @@
+{
+  "config": {
+    "default": false,
+    "MD013": { "line_length": 250, "code_blocks": false, "tables": false, "headings": false }
+  },
+  "gitignore": true,
+  "globs": ["**/*.md"],
+  "ignores": ["**/node_modules/**", "**/CHANGELOG.md", "site/**", ".claude/**", ".kiro/**", ".github/**", "team/designs/**", "**/target/**", "**/dist/**", "**/.venv/**"]
+}

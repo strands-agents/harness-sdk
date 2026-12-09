@@ -1,10 +1,15 @@
 # Agent Development Guide - Rust harness
 
-This document guides AI agents working on the Strands Rust harness (`harness-rs/`). The Rust SDK rules in [strands-rs/AGENTS.md](../strands-rs/AGENTS.md) apply here unchanged (gates, code rules, wire compatibility, tests); this file covers only what is specific to the harness.
+This document guides AI agents working on the Strands Rust harness (`harness-rs/`). The Rust SDK rules in
+[strands-rs/AGENTS.md](../strands-rs/AGENTS.md) apply here unchanged (gates, code rules, wire compatibility, tests);
+this file covers only what is specific to the harness.
 
 ## Overview
 
-`strands-harness` is a preconfigured Strands agent in one call. It is a thin composition layer over the `strands` crate: `create_harness(options).await` wires a resolved model, the vended system prompt, built-in tools, context management and optional session persistence into a plain `strands::Agent`. harness-ts (`harness-ts/`) is canonical for behaviour, defaults and byte-observable text.
+`strands-harness` is a preconfigured Strands agent in one call. It is a thin composition layer over the `strands` crate:
+`create_harness(options).await` wires a resolved model, the vended system prompt, built-in tools, context management and
+optional session persistence into a plain `strands::Agent`. harness-ts (`harness-ts/`) is canonical for behaviour,
+defaults and byte-observable text.
 
 ## Layout
 
@@ -32,14 +37,28 @@ harness-rs/
 
 ## Conventions
 
-- `create_harness` is async; the returned value is a regular `Agent`, so callers can change or extend anything the harness sets up.
-- `HarnessAgentOptions` carries every harness-ts field plus `AgentConfig` passthrough. An explicit value wins over the harness default it corresponds to.
-- Model strings: `bedrock/`, `bedrock-mantle/`, `anthropic/`, `openai/`, and a bare id means Bedrock. A provider whose cargo feature is disabled, or that Rust does not support yet, fails with a clear error. `bedrock-mantle/` needs the `mantle` feature, which turns on `openai`.
-- `build.rs` embeds `shared/model-info.json` (the output-token ceiling and `defaultEffort` the harness reads), as `strands/build.rs` does; copy it to `harness-rs/strands-harness/model-info.json` before packaging.
-- Default sessions are written through `LocalFileStorage::new("./.agent").namespace("sessions")` so the on-disk paths match harness-ts.
-- Byte-observable strings (system prompt, tool descriptions and results, collision rules, limits) follow harness-ts exactly. Port the harness-ts test that pins them.
-- `programmatic_tool_caller` runs its interpreter in a `monty` 1.5.0 worker (`cargo install monty-runtime --version 1.5.0 --locked`, found through `MONTY_BIN`, `PATH`, then a `target/{debug,release}` build in the executable's cargo workspace, as `@pydantic/monty` does) and falls back to in-process. Unit tests pin `Isolation::InProcess`; the worker cases in `tools/programmatic_tool_caller/tests/isolation.rs` run with `--ignored` and `MONTY_BIN` set. Keep the `monty`, `monty-types` and `monty-pool` pins equal.
+- `create_harness` is async; the returned value is a regular `Agent`, so callers can change or extend anything the
+  harness sets up.
+- `HarnessAgentOptions` carries every harness-ts field plus `AgentConfig` passthrough. An explicit value wins over the
+  harness default it corresponds to.
+- Model strings: `bedrock/`, `bedrock-mantle/`, `anthropic/`, `openai/`, and a bare id means Bedrock. A provider whose
+  cargo feature is disabled, or that Rust does not support yet, fails with a clear error. `bedrock-mantle/` needs the
+  `mantle` feature, which turns on `openai`.
+- `build.rs` embeds `shared/model-info.json` (the output-token ceiling and `defaultEffort` the harness reads), as
+  `strands/build.rs` does; copy it to `harness-rs/strands-harness/model-info.json` before packaging.
+- Default sessions are written through `LocalFileStorage::new("./.agent").namespace("sessions")` so the on-disk paths
+  match harness-ts.
+- Byte-observable strings (system prompt, tool descriptions and results, collision rules, limits) follow harness-ts
+  exactly. Port the harness-ts test that pins them.
+- `programmatic_tool_caller` runs its interpreter in a `monty` 1.5.0 worker
+  (`cargo install monty-runtime --version 1.5.0 --locked`, found through `MONTY_BIN`, `PATH`, then a
+  `target/{debug,release}` build in the executable's cargo workspace, as `@pydantic/monty` does) and falls back to
+  in-process. Unit tests pin `Isolation::InProcess`; the worker cases in
+  `tools/programmatic_tool_caller/tests/isolation.rs` run with `--ignored` and `MONTY_BIN` set. Keep the `monty`,
+  `monty-types` and `monty-pool` pins equal.
 
 ## Releasing
 
-`strands-harness` releases on its own tag (`harness-rust/v<version>`) through `.github/workflows/release-harness-rs.yml`, separately from the SDK crates. The process, the placeholder `0.0.0` version and the `strands_version` input are in [strands-rs/AGENTS.md](../strands-rs/AGENTS.md#releasing).
+`strands-harness` releases on its own tag (`harness-rust/v<version>`) through
+`.github/workflows/release-harness-rs.yml`, separately from the SDK crates. The process, the placeholder `0.0.0` version
+and the `strands_version` input are in [strands-rs/AGENTS.md](../strands-rs/AGENTS.md#releasing).
