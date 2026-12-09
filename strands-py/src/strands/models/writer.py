@@ -516,6 +516,7 @@ class WriterModel(Model):
 
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: If the request is throttled by Writer (rate limits).
         """
         formatted_request = self.format_request(messages=prompt, tool_specs=None, system_prompt=system_prompt)
         formatted_request["response_format"] = {
@@ -528,6 +529,8 @@ class WriterModel(Model):
         try:
             async with self._get_client() as client:
                 response = await client.chat.chat(**formatted_request)
+        except writerai.RateLimitError as e:
+            raise ModelThrottledException(str(e)) from e
         except writerai.BadRequestError as e:
             if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(e)) from e
