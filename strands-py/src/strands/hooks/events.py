@@ -376,7 +376,8 @@ class AfterModelCallEvent(HookEvent):
         stop_response: The model response data if invocation was successful, None if failed.
         exception: Exception if the model invocation failed, None if successful.
         attempt_count: 1-based count of model attempts in the current turn, including retries requested by any
-            hook. Resets to 1 when model routing switches candidates.
+            hook and the event loop's retry of a ``tool_use`` stop with no ``toolUse`` block. Resets to 1 when
+            model routing switches candidates.
         retry: Whether to retry the model invocation. Can be set by hook callbacks
             to trigger a retry. When True, the current response is discarded and the
             model is called again. Defaults to False.
