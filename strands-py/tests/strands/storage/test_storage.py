@@ -12,6 +12,25 @@ from strands.storage.storage import (
 from strands.types.exceptions import StorageError
 
 
+class _DictStorage:
+    """Custom Storage without namespace() that stores keys verbatim, so only the view validates them."""
+
+    def __init__(self, data: dict[str, bytes] | None = None):
+        self.data = data or {}
+
+    async def write(self, key: str, data: bytes) -> None:
+        self.data[key] = data
+
+    async def read(self, key: str) -> bytes | None:
+        return self.data.get(key)
+
+    async def delete(self, key: str) -> None:
+        self.data.pop(key, None)
+
+    async def list(self, query: str = "") -> list[str]:
+        return sorted(key for key in self.data if key.startswith(query))
+
+
 class TestNormalizeKey:
     def test_simple_key(self):
         assert _normalize_key("foo/bar") == "foo/bar"
@@ -154,27 +173,9 @@ class TestNamespacedStorage:
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize("empty_key", ["", "/", "///"])
-    async def test_rejects_empty_key_without_touching_parent(self, storage, empty_key):
-        class CustomStorage:
-            """Custom Storage without its own namespace() method."""
-
-            def __init__(self, inner):
-                self._inner = inner
-
-            async def write(self, key: str, data: bytes) -> None:
-                await self._inner.write(key, data)
-
-            async def read(self, key: str) -> bytes | None:
-                return await self._inner.read(key)
-
-            async def delete(self, key: str) -> None:
-                await self._inner.delete(key)
-
-            async def list(self, query: str = "") -> list[str]:
-                return await self._inner.list(query)
-
-        await storage.write("prefix", b"\x01")
-        view = _resolve_namespace(CustomStorage(storage), "prefix")
+    async def test_rejects_empty_key_without_touching_parent(self, empty_key):
+        backend = _DictStorage({"prefix": b"\x01"})
+        view = _resolve_namespace(backend, "prefix")
 
         with pytest.raises(StorageError, match="Storage key must not be empty"):
             await view.read(empty_key)
@@ -183,31 +184,12 @@ class TestNamespacedStorage:
         with pytest.raises(StorageError, match="Storage key must not be empty"):
             await view.delete(empty_key)
 
-        assert await storage.read("prefix") == b"\x01"
+        assert backend.data == {"prefix": b"\x01"}
 
     @pytest.mark.asyncio
-    async def test_custom_storage_valid_operations_and_nested_namespace(self, storage):
-        class CustomStorage:
-            """Custom Storage without its own namespace() method."""
-
-            def __init__(self, inner):
-                self._inner = inner
-
-            async def write(self, key: str, data: bytes) -> None:
-                await self._inner.write(key, data)
-
-            async def read(self, key: str) -> bytes | None:
-                return await self._inner.read(key)
-
-            async def delete(self, key: str) -> None:
-                await self._inner.delete(key)
-
-            async def list(self, query: str = "") -> list[str]:
-                return await self._inner.list(query)
-
-        await storage.write("prefix", b"parent")
-        await storage.write("prefix/sub", b"sub-parent")
-        view = _resolve_namespace(CustomStorage(storage), "prefix")
+    async def test_custom_storage_valid_operations_and_nested_namespace(self):
+        backend = _DictStorage({"prefix": b"parent", "prefix/sub": b"sub-parent"})
+        view = _resolve_namespace(backend, "prefix")
 
         await view.write("child", b"value")
         assert await view.read("child") == b"value"
@@ -225,12 +207,11 @@ class TestNamespacedStorage:
             with pytest.raises(StorageError, match="Storage key must not be empty"):
                 await nested.delete(empty_key)
 
-        assert await storage.read("prefix") == b"parent"
-        assert await storage.read("prefix/sub") == b"sub-parent"
+        assert backend.data == {"prefix": b"parent", "prefix/sub": b"sub-parent"}
 
     @pytest.mark.asyncio
-    async def test_rejects_traversal_and_backslash_keys(self, storage):
-        view = _NamespacedStorage(storage, "prefix")
+    async def test_rejects_traversal_and_backslash_keys(self):
+        view = _NamespacedStorage(_DictStorage(), "prefix")
 
         with pytest.raises(StorageError, match="path segments are not allowed"):
             await view.read("../secret")
