@@ -3,7 +3,7 @@
 import importlib.util
 import re
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 
 import pytest
@@ -301,21 +301,21 @@ def test_parse_args_defaults_and_legacy_positionals(mod, monkeypatch):
     assert explicit.max_test_names == 1500
 
 
-NOW = datetime(2026, 10, 24, 12, 0, tzinfo=timezone.utc)
+NOW = datetime(2026, 10, 24, 12, 0, tzinfo=UTC)
 
 
 @pytest.mark.parametrize(
     ("attr", "expected"),
     [
-        ("2026-10-24T10:30:00.123456", datetime(2026, 10, 24, 10, 30, 0, 123456, tzinfo=timezone.utc)),
-        ("2026-10-24T10:30:00.000Z", datetime(2026, 10, 24, 10, 30, tzinfo=timezone.utc)),
-        ("2026-10-24T06:30:00-04:00", datetime(2026, 10, 24, 10, 30, tzinfo=timezone.utc)),
+        ("2026-10-24T10:30:00.123456", datetime(2026, 10, 24, 10, 30, 0, 123456, tzinfo=UTC)),
+        ("2026-10-24T10:30:00.000Z", datetime(2026, 10, 24, 10, 30, tzinfo=UTC)),
+        ("2026-10-24T06:30:00-04:00", datetime(2026, 10, 24, 10, 30, tzinfo=UTC)),
         (None, NOW),
         ("", NOW),
         ("not-a-date", NOW),
         ("2026-10-04T12:00:00", NOW),
         ("2026-10-23T11:00:00", NOW),
-        ("2026-10-23T13:00:00", datetime(2026, 10, 23, 13, 0, tzinfo=timezone.utc)),
+        ("2026-10-23T13:00:00", datetime(2026, 10, 23, 13, 0, tzinfo=UTC)),
         ("2026-10-25T12:00:00", NOW),
     ],
 )
@@ -325,7 +325,7 @@ def test_suite_timestamp(mod, attr, expected):
 
 def recent(hours_ago: int) -> datetime:
     """A whole-second UTC stamp inside the 24-hour window suite_timestamp accepts."""
-    return datetime.now(timezone.utc).replace(microsecond=0) - timedelta(hours=hours_ago)
+    return datetime.now(UTC).replace(microsecond=0) - timedelta(hours=hours_ago)
 
 
 def test_parse_junit_xml_stamps_tests_with_their_suite_time(mod, tmp_path):
@@ -366,22 +366,22 @@ def test_parse_junit_xml_accepts_a_bare_testsuite_root(mod, tmp_path):
 
 
 def test_parse_junit_xml_without_any_testsuite_stamps_upload_time(mod, tmp_path):
-    before = datetime.now(timezone.utc)
+    before = datetime.now(UTC)
     path = tmp_path / "report.xml"
     path.write_text(f"<testsuites>{THREE_CASES}</testsuites>", encoding="utf-8")
 
     results = mod.parse_junit_xml(str(path))
 
     assert [r.name for r in results] == ["test_passed", "test_failed", "test_skipped"]
-    assert all(before <= r.timestamp <= datetime.now(timezone.utc) for r in results)
+    assert all(before <= r.timestamp <= datetime.now(UTC) for r in results)
 
 
 def test_parse_junit_xml_without_suite_timestamp_uses_upload_time(mod, tmp_path):
-    before = datetime.now(timezone.utc)
+    before = datetime.now(UTC)
 
     results = mod.parse_junit_xml(write_junit(tmp_path, THREE_CASES))
 
-    assert all(before <= r.timestamp <= datetime.now(timezone.utc) for r in results)
+    assert all(before <= r.timestamp <= datetime.now(UTC) for r in results)
 
 
 def test_build_metric_data_uses_test_timestamps_and_earliest_for_suite(mod, pr_ctx):

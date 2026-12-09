@@ -13,7 +13,7 @@ from __future__ import annotations
 
 import argparse
 import sys
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from pathlib import Path
 from typing import Any
 
@@ -32,7 +32,7 @@ MAX_METRICS_EXCEEDED = "MaxMetricsExceeded"
 def count_series(cloudwatch: Any, spec: generate.DashboardSpec, term: str) -> tuple[int, bool]:
     """Series returned by the partition's TestFailed SEARCH and whether CloudWatch reported the cap was exceeded."""
     expression = generate.search(generate.SCHEMA_PER_TEST, "TestFailed", spec.sdk, "SampleCount", generate.MONTH, term)
-    end = datetime.now(timezone.utc)
+    end = datetime.now(UTC)
     request: dict[str, Any] = {
         "MetricDataQueries": [{"Id": "q", "Expression": expression, "Period": generate.MONTH, "ReturnData": True}],
         "StartTime": end - LOOKBACK,
