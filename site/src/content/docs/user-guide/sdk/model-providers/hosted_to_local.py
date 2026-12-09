@@ -1,3 +1,4 @@
+# --8<-- [start:hosted_to_local]
 import argparse
 import asyncio
 import os
@@ -41,7 +42,7 @@ async def main(provider: str) -> None:
         model = OpenAIModel(model_id=os.environ.get("OPENAI_MODEL_ID", "gpt-4o-mini"))
     else:
         model = OllamaModel(
-            host="http://127.0.0.1:11434",
+            host=os.environ.get("OLLAMA_HOST", "http://127.0.0.1:11434"),
             model_id=os.environ.get("OLLAMA_MODEL_ID", "gemma4:e2b-it-bf16"),
         )
 
@@ -49,7 +50,9 @@ async def main(provider: str) -> None:
     agent = Agent(model=model, tools=[lookup_order], callback_handler=None)
     result = None
     deltas = 0
-    async for event in agent.stream_async(PROMPT, structured_output_model=OrderStatus, limits={"turns": 6}):
+    async for event in agent.stream_async(
+        PROMPT, structured_output_model=OrderStatus, limits={"turns": 6}
+    ):
         if event.get("data"):
             print("Streamed text", flush=True)
             deltas += 1
@@ -60,17 +63,19 @@ async def main(provider: str) -> None:
             result = event["result"]
 
     if result is None or not deltas:
-        raise RuntimeError("Expected a final result and at least one streamed text or tool-input event.")
+        raise RuntimeError("Expected a final result and a streamed text or tool event.")
     calls = result.metrics.tool_metrics.get("lookup_order")
     if calls is None or calls.success_count == 0:
         raise RuntimeError("The model did not successfully call lookup_order.")
     order = result.structured_output
-    if not isinstance(order, OrderStatus) or order != OrderStatus(order_id="A-104", status="shipped"):
+    expected = OrderStatus(order_id="A-104", status="shipped")
+    if not isinstance(order, OrderStatus) or order != expected:
         raise RuntimeError("The structured output did not match the example order.")
     print(order.model_dump_json())
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="Look up the same order with a hosted or local model.")
+    parser = argparse.ArgumentParser(description="Check a fictional order's status.")
     parser.add_argument("provider", choices=["openai", "ollama"])
     asyncio.run(main(parser.parse_args().provider))
+# --8<-- [end:hosted_to_local]
