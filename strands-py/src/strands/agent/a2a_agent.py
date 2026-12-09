@@ -146,7 +146,7 @@ class A2AAgent(AgentBase):
 
         Yields:
             An async iterator that yields events. Each event is a dictionary:
-                - A2AStreamEvent: {"type": "a2a_stream", "event": <StreamResponse>}
+                - A2AStreamEvent: {"type": "a2a_stream", "event": StreamResponse}
                   where the StreamResponse carries exactly one of a task, message,
                   status_update, or artifact_update.
                 - AgentResultEvent: {"result": AgentResult} - always emitted last.
