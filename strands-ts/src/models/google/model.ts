@@ -367,6 +367,14 @@ export class GoogleModel extends Model<GoogleModelConfig> {
       Object.assign(config, this._config.params)
     }
 
+    // Abort the in-flight HTTP request when the caller cancels the stream. Runs after the params spread
+    // so an abortSignal configured in params is combined with the caller's signal, not replacing it.
+    if (options?.cancelSignal) {
+      config.abortSignal = config.abortSignal
+        ? AbortSignal.any([config.abortSignal, options.cancelSignal])
+        : options.cancelSignal
+    }
+
     // Gemini Developer API requires this flag when mixing function declarations with built-in tools.
     // Runs after params spread so a caller-supplied toolConfig is merged into, not overwritten.
     const needsServerSideFlag =
