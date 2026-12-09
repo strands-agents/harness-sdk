@@ -9,7 +9,7 @@
 import { z } from 'zod'
 import { tool } from '../tools/tool-factory.js'
 import { searchContent } from '../vended-plugins/context-offloader/search.js'
-import { DocumentBlock, ImageBlock, VideoBlock } from '../types/media.js'
+import { AudioBlock, DocumentBlock, ImageBlock, VideoBlock } from '../types/media.js'
 import { CitationsBlock } from '../types/citations.js'
 import {
   contentBlockFromData,
@@ -95,6 +95,9 @@ export function createRetrievalTool(archive: Archive, maxResultTokens?: number):
       }
       if (entries.some(isOffloaded)) {
         throw new Error(`original content for reference ${reference} is no longer available — do not retry.`)
+      }
+      if (entries.some((entry) => entry instanceof AudioBlock)) {
+        throw new Error(`content for reference ${reference} is audio, which a tool result cannot carry`)
       }
       if (!input.pattern && !input.line_range) return fullContent(entries, maxChars)
       return searchEntries(entries, input, maxChars)
