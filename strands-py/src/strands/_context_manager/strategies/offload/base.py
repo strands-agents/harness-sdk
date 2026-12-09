@@ -15,6 +15,7 @@ from ....types.offload import OffloadMethod
 from ....types.tools import ToolResult, ToolResultContent
 from ...message_trimming import collect_removable_with_pair, remove_messages, repair_alternation
 from ...placeholder import (
+    REMOVED_MESSAGES,
     carried_tokens,
     format_elided,
     is_offloaded,
@@ -366,7 +367,7 @@ class EmergencyTruncateStrategy:
     It recomputes utilization once every user-configured strategy has run, and is appended internally by the
     ContextManager rather than being part of the public API. Pins are ignored so an all-pinned overflow is still
     recoverable, but the user message that opened the current turn is kept, so the agent does not go on to answer an
-    earlier request.
+    earlier request. Summaries of earlier messages are dropped only when nothing else can be.
     """
 
     name = "offload:emergency-truncate"
@@ -393,7 +394,9 @@ class EmergencyTruncateStrategy:
                 return False
 
         opener = current_turn_opener(messages)
-        if await self._truncate(context, opener):
+        if await self._truncate(context, opener, keep_summaries=True):
+            return True
+        if await self._truncate(context, opener, keep_summaries=False):
             return True
         if context.overflow and opener is not None:
             logger.warning(
@@ -402,8 +405,11 @@ class EmergencyTruncateStrategy:
             )
         return False
 
-    async def _truncate(self, context: ContextState, opener: int | None) -> bool:
-        """Elide the oldest fifth of the messages, keeping message 0, the ``opener`` and the last message."""
+    async def _truncate(self, context: ContextState, opener: int | None, keep_summaries: bool) -> bool:
+        """Elide the oldest fifth of the messages, keeping message 0, the ``opener`` and the last message.
+
+        With ``keep_summaries``, a message holding a summary of earlier messages is kept too, with its tool partner.
+        """
         messages = context.messages
         remove_count = max(1, int(len(messages[1:]) * _EMERGENCY_REMOVAL_RATIO))
         # With an opener kept, a message of only placeholders would come back as a fresh marker, so it is skipped.
@@ -413,6 +419,7 @@ class EmergencyTruncateStrategy:
             if index > 0
             and index != opener
             and not _pairs_with_opener(messages, index, opener)
+            and not (keep_summaries and _pairs_with_summary(messages, index))
             and (opener is None or not all(is_offloaded(block) for block in message["content"]))
         ]
         if len(removable) <= remove_count:
@@ -442,6 +449,21 @@ def _pairs_with_opener(messages: Messages, index: int, opener: int | None) -> bo
     """
     return opener is not None and any(
         partner is messages[opener] for partner in collect_removable_with_pair(messages, index)
+    )
+
+
+_MESSAGES_SUMMARY_PREFIX = f"[Summarized: {REMOVED_MESSAGES}"
+
+
+def _pairs_with_summary(messages: Messages, index: int) -> bool:
+    """Whether the message at ``index``, or the tool partner removed with it, holds a summary of earlier messages.
+
+    That is a provider's summary block or a message-level summary placeholder; a summarized block is not one.
+    """
+    return any(
+        "summary" in block or (is_offloaded(block) and block["text"].startswith(_MESSAGES_SUMMARY_PREFIX))
+        for partner in collect_removable_with_pair(messages, index)
+        for block in partner["content"]
     )
 
 

@@ -1,7 +1,13 @@
 import { describe, it, expect, vi } from 'vitest'
 import { Offload } from '../offload/index.js'
 import { EmergencyTruncateStrategy } from '../offload/base.js'
-import { formatDroppedMessages, formatElided, offloadPlaceholder } from '../../placeholder.js'
+import {
+  formatDroppedMessages,
+  formatElided,
+  formatSummarized,
+  offloadPlaceholder,
+  REMOVED_MESSAGES,
+} from '../../placeholder.js'
 import { parseCondition, ResolvedConditions } from '../offload/conditions.js'
 import type { OffloadConditions, Percent } from '../offload/conditions.js'
 import { OffloadTargetMatcher } from '../offload/target.js'
@@ -19,7 +25,7 @@ import {
 } from '../../../types/messages.js'
 import { ImageBlock } from '../../../types/media.js'
 import { logger } from '../../../logging/logger.js'
-import type { Role } from '../../../types/messages.js'
+import type { ContentBlock, Role } from '../../../types/messages.js'
 import { createMockAgent } from '../../../__fixtures__/agent-helpers.js'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
 import type { Agent } from '../../../agent/agent.js'
@@ -1037,6 +1043,60 @@ describe('EmergencyTruncateStrategy', () => {
       ['assistant', ['a2', '[... earlier messages elided, ~2 tokens ...]']],
       ['user', ['u3']],
     ])
+  })
+
+  function summary(provider: boolean): ContentBlock {
+    if (provider) return new SummaryBlock({ provider: 'anthropic', text: 'the user is Ada' })
+    return offloadPlaceholder('summarize', formatSummarized(REMOVED_MESSAGES, 900, 'the user is Ada'), undefined, 900)
+  }
+
+  /** One turn of tool calls whose first tool use shares its message with `block`, as a marker joins one. */
+  function summaryToolLoop(block: ContentBlock, calls: number): Message[] {
+    const messages = [text('user', 'task')]
+    for (let index = 0; index < calls; index++) {
+      const [toolUse, toolResult] = toolCall('read', `tu-${index}`, 'x')
+      messages.push(index === 0 ? toolUse.with({ content: [block, ...toolUse.content] }) : toolUse, toolResult)
+    }
+    return messages
+  }
+
+  const holds = (messages: Message[], block: ContentBlock): boolean =>
+    messages.some((message) => message.content.includes(block))
+
+  it.each([
+    ['client-side', false],
+    ['server-side', true],
+  ])('keeps a %s summary of earlier messages', async (_name, provider) => {
+    // The summary is the oldest message after message 0, and the only record of what it summarized.
+    const block = summary(provider)
+    const messages = [
+      text('user', 'task'),
+      new Message({ role: 'assistant', content: [new TextBlock('a0'), block] }),
+      ...conversation(8).slice(1),
+      text('user', 'now'),
+    ]
+    expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
+    expect(messages.length).toBeLessThan(19)
+    expect(holds(messages, block)).toBe(true)
+  })
+
+  it('keeps the tool result paired with a summary', async () => {
+    // Removing the result would take its tool use, and the summary beside it, along with it.
+    const block = summary(false)
+    const messages = summaryToolLoop(block, 6)
+    const toolResult = messages[2]
+    expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
+    expect(messages.length).toBeLessThan(13)
+    expect(messages[1]!.content[0]).toBe(block)
+    expect(messages[2]).toBe(toolResult)
+  })
+
+  it('drops a summary when nothing else can go', async () => {
+    // The final tool pair is never removed, so the summary goes rather than the overflow being unrecoverable.
+    const block = summary(false)
+    const messages = summaryToolLoop(block, 2)
+    expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
+    expect(holds(messages, block)).toBe(false)
   })
 })
 

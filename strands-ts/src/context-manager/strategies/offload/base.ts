@@ -11,14 +11,21 @@ import { logger } from '../../../logging/logger.js'
 import { warnOnce } from '../../../logging/warn-once.js'
 import { MessageAddedEvent } from '../../../hooks/events.js'
 import { ModelProxy } from '../../../models/model-proxy.js'
-import { InjectedBlock, Message, TextBlock, type OffloadMethod, ToolResultBlock } from '../../../types/messages.js'
+import {
+  InjectedBlock,
+  Message,
+  SummaryBlock,
+  TextBlock,
+  type OffloadMethod,
+  ToolResultBlock,
+} from '../../../types/messages.js'
 import type { ContentBlock, OffloadedBlock } from '../../../types/messages.js'
 import type { InvocationContext } from '../../../agent/invocation-context.js'
 import type { LocalAgent } from '../../../types/agent.js'
 import type { ContextStrategy, ContextState } from '../../types.js'
 import type { Archive } from '../../archive.js'
 import { RETRIEVAL_TOOL_NAME } from '../../retrieval-tool.js'
-import { carriedTokens, formatElided, isOffloaded, offloadPlaceholder } from '../../placeholder.js'
+import { carriedTokens, formatElided, isOffloaded, offloadPlaceholder, REMOVED_MESSAGES } from '../../placeholder.js'
 import { collectRemovableWithPair, placeholderFor, removeMessages, repairAlternation } from '../../message-trimming.js'
 import { holdsToolReference } from '../../../models/tool-references.js'
 import { isPinned } from '../../../conversation-manager/compression/pin-message.js'
@@ -284,7 +291,8 @@ const EMERGENCY_REMOVAL_RATIO = 0.2
  * when the context window is still overflowing after all user-configured strategies have run.
  * Appended internally by ContextManager — not part of the public builder API.
  * Pins are ignored so an all-pinned overflow is still recoverable, but message 0 and the user
- * message that opened the current turn are kept.
+ * message that opened the current turn are kept. Summaries of earlier messages are dropped only when
+ * nothing else can be.
  *
  * TODO: add a ContextManagerConfig flag to disable this for users who want full control.
  *
@@ -305,15 +313,19 @@ export class EmergencyTruncateStrategy implements ContextStrategy {
     }
 
     const opener = currentTurnOpener(messages)
-    if (await this._truncate(context, opener)) return true
+    if (await this._truncate(context, opener, true)) return true
+    if (await this._truncate(context, opener, false)) return true
     if (context.overflow && opener !== undefined) {
       logger.warn(`openerIndex=<${opener}> | cannot reduce context without removing the current request, keeping it`)
     }
     return false
   }
 
-  /** Elides the oldest fifth of the messages, keeping message 0, the `opener` and the last message. */
-  private async _truncate(context: ContextState, opener: number | undefined): Promise<boolean> {
+  /**
+   * Elides the oldest fifth of the messages, keeping message 0, the `opener` and the last message.
+   * With `keepSummaries`, a message holding a summary of earlier messages is kept too, with its tool partner.
+   */
+  private async _truncate(context: ContextState, opener: number | undefined, keepSummaries: boolean): Promise<boolean> {
     const { messages, agent } = context
     let removeCount = Math.max(1, Math.floor((messages.length - 1) * EMERGENCY_REMOVAL_RATIO))
     // With an opener kept, a message of only placeholders would come back as a fresh marker, so it is skipped.
@@ -322,6 +334,7 @@ export class EmergencyTruncateStrategy implements ContextStrategy {
         index > 0 &&
         index !== opener &&
         !pairsWithOpener(messages, index, opener) &&
+        !(keepSummaries && pairsWithSummary(messages, index)) &&
         (opener === undefined || !message.content.every(isOffloaded))
     )
     if (removable.length <= removeCount) return false
@@ -334,6 +347,20 @@ export class EmergencyTruncateStrategy implements ContextStrategy {
     repairAlternation(messages)
     return true
   }
+}
+
+const MESSAGES_SUMMARY_PREFIX = `[Summarized: ${REMOVED_MESSAGES}`
+
+/**
+ * Whether the message at `index`, or the tool partner removed with it, holds a summary of earlier messages.
+ * That is a provider's summary block or a message-level summary placeholder; a summarized block is not one.
+ */
+function pairsWithSummary(messages: Message[], index: number): boolean {
+  return collectRemovableWithPair(messages, index).some((partner) =>
+    partner.content.some(
+      (block) => block instanceof SummaryBlock || (isOffloaded(block) && block.text.startsWith(MESSAGES_SUMMARY_PREFIX))
+    )
+  )
 }
 
 /**
