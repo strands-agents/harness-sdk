@@ -117,7 +117,7 @@ import { CancelledError, CheckpointError, StructuredOutputError } from '../error
 import { DefaultModelRetryStrategy } from '../retry/default-model-retry-strategy.js'
 import type { RetryStrategy } from '../retry/retry-strategy.js'
 import { warnOnDuplicateRetryStrategyTypes } from '../retry/retry-strategy.js'
-import { InterruptError, InterruptState } from '../interrupt.js'
+import { InterruptError, InterruptState, type Interrupt } from '../interrupt.js'
 import { discardInterruptedTurn } from '../multiagent/agent-tool-streamer.js'
 import { Checkpoint, type CheckpointPosition, type CheckpointResumeContent } from '../experimental/checkpoint.js'
 import { isInterruptResponseContent, type InterruptResponseContent } from '../types/interrupt.js'
@@ -1528,7 +1528,10 @@ export class Agent implements LocalAgent, InvokableAgent {
     continuationEvent?: AfterInvocationEvent
   ): AsyncGenerator<AgentStreamEvent, AgentResult, undefined> {
     // Snapshot so a gate that re-reads its response after next() still resolves even if a tool cycle called deactivate().
-    const interruptsSnapshot = { ...this._interruptState.interrupts }
+    const interruptsSnapshot: Record<string, Interrupt> = Object.assign(
+      Object.create(null),
+      this._interruptState.interrupts
+    )
     const context: AgentStreamContext = {
       agent: this,
       args,
@@ -2836,6 +2839,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           ...(ctx.systemPrompt !== undefined && { systemPrompt: ctx.systemPrompt }),
         })
 
+        let gen: AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> | undefined
         let modelSpanEnded = false
         try {
           // Wrap the snapshot into a StateStore for the model provider, which expects
@@ -2853,17 +2857,18 @@ export class Agent implements LocalAgent, InvokableAgent {
             ...(ctx.structuredOutputSchema && { structuredOutputSchema: ctx.structuredOutputSchema }),
             ...(ctx.deferredTools?.size ? { deferredTools: ctx.deferredTools } : {}),
           }
-          const gen = self._streamFromModel(
+          const modelGen = self._streamFromModel(
             ctx.model,
             ctx.messages as Message[],
             streamOptions,
             ctx.invocationState,
             invocationContext
           )
-          let iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
+          gen = modelGen
+          let iterResult = await self._tracer.withSpanContext(modelSpan, () => modelGen.next())
           while (!iterResult.done) {
             yield iterResult.value
-            iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
+            iterResult = await self._tracer.withSpanContext(modelSpan, () => modelGen.next())
           }
 
           invokedModelRef.finished = iterResult.value.metadata
@@ -2883,6 +2888,9 @@ export class Agent implements LocalAgent, InvokableAgent {
           modelSpanEnded = true
           throw error
         } finally {
+          // A consumer break arrives as .return() mid-yield; without closing the model
+          // generator here its HTTP stream keeps running to completion.
+          await Promise.allSettled([gen?.return(undefined as never)])
           // A consumer break closes this generator via .return(): finally runs but catch does not,
           // so neither end call above fires and the span would stay open.
           if (!modelSpanEnded) {
@@ -2964,6 +2972,10 @@ export class Agent implements LocalAgent, InvokableAgent {
       // Preserve the Agent cancellation contract when the shared signal fired.
       this._throwIfCancelled()
       throw error
+    } finally {
+      // A consumer break arrives as .return() mid-yield; without closing the model
+      // generator here its HTTP stream keeps running to completion.
+      await Promise.allSettled([streamGenerator.return(undefined as never)])
     }
   }
 
