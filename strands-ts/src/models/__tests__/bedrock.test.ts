@@ -1895,6 +1895,19 @@ describe('BedrockModel', () => {
         await expect(collectIterator(provider.stream(messages))).rejects.toThrow(expected)
       })
 
+      it('preserves the Bedrock error as the cause of ContextWindowOverflowError', async () => {
+        const cause = new ValidationException({ message: 'Input is too long for requested model', $metadata: {} })
+        mockBedrockClientImplementation({ send: vi.fn().mockRejectedValue(cause) })
+
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        const error = await collectIterator(provider.stream(messages)).catch((error: unknown) => error)
+
+        expect(error).toBeInstanceOf(ContextWindowOverflowError)
+        expect((error as Error).cause).toBe(cause)
+      })
+
       it('throws for a reasoning block with no text, signature, or redacted content', async () => {
         const provider = new BedrockModel()
         const messages = [
