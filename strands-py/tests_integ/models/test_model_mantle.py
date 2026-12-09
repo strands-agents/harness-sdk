@@ -57,6 +57,7 @@ def test_agent_invoke(model):
     "after HTTP 200 and so is not retried by the OpenAI client or the agent.",
     retry_on=["The server had an error while processing your request"],
 )
+@pytest.mark.timeout(240)
 def test_responses_context_overflow_recovers(model):
     """Agent context management recovers from a live Mantle Responses overflow."""
     messages = [

@@ -81,8 +81,8 @@ def weather():
     return Weather(time="12:00", weather="sunny")
 
 
-# The Mistral API sometimes leaves a request open with no response.
-@pytest.mark.flaky(reruns=2, reruns_delay=5)
+# The Mistral API sometimes leaves a request open with no response. Rerun only on a timeout.
+@pytest.mark.flaky(reruns=2, reruns_delay=5, only_rerun=["ReadTimeout", "from pytest-timeout"])
 def test_agent_invoke(agent):
     result = agent("What is the time and weather in New York?")
     text = result.message["content"][0]["text"].lower()
