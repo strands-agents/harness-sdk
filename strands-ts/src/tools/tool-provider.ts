@@ -15,12 +15,13 @@ export abstract class ToolProvider {
   abstract loadTools(): Promise<Tool[]>
 
   /**
-   * Adds a consumer of this provider. May be called again with the same identifier (for example when
-   * agent initialization is retried after a failure), so track consumers as a set.
+   * Adds a consumer of this provider. May be async: the agent awaits it before calling {@link loadTools}. May be
+   * called again with the same identifier (for example when agent initialization is retried after a failure), so
+   * track consumers as a set.
    *
    * @param consumerId - Unique identifier for the consumer
    */
-  abstract addConsumer(consumerId: string): void
+  abstract addConsumer(consumerId: string): void | Promise<void>
 
   /**
    * Removes a consumer of this provider. Must be idempotent: repeated calls with the same

@@ -583,6 +583,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _mcpClients: McpClient[]
   private readonly _toolProviders: ToolProvider[]
   private readonly _consumerId = globalThis.crypto.randomUUID()
+  private readonly _consumedProviders = new Set<ToolProvider>()
   private _initialized: boolean
   private _isInvoking: boolean = false
   private _abortController = new AbortController()
@@ -957,7 +958,8 @@ export class Agent implements LocalAgent, InvokableAgent {
     }
 
     for (const provider of this._toolProviders) {
-      provider.addConsumer(this._consumerId)
+      this._consumedProviders.add(provider)
+      await provider.addConsumer(this._consumerId)
       this._toolRegistry.add(await provider.loadTools())
     }
 
@@ -1313,11 +1315,20 @@ export class Agent implements LocalAgent, InvokableAgent {
    * ```
    */
   async shutdown(): Promise<void> {
-    const removals = await Promise.allSettled(
-      this._toolProviders.map(async (provider) => provider.removeConsumer(this._consumerId))
-    )
-    await this.memoryManager?.flush()
-    const failed = removals.find((removal) => removal.status === 'rejected')
+    const providers = [...this._consumedProviders]
+    this._consumedProviders.clear()
+    const removals = providers.map(async (provider) => {
+      try {
+        await provider.removeConsumer(this._consumerId)
+      } catch (error) {
+        logger.warn(
+          `provider=<${provider.constructor.name}>, error=<${error}> | failed to remove tool provider consumer`
+        )
+        throw error
+      }
+    })
+    const results = await Promise.allSettled([...removals, this.memoryManager?.flush()])
+    const failed = results.find((result) => result.status === 'rejected')
     if (failed) throw failed.reason
   }
 
