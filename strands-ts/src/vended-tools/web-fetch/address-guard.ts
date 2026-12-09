@@ -11,8 +11,7 @@ const NON_PUBLIC_NETWORKS = [
   '192.168.0.0/16', // private
   '224.0.0.0/4', // multicast
   '240.0.0.0/4', // reserved, broadcast
-  '::/128', // unspecified
-  '::1/128', // loopback
+  '::/96', // unspecified, loopback, IPv4-compatible (deprecated)
   'fc00::/7', // unique local
   'fe80::/10', // link-local
   'fec0::/10', // site-local (deprecated)
@@ -54,8 +53,14 @@ async function _loadGuard(): Promise<{ lookup: Lookup; nonPublic: BlockList }> {
         nonPublic.addSubnet(address!, Number(prefix), 'ipv6')
       } else {
         nonPublic.addSubnet(address!, Number(prefix), 'ipv4')
-        // The well-known NAT64 prefix carries an IPv4 address in its low 32 bits.
+        // The well-known NAT64 prefix carries an IPv4 address in its low 32 bits, 6to4 in bits 16-47.
         nonPublic.addSubnet(`64:ff9b::${address}`, 96 + Number(prefix), 'ipv6')
+        const [a, b, c, d] = address!.split('.').map(Number) as [number, number, number, number]
+        nonPublic.addSubnet(
+          `2002:${((a << 8) | b).toString(16)}:${((c << 8) | d).toString(16)}::`,
+          16 + Number(prefix),
+          'ipv6'
+        )
       }
     }
     return { lookup, nonPublic }
@@ -64,11 +69,11 @@ async function _loadGuard(): Promise<{ lookup: Lookup; nonPublic: BlockList }> {
   }
 }
 
-// The specifier is a variable so browser bundlers do not resolve it. Bundlers for Node.js cannot
-// resolve it either, so a failed import falls back to `process.getBuiltinModule`.
+// The specifier is a variable so browser bundlers leave it alone, and webpack is told to. Another
+// Node.js bundler may still break the import, so a failed import falls back to `getBuiltinModule`.
 async function _builtin<T>(id: string): Promise<T> {
   try {
-    return await import(/* @vite-ignore */ id)
+    return await import(/* webpackIgnore: true */ /* @vite-ignore */ id)
   } catch (error) {
     const module = globalThis.process?.getBuiltinModule?.(id)
     if (!module) throw error

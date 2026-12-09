@@ -42,9 +42,11 @@ describe('webFetch against a loopback server', () => {
   it.each(['127.0.0.1', 'localhost', '[::1]', '0.0.0.0', '2130706433', '[::ffff:127.0.0.1]'])(
     'refuses http://%s without sending a request',
     async (host) => {
-      await expect(makeWebFetch({ mode: 'markdown' }).invoke({ url: `http://${host}:${port}/secret` })).rejects.toThrow(
-        /fetch refused/
-      )
+      await expect(
+        makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke({
+          url: `http://${host}:${port}/secret`,
+        })
+      ).rejects.toThrow(/fetch refused/)
       expect(requests).toStrictEqual([])
     }
   )
@@ -54,7 +56,9 @@ describe('webFetch against a loopback server', () => {
     vi.mocked(addressGuard.isPublicHost).mockResolvedValueOnce(true)
 
     await expect(
-      makeWebFetch({ mode: 'markdown' }).invoke({ url: `http://127.0.0.1:${port}/redirect` })
+      makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke({
+        url: `http://127.0.0.1:${port}/redirect`,
+      })
     ).rejects.toThrow(`url=<http://127.0.0.1:${port}/secret> | fetch refused`)
     expect(requests).toStrictEqual(['/redirect'])
   })
@@ -62,17 +66,23 @@ describe('webFetch against a loopback server', () => {
   it('follows a redirect whose Location is raw UTF-8 to the same URL fetch would', async () => {
     vi.mocked(addressGuard.isPublicHost).mockResolvedValue(true)
 
-    await makeWebFetch({ mode: 'markdown' }).invoke({ url: `http://127.0.0.1:${port}/utf8-redirect` })
+    await makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke({
+      url: `http://127.0.0.1:${port}/utf8-redirect`,
+    })
 
     expect(requests).toStrictEqual(['/utf8-redirect', '/caf%C3%A9'])
   })
 
-  it('fetches a loopback URL through a redirect when allowPrivateAddresses is set', async () => {
-    const result = await makeWebFetch({ mode: 'markdown', allowPrivateAddresses: true }).invoke({
-      url: `http://127.0.0.1:${port}/redirect`,
-    })
+  it.each([{}, { allowPrivateAddresses: true }])(
+    'fetches a loopback URL through a redirect with %o',
+    async (options) => {
+      const result = await makeWebFetch({ mode: 'markdown', ...options }).invoke({
+        url: `http://127.0.0.1:${port}/redirect`,
+      })
 
-    expect(result).toBe('secret')
-    expect(requests).toStrictEqual(['/redirect', '/secret'])
-  })
+      expect(result).toBe('secret')
+      expect(requests).toStrictEqual(['/redirect', '/secret'])
+      expect(addressGuard.isPublicHost).not.toHaveBeenCalled()
+    }
+  )
 })

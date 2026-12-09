@@ -245,7 +245,7 @@ class TestWebFetchToolCall:
 
 
 class TestNonPublicAddresses:
-    """Hosts that are, or resolve to, non-public addresses are refused unless allowed."""
+    """Hosts that are, or resolve to, non-public addresses are refused with allow_private_addresses=False."""
 
     @staticmethod
     def _recording_client(requests: list[str], redirects: dict[str, str] | None = None, **kwargs) -> httpx.AsyncClient:
@@ -284,6 +284,11 @@ class TestNonPublicAddresses:
             ("fec0::1", False),
             ("ff02::1", False),
             ("64:ff9b::a00:5", False),
+            ("::a00:5", False),
+            ("::808:808", False),
+            ("2002:a00:5::1", False),
+            ("2002:a9fe:a9fe::", False),
+            ("2002:808:808::1", True),
             ("64:ff9b::a9fe:a9fe", False),
             ("64:ff9b:1::808:808", False),
             ("8.8.8.8", True),
@@ -321,29 +326,37 @@ class TestNonPublicAddresses:
     @pytest.mark.asyncio
     async def test_refuses_literal_address_without_sending_a_request(self, url):
         requests: list[str] = []
-        tool = make_web_fetch(client=self._recording_client(requests), mode="markdown")
+        tool = make_web_fetch(client=self._recording_client(requests), mode="markdown", allow_private_addresses=False)
 
         with pytest.raises(WebFetchError, match="^Fetch refused"):
             await tool(url=url)
         assert requests == []
 
     @pytest.mark.asyncio
-    async def test_refusal_message_names_the_host_and_the_opt_in(self):
-        tool = make_web_fetch(client=self._recording_client([]), mode="markdown")
+    async def test_refusal_message_names_the_host_and_the_option(self):
+        tool = make_web_fetch(client=self._recording_client([]), mode="markdown", allow_private_addresses=False)
 
         with pytest.raises(WebFetchError) as error:
             await tool(url="http://127.0.0.1:8080/")
         assert str(error.value) == (
             "Fetch refused: '127.0.0.1' is or resolves to a loopback, link-local, private, or other non-public "
-            "address. Set allow_private_addresses=True on make_web_fetch to allow it."
+            "address (allow_private_addresses=False)."
         )
+
+    @pytest.mark.asyncio
+    async def test_unsupported_scheme_message_leaves_out_credentials(self):
+        tool = make_web_fetch(client=self._recording_client([]), mode="markdown", allow_private_addresses=False)
+
+        with pytest.raises(WebFetchError) as error:
+            await tool(url="ftp://user:secret@example.com/file")
+        assert str(error.value) == "Fetch failed: only http and https URLs are supported: 'ftp://example.com/file'"
 
     @pytest.mark.parametrize("addresses", [["10.0.0.5"], ["::1"], ["93.184.216.34", "169.254.169.254"]])
     @pytest.mark.asyncio
     async def test_refuses_hostname_resolving_to_a_non_public_address(self, dns, addresses):
         dns["internal.example"] = addresses
         requests: list[str] = []
-        tool = make_web_fetch(client=self._recording_client(requests), mode="markdown")
+        tool = make_web_fetch(client=self._recording_client(requests), mode="markdown", allow_private_addresses=False)
 
         with pytest.raises(WebFetchError, match="^Fetch refused: 'internal.example'"):
             await tool(url="https://internal.example/")
@@ -353,13 +366,14 @@ class TestNonPublicAddresses:
     async def test_refuses_hostname_that_does_not_resolve(self, dns):
         dns["unknown.example"] = []
         requests: list[str] = []
-        tool = make_web_fetch(client=self._recording_client(requests), mode="markdown")
+        tool = make_web_fetch(client=self._recording_client(requests), mode="markdown", allow_private_addresses=False)
 
-        with pytest.raises(
-            WebFetchError,
-            match="^Fetch failed: could not resolve host 'unknown.example'.*allow_private_addresses=True",
-        ):
+        with pytest.raises(WebFetchError) as error:
             await tool(url="https://unknown.example/")
+        assert str(error.value) == (
+            "Fetch failed: could not resolve host 'unknown.example' to check its address "
+            "(allow_private_addresses=False)."
+        )
         assert requests == []
 
     @pytest.mark.asyncio
@@ -369,7 +383,9 @@ class TestNonPublicAddresses:
         client = self._recording_client(requests, redirects, follow_redirects=True)
 
         with pytest.raises(WebFetchError, match="^Fetch refused: '127.0.0.1'"):
-            await make_web_fetch(client=client, mode="markdown")(url="https://example.com/")
+            await make_web_fetch(client=client, mode="markdown", allow_private_addresses=False)(
+                url="https://example.com/"
+            )
         assert requests == ["https://example.com/"]
 
     @pytest.mark.asyncio
@@ -380,7 +396,9 @@ class TestNonPublicAddresses:
         client = self._recording_client(requests, redirects, follow_redirects=True)
 
         with pytest.raises(WebFetchError, match="^Fetch refused: 'internal.example'"):
-            await make_web_fetch(client=client, mode="markdown")(url="https://example.com/")
+            await make_web_fetch(client=client, mode="markdown", allow_private_addresses=False)(
+                url="https://example.com/"
+            )
         assert requests == ["https://example.com/", "https://example.com/hop"]
 
     @pytest.mark.asyncio
@@ -389,7 +407,9 @@ class TestNonPublicAddresses:
         redirects = {"https://example.com/old": "/new"}
         client = self._recording_client(requests, redirects, follow_redirects=True)
 
-        tru_result = await make_web_fetch(client=client, mode="markdown")(url="https://example.com/old")
+        tru_result = await make_web_fetch(client=client, mode="markdown", allow_private_addresses=False)(
+            url="https://example.com/old"
+        )
 
         assert tru_result == "secret"
         assert requests == ["https://example.com/old", "https://example.com/new"]
@@ -414,7 +434,7 @@ class TestNonPublicAddresses:
             transport=httpx.MockTransport(handler), follow_redirects=True, auth=("user", "password")
         )
 
-        await make_web_fetch(client=client, mode="markdown")(url="https://example.com/")
+        await make_web_fetch(client=client, mode="markdown", allow_private_addresses=False)(url="https://example.com/")
 
         assert authorization == {
             "https://example.com/": "Basic dXNlcjpwYXNzd29yZA==",
@@ -435,7 +455,7 @@ class TestNonPublicAddresses:
 
         client = httpx.AsyncClient(transport=httpx.MockTransport(handler), follow_redirects=True)
 
-        await make_web_fetch(client=client, mode="markdown")(url="https://example.com/")
+        await make_web_fetch(client=client, mode="markdown", allow_private_addresses=False)(url="https://example.com/")
 
         assert authorization == {"example.com": None, "other.example": None}
 
@@ -450,7 +470,9 @@ class TestNonPublicAddresses:
         client = self._recording_client(requests, timeout=0.05)
 
         with pytest.raises(WebFetchError) as exc_info:
-            await make_web_fetch(client=client, mode="markdown")(url="https://user:password@example.com/")
+            await make_web_fetch(client=client, mode="markdown", allow_private_addresses=False)(
+                url="https://user:password@example.com/"
+            )
         assert str(exc_info.value) == "Fetch timed out: 'https://example.com/'"
         assert requests == []
 
@@ -468,7 +490,9 @@ class TestNonPublicAddresses:
             transport=httpx.MockTransport(handler), follow_redirects=True, auth=httpx.DigestAuth("user", "password")
         )
 
-        tru_result = await make_web_fetch(client=client, mode="markdown")(url="https://example.com/start")
+        tru_result = await make_web_fetch(client=client, mode="markdown", allow_private_addresses=False)(
+            url="https://example.com/start"
+        )
 
         assert tru_result == "protected page"
 
@@ -487,7 +511,7 @@ class TestNonPublicAddresses:
         redirects = {"https://example.com/": "https://example.com/next"}
         client = self._recording_client(requests, redirects)
 
-        await make_web_fetch(client=client, mode="markdown")(url="https://example.com/")
+        await make_web_fetch(client=client, mode="markdown", allow_private_addresses=False)(url="https://example.com/")
 
         assert requests == ["https://example.com/"]
 
@@ -498,16 +522,19 @@ class TestNonPublicAddresses:
         client = self._recording_client(requests, redirects, follow_redirects=True, max_redirects=3)
 
         with pytest.raises(WebFetchError, match="too many redirects"):
-            await make_web_fetch(client=client, mode="markdown")(url="https://example.com/loop")
+            await make_web_fetch(client=client, mode="markdown", allow_private_addresses=False)(
+                url="https://example.com/loop"
+            )
         assert len(requests) == 4
 
+    @pytest.mark.parametrize("options", [{}, {"allow_private_addresses": True}])
     @pytest.mark.asyncio
-    async def test_allow_private_addresses_fetches_through_a_redirect(self, dns):
-        dns["internal.example"] = ["10.0.0.5"]
+    async def test_private_addresses_are_fetched_without_a_host_check_by_default(self, dns, options):
+        dns["internal.example"] = []  # unresolvable, so a host check would refuse it
         requests: list[str] = []
         redirects = {"https://internal.example/": "http://127.0.0.1:8080/admin"}
         client = self._recording_client(requests, redirects, follow_redirects=True)
-        tool = make_web_fetch(client=client, mode="markdown", allow_private_addresses=True)
+        tool = make_web_fetch(client=client, mode="markdown", **options)
 
         tru_result = await tool(url="https://internal.example/")
 

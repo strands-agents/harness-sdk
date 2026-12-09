@@ -273,11 +273,13 @@ describe('webFetch tool', () => {
       vi.mocked(isPublicHost).mockResolvedValueOnce(false)
 
       await expect(
-        makeWebFetch({ mode: 'markdown' }).invoke({ url: 'http://169.254.169.254/latest' })
+        makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke({
+          url: 'http://169.254.169.254/latest',
+        })
       ).rejects.toMatchObject({
         message:
           'url=<http://169.254.169.254/latest> | fetch refused: host is or resolves to a loopback, link-local, ' +
-          'private, or other non-public address. Set allowPrivateAddresses: true on makeWebFetch to allow it.',
+          'private, or other non-public address (allowPrivateAddresses: false)',
       })
       expect(isPublicHost).toHaveBeenCalledWith('169.254.169.254')
       expect(globalThis.fetch).not.toHaveBeenCalled()
@@ -287,9 +289,10 @@ describe('webFetch tool', () => {
       mockFetch('secret')
       vi.mocked(isPublicHost).mockRejectedValueOnce(new Error('ENOTFOUND'))
 
-      await expect(makeWebFetch({ mode: 'markdown' }).invoke({ url: 'https://unknown.example/' })).rejects.toThrow(
-        'url=<https://unknown.example/> | fetch failed: could not check the host address: ENOTFOUND. ' +
-          'If a proxy resolves names for fetch, or the runtime is not Node.js, set allowPrivateAddresses: true on makeWebFetch.'
+      await expect(
+        makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke({ url: 'https://unknown.example/' })
+      ).rejects.toThrow(
+        'url=<https://unknown.example/> | fetch failed: could not check the host address (allowPrivateAddresses: false): ENOTFOUND'
       )
       expect(globalThis.fetch).not.toHaveBeenCalled()
     })
@@ -298,9 +301,9 @@ describe('webFetch tool', () => {
       globalThis.fetch = vi.fn().mockResolvedValueOnce(mockRedirect('http://127.0.0.1:8080/admin'))
       vi.mocked(isPublicHost).mockResolvedValueOnce(true).mockResolvedValueOnce(false)
 
-      await expect(makeWebFetch({ mode: 'markdown' }).invoke({ url: 'https://example.com/' })).rejects.toThrow(
-        'url=<http://127.0.0.1:8080/admin> | fetch refused'
-      )
+      await expect(
+        makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke({ url: 'https://example.com/' })
+      ).rejects.toThrow('url=<http://127.0.0.1:8080/admin> | fetch refused')
       expect(globalThis.fetch).toHaveBeenCalledTimes(1)
       expect(globalThis.fetch).toHaveBeenCalledWith(
         'https://example.com/',
@@ -311,9 +314,9 @@ describe('webFetch tool', () => {
     it('refuses a redirect to a non-http scheme', async () => {
       globalThis.fetch = vi.fn().mockResolvedValueOnce(mockRedirect('file:///etc/passwd'))
 
-      await expect(makeWebFetch({ mode: 'markdown' }).invoke({ url: 'https://example.com/' })).rejects.toThrow(
-        /only http and https/
-      )
+      await expect(
+        makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke({ url: 'https://example.com/' })
+      ).rejects.toThrow(/only http and https/)
     })
 
     it.each([301, 302, 303, 307, 308])(
@@ -322,7 +325,9 @@ describe('webFetch tool', () => {
         mockFetch('final page')
         vi.mocked(globalThis.fetch).mockResolvedValueOnce(mockRedirect('/moved', status) as Response)
 
-        const result = await makeWebFetch({ mode: 'markdown' }).invoke({ url: 'https://example.com/old' })
+        const result = await makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke({
+          url: 'https://example.com/old',
+        })
 
         expect(result).toBe('final page')
         expect(vi.mocked(globalThis.fetch).mock.calls.map(([target]) => target)).toStrictEqual([
@@ -336,9 +341,9 @@ describe('webFetch tool', () => {
     it('stops after too many redirects', async () => {
       globalThis.fetch = vi.fn().mockResolvedValue(mockRedirect('https://example.com/loop'))
 
-      await expect(makeWebFetch({ mode: 'markdown' }).invoke({ url: 'https://example.com/loop' })).rejects.toThrow(
-        /too many redirects/
-      )
+      await expect(
+        makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke({ url: 'https://example.com/loop' })
+      ).rejects.toThrow(/too many redirects/)
       expect(globalThis.fetch).toHaveBeenCalledTimes(21)
     })
 
@@ -347,7 +352,7 @@ describe('webFetch tool', () => {
       vi.mocked(isPublicHost).mockReturnValueOnce(new Promise(() => {}))
       const controller = new AbortController()
 
-      const result = makeWebFetch({ mode: 'markdown' }).invoke(
+      const result = makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke(
         { url: 'https://example.com/' },
         makeContext({ cancelSignal: controller.signal })
       )
@@ -363,7 +368,7 @@ describe('webFetch tool', () => {
       controller.abort()
 
       await expect(
-        makeWebFetch({ mode: 'markdown' }).invoke(
+        makeWebFetch({ mode: 'markdown', allowPrivateAddresses: false }).invoke(
           { url: 'https://unknown.example/' },
           makeContext({ cancelSignal: controller.signal })
         )
@@ -381,20 +386,23 @@ describe('webFetch tool', () => {
       expect(globalThis.fetch).not.toHaveBeenCalled()
     })
 
-    it('skips the check and lets fetch follow redirects when allowPrivateAddresses is set', async () => {
-      mockFetch('local page')
+    it.each([{}, { allowPrivateAddresses: true }])(
+      'skips the check and lets fetch follow redirects with %o',
+      async (options) => {
+        mockFetch('local page')
 
-      const result = await makeWebFetch({ mode: 'markdown', allowPrivateAddresses: true }).invoke({
-        url: 'http://127.0.0.1:8080/',
-      })
+        const result = await makeWebFetch({ mode: 'markdown', ...options }).invoke({
+          url: 'http://127.0.0.1:8080/',
+        })
 
-      expect(result).toBe('local page')
-      expect(isPublicHost).not.toHaveBeenCalled()
-      expect(globalThis.fetch).toHaveBeenCalledWith(
-        'http://127.0.0.1:8080/',
-        expect.objectContaining({ redirect: 'follow' })
-      )
-    })
+        expect(result).toBe('local page')
+        expect(isPublicHost).not.toHaveBeenCalled()
+        expect(globalThis.fetch).toHaveBeenCalledWith(
+          'http://127.0.0.1:8080/',
+          expect.objectContaining({ redirect: 'follow' })
+        )
+      }
+    )
   })
 
   describe('agentic mode', () => {

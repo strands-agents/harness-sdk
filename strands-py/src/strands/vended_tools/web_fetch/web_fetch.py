@@ -12,9 +12,9 @@ construction time:
 
 The tool delegates all networking to the ``httpx.AsyncClient`` instance
 provided by the operator, giving full control over transport configuration,
-caching, proxies, redirects, and connection pooling. Before each request,
-including each redirect hop, it resolves the host and refuses non-public
-addresses unless ``allow_private_addresses`` is set.
+caching, proxies, redirects, and connection pooling. With
+``allow_private_addresses=False``, it resolves the host before each request,
+including each redirect hop, and refuses non-public addresses.
 """
 
 from __future__ import annotations
@@ -66,7 +66,7 @@ def make_web_fetch(
     client: httpx.AsyncClient | None = None,
     model: Model | None = None,
     mode: Literal["markdown", "agentic"] = "agentic",
-    allow_private_addresses: bool = False,
+    allow_private_addresses: bool = True,
 ) -> DecoratedFunctionTool:
     """Create a web fetch tool.
 
@@ -89,9 +89,10 @@ def make_web_fetch(
             agent; ``WebFetchError`` if none is available.
         mode: Extraction mode. Defaults to ``agentic``.
         allow_private_addresses: Allow URLs whose host is, or resolves to, a loopback, link-local,
-            private, or otherwise non-public address. Defaults to ``False``: such a URL, a redirect
-            to one, and a host this process cannot resolve are refused with ``WebFetchError``. Set
-            it when a proxy or custom transport resolves names. The check does not stop DNS rebinding.
+            private, or otherwise non-public address. Defaults to ``True``. Set it to ``False`` for
+            agents that handle untrusted input or run in production: such a URL, a redirect to one,
+            and a host this process cannot resolve then raise ``WebFetchError``. The check does not
+            stop DNS rebinding.
 
     Returns:
         A decorated tool that fetches a URL and extracts content according to
@@ -277,7 +278,7 @@ async def _fetch_once(
 async def _send(client: httpx.AsyncClient, url: str, allow_private_addresses: bool) -> httpx.Response:
     """Send the GET, checking the target of every redirect hop unless private addresses are allowed."""
     request = client.build_request("GET", url, headers=_HEADERS)
-    # Only a literal ``True`` opts out, so a truthy string from untyped config keeps the check on.
+    # Anything but a literal ``True`` turns the check on, so a string from untyped config fails safe.
     if allow_private_addresses is True:
         return await client.send(request, stream=True)
 
@@ -313,13 +314,12 @@ async def _check_public(url: httpx.URL, timeout: float | None) -> None:
         raise WebFetchError(f"Fetch timed out: {shown!r}") from error
     except OSError as error:
         raise WebFetchError(
-            f"Fetch failed: could not resolve host {host!r} to check its address. If a proxy or custom transport "
-            "resolves names for the client, set allow_private_addresses=True on make_web_fetch."
+            f"Fetch failed: could not resolve host {host!r} to check its address (allow_private_addresses=False)."
         ) from error
     if not is_public:
         raise WebFetchError(
-            f"Fetch refused: {host!r} is or resolves to a loopback, link-local, private, or other non-public address. "
-            "Set allow_private_addresses=True on make_web_fetch to allow it."
+            f"Fetch refused: {host!r} is or resolves to a loopback, link-local, private, or other non-public address "
+            "(allow_private_addresses=False)."
         )
 
 

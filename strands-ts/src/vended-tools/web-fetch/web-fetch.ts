@@ -46,8 +46,8 @@ const webFetchAgenticInputSchema = z.object({
  */
 export function makeWebFetch(options: MakeWebFetchOptions = {}): ReturnType<typeof tool> {
   const { mode = 'agentic', model: analystModel } = options
-  // Only a literal `true` opts out, so a truthy string from untyped config keeps the check on.
-  const allowPrivateAddresses = options.allowPrivateAddresses === true
+  // Any value other than `true` (or omitted) turns the check on, so a string from untyped config fails safe.
+  const allowPrivateAddresses = (options.allowPrivateAddresses ?? true) === true
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   const maxContentChars = options.maxContentChars ?? DEFAULT_MAX_CONTENT_CHARS
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
@@ -249,15 +249,13 @@ async function _checkPublic(url: URL, signal: AbortSignal | null): Promise<void>
       throw new Error('Web fetch tool request cancelled', { cause: error })
     }
     throw new Error(
-      `url=<${url.href}> | fetch failed: could not check the host address: ${error instanceof Error ? error.message : String(error)}. ` +
-        'If a proxy resolves names for fetch, or the runtime is not Node.js, set allowPrivateAddresses: true on makeWebFetch.',
+      `url=<${url.href}> | fetch failed: could not check the host address (allowPrivateAddresses: false): ${error instanceof Error ? error.message : String(error)}`,
       { cause: error }
     )
   }
   if (!isPublic) {
     throw new Error(
-      `url=<${url.href}> | fetch refused: host is or resolves to a loopback, link-local, private, or other non-public address. ` +
-        'Set allowPrivateAddresses: true on makeWebFetch to allow it.'
+      `url=<${url.href}> | fetch refused: host is or resolves to a loopback, link-local, private, or other non-public address (allowPrivateAddresses: false)`
     )
   }
 }

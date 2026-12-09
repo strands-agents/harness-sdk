@@ -19,8 +19,7 @@ _NON_PUBLIC_NETWORKS = tuple(
         "192.168.0.0/16",  # private
         "224.0.0.0/4",  # multicast
         "240.0.0.0/4",  # reserved, broadcast
-        "::/128",  # unspecified
-        "::1/128",  # loopback
+        "::/96",  # unspecified, loopback, IPv4-compatible (deprecated)
         "fc00::/7",  # unique local
         "fe80::/10",  # link-local
         "fec0::/10",  # site-local (deprecated)
@@ -37,7 +36,7 @@ def is_public_address(address: str) -> bool:
     if ip in _NAT64:
         # The well-known NAT64 prefix carries an IPv4 address in its low 32 bits.
         ip = ipaddress.ip_address(int(ip) & 0xFFFFFFFF)
-    ip = getattr(ip, "ipv4_mapped", None) or ip
+    ip = getattr(ip, "ipv4_mapped", None) or getattr(ip, "sixtofour", None) or ip
     return not any(ip in network for network in _NON_PUBLIC_NETWORKS)
 
 
