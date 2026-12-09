@@ -1,7 +1,10 @@
 import asyncio
 import concurrent
+import copy
 import threading
 import unittest.mock
+from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -27,6 +30,7 @@ from strands.hooks import (
     MessageAddedEvent,
 )
 from strands.interrupt import Interrupt, PendingToolExecution, _InterruptState
+from strands.middleware.stages import InvokeModelStage
 from strands.telemetry.metrics import EventLoopMetrics, Trace
 from strands.telemetry.tracer import Tracer
 from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecutor
@@ -44,7 +48,12 @@ from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 @pytest.fixture
 def mock_sleep():
-    with patch.object(strands.event_loop._retry.asyncio, "sleep", new_callable=AsyncMock) as mock:
+    mock = AsyncMock()
+
+    async def wait_for_retry_delay(delay, _cancel_signal):
+        await mock(delay)
+
+    with patch.object(strands.event_loop._retry, "_wait_for_retry_delay", wait_for_retry_delay):
         yield mock
 
 
@@ -189,6 +198,56 @@ def mock_tracer():
     tracer.start_event_loop_cycle_span.return_value = MagicMock()
     tracer.start_model_invoke_span.return_value = MagicMock()
     return tracer
+
+
+@pytest.mark.parametrize("reverse", [False, True])
+def test_model_call_tool_order(tool, tool_times_2, tool_times_5, reverse):
+    # Opt-in stable model-facing tool order without changing registration order (#5700).
+    tools = [tool, tool_times_5, tool_times_2]
+    if reverse:
+        tools.reverse()
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "OK"}]}])
+    agent = Agent(model=model, tools=tools, sort_tools=True, callback_handler=None)
+
+    with patch.object(model, "stream", wraps=model.stream) as stream:
+        agent("hello")
+
+    tru_specs = stream.call_args.args[1]
+    exp_specs = [tool_times_2.tool_spec, tool_times_5.tool_spec, tool.tool_spec]
+    assert tru_specs == exp_specs
+    tru_tool_names = agent.tool_names
+    exp_tool_names = [registered.tool_name for registered in tools]
+    assert tru_tool_names == exp_tool_names
+
+
+def test_model_call_tool_order_before_middleware(tool, tool_times_2, tool_times_5):
+    # Middleware sees sorted specs, and whatever order it passes on is sent as-is (#5700).
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "OK"}]}])
+    agent = Agent(model=model, tools=[tool, tool_times_2], sort_tools=True, callback_handler=None)
+    middleware_specs = [tool.tool_spec, tool_times_5.tool_spec, tool_times_2.tool_spec]
+    original_specs = copy.deepcopy(middleware_specs)
+    choice = {"tool": {"name": tool.tool_name}}
+    seen_specs = []
+
+    async def modify_specs(context, next_fn):
+        seen_specs.append(copy.deepcopy(context.tool_specs))
+        async for event in next_fn(replace(context, tool_specs=middleware_specs, tool_choice=choice)):
+            yield event
+
+    agent.add_middleware(InvokeModelStage, modify_specs)
+    with patch.object(model, "stream", wraps=model.stream) as stream:
+        agent("hello")
+
+    tru_seen_specs = seen_specs
+    exp_seen_specs = [[tool_times_2.tool_spec, tool.tool_spec]]
+    assert tru_seen_specs == exp_seen_specs
+    tru_specs = stream.call_args.args[1]
+    exp_specs = original_specs
+    assert tru_specs == exp_specs
+    tru_choice = stream.call_args.kwargs["tool_choice"]
+    exp_choice = choice
+    assert tru_choice == exp_choice
+    assert middleware_specs == original_specs
 
 
 @pytest.mark.asyncio
@@ -2653,3 +2712,159 @@ async def test_event_loop_cycle_cancel_after_tools_stops_without_checkpointing(
 
     assert events[-1]["stop"][0] == "cancelled"
     assert model.stream.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("messages", "expected"),
+    [
+        ([], False),
+        ([{"role": "assistant", "content": [{"text": "hello"}]}], False),
+        ([{"role": "user", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}], False),
+        ([{"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}], True),
+    ],
+)
+def test_has_tool_use_in_latest_message_requires_assistant_role(messages, expected):
+    """Only an assistant trailing message with toolUse should resume into tool execution."""
+    assert strands.event_loop.event_loop._has_tool_use_in_latest_message(messages) is expected
+
+
+CANCEL_BATCH_STREAM = [
+    {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "fast-1", "name": "fast_tool"}}}},
+    {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}},
+    {"contentBlockStop": {}},
+    {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "slow-2", "name": "slow_tool"}}}},
+    {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}},
+    {"contentBlockStop": {}},
+    {"messageStop": {"stopReason": "tool_use"}},
+]
+CANCEL_BATCH_RESULT_MESSAGE = {
+    "role": "user",
+    "content": [
+        {"toolResult": {"toolUseId": "fast-1", "status": "success", "content": [{"text": "created record E1"}]}},
+        {"toolResult": {"toolUseId": "slow-2", "status": "error", "content": [{"text": "Tool was interrupted."}]}},
+    ],
+    "tracking_id": ANY,
+}
+
+
+@pytest.fixture
+def cancel_batch(tool_registry, hook_registry):
+    """fast_tool finishes at once and slow_tool blocks, so the caller can cancel in between."""
+    fast_done = asyncio.Event()
+    slow_started = asyncio.Event()
+
+    @strands.tool(name="fast_tool")
+    async def fast_tool() -> str:
+        return "created record E1"
+
+    @strands.tool(name="slow_tool")
+    async def slow_tool() -> str:
+        slow_started.set()
+        await asyncio.sleep(60)
+        return "slow done"
+
+    def after_tool(event):
+        if event.tool_use["toolUseId"] == "fast-1":
+            fast_done.set()
+
+    for tool in (fast_tool, slow_tool):
+        tool_registry.register_tool(tool)
+    hook_registry.add_callback(AfterToolCallEvent, after_tool)
+    return SimpleNamespace(fast_done=fast_done, slow_started=slow_started)
+
+
+async def _cancel_when(awaitable, event):
+    task = asyncio.ensure_future(awaitable)
+    await asyncio.wait_for(event.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+def _tool_result_messages(messages):
+    return [message for message in messages if any("toolResult" in block for block in message["content"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("executor_class", [ConcurrentToolExecutor, SequentialToolExecutor])
+@pytest.mark.parametrize("cancel_point", ["tool_finished", "result_streamed"])
+async def test_event_loop_cycle_caller_cancel_keeps_finished_tool_results(
+    agent, model, agenerator, cancel_batch, executor_class, cancel_point
+):
+    agent.tool_executor = executor_class()
+    model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
+    result_streamed = asyncio.Event()
+
+    async def run_cycle():
+        async for event in strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={}):
+            if "tool_result" in event and event["tool_result"]["toolUseId"] == "fast-1":
+                result_streamed.set()
+
+    await _cancel_when(run_cycle(), cancel_batch.fast_done if cancel_point == "tool_finished" else result_streamed)
+
+    tru_message = agent.messages[-1]
+    exp_message = CANCEL_BATCH_RESULT_MESSAGE
+    assert tru_message == exp_message
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_caller_cancel_survives_message_hook_error(
+    agent, model, agenerator, alist, cancel_batch
+):
+    hook_contexts = []
+
+    def fail_on_tool_results(event):
+        if _tool_result_messages([event.message]):
+            hook_contexts.append(event.invocation_context)
+            raise RuntimeError("message hook failed")
+
+    agent.hooks.add_callback(MessageAddedEvent, fail_on_tool_results)
+    model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
+
+    invocation_context = _create_invocation_context()
+
+    # The hook error is logged; the caller still gets its own CancelledError.
+    await _cancel_when(
+        alist(
+            strands.event_loop.event_loop.event_loop_cycle(
+                agent=agent, invocation_state={}, invocation_context=invocation_context
+            )
+        ),
+        cancel_batch.fast_done,
+    )
+
+    tru_message = agent.messages[-1]
+    exp_message = CANCEL_BATCH_RESULT_MESSAGE
+    assert tru_message == exp_message
+    assert hook_contexts == [invocation_context]
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_caller_cancel_during_interrupt_resume_keeps_finished_tool_results(
+    agent, model, agenerator, alist, cancel_batch
+):
+    def approve(event):
+        event.interrupt("approval", reason="Approve?")
+
+    # The concurrent executor interrupts both tools in one batch.
+    agent.tool_executor = ConcurrentToolExecutor()
+    agent.hooks.add_callback(BeforeToolCallEvent, approve)
+    model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
+    events = await alist(strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={}))
+    assert events[-1]["stop"][0] == "interrupt"
+    for interrupt in agent._interrupt_state.interrupts.values():
+        interrupt.response = "yes"
+
+    await _cancel_when(
+        alist(strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={})),
+        cancel_batch.fast_done,
+    )
+
+    # The next resume replays and closes the toolUse message, so nothing is appended here.
+    tru_tool_result_messages = _tool_result_messages(agent.messages)
+    exp_tool_result_messages = []
+    assert tru_tool_result_messages == exp_tool_result_messages
+
+    tru_completed = agent._interrupt_state.pending_tool_execution.completed_tool_results
+    exp_completed = [CANCEL_BATCH_RESULT_MESSAGE["content"][0]["toolResult"]]
+    assert tru_completed == exp_completed

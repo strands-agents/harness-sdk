@@ -8,7 +8,6 @@ their endpoints, credentials, defaults, and limits and delegate the wire work he
 import json
 import math
 import os
-import sys
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
@@ -26,6 +25,8 @@ from ..types.exceptions import (
 from .types import DecisionInput, DecisionMetadata, DecisionResult, Question, Uncertain
 
 _MAX_CHOICE_COUNT = 255
+# The largest count TypeScript reports (Number.MAX_SAFE_INTEGER), so both SDKs omit the same usage.
+_MAX_SAFE_INTEGER = 2**53 - 1
 _PROBABILITY_TOLERANCE = 1e-6
 # System One servers such as strands-decider round each probability to 4 decimals,
 # so a distribution over N choices may sum to 1 within N * 5e-5.
@@ -231,7 +232,8 @@ def _to_wire_questions(questions: dict[str, Question]) -> dict[str, dict[str, An
 
 
 def _read_payload(response: httpx.Response) -> Any:
-    text = response.text
+    # httpx keeps a leading UTF-8 BOM, which json.loads rejects.
+    text = response.text.removeprefix("\ufeff")
     if not text:
         return None
     try:
@@ -250,10 +252,9 @@ def _raise_http_error(provider_name: str, response: httpx.Response, body: Any) -
     status = response.status_code
     detail = _error_detail(body)
     message = f"{provider_name} decision request failed with HTTP {status}" + (f": {detail}" if detail else "")
-    if status == 413:
-        raise ContextWindowOverflowException(message)
-
     error = httpx.HTTPStatusError(message, request=response.request, response=response)
+    if status == 413:
+        raise ContextWindowOverflowException(message) from error
     if status in (429, 503, 529):
         raise ModelThrottledException(message) from error
     raise error
@@ -269,7 +270,7 @@ def _error_detail(body: Any) -> str | None:
         if isinstance(value, str):
             return value
         if isinstance(value, dict):
-            nested = value.get("message")
+            nested = value.get("message") or value.get("error_type")
             if isinstance(nested, str):
                 return nested
     return None
@@ -376,9 +377,10 @@ def _parse_usage(value: Any) -> Usage | None:
 
 
 def _is_token_count(value: Any) -> TypeGuard[float]:
-    # Int/float comparison is exact, so this rejects inf, nan, and ints too large for a float
-    # without the OverflowError math.isfinite raises on them.
-    return isinstance(value, (int, float)) and not isinstance(value, bool) and 0 <= value <= sys.float_info.max
+    # The bound check runs first so int() never sees inf or nan; int/float comparison is exact.
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return False
+    return 0 <= value <= _MAX_SAFE_INTEGER and value == int(value)
 
 
 def _require_record(value: Any, name: str) -> dict[str, Any]:
