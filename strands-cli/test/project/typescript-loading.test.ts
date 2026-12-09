@@ -90,7 +90,8 @@ console.log(JSON.stringify({options: loaded.options, agents}))
   }
 }
 
-describe('TypeScript source loading', () => {
+// Each test starts a tsx subprocess that takes 2-5 s on a busy runner, so the 5 s default is too tight.
+describe('TypeScript source loading', { timeout: 30_000 }, () => {
   it.each([
     {
       session: '{ id: "authored", dir: "custom-sessions" }',
