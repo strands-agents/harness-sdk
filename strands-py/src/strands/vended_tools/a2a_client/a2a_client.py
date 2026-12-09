@@ -14,10 +14,9 @@ from __future__ import annotations
 
 from typing import TYPE_CHECKING, Any, Literal
 
-from google.protobuf.json_format import MessageToDict
-
 try:
     from a2a.client import ClientConfig
+    from google.protobuf.json_format import MessageToDict
 
     from ...agent.a2a_agent import A2AAgent
 except ImportError as error:

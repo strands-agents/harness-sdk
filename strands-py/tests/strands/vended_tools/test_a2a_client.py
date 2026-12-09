@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+import importlib.util
+import sys
 from typing import Any
 
 import pytest
@@ -195,3 +197,14 @@ class TestFactory:
         import strands.vended_tools as vt
 
         assert vt.make_a2a_client is make_a2a_client
+
+
+def test_import_without_protobuf_names_the_a2a_extra(monkeypatch):
+    """protobuf is installed by the a2a extra only, so its absence gets the same install hint as a2a itself."""
+    spec = importlib.util.spec_from_file_location(
+        "strands.vended_tools.a2a_client._import_probe", a2a_client_module.__file__
+    )
+    monkeypatch.setitem(sys.modules, "google.protobuf.json_format", None)
+
+    with pytest.raises(ImportError, match="requires the 'a2a' extra"):
+        spec.loader.exec_module(importlib.util.module_from_spec(spec))
