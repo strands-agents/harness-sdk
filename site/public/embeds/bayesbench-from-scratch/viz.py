@@ -50,7 +50,7 @@ def loop_diagram():
     dot.attr("edge", color=C["muted"], fontname="Helvetica", fontsize="9", fontcolor=C["ink2"])
     dot.node("propose", "propose candidates\\nrewriter for text, Bayesian optimizer for settings")
     dot.node("run", "run each candidate on the training tasks\\nevery run is one noisy pass or fail")
-    dot.node("fit", "fit the score model to every result so far\\nBayesBenchModel: what we build here", fillcolor=C["light_orange"],
+    dot.node("fit", "fit BayesBench to every result so far\\nthis is what we build here", fillcolor=C["light_orange"],
              color=C["orange"], penwidth="2")
     dot.node("rank", "rank candidates by the model's estimates\\nnot by raw averages", fillcolor=C["light_blue"],
              color=C["blue"])

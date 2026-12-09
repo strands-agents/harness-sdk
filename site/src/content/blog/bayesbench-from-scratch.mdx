@@ -1,0 +1,26 @@
+---
+title: "BayesBench from scratch: how Strands Evals tells a better agent from a lucky one"
+date: 2026-12-09T09:00:00Z
+description: "Sort 24 versions of an agent by their scores on 20 tasks and the winner is mostly the luckiest one. BayesBench is the model the Strands Evals harness optimizer ranks with instead. This post is an executed notebook that rebuilds it from scratch and checks every piece against the package."
+authors:
+  - ariel-nabavian
+  - fabio-nonato-de-paula
+tags:
+  - Evaluation
+  - Optimization
+  - Open Source
+  - Strands harness
+draft: false
+---
+
+import EmbedFigure from '@components/blog/EmbedFigure.astro'
+
+export const notebookPage = `${import.meta.env.BASE_URL}embeds/bayesbench-from-scratch/notebook.html`
+
+This post is an executed Jupyter notebook. Read it here, or <a href={notebookPage}>open it in its own tab</a>.
+
+<EmbedFigure
+  src="embeds/bayesbench-from-scratch/notebook.html"
+  title="BayesBench from scratch: the executed notebook"
+  initialHeight={24000}
+/>

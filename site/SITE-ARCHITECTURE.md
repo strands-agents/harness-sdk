@@ -1198,7 +1198,6 @@ blog post visible.
 | `BlogAuthorByline.astro` | Author avatar + name + role, links to `/blog/authors/[id]/` |
 | `BlogTagList.astro` | Tag chips linking to `/blog/tags/[tagSlug]/` |
 | `BlogPostGrid.astro` | Reusable card grid (auto-fill, 320px min, 1200px max). Resolves authors for all posts. |
-| `ThemedFigure.astro` | Figure for a post body with one image per site theme (`light`, `dark`), an `alt`, a caption, and an optional `maxWidth`. Shows the image that matches `data-theme`. |
 
 ### Pages
 

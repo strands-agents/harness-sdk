@@ -7388,3 +7388,5 @@ body.nb2page-lab { margin: 0; background: var(--jp-layout-color2); color: var(--
   border-top: 1px solid var(--jp-border-color1); color: var(--jp-ui-font-color1); }
 .nb2page-status .spacer { flex: 1 1 auto; }
 @media (max-width: 900px) { .nb2page-files, .nb2page-activity { display: none; } }
+
+.nb2page-activity { height: auto; align-self: stretch; }

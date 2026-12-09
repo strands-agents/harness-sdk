@@ -3,7 +3,7 @@
 <html lang="en">
 <head><meta charset="utf-8"/>
 <meta content="width=device-width, initial-scale=1.0" name="viewport"/>
-<title>How the Strands Evals optimizer ranks harnesses: BayesBench from scratch</title>
+<title>BayesBench from scratch</title>
 
 
 
@@ -27,25 +27,26 @@
 <main class="jp-Notebook jp-mod-commandMode nb2page-notebook">
 
 <main>
-<div class="jp-Cell jp-mod-active jp-mod-selected jp-MarkdownCell jp-Notebook-cell" id="cell-id=f19d3a7e">
+<div class="jp-Cell jp-mod-active jp-mod-selected jp-MarkdownCell jp-Notebook-cell" id="cell-id=e0a9963a">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h1 id="How-the-Strands-Evals-optimizer-ranks-harnesses:-BayesBench-from-scratch">How the Strands Evals optimizer ranks harnesses: BayesBench from scratch<a class="anchor-link" href="#How-the-Strands-Evals-optimizer-ranks-harnesses:-BayesBench-from-scratch">¶</a></h1><p>Ok so here's the problem. The <a href="https://strandsagents.com/blog/introducing-harness-optimization-strands-evals/">harness optimizer in Strands Evals</a> tries a few dozen versions of your agent (different prompts, different settings) and has to decide <strong>which one is actually better</strong>. But every agent run is noisy. Run the same harness on the same 20 tasks twice and you get two different scores. So if you just sort candidates by their average score, the one on top is often the one that got <strong>lucky</strong>.</p>
-<p>The optimizer doesn't sort by raw averages. After every search step it fits a small Bayesian model to all the results so far and ranks by the model's estimates. That model is <strong>BayesBench</strong> (<code>strands_evals.optimization.bayesbench</code>, about 900 lines), and its core is maybe 30 lines of numpy. So in this notebook we'll <strong>build it from scratch</strong>, one small piece at a time, and after each piece check that the real package gives exactly the same numbers. Nothing here is magic: it's a linear model, Gaussians, and one log.</p>
+<h1 id="BayesBench-from-scratch">BayesBench from scratch<a class="anchor-link" href="#BayesBench-from-scratch">¶</a></h1><p>Ok so here's the problem. You have a few dozen versions of an agent (different prompts, different settings) and you want to know <strong>which one is actually better</strong>. But every agent run is noisy. Run the same agent on the same 20 tasks twice and you get two different scores. So if you just sort the versions by their average score, the one on top is often the one that got <strong>lucky</strong>.</p>
+<p><strong>BayesBench</strong> is the fix. It's a small Bayesian model that turns a pile of noisy pass/fail results into an estimate for every version, with an error bar on it. It's open source in <a href="https://github.com/strands-agents/evals" target="_top">Strands Evals</a> as <code>strands_evals.optimization.bayesbench</code>, about 900 lines of numpy and scipy. And it's what makes the <a href="https://strandsagents.com/blog/introducing-harness-optimization-strands-evals/" target="_top">harness optimizer in Strands Evals</a> more than a loop that sorts a leaderboard: after every search step the optimizer fits BayesBench to all the results so far and ranks its candidates by the model's estimates, not by raw averages.</p>
+<p>The core of BayesBench is maybe 30 lines. So in this notebook we'll <strong>build it from scratch</strong>, one small piece at a time, and after each piece check that the real package gives exactly the same numbers. Nothing here is magic: it's a linear model, Gaussians, and one log.</p>
 <p>A couple of ground rules:</p>
 <ul>
-<li><strong>The data is simulated.</strong> We play god: we invent the <strong>true</strong> pass rate of every candidate, so we can always check how wrong an estimate is. The model never sees the truth, only noisy pass/fail results.</li>
+<li><strong>The data is simulated.</strong> We play god: we invent the <strong>true</strong> pass rate of every candidate, so we can always check how wrong an estimate is. BayesBench never sees the truth, only noisy pass/fail results.</li>
 <li>Every equation comes with a <strong>"where"</strong> list that explains every symbol in it. No symbol goes unexplained.</li>
 <li>Everything is seeded, so you get the same numbers every time you run it.</li>
 </ul>
-<p>Here's where the model sits in the optimizer's loop:</p>
+<p>Here's where BayesBench sits when the optimizer uses it:</p>
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=310221e5">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=23a736d0">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -81,19 +82,19 @@
 <div class="jp-OutputArea-child">
 <div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
 <div class="jp-RenderedSVG jp-OutputArea-output" data-mime-type="image/svg+xml" tabindex="0">
-<img alt="No description has been provided for this image" src="img/out000-c5cea542.svg"/>
+<img alt="No description has been provided for this image" src="img/out000-35393e8d.svg"/>
 </div>
 </div>
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=217d43ab">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=fd7f1624">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<p>The orange box is all we care about today. Candidates come in with noisy scores, and the box has to answer: <strong>how good is each one really, and how sure are we?</strong></p>
+<p>The orange box is BayesBench, and it's all we care about today. Candidates come in with noisy scores, and the box has to answer: <strong>how good is each one really, and how sure are we?</strong></p>
 <h2 id="1.-The-world,-and-the-truth-we're-hiding">1. The world, and the truth we're hiding<a class="anchor-link" href="#1.-The-world,-and-the-truth-we're-hiding">¶</a></h2><p>Let's make a tiny optimization run. Our harness has three things the optimizer may change:</p>
 <ul>
 <li><code>effort</code>: how long the model thinks. <code>low</code>, <code>medium</code> (the default) or <code>high</code>.</li>
@@ -105,7 +106,7 @@
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=b398d021">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=b2d565ec">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -166,7 +167,7 @@
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=e60e9b52">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=1e6b7c2a">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -195,7 +196,7 @@
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=3ff15874">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=50382de7">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -213,7 +214,7 @@
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=0b221c42">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=3a72b541">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -257,7 +258,7 @@ the raw leaderboard, top 5:
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=43145939">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=ff776d71">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -288,7 +289,7 @@ the raw leaderboard, top 5:
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=7f0e077b">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=1d1a0eba">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -310,7 +311,7 @@ the raw leaderboard, top 5:
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=7945cf4b">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=d93c24c5">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -359,7 +360,7 @@ after  : 0.613 ± 0.059      (the truth is 0.519)
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=d58e013d">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=956e65d2">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -380,7 +381,7 @@ after  : 0.613 ± 0.059      (the truth is 0.519)
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=cdba3f2b">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=88cf3d45">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -427,7 +428,7 @@ after  : 0.613 ± 0.059      (the truth is 0.519)
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4df66e06">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=8d082c7e">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -436,7 +437,7 @@ after  : 0.613 ± 0.059      (the truth is 0.519)
 <p><strong>What to notice:</strong></p>
 <ul>
 <li>With 5 tasks the score barely counts (9%). With 320 tasks it counts for 86%. Same formula, no special cases.</li>
-<li>This is the sentence from the launch post, as arithmetic: <em>"The model gives less weight to a score that rests on only a few runs, so a lucky result doesn't carry a candidate to the top."</em></li>
+<li>This is a sentence from the optimizer's <a href="https://strandsagents.com/blog/introducing-harness-optimization-strands-evals/" target="_top">launch post</a>, as arithmetic: <em>"The model gives less weight to a score that rests on only a few runs, so a lucky result doesn't carry a candidate to the top."</em></li>
 <li>A 0.75 from 20 tasks becomes 0.613. That's closer to the truth (0.519) than 0.75 was, but still too high. One candidate on its own can only be pulled toward the average.</li>
 </ul>
 <p><strong>Next step:</strong> <code>c06</code> is not on its own. Other candidates share its settings. Let's use them.</p>
@@ -447,7 +448,7 @@ after  : 0.613 ± 0.059      (the truth is 0.519)
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=555daa9c">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=3c3f76a6">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -498,7 +499,7 @@ same row for all 6 combinations: True
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=91f10f9e">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=ad7f60c9">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -508,7 +509,7 @@ same row for all 6 combinations: True
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=40fa8568">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=929fb20a">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -568,7 +569,7 @@ same row for all 6 combinations: True
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=7dd7a5f8">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=a848c92a">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -579,7 +580,7 @@ same row for all 6 combinations: True
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=6b6dea4b">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=b815a99c">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -619,7 +620,7 @@ a task           0.35
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=7f8a11fc">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=c8fa058f">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -630,7 +631,7 @@ a task           0.35
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=56bf0579">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=6fa7f8dc">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -678,7 +679,7 @@ max |my effects - Posterior's| : 1.3405943022348765e-14
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=2e5b25eb">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=b4cf9d45">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -700,7 +701,7 @@ max |my effects - Posterior's| : 1.3405943022348765e-14
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=d07a0f01">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=67e4000c">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -760,7 +761,7 @@ typical error against the truth: raw scores 0.107, model 0.065
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=3720d7e1">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=3b50f119">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -790,7 +791,7 @@ typical error against the truth: raw scores 0.107, model 0.065
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=f7ba96c3">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=316645c6">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -812,7 +813,7 @@ typical error against the truth: raw scores 0.107, model 0.065
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=cc11dc6a">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=72952525">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -866,7 +867,7 @@ typical error against the truth: raw scores 0.107, model 0.065
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=6c569f94">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=1e0377c5">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -878,7 +879,7 @@ typical error against the truth: raw scores 0.107, model 0.065
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=29248cc6">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=655c61df">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -918,7 +919,7 @@ log evidence at the default leash, package : -345.95556140675205
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=61730155">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=e9c478e6">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -938,7 +939,7 @@ log evidence at the default leash, package : -345.95556140675205
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=fc548af7">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=22eb7d16">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -983,7 +984,7 @@ leash           0.0025    0.005     0.01     0.02     0.04     0.08     0.15    
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=bdc1ab96">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4bea4505">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -999,7 +1000,7 @@ leash           0.0025    0.005     0.01     0.02     0.04     0.08     0.15    
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=322986a2">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=f7152d2b">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1050,7 +1051,7 @@ weight on each leash, summed over the other two knobs:
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=e36496a3">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=aca24e67">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1061,7 +1062,7 @@ weight on each leash, summed over the other two knobs:
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=abd41292">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=d0090a39">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1109,7 +1110,7 @@ c06 Mixture : 0.6285 ± 0.0467
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=e37b86f7">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=9822c9dc">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1129,7 +1130,7 @@ c06 Mixture : 0.6285 ± 0.0467
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=7d5bc4e5">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=365cb8d6">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1146,7 +1147,7 @@ c06 Mixture : 0.6285 ± 0.0467
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=7f6cd0e2">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=1e46927d">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1213,7 +1214,7 @@ c16 vs. c06                +0.032  90% interval [-0.046, +0.111]  P(&gt; 0) = 0.
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=d7596434">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4bec56ef">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1236,7 +1237,7 @@ c16 vs. c06                +0.032  90% interval [-0.046, +0.111]  P(&gt; 0) = 0.
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=0a7a7b6b">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=fcb84643">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1269,7 +1270,7 @@ sd of the difference, asked as one question                 : 0.048
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=25cd9b6b">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=42ea2d7c">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1279,7 +1280,7 @@ sd of the difference, asked as one question                 : 0.048
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=47e946ff">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=e46fe651">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1318,7 +1319,7 @@ sd of the difference, asked as one question                 : 0.048
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=89bff446">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=97aa90bb">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1341,7 +1342,7 @@ sd of the difference, asked as one question                 : 0.048
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=b4493bac">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a69edc5d">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1396,7 +1397,7 @@ noise understated: sd of z = 1.91   flagged = True
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=a5fbb749">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4c5b19b8">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1407,7 +1408,7 @@ noise understated: sd of z = 1.91   flagged = True
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=84b2390d">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=38af88d8">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1459,7 +1460,7 @@ noise understated  sum(z^2) per window: [58.4, 48.7, 50.6, 60.4]
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=b54033e7">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4c0c2917">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1477,17 +1478,17 @@ noise understated  sum(z^2) per window: [58.4, 48.7, 50.6, 60.4]
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0abf2b35">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0f7858d0">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h2 id="8.-The-real-thing,-and-does-it-help?">8. The real thing, and does it help?<a class="anchor-link" href="#8.-The-real-thing,-and-does-it-help?">¶</a></h2><p>The model the optimizer actually fits is <code>BayesBenchModel</code>. It chains the pieces we just built: design rows → evidence weights over the grid → a mixture of posteriors → estimates. You never call it yourself (the <code>Optimizer</code> does, after every search step), but nothing stops us from handing it our 24 candidates and looking inside.</p>
+<h2 id="8.-The-real-thing,-and-does-it-help?">8. The real thing, and does it help?<a class="anchor-link" href="#8.-The-real-thing,-and-does-it-help?">¶</a></h2><p>The class the optimizer actually calls is <code>BayesBenchModel</code>. It's BayesBench wired up for the optimizer, and it chains the pieces we just built: design rows → evidence weights over the grid → a mixture of posteriors → estimates. You never call it yourself (the <code>Optimizer</code> does, after every search step), but nothing stops us from handing it our 24 candidates and looking inside.</p>
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=5ad59a4c">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=ff322c3b">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1546,7 +1547,7 @@ noise variance it settled on: 0.204
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=9fd702bd">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=a8c6059b">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1557,7 +1558,7 @@ noise variance it settled on: 0.204
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=ce2c130b">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=4445d370">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1615,7 +1616,7 @@ typical error against the truth: raw scores 0.107, BayesBenchModel 0.064
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=e1a8a516">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=3029dcec">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1643,7 +1644,7 @@ typical error against the truth: raw scores 0.107, BayesBenchModel 0.064
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=de5b8092">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=b64c54dc">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1654,7 +1655,7 @@ typical error against the truth: raw scores 0.107, BayesBenchModel 0.064
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=285ae23e">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=59145806">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1704,7 +1705,7 @@ pass rate given up vs. the true best            0.060        0.050
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=4d572151">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a73e8d47">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1738,7 +1739,7 @@ pass rate given up vs. the true best            0.060        0.050
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=07a3413d">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=43139831">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1748,10 +1749,11 @@ pass rate given up vs. the true best            0.060        0.050
 <ul>
 <li><strong>The estimates are twice as accurate.</strong> The typical error drops from 0.103 to 0.054.</li>
 <li><strong>The winner stops overpromising.</strong> The top raw score overstates its candidate's true pass rate by 17 points on average. That's the luck we selected for. The model's top estimate overstates by 1 point.</li>
-<li><strong>The pick gets better, modestly.</strong> The model finds the true best in 23% of worlds instead of 17%, and gives up 5.0 points of pass rate instead of 6.0. With 20 pass/fail tasks and candidates a few points apart, the information to do much better simply isn't in the data. No model can invent it.</li>
+<li><strong>The pick gets better, modestly.</strong> The model finds the true best in 23% of worlds instead of 16.5%, and gives up 5.0 points of pass rate instead of 6.0. With 20 pass/fail tasks and candidates a few points apart, the information to do much better simply isn't in the data. No model can invent it.</li>
 </ul>
-<p>So the honest summary: the model's main job is to give you <strong>a number you can believe</strong>, with an error bar. That's what the constraint check in section 6 needs, and it's why the optimizer reruns the finalists on fresh validation tasks before it commits.</p>
-<h2 id="Recap">Recap<a class="anchor-link" href="#Recap">¶</a></h2><p>We rebuilt the optimizer's score model from a blank cell, and every piece matched the package:</p>
+<p>So the honest summary: BayesBench's main job is to give you <strong>a number you can believe</strong>, with an error bar. That's what the constraint check in section 6 needs, and it's why the optimizer reruns the finalists on fresh validation tasks before it commits.</p>
+<p>Two limits to keep in mind. These worlds are simulated, and they're built from the same kind of pieces the model assumes, so this is BayesBench on its home turf. For results on real agents, see the benchmark table in the <a href="https://strandsagents.com/blog/introducing-harness-optimization-strands-evals/" target="_top">launch post</a>. And the model is closed form: fast enough to refit after every search step, and deterministic, so a resumed run refits to the same numbers. The price is treating pass/fail scores as if their noise were Gaussian. The check from section 7 is the guard for that.</p>
+<h2 id="Recap">Recap<a class="anchor-link" href="#Recap">¶</a></h2><p>We rebuilt BayesBench from a blank cell, and every piece matched the package:</p>
 <table>
 <thead>
 <tr>
@@ -1796,7 +1798,22 @@ pass rate given up vs. the true best            0.060        0.050
 <li>The model checks its own predictions, and steps aside when they fail.</li>
 </ol>
 <p>What we left out: numeric settings (the package bins them and adds a trend), several metrics at once (one model each, for example tokens next to pass rate), and tasks where an evaluator has nothing to judge.</p>
-<p>To try the optimizer on your own agent: <code>pip install 'strands-agents-evals[optimization]'</code>, then read <a href="https://strandsagents.com/blog/introducing-harness-optimization-strands-evals/">Introducing harness optimization in Strands Evals</a>.</p>
+<h2 id="How-this-notebook-was-made">How this notebook was made<a class="anchor-link" href="#How-this-notebook-was-made">¶</a></h2><p>We didn't type this notebook by hand. A coding agent wrote it, using a skill we call <code>explainer-notebook</code>. A skill is a folder of instructions and scripts that a coding agent loads when a task calls for it. The optimizer ships one too, the <a href="https://github.com/strands-agents/evals/tree/main/.agents/skills/optimize" target="_top">optimize skill</a>.</p>
+<p>Agents are good at producing notebooks that <em>look</em> right. This skill is a list of rules for producing one that <em>is</em> right, and you've now seen every one of them at work:</p>
+<ul>
+<li><strong>From scratch, then the real package, then print the match.</strong> Every piece above ends with a line like <code>max |mine - theirs|</code>. When the numbers differ, that difference becomes the next cell.</li>
+<li><strong>Predict, then run.</strong> The prose says what number to expect before the cell that computes it.</li>
+<li><strong>Break it on purpose.</strong> Show the failure, then the fix, on the same plot. The long leash in section 5 and the understated noise in section 7 come from this rule.</li>
+<li><strong>Simulated data says so, and keeps the truth.</strong> Every estimate gets plotted against what it was estimating. It's why section 8 can say the pick improves only "modestly": the number was on the screen.</li>
+<li><strong>Every equation gets a "where" list.</strong></li>
+<li><strong>No cell ships unexecuted.</strong> New cells enter the notebook through a script that runs the whole notebook in a copy, and refuses to write if a new cell fails or warns.</li>
+</ul>
+<p>One more script in the skill turns the executed notebook into a static page that looks like JupyterLab. That's the page you're reading. Nothing runs in your browser: every output was saved when the notebook ran.</p>
+<h2 id="Try-it">Try it<a class="anchor-link" href="#Try-it">¶</a></h2><p>To run this notebook yourself, download <a href="bayesbench_from_scratch.ipynb" download>bayesbench_from_scratch.ipynb</a> and its plotting helper <a href="viz.py" download>viz.py</a> into one folder, then:</p>
+<div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'strands-agents-evals[optimization]'</span><span class="w"> </span>matplotlib<span class="w"> </span>graphviz<span class="w"> </span>jupyterlab
+</pre></div>
+<p>(The first diagram also needs the Graphviz <code>dot</code> program.)</p>
+<p>To run the optimizer on your own agent, start with <a href="https://strandsagents.com/blog/introducing-harness-optimization-strands-evals/" target="_top">Introducing harness optimization in Strands Evals</a>. And if BayesBench's estimates surprise you on your own tasks, we'd like to see it: <a href="https://github.com/strands-agents/evals/issues" target="_top">open an issue</a> or come tell us on <a href="https://discord.gg/strands" target="_top">Discord</a>.</p>
 </div>
 </div>
 </div>
@@ -1808,5 +1825,11 @@ pass rate given up vs. the true best            0.060        0.050
 </div>
 <div class="nb2page-status"><span>Simple</span><span>Python 3 (ipykernel) | Idle</span><span class="spacer"></span>
 <span>Mode: Command</span><span>Cell 1/54</span><span>Ln 1, Col 1</span><span>bayesbench_from_scratch.ipynb</span><svg viewBox="0 0 24 24" width="14" height="14" aria-hidden="true"><path fill="#616161" d="M12 22c1.1 0 2-.9 2-2h-4c0 1.1.89 2 2 2zm6-6v-5c0-3.07-1.64-5.64-4.5-6.32V4c0-.83-.67-1.5-1.5-1.5s-1.5.67-1.5 1.5v.68C7.63 5.36 6 7.92 6 11v5l-2 2v1h16v-1l-2-2z"/></svg></div>
+<script>
+(function(){function post(){var h=Math.ceil(document.documentElement.getBoundingClientRect().height);
+if(h>0)parent.postMessage({type:"embed-height",height:h},"*")}
+if("ResizeObserver" in window){new ResizeObserver(post).observe(document.body)}
+window.addEventListener("load",post);post()})();
+</script>
 </body>
 </html>
