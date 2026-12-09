@@ -829,7 +829,7 @@ def test_json_schema_via_params() -> None:
         (400, b'{"error":{"message":"Invalid request"}}', httpx.HTTPStatusError, "400"),
         (400, b"Invalid request", httpx.HTTPStatusError, "400"),
         (401, b"Unauthorized", httpx.HTTPStatusError, "401"),
-        (429, b"Too many requests", httpx.HTTPStatusError, "429"),
+        (429, b"Too many requests", ModelThrottledException, "rate limiting"),
         (503, b"Server is busy", ModelThrottledException, "server is busy or overloaded"),
         (500, b"Internal server error", httpx.HTTPStatusError, "500"),
     ],
@@ -861,64 +861,6 @@ async def test_stream_http_errors(
         assert response.is_closed
         assert byte_stream.closed
         assert not model.client.is_closed
-
-
-@pytest.mark.asyncio
-async def test_stream_with_rate_limit_error() -> None:
-    """A 429 must surface as ModelThrottledException, as stream() documents.
-
-    httpx raises HTTPStatusError for every non-2xx, and the ``except
-    httpx.HTTPStatusError`` clause runs before the generic handler below it, so a
-    429 used to fall through that clause's bare ``raise``.
-    """
-    model = LlamaCppModel()
-
-    error_response = httpx.Response(
-        status_code=429,
-        text='{"error": "rate limit reached"}',
-        request=httpx.Request("POST", "http://test.com"),
-    )
-    error = httpx.HTTPStatusError(
-        "Too Many Requests",
-        request=error_response.request,
-        response=error_response,
-    )
-
-    with patch.object(model.client, "post", side_effect=error):
-        messages = [{"role": "user", "content": [{"text": "Test"}]}]
-
-        with pytest.raises(ModelThrottledException) as exc_info:
-            async for _ in model.stream(messages):
-                pass
-
-        assert "rate limiting requests" in str(exc_info.value)
-        assert isinstance(exc_info.value.__cause__, httpx.HTTPStatusError)
-
-
-@pytest.mark.asyncio
-async def test_stream_with_other_client_error_still_raises_status_error() -> None:
-    """Control: an unmapped status must not become ModelThrottledException."""
-    model = LlamaCppModel()
-
-    error_response = httpx.Response(
-        status_code=401,
-        text="unauthorized",
-        request=httpx.Request("POST", "http://test.com"),
-    )
-    error = httpx.HTTPStatusError(
-        "Unauthorized",
-        request=error_response.request,
-        response=error_response,
-    )
-
-    with patch.object(model.client, "post", side_effect=error):
-        messages = [{"role": "user", "content": [{"text": "Test"}]}]
-
-        with pytest.raises(httpx.HTTPStatusError) as exc_info:
-            async for _ in model.stream(messages):
-                pass
-
-        assert exc_info.value.response.status_code == 401
 
 
 @pytest.mark.asyncio
