@@ -307,13 +307,17 @@ class TestStructuredOutputTool:
         assert "</description>" in spec["description"]
 
 
-def test_deprecated_module_path_warns():
-    with pytest.warns(DeprecationWarning, match="StructuredOutputTool is internal"):
-        tru_tool_class = deprecated_structured_output_tool.StructuredOutputTool
+@pytest.mark.parametrize(
+    ("name", "exp_value"),
+    [("StructuredOutputTool", StructuredOutputTool), ("_TOOL_SPEC_CACHE", _TOOL_SPEC_CACHE), ("BaseModel", BaseModel)],
+)
+def test_deprecated_module_path_warns(name, exp_value):
+    with pytest.warns(DeprecationWarning, match="structured_output_tool is internal"):
+        tru_value = getattr(deprecated_structured_output_tool, name)
 
-    assert tru_tool_class is StructuredOutputTool
+    assert tru_value is exp_value
 
 
-def test_deprecated_module_path_exposes_only_structured_output_tool():
-    with pytest.raises(AttributeError, match="has no attribute 'BaseModel'"):
-        _ = deprecated_structured_output_tool.BaseModel
+def test_deprecated_module_path_raises_for_unknown_name():
+    with pytest.raises(AttributeError, match="has no attribute 'missing'"):
+        _ = deprecated_structured_output_tool.missing
