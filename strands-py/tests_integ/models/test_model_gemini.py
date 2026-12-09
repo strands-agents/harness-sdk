@@ -17,7 +17,7 @@ pytestmark = providers.gemini.mark
 def model():
     return GeminiModel(
         client_args={"api_key": os.getenv("GOOGLE_API_KEY")},
-        model_id="gemini-2.5-flash",
+        model_id="gemini-3.8-flash",
         params={"temperature": 0.15},  # Lower temperature for consistent test behavior
     )
 
@@ -26,7 +26,7 @@ def model():
 def gemini_tool_model():
     return GeminiModel(
         client_args={"api_key": os.getenv("GOOGLE_API_KEY")},
-        model_id="gemini-2.5-flash",
+        model_id="gemini-3.8-flash",
         params={"temperature": 0.15},  # Lower temperature for consistent test behavior
         gemini_tools=[genai.types.Tool(code_execution=genai.types.ToolCodeExecution())],
     )
@@ -156,6 +156,33 @@ def test_agent_invoke_document_input(assistant_agent, letter_pdf):
     assert "shareholder" in text
 
 
+def test_agent_invoke_tool_returning_media(yellow_img, letter_pdf):
+    @strands.tool
+    def fetch_attachments() -> dict:
+        """Fetch the attached photo and letter."""
+        return {
+            "status": "success",
+            "content": [
+                {"image": {"format": "png", "source": {"bytes": yellow_img}}},
+                {"document": {"format": "pdf", "name": "letter", "source": {"bytes": letter_pdf}}},
+            ],
+        }
+
+    # Only Gemini 3 and later models read media in function responses.
+    model = GeminiModel(
+        client_args={"api_key": os.getenv("GOOGLE_API_KEY")},
+        model_id="gemini-3.1-flash-lite",
+        params={"temperature": 0.15},
+    )
+    agent = Agent(model=model, tools=[fetch_attachments])
+
+    result = agent("Call fetch_attachments. What color is the photo, and who is the letter addressed to?")
+    text = str(result).lower()
+
+    assert "yellow" in text
+    assert "shareholder" in text
+
+
 def test_agent_structured_output(assistant_agent, weather):
     tru_weather = assistant_agent.structured_output(type(weather), "The time is 12:00 and the weather is sunny")
     exp_weather = weather
@@ -198,10 +225,10 @@ def test_agent_with_gemini_code_execution_tool(gemini_tool_model):
     )
 
     # NOTE: We don't verify tool history because built-in tools are currently represented in message history
-    assert "5117" in str(result_turn1)
+    assert "5117" in str(result_turn1).replace(",", "")
 
     result_turn2 = agent("Summarize that into a single number")
-    assert "5117" in str(result_turn2)
+    assert "5117" in str(result_turn2).replace(",", "")
 
 
 @pytest.fixture
@@ -255,15 +282,24 @@ def test_agent_with_reasoning_content(model, assistant_agent):
     model.update_config(
         params={
             "thinking_config": {
-                "thinking_budget": 1024,
+                "thinking_level": "high",
                 "include_thoughts": True,
             },
         },
     )
 
-    result = assistant_agent("Think about what 2+2 is")
+    result = assistant_agent("What is 15 * 23? Think step by step.")
     assert "reasoningContent" in result.message["content"][0]
     assert result.message["content"][0]["reasoningContent"]["reasoningText"]["text"]
+
+
+def test_agent_usage_tokens_hold_total_invariant(tool_agent):
+    result = tool_agent("What is the current time and weather in New York?")
+
+    usage = result.metrics.accumulated_usage
+    assert usage["inputTokens"] > 0
+    assert usage["outputTokens"] > 0
+    assert usage["totalTokens"] == usage["inputTokens"] + usage["outputTokens"]
 
 
 class TestCountTokens:

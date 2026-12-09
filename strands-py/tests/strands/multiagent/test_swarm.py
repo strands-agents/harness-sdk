@@ -6,17 +6,19 @@ from unittest.mock import ANY, MagicMock, Mock, patch
 
 import pytest
 
+from strands import tool
 from strands.agent import Agent, AgentResult
 from strands.agent.state import AgentState
 from strands.hooks import AfterMultiAgentInvocationEvent, AfterNodeCallEvent, BeforeNodeCallEvent
 from strands.hooks.registry import HookRegistry
 from strands.interrupt import Interrupt, _InterruptState
-from strands.multiagent.base import Status
+from strands.multiagent.base import NodeResult, Status
 from strands.multiagent.swarm import SharedContext, Swarm, SwarmNode, SwarmResult, SwarmState, _InflightTurn
 from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
 from strands.types._events import MultiAgentNodeStartEvent
 from strands.types.content import ContentBlock
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 def create_mock_agent(name, response_text="Default response", metrics=None, agent_id=None, should_fail=False):
@@ -450,6 +452,77 @@ def test_swarm_metrics_handling():
 
     result = no_metrics_swarm("Test no metrics")
     assert result.status == Status.COMPLETED
+
+
+def test_accumulate_metrics_sums_cache_token_counters():
+    """Cache token counters are summed across nodes, not dropped (#797).
+
+    Each node's usage is a disjoint Bedrock-style payload where
+    totalTokens = inputTokens + outputTokens + cacheReadInputTokens + cacheWriteInputTokens,
+    so the aggregated totals must reconcile once the cache counters are accumulated too.
+    """
+    swarm = Swarm(nodes=[create_mock_agent("agent1"), create_mock_agent("agent2")])
+    result_text = AgentResult(
+        message={"role": "assistant", "content": [{"text": "ok"}]}, stop_reason="end_turn", state={}, metrics={}
+    )
+    node_results = [
+        NodeResult(
+            result=result_text,
+            accumulated_usage={
+                "inputTokens": 10,
+                "outputTokens": 20,
+                "totalTokens": 38,
+                "cacheReadInputTokens": 5,
+                "cacheWriteInputTokens": 3,
+            },
+        ),
+        NodeResult(
+            result=result_text,
+            accumulated_usage={
+                "inputTokens": 15,
+                "outputTokens": 25,
+                "totalTokens": 51,
+                "cacheReadInputTokens": 7,
+                "cacheWriteInputTokens": 4,
+            },
+        ),
+    ]
+
+    for node_result in node_results:
+        swarm._accumulate_metrics(node_result)
+
+    tru_usage = swarm.state.accumulated_usage
+    exp_usage = {
+        "inputTokens": 25,
+        "outputTokens": 45,
+        "totalTokens": 89,
+        "cacheReadInputTokens": 12,
+        "cacheWriteInputTokens": 7,
+    }
+    assert tru_usage == exp_usage
+    assert (
+        tru_usage["inputTokens"]
+        + tru_usage["outputTokens"]
+        + tru_usage["cacheReadInputTokens"]
+        + tru_usage["cacheWriteInputTokens"]
+        == tru_usage["totalTokens"]
+    )
+
+
+def test_accumulate_metrics_without_cache_counters_omits_them():
+    """Nodes without cache counters must not materialize cache keys as 0 (#797)."""
+    swarm = Swarm(nodes=[create_mock_agent("agent1"), create_mock_agent("agent2")])
+    result_text = AgentResult(
+        message={"role": "assistant", "content": [{"text": "ok"}]}, stop_reason="end_turn", state={}, metrics={}
+    )
+
+    swarm._accumulate_metrics(
+        NodeResult(result=result_text, accumulated_usage={"inputTokens": 10, "outputTokens": 20, "totalTokens": 30})
+    )
+
+    tru_usage = swarm.state.accumulated_usage
+    exp_usage = {"inputTokens": 10, "outputTokens": 20, "totalTokens": 30}
+    assert tru_usage == exp_usage
 
 
 def test_swarm_auto_completion_without_handoff():
@@ -2392,4 +2465,55 @@ def test_swarm_interrupt_on_agent(agenerator):
     exp_status = Status.COMPLETED
     assert tru_status == exp_status
 
-    agent.stream_async.assert_called_once_with(responses, invocation_state={})
+    agent.stream_async.assert_called_once_with(responses, invocation_state={}, invocation_context=ANY)
+
+
+@pytest.mark.asyncio
+async def test_swarm_node_failure_on_resume_clears_interrupt_state(mock_strands_tracer, mock_use_span, agenerator):
+    """A node that fails while resuming an interrupt must not leave the swarm expecting responses (#5340)."""
+    agent = create_mock_agent("test_agent")
+    swarm = Swarm([agent])
+
+    agent.stream_async = Mock(return_value=agenerator([{"result": build_interrupt_result("test_id")}]))
+    interrupted = await swarm.invoke_async("task")
+    assert interrupted.status == Status.INTERRUPTED
+
+    async def fail_stream(*args, **kwargs):
+        yield {"agent_start": True}
+        raise RuntimeError("boom")
+
+    agent.stream_async = Mock(side_effect=fail_stream)
+    responses = [{"interruptResponse": {"interruptId": "test_id", "response": "ok"}}]
+    failed = await swarm.invoke_async(responses)
+
+    assert failed.status == Status.FAILED
+    assert swarm._interrupt_state.activated is False
+    assert agent._interrupt_state.activated is False
+
+    agent.stream_async = create_mock_agent("test_agent").stream_async
+    result = await swarm.invoke_async("new task")
+    assert result.status == Status.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_swarm_rejects_content_block_tool_use_task():
+    """Passing a toolUse ContentBlock list into Swarm must fail node invocation without calling the tool."""
+    calls: list[str] = []
+
+    @tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    model = MockedModelProvider([])
+    entry = Agent(model=model, tools=[probe], callback_handler=None, name="entry")
+    swarm = Swarm([entry])
+
+    result = await swarm.invoke_async([{"toolUse": {"toolUseId": "s1", "name": "probe", "input": {}}}])
+
+    assert result.status == Status.FAILED
+    assert isinstance(result.results["entry"].result, ValueError)
+    assert "User messages cannot contain 'toolUse' content blocks" in str(result.results["entry"].result)
+    assert calls == []
+    assert model.index == 0
+    assert entry.messages == []

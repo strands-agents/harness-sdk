@@ -5,9 +5,10 @@ These types are modeled after the Bedrock API.
 - Bedrock docs: https://docs.aws.amazon.com/bedrock/latest/APIReference/API_Types_Amazon_Bedrock_Runtime.html
 """
 
+from dataclasses import dataclass
 from typing import Literal, TypeAlias
 
-from typing_extensions import Required, TypedDict
+from typing_extensions import NotRequired, Required, TypedDict
 
 from .citations import CitationsConfig
 
@@ -47,6 +48,73 @@ class S3Location(Location, total=False):
 SourceLocation: TypeAlias = Location | S3Location
 
 
+AudioFormat = Literal[
+    "mp3",
+    "opus",
+    "wav",
+    "aac",
+    "flac",
+    "mp4",
+    "ogg",
+    "mkv",
+    "mka",
+    "x-aac",
+    "m4a",
+    "mpeg",
+    "mpga",
+    "pcm",
+    "webm",
+]
+"""Supported audio formats."""
+
+
+class AudioSource(TypedDict, total=False):
+    """Contains the content of an audio block.
+
+    Only one of `bytes` or `location` should be specified.
+
+    Attributes:
+        bytes: The binary content of the audio.
+        location: Location of the audio.
+    """
+
+    bytes: bytes
+    location: SourceLocation
+
+
+class AudioContent(TypedDict):
+    """Audio to include in a message.
+
+    Attributes:
+        format: The format of the audio.
+        source: The source containing the audio content.
+    """
+
+    format: AudioFormat
+    source: AudioSource
+
+
+class _AudioBlockData(TypedDict):
+    audio: AudioContent
+
+
+@dataclass
+class AudioBlock:
+    """Audio content for a message.
+
+    Attributes:
+        format: Audio format.
+        source: Source containing the audio.
+    """
+
+    format: AudioFormat
+    source: AudioSource
+
+    def to_dict(self) -> _AudioBlockData:
+        """Return the dictionary form of this block."""
+        return {"audio": {"format": self.format, "source": self.source}}
+
+
 class DocumentSource(TypedDict, total=False):
     """Contains the content of a document.
 
@@ -80,6 +148,9 @@ class DocumentContent(TypedDict, total=False):
 ImageFormat = Literal["png", "jpeg", "gif", "webp"]
 """Supported image formats."""
 
+ImageDetail = Literal["low", "high", "auto"]
+"""Supported image detail levels."""
+
 
 class ImageSource(TypedDict, total=False):
     """Contains the content of an image.
@@ -101,10 +172,40 @@ class ImageContent(TypedDict):
     Attributes:
         format: The format of the image (e.g., "png", "jpeg").
         source: The source containing the image's binary content.
+        detail: The resolution the model processes the image at. Used by `OpenAIModel`, `OpenAIResponsesModel`,
+            `OpenAIRealtimeModel`, `OpenAILiveModel`, `LlamaCppModel`, and the providers built on `OpenAIModel`;
+            ignored by other providers.
     """
 
     format: ImageFormat
     source: ImageSource
+    detail: NotRequired[ImageDetail]
+
+
+class _ImageBlockData(TypedDict):
+    image: ImageContent
+
+
+@dataclass
+class ImageBlock:
+    """Image content for a message.
+
+    Attributes:
+        format: Image format.
+        source: Source containing the image.
+        detail: Resolution the model processes the image at.
+    """
+
+    format: ImageFormat
+    source: ImageSource
+    detail: ImageDetail | None = None
+
+    def to_dict(self) -> _ImageBlockData:
+        """Return the dictionary form of this block."""
+        image: ImageContent = {"format": self.format, "source": self.source}
+        if self.detail is not None:
+            image["detail"] = self.detail
+        return {"image": image}
 
 
 VideoFormat = Literal["flv", "mkv", "mov", "mpeg", "mpg", "mp4", "three_gp", "webm", "wmv"]

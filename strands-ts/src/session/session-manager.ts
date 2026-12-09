@@ -4,8 +4,11 @@ import { NAMESPACED, namespace } from '../storage/storage.js'
 import { SnapshotStorageAdapter } from './snapshot-storage-adapter.js'
 import { validateIdentifier } from './validation.js'
 import type { SnapshotTriggerCallback } from './types.js'
+import type { Snapshot } from '../types/snapshot.js'
+import type { JSONValue } from '../types/json.js'
 import type { Plugin } from '../plugins/plugin.js'
 import type { LocalAgent } from '../types/agent.js'
+import { Archive } from '../context-manager/archive.js'
 import { AfterInvocationEvent, AfterModelCallEvent, InitializedEvent, MessageAddedEvent } from '../hooks/events.js'
 import { v7 as uuidV7 } from 'uuid'
 import { logger } from '../logging/logger.js'
@@ -83,6 +86,24 @@ export interface SessionManagerConfig {
 }
 
 /**
+ * Archive data envelope stored in snapshot.data.archive.
+ *
+ * Extends `Record<string, JSONValue>` so it is directly assignable to
+ * `Snapshot.data` entries without casts.
+ *
+ * @internal
+ */
+interface InlineArchiveSnapshot extends Record<string, JSONValue> {
+  location: 'inline'
+  entries: Record<string, JSONValue>
+}
+interface ExternalArchiveSnapshot extends Record<string, JSONValue> {
+  location: 'external'
+  storageType: string
+}
+type ArchiveSnapshotData = InlineArchiveSnapshot | ExternalArchiveSnapshot
+
+/**
  * Manages session persistence for agents, enabling conversation state
  * to be saved and restored across invocations using pluggable storage backends.
  *
@@ -104,6 +125,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   private readonly _sessionId: string
   private _storage!: { snapshot: SnapshotStorage }
   private readonly _configStorage?: Storage | { snapshot: SnapshotStorage } | undefined
+  private _agentArchive: Archive | undefined
   private readonly _saveLatestOn: SaveLatestStrategy
   private readonly _snapshotTrigger?: SnapshotTriggerCallback | undefined
   private readonly _multiAgentSaveLatestOn: MultiAgentSaveLatestStrategy
@@ -114,6 +136,13 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
    */
   get name(): string {
     return 'strands:session-manager'
+  }
+
+  /**
+   * The session identifier for this session manager.
+   */
+  get sessionId(): string {
+    return this._sessionId
   }
 
   constructor(config: SessionManagerConfig) {
@@ -152,6 +181,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
       }
       this._storage = { snapshot: this._resolveSnapshotStorage(agent.storage) }
     }
+    this._agentArchive = agent.contextManager?.archive
     agent.addHook(InitializedEvent, async (event) => {
       await this._onAgentInitialized(event)
     })
@@ -190,6 +220,9 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     const snapshot = isAgent
       ? (params.target as LocalAgent).takeSnapshot({ preset: 'session' })
       : takeMultiAgentSnapshot(params.target as Graph | Swarm, params.state)
+    if (isAgent) {
+      await this._includeArchiveData(params.target as LocalAgent, snapshot)
+    }
     const snapshotId = params.isLatest ? 'latest' : uuidV7()
     const location = isAgent
       ? this._location(params.target as LocalAgent)
@@ -197,9 +230,10 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     await this._snapshotStorage.saveSnapshot({ location, snapshotId, isLatest: params.isLatest, snapshot })
   }
 
-  /** Deletes all snapshots and manifests for this session from storage. */
+  /** Deletes all snapshots, manifests, and archive data for this session from storage. */
   async deleteSession(): Promise<void> {
     await this._snapshotStorage.deleteSession({ sessionId: this._sessionId })
+    await this._deleteArchiveData()
   }
 
   /** Lists all available immutable snapshot IDs for the given agent target. */
@@ -236,6 +270,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
 
     if (isAgent) {
       ;(params.target as LocalAgent).loadSnapshot(snapshot)
+      await this._restoreArchiveData(params.target as LocalAgent, snapshot)
     } else {
       loadMultiAgentSnapshot(params.target as Graph | Swarm, snapshot, params.state)
     }
@@ -295,6 +330,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   /** Captures one snapshot and writes it to both immutable history and snapshot_latest. */
   private async _saveImmutableAndLatest(agent: LocalAgent): Promise<void> {
     const snapshot = agent.takeSnapshot({ preset: 'session' })
+    await this._includeArchiveData(agent, snapshot)
     const snapshotId = uuidV7()
     await Promise.all([
       this._snapshotStorage.saveSnapshot({ location: this._location(agent), snapshotId, isLatest: false, snapshot }),
@@ -305,6 +341,57 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
         snapshot,
       }),
     ])
+  }
+
+  // ---------------------------------------------------------------------------
+  // Archive integration
+  // ---------------------------------------------------------------------------
+
+  private async _includeArchiveData(agent: LocalAgent, snapshot: Snapshot): Promise<void> {
+    const contextManager = agent.contextManager
+    if (!contextManager?.archive) return
+
+    if (contextManager.archiveIsDurable) {
+      const storageType = contextManager.archive.storageTypeName
+      snapshot.data.archive = { location: 'external', storageType } satisfies ArchiveSnapshotData
+      return
+    }
+
+    const entries = await contextManager.archive.takeSnapshot()
+    if (Object.keys(entries).length > 0) {
+      snapshot.data.archive = { location: 'inline', entries } satisfies ArchiveSnapshotData
+    }
+  }
+
+  private async _restoreArchiveData(agent: LocalAgent, snapshot: Snapshot): Promise<void> {
+    // `stash` is the pre-rename key. An inline snapshot under it holds the only copy of content the
+    // agent had already offloaded, so a read falls back to it; writes only ever go to `archive`.
+    const raw = snapshot.data.archive ?? snapshot.data.stash
+    if (!raw) return
+    const archive = agent.contextManager?.archive
+    if (!archive) return
+
+    const archiveData = raw as ArchiveSnapshotData
+    if (archiveData.location === 'external') {
+      const currentType = archive.storageTypeName
+      if (archiveData.storageType && currentType && archiveData.storageType !== currentType) {
+        logger.warn(
+          `session_id=<${this._sessionId}>, snapshot_storage=<${archiveData.storageType}>, current_storage=<${currentType}> | archive storage type changed since snapshot was created, archive data may be inaccessible`
+        )
+      }
+      return
+    }
+    if (archiveData.location === 'inline') {
+      await archive.loadSnapshot(archiveData.entries)
+    }
+  }
+
+  private async _deleteArchiveData(): Promise<void> {
+    if (this._agentArchive) {
+      // clearSession() covers every key clear() would delete, and calling clear() on a
+      // caller-scoped archive would wipe the shared view.
+      await this._agentArchive.clearSession()
+    }
   }
 
   // ---------------------------------------------------------------------------
@@ -338,13 +425,14 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   /** Restores orchestrator state on first invocation (loads snapshot from storage once per orchestrator, then no-ops). */
   private async _onBeforeMultiAgentInvocation(event: BeforeMultiAgentInvocationEvent): Promise<void> {
     if (this._multiAgentRestoredIds.has(event.orchestrator.id)) return
-    this._multiAgentRestoredIds.add(event.orchestrator.id)
 
     const location = this._multiAgentLocation(event.orchestrator)
     const snapshot = await this._snapshotStorage.loadSnapshot({ location })
-    if (!snapshot) return
+    if (snapshot) {
+      loadMultiAgentSnapshot(event.orchestrator as Graph | Swarm, snapshot, event.state)
+    }
 
-    loadMultiAgentSnapshot(event.orchestrator as Graph | Swarm, snapshot, event.state)
+    this._multiAgentRestoredIds.add(event.orchestrator.id)
   }
 
   /** Saves latest orchestrator snapshot after each node completes. */

@@ -1,8 +1,11 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
-import { StdioClientTransport } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { StreamableHTTPClientTransport } from '@modelcontextprotocol/sdk/client/streamableHttp.js'
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
-import { Client } from '@modelcontextprotocol/sdk/client/index.js'
+import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
+import {
+  ClientCredentialsProvider,
+  StreamableHTTPClientTransport,
+  SSEClientTransport,
+  Client,
+} from '@modelcontextprotocol/client'
 import { McpClient } from '../client.js'
 import { mcpServerLoader } from '../config.js'
 
@@ -18,20 +21,15 @@ vi.mock('node:path', () => ({
   join: (...segments: string[]) => segments.join('/'),
 }))
 
-vi.mock('@modelcontextprotocol/sdk/client/stdio.js', () => ({
+vi.mock('@modelcontextprotocol/client/stdio', () => ({
   StdioClientTransport: vi.fn(function () {}),
   getDefaultEnvironment: vi.fn(() => ({ PATH: '/usr/bin', HOME: '/home/user' })),
 }))
 
-vi.mock('@modelcontextprotocol/sdk/client/streamableHttp.js', () => ({
+vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
+  ...(await importOriginal<typeof import('@modelcontextprotocol/client')>()),
   StreamableHTTPClientTransport: vi.fn(function () {}),
-}))
-
-vi.mock('@modelcontextprotocol/sdk/client/sse.js', () => ({
   SSEClientTransport: vi.fn(function () {}),
-}))
-
-vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
   Client: vi.fn(function (this: Record<string, unknown>) {
     this.connect = vi.fn()
     this.close = vi.fn()
@@ -42,7 +40,6 @@ vi.mock('@modelcontextprotocol/sdk/client/index.js', () => ({
     this.getServerCapabilities = vi.fn()
     this.getServerVersion = vi.fn()
     this.getInstructions = vi.fn()
-    this.experimental = { tasks: { callToolStream: vi.fn() } }
   }),
 }))
 
@@ -56,6 +53,31 @@ describe('McpClient.loadServers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('skips invalid task settings when that server allows errors and keeps valid servers', async () => {
+    const clients = await McpClient.loadServers({
+      invalid: { url: 'https://invalid.example/mcp', tasksConfig: { ttl: 0 }, continueOnError: true },
+      valid: { url: 'https://valid.example/mcp' },
+    })
+    expect(clients).toHaveLength(1)
+    expect(clients[0]!.continueOnError).toBe(false)
+  })
+
+  it('rejects invalid task settings when that server overrides lenient defaults', async () => {
+    await expect(
+      McpClient.loadServers(
+        { invalid: { url: 'https://invalid.example/mcp', tasksConfig: { ttl: 0 }, continueOnError: false } },
+        { continueOnError: true }
+      )
+    ).rejects.toThrow('MCP task request timeout')
+  })
+
+  it('lets requestTimeout take precedence over the deprecated ttl alias', async () => {
+    const clients = await McpClient.loadServers({
+      server: { url: 'https://example.com/mcp', tasksConfig: { ttl: 0, requestTimeout: 100 } },
+    })
+    expect(clients).toHaveLength(1)
   })
 
   describe('transport detection', () => {
@@ -113,6 +135,36 @@ describe('McpClient.loadServers', () => {
       })
 
       expect(clients).toHaveLength(1)
+    })
+
+    it('interpolates the auth issuer and passes it to the provider', async () => {
+      vi.stubEnv('AUTH_ISSUER', 'https://auth.example.com')
+
+      await McpClient.loadServers({
+        server: {
+          url: 'https://example.com/mcp',
+          auth: { clientId: 'id', clientSecret: 'secret', issuer: '${AUTH_ISSUER}' },
+        },
+      })
+
+      const { authProvider } = vi.mocked(StreamableHTTPClientTransport).mock.calls[0]![1]!
+      expect((authProvider as ClientCredentialsProvider).clientInformation()).toStrictEqual({
+        client_id: 'id',
+        client_secret: 'secret',
+        issuer: 'https://auth.example.com',
+      })
+    })
+
+    it('treats a null auth issuer as omitted', async () => {
+      await McpClient.loadServers({
+        server: {
+          url: 'https://example.com/mcp',
+          auth: { clientId: 'id', clientSecret: 'secret', issuer: null },
+        },
+      } as never)
+
+      const { authProvider } = vi.mocked(StreamableHTTPClientTransport).mock.calls[0]![1]!
+      expect((authProvider as ClientCredentialsProvider).clientInformation().issuer).toBeUndefined()
     })
 
     it('throws when auth credential references missing env var', async () => {
@@ -383,6 +435,56 @@ describe('McpClient.loadServers', () => {
 
       expect(client!.continueOnError).toBe(true)
       expect((await client!.listTools()).map((tool) => tool.name)).toEqual(['default_echo'])
+    })
+
+    it('prefixes tools with the server name when prefixWithServerName is set', async () => {
+      const [client] = await McpClient.loadServers({ slack: { command: 'node' } }, undefined, {
+        prefixWithServerName: true,
+      })
+      const sdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      sdkClient.listTools.mockResolvedValue({ tools: [{ name: 'search', inputSchema: {} }] })
+
+      expect((await client!.listTools()).map((tool) => tool.name)).toEqual(['slack_search'])
+    })
+
+    it('replaces unsupported tool-name characters in the server name when prefixWithServerName is set', async () => {
+      const [client] = await McpClient.loadServers({ 'awslabs.aws-docs mcp/server': { command: 'node' } }, undefined, {
+        prefixWithServerName: true,
+      })
+      const sdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      sdkClient.listTools.mockResolvedValue({ tools: [{ name: 'search', inputSchema: {} }] })
+
+      expect((await client!.listTools()).map((tool) => tool.name)).toEqual(['awslabs_aws-docs_mcp_server_search'])
+    })
+
+    it('prefers the server name over a default prefix when prefixWithServerName is set', async () => {
+      const [client] = await McpClient.loadServers(
+        { slack: { command: 'node' } },
+        { prefix: 'global' },
+        { prefixWithServerName: true }
+      )
+      const sdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      sdkClient.listTools.mockResolvedValue({ tools: [{ name: 'search', inputSchema: {} }] })
+
+      expect((await client!.listTools()).map((tool) => tool.name)).toEqual(['slack_search'])
+    })
+
+    it('lets an explicit server prefix win over prefixWithServerName', async () => {
+      const clients = await McpClient.loadServers(
+        { slack: { command: 'node', prefix: 'chat.v2' }, chorus: { command: 'node', prefix: '' } },
+        undefined,
+        { prefixWithServerName: true }
+      )
+      const [slackSdk, chorusSdk] = vi
+        .mocked(Client)
+        .mock.results.slice(-2)
+        .map((result) => result.value)
+      slackSdk.listTools.mockResolvedValue({ tools: [{ name: 'search', inputSchema: {} }] })
+      chorusSdk.listTools.mockResolvedValue({ tools: [{ name: 'search', inputSchema: {} }] })
+
+      // An explicit prefix is taken as-is: only the server-name-derived prefix is sanitized.
+      expect((await clients[0]!.listTools()).map((tool) => tool.name)).toEqual(['chat.v2_search'])
+      expect((await clients[1]!.listTools()).map((tool) => tool.name)).toEqual(['search'])
     })
 
     it('uses server name as applicationName when not in defaults', async () => {

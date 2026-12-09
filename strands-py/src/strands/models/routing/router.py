@@ -48,39 +48,66 @@ from __future__ import annotations
 
 import copy
 import inspect
+import json
 import logging
 from collections.abc import Awaitable, Callable, Iterator, Mapping, Sequence
 from dataclasses import dataclass, field, replace
 from typing import TYPE_CHECKING, Any, TypeAlias
 
-from ..._middleware.stages import InvokeModelStage
+from ...agent.invocation_context import _create_auxiliary_invocation_context
 from ...hooks.events import AfterInvocationEvent, AfterModelCallEvent, BeforeInvocationEvent
 from ...hooks.registry import HookOrder
+from ...middleware.stages import InvokeModelStage
 from ...plugins.plugin import Plugin
 from ..model import Model
 from .fallback_strategy import FallbackStrategy
 from .strategy import RoutingAttempt, RoutingContext, RoutingStrategy
 
 if TYPE_CHECKING:
-    from ..._middleware.stages import InvokeModelContext
     from ...agent.agent import Agent
+    from ...agent.invocation_context import InvocationContext
+    from ...middleware.stages import InvokeModelContext
+    from ...types.agent import LocalAgent
     from ...types.content import Messages, SystemPrompt
     from ...types.tools import ToolSpec
 
 logger = logging.getLogger(__name__)
 
 
+_JSONValue: TypeAlias = str | int | float | bool | None | list["_JSONValue"] | dict[str, "_JSONValue"]
+
+
 @dataclass(frozen=True)
 class RoutingCandidate:
-    """A routing candidate: a model with an optional name and description.
+    """A model or model group with optional classifier-facing evidence.
 
-    ``model`` may be a nested ``ModelRouter``, which contributes one candidate: its strategy picks
-    from its own candidates, and the group performs no internal failover.
+    ``model`` may be a nested ``ModelRouter``, which contributes one opaque candidate. Its strategy selects from its
+    own candidates, and the group performs no internal failover. Metadata must be a JSON-serializable mapping;
+    classifier-based strategies may send it across provider boundaries, so it must not contain secrets. The candidate
+    stores the caller's mapping without copying, so it must not be mutated after construction.
+
+    Raises:
+        TypeError: If metadata is not a mapping with string keys.
+        ValueError: If metadata is not JSON-serializable.
     """
 
     model: Model | ModelRouter
     name: str | None = None
     description: str | None = None
+    metadata: Mapping[str, _JSONValue] | None = field(default=None, kw_only=True)
+
+    def __post_init__(self) -> None:
+        """Validate caller-owned metadata."""
+        if self.metadata is None:
+            return
+        if not isinstance(self.metadata, Mapping):
+            raise TypeError("metadata must be a mapping")
+        if not all(isinstance(key, str) for key in self.metadata):
+            raise TypeError("metadata keys must be strings")
+        try:
+            json.dumps(self.metadata, ensure_ascii=False, allow_nan=False)
+        except (TypeError, ValueError) as error:
+            raise ValueError(f"metadata must be JSON-serializable: {error}") from error
 
 
 _ROUTING_KEY_PREFIX = "strands:model_routing"
@@ -119,9 +146,9 @@ class ModelRouter(Plugin):
 
         Args:
             models: The models to route among, as a sequence. Each is a ``Model``, a nested
-                ``ModelRouter``, or a ``RoutingCandidate`` wrapping one with a name and description.
-                The first is the router's default, used when a strategy declines, and each is
-                normalized into the ``RoutingCandidate`` a strategy chooses from.
+                ``ModelRouter``, or a ``RoutingCandidate`` wrapping one with a name, description, and metadata.
+                The first is the router's default, used when a strategy declines, and each is normalized into the
+                ``RoutingCandidate`` a strategy chooses from.
             strategy: Chooses the candidate for each model call, and is asked again after a failed
                 call. Defaults to ``FallbackStrategy``, which prefers the candidate with the fewest
                 recorded failures and breaks ties by declaration order, so an invocation with no
@@ -181,7 +208,7 @@ class ModelRouter(Plugin):
         if agent._model_router is not self:
             raise ValueError("ModelRouter must be passed through Agent(model=...), not plugins=[...]")
 
-        agent._middleware_registry.add_middleware(InvokeModelStage.Input, self._selection_middleware())
+        agent.add_middleware(InvokeModelStage.Input, self._selection_middleware())
         # Fallback must see whether ModelRetryStrategy (DEFAULT) already claimed the retry.
         agent.hooks.add_callback(AfterModelCallEvent, self._on_model_result, order=HookOrder.MODEL_ROUTING)
         # One invocation_state dict can span several Before/After pairs, because Agent._run_loop
@@ -220,18 +247,25 @@ class ModelRouter(Plugin):
         """
         candidate = await self._ask(context)
         if candidate is None:
+            candidate = self._candidates[0]
+            model = self.default_model
             logger.info(
-                "strategy=<%s> | strategy declined the opening choice, using the default model",
+                "strategy=<%s>, candidate=<%s>, model=<%s> | strategy declined the opening choice, using the "
+                "default model",
                 self._strategy_name,
+                _candidate_label(candidate),
+                _model_label(model),
             )
-            return self._candidates[0], self.default_model
+            return candidate, model
 
+        model = await self._resolve(candidate, context)
         logger.info(
-            "strategy=<%s>, candidate=<%s> | candidate selected",
+            "strategy=<%s>, candidate=<%s>, model=<%s> | candidate selected",
             self._strategy_name,
             _candidate_label(candidate),
+            _model_label(model),
         )
-        return candidate, await self._resolve(candidate, context)
+        return candidate, model
 
     # ---- Resolving a candidate to a model ----
 
@@ -267,6 +301,7 @@ class ModelRouter(Plugin):
                     context.system_prompt,
                     context.tool_specs,
                     context.invocation_state,
+                    context.invocation_context,
                 )
                 candidate, model = await self._open(routing_context)
                 # The opening candidate counts as used for this round.
@@ -309,7 +344,9 @@ class ModelRouter(Plugin):
         count.
         """
         while True:
-            routing_context = self._routing_context_from_agent(event.agent, event.invocation_state, state.attempts)
+            routing_context = self._routing_context_from_agent(
+                event.agent, event.invocation_state, event.invocation_context, state.attempts
+            )
             try:
                 # Validated inside the try: a model error is already pending, so a broken answer must
                 # not replace it. The opening choice has nothing pending and lets the error surface.
@@ -370,7 +407,7 @@ class ModelRouter(Plugin):
         if _get_routing_state(event.invocation_state, key) is not None:
             del event.invocation_state[key]
 
-    def _state_key(self, agent: Agent) -> str:
+    def _state_key(self, agent: LocalAgent) -> str:
         """Scope routing state to one agent/router pair.
 
         One ``invocation_state`` can serve several agents, and one router several agents, so neither
@@ -387,7 +424,11 @@ class ModelRouter(Plugin):
         return f"{_ROUTING_KEY_PREFIX}:{id(agent):x}:{id(self):x}"
 
     def _routing_context_from_agent(
-        self, agent: Agent, invocation_state: Mapping[str, Any], attempts: Sequence[RoutingAttempt] = ()
+        self,
+        agent: Agent,
+        invocation_state: Mapping[str, Any],
+        invocation_context: InvocationContext | None = None,
+        attempts: Sequence[RoutingAttempt] = (),
     ) -> RoutingContext:
         """Build a ``RoutingContext`` from the agent, matching the shapes middleware passes."""
         system_prompt = (
@@ -398,6 +439,7 @@ class ModelRouter(Plugin):
             system_prompt,
             agent.tool_registry.get_all_tool_specs(),
             invocation_state,
+            invocation_context,
             attempts,
         )
 
@@ -407,6 +449,7 @@ class ModelRouter(Plugin):
         system_prompt: SystemPrompt | None,
         tool_specs: Sequence[ToolSpec],
         invocation_state: Mapping[str, Any],
+        invocation_context: InvocationContext | None = None,
         attempts: Sequence[RoutingAttempt] = (),
     ) -> RoutingContext:
         """Build a ``RoutingContext`` over this router's candidates.
@@ -422,6 +465,7 @@ class ModelRouter(Plugin):
             candidates=self._candidates,
             invocation_state=invocation_state,
             attempts=tuple(attempts),
+            invocation_context=_create_auxiliary_invocation_context(invocation_context),
         )
 
 
@@ -432,21 +476,26 @@ CandidateInput: TypeAlias = Model | ModelRouter | RoutingCandidate
 # ---- Module helpers ----
 
 
-def _candidate_label(candidate: RoutingCandidate) -> str:
-    """Return the candidate's name, or its provider and model id when it has none."""
-    if candidate.name:
-        return candidate.name
-    provider = type(candidate.model).__name__
+def _model_label(model: Model) -> str:
+    """Return a model's provider and model id without risking the routed call."""
+    provider = type(model).__name__
     try:
-        config = candidate.model.get_config() if isinstance(candidate.model, Model) else None
+        config = model.get_config()
     except Exception:
-        # Labels are built eagerly, as log arguments and by the construction guards, so one must never
-        # fail a routed call or mask a construction error.
+        # Labels are built eagerly as log arguments, so one must never fail a routed call or mask
+        # a construction error.
         return provider
     model_id = (
         config.get("model_id") if isinstance(config, dict) else getattr(config, "model_id", None) if config else None
     )
     return f"{provider}/{model_id}" if model_id else provider
+
+
+def _candidate_label(candidate: RoutingCandidate) -> str:
+    """Return the candidate's name, or its provider and model id when it has none."""
+    if candidate.name:
+        return candidate.name
+    return _model_label(candidate.model) if isinstance(candidate.model, Model) else type(candidate.model).__name__
 
 
 def _get_routing_state(invocation_state: Mapping[str, Any], key: str) -> _RoutingState | None:

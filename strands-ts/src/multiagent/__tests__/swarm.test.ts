@@ -11,6 +11,8 @@ import { AgentNode } from '../nodes.js'
 import { Swarm } from '../swarm.js'
 import { SessionManager } from '../../session/session-manager.js'
 import { MockSnapshotStorage } from '../../__fixtures__/mock-storage-provider.js'
+import { createMockTool } from '../../__fixtures__/tool-helpers.js'
+import type { MultiAgentPlugin } from '../plugins.js'
 
 /**
  * Creates an agent that produces a structured output handoff via the strands_structured_output tool.
@@ -504,6 +506,26 @@ describe('Swarm', () => {
       expect(result.results[0]).toEqual(expect.objectContaining({ nodeId: 'a', status: Status.FAILED }))
     })
 
+    it('fails the node without running the tool when the task contains a toolUse block', async () => {
+      const calls: string[] = []
+      const probe = createMockTool('probe', () => {
+        calls.push('called')
+        return 'ran'
+      })
+      const model = new MockMessageModel()
+      const streamSpy = vi.spyOn(model, 'stream')
+      const entry = new Agent({ model, tools: [probe], printer: false, id: 'entry', description: 'Agent entry' })
+      const swarm = new Swarm({ nodes: [{ agent: entry }], start: 'entry' })
+
+      const result = await swarm.invoke([{ toolUse: { toolUseId: 's1', name: 'probe', input: {} } }])
+
+      expect(result.status).toBe(Status.FAILED)
+      expect(result.results[0]!.error).toEqual(new TypeError("User messages cannot contain 'toolUse' content blocks."))
+      expect(calls).toEqual([])
+      expect(streamSpy).not.toHaveBeenCalled()
+      expect(entry.messages).toEqual([])
+    })
+
     it('calls initialize only once across invocations', async () => {
       let callCount = 0
 
@@ -791,6 +813,27 @@ describe('Swarm', () => {
       // B no longer exists, so _findResumeNode falls back to start node A
       expect(result.status).toBe(Status.COMPLETED)
       expect(result.results.map((r) => r.nodeId)).toStrictEqual(['a', 'a'])
+    })
+  })
+
+  describe('plugin initialization failure', () => {
+    it('keeps a plugin initialization failure fail-closed across retries', async () => {
+      const initializationError = new Error('plugin initialization failed')
+      const plugin: MultiAgentPlugin = {
+        name: 'failing-plugin',
+        initMultiAgent: () => {
+          throw initializationError
+        },
+      }
+      const agent = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'hi' }),
+        printer: false,
+        id: 'a',
+      })
+      const swarm = new Swarm({ nodes: [agent], start: 'a', plugins: [plugin] })
+
+      await expect(swarm.initialize()).rejects.toBe(initializationError)
+      await expect(swarm.initialize()).rejects.toBe(initializationError)
     })
   })
 })

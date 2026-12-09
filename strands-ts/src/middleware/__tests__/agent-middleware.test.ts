@@ -1,5 +1,6 @@
 import { describe, expect, it, vi } from 'vitest'
 import { Agent } from '../../agent/agent.js'
+import { latestCallTools } from '../../models/model-proxy.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
@@ -71,12 +72,30 @@ describe('Agent middleware integration — InvokeModelStage', () => {
       await agent.invoke('Test prompt')
 
       expect(receivedContext?.agent).toBe(agent)
+      expect(receivedContext?.model).toBe(model)
       expect(receivedContext).toMatchObject({
         systemPrompt: 'Be helpful',
         messages: expect.arrayContaining([expect.any(Message)]),
         toolSpecs: expect.arrayContaining([expect.objectContaining({ name: 'testTool' })]),
         invocationState: expect.anything(),
       })
+    })
+
+    it('middleware can select the model for one call', async () => {
+      const defaultModel = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Default response' })
+      const selectedModel = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Selected response' })
+      const defaultStreamSpy = vi.spyOn(defaultModel, 'stream')
+      const agent = new Agent({ model: defaultModel, printer: false })
+
+      agent.addMiddleware(InvokeModelStage.Input, async (context) => ({
+        ...context,
+        model: selectedModel,
+      }))
+
+      const result = await agent.invoke('Test prompt')
+
+      expect(result.lastMessage.content).toEqual([new TextBlock('Selected response')])
+      expect(defaultStreamSpy).not.toHaveBeenCalled()
     })
 
     it('middleware result is used as the model call result', async () => {
@@ -185,6 +204,26 @@ describe('Agent middleware integration — InvokeModelStage', () => {
       expect(streamSpy).toHaveBeenCalled()
       const calledOptions = streamSpy.mock.calls[0]![1]
       expect(calledOptions?.toolSpecs).toStrictEqual([])
+    })
+
+    it('passes the deferred tools to the model and records the tools it received', async () => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
+      // A model that takes stubs would get the deferred spec as a stub.
+      model.updateConfig({ modelInfo: { capabilities: { deferredToolLoading: 'native' } } })
+      const agent = new Agent({ model, printer: false })
+      const shell = { name: 'shell', description: 'Run a command', inputSchema: { type: 'object' as const } }
+      const grep = { name: 'grep', description: 'Search files', inputSchema: { type: 'object' as const } }
+      const deferredTools = new Set(['shell'])
+      agent.addMiddleware(InvokeModelStage.Input, (context) => ({ ...context, toolSpecs: [shell], deferredTools }))
+      agent.addMiddleware(InvokeModelStage, (context, next) =>
+        next({ ...context, toolSpecs: [...context.toolSpecs, grep] })
+      )
+      const streamSpy = vi.spyOn(model, 'stream')
+
+      await agent.invoke('Test prompt')
+
+      expect(streamSpy.mock.calls[0]![1]).toMatchObject({ toolSpecs: [shell, grep], deferredTools })
+      expect(latestCallTools(agent)).toEqual({ toolSpecs: [shell, grep], deferredTools })
     })
   })
 

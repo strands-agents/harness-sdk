@@ -7,8 +7,11 @@ import base64
 import json
 import logging
 import mimetypes
+import os
 import secrets
-from collections.abc import AsyncGenerator
+from collections import Counter
+from collections.abc import AsyncGenerator, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any, TypeVar, cast
 
 import pydantic
@@ -18,15 +21,80 @@ from typing_extensions import Required, Unpack, override
 from ..types.content import ContentBlock, ContentBlockStartToolUse, Messages, SystemContentBlock
 from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException, ProviderTokenCountError
+from ..types.media import DocumentContent, ImageContent
 from ..types.streaming import StreamEvent
-from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolSpec
+from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResultContent, ToolSpec
 from ._defaults import resolve_config_metadata
-from ._validation import _has_location_source, validate_config_keys
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
+from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
 from .model import BaseModelConfig, Model
 
 logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=pydantic.BaseModel)
+
+# mimetypes lacks flv and three_gp and varies by host.
+_VIDEO_MIME_TYPES = {
+    "flv": "video/x-flv",
+    "mkv": "video/x-matroska",
+    "mov": "video/quicktime",
+    "mpeg": "video/mpeg",
+    "mpg": "video/mpeg",
+    "mp4": "video/mp4",
+    "three_gp": "video/3gpp",
+    "webm": "video/webm",
+    "wmv": "video/x-ms-wmv",
+}
+
+
+def _mime_type(media_format: str) -> str:
+    return mimetypes.types_map.get(f".{media_format}", "application/octet-stream")
+
+
+def _unique_display_name(name: str, taken: set[str]) -> str:
+    stem, extension = os.path.splitext(name)
+    unique_name, index = name, 0
+    while unique_name in taken:
+        index += 1
+        unique_name = f"{stem}-{index}{extension}"
+    return unique_name
+
+
+def _tool_result_media(item: ToolResultContent) -> tuple[ImageContent | DocumentContent, str]:
+    if "image" in item:
+        return item["image"], f"image.{item['image']['format']}"
+    if "document" in item:
+        document = item["document"]
+        return document, document.get("name") or f"document.{document['format']}"
+    raise TypeError(f"content_type=<{next(iter(item))}> | unsupported type")
+
+
+@contextmanager
+def _map_client_errors() -> Iterator[None]:
+    """Translate Gemini client and server errors into the Strands exceptions the agent loop handles."""
+    try:
+        yield
+    except (genai.errors.ClientError, genai.errors.ServerError) as error:
+        # When the response body is not JSON, google-genai sets status to the HTTP reason
+        # phrase ("Too Many Requests"), so the HTTP code is the reliable throttling signal.
+        if error.code in (429, 503) or error.status in ("RESOURCE_EXHAUSTED", "UNAVAILABLE"):
+            raise ModelThrottledException(error.message or str(error)) from error
+        if error.status == "INVALID_ARGUMENT" and "exceeds the maximum number of tokens" in (error.message or ""):
+            raise ContextWindowOverflowException(error.message) from error
+        raise
+
+
+def _split_function_responses(parts: list[genai.types.Part], role: str) -> list[genai.types.Content]:
+    """One content for ``parts``, or two when a user turn holds function responses alongside other parts.
+
+    Vertex AI rejects a user turn whose function responses are followed by text, so the function responses go in a
+    turn of their own, right after the model's function calls, and the other parts follow in a second user turn.
+    """
+    responses = [part for part in parts if part.function_response is not None]
+    others = [part for part in parts if part.function_response is None]
+    if role != "user" or not responses or not others:
+        return [genai.types.Content(parts=parts, role=role)]
+    return [genai.types.Content(parts=responses, role=role), genai.types.Content(parts=others, role=role)]
 
 
 class GeminiModel(Model):
@@ -114,6 +182,19 @@ class GeminiModel(Model):
 
         self.config.update(model_config)
 
+    @property
+    @override
+    def model_info(self) -> ModelInfo:
+        """Reports server-side summary as off and Gemini-signed reasoning as taken back.
+
+        The Gemini API has no server-side summary, including for Claude models served through it. A ``model_info``
+        override still wins over both.
+        """
+        reasoning = ModelInfo(capabilities=ModelCapabilities(reasoning_provider="google"))
+        return ModelInfo.merge(
+            super().model_info, SERVER_SIDE_SUMMARY_OFF, reasoning, self.get_config().get("model_info")
+        )
+
     @override
     def get_config(self) -> GeminiConfig:
         """Get the Gemini model configuration.
@@ -142,7 +223,7 @@ class GeminiModel(Model):
             return genai.Client(**self.client_args)
 
     def _format_request_content_part(
-        self, content: ContentBlock, tool_use_id_to_name: dict[str, str]
+        self, content: ContentBlock, tool_use_id_to_name: dict[str, str], skipped: Counter[str]
     ) -> genai.types.Part:
         """Format content block into a Gemini part instance.
 
@@ -154,6 +235,7 @@ class GeminiModel(Model):
                 Store the mapping from toolUseId to name for later use in toolResult formatting. This mapping is built
                 as we format the request, ensuring that when we encounter toolResult blocks (which come after toolUse
                 blocks in the message history), we can look up the function name.
+            skipped: Count of skipped tool result items per notice message.
 
         Returns:
             Gemini part.
@@ -162,7 +244,7 @@ class GeminiModel(Model):
             return genai.types.Part(
                 inline_data=genai.types.Blob(
                     data=content["document"]["source"]["bytes"],
-                    mime_type=mimetypes.types_map.get(f".{content['document']['format']}", "application/octet-stream"),
+                    mime_type=_mime_type(content["document"]["format"]),
                 ),
             )
 
@@ -170,7 +252,16 @@ class GeminiModel(Model):
             return genai.types.Part(
                 inline_data=genai.types.Blob(
                     data=content["image"]["source"]["bytes"],
-                    mime_type=mimetypes.types_map.get(f".{content['image']['format']}", "application/octet-stream"),
+                    mime_type=_mime_type(content["image"]["format"]),
+                ),
+            )
+
+        if "video" in content:
+            video_format = content["video"]["format"]
+            return genai.types.Part(
+                inline_data=genai.types.Blob(
+                    data=content["video"]["source"]["bytes"],
+                    mime_type=_VIDEO_MIME_TYPES.get(video_format, f"video/{video_format}"),
                 ),
             )
 
@@ -189,24 +280,7 @@ class GeminiModel(Model):
         if "toolResult" in content:
             tool_use_id = content["toolResult"]["toolUseId"]
             function_name = tool_use_id_to_name.get(tool_use_id, tool_use_id)
-
-            return genai.types.Part(
-                function_response=genai.types.FunctionResponse(
-                    id=tool_use_id,
-                    name=function_name,
-                    response={
-                        "output": [
-                            tool_result_content
-                            if "json" in tool_result_content
-                            else self._format_request_content_part(
-                                cast(ContentBlock, tool_result_content),
-                                tool_use_id_to_name,
-                            ).to_json_dict()
-                            for tool_result_content in content["toolResult"]["content"]
-                        ],
-                    },
-                ),
-            )
+            return self._format_tool_result(content["toolResult"], function_name, skipped)
 
         if "toolUse" in content:
             tool_use_id = content["toolUse"]["toolUseId"]
@@ -225,6 +299,47 @@ class GeminiModel(Model):
 
         raise TypeError(f"content_type=<{next(iter(content))}> | unsupported type")
 
+    @staticmethod
+    def _format_tool_result(tool_result: ToolResult, function_name: str, skipped: Counter[str]) -> genai.types.Part:
+        output: list[Mapping[str, Any]] = []
+        media_parts: list[genai.types.FunctionResponsePart] = []
+        display_names: set[str] = set()
+        for item in tool_result["content"]:
+            if "text" in item or "json" in item:
+                output.append(item)
+                continue
+            if "video" in item:
+                skipped["Video content in tool results is not supported by Gemini | skipping content block"] += 1
+                continue
+            media, name = _tool_result_media(item)
+            if "location" in media["source"]:
+                skipped["Location sources in tool results are not supported by Gemini | skipping content block"] += 1
+                continue
+
+            # Gemini replaces each {"$ref": display_name} with the part of that display name, which must be unique.
+            # Docs: https://docs.cloud.google.com/vertex-ai/generative-ai/docs/multimodal/function-calling#mm-fr
+            display_name = _unique_display_name(name, display_names)
+            display_names.add(display_name)
+            output.append({"$ref": display_name})
+            media_parts.append(
+                genai.types.FunctionResponsePart(
+                    inline_data=genai.types.FunctionResponseBlob(
+                        data=media["source"]["bytes"],
+                        mime_type=_mime_type(media["format"]),
+                        display_name=display_name,
+                    ),
+                )
+            )
+
+        return genai.types.Part(
+            function_response=genai.types.FunctionResponse(
+                id=tool_result["toolUseId"],
+                name=function_name,
+                response={"output": output},
+                parts=media_parts or None,
+            ),
+        )
+
     def _format_request_content(self, messages: Messages) -> list[genai.types.Content]:
         """Format message content into Gemini content instances.
 
@@ -241,22 +356,22 @@ class GeminiModel(Model):
         tool_use_id_to_name: dict[str, str] = {}
 
         contents = []
+        skipped: Counter[str] = Counter()
         for message in messages:
             parts = []
             for content in message["content"]:
                 # Check for location sources and skip with warning
                 if _has_location_source(content):
-                    logger.warning("Location sources are not supported by Gemini | skipping content block")
+                    skipped["Location sources are not supported by Gemini | skipping content block"] += 1
                     continue
-                parts.append(self._format_request_content_part(content, tool_use_id_to_name))
+                if "cachePoint" in content:
+                    skipped["cachePoint content block is not supported by Gemini | skipping"] += 1
+                    continue
+                parts.append(self._format_request_content_part(content, tool_use_id_to_name, skipped))
 
-            contents.append(
-                genai.types.Content(
-                    parts=parts,
-                    role="user" if message["role"] == "user" else "model",
-                )
-            )
+            contents.extend(_split_function_responses(parts, role="user" if message["role"] == "user" else "model"))
 
+        _log_skipped_blocks(logger, skipped)
         return contents
 
     def _format_request_tools(self, tool_specs: list[ToolSpec] | None) -> list[genai.types.Tool | Any] | None:
@@ -350,6 +465,14 @@ class GeminiModel(Model):
             # config expresses more than a ToolChoice can, so the explicit one is left whole rather than
             # merged with, or replaced by, the narrower per-request choice.
             config_params.setdefault("tool_config", tool_config)
+
+        # Enable flag to mix function declarations with built-in tools (not supported in Vertex AI).
+        needs_server_side_flag = tool_specs and self.config.get("gemini_tools") and not self._get_client().vertexai
+        if needs_server_side_flag:
+            tc = config_params.get("tool_config")
+            as_dict = tc.to_json_dict() if isinstance(tc, genai.types.ToolConfig) else dict(tc or {})
+            as_dict.setdefault("include_server_side_tool_invocations", True)
+            config_params["tool_config"] = as_dict
 
         return genai.types.GenerateContentConfig(
             system_instruction=system_prompt,
@@ -454,6 +577,12 @@ class GeminiModel(Model):
                                 "delta": {
                                     "reasoningContent": {
                                         "signature": base64.b64encode(event["data"].thought_signature).decode("ascii"),
+                                        # Bound to the vendor, so any Gemini model takes it back.
+                                        "providerData": {
+                                            "provider": "google",
+                                            "modelId": self.config["model_id"],
+                                            "data": {},
+                                        },
                                     },
                                 },
                             },
@@ -473,19 +602,42 @@ class GeminiModel(Model):
                         return {"messageStop": {"stopReason": "max_tokens"}}
                     case "SAFETY":
                         return {"messageStop": {"stopReason": "guardrail_intervened"}}
+                    case (
+                        "RECITATION"
+                        | "BLOCKLIST"
+                        | "PROHIBITED_CONTENT"
+                        | "SPII"
+                        | "IMAGE_SAFETY"
+                        | "IMAGE_PROHIBITED_CONTENT"
+                        | "IMAGE_RECITATION"
+                    ):
+                        return {"messageStop": {"stopReason": "content_filtered"}}
                     case _:
                         return {"messageStop": {"stopReason": "end_turn"}}
 
             case "metadata":
-                input_tokens = event["data"].prompt_token_count or 0
-                total_tokens = event["data"].total_token_count or 0
+                usage_metadata = event["data"]
+                prompt_tokens = usage_metadata.prompt_token_count or 0
+                tool_use_prompt_tokens = usage_metadata.tool_use_prompt_token_count or 0
+                input_tokens = prompt_tokens + tool_use_prompt_tokens
+                total_tokens = usage_metadata.total_token_count or 0
+                candidates_tokens = usage_metadata.candidates_token_count
+                thoughts_tokens = usage_metadata.thoughts_token_count or 0
+                # Gemini's total_token_count folds four disjoint buckets (prompt + candidates +
+                # tool_use_prompt + thoughts). tool_use_prompt is input and thoughts are billed as output,
+                # so deriving output by subtraction miscounts tool_use_prompt as output; sum each side from
+                # its own fields, falling back to subtraction only when candidates is absent.
                 usage_data: Usage = {
                     "inputTokens": input_tokens,
-                    "outputTokens": max(0, total_tokens - input_tokens),
+                    "outputTokens": (
+                        candidates_tokens + thoughts_tokens
+                        if candidates_tokens is not None
+                        else max(0, total_tokens - input_tokens)
+                    ),
                     "totalTokens": total_tokens,
                 }
 
-                if cached := event["data"].cached_content_token_count:
+                if cached := usage_metadata.cached_content_token_count:
                     usage_data["cacheReadInputTokens"] = cached
 
                 return {
@@ -499,6 +651,24 @@ class GeminiModel(Model):
 
             case _:  # pragma: no cover
                 raise RuntimeError(f"chunk_type=<{event['chunk_type']} | unknown type")
+
+    def _format_message_stop(self, finish_reason: Any, tool_used: bool) -> StreamEvent:
+        """Format the message stop event for a finished stream.
+
+        A function call only turns a normal stop into tool_use. A truncated or blocked turn keeps its reason, so
+        the event loop does not run tools from an incomplete response.
+
+        Args:
+            finish_reason: The finish reason of the last candidate.
+            tool_used: Whether the stream emitted a function call.
+
+        Returns:
+            The formatted message stop event.
+        """
+        stop_event = self._format_chunk({"chunk_type": "message_stop", "data": finish_reason})
+        if tool_used and stop_event["messageStop"]["stopReason"] == "end_turn":
+            return self._format_chunk({"chunk_type": "message_stop", "data": "TOOL_USE"})
+        return stop_event
 
     @override
     async def count_tokens(
@@ -594,12 +764,13 @@ class GeminiModel(Model):
 
         client = self._get_client().aio
 
-        try:
+        with _map_client_errors():
             response = await client.models.generate_content_stream(**request)
 
             yield self._format_chunk({"chunk_type": "message_start"})
 
             data_type: str | None = None
+            deferred_signature_parts: list[genai.types.Part] = []
             tool_used = False
             candidate = None
             event = None
@@ -639,10 +810,13 @@ class GeminiModel(Model):
                     # attaches it to a trailing empty part), so emit it independently of part.text;
                     # gating on part.text drops those signatures during aggregation. Function-call
                     # parts carry their signature on the tool-use block start instead (see above).
+                    # A signature arriving inside a text block (Gemini can sign an early text part and
+                    # keep streaming text) is held until the stream ends so the text stays one block.
                     if part.thought_signature and not part.function_call:
-                        if data_type != "reasoning_content":
-                            if data_type is not None:
-                                yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
+                        if data_type == "text":
+                            deferred_signature_parts.append(part)
+                            continue
+                        if data_type is None:
                             yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
                             data_type = "reasoning_content"
                         yield self._format_chunk(
@@ -655,25 +829,19 @@ class GeminiModel(Model):
 
             if data_type is not None:
                 yield self._format_chunk({"chunk_type": "content_stop", "data_type": data_type})
-            yield self._format_chunk(
-                {
-                    "chunk_type": "message_stop",
-                    "data": "TOOL_USE" if tool_used else (candidate.finish_reason if candidate else "STOP"),
-                }
-            )
-            if event:
+            for deferred_part in deferred_signature_parts:
+                yield self._format_chunk({"chunk_type": "content_start", "data_type": "reasoning_content"})
+                yield self._format_chunk(
+                    {
+                        "chunk_type": "content_delta",
+                        "data_type": "reasoning_signature",
+                        "data": deferred_part,
+                    },
+                )
+                yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
+            yield self._format_message_stop(candidate.finish_reason if candidate else "STOP", tool_used)
+            if event and event.usage_metadata is not None:
                 yield self._format_chunk({"chunk_type": "metadata", "data": event.usage_metadata})
-
-        except genai.errors.ClientError as error:
-            match error.status:
-                case "RESOURCE_EXHAUSTED" | "UNAVAILABLE":
-                    raise ModelThrottledException(error.message or str(error)) from error
-                case "INVALID_ARGUMENT":
-                    if error.message and "exceeds the maximum number of tokens" in error.message:
-                        raise ContextWindowOverflowException(error.message) from error
-                    raise error
-                case _:
-                    raise error
 
     @override
     async def structured_output(
@@ -691,6 +859,10 @@ class GeminiModel(Model):
 
         Yields:
             Model events with the last being the structured output.
+
+        Raises:
+            ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: If the request is throttled by Gemini.
         """
         params = {
             **(self.config.get("params") or {}),
@@ -699,7 +871,8 @@ class GeminiModel(Model):
         }
         request = self._format_request(prompt, None, system_prompt, params)
         client = self._get_client().aio
-        response = await client.models.generate_content(**request)
+        with _map_client_errors():
+            response = await client.models.generate_content(**request)
         yield {"output": output_model.model_validate(response.parsed)}
 
     @staticmethod
