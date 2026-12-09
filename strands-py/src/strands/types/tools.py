@@ -328,10 +328,15 @@ class AgentTool(ABC):
     def concurrency_group(self) -> str | None:
         """Name of the shared resource this tool's calls contend on, or None for full concurrency.
 
-        The concurrent executor runs calls whose tools share a group one at a time, in request
-        order, while every other call in the turn runs in parallel. The guarantee spans one
-        invocation turn on one agent, and a grouped call is never routed to background execution.
-        Assign to this property to group a tool you do not construct yourself, such as an MCP tool.
+        A group only restricts concurrency. The concurrent executor runs calls whose tools share a
+        group one at a time, in request order, while every other call in the turn runs in parallel;
+        the sequential executor already runs one call at a time. The guarantee spans one turn of an
+        ``Agent`` and one connection of a ``BidiAgent``, and a grouped tool never runs as a
+        background task.
+
+        Assign to this property to group a tool you do not construct yourself. Assign it on the
+        tool object that the agent registers: a ``@tool`` method read through an instance and a
+        re-listed MCP tool are new objects without the assignment.
 
         Returns:
             The group name, or None when the tool's calls are safe to run concurrently.

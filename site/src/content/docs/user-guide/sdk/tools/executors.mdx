@@ -133,20 +133,47 @@ def edit_file(path: str, old: str, new: str) -> str:
 agent = Agent(tools=[write_file, edit_file, weather_tool])
 ```
 
-A turn that requests `write_file`, `edit_file`, and `weather_tool` runs the two filesystem calls
-in request order while `weather_tool` runs alongside them. For a tool you do not construct
-yourself, such as an MCP tool, assign the property: `my_tool.concurrency_group = "filesystem"`.
-Re-listing MCP tools builds fresh tool instances, so re-apply the group after each `list_tools`
-call.
+A turn that requests `write_file`, `edit_file`, and `weather_tool` runs the two
+filesystem calls in request order while `weather_tool` runs alongside them.
 
-**Scope.** The guarantee spans one assistant turn on one agent: same-group calls run one at a
-time, in request order, and a grouped call is never routed to background execution.
-`SequentialToolExecutor` already runs every call one at a time, so under it a group adds no
-ordering and raises no warning; the background-routing rule still applies. Separate turns,
-separate agents, and other agents sharing the same tool are not serialized. The group
-resolves from the tool the model requested, before any hook renames the call. This first version
-has no exclusive-against-everything mode, no bounded-width groups, and no per-call groups; the
-`str` type can widen to a richer one later without breaking changes.
+A group only restricts concurrency. A tool has no group by default (`None`), and its
+calls then run concurrently as before.
+
+For a tool you do not construct yourself, assign the property on the tool object that
+you register with the agent:
+
+```python
+search_tool.concurrency_group = "browser"
+agent = Agent(tools=[search_tool, weather_tool])
+```
+
+An assignment is lost when the SDK builds a new tool object afterwards:
+
+- **Tool methods on a class.** Each access to a `@tool` method through an instance
+  builds a new tool object, so `db_tools.insert.concurrency_group = "db"` sets the group
+  on an object that is discarded. Declare the group in the decorator, or bind the method
+  once (`insert = db_tools.insert`), assign the group on `insert`, and register `insert`.
+- **MCP tools.** Each `list_tools` call builds new tool objects, so assign the group
+  again after it. A client with `on_tools_changed` also re-lists its tools when the
+  server announces a change; assign the group again in that callback.
+
+**Scope.** Same-group calls of one agent run one at a time, in the order the model
+requested them:
+
+- `Agent` applies a group to the calls of one assistant turn. An interrupt that a
+  grouped call raises stops the remaining calls of its group, as in the sequential
+  executor. A grouped tool never runs as a [background task](background-tasks.md),
+  because a background task keeps running while later calls of its group start.
+- `BidiAgent` applies a group for the life of a connection, across the tool calls that
+  the model sends in separate events.
+- `SequentialToolExecutor` already runs every call one at a time, so under it a group
+  adds no ordering and raises no warning. The background-task rule still applies.
+
+A group does not serialize direct calls through `agent.tool`, calls that a tool makes
+itself (such as the code that `programmatic_tool_caller` runs), separate agents, or
+other agents that share the same tool. The group resolves from the tool the model
+requested, before any hook renames the call. This first version has no
+exclusive-against-everything mode, no bounded-width groups, and no per-call groups.
 
 </Tab>
 <Tab label="TypeScript">
@@ -197,7 +224,7 @@ through the agent's cancellation API.
 <Tab label="Python">
 
 - **Pre-launch cancel**: set `BeforeToolCallEvent.cancel_tool` on a per-tool hook to produce an error result for that tool, set `BeforeToolsEvent.cancel` on the batch-level hook to produce error results for every tool in the batch before any execute, or call `agent.cancel()` before the batch starts to cancel all pending tools.
-- **Mid-flight cancel** in sequential mode short-circuits not-yet-started tools. In concurrent mode, all tools have already launched, so each in-flight tool must cooperatively check for cancellation to stop early. In either mode, a tool still waiting on its `BeforeToolCallEvent` hooks when the cancel lands is skipped with an error result.
+- **Mid-flight cancel** in sequential mode short-circuits not-yet-started tools. In concurrent mode, all tools have already launched, so each in-flight tool must cooperatively check for cancellation to stop early. A call that waits behind its [concurrency group](#concurrency-groups) has not launched, and is skipped with an error result. In either mode, a tool still waiting on its `BeforeToolCallEvent` hooks when the cancel lands is skipped with an error result.
 
 </Tab>
 <Tab label="TypeScript">
