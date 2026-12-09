@@ -9,7 +9,7 @@ import unittest.mock
 import pytest
 
 from strands import Agent
-from strands.experimental.context_manager import ContextState, Offload
+from strands.context_manager import ContextState, Offload
 from strands.types.content import ContentBlock, Message, Messages
 from strands.types.tools import ToolResult, ToolUse
 from tests_integ.models import providers
@@ -55,7 +55,7 @@ async def test_summarize_tool_call_history_in_single_request(provider: providers
         block["text"]
         for message in agent.messages
         for block in message["content"]
-        if block.get("text", "").startswith("[Summarized: 2 messages")
+        if block.get("text", "").startswith("[Summarized: earlier messages")
     ]
     assert len(summaries) == 1
     assert "FX-7731" in summaries[0]

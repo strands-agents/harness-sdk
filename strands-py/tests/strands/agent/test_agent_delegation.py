@@ -21,7 +21,7 @@ from strands.interrupt import _InterruptState
 from strands.middleware.stages import ExecuteToolContext
 from strands.session.repository_session_manager import RepositorySessionManager
 from strands.telemetry.metrics import EventLoopMetrics
-from strands.tools.structured_output.structured_output_tool import StructuredOutputTool
+from strands.tools.structured_output._structured_output_tool import StructuredOutputTool
 from strands.types._events import ToolResultEvent
 from strands.vended_plugins.context_offloader import ContextOffloader, InMemoryStorage
 from tests.fixtures.mock_session_repository import MockedSessionRepository
