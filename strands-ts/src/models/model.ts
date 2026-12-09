@@ -794,6 +794,18 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
               if (e instanceof SyntaxError) {
                 logger.error('unable to parse tool input JSON', e)
                 toolInputParseError = e
+                // Kept only for the maxTokens partial message; any other stop reason throws on toolInputParseError.
+                contentBlocks.push(
+                  new ToolUseBlock({
+                    name: toolName,
+                    toolUseId,
+                    input: {},
+                    ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
+                  })
+                )
+                toolUseId = ''
+                toolName = ''
+                toolReasoningSignature = ''
               }
             }
             break
@@ -857,10 +869,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
 
       // Handle stop reason
       if (finalStopReason === 'maxTokens') {
-        throw new MaxTokensError(
-          'Model reached maximum token limit. This is an unrecoverable state that requires intervention.',
-          stoppedMessage
-        )
+        throw new MaxTokensError('Model reached maximum token limit.', stoppedMessage)
       }
 
       if (toolInputParseError !== undefined) {

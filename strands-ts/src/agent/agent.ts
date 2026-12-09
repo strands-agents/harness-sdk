@@ -113,7 +113,7 @@ import { context as otelContext, propagation } from '@opentelemetry/api'
 import type { AttributeValue } from '@opentelemetry/api'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
-import { CancelledError, CheckpointError, StructuredOutputError } from '../errors.js'
+import { CancelledError, CheckpointError, MaxTokensError, StructuredOutputError } from '../errors.js'
 import { DefaultModelRetryStrategy } from '../retry/default-model-retry-strategy.js'
 import type { RetryStrategy } from '../retry/retry-strategy.js'
 import { warnOnDuplicateRetryStrategyTypes } from '../retry/retry-strategy.js'
@@ -440,6 +440,18 @@ function resolveAuxModel(auxModel: Model | string | undefined): Model | undefine
     throw new Error('auxModel must be a Model or a Bedrock model id, not a ModelRouter')
   }
   return auxModel
+}
+
+/**
+ * Replaces a tool use from a maxTokens-truncated response with text explaining it was cut off.
+ */
+function replaceTruncatedToolUse(block: ContentBlock): ContentBlock {
+  if (!(block instanceof ToolUseBlock)) return block
+  const displayName = block.name || '<unknown>'
+  logger.warn(`tool_name=<${displayName}> | replacing with error message due to maxTokens truncation`)
+  return new TextBlock(
+    `The selected tool ${displayName}'s tool use was incomplete due to maximum token limits being reached.`
+  )
 }
 
 /**
@@ -2768,6 +2780,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           continue
         }
 
+        yield* this._recoverMaxTokensMessage(error, invocationState, invocationContext)
         throw error
       }
     }
@@ -3209,6 +3222,28 @@ export class Agent implements LocalAgent, InvokableAgent {
   private async _appendMessageAndFireHooks(message: Message, invocationState: InvocationState = {}): Promise<void> {
     this.messages.push(message)
     await this._hooksRegistry.invokeCallbacks(new MessageAddedEvent({ agent: this, message, invocationState }))
+  }
+
+  /**
+   * Keeps a truncated response in history so the agent can be invoked again to continue.
+   * Its tool uses cannot be trusted, so each is replaced with explanatory text rather than
+   * leaving an unmatched tool use in history. An empty partial message is not appended.
+   */
+  private *_recoverMaxTokensMessage(
+    error: unknown,
+    invocationState: InvocationState,
+    invocationContext: InvocationContextImpl
+  ): Generator<MessageAddedEvent> {
+    if (!(error instanceof MaxTokensError) || error.partialMessage.content.length === 0) return
+    logger.info('handling maxTokens stop reason - replacing all tool uses with error messages')
+    const { partialMessage } = error
+    const recovered = new Message({
+      role: partialMessage.role,
+      content: partialMessage.content.map(replaceTruncatedToolUse),
+      trackingId: partialMessage.trackingId,
+      ...(partialMessage.metadata !== undefined && { metadata: partialMessage.metadata }),
+    })
+    yield this._appendMessage(recovered, invocationState, invocationContext)
   }
 
   /**
