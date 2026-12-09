@@ -37,7 +37,7 @@ import { ModelRouter } from '../models/routing/router.js'
 import type { BaseModelConfig, StreamAggregatedResult, StreamOptions } from '../models/model.js'
 import type { AgentMetadata } from './agent-metadata.js'
 import { ModelPlugin } from '../plugins/model-plugin.js'
-import { totalPromptTokens, isModelStreamEvent } from '../models/streaming.js'
+import { totalPromptTokens, isModelStreamEvent, type ModelMetadataEvent } from '../models/streaming.js'
 import { InvocationContextImpl, reachedLimit, resolveInvocationContext } from './invocation-context.js'
 import { ToolRegistry } from '../registry/tool-registry.js'
 import { StateStore } from '../state-store.js'
@@ -50,7 +50,7 @@ import type { LifecycleObserver } from '../types/lifecycle-observer.js'
 import { PluginRegistry } from '../plugins/registry.js'
 import { SlidingWindowConversationManager } from '../conversation-manager/sliding-window-conversation-manager.js'
 import { NullConversationManager } from '../conversation-manager/null-conversation-manager.js'
-import { ConversationManager } from '../conversation-manager/conversation-manager.js'
+import { ConversationManager, MIGRATION_GUIDE_URL } from '../conversation-manager/conversation-manager.js'
 import { AgentDelegation } from './agent-delegation.js'
 import type { Storage } from '../storage/storage.js'
 import { HookRegistryImplementation } from '../hooks/registry.js'
@@ -109,6 +109,7 @@ import { AgentMetrics, Meter } from '../telemetry/meter.js'
 import { context as otelContext, propagation } from '@opentelemetry/api'
 import type { AttributeValue } from '@opentelemetry/api'
 import { logger } from '../logging/logger.js'
+import { warnOnce } from '../logging/warn-once.js'
 import { CancelledError, CheckpointError, StructuredOutputError } from '../errors.js'
 import { DefaultModelRetryStrategy } from '../retry/default-model-retry-strategy.js'
 import type { RetryStrategy } from '../retry/retry-strategy.js'
@@ -230,6 +231,9 @@ export type AgentConfig = {
   /**
    * Conversation manager for handling message history and context overflow.
    * Defaults to SlidingWindowConversationManager with windowSize of 40.
+   *
+   * @deprecated Removed in v2.0.0. Use `contextManager` instead. See
+   * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
    */
   conversationManager?: ConversationManager
   /**
@@ -358,11 +362,21 @@ export type AgentConfig = {
  * When contextManager is undefined, falls back to the default SlidingWindowConversationManager.
  * When a preset, config object, instance, or false, uses NullConversationManager —
  * the ContextManager owns overflow recovery and proactive compression.
+ *
+ * A user-provided conversation manager is deprecated, so this is where the notice is raised: the
+ * parameter is the only place an explicit manager can be told apart from the internal default.
  */
 function resolveConversationManager(
   contextManager: ContextManagerStrategy | undefined,
   conversationManager: ConversationManager | undefined
 ): ConversationManager {
+  if (conversationManager) {
+    warnOnce(
+      logger,
+      'the conversationManager parameter is deprecated and is removed in v2.0.0 | use contextManager instead, ' +
+        `see ${MIGRATION_GUIDE_URL}`
+    )
+  }
   if (contextManager === undefined) {
     return conversationManager ?? new SlidingWindowConversationManager({ windowSize: 40 })
   }
@@ -410,7 +424,7 @@ const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['cont
 type ToolsExecutionResult = { message: Message; afterToolsEvent: AfterToolsEvent; toolsSkipped: boolean }
 
 /** Model reached by the middleware terminal; empty when the chain short-circuits or fails before reaching it. */
-type InvokedModelRef = { model?: Model }
+type InvokedModelRef = { model?: Model; finished?: ModelMetadataEvent | undefined }
 
 /** How a turn that ended without a tool call continues: retry with the structured output tool forced, or end. */
 type TextTurnOutcome = { retry: true } | { retry: false; stopReason: StopReason; structuredOutput?: JSONValue }
@@ -2428,6 +2442,11 @@ export class Agent implements LocalAgent, InvokableAgent {
         throw new TypeError('Input prompt is blank. Provide non-blank text or at least one non-text content block.')
       }
     }
+    for (const message of messages) {
+      if (message.role === 'user' && message.content.some((block) => block.type === 'toolUseBlock')) {
+        throw new TypeError("User messages cannot contain 'toolUse' content blocks.")
+      }
+    }
     return messages
   }
 
@@ -2591,6 +2610,7 @@ export class Agent implements LocalAgent, InvokableAgent {
         const model = invokedModelRef.model ?? selectedModel
 
         this._meter.updateCycle(result.metadata)
+        invokedModelRef.finished = undefined
 
         yield new ModelMessageEvent({
           invocationContext,
@@ -2601,7 +2621,7 @@ export class Agent implements LocalAgent, InvokableAgent {
         })
 
         if (result.redaction?.userMessage) {
-          this._redactLastUserMessage(result.redaction.userMessage)
+          await this._redactLastUserMessage(result.redaction.userMessage)
         }
 
         const stopData: ModelStopData = {
@@ -2627,6 +2647,8 @@ export class Agent implements LocalAgent, InvokableAgent {
 
         return result
       } catch (error) {
+        // A call that finished before something above the terminal threw is metered here.
+        this._meter.updateCycle(invokedModelRef.finished)
         const routedModel = this._modelRouter?.getRoutedModel(this, invocationState) ?? selectedModel
         // A failure before the terminal ran (e.g. in input middleware) is attributed to the routed model.
         const failedModel = invokedModelRef.model ?? routedModel
@@ -2673,7 +2695,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    *
    * @param invocationState - Per-invocation state shared across hooks and tools
    * @param selectedModel - Model the chain starts with; middleware may replace it
-   * @param invokedModelRef - Slot filled with the model the terminal actually invoked
+   * @param invokedModelRef - Slot filled with the model the terminal actually invoked and its finished call's metadata
    * @param toolChoice - Optional tool choice to force specific tool usage
    * @param projectedInputTokens - Estimated input token count for this call
    * @param structuredOutputSchema - Schema the call must produce, passed on the structured output retry
@@ -2746,12 +2768,13 @@ export class Agent implements LocalAgent, InvokableAgent {
             ctx.invocationState,
             invocationContext
           )
-          let iterResult = await gen.next()
+          let iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
           while (!iterResult.done) {
             yield iterResult.value
-            iterResult = await gen.next()
+            iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
           }
 
+          invokedModelRef.finished = iterResult.value.metadata
           const usage = iterResult.value.metadata?.usage
           const metrics = iterResult.value.metadata?.metrics
           self._tracer.endModelInvokeSpan(modelSpan, {
@@ -2814,13 +2837,18 @@ export class Agent implements LocalAgent, InvokableAgent {
     messages = fillEmptyAssistantMessages(normalizeToolUseNames(messages))
     const proxy = new ModelProxy(model, this)
     const streamGenerator = proxy.streamAggregated(messages, streamOptions, invocationContext)
+    let streamedMetadata: ModelMetadataEvent | undefined
     try {
       let result = await streamGenerator.next()
 
       while (!result.done) {
-        this._throwIfCancelled()
-
         const event = result.value
+        // Captured before the cancel check: the proxy counts this usage once the cancel error is thrown into it below.
+        if (isModelStreamEvent(event) && event.type === 'modelMetadataEvent') {
+          streamedMetadata = event
+        }
+
+        this._throwIfCancelled()
 
         if (isModelStreamEvent(event)) {
           // ModelStreamEvent: wrap in ModelStreamUpdateEvent
@@ -2835,6 +2863,11 @@ export class Agent implements LocalAgent, InvokableAgent {
       // result.done is true, result.value contains the return value
       return result.value
     } catch (error) {
+      // An error thrown here at a `yield` (a cancellation or a hook's) reaches the proxy, which counts the usage
+      // already reported and closes the model stream; a proxy that threw is already done, so this just rejects.
+      await streamGenerator.throw(error).catch(() => {})
+      // The provider already spent the usage a failed call reported; the agent loop sees no result to meter.
+      this._meter.updateCycle(streamedMetadata)
       // Provider transports typically surface cancellation as AbortError.
       // Preserve the Agent cancellation contract when the shared signal fired.
       this._throwIfCancelled()
@@ -2969,7 +3002,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
-   * Redacts the last user message in the conversation history.
+   * Redacts the last user message in the conversation history and the context-manager archive.
    * Called when guardrails block user input and redaction is enabled.
    *
    * Follows the redaction strategy:
@@ -2980,7 +3013,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    *
    * @param redactMessage - The redaction message to replace the content with
    */
-  private _redactLastUserMessage(redactMessage: string): void {
+  private async _redactLastUserMessage(redactMessage: string): Promise<void> {
     // Session managers and hooks may append non-user messages after the user turn.
     let lastUserIndex = this.messages.length - 1
     while (lastUserIndex >= 0 && this.messages[lastUserIndex]!.role !== 'user') {
@@ -2991,6 +3024,8 @@ export class Agent implements LocalAgent, InvokableAgent {
       return
     }
     const lastUserMessage = this.messages[lastUserIndex]!
+    const archive = this.contextManager?.archive
+    const ownerIds = archive?.ownerIdsOf(lastUserMessage) ?? []
 
     // Collect only tool result blocks with redacted content
     const redactedContent: ContentBlock[] = []
@@ -3012,12 +3047,14 @@ export class Agent implements LocalAgent, InvokableAgent {
       redactedContent.push(new TextBlock(redactMessage))
     }
 
-    this.messages[lastUserIndex] = new Message({
+    const redactedMessage = new Message({
       role: 'user',
       content: redactedContent,
       // Redaction rewrites content but it's the same logical message, so keep its tracking id.
       trackingId: lastUserMessage.trackingId,
     })
+    this.messages[lastUserIndex] = redactedMessage
+    await archive?.redactMessage(redactedMessage, ownerIds)
   }
 
   /**

@@ -229,7 +229,7 @@ print(f"Cache read tokens: {response2.metrics.accumulated_usage.get('cacheReadIn
 The <Syntax py="messages_ttl" ts="messagesTTL" rs="messages_ttl" /> option controls this cache point: set it to `False` (`false`)
 to turn it off, or to a TTL string such as `"5m"` to set its duration. Left unset, it takes the duration from `ttl`.
 
-> **Note**: Cache misses occur if you intentionally modify past conversation context (e.g., summarization or editing previous messages).
+> **Note**: Cache misses occur if you intentionally modify past conversation context (e.g., summarization or editing previous messages). See [Features that change the cached prefix](./prompt-caching#features-that-change-the-cached-prefix) for the Strands features that do this by design.
 
 **Amazon Nova**: Nova reads a cache entry only at a position that an earlier
 request marked. It also takes a cache point only directly after text, takes none

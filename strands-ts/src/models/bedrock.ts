@@ -65,13 +65,27 @@ import {
 } from '../models/model.js'
 import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, acceptsMimeType } from './model-info.js'
 import { bedrockCacheModelInfo, bedrockLimitsCachePoints, bedrockTakesGptCachePoints } from './bedrock-cache.js'
-import { THINKING_BINDING_BETA, isThinkingBindingError, thinkingWithDropBlock } from './thinking-binding.js'
+import {
+  THINKING_BINDING_BETA,
+  isThinkingBindingError,
+  recordStaleThinking,
+  replayedThinkingKeys,
+  thinkingWithDropBlock,
+} from './thinking-binding.js'
 import type { ContentBlock, Message, ReasoningBlock, StopReason, ToolUseBlock } from '../types/messages.js'
 import type { AudioSource, ImageSource, VideoSource, DocumentBlock, DocumentSource } from '../types/media.js'
 import type { CitationsDelta, ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
 import type { Citation, CitationLocation, CitationsBlockData } from '../types/citations.js'
 import type { JSONSchema, JSONValue } from '../types/json.js'
-import { ContextWindowOverflowError, ModelThrottledError, ProviderTokenCountError, normalizeError } from '../errors.js'
+import {
+  ContextWindowOverflowError,
+  ModelError,
+  ModelNetworkError,
+  ModelThrottledError,
+  ProviderTokenCountError,
+  isFetchNetworkError,
+  normalizeError,
+} from '../errors.js'
 import { ensureDefined } from '../types/validation.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
@@ -139,6 +153,40 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
   "This model's maximum context length is",
   'Input Tokens Exceeded',
 ]
+
+/**
+ * AWS SDK error names that indicate Bedrock throttling.
+ */
+const BEDROCK_THROTTLING_ERROR_NAMES = new Set([
+  'ThrottlingException',
+  'throttlingException',
+  'TooManyRequestsException',
+])
+
+/**
+ * Error names that indicate a transport-level timeout or network failure.
+ */
+const BEDROCK_NETWORK_ERROR_NAMES = new Set(['TimeoutError', 'NetworkingError', 'FetchError'])
+
+/**
+ * Node.js and transport error codes that indicate a network connection failure.
+ * In Node the Bedrock Runtime client sends requests over HTTP/2 (`NodeHttp2Handler`),
+ * so a reset stream or dropped session surfaces as an `ERR_HTTP2_*` code, not `ECONNRESET`.
+ */
+const BEDROCK_NETWORK_ERROR_CODES = new Set([
+  'ERR_HTTP2_STREAM_ERROR',
+  'ERR_HTTP2_SESSION_ERROR',
+  'ERR_HTTP2_GOAWAY_SESSION',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+])
 
 /**
  * Cache of model IDs for which CountTokens API calls should be skipped.
@@ -324,7 +372,8 @@ export interface BedrockModelConfig extends BaseModelConfig {
   additionalResponseFieldPaths?: string[]
 
   /**
-   * Additional arguments to pass through to the Bedrock Converse API.
+   * Additional arguments to pass through to the Bedrock Converse API. Spread over the built request; an
+   * `inferenceConfig` here is merged per key over the one built from the typed options, so the caller's keys win.
    * @see https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/client/bedrock-runtime/command/ConverseStreamCommand/
    */
   additionalArgs?: JSONValue
@@ -527,7 +576,7 @@ function novaCachePointPositions(
 export class BedrockModel extends Model<BedrockModelConfig> {
   private _config: BedrockModelConfig
   private _client: BedrockRuntimeClient
-  private _dropStaleThinkingModelId: string | undefined
+  private _staleThinking = new Set<string>()
   /** The client's region, resolved before each request once Converse has refused cache points for this model ID. */
   private _region: string | undefined
 
@@ -955,6 +1004,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    *
    * @throws \{ContextWindowOverflowError\} When input exceeds the model's context window
    * @throws \{ModelThrottledError\} When Bedrock service throttles requests
+   * @throws \{ModelNetworkError\} When the network connection to Bedrock fails
    *
    * @example
    * ```typescript
@@ -1036,15 +1086,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         }
       }
     } catch (unknownError) {
-      const error = normalizeError(unknownError)
-
-      // Check for context window overflow
-      if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
-        throw new ContextWindowOverflowError(error.message)
-      }
-
-      // Re-throw other errors as-is
-      throw error
+      throw translateBedrockError(unknownError)
     }
   }
 
@@ -1139,7 +1181,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   /**
    * Sends the request, retrying once with drop_block when an edit before replayed thinking made it stale.
    *
-   * The retry turns drop_block on for every later request to this model, since the stale blocks stay in history.
+   * The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
+   * blocks stay in history.
    *
    * @param request - Formatted Bedrock request
    * @param send - Sends a request to the Converse or ConverseStream API
@@ -1149,13 +1192,18 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     request: ConverseStreamCommandInput,
     send: (input: ConverseStreamCommandInput) => Promise<T>
   ): Promise<T> {
-    const sent = (this._dropStaleThinkingModelId === request.modelId && requestWithDropBlock(request)) || request
+    const stale =
+      this._staleThinking.size > 0 &&
+      replayedThinkingKeys(request.modelId, request.messages).some((key) => this._staleThinking.has(key))
+    const sent = (stale && requestWithDropBlock(request)) || request
     try {
       return await this._sendWithCachePointFallback(sent, send)
     } catch (error) {
       const isBindingError =
         error instanceof Error && error.name === 'ValidationException' && isThinkingBindingError(error)
-      const retryRequest = isBindingError ? requestWithDropBlock(sent) : undefined
+      const replayed = isBindingError ? replayedThinkingKeys(request.modelId, request.messages) : []
+      // Without a replayed key nothing latches, so like AnthropicModel it throws rather than retry every turn.
+      const retryRequest = replayed.length > 0 ? requestWithDropBlock(sent) : undefined
       if (!retryRequest) throw error
 
       logger.warn(
@@ -1163,7 +1211,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       )
       const response = await this._sendWithCachePointFallback(retryRequest, send)
       // Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-      this._dropStaleThinkingModelId = request.modelId
+      recordStaleThinking(this._staleThinking, replayed)
       return response
     }
   }
@@ -1308,13 +1356,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     // Runs after toolConfig so the tools checkpoint ahead of the system one is known.
     this._applySystemCacheTTL(request)
 
-    // Add inference configuration
+    // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
+    const additionalArgs = this._config.additionalArgs as Record<string, JSONValue> | undefined
     const inferenceConfig: InferenceConfiguration = {}
     const maxTokens = this.getConfig().maxTokens
     if (maxTokens !== undefined) inferenceConfig.maxTokens = maxTokens
     if (this._config.temperature !== undefined) inferenceConfig.temperature = this._config.temperature
     if (this._config.topP !== undefined) inferenceConfig.topP = this._config.topP
     if (this._config.stopSequences !== undefined) inferenceConfig.stopSequences = this._config.stopSequences
+    Object.assign(inferenceConfig, additionalArgs?.inferenceConfig)
 
     if (Object.keys(inferenceConfig).length > 0) {
       request.inferenceConfig = inferenceConfig
@@ -1332,8 +1382,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     // Add additional args (spread them into the request for forward compatibility)
-    if (this._config.additionalArgs) {
-      Object.assign(request, this._config.additionalArgs)
+    if (additionalArgs) {
+      const { inferenceConfig: _merged, ...rest } = additionalArgs
+      Object.assign(request, rest)
     }
 
     // Add guardrail configuration
@@ -2888,4 +2939,77 @@ function applyDefaultRegion(config: BedrockRuntimeClientResolvedConfig): void {
       throw error
     }
   }
+}
+
+interface AwsSdkErrorShape {
+  name?: unknown
+  code?: unknown
+  cause?: unknown
+  $metadata?: { httpStatusCode?: unknown }
+  $retryable?: { throttling?: unknown }
+}
+
+/**
+ * Maps Bedrock client and stream errors into SDK error subclasses.
+ *
+ * @param unknownError - Error thrown while sending the request or reading the stream
+ * @returns The mapped SDK error, or the normalized original error
+ */
+function translateBedrockError(unknownError: unknown): Error {
+  if (unknownError instanceof ModelError) {
+    return unknownError
+  }
+
+  const error = normalizeError(unknownError)
+
+  if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
+    return new ContextWindowOverflowError(error.message)
+  }
+
+  if (isBedrockThrottlingError(unknownError)) {
+    const message = error.message || 'Request was throttled by the model provider'
+    logger.debug(`throttled | error_message=<${message}>`)
+    return new ModelThrottledError(message, { cause: unknownError })
+  }
+
+  if (isBedrockNetworkError(unknownError)) {
+    const message = error.message || 'Network connection to the model provider failed'
+    logger.debug(`network_error | error_message=<${message}>`)
+    return new ModelNetworkError(message, { cause: unknownError })
+  }
+
+  return error
+}
+
+/**
+ * Whether an AWS SDK error represents a Bedrock throttling response.
+ *
+ * @param error - The thrown error value
+ * @returns True when the error indicates throttling or HTTP 429
+ */
+function isBedrockThrottlingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { name, $metadata, $retryable } = error as AwsSdkErrorShape
+  return (
+    (typeof name === 'string' && BEDROCK_THROTTLING_ERROR_NAMES.has(name)) ||
+    $metadata?.httpStatusCode === 429 ||
+    $retryable?.throttling === true
+  )
+}
+
+/**
+ * Whether an error represents a transport-level timeout or network connection failure.
+ *
+ * @param error - The thrown error value
+ * @param depth - Recursion depth for inspecting nested `cause` chains
+ * @returns True when the error or its cause chain indicates a network failure
+ */
+function isBedrockNetworkError(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 5) return false
+  const { name, code, cause } = error as AwsSdkErrorShape
+  if (name === 'AbortError') return false
+  if (isFetchNetworkError(error)) return true
+  if (typeof name === 'string' && BEDROCK_NETWORK_ERROR_NAMES.has(name)) return true
+  if (typeof code === 'string' && (BEDROCK_NETWORK_ERROR_CODES.has(code) || code.startsWith('UND_ERR_'))) return true
+  return cause !== undefined && isBedrockNetworkError(cause, depth + 1)
 }

@@ -38,9 +38,8 @@ use strands::hooks::{
 use strands::testing::{MockModel, MockTurn};
 use strands::tools::{FunctionTool, FunctionToolItem};
 use strands::{
-    Agent, AgentResult, AgentStreamEvent, ContentBlock, ContentBlockDelta, Interrupt, InterruptParams,
-    InterruptResponseContent, JsonValue, Message, ModelStreamEvent, Snapshot, SystemPrompt, ToolError, ToolUseBlock,
-    Usage,
+    Agent, AgentResult, AgentStreamEvent, ContentBlock, Interrupt, InterruptParams, InterruptResponseContent,
+    JsonValue, Message, ModelStreamEvent, Snapshot, SystemPrompt, ToolError, ToolUseBlock, Usage,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -49,22 +48,15 @@ enum Divergence {
     NumberFormat,
     /// serde_json rejects a lone UTF-16 surrogate escape that JS accepts.
     LoneSurrogate,
-    /// TS writes redacted reasoning bytes in stream events as an index-keyed object; Rust reads it and
-    /// writes base64.
-    IndexKeyedBytes,
     /// JS writes integer-like object keys first, in numeric order; serde_json keeps the order it
     /// read. The values match.
     IntegerKeyOrder,
 }
 
-const DIVERGENT: [(&str, Divergence); 4] = [
+const DIVERGENT: [(&str, Divergence); 3] = [
     ("tool_use_block_number_forms", Divergence::NumberFormat),
     ("tool_use_block_integer_like_keys", Divergence::IntegerKeyOrder),
     ("text_block_lone_surrogate", Divergence::LoneSurrogate),
-    (
-        "content_block_delta_reasoning_redacted_content",
-        Divergence::IndexKeyedBytes,
-    ),
 ];
 
 #[derive(serde::Deserialize)]
@@ -126,7 +118,7 @@ fn round_trip<T: Serialize + DeserializeOwned>(area: &str, case: &Case) -> Optio
                 "{label}: values differ"
             );
         }
-        Some(Divergence::IndexKeyedBytes | Divergence::LoneSurrogate) => {}
+        Some(Divergence::LoneSurrogate) => {}
         None => assert_eq!(written, case.json, "{label} did not round-trip"),
     }
     Some(value)
@@ -175,28 +167,6 @@ fn model_stream_events_round_trip() {
     for case in &fixture.cases {
         round_trip::<ModelStreamEvent>("model_stream_events", case);
     }
-}
-
-#[test]
-fn ts_index_keyed_redacted_content_reads_as_bytes_and_writes_base64() {
-    let fixture = fixture("model_stream_events");
-    let case = fixture
-        .cases
-        .iter()
-        .find(|case| divergence(case) == Some(Divergence::IndexKeyedBytes))
-        .unwrap();
-    let event: ModelStreamEvent = serde_json::from_str(&case.json).unwrap();
-    let ModelStreamEvent::ContentBlockDelta(delta) = &event else {
-        panic!("expected a delta event");
-    };
-    let ContentBlockDelta::ReasoningContent(reasoning) = &delta.delta else {
-        panic!("expected a reasoning delta");
-    };
-    assert_eq!(reasoning.redacted_content, Some(vec![1, 2, 3]));
-    assert_eq!(
-        serde_json::to_string(&event).unwrap(),
-        r#"{"type":"modelContentBlockDeltaEvent","delta":{"type":"reasoningContentDelta","redactedContent":"AQID"}}"#
-    );
 }
 
 #[test]

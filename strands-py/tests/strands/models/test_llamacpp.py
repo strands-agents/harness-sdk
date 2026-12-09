@@ -437,6 +437,56 @@ async def test_stream_basic() -> None:
         assert "usage" in metadata_chunks[0]["metadata"]
 
 
+@pytest.mark.parametrize(
+    ("arguments", "finish_reason", "expected_stop_reason"),
+    [
+        ('{"path": "notes.md", "content": "Lorem ipsum dol', "length", "max_tokens"),
+        ('{"path": "notes.md"}', "tool_calls", "tool_use"),
+        ('{"path": "notes.md"}', "stop", "tool_use"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_tool_call_stop_reason(arguments, finish_reason, expected_stop_reason) -> None:
+    """A tool call cut off by max_tokens reports max_tokens, not tool_use."""
+    model = LlamaCppModel()
+
+    events = [
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "write_file", "arguments": ""},
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+        {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": arguments}}]}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+    ]
+
+    async def mock_aiter_lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+        yield "data: [DONE]"
+
+    mock_response = AsyncMock()
+    mock_response.aiter_lines = mock_aiter_lines
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(model.client, "post", return_value=mock_response):
+        chunks = [chunk async for chunk in model.stream([{"role": "user", "content": [{"text": "save my notes"}]}])]
+
+    assert [c["messageStop"] for c in chunks if "messageStop" in c] == [{"stopReason": expected_stop_reason}]
+
+
 @pytest.mark.asyncio
 async def test_stream_surfaces_cache_read_tokens() -> None:
     """A reused KV prefix is surfaced as cacheReadInputTokens, like the other cache-aware providers.
@@ -859,6 +909,30 @@ def test_format_messages_with_image() -> None:
     assert "image_url" in result[0]["content"][1]
     assert "url" in result[0]["content"][1]["image_url"]
     assert result[0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+@pytest.mark.parametrize(
+    ("image", "exp_detail"),
+    [
+        ({"format": "png", "source": {"bytes": b"image"}}, "auto"),
+        ({"format": "png", "source": {"bytes": b"image"}, "detail": "low"}, "low"),
+        ({"format": "png", "source": {"bytes": b"image"}, "detail": None}, "auto"),
+    ],
+    ids=["detail_unset", "detail_set", "detail_null"],
+)
+def test_format_message_content_image_detail(image, exp_detail) -> None:
+    model = LlamaCppModel()
+
+    tru_content = model._format_message_content({"image": image})
+    exp_content = {
+        "image_url": {
+            "detail": exp_detail,
+            "format": "image/png",
+            "url": "data:image/png;base64,aW1hZ2U=",
+        },
+        "type": "image_url",
+    }
+    assert tru_content == exp_content
 
 
 def test_format_messages_with_mixed_content() -> None:

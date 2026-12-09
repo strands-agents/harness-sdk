@@ -149,8 +149,10 @@ Storage resolves in this order for each subsystem:
 <Tabs>
 <Tab label="Python">
 
-`SessionManager` is deprecated and does not use the provided `Storage`
-parameter. Use `SnapshotSessionManager` for agent-level storage.
+Python's repository-based managers (`RepositorySessionManager`,
+`FileSessionManager`, `S3SessionManager`) are deprecated and do not use the
+provided `Storage` parameter. Use `SnapshotSessionManager` for agent-level
+storage.
 
 </Tab>
 <Tab label="TypeScript">

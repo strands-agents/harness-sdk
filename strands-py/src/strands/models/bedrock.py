@@ -53,7 +53,14 @@ from ._native_output import (
     unsupported_mechanisms,
 )
 from ._strict_schema import ensure_strict_json_schema
-from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
+from ._thinking_binding import (
+    THINKING_BINDING_BETA,
+    StaleThinking,
+    is_thinking_binding_error,
+    record_stale_thinking,
+    replayed_thinking_keys,
+    thinking_with_drop_block,
+)
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
 from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model, _messages_cache_ttl
 
@@ -361,7 +368,9 @@ class BedrockModel(Model):
         """Configuration options for Bedrock models.
 
         Attributes:
-            additional_args: Any additional arguments to include in the request
+            additional_args: Any additional arguments to include in the request. Spread over the built request;
+                an ``inferenceConfig`` here is merged per key over the one built from the typed options, so the
+                caller's keys win.
             additional_request_fields: Additional fields to include in the Bedrock request
             additional_response_field_paths: Additional response field paths to extract
             cache_prompt: Cache point type for the system prompt (deprecated, use cache_config)
@@ -467,7 +476,7 @@ class BedrockModel(Model):
             include_tool_result_status="auto",
         )
         self._tool_result_turn_separation_model_id: str | None = None
-        self._drop_stale_thinking_model_id: str | None = None
+        self._stale_thinking: StaleThinking = {}
         self.update_config(**model_config)
 
         logger.debug("config=<%s> | initializing", self.config)
@@ -677,7 +686,19 @@ class BedrockModel(Model):
         if self._tool_result_turn_separation_model_id == self.config["model_id"]:
             formatted_messages = self._separate_tool_result_turns(formatted_messages)
 
-        return {
+        additional_args = self.config.get("additional_args") or {}
+        inference_config = {
+            key: value
+            for key, value in [
+                ("maxTokens", self.get_config().get("max_tokens")),
+                ("temperature", self.config.get("temperature")),
+                ("topP", self.config.get("top_p")),
+                ("stopSequences", self.config.get("stop_sequences")),
+            ]
+            if value is not None
+        }
+
+        request: dict[str, Any] = {
             "modelId": self.config["model_id"],
             "messages": formatted_messages,
             "system": self._apply_system_cache_ttl(system_blocks, tools_cache_point),
@@ -731,22 +752,11 @@ class BedrockModel(Model):
                 if self.config.get("guardrail_id") and self.config.get("guardrail_version")
                 else {}
             ),
-            "inferenceConfig": {
-                key: value
-                for key, value in [
-                    ("maxTokens", self.get_config().get("max_tokens")),
-                    ("temperature", self.config.get("temperature")),
-                    ("topP", self.config.get("top_p")),
-                    ("stopSequences", self.config.get("stop_sequences")),
-                ]
-                if value is not None
-            },
-            **(
-                self.config["additional_args"]
-                if "additional_args" in self.config and self.config["additional_args"] is not None
-                else {}
-            ),
+            "inferenceConfig": inference_config,
         }
+        request.update(additional_args)
+        request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
+        return request
 
     def _get_additional_request_fields(self, tool_choice: ToolChoice | None) -> dict[str, Any]:
         """Get additional request fields, removing thinking if tool_choice forces tool use.
@@ -779,9 +789,16 @@ class BedrockModel(Model):
     def _converse(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
         """Invoke the model, retrying once with drop_block when an edit before replayed thinking made it stale.
 
-        The retry turns drop_block on for every later request to this model, since the stale blocks stay in history.
+        The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
+        blocks stay in history.
         """
-        if self._drop_stale_thinking_model_id == request["modelId"] and (latched := _request_with_drop_block(request)):
+        if (
+            self._stale_thinking
+            and not self._stale_thinking.keys().isdisjoint(
+                replayed_thinking_keys(request["modelId"], request.get("messages") or [])
+            )
+            and (latched := _request_with_drop_block(request))
+        ):
             logger.debug("model_id=<%s> | sending drop_block for stale thinking", request["modelId"])
             request = latched
         try:
@@ -789,7 +806,11 @@ class BedrockModel(Model):
         except ClientError as error:
             error_code = error.response.get("Error", {}).get("Code")
             is_binding_error = error_code == "ValidationException" and is_thinking_binding_error(error)
-            retry_request = _request_with_drop_block(request) if is_binding_error else None
+            replayed = (
+                replayed_thinking_keys(request["modelId"], request.get("messages") or []) if is_binding_error else set()
+            )
+            # Without a replayed key nothing latches, so like AnthropicModel it raises rather than retry every turn.
+            retry_request = _request_with_drop_block(request) if replayed else None
             if retry_request is None:
                 raise
 
@@ -799,7 +820,7 @@ class BedrockModel(Model):
         )
         response = self._send_with_cache_point_fallback(converse_method, retry_request)
         # Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-        self._drop_stale_thinking_model_id = request["modelId"]
+        record_stale_thinking(self._stale_thinking, replayed)
         return response
 
     def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:

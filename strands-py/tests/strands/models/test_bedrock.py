@@ -97,6 +97,21 @@ def messages():
 
 
 @pytest.fixture
+def thinking_messages():
+    return [
+        {"role": "user", "content": [{"text": "hi"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"reasoningContent": {"reasoningText": {"text": "thought", "signature": "sig"}}},
+                {"text": "yo"},
+            ],
+        },
+        {"role": "user", "content": [{"text": "test"}]},
+    ]
+
+
+@pytest.fixture
 def tool_result_turn_messages():
     return [
         {"role": "user", "content": [{"text": "Create structured output"}]},
@@ -650,6 +665,31 @@ def test_format_request_explicit_none_max_tokens_opts_out_of_the_default(bedrock
     model = BedrockModel(model_id="anthropic.claude-sonnet-4-6", max_tokens=None)
 
     assert model.format_request(messages)["inferenceConfig"] == {}
+
+
+def test_format_request_merges_additional_args_inference_config_over_the_default_max_tokens(bedrock_client, messages):
+    """https://github.com/strands-agents/harness-sdk/issues/5753"""
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="anthropic.claude-sonnet-4-6", additional_args={"inferenceConfig": {"stopSequences": ["ZZQXJ"]}}
+    )
+
+    assert model.format_request(messages)["inferenceConfig"] == {"maxTokens": 128_000, "stopSequences": ["ZZQXJ"]}
+
+
+def test_format_request_additional_args_inference_config_keys_win_over_typed_options(bedrock_client, messages):
+    _ = bedrock_client
+    model = BedrockModel(
+        model_id="anthropic.claude-sonnet-4-6",
+        max_tokens=1,
+        temperature=0.5,
+        additional_args={"inferenceConfig": {"maxTokens": 2}, "performanceConfig": {"latency": "optimized"}},
+    )
+
+    request = model.format_request(messages)
+
+    assert request["inferenceConfig"] == {"maxTokens": 2, "temperature": 0.5}
+    assert request["performanceConfig"] == {"latency": "optimized"}
 
 
 @pytest.mark.parametrize(
@@ -1450,7 +1490,7 @@ def _converse_response(streaming):
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.asyncio
 async def test_stream_retries_with_drop_block_on_thinking_binding_error(
-    bedrock_client, alist, messages, streaming, caplog
+    bedrock_client, alist, thinking_messages, streaming, caplog
 ):
     converse_method = bedrock_client.converse_stream if streaming else bedrock_client.converse
     converse_method.side_effect = [
@@ -1464,7 +1504,7 @@ async def test_stream_retries_with_drop_block_on_thinking_binding_error(
     )
 
     with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     tru_fields = [call.kwargs["additionalModelRequestFields"] for call in converse_method.call_args_list]
     exp_fields = [
@@ -1477,16 +1517,25 @@ async def test_stream_retries_with_drop_block_on_thinking_binding_error(
     converse_method.reset_mock(side_effect=True)
     converse_method.return_value = _converse_response(streaming)
 
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
 
     converse_method.assert_called_once()
     assert converse_method.call_args.kwargs["additionalModelRequestFields"] == exp_fields[1]
+
+    # A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
+    other_conversation = copy.deepcopy(thinking_messages)
+    other_conversation[1]["content"][0]["reasoningContent"]["reasoningText"]["signature"] = "other-sig"
+    converse_method.return_value = _converse_response(streaming)
+
+    await alist(model.stream(other_conversation))
+
+    assert converse_method.call_args.kwargs["additionalModelRequestFields"] == exp_fields[0]
 
 
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.asyncio
 async def test_stream_retries_with_drop_block_without_thinking_config(
-    bedrock_client, alist, messages, tool_spec, streaming
+    bedrock_client, alist, thinking_messages, tool_spec, streaming
 ):
     converse_method = bedrock_client.converse_stream if streaming else bedrock_client.converse
     converse_method.side_effect = [
@@ -1497,9 +1546,9 @@ async def test_stream_retries_with_drop_block_without_thinking_config(
     ]
     model = BedrockModel(model_id="m1", streaming=streaming)
 
-    await alist(model.stream(messages))
-    await alist(model.stream(messages))
-    await alist(model.stream(messages, [tool_spec], tool_choice={"any": {}}))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages, [tool_spec], tool_choice={"any": {}}))
 
     tru_fields = [call.kwargs.get("additionalModelRequestFields") for call in converse_method.call_args_list]
     exp_retry_fields = {"anthropic_beta": ["thinking-binding-controls-2026-08-01"], "thinking": DROP_BLOCK_THINKING}
@@ -1507,7 +1556,7 @@ async def test_stream_retries_with_drop_block_without_thinking_config(
 
 
 @pytest.mark.asyncio
-async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client, alist, messages):
+async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client, alist, thinking_messages):
     bedrock_client.converse_stream.side_effect = [
         _thinking_binding_error("ConverseStream"),
         {"stream": []},
@@ -1515,8 +1564,8 @@ async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client
     ]
     model = BedrockModel(model_id="m1", additional_args={"additionalModelRequestFields": {"thinking": THINKING}})
 
-    await alist(model.stream(messages))
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
 
     tru_fields = [call.kwargs["additionalModelRequestFields"] for call in bedrock_client.converse_stream.call_args_list]
     exp_retry_fields = {"thinking": DROP_BLOCK_THINKING, "anthropic_beta": ["thinking-binding-controls-2026-08-01"]}
@@ -1524,36 +1573,41 @@ async def test_stream_drops_stale_thinking_set_in_additional_args(bedrock_client
 
 
 @pytest.mark.parametrize(
-    ("additional_request_fields", "tool_choice"),
+    ("additional_request_fields", "tool_choice", "history"),
     [
-        ({"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}}, None),
-        (None, {"any": {}}),
-        ({"thinking": THINKING}, {"tool": {"name": "name"}}),
+        (
+            {"thinking": {"type": "adaptive", "block_binding": {"prefix_mismatch_behavior": "error"}}},
+            None,
+            "thinking_messages",
+        ),
+        (None, {"any": {}}, "thinking_messages"),
+        ({"thinking": THINKING}, {"tool": {"name": "name"}}, "thinking_messages"),
+        ({"thinking": THINKING}, None, "messages"),
     ],
 )
 @pytest.mark.asyncio
 async def test_stream_does_not_retry_thinking_binding_error_without_drop_block(
-    bedrock_client, alist, messages, tool_spec, additional_request_fields, tool_choice
+    bedrock_client, alist, request, tool_spec, additional_request_fields, tool_choice, history
 ):
     bedrock_client.converse_stream.side_effect = _thinking_binding_error("ConverseStream")
     model = BedrockModel(model_id="m1", additional_request_fields=additional_request_fields)
 
     with pytest.raises(ClientError, match="bound to a different conversation"):
-        await alist(model.stream(messages, [tool_spec], tool_choice=tool_choice))
+        await alist(model.stream(request.getfixturevalue(history), [tool_spec], tool_choice=tool_choice))
 
     bedrock_client.converse_stream.assert_called_once()
-    assert model._drop_stale_thinking_model_id is None
+    assert not model._stale_thinking
 
 
 @pytest.mark.asyncio
-async def test_stream_does_not_retry_binding_message_on_non_validation_error(bedrock_client, alist, messages):
+async def test_stream_does_not_retry_binding_message_on_non_validation_error(bedrock_client, alist, thinking_messages):
     error = _thinking_binding_error("ConverseStream")
     error.response["Error"]["Code"] = "InternalServerException"
     bedrock_client.converse_stream.side_effect = error
     model = BedrockModel(model_id="m1", additional_request_fields={"thinking": THINKING})
 
     with pytest.raises(ClientError, match="bound to a different conversation"):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     bedrock_client.converse_stream.assert_called_once()
 
@@ -1572,7 +1626,7 @@ async def test_stream_does_not_retry_binding_message_on_non_validation_error(bed
 )
 @pytest.mark.asyncio
 async def test_stream_maps_retry_error_to_sdk_exception(
-    bedrock_client, alist, messages, streaming, retry_error, exp_exception
+    bedrock_client, alist, thinking_messages, streaming, retry_error, exp_exception
 ):
     operation_name = "ConverseStream" if streaming else "Converse"
     converse_method = bedrock_client.converse_stream if streaming else bedrock_client.converse
@@ -1583,13 +1637,13 @@ async def test_stream_maps_retry_error_to_sdk_exception(
     model = BedrockModel(model_id="m1", streaming=streaming, additional_request_fields={"thinking": THINKING})
 
     with pytest.raises(exp_exception):
-        await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
 
     assert converse_method.call_count == 2
 
 
 @pytest.mark.asyncio
-async def test_stream_does_not_keep_drop_block_after_rejected_retry(bedrock_client, alist, messages):
+async def test_stream_does_not_keep_drop_block_after_rejected_retry(bedrock_client, alist, thinking_messages):
     temperature_error = ClientError(
         {"Error": {"Code": "ValidationException", "Message": "`temperature` may only be set to 1"}}, "ConverseStream"
     )
@@ -1601,21 +1655,21 @@ async def test_stream_does_not_keep_drop_block_after_rejected_retry(bedrock_clie
     model = BedrockModel(model_id="m1", temperature=0.2)
 
     with pytest.raises(ClientError, match="temperature"):
-        await alist(model.stream(messages))
-    await alist(model.stream(messages))
+        await alist(model.stream(thinking_messages))
+    await alist(model.stream(thinking_messages))
 
     assert "additionalModelRequestFields" not in bedrock_client.converse_stream.call_args.kwargs
 
 
 @pytest.mark.asyncio
-async def test_stream_drops_stale_thinking_only_for_remembered_model(bedrock_client, alist, messages):
+async def test_stream_drops_stale_thinking_only_for_remembered_model(bedrock_client, alist, thinking_messages):
     bedrock_client.converse_stream.return_value = {"stream": []}
     model = BedrockModel(model_id="m1", additional_request_fields={"thinking": THINKING})
-    model._drop_stale_thinking_model_id = "m1"
+    model._stale_thinking[("m1", "sig")] = None
 
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
     model.update_config(model_id="m2")
-    await alist(model.stream(messages))
+    await alist(model.stream(thinking_messages))
 
     tru_fields = [call.kwargs["additionalModelRequestFields"] for call in bedrock_client.converse_stream.call_args_list]
     exp_fields = [
@@ -3438,31 +3492,51 @@ def test_format_request_drops_reasoning_the_model_rejects(bedrock_client, model_
     assert tru_content == exp_content
 
 
-def test_format_request_filters_image_content_blocks(model, model_id):
-    """Test that format_request filters extra fields from image content blocks."""
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "image": {
-                        "format": "png",
-                        "source": {"bytes": b"image_data"},
-                        "filename": "test.png",  # Extra field that should be filtered
-                        "metadata": {"size": 1024},  # Extra field that should be filtered
-                    }
-                },
-            ],
-        }
-    ]
+@pytest.mark.parametrize(
+    ("block_type", "block", "exp_block"),
+    [
+        (
+            "image",
+            {
+                "format": "png",
+                "source": {"bytes": b"image_data"},
+                "detail": "low",
+                "filename": "test.png",
+                "metadata": {"size": 1024},
+            },
+            {"format": "png", "source": {"bytes": b"image_data"}},
+        ),
+        (
+            "document",
+            {
+                "name": "test.pdf",
+                "source": {"bytes": b"pdf_data"},
+                "format": "pdf",
+                "extraField": "should be removed",
+                "metadata": {"pages": 10},
+            },
+            {"name": "test.pdf", "source": {"bytes": b"pdf_data"}, "format": "pdf"},
+        ),
+        (
+            "video",
+            {
+                "format": "mp4",
+                "source": {"bytes": b"video_data"},
+                "duration": 120,
+                "resolution": "1080p",
+            },
+            {"format": "mp4", "source": {"bytes": b"video_data"}},
+        ),
+    ],
+    ids=["image", "document", "video"],
+)
+def test_format_request_filters_media_content_blocks(model, model_id, block_type, block, exp_block):
+    """Test that format_request filters extra fields from image, document, and video content blocks."""
+    messages = [{"role": "user", "content": [{block_type: block}]}]
 
-    formatted_request = model.format_request(messages)
+    tru_block = model.format_request(messages)["messages"][0]["content"][0][block_type]
 
-    image_block = formatted_request["messages"][0]["content"][0]["image"]
-    expected = {"format": "png", "source": {"bytes": b"image_data"}}
-    assert image_block == expected
-    assert "filename" not in image_block
-    assert "metadata" not in image_block
+    assert tru_block == exp_block
 
 
 def test_format_request_image_s3_location_only(model, model_id):
@@ -3718,34 +3792,6 @@ def test_format_request_maps_3gp_video_formats(model, model_id, video_format):
     assert video_block == {"format": "three_gp", "source": {"bytes": b"video_data"}}
 
 
-def test_format_request_filters_document_content_blocks(model, model_id):
-    """Test that format_request filters extra fields from document content blocks."""
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "document": {
-                        "name": "test.pdf",
-                        "source": {"bytes": b"pdf_data"},
-                        "format": "pdf",
-                        "extraField": "should be removed",
-                        "metadata": {"pages": 10},
-                    }
-                },
-            ],
-        }
-    ]
-
-    formatted_request = model.format_request(messages)
-
-    document_block = formatted_request["messages"][0]["content"][0]["document"]
-    expected = {"name": "test.pdf", "source": {"bytes": b"pdf_data"}, "format": "pdf"}
-    assert document_block == expected
-    assert "extraField" not in document_block
-    assert "metadata" not in document_block
-
-
 @pytest.mark.parametrize("citations", [{"citations": {"enabled": True}}, {}], ids=["citations", "no_citations"])
 @pytest.mark.parametrize("in_tool_result", [False, True], ids=["message", "tool_result"])
 def test_format_request_filters_search_result_content_blocks(model, in_tool_result, citations):
@@ -3841,33 +3887,6 @@ def test_format_request_filters_nested_reasoning_content(model, model_id):
     reasoning_text = formatted_request["messages"][0]["content"][0]["reasoningContent"]["reasoningText"]
 
     assert reasoning_text == {"text": "thinking...", "signature": "abc123"}
-
-
-def test_format_request_filters_video_content_blocks(model, model_id):
-    """Test that format_request filters extra fields from video content blocks."""
-    messages = [
-        {
-            "role": "user",
-            "content": [
-                {
-                    "video": {
-                        "format": "mp4",
-                        "source": {"bytes": b"video_data"},
-                        "duration": 120,  # Extra field that should be filtered
-                        "resolution": "1080p",  # Extra field that should be filtered
-                    }
-                },
-            ],
-        }
-    ]
-
-    formatted_request = model.format_request(messages)
-
-    video_block = formatted_request["messages"][0]["content"][0]["video"]
-    expected = {"format": "mp4", "source": {"bytes": b"video_data"}}
-    assert video_block == expected
-    assert "duration" not in video_block
-    assert "resolution" not in video_block
 
 
 def test_format_request_filters_cache_point_content_blocks(model, model_id):
