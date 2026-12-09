@@ -8240,6 +8240,33 @@ async def test_stream_closes_event_stream_when_caller_stops_consuming(bedrock_cl
 
 
 @pytest.mark.asyncio
+async def test_stream_closes_event_stream_when_consumer_task_is_cancelled(bedrock_client, model, messages):
+    """Cancelling the task consuming the stream stops the worker. Regression test for #6724."""
+    gate = threading.Event()
+    event_stream = _FakeEventStream([{"chunk": index} for index in range(5)], gate=gate)
+    bedrock_client.converse_stream.return_value = {"stream": event_stream}
+    received = asyncio.Event()
+
+    async def consume():
+        async for _ in model.stream(messages):
+            received.set()
+
+    gate.set()
+    consumer = asyncio.create_task(consume())
+    await received.wait()
+    consumer.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await consumer
+
+    await _release_until_stopped(gate, event_stream)
+
+    assert event_stream.closed
+    tru_emitted = event_stream.emitted
+    exp_emitted = [{"chunk": 0}, {"chunk": 1}]
+    assert tru_emitted == exp_emitted
+
+
+@pytest.mark.asyncio
 async def test_next_stream_event_consumer_cancellation_cancels_queue_get():
     """Cancelling the consumer mid-race also cancels the internal ``queue.get()`` task."""
     queue = asyncio.Queue()
