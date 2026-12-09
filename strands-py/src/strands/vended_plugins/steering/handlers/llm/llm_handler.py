@@ -39,6 +39,8 @@ def _cache_ahead_of_last_block(context: InvokeModelContext) -> InvokeModelContex
     The model, not the prompt, decides whether to place one: a hand-placed ``cachePoint`` block would also reach
     models that take none.
     """
+    if len(context.messages) != 1:  # a structured-output retry: its last message is not the steering prompt
+        return context
     return context.replace(dynamic_trailing_blocks=1)
 
 

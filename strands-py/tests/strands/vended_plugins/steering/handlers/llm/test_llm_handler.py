@@ -223,7 +223,7 @@ async def test_steer_uses_agent_aux_model_when_no_custom_model(mock_agent_class)
     mock_agent_class.assert_called_once_with(system_prompt=system_prompt, model=agent.aux_model, callback_handler=None)
 
 
-def _proceed_reply(request):
+def _proceed_reply(request, decision="proceed"):
     """A Converse stream that answers through the request's structured output tool."""
     name = request["toolConfig"]["tools"][0]["toolSpec"]["name"]
     return {
@@ -232,7 +232,7 @@ def _proceed_reply(request):
             {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "s1", "name": name}}}},
             {
                 "contentBlockDelta": {
-                    "delta": {"toolUse": {"input": json.dumps({"decision": "proceed", "reason": "ok"})}}
+                    "delta": {"toolUse": {"input": json.dumps({"decision": decision, "reason": "ok"})}}
                 }
             },
             {"contentBlockStop": {}},
@@ -289,6 +289,44 @@ async def test_steer_before_tool_keeps_a_string_prompt_whole():
     await handler.steer_before_tool(agent=Mock(), tool_use={"name": "search", "input": {}})
 
     assert requests[0]["messages"][0]["content"] == [{"text": "custom prompt"}, {"cachePoint": {"type": "default"}}]
+
+
+def _text_reply(request):
+    """A Converse stream that answers in text instead of calling the structured output tool."""
+    return {
+        "stream": [
+            {"messageStart": {"role": "assistant"}},
+            {"contentBlockDelta": {"delta": {"text": "proceed"}}},
+            {"contentBlockStop": {}},
+            {"messageStop": {"stopReason": "end_turn"}},
+        ]
+    }
+
+
+@pytest.mark.parametrize(
+    ("first_reply", "exp_retry_blocks"),
+    [
+        (_text_reply, ["text", "cachePoint"]),
+        (lambda request: _proceed_reply(request, decision="maybe"), ["toolResult", "cachePoint"]),
+    ],
+)
+@pytest.mark.asyncio
+async def test_steer_before_tool_retry_keeps_its_cache_point(first_reply, exp_retry_blocks):
+    replies = iter([first_reply, _proceed_reply])
+    requests = []
+    model = BedrockModel(
+        model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        region_name="us-west-2",
+        cache_config=CacheConfig(strategy="auto"),
+    )
+    model.client.converse_stream = lambda **request: requests.append(request) or next(replies)(request)
+    handler = LLMSteeringHandler("Test prompt", model=model)
+
+    await handler.steer_before_tool(agent=Mock(), tool_use={"name": "search", "input": {}})
+
+    first, retry = (request["messages"] for request in requests)
+    assert [next(iter(block)) for block in first[0]["content"]] == ["text", "cachePoint", "text"]
+    assert [next(iter(block)) for block in retry[-1]["content"]] == exp_retry_blocks
 
 
 def test_llm_steering_model():
