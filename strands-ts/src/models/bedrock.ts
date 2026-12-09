@@ -51,6 +51,7 @@ import {
   type GuardrailTraceAssessment,
 } from '@aws-sdk/client-bedrock-runtime'
 import { FetchHttpHandler, type FetchHttpHandlerOptions } from '@smithy/fetch-http-handler'
+import type { NodeHttpHandler, NodeHttpHandlerOptions } from '@smithy/node-http-handler'
 import {
   type BaseModelConfig,
   type CacheConfig,
@@ -111,6 +112,8 @@ const DEFAULT_BEDROCK_REGION_SUPPORTS_FIP = false
  * via `BedrockModelOptions.requestTimeout`.
  */
 const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
+
+const PROXIED_AGENT_MAX_SOCKETS = 50
 
 /**
  * Models Bedrock documents as supporting the status field in tool results. Deliberately an allow-list:
@@ -664,7 +667,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       ? `${clientConfig.customUserAgent} strands-agents-ts-sdk`
       : 'strands-agents-ts-sdk'
 
-    const requestHandler = withDefaultRequestTimeout(clientConfig?.requestHandler, requestTimeout)
+    const requestHandler = withEnvironmentProxy(withDefaultRequestTimeout(clientConfig?.requestHandler, requestTimeout))
     this._client = new BedrockRuntimeClient({
       ...(clientConfig ?? {}),
       requestHandler,
@@ -2857,6 +2860,43 @@ function isRequestHandlerInstance(
   handler: BedrockRuntimeClientConfig['requestHandler']
 ): handler is NonNullable<BedrockRuntimeClientConfig['requestHandler']> {
   return typeof (handler as { handle?: unknown } | undefined)?.handle === 'function'
+}
+
+function withEnvironmentProxy(
+  handler: NonNullable<BedrockRuntimeClientConfig['requestHandler']>
+): NonNullable<BedrockRuntimeClientConfig['requestHandler']> {
+  if (isRequestHandlerInstance(handler)) {
+    return handler
+  }
+  const options = handler as NodeHttpHandlerOptions
+  const https = globalThis.process?.getBuiltinModule?.('node:https') as typeof import('node:https') | undefined
+  const proxyEnv = https?.globalAgent.options.proxyEnv
+  if (https === undefined || proxyEnv === undefined || options.httpsAgent !== undefined) {
+    return handler
+  }
+  const ProxiedHttpHandler = loadNodeHttpHandler()
+  if (ProxiedHttpHandler === undefined) {
+    return handler
+  }
+  return new ProxiedHttpHandler({
+    ...options,
+    httpsAgent: new https.Agent({ keepAlive: true, maxSockets: PROXIED_AGENT_MAX_SOCKETS, proxyEnv }),
+  })
+}
+
+function loadNodeHttpHandler(): typeof NodeHttpHandler | undefined {
+  const nodeModule = globalThis.process.getBuiltinModule('node:module') as typeof import('node:module')
+  try {
+    const smithyModule = nodeModule.createRequire(import.meta.url)('@smithy/node-http-handler') as {
+      NodeHttpHandler: typeof NodeHttpHandler
+    }
+    return smithyModule.NodeHttpHandler
+  } catch (error) {
+    logger.warn(
+      `error=<${normalizeError(error).message}> | could not load @smithy/node-http-handler, bedrock requests bypass the environment proxy`
+    )
+    return undefined
+  }
 }
 
 /**
