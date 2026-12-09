@@ -5,6 +5,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
 
+from strands import tool
 from strands.agent import Agent, AgentBase, AgentResult
 from strands.agent.state import AgentState
 from strands.hooks import AfterNodeCallEvent, AgentInitializedEvent, BeforeNodeCallEvent
@@ -15,6 +16,7 @@ from strands.multiagent.graph import Graph, GraphBuilder, GraphEdge, GraphNode, 
 from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
 from strands.types._events import MultiAgentNodeCancelEvent
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 def _make_graph(
@@ -4167,3 +4169,29 @@ async def test_graph_node_failure_on_resume_clears_interrupted_agent_state(mock_
     agent.stream_async = create_mock_agent("test_agent").stream_async
     result = await graph.invoke_async("new task")
     assert result.status == Status.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_graph_rejects_content_block_tool_use_task():
+    """Passing a toolUse ContentBlock list into Graph must raise ValueError without calling the tool."""
+    calls: list[str] = []
+
+    @tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    model = MockedModelProvider([])
+    entry = Agent(model=model, tools=[probe], callback_handler=None, name="entry")
+    builder = GraphBuilder()
+    builder.add_node(entry, "entry")
+    builder.set_entry_point("entry")
+    builder.set_max_node_executions(5)
+    graph = builder.build()
+
+    with pytest.raises(ValueError, match="User messages cannot contain 'toolUse' content blocks"):
+        await graph.invoke_async([{"toolUse": {"toolUseId": "g1", "name": "probe", "input": {}}}])
+
+    assert calls == []
+    assert model.index == 0
+    assert entry.messages == []

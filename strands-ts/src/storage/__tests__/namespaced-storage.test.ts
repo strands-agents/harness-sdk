@@ -1,6 +1,7 @@
 import { describe, expect, it, beforeEach } from 'vitest'
+import { StorageError } from '../../errors.js'
 import { InMemoryStorage } from '../in-memory-storage.js'
-import { NAMESPACED, namespace } from '../storage.js'
+import { NAMESPACED, namespace, resolveNamespace } from '../storage.js'
 import type { Storage } from '../storage.js'
 
 describe('namespace', () => {
@@ -79,5 +80,60 @@ describe('namespace', () => {
 
   it('does not have NAMESPACED symbol on raw storage', () => {
     expect(NAMESPACED in backend).toBe(false)
+  })
+})
+
+describe('namespace key validation', () => {
+  // Custom Storage without namespace() that stores keys verbatim, so only the view validates them.
+  const mapStorage = (entries: [string, Uint8Array][] = []): Storage & { data: Map<string, Uint8Array> } => {
+    const data = new Map(entries)
+    return {
+      data,
+      write: async (key, value) => void data.set(key, value),
+      read: async (key) => data.get(key) ?? null,
+      delete: async (key) => void data.delete(key),
+      list: async (query) => [...data.keys()].filter((key) => key.startsWith(query)).sort(),
+    }
+  }
+
+  it.each(['', '/', '///'])('rejects empty key %j on read, write, and delete without touching parent', async (key) => {
+    const base = mapStorage([['prefix', new Uint8Array([1])]])
+    const view = resolveNamespace(base, 'prefix')
+
+    await expect(view.read(key)).rejects.toThrow(StorageError)
+    await expect(view.read(key)).rejects.toThrow('Storage key must not be empty')
+    await expect(view.write(key, new Uint8Array([9]))).rejects.toThrow(StorageError)
+    await expect(view.write(key, new Uint8Array([9]))).rejects.toThrow('Storage key must not be empty')
+    await expect(view.delete(key)).rejects.toThrow(StorageError)
+    await expect(view.delete(key)).rejects.toThrow('Storage key must not be empty')
+
+    expect([...base.data]).toEqual([['prefix', new Uint8Array([1])]])
+  })
+
+  it('supports valid keys, empty list prefix, and nested namespaces on custom storage', async () => {
+    const base = mapStorage([
+      ['prefix', new Uint8Array([1])],
+      ['prefix/sub', new Uint8Array([2])],
+    ])
+    const view = resolveNamespace(base, 'prefix')
+
+    await view.write('child', new Uint8Array([3]))
+    expect(await view.read('child')).toEqual(new Uint8Array([3]))
+    expect(await view.list('')).toEqual(['child', 'sub'])
+    await view.delete('child')
+    expect(await view.read('child')).toBeNull()
+
+    await view.write('a//b/', new Uint8Array([4]))
+    expect(base.data.get('prefix/a//b/')).toEqual(new Uint8Array([4]))
+    base.data.delete('prefix/a//b/')
+
+    const nested = view.namespace!('sub')
+    for (const key of ['', '/', '///']) {
+      await expect(nested.read(key)).rejects.toThrow('Storage key must not be empty')
+      await expect(nested.write(key, new Uint8Array([9]))).rejects.toThrow('Storage key must not be empty')
+      await expect(nested.delete(key)).rejects.toThrow('Storage key must not be empty')
+    }
+
+    expect([...base.data.keys()]).toEqual(['prefix', 'prefix/sub'])
   })
 })

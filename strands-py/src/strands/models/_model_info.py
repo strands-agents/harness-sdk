@@ -21,14 +21,17 @@ PromptCaching: TypeAlias = Literal["unsupported", "auto", "cache_points"]
 # Internal: the values of ``capabilities.chatCompletionsTools`` in the data, which ModelCapabilities does not carry.
 ChatCompletionsTools: TypeAlias = Literal["reasoningOff", "unsupported"]
 
+# Internal: the values of ``capabilities.systemPromptPlacement`` in the data, which ModelCapabilities does not carry.
+SystemPromptPlacement: TypeAlias = Literal["message"]
+
 
 @dataclass(frozen=True, kw_only=True)
 class ModelCapabilities:
     """What the model can do.
 
     A yes/no fact is a ``bool``; a fact with more than two states is a string literal, like
-    :data:`PromptCaching` (which mechanism). A fact about two features together gets its own field
-    named after the pair. ``None`` is unknown either way.
+    :data:`PromptCaching` (which mechanism); a set of supported values is a tuple, where ``()`` means none.
+    A fact about two features together gets its own field named after the pair. ``None`` is unknown either way.
 
     Attributes:
         stateful: Whether the model keeps conversation state server-side;
@@ -50,6 +53,12 @@ class ModelCapabilities:
             :attr:`strands.models.Model.model_info` reports False unless the provider can send them
             (``AnthropicModel``). Turning it on for a provider that cannot send them loses the injected text: Bedrock
             skips the block with a warning, Mistral drops it, other providers raise ``TypeError``.
+        reasoning_provider: The ``providerData.provider`` tag of the reasoning the model takes back from history,
+            such as ``"openai_responses"``. Reasoning tagged otherwise does not reach the model.
+        accepted_mime_types: MIME types the model and provider take in the media blocks of a user message; ``()``
+            when they take only text, None for every type. An entry matches a type exactly (``image/png``) or by its
+            ``type/*``; case and ``; parameters`` are ignored. A wildcard can also mean the kind isn't verified (see
+            ``shared/README.md``). Tool results can take fewer.
     """
 
     stateful: bool | None = None
@@ -58,6 +67,8 @@ class ModelCapabilities:
     native_structured_output: bool | None = None
     server_side_summary: bool | None = None
     temporary_messages: bool | None = None
+    reasoning_provider: str | None = None
+    accepted_mime_types: tuple[str, ...] | None = None
 
 
 @dataclass(frozen=True, kw_only=True)
@@ -125,6 +136,24 @@ def _merge_section(parts: list[_SectionT], empty: _SectionT) -> _SectionT:
     return merged
 
 
+def _accepts_mime_type(info: ModelInfo, mime_type: str) -> bool:
+    """Report whether a model takes a MIME type in a user message, by ``capabilities.accepted_mime_types``.
+
+    Args:
+        info: What the SDK knows about the model, usually :attr:`strands.models.Model.model_info`.
+        mime_type: The type to check, such as ``image/png``; parameters (``; charset=utf-8``) are ignored.
+
+    Returns:
+        True when the list names the type or its ``type/*``, or when the model has no list.
+    """
+    accepted = info.capabilities.accepted_mime_types
+    # Anything but a tuple or list is unknown, as the loader reads it.
+    if not isinstance(accepted, tuple | list):
+        return True
+    media_type = mime_type.split(";")[0].strip().lower()
+    return not {media_type, f"{media_type.split('/')[0]}/*"}.isdisjoint(entry.lower() for entry in accepted)
+
+
 SERVER_SIDE_SUMMARY_OFF = ModelInfo(capabilities=ModelCapabilities(server_side_summary=False))
 """Turns ``server_side_summary`` off for providers that serve a model the shared info lists it for but have no
 server-side summary of their own."""
@@ -136,6 +165,8 @@ _CAPABILITY_FIELDS = {
     "nativeStructuredOutput": "native_structured_output",
     "serverSideSummary": "server_side_summary",
     "temporaryMessages": "temporary_messages",
+    "reasoningProvider": "reasoning_provider",
+    "acceptedMimeTypes": "accepted_mime_types",
 }
 _LIMIT_FIELDS = {"contextWindow": "context_window", "maxOutputTokens": "max_output_tokens"}
 # Shared-data values are camelCase; the Python literals are snake_case.
@@ -147,8 +178,9 @@ _PROMPT_CACHING_VALUES: dict[str, PromptCaching] = {
 
 # Bedrock appends a version to some ids (`claude-3-5-haiku-20241022-v1:0`); the base id carries the facts.
 _VERSION_SUFFIX = re.compile(r"-(?:v\d+(?::\d+)?|\d+:\d+)$")
-# Dated snapshots (`claude-opus-5-5-20260401`, `claude-haiku-4-5@20251001`) share the undated model's facts.
-_DATE_SUFFIX = re.compile(r"[-@]\d{8}$")
+# Dated snapshots (`claude-opus-5-5-20260401`, `claude-haiku-4-5@20251001`, `gpt-5.4-2026-03-05`) share the undated
+# model's facts.
+_DATE_SUFFIX = re.compile(r"[-@](?:\d{8}|\d{4}-\d{2}-\d{2})$")
 
 
 def _section(entry: dict[str, Any], name: str, field_names: dict[str, str], section: type[_SectionT]) -> _SectionT:
@@ -164,13 +196,17 @@ def _section(entry: dict[str, Any], name: str, field_names: dict[str, str], sect
     if "prompt_caching" in known:
         value = known["prompt_caching"]
         known["prompt_caching"] = _PROMPT_CACHING_VALUES.get(value) if isinstance(value, str) else None
+    if "accepted_mime_types" in known:
+        value = known["accepted_mime_types"]
+        known["accepted_mime_types"] = tuple(value) if isinstance(value, list) else None
     return section(**known)
 
 
-def _load_data() -> tuple[int, dict[str, ModelInfo], dict[str, ChatCompletionsTools]]:
+def _load_data() -> tuple[int, dict[str, ModelInfo], dict[str, ChatCompletionsTools], dict[str, SystemPromptPlacement]]:
     """Read the shared model info data, re-casing its camelCase keys onto the record fields.
 
-    The third item is ``capabilities.chatCompletionsTools`` by entry, which ``ModelCapabilities`` does not carry.
+    The third and fourth items are ``capabilities.chatCompletionsTools`` and ``capabilities.systemPromptPlacement``
+    by entry, which ``ModelCapabilities`` does not carry.
     """
     package_copy = resources.files("strands.models").joinpath("model_info.json")
     try:
@@ -196,7 +232,12 @@ def _load_data() -> tuple[int, dict[str, ModelInfo], dict[str, ChatCompletionsTo
             for model_id, entry in data["models"].items()
             if isinstance(entry.get("capabilities"), dict) and "chatCompletionsTools" in entry["capabilities"]
         }
-        return data["defaults"]["limits"]["contextWindow"], models, chat_completions_tools
+        system_prompt_placement: dict[str, SystemPromptPlacement] = {
+            model_id: entry["capabilities"]["systemPromptPlacement"]
+            for model_id, entry in data["models"].items()
+            if isinstance(entry.get("capabilities"), dict) and "systemPromptPlacement" in entry["capabilities"]
+        }
+        return data["defaults"]["limits"]["contextWindow"], models, chat_completions_tools, system_prompt_placement
     except (ValueError, KeyError, TypeError) as error:
         raise ValueError(
             f"The model info data in the installed package is malformed: {package_copy}. "
@@ -205,14 +246,15 @@ def _load_data() -> tuple[int, dict[str, ModelInfo], dict[str, ChatCompletionsTo
 
 
 # Context window limit (in tokens) assumed for a model whose window is unknown, and the known models.
-DEFAULT_CONTEXT_WINDOW_LIMIT, _MODELS, _CHAT_COMPLETIONS_TOOLS = _load_data()
+DEFAULT_CONTEXT_WINDOW_LIMIT, _MODELS, _CHAT_COMPLETIONS_TOOLS, _SYSTEM_PROMPT_PLACEMENT = _load_data()
 
 
 def lookup_model(model_id: str) -> ModelInfo | None:
     """Find the entry for a model id.
 
     Tries the id as given, then without a trailing Bedrock version suffix, then without a trailing
-    date, then with each leading dot-separated segment removed in turn
+    date, then with each leading ``provider/`` segment removed in turn (``openai/gpt-5.6`` to
+    ``gpt-5.6``), then with each leading dot-separated segment removed in turn
     (``us.anthropic.claude-x`` to ``anthropic.claude-x`` to ``claude-x``). One entry therefore serves
     a model across providers and snapshots: ``claude-opus-5-5`` answers for
     ``anthropic.claude-opus-5-5-20260401-v1:0`` too.
@@ -235,10 +277,11 @@ def _lookup_key(model_id: str) -> str | None:
         for key in (candidate, unversioned, _DATE_SUFFIX.sub("", unversioned)):
             if key in _MODELS:
                 return key
-        dot_index = candidate.find(".")
-        if dot_index == -1:
+        # A `provider/` prefix goes before any dot, so the dot in `openai/gpt-5.6` does not split the model name.
+        cut = candidate.find("/") if "/" in candidate else candidate.find(".")
+        if cut == -1:
             return None
-        candidate = candidate[dot_index + 1 :]
+        candidate = candidate[cut + 1 :]
 
 
 def lookup_chat_completions_tools(model_id: str) -> ChatCompletionsTools | None:
@@ -253,6 +296,19 @@ def lookup_chat_completions_tools(model_id: str) -> ChatCompletionsTools | None:
     """
     key = _lookup_key(model_id)
     return None if key is None else _CHAT_COMPLETIONS_TOOLS.get(key)
+
+
+def lookup_system_prompt_placement(model_id: str) -> SystemPromptPlacement | None:
+    """Report where a model's system prompt goes, when not in the provider's system prompt field.
+
+    Args:
+        model_id: The model id to look up.
+
+    Returns:
+        ``"message"`` when it goes at the start of the messages, None when the data does not say.
+    """
+    key = _lookup_key(model_id)
+    return None if key is None else _SYSTEM_PROMPT_PLACEMENT.get(key)
 
 
 def lookup_model_info(model_id: object) -> ModelInfo:

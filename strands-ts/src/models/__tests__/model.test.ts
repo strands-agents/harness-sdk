@@ -14,9 +14,9 @@ import {
 import { CitationsBlock } from '../../types/citations.js'
 import { TestModelProvider, collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { MaxTokensError, ModelError } from '../../errors.js'
-import { Model } from '../model.js'
+import { Model, resolveCacheSections } from '../model.js'
 import { ModelInfo } from '../model-info.js'
-import type { BaseModelConfig, StreamOptions } from '../model.js'
+import type { BaseModelConfig, CacheConfig, StreamOptions } from '../model.js'
 import { createEmptyUsage, isModelStreamEvent, type ModelStreamEvent, type Usage } from '../streaming.js'
 import { DEFAULT_SUMMARIZE_INSTRUCTIONS, SUMMARIZE_GUARD } from '../summarize.js'
 import { logger } from '../../logging/logger.js'
@@ -126,7 +126,7 @@ describe('Model', () => {
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
 
         await expect(async () => await collectGenerator(provider.streamAggregated(messages))).rejects.toThrow(
-          'Model reached maximum token limit. This is an unrecoverable state that requires intervention.'
+          /^Model reached maximum token limit\./
         )
       })
     })
@@ -409,9 +409,9 @@ describe('Model', () => {
 
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
 
-        await expect(async () => await collectGenerator(provider.streamAggregated(messages))).rejects.toThrow(
-          MaxTokensError
-        )
+        const error = await collectGenerator(provider.streamAggregated(messages)).catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(MaxTokensError)
+        expect((error as MaxTokensError).partialMessage.content).toStrictEqual([])
       })
 
       it('throws MaxTokensError when contentBlockStop arrives with truncated tool input JSON and stopReason is maxTokens', async () => {
@@ -419,21 +419,27 @@ describe('Model', () => {
           yield { type: 'modelMessageStartEvent', role: 'assistant' }
           yield {
             type: 'modelContentBlockStartEvent',
-            start: { type: 'toolUseStart', toolUseId: 't', name: 'tool' },
+            start: { type: 'toolUseStart', toolUseId: 't', name: 'tool', reasoningSignature: 'sig' },
           }
           yield {
             type: 'modelContentBlockDeltaEvent',
             delta: { type: 'toolUseInputDelta', input: '{"field": "value"' },
           }
           yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelContentBlockStartEvent' }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'after' } }
+          yield { type: 'modelContentBlockStopEvent' }
           yield { type: 'modelMessageStopEvent', stopReason: 'maxTokens' }
         })
 
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
 
-        await expect(async () => await collectGenerator(provider.streamAggregated(messages))).rejects.toThrow(
-          MaxTokensError
-        )
+        const error = await collectGenerator(provider.streamAggregated(messages)).catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(MaxTokensError)
+        expect((error as MaxTokensError).partialMessage.content).toStrictEqual([
+          new ToolUseBlock({ name: 'tool', toolUseId: 't', input: {}, reasoningSignature: 'sig' }),
+          new TextBlock('after'),
+        ])
       })
 
       it('surfaces SyntaxError as cause when tool input JSON is malformed and stopReason is not maxTokens', async () => {
@@ -499,11 +505,11 @@ describe('Model', () => {
           yield { type: 'modelContentBlockStartEvent' }
           yield {
             type: 'modelContentBlockDeltaEvent',
-            delta: { type: 'reasoningContentDelta', text: 'Thinking about', signature: 'sig1' },
+            delta: { type: 'reasoningContentDelta', text: 'Thinking about' },
           }
           yield {
             type: 'modelContentBlockDeltaEvent',
-            delta: { type: 'reasoningContentDelta', text: ' the problem' },
+            delta: { type: 'reasoningContentDelta', text: ' the problem', signature: 'sig1' },
           }
           yield { type: 'modelContentBlockStopEvent' }
           yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
@@ -653,6 +659,149 @@ describe('Model', () => {
             usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
           },
         })
+      })
+    })
+
+    // Guards against https://github.com/strands-agents/harness-sdk/issues/5498: Bedrock can stream two signed
+    // reasoning blocks under one content block index without a stop between them.
+    describe('when signed reasoning blocks share a content block index', () => {
+      type ReasoningDelta = {
+        type: 'reasoningContentDelta'
+        text?: string
+        signature?: string
+        redactedContent?: Uint8Array
+      }
+      const userMessages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+      it.each([
+        { name: 'with a stop between them', separateStops: true },
+        { name: 'under one index', separateStops: false },
+      ])('keeps each block and its signature distinct $name', async ({ separateStops }) => {
+        const provider = new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: 'first' } }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', signature: 'SIG1' } }
+          if (separateStops) yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: 'second' } }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', signature: 'SIG2' } }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+        })
+
+        const { result } = await collectGenerator(provider.streamAggregated(userMessages))
+
+        expect(result.message.content).toEqual([
+          new ReasoningBlock({ text: 'first', signature: 'SIG1' }),
+          new ReasoningBlock({ text: 'second', signature: 'SIG2' }),
+        ])
+      })
+
+      it.each<{ name: string; deltas: ReasoningDelta[]; expected: ReasoningBlock[] }>([
+        {
+          name: 'redacted content after a signature',
+          deltas: [
+            { type: 'reasoningContentDelta', text: 'first' },
+            { type: 'reasoningContentDelta', signature: 'SIG1' },
+            { type: 'reasoningContentDelta', redactedContent: new Uint8Array([1, 2]) },
+          ],
+          expected: [
+            new ReasoningBlock({ text: 'first', signature: 'SIG1' }),
+            new ReasoningBlock({ redactedContent: new Uint8Array([1, 2]) }),
+          ],
+        },
+        {
+          name: 'text after a signature-only block',
+          deltas: [
+            { type: 'reasoningContentDelta', signature: 'SIG1' },
+            { type: 'reasoningContentDelta', text: 'second' },
+          ],
+          expected: [new ReasoningBlock({ signature: 'SIG1' }), new ReasoningBlock({ text: 'second' })],
+        },
+        {
+          name: 'more text after a delta that carries text and signature',
+          deltas: [
+            { type: 'reasoningContentDelta', text: 'Thinking about', signature: 'sig1' },
+            { type: 'reasoningContentDelta', text: ' the problem' },
+          ],
+          expected: [
+            new ReasoningBlock({ text: 'Thinking about', signature: 'sig1' }),
+            new ReasoningBlock({ text: ' the problem' }),
+          ],
+        },
+        {
+          name: 'deltas that carry text and signature together',
+          deltas: [
+            { type: 'reasoningContentDelta', text: 'first', signature: 'SIG1' },
+            { type: 'reasoningContentDelta', text: 'second', signature: 'SIG2' },
+          ],
+          expected: [
+            new ReasoningBlock({ text: 'first', signature: 'SIG1' }),
+            new ReasoningBlock({ text: 'second', signature: 'SIG2' }),
+          ],
+        },
+      ])('starts a new block on $name and passes every delta through', async ({ deltas, expected }) => {
+        const provider = new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          for (const delta of deltas) yield { type: 'modelContentBlockDeltaEvent', delta }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+        })
+
+        const { items, result } = await collectGenerator(provider.streamAggregated(userMessages))
+
+        expect(result.message.content).toEqual(expected)
+        const streamedDeltas = items.flatMap((item) =>
+          item.type === 'modelContentBlockDeltaEvent' ? [item.delta] : []
+        )
+        expect(streamedDeltas).toEqual(deltas)
+      })
+
+      it('yields the finished block before the delta that starts the next one', async () => {
+        const provider = new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: 'first' } }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', signature: 'SIG1' } }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: 'second' } }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+        })
+
+        const { items } = await collectGenerator(provider.streamAggregated(userMessages))
+
+        const firstBlockIndex = items.findIndex((item) => item.type === 'reasoningBlock')
+        const secondDeltaIndex = items.findIndex(
+          (item) =>
+            item.type === 'modelContentBlockDeltaEvent' &&
+            item.delta.type === 'reasoningContentDelta' &&
+            item.delta.text === 'second'
+        )
+        expect(items[firstBlockIndex]).toEqual(new ReasoningBlock({ text: 'first', signature: 'SIG1' }))
+        expect(firstBlockIndex).toBe(secondDeltaIndex - 1)
+      })
+
+      it('leaves a pending tool use intact', async () => {
+        const provider = new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          yield {
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', name: 'test', toolUseId: 'tool-1' },
+          }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{"value":' } }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: 'first' } }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', signature: 'SIG1' } }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', text: 'second' } }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '1}' } }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelMessageStopEvent', stopReason: 'toolUse' }
+        })
+
+        const { result } = await collectGenerator(provider.streamAggregated(userMessages))
+
+        // Trailing reasoning under a pending tool use is dropped; see #6856
+        expect(result.message.content).toEqual([
+          new ReasoningBlock({ text: 'first', signature: 'SIG1' }),
+          new ToolUseBlock({ name: 'test', toolUseId: 'tool-1', input: { value: 1 } }),
+        ])
       })
     })
 
@@ -1552,10 +1701,22 @@ describe('countTokens', () => {
 })
 
 describe('info', () => {
-  it('knows only that temporary messages are off for a provider with no model id, and unknown stateful reads as false', () => {
+  it('knows only that temporary messages are off and deferred tools go as stubs for a provider with no model id, and unknown stateful reads as false', () => {
     const provider = new TestModelProvider()
-    expect(provider.modelInfo).toEqual({ capabilities: { temporaryMessages: false } })
+    expect(provider.modelInfo).toEqual({
+      capabilities: { temporaryMessages: false, deferredToolLoading: 'stubs' },
+    })
     expect(provider.stateful).toBe(false)
+  })
+
+  it.each([
+    ['a model whose own API defers natively', 'us.anthropic.claude-sonnet-4-6', 'stubs'],
+    ['a model the shared data does not list', 'some-gateway-model', 'stubs'],
+    ['a model the shared data says can not take stubs', 'us.amazon.nova-pro-v1:0', 'unsupported'],
+  ])('reports deferred tool loading for %s', (_name, modelId, expected) => {
+    const provider = new TestModelProvider()
+    provider.updateConfig({ modelId })
+    expect(provider.modelInfo.capabilities?.deferredToolLoading).toBe(expected)
   })
 
   it('resolves facts from the shared model info for any provider by modelId', () => {
@@ -1672,5 +1833,71 @@ describe('estimateUtilization', () => {
     provider.updateConfig({ contextWindowLimit: 100_000 })
 
     expect(provider.estimateUtilization(0)).toBe(0)
+  })
+})
+
+describe('resolveCacheSections', () => {
+  /** Each enabled section's TTL in checkpoint order, `null` for the provider default and `false` when disabled. */
+  const ttls = (cacheConfig: CacheConfig): (string | null | false)[] => {
+    const sections = resolveCacheSections(cacheConfig)
+    return [sections.toolsTTL, sections.systemPromptTTL, sections.messagesTTL].map((section) =>
+      section.enabled ? (section.ttl ?? null) : false
+    )
+  }
+
+  it.each<[string, CacheConfig, (string | null | false)[]]>([
+    ['the provider default everywhere', {}, [null, null, null]],
+    ['one shared ttl', { ttl: '1h' }, ['1h', '1h', '1h']],
+    ['a shorter later section', { ttl: '1h', messagesTTL: '5m' }, ['1h', '1h', '5m']],
+    ['an earlier default raised to a longer messagesTTL', { messagesTTL: '1h' }, ['1h', '1h', '1h']],
+    [
+      'an earlier shared ttl raised to a longer systemPromptTTL',
+      { ttl: '5m', systemPromptTTL: '1h' },
+      ['1h', '1h', '5m'],
+    ],
+    ['a later shared ttl lowered to a shorter toolsTTL', { ttl: '1h', toolsTTL: '5m' }, ['5m', '5m', '5m']],
+    ['a section between two set ttls', { toolsTTL: '1h', messagesTTL: '5m' }, ['1h', null, '5m']],
+    ['a disabled section left out of the order', { toolsTTL: false, messagesTTL: '1h' }, [false, '1h', '1h']],
+    ['an empty section ttl treated as unset', { ttl: '1h', toolsTTL: '' }, ['1h', '1h', '1h']],
+    ['an unknown ttl left as written', { ttl: '2h', messagesTTL: '1h' }, ['2h', '2h', '1h']],
+  ])('resolves %s', (_label, cacheConfig, expected) => {
+    expect(ttls(cacheConfig)).toStrictEqual(expected)
+  })
+
+  it.each<[CacheConfig, string]>([
+    [{ toolsTTL: '5m', messagesTTL: '1h' }, 'cacheConfig.toolsTTL=<5m> is shorter than cacheConfig.messagesTTL=<1h>'],
+    [
+      { ttl: '1h', systemPromptTTL: '5m', messagesTTL: '1h' },
+      'cacheConfig.systemPromptTTL=<5m> is shorter than cacheConfig.messagesTTL=<1h>',
+    ],
+  ])('rejects %j', (cacheConfig, error) => {
+    expect(() => resolveCacheSections(cacheConfig)).toThrow(error)
+  })
+
+  it.each<[CacheConfig, string]>([
+    [
+      { systemPromptTTL: '1h', messagesTTL: false },
+      'section=<toolsTTL>, ttl=<default>, systemPromptTTL=<1h> | raised the inherited cache ttl',
+    ],
+    [
+      { ttl: '1h', systemPromptTTL: '5m', toolsTTL: false },
+      'section=<messagesTTL>, ttl=<1h>, systemPromptTTL=<5m> | lowered the inherited cache ttl',
+    ],
+  ])('warns when it changes an inherited ttl for %j', (cacheConfig, warning) => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    resolveCacheSections(cacheConfig)
+
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(warning))
+    warnSpy.mockRestore()
+  })
+
+  it('does not warn when every inherited ttl already fits', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    resolveCacheSections({ ttl: '1h', toolsTTL: '1h', messagesTTL: '5m' })
+
+    expect(warnSpy).not.toHaveBeenCalled()
+    warnSpy.mockRestore()
   })
 })
