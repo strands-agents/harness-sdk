@@ -11,7 +11,8 @@ use crate::error::{Error, Result};
 use crate::logging::warn_once;
 use crate::models::bedrock_cache::bedrock_limits_cache_points;
 use crate::models::model::{
-    CacheSectionSetting, ModelRequest, ResolvedCacheSection, resolve_cache_section, resolve_max_tokens,
+    CacheSection, CacheSectionSetting, ModelRequest, ResolvedCacheSection, resolve_cache_section,
+    resolve_cache_section_of, resolve_max_tokens,
 };
 use crate::models::model_info::{ModelInfo, PromptCaching};
 use crate::models::native_output::to_native_output_schema;
@@ -105,9 +106,9 @@ impl<'a> Formatter<'a> {
         if let Some(system) = system.as_mut().filter(|system| self.should_cache_system(system)) {
             system.push(json!({"cachePoint": {"type": "default"}}));
         }
-        let tool_config = self.format_tool_config(messages, options);
+        let tool_config = self.format_tool_config(messages, options)?;
         if let Some(system) = system.as_mut() {
-            self.apply_system_cache_ttl(system, tool_config.as_ref());
+            self.apply_system_cache_ttl(system)?;
         }
         let system_cache_points = system.iter().flatten().filter(|block| is_cache_point(block)).count();
         if let Some(system) = system {
@@ -153,7 +154,7 @@ impl<'a> Formatter<'a> {
         }
     }
 
-    fn format_tool_config(&self, messages: &[Message], options: &FormatOptions<'_>) -> Option<JsonObject> {
+    fn format_tool_config(&self, messages: &[Message], options: &FormatOptions<'_>) -> Result<Option<JsonObject>> {
         let has_tool_blocks = messages.iter().any(|message| {
             message
                 .content
@@ -163,7 +164,7 @@ impl<'a> Formatter<'a> {
         let noop = [NOOP_TOOL_SPEC.clone()];
         let tool_specs = match options.tool_specs {
             [] if has_tool_blocks => &noop[..],
-            [] => return None,
+            [] => return Ok(None),
             specs => specs,
         };
         let strict_tools = self.config.strict_tools == Some(true);
@@ -171,7 +172,7 @@ impl<'a> Formatter<'a> {
             .iter()
             .map(|spec| format_tool_spec(spec, strict_tools))
             .collect();
-        let section = self.tools_cache_section();
+        let section = self.tools_cache_section()?;
         if section.enabled {
             tools.push(json!({"cachePoint": cache_point(section.ttl.as_deref())}));
         }
@@ -180,7 +181,7 @@ impl<'a> Formatter<'a> {
         if let Some(tool_choice) = options.tool_choice {
             tool_config.insert("toolChoice".to_owned(), json!(tool_choice));
         }
-        Some(tool_config)
+        Ok(Some(tool_config))
     }
 
     fn inference_config(&self) -> Option<JsonObject> {
@@ -251,41 +252,43 @@ impl<'a> Formatter<'a> {
         ));
     }
 
-    /// Resolves a cache section against `cache_config.ttl`, dropping the TTL with a one-time
+    /// Resolves a cache section against the whole `cache_config`, dropping the TTL with a one-time
     /// warning when the model rejects one.
-    fn cache_section(&self, section: Option<&CacheSectionSetting>) -> ResolvedCacheSection {
-        let shared_ttl = self.config.cache_config.as_ref().and_then(|cache| cache.ttl.as_deref());
-        let resolved = resolve_cache_section(section, &[shared_ttl]);
+    fn cache_section(&self, section: CacheSection) -> Result<ResolvedCacheSection> {
+        let resolved = match &self.config.cache_config {
+            Some(cache_config) => resolve_cache_section_of(cache_config, section)?,
+            None => resolve_cache_section(None, &[]),
+        };
         if resolved.ttl.is_none() || !self.limits_cache_points() {
-            return resolved;
+            return Ok(resolved);
         }
         self.warn_ttl_unsupported();
-        ResolvedCacheSection {
+        Ok(ResolvedCacheSection {
             enabled: resolved.enabled,
             ttl: None,
-        }
+        })
     }
 
     /// The tools cache section, disabled when caching is off or the model rejects a tools cache
     /// point.
-    fn tools_cache_section(&self) -> ResolvedCacheSection {
+    fn tools_cache_section(&self) -> Result<ResolvedCacheSection> {
         let disabled = ResolvedCacheSection {
             enabled: false,
             ttl: None,
         };
         if !self.should_enable_caching() {
-            return disabled;
+            return Ok(disabled);
+        }
+        if !self.limits_cache_points() {
+            return self.cache_section(CacheSection::Tools);
         }
         let tools_ttl = self
             .config
             .cache_config
             .as_ref()
             .and_then(|cache| cache.tools_ttl.as_ref());
-        if !self.limits_cache_points() {
-            return self.cache_section(tools_ttl);
-        }
         let value = match tools_ttl {
-            None | Some(CacheSectionSetting::Enabled(false)) => return disabled,
+            None | Some(CacheSectionSetting::Enabled(false)) => return Ok(disabled),
             Some(CacheSectionSetting::Enabled(true)) => "true",
             Some(CacheSectionSetting::Ttl(ttl)) => ttl.as_str(),
         };
@@ -293,7 +296,7 @@ impl<'a> Formatter<'a> {
             "model_id=<{}>, tools_ttl=<{value}> | this model accepts no tool-level cache point, tool definitions are cached only as part of the system prompt prefix",
             self.model_id()
         ));
-        disabled
+        Ok(disabled)
     }
 
     /// Removes caller-placed TTLs from system cache points when the model rejects any TTL,
@@ -355,25 +358,12 @@ impl<'a> Formatter<'a> {
     }
 
     /// Fills the resolved system-section TTL into system cache points that carry none.
-    fn apply_system_cache_ttl(&self, system: &mut [JsonValue], tool_config: Option<&JsonObject>) {
+    fn apply_system_cache_ttl(&self, system: &mut [JsonValue]) -> Result<()> {
         if !self.should_enable_caching() {
-            return;
+            return Ok(());
         }
         self.drop_unsupported_system_ttls(system);
-        let cache_config = self.config.cache_config.as_ref();
-        let system_setting = cache_config.and_then(|cache| cache.system_prompt_ttl.as_ref());
-        let section = self.cache_section(system_setting);
-        let mut ttl = section.ttl;
-        let explicit_system_ttl = matches!(system_setting, Some(crate::models::CacheSectionSetting::Ttl(_)));
-        if ttl.is_some() && !explicit_system_ttl {
-            let tools_point = tool_config
-                .and_then(|config| config.get("tools"))
-                .and_then(JsonValue::as_array)
-                .and_then(|tools| tools.iter().find_map(|tool| tool.get("cachePoint")));
-            if tools_point.is_some_and(|point| point.get("ttl").and_then(JsonValue::as_str) != ttl.as_deref()) {
-                ttl = None;
-            }
-        }
+        let ttl = self.cache_section(CacheSection::SystemPrompt)?.ttl;
         for point in system.iter_mut().filter_map(|block| block.get_mut("cachePoint")) {
             let Some(point) = point.as_object_mut() else {
                 continue;
@@ -390,6 +380,7 @@ impl<'a> Formatter<'a> {
                 point.insert("ttl".to_owned(), json!(ttl));
             }
         }
+        Ok(())
     }
 
     /// Formats the messages, dropping reasoning the model rejects, wrapping the latest user input
@@ -442,12 +433,7 @@ impl<'a> Formatter<'a> {
             );
         }
         if self.should_enable_caching() {
-            let messages_ttl = self
-                .config
-                .cache_config
-                .as_ref()
-                .and_then(|cache| cache.messages_ttl.as_ref());
-            let section = self.cache_section(messages_ttl);
+            let section = self.cache_section(CacheSection::Messages)?;
             if section.enabled {
                 inject_cache_point(
                     &mut formatted,

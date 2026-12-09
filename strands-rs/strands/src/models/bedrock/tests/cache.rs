@@ -262,7 +262,7 @@ async fn propagates_only_tools_ttl_when_messages_ttl_is_not_set() {
 }
 
 #[tokio::test]
-async fn propagates_only_messages_ttl_when_tools_ttl_is_not_set() {
+async fn raises_the_inherited_tools_ttl_to_a_longer_messages_ttl() {
     let request = sent(
         cached(CacheConfig {
             messages_ttl: ttl("1h"),
@@ -272,7 +272,28 @@ async fn propagates_only_messages_ttl_when_tools_ttl_is_not_set() {
         tools_only(),
     )
     .await;
-    assert_eq!(cache_points(&request), [cache_point(None), cache_point(Some("1h"))]);
+    assert_eq!(
+        cache_points(&request),
+        [cache_point(Some("1h")), cache_point(Some("1h"))]
+    );
+}
+
+#[tokio::test]
+async fn raises_every_inherited_cache_point_to_a_longer_messages_ttl() {
+    let config = cached(CacheConfig {
+        messages_ttl: ttl("1h"),
+        ..CacheConfig::default()
+    });
+    let request = sent(config, hello(), with_tools(system("static prompt"))).await;
+    let [tools, message] = cache_points(&request);
+    assert_eq!(
+        (tools, system_cache_points(&request), message),
+        (
+            cache_point(Some("1h")),
+            vec![cache_point(Some("1h"))],
+            cache_point(Some("1h"))
+        )
+    );
 }
 
 #[tokio::test]
@@ -812,9 +833,9 @@ fn short_tools() -> CacheConfig {
 }
 
 #[tokio::test]
-async fn drops_an_empty_system_cache_point_ttl_behind_a_shorter_tools_ttl() {
+async fn fills_an_empty_system_cache_point_ttl_with_the_shorter_tools_ttl() {
     let result = system_points(Some(short_tools()), CLAUDE, with_tools(system_prompt_with(Some("")))).await;
-    assert_eq!(result, (cache_point(Some("5m")), vec![cache_point(None)]));
+    assert_eq!(result, (cache_point(Some("5m")), vec![cache_point(Some("5m"))]));
 }
 
 #[tokio::test]
@@ -827,20 +848,21 @@ async fn does_not_mutate_a_system_cache_point_whose_empty_ttl_it_drops() {
 }
 
 #[tokio::test]
-async fn leaves_a_system_cache_point_alone_when_the_tools_checkpoint_ahead_of_it_is_shorter() {
+async fn fills_a_system_cache_point_with_the_shared_ttl_lowered_to_a_shorter_tools_ttl() {
+    // Bedrock rejects a TTL longer than an earlier checkpoint's, so the inherited ttl drops to the tools one.
     let result = system_points(Some(short_tools()), CLAUDE, with_tools(system_prompt_with(None))).await;
-    assert_eq!(result, (cache_point(Some("5m")), vec![cache_point(None)]));
+    assert_eq!(result, (cache_point(Some("5m")), vec![cache_point(Some("5m"))]));
 }
 
 #[tokio::test]
-async fn leaves_a_system_cache_point_alone_when_the_tools_checkpoint_ahead_of_it_is_longer() {
+async fn fills_a_system_cache_point_with_the_shared_ttl_behind_a_longer_tools_ttl() {
     let config = CacheConfig {
         ttl: Some("5m".into()),
         tools_ttl: ttl("1h"),
         ..CacheConfig::default()
     };
     let result = system_points(Some(config), CLAUDE, with_tools(system_prompt_with(None))).await;
-    assert_eq!(result, (cache_point(Some("1h")), vec![cache_point(None)]));
+    assert_eq!(result, (cache_point(Some("1h")), vec![cache_point(Some("5m"))]));
 }
 
 #[tokio::test]
@@ -864,13 +886,28 @@ async fn applies_the_shared_ttl_when_the_tools_section_is_disabled() {
 }
 
 #[tokio::test]
-async fn applies_the_shared_ttl_when_the_request_carries_no_tools_at_all() {
+async fn raises_the_system_cache_point_to_a_longer_messages_ttl_when_the_request_carries_no_tools() {
+    let config = cached(CacheConfig {
+        messages_ttl: ttl("1h"),
+        ..CacheConfig::default()
+    });
+    let request = sent(config, hello(), system("durable system prompt")).await;
+    let [_, message] = cache_points(&request);
+    assert_eq!(
+        (system_cache_points(&request), message),
+        (vec![cache_point(Some("1h"))], cache_point(Some("1h")))
+    );
+}
+
+#[tokio::test]
+async fn keeps_the_shared_ttl_within_a_shorter_tools_ttl_when_the_request_carries_no_tools() {
+    // The order is settled from the config, so a section's TTL does not change with the tools of one call.
     let config = CacheConfig {
         tools_ttl: ttl("5m"),
         ..shared("1h")
     };
     let (_, points) = system_points(Some(config), CLAUDE, system_prompt_with(None)).await;
-    assert_eq!(points, [cache_point(Some("1h"))]);
+    assert_eq!(points, [cache_point(Some("5m"))]);
 }
 
 #[tokio::test]
@@ -1281,21 +1318,49 @@ fn calc_tool() -> Vec<ToolSpec> {
     vec![ToolSpec::new("calc", "Calculator").with_input_schema(json!({"type": "object", "properties": {}}))]
 }
 
+const TTL_ORDER: &str =
+    "cache checkpoints are read as tools, system prompt, messages, and a longer ttl may not follow a shorter one";
+
 #[tokio::test]
-async fn emits_an_explicit_system_prompt_ttl_as_written_above_a_shorter_tools_point() {
+async fn rejects_an_explicit_system_prompt_ttl_longer_than_an_explicit_tools_ttl() {
+    // `BedrockModel::new` cannot fail, so construction logs the error and every request fails with it unsent.
+    let error =
+        format!("cache_config.tools_ttl=<5m> is shorter than cache_config.system_prompt_ttl=<1h> | {TTL_ORDER}");
     let config = cached(CacheConfig {
         system_prompt_ttl: ttl("1h"),
         tools_ttl: ttl("5m"),
-        ..auto()
+        ..CacheConfig::default()
     });
+    let ((model, transport), logs) = crate::test_support::capture_logs(|| provider(config));
+    assert!(
+        logs.lines()
+            .any(|line| line.contains("ERROR") && line.ends_with(&error)),
+        "{logs}"
+    );
     let options = Options {
         tool_specs: calc_tool(),
         ..system("static prompt")
     };
+    assert_eq!(run_error(&model, request(hello(), options)).await.to_string(), error);
+    assert!(transport.requests(Command::ConverseStream).is_empty());
+}
+
+#[tokio::test]
+async fn rejects_a_conflicting_cache_config_passed_to_update_config() {
+    let (model, _) = provider(cached(shared("1h")));
+    let update = BedrockModelConfig {
+        cache_config: Some(CacheConfig {
+            tools_ttl: ttl("5m"),
+            messages_ttl: ttl("1h"),
+            ..CacheConfig::default()
+        }),
+        ..BedrockModelConfig::default()
+    };
     assert_eq!(
-        sent(config, hello(), options).await["system"],
-        json!([{"text": "static prompt"}, {"cachePoint": {"type": "default", "ttl": "1h"}}])
+        model.update_config(update).unwrap_err().to_string(),
+        format!("cache_config.tools_ttl=<5m> is shorter than cache_config.messages_ttl=<1h> | {TTL_ORDER}")
     );
+    assert_eq!(model.config().cache_config, Some(shared("1h")));
 }
 
 #[tokio::test]
@@ -1328,7 +1393,7 @@ async fn honors_a_caller_placed_system_cache_point_anywhere_in_the_prefix() {
 }
 
 #[tokio::test]
-async fn stands_the_system_cache_point_ttl_down_when_the_tools_point_carries_a_different_ttl() {
+async fn lowers_the_inherited_system_cache_point_ttl_to_a_shorter_tools_ttl() {
     let config = cached(CacheConfig {
         ttl: Some("1h".into()),
         tools_ttl: ttl("5m"),
@@ -1340,7 +1405,7 @@ async fn stands_the_system_cache_point_ttl_down_when_the_tools_point_carries_a_d
     };
     assert_eq!(
         sent(config, hello(), options).await["system"],
-        json!([{"text": "static prompt"}, {"cachePoint": {"type": "default"}}])
+        json!([{"text": "static prompt"}, {"cachePoint": {"type": "default", "ttl": "5m"}}])
     );
 }
 
@@ -1392,6 +1457,14 @@ async fn agrees_on_cache_config_across_providers() {
         (
             CacheConfig::builder().tools_ttl(false).messages_ttl(false).build(),
             json!({"tools": [], "messages": []}),
+        ),
+        (
+            CacheConfig::builder().messages_ttl("1h").build(),
+            json!({"tools": ["1h"], "messages": ["1h"]}),
+        ),
+        (
+            CacheConfig::builder().ttl("1h").tools_ttl("5m").build(),
+            json!({"tools": ["5m"], "messages": ["5m"]}),
         ),
     ];
     let ttls = |points: Vec<&Value>| -> Vec<Value> {
