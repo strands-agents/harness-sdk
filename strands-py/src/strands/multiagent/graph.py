@@ -20,7 +20,7 @@ import inspect
 import logging
 import time
 import warnings
-from collections.abc import AsyncIterator, Callable, Iterable, Mapping
+from collections.abc import AsyncIterator, Callable, Mapping
 from dataclasses import dataclass, field
 from typing import Any, Protocol, TypeGuard, cast
 
@@ -314,8 +314,8 @@ class GraphBuilder:
     def __init__(self) -> None:
         """Initialize GraphBuilder with empty collections."""
         self.nodes: dict[str, GraphNode] = {}
-        self.edges: list[GraphEdge] = []
-        self.entry_points: list[GraphNode] = []
+        self.edges: set[GraphEdge] = set()
+        self.entry_points: set[GraphNode] = set()
 
         # Configuration options
         self._max_node_executions: int | None = None
@@ -370,8 +370,7 @@ class GraphBuilder:
 
         # Add edge and update dependencies
         edge = GraphEdge(from_node=from_node_obj, to_node=to_node_obj, condition=condition)
-        if edge not in self.edges:
-            self.edges.append(edge)
+        self.edges.add(edge)
         to_node_obj.dependencies.add(from_node_obj)
         return edge
 
@@ -379,9 +378,7 @@ class GraphBuilder:
         """Set a node as an entry point for graph execution."""
         if node_id not in self.nodes:
             raise ValueError(f"Node '{node_id}' not found")
-        node = self.nodes[node_id]
-        if node not in self.entry_points:
-            self.entry_points.append(node)
+        self.entry_points.add(self.nodes[node_id])
         return self
 
     def reset_on_revisit(self, enabled: bool = True) -> "GraphBuilder":
@@ -467,7 +464,7 @@ class GraphBuilder:
 
         # Auto-detect entry points if none specified
         if not self.entry_points:
-            self.entry_points = [node for node in self.nodes.values() if not node.dependencies]
+            self.entry_points = {node for node_id, node in self.nodes.items() if not node.dependencies}
             logger.debug(
                 "entry_points=<%s> | auto-detected entrypoints", ", ".join(node.node_id for node in self.entry_points)
             )
@@ -512,8 +509,8 @@ class Graph(MultiAgentBase):
     def __init__(
         self,
         nodes: dict[str, GraphNode],
-        edges: Iterable[GraphEdge],
-        entry_points: Iterable[GraphNode],
+        edges: set[GraphEdge],
+        entry_points: set[GraphNode],
         max_node_executions: int | None = None,
         execution_timeout: float | None = None,
         node_timeout: float | None = None,
@@ -528,8 +525,8 @@ class Graph(MultiAgentBase):
 
         Args:
             nodes: Dictionary of node_id to GraphNode
-            edges: Ordered iterable of GraphEdge objects. Insertion order is preserved for deterministic fan-in input.
-            entry_points: Ordered iterable of GraphNode objects that are entry points
+            edges: Set of GraphEdge objects
+            entry_points: Set of GraphNode objects that are entry points
             max_node_executions: Maximum total node executions (default: None - no limit)
             execution_timeout: Total execution timeout in seconds (default: None - no limit)
             node_timeout: Individual node timeout in seconds (default: None - no limit)
@@ -546,8 +543,8 @@ class Graph(MultiAgentBase):
         self._validate_graph(nodes)
 
         self.nodes = nodes
-        self.edges = list(edges)
-        self.entry_points = list(entry_points)
+        self.edges = edges
+        self.entry_points = entry_points
         self.max_node_executions = max_node_executions
         self.execution_timeout = execution_timeout
         self.node_timeout = node_timeout
@@ -693,8 +690,8 @@ class Graph(MultiAgentBase):
                 status=Status.EXECUTING,
                 task=task,
                 total_nodes=len(self.nodes),
-                edges=[(edge.from_node, edge.to_node) for edge in self.edges],
-                entry_points=list(self.entry_points),
+                edges=[(edge.from_node, edge.to_node) for edge in self._ordered_edges()],
+                entry_points=sorted(self.entry_points, key=self._node_order_key()),
                 start_time=start_time,
             )
         else:
@@ -826,7 +823,7 @@ class Graph(MultiAgentBase):
             ready_nodes = self._resume_next_nodes
 
         else:
-            ready_nodes = list(self.entry_points)
+            ready_nodes = sorted(self.entry_points, key=self._node_order_key())
 
         while ready_nodes:
             # Check execution limits before continuing
@@ -999,6 +996,16 @@ class Graph(MultiAgentBase):
 
         return timeout_exception
 
+    def _node_order_key(self) -> Callable[[GraphNode], int]:
+        """Return a sort key giving each node's position in nodes, so set iteration order can't leak into execution."""
+        positions = {node_id: i for i, node_id in enumerate(self.nodes)}
+        return lambda node: positions.get(node.node_id, len(positions))
+
+    def _ordered_edges(self) -> list[GraphEdge]:
+        """Return edges sorted by source then target node position."""
+        key = self._node_order_key()
+        return sorted(self.edges, key=lambda edge: (key(edge.from_node), key(edge.to_node)))
+
     def _find_newly_ready_nodes(self, completed_batch: list["GraphNode"]) -> list["GraphNode"]:
         """Find nodes that became ready after the last execution.
 
@@ -1012,19 +1019,11 @@ class Graph(MultiAgentBase):
         if not completed_batch:
             return []
 
-        # Collect unique candidate nodes reachable from the completed batch.
-        # Iterating edges (rather than a set comprehension) keeps the order in
-        # which edges were declared, so downstream scheduling is deterministic.
-        completed = set(completed_batch)
-        candidates: list[GraphNode] = []
-        seen: set[GraphNode] = set()
-        for edge in self.edges:
-            if edge.from_node in completed and edge.to_node not in seen:
-                seen.add(edge.to_node)
-                candidates.append(edge.to_node)
+        # Collect unique candidate nodes reachable from the completed batch
+        candidates = {edge.to_node for edge in self.edges if edge.from_node in completed_batch}
 
         newly_ready = []
-        for node in candidates:
+        for node in sorted(candidates, key=self._node_order_key()):
             if self._is_node_ready_with_conditions(node, completed_batch):
                 newly_ready.append(node)
         return newly_ready
@@ -1294,7 +1293,7 @@ class Graph(MultiAgentBase):
 
         # Get satisfied dependencies
         dependency_results = {}
-        for edge in self.edges:
+        for edge in self._ordered_edges():
             if (
                 edge.to_node == node
                 and edge.from_node in self.state.completed_nodes
