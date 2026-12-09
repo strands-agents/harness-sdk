@@ -312,3 +312,8 @@ def test_deprecated_module_path_warns():
         tru_tool_class = deprecated_structured_output_tool.StructuredOutputTool
 
     assert tru_tool_class is StructuredOutputTool
+
+
+def test_deprecated_module_path_exposes_only_structured_output_tool():
+    with pytest.raises(AttributeError, match="has no attribute 'BaseModel'"):
+        _ = deprecated_structured_output_tool.BaseModel
