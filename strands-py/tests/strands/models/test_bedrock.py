@@ -3172,6 +3172,22 @@ def test_format_request_message_content_does_not_mutate_blank_tool_use_input_key
     assert "" in tool_input["email"], "Original tool input should not be mutated"
 
 
+def test_format_request_message_content_strips_blank_tool_result_json_keys(model):
+    tool_result_json = {"name": "widget", "": "x", "items": [{" ": 1, "id": 2}]}
+    content = {
+        "toolResult": {
+            "toolUseId": "tool_001",
+            "content": [{"json": tool_result_json}],
+            "status": "success",
+        }
+    }
+
+    formatted = model._format_request_message_content(content)
+
+    assert formatted["toolResult"]["content"] == [{"json": {"name": "widget", "items": [{"id": 2}]}}]
+    assert "" in tool_result_json, "Original tool result should not be mutated"
+
+
 def test_format_request_message_content_does_not_mutate_empty_tool_result(model, model_id):
     """Test that normalizing empty toolResult content does not mutate the original messages."""
     messages = [

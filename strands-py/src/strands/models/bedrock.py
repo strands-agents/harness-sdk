@@ -220,10 +220,14 @@ def _nova_cache_point_positions(
 def _strip_blank_json_keys(value: Any) -> Any:
     """Drop empty/whitespace-only object keys (recursively) for Bedrock Converse.
 
-    Bedrock rejects toolUse.input objects that contain blank keys at any depth
-    with a ValidationException. Models can emit such keys; a @tool with a
+    Bedrock rejects toolUse.input and toolResult json objects that contain blank keys
+    at any depth with a ValidationException. Models can emit such keys; a @tool with a
     Pydantic input model ignores them, so the tool may succeed while a later
     replay of the same history fails.
+
+    A key is blank when ``str.strip()`` leaves nothing. That also drops keys made only
+    of a few characters Bedrock accepts, such as U+00A0, which is simpler than tracking
+    Bedrock's undocumented set of rejected characters.
     """
     if isinstance(value, dict):
         return {
@@ -240,7 +244,7 @@ def _normalize_bedrock_tool_input(tool_input: Any) -> dict[str, Any]:
     """Normalize toolUse.input before sending it to Bedrock Converse.
 
     Non-dict inputs become ``{}`` (see #4625). Dict inputs also have blank keys
-    stripped so a history the agent produced can always be replayed (#5667).
+    stripped, since Bedrock rejects them (#5667).
     """
     if not isinstance(tool_input, dict):
         return {}
@@ -1666,7 +1670,7 @@ class BedrockModel(Model):
                         formatted_content.append({"text": json.dumps(tool_result_content["json"])})
                     else:
                         # Handle json field since not in ContentBlock but valid in ToolResultContent
-                        formatted_content.append({"json": tool_result_content["json"]})
+                        formatted_content.append({"json": _strip_blank_json_keys(tool_result_content["json"])})
                 else:
                     formatted_message_content = self._format_request_message_content(
                         cast(ContentBlock, tool_result_content)
