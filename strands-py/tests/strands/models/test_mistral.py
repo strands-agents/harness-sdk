@@ -966,6 +966,19 @@ async def test_structured_output_context_overflow_error(mistral_client, model, t
 
 
 @pytest.mark.asyncio
+async def test_structured_output_rate_limit_error(mistral_client, model, test_output_model_cls, alist):
+    error = Exception("rate limit exceeded (429)")
+    mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException) as exc_info:
+        await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert "rate limit exceeded" in str(exc_info.value)
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
 async def test_structured_output_other_error(mistral_client, model, test_output_model_cls, alist):
     mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=Exception("some other error"))
 

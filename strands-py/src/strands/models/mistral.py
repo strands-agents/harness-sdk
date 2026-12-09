@@ -673,6 +673,8 @@ class MistralModel(Model):
         except Exception as e:
             if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(e)) from e
+            if "rate" in str(e).lower() or "429" in str(e):
+                raise ModelThrottledException(str(e)) from e
             raise
 
         if response.choices and response.choices[0].message.tool_calls:
