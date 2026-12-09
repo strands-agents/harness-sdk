@@ -1008,7 +1008,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
   /**
    * Streams a conversation with the Bedrock model.
-   * Returns an async iterable that yields streaming events as they occur.
+   * Returns an async iterable that yields streaming events as they occur. Closing the iterable early aborts the
+   * in-flight streaming request, the same way `options.cancelSignal` does.
    *
    * @param messages - Array of conversation messages
    * @param options - Optional streaming configuration
@@ -1037,15 +1038,17 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * ```
    */
   async *stream(messages: Message[], options?: StreamOptions): AsyncIterable<ModelStreamEvent> {
+    // Owned by this call: the AWS SDK leaves the HTTP response open when its event stream is closed early.
+    const stopReading = new AbortController()
     try {
       if (this._config.stream !== false) {
+        const abortSignal = options?.cancelSignal
+          ? AbortSignal.any([options.cancelSignal, stopReading.signal])
+          : stopReading.signal
         // Create and send the command
-        const response = await this._sendRequest(messages, options, (input) => {
-          const command = new ConverseStreamCommand(input)
-          return options?.cancelSignal
-            ? this._client.send(command, { abortSignal: options.cancelSignal })
-            : this._client.send(command)
-        })
+        const response = await this._sendRequest(messages, options, (input) =>
+          this._client.send(new ConverseStreamCommand(input), { abortSignal })
+        )
         // Stream the response
         if (response.stream) {
           let lastStopReason: string | undefined
@@ -1100,6 +1103,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
     } catch (unknownError) {
       throw translateBedrockError(unknownError)
+    } finally {
+      stopReading.abort()
     }
   }
 
