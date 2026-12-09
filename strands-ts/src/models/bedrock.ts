@@ -54,11 +54,12 @@ import { FetchHttpHandler, type FetchHttpHandlerOptions } from '@smithy/fetch-ht
 import {
   type BaseModelConfig,
   type CacheConfig,
+  type CacheSection,
   type CacheTTL,
   type CountTokensOptions,
   Model,
   type StreamOptions,
-  resolveCacheSection,
+  resolveCacheSections,
   resolveConfigMetadata,
   resolveMaxTokens,
   type ResolvedCacheSection,
@@ -117,6 +118,12 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
  * @see https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolResultBlock.html
  */
 const MODELS_INCLUDE_STATUS = ['amazon.nova', 'anthropic.claude']
+
+/**
+ * Models that hallucinate when a tool result contains `json` content blocks; their JSON is sent as text instead.
+ * @see https://github.com/strands-agents/harness-sdk/issues/1095
+ */
+const MODELS_CONVERT_JSON_TO_TEXT = ['amazon.nova']
 
 /**
  * Models that reject any reasoning text block replayed in history
@@ -244,8 +251,8 @@ const DEFAULT_REDACT_OUTPUT_MESSAGE = '[Assistant output redacted.]'
  * unsupported values with `ValidationException`.
  *
  * Bedrock also requires checkpoint TTLs to be **non-increasing** across
- * `toolConfig` → system → messages — setting a longer TTL on a later checkpoint than an
- * earlier one will be rejected by the service.
+ * `toolConfig` → system → messages. See {@link CacheConfig.ttl} for how the cache sections
+ * are kept in that order.
  *
  * @see https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CachePointBlock.html
  */
@@ -642,6 +649,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       modelId: MODEL_DEFAULTS.bedrock.modelId,
       ...modelConfig,
     }
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     if (modelConfig.modelId === undefined) {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.bedrock.modelId))
@@ -796,14 +804,14 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
-   * Resolves a cache section against `cacheConfig.ttl`, dropping the TTL with a one-time warning when the model
-   * rejects one.
+   * Resolves a cache section against the whole `cacheConfig`, dropping the TTL with a one-time warning when the
+   * model rejects one.
    *
-   * @param section - The section's own setting
+   * @param section - The section to resolve
    * @returns The resolved section
    */
-  private _cacheSection(section: boolean | CacheTTL | undefined): ResolvedCacheSection {
-    const resolved = resolveCacheSection(section, this._config.cacheConfig?.ttl)
+  private _cacheSection(section: CacheSection): ResolvedCacheSection {
+    const resolved = resolveCacheSections(this._config.cacheConfig ?? {})[section]
     if (!resolved.ttl || !this._limitsCachePoints()) {
       return resolved
     }
@@ -833,7 +841,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
       return { enabled: false }
     }
-    return this._cacheSection(toolsTTL)
+    return this._cacheSection('toolsTTL')
   }
 
   /**
@@ -886,16 +894,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       return
     }
     this._dropUnsupportedSystemTTLs(system)
-    const cacheConfig = this._config.cacheConfig
-    const systemSection = this._cacheSection(cacheConfig?.systemPromptTTL)
-    let ttl = systemSection.ttl
-
-    if (ttl && typeof cacheConfig?.systemPromptTTL !== 'string') {
-      const toolsPoint = request.toolConfig?.tools?.find((tool) => 'cachePoint' in tool)
-      if (toolsPoint && 'cachePoint' in toolsPoint && toolsPoint.cachePoint?.ttl !== ttl) {
-        ttl = undefined
-      }
-    }
+    const ttl = this._cacheSection('systemPromptTTL').ttl
 
     for (const block of system) {
       if ('cachePoint' in block && block.cachePoint && !block.cachePoint.ttl) {
@@ -923,6 +922,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * ```
    */
   updateConfig(modelConfig: BedrockModelConfig): void {
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
     this._config = { ...this._config, ...modelConfig }
   }
 
@@ -1366,7 +1366,6 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       request.toolConfig = toolConfig
     }
 
-    // Runs after toolConfig so the tools checkpoint ahead of the system one is known.
     this._applySystemCacheTTL(request)
 
     // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
@@ -1483,9 +1482,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       )
     }
 
-    const messagesCache = this._shouldEnableCaching()
-      ? this._cacheSection(this._config.cacheConfig?.messagesTTL)
-      : { enabled: false }
+    const messagesCache = this._shouldEnableCaching() ? this._cacheSection('messagesTTL') : { enabled: false }
     if (messagesCache.enabled) {
       this._injectCachePoint(formattedMessages, messagesCache.ttl, dynamicTrailingBlocks, systemCachePoints)
     }
@@ -1915,6 +1912,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
+   * Determines whether `json` tool-result blocks should be sent as text.
+   *
+   * @returns True if the model id matches a model that hallucinates on `json` blocks
+   */
+  private _shouldConvertJsonToText(): boolean {
+    return MODELS_CONVERT_JSON_TO_TEXT.some((pattern) => this._config.modelId?.includes(pattern))
+  }
+
+  /**
    * Formats a content block for Bedrock API.
    *
    * @param block - SDK content block
@@ -1946,7 +1952,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             case 'textBlock':
               return [{ text: content.text }]
             case 'jsonBlock':
-              return [{ json: content.json }]
+              return [this._shouldConvertJsonToText() ? { text: JSON.stringify(content.json) } : { json: content.json }]
             case 'imageBlock':
               return [
                 {
@@ -2976,7 +2982,7 @@ function translateBedrockError(unknownError: unknown): Error {
   const error = normalizeError(unknownError)
 
   if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
-    return new ContextWindowOverflowError(error.message)
+    return new ContextWindowOverflowError(error.message, { cause: unknownError })
   }
 
   if (isBedrockThrottlingError(unknownError)) {

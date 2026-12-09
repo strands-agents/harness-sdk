@@ -42,7 +42,14 @@ from ..types.exceptions import (
 )
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolSpec
-from ._cache_points import MAX_CACHE_POINTS, cache_point, section_ttl, step_back_over_documents
+from ._cache_points import (
+    MAX_CACHE_POINTS,
+    SectionTTLs,
+    cache_point,
+    check_section_ttls,
+    section_ttls,
+    step_back_over_documents,
+)
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._native_output import (
@@ -62,7 +69,7 @@ from ._thinking_binding import (
     thinking_with_drop_block,
 )
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
-from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model, _messages_cache_ttl
+from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model
 
 logger = logging.getLogger(__name__)
 
@@ -652,6 +659,7 @@ class BedrockModel(Model):
         guardrail_version = model_config.get("guardrail_version", self.config.get("guardrail_version"))
         if bool(guardrail_id) != bool(guardrail_version):
             raise ValueError("guardrail_id and guardrail_version must be set together")
+        check_section_ttls({**self.config, **model_config})
 
         self.config.update(model_config)
 
@@ -736,7 +744,7 @@ class BedrockModel(Model):
         request: dict[str, Any] = {
             "modelId": self.config["model_id"],
             "messages": formatted_messages,
-            "system": self._apply_system_cache_ttl(system_blocks, tools_cache_point),
+            "system": self._apply_system_cache_ttl(system_blocks),
             **({"serviceTier": {"type": self.config["service_tier"]}} if self.config.get("service_tier") else {}),
             **(
                 {
@@ -888,19 +896,15 @@ class BedrockModel(Model):
         )
         return response
 
-    def _apply_system_cache_ttl(
-        self, system_blocks: list[SystemContentBlock], tools_cache_point: list[dict[str, Any]]
-    ) -> list[SystemContentBlock]:
-        """Apply ``cache_config.ttl`` to a caller-placed system cache point that carries no TTL of its own.
+    def _apply_system_cache_ttl(self, system_blocks: list[SystemContentBlock]) -> list[SystemContentBlock]:
+        """Apply the system prompt section's TTL to a system cache point that carries no TTL of its own.
 
         Bedrock rejects a TTL that exceeds an earlier cache point's, in the order toolConfig, system,
         messages. Filling the system point in keeps it from sitting at the default between two configured
-        points. A TTL the caller wrote on the point is left as written. An explicit ``cache_config.system_prompt_ttl``
-        string is honored as written.
+        points. A TTL the caller wrote on the point is left as written.
 
         Args:
             system_blocks: System content blocks for the request.
-            tools_cache_point: The toolConfig cache point emitted for this request, if any.
 
         Returns:
             The blocks, with a cache point replaced rather than mutated since the caller owns the block.
@@ -911,15 +915,8 @@ class BedrockModel(Model):
         ttl: str | None = None
         cache_config = self.config.get("cache_config")
         caching = cache_config is not None and self._cache_strategy == "anthropic"
-        if caching and cache_config is not None:
-            system_prompt_ttl = cache_config.system_prompt_ttl
-            system_ttl = self._supported_ttl(section_ttl(system_prompt_ttl, cache_config.ttl))
-            if system_ttl:
-                tools_ttl_differs = bool(tools_cache_point) and (
-                    tools_cache_point[0]["cachePoint"].get("ttl") != system_ttl
-                )
-                if isinstance(system_prompt_ttl, str) or not tools_ttl_differs:
-                    ttl = system_ttl
+        if caching:
+            ttl = self._supported_ttl(self._section_ttls().system_prompt)
 
         normalized: list[SystemContentBlock] = []
         for block in system_blocks:
@@ -941,6 +938,13 @@ class BedrockModel(Model):
             normalized.append(SystemContentBlock(**{**block, "cachePoint": point}))
 
         return normalized
+
+    def _section_ttls(self) -> SectionTTLs:
+        """The TTL of each cache section, the deprecated ``cache_tools`` standing in for an unset ``tools_ttl``."""
+        cache_config = self.config.get("cache_config")
+        if cache_config is None:
+            return SectionTTLs(None, None, None)
+        return section_ttls(cache_config, self.config.get("cache_tools"))
 
     def _should_cache_system(self, system_blocks: list[SystemContentBlock]) -> bool:
         """Whether to auto-inject a cache point at the end of the system prompt.
@@ -997,7 +1001,7 @@ class BedrockModel(Model):
         if tools_ttl is False or self._cache_strategy != "anthropic":
             return []
 
-        return [{"cachePoint": cache_point(section_ttl(tools_ttl, cache_config.ttl))}]
+        return [{"cachePoint": cache_point(self._section_ttls().tools)}]
 
     def _build_deprecated_cache_tools_point(self, cache_config: CacheConfig | None) -> list[dict[str, Any]]:
         """Build the tools cache point from the deprecated model-level ``cache_tools`` option.
@@ -1019,8 +1023,8 @@ class BedrockModel(Model):
         else:
             cache_type, ttl = cache_tools, None
 
-        if not ttl and cache_config and cache_config.ttl and self._cache_strategy == "anthropic":
-            ttl = cache_config.ttl
+        if not ttl and cache_config and self._cache_strategy == "anthropic":
+            ttl = self._section_ttls().tools
 
         cache_point: dict[str, Any] = {"type": cache_type}
         if ttl:
@@ -1066,7 +1070,7 @@ class BedrockModel(Model):
         # Bedrock respectively reject before the request can even be judged on placement. The
         # non-increasing rule itself is documented on CacheConfig.
         cache_point.pop("ttl", None)
-        if ttl := self._supported_ttl(_messages_cache_ttl(self.config.get("cache_config"))):
+        if ttl := self._supported_ttl(self._section_ttls().messages):
             cache_point["ttl"] = ttl
 
         nova_rules = self._limits_cache_points
@@ -1139,7 +1143,7 @@ class BedrockModel(Model):
                     )
 
         if last_user_idx is not None and messages[last_user_idx].get("content"):
-            point = cache_point(self._supported_ttl(_messages_cache_ttl(self.config.get("cache_config"))))
+            point = cache_point(self._supported_ttl(self._section_ttls().messages))
 
             content = messages[last_user_idx]["content"]
 

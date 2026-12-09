@@ -113,11 +113,11 @@ import { context as otelContext, propagation } from '@opentelemetry/api'
 import type { AttributeValue } from '@opentelemetry/api'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
-import { CancelledError, CheckpointError, StructuredOutputError } from '../errors.js'
+import { CancelledError, CheckpointError, MaxTokensError, StructuredOutputError } from '../errors.js'
 import { DefaultModelRetryStrategy } from '../retry/default-model-retry-strategy.js'
 import type { RetryStrategy } from '../retry/retry-strategy.js'
 import { warnOnDuplicateRetryStrategyTypes } from '../retry/retry-strategy.js'
-import { InterruptError, InterruptState } from '../interrupt.js'
+import { InterruptError, InterruptState, type Interrupt } from '../interrupt.js'
 import { discardInterruptedTurn } from '../multiagent/agent-tool-streamer.js'
 import { Checkpoint, type CheckpointPosition, type CheckpointResumeContent } from '../experimental/checkpoint.js'
 import { isInterruptResponseContent, type InterruptResponseContent } from '../types/interrupt.js'
@@ -440,6 +440,18 @@ function resolveAuxModel(auxModel: Model | string | undefined): Model | undefine
     throw new Error('auxModel must be a Model or a Bedrock model id, not a ModelRouter')
   }
   return auxModel
+}
+
+/**
+ * Replaces a tool use from a maxTokens-truncated response with text explaining it was cut off.
+ */
+function replaceTruncatedToolUse(block: ContentBlock): ContentBlock {
+  if (!(block instanceof ToolUseBlock)) return block
+  const displayName = block.name || '<unknown>'
+  logger.warn(`tool_name=<${displayName}> | replacing with error message due to maxTokens truncation`)
+  return new TextBlock(
+    `The selected tool ${displayName}'s tool use was incomplete due to maximum token limits being reached.`
+  )
 }
 
 /**
@@ -1528,7 +1540,10 @@ export class Agent implements LocalAgent, InvokableAgent {
     continuationEvent?: AfterInvocationEvent
   ): AsyncGenerator<AgentStreamEvent, AgentResult, undefined> {
     // Snapshot so a gate that re-reads its response after next() still resolves even if a tool cycle called deactivate().
-    const interruptsSnapshot = { ...this._interruptState.interrupts }
+    const interruptsSnapshot: Record<string, Interrupt> = Object.assign(
+      Object.create(null),
+      this._interruptState.interrupts
+    )
     const context: AgentStreamContext = {
       agent: this,
       args,
@@ -2765,6 +2780,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           continue
         }
 
+        yield* this._recoverMaxTokensMessage(error, invocationState, invocationContext)
         throw error
       }
     }
@@ -2836,6 +2852,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           ...(ctx.systemPrompt !== undefined && { systemPrompt: ctx.systemPrompt }),
         })
 
+        let gen: AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> | undefined
         let modelSpanEnded = false
         try {
           // Wrap the snapshot into a StateStore for the model provider, which expects
@@ -2853,17 +2870,18 @@ export class Agent implements LocalAgent, InvokableAgent {
             ...(ctx.structuredOutputSchema && { structuredOutputSchema: ctx.structuredOutputSchema }),
             ...(ctx.deferredTools?.size ? { deferredTools: ctx.deferredTools } : {}),
           }
-          const gen = self._streamFromModel(
+          const modelGen = self._streamFromModel(
             ctx.model,
             ctx.messages as Message[],
             streamOptions,
             ctx.invocationState,
             invocationContext
           )
-          let iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
+          gen = modelGen
+          let iterResult = await self._tracer.withSpanContext(modelSpan, () => modelGen.next())
           while (!iterResult.done) {
             yield iterResult.value
-            iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
+            iterResult = await self._tracer.withSpanContext(modelSpan, () => modelGen.next())
           }
 
           invokedModelRef.finished = iterResult.value.metadata
@@ -2883,6 +2901,9 @@ export class Agent implements LocalAgent, InvokableAgent {
           modelSpanEnded = true
           throw error
         } finally {
+          // A consumer break arrives as .return() mid-yield; without closing the model
+          // generator here its HTTP stream keeps running to completion.
+          await Promise.allSettled([gen?.return(undefined as never)])
           // A consumer break closes this generator via .return(): finally runs but catch does not,
           // so neither end call above fires and the span would stay open.
           if (!modelSpanEnded) {
@@ -2964,6 +2985,10 @@ export class Agent implements LocalAgent, InvokableAgent {
       // Preserve the Agent cancellation contract when the shared signal fired.
       this._throwIfCancelled()
       throw error
+    } finally {
+      // A consumer break arrives as .return() mid-yield; without closing the model
+      // generator here its HTTP stream keeps running to completion.
+      await Promise.allSettled([streamGenerator.return(undefined as never)])
     }
   }
 
@@ -3197,6 +3222,28 @@ export class Agent implements LocalAgent, InvokableAgent {
   private async _appendMessageAndFireHooks(message: Message, invocationState: InvocationState = {}): Promise<void> {
     this.messages.push(message)
     await this._hooksRegistry.invokeCallbacks(new MessageAddedEvent({ agent: this, message, invocationState }))
+  }
+
+  /**
+   * Keeps a truncated response in history so the agent can be invoked again to continue.
+   * Its tool uses cannot be trusted, so each is replaced with explanatory text rather than
+   * leaving an unmatched tool use in history. An empty partial message is not appended.
+   */
+  private *_recoverMaxTokensMessage(
+    error: unknown,
+    invocationState: InvocationState,
+    invocationContext: InvocationContextImpl
+  ): Generator<MessageAddedEvent> {
+    if (!(error instanceof MaxTokensError) || error.partialMessage.content.length === 0) return
+    logger.info('handling maxTokens stop reason - replacing all tool uses with error messages')
+    const { partialMessage } = error
+    const recovered = new Message({
+      role: partialMessage.role,
+      content: partialMessage.content.map(replaceTruncatedToolUse),
+      trackingId: partialMessage.trackingId,
+      ...(partialMessage.metadata !== undefined && { metadata: partialMessage.metadata }),
+    })
+    yield this._appendMessage(recovered, invocationState, invocationContext)
   }
 
   /**
