@@ -1090,6 +1090,36 @@ def test_end_tool_call_span_nonrecording_content_is_not_serialized(mock_span, mo
     mock_span.end.assert_not_called()
 
 
+@pytest.mark.parametrize("unredacted", ["gen_ai.tool.call.result", "gen_ai.output.messages"])
+def test_end_tool_call_span_serializes_only_unredacted_attributes(mock_span, monkeypatch, unredacted):
+    """A partial allowlist encodes the tool result once, for the unredacted attribute only."""
+    monkeypatch.setenv(
+        "OTEL_SEMCONV_STABILITY_OPT_IN", f"gen_ai_latest_experimental,gen_ai_unredacted_attributes={unredacted}"
+    )
+    tracer = Tracer()
+    content = [{"text": "result"}]
+    tool_result = {"toolUseId": "abc", "status": "success", "content": content}
+    exp = {
+        "gen_ai.tool.call.result": serialize(content),
+        "gen_ai.output.messages": serialize(
+            [{"role": "tool", "parts": [{"type": "tool_call_response", "id": "abc", "response": content}]}]
+        ),
+    }
+    exp.update({name: "[REDACTED]" for name in exp if name != unredacted})
+
+    with mock.patch("strands.telemetry.tracer.serialize", wraps=serialize) as mock_serialize:
+        tracer.end_tool_call_span(mock_span, tool_result)
+
+    assert mock_serialize.call_count == 1
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.client.inference.operation.details",
+        attributes={"gen_ai.output.messages": exp["gen_ai.output.messages"]},
+    )
+    mock_span.set_attributes.assert_any_call(
+        {"gen_ai.tool.status": "success", "gen_ai.tool.call.result": exp["gen_ai.tool.call.result"]}
+    )
+
+
 def test_start_event_loop_cycle_span(mock_tracer):
     """Test starting an event loop cycle span."""
     with mock.patch("strands.telemetry.tracer.trace_api.get_tracer", return_value=mock_tracer):
