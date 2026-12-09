@@ -89,13 +89,28 @@ _STEERING_CONTEXT_TEMPLATE = """## Context
 {event_description}
 """
 
+_STEERING_PROMPT_TEMPLATE = _STEERING_INSTRUCTIONS_TEMPLATE + _STEERING_CONTEXT_TEMPLATE
+
+_TOOL_CALL_INSTRUCTIONS = _STEERING_INSTRUCTIONS_TEMPLATE.format(action_type="tool call", action_type_title="Tool Call")
+
+
+def _split_cacheable_instructions(prompt: str) -> str | list[ContentBlock]:
+    """Split a tool-call prompt that starts with the default instructions into those instructions and the rest.
+
+    The rest holds the per-call context and event, plus anything a subclass appends. A prompt that does not start
+    with the default instructions is returned unchanged.
+    """
+    if len(prompt) <= len(_TOOL_CALL_INSTRUCTIONS) or not prompt.startswith(_TOOL_CALL_INSTRUCTIONS):
+        return prompt
+    return [{"text": _TOOL_CALL_INSTRUCTIONS}, {"text": prompt[len(_TOOL_CALL_INSTRUCTIONS) :]}]
+
 
 class LLMPromptMapper(Protocol):
     """Protocol for mapping context and events to LLM evaluation prompts."""
 
     def create_steering_prompt(
         self, steering_context: SteeringContext, tool_use: ToolUse | None = None, **kwargs: Any
-    ) -> str | list[ContentBlock]:
+    ) -> str:
         """Create steering prompt for LLM evaluation.
 
         Args:
@@ -104,8 +119,7 @@ class LLMPromptMapper(Protocol):
             **kwargs: Additional event data for other steering events
 
         Returns:
-            The prompt as a string, or as content blocks whose last block holds the per-call data. For content
-            blocks, a model with prompt caching enabled caches the blocks before the last one.
+            Formatted prompt string for LLM evaluation
         """
         ...
 
@@ -115,11 +129,10 @@ class DefaultPromptMapper(LLMPromptMapper):
 
     def create_steering_prompt(
         self, steering_context: SteeringContext, tool_use: ToolUse | None = None, **kwargs: Any
-    ) -> list[ContentBlock]:
+    ) -> str:
         """Create default steering prompt using Agent SOP structure.
 
-        Uses Agent SOP format for structured, constraint-based prompts: a block of static instructions, then a
-        block with the context and the event.
+        Uses Agent SOP format for structured, constraint-based prompts.
         See: https://github.com/strands-agents/agent-sop
         """
         context = steering_context.data.get()
@@ -134,8 +147,9 @@ class DefaultPromptMapper(LLMPromptMapper):
             event_description = "General evaluation"
             action_type = "action"
 
-        instructions = _STEERING_INSTRUCTIONS_TEMPLATE.format(
-            action_type=action_type, action_type_title=action_type.title()
+        return _STEERING_PROMPT_TEMPLATE.format(
+            action_type=action_type,
+            action_type_title=action_type.title(),
+            context_str=context_str,
+            event_description=event_description,
         )
-        dynamic = _STEERING_CONTEXT_TEMPLATE.format(context_str=context_str, event_description=event_description)
-        return [{"text": instructions}, {"text": dynamic}]

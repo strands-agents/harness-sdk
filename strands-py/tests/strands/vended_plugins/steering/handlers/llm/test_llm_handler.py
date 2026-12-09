@@ -291,6 +291,29 @@ async def test_steer_before_tool_keeps_a_string_prompt_whole():
     assert requests[0]["messages"][0]["content"] == [{"text": "custom prompt"}, {"cachePoint": {"type": "default"}}]
 
 
+@pytest.mark.asyncio
+async def test_steer_before_tool_caches_the_instructions_of_a_mapper_that_extends_the_default():
+    class ExtraRules(DefaultPromptMapper):
+        def create_steering_prompt(self, steering_context, tool_use=None, **kwargs):
+            return super().create_steering_prompt(steering_context, tool_use=tool_use, **kwargs) + "\nextra rules"
+
+    requests = []
+    model = BedrockModel(
+        model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        region_name="us-west-2",
+        cache_config=CacheConfig(strategy="auto"),
+    )
+    model.client.converse_stream = lambda **request: requests.append(request) or _proceed_reply(request)
+    handler = LLMSteeringHandler("Test prompt", model=model, prompt_mapper=ExtraRules())
+
+    result = await handler.steer_before_tool(agent=Mock(), tool_use={"name": "search", "input": {}})
+
+    content = requests[0]["messages"][0]["content"]
+    assert isinstance(result, Proceed)
+    assert [next(iter(block)) for block in content] == ["text", "cachePoint", "text"]
+    assert content[2]["text"].endswith("\nextra rules")
+
+
 def _text_reply(request):
     """A Converse stream that answers in text instead of calling the structured output tool."""
     return {

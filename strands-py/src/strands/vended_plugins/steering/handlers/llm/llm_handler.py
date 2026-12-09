@@ -15,7 +15,7 @@ from ...context_providers.ledger_provider import LedgerProvider
 from ...core.action import Guide, Interrupt, Proceed, ToolSteeringAction
 from ...core.context import SteeringContextProvider
 from ...core.handler import SteeringHandler
-from .mappers import DefaultPromptMapper, LLMPromptMapper
+from .mappers import DefaultPromptMapper, LLMPromptMapper, _split_cacheable_instructions
 
 if TYPE_CHECKING:
     from .....agent import Agent
@@ -98,7 +98,9 @@ class LLMSteeringHandler(SteeringHandler):
             SteeringAction indicating how to guide the tool execution
         """
         # Generate steering prompt
-        prompt = self.prompt_mapper.create_steering_prompt(self.steering_context, tool_use=tool_use)
+        prompt = _split_cacheable_instructions(
+            self.prompt_mapper.create_steering_prompt(self.steering_context, tool_use=tool_use)
+        )
 
         # Create isolated agent for steering evaluation (no shared conversation state)
         from .....agent import Agent
