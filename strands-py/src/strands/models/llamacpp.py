@@ -825,6 +825,8 @@ class LlamaCppModel(Model):
                     raise ContextWindowOverflowException(f"Context window exceeded: {error_msg}") from e
             elif e.response.status_code == 503:
                 raise ModelThrottledException("llama.cpp server is busy or overloaded") from e
+            elif e.response.status_code == 429:
+                raise ModelThrottledException("llama.cpp server is rate limiting requests") from e
             raise
         except Exception as e:
             # Handle other potential errors like rate limiting
