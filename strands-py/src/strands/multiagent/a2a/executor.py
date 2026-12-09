@@ -11,7 +11,6 @@ streamed requests to the A2AServer.
 import asyncio
 import json
 import logging
-import math
 import mimetypes
 import uuid
 import warnings
@@ -73,21 +72,18 @@ def _is_interrupt_resume(prompt: _AgentPrompt) -> bool:
 
 
 def _jsonable(value: Any) -> Any:
-    """Return a value unchanged when it can cross the JSON-RPC boundary, else its string form.
+    """Return the JSON form of a value that can cross the JSON-RPC boundary, else its string form.
 
     An interrupt reason is arbitrary user data. A value the transport cannot encode would otherwise
     surface only while serializing the response, long after the interrupt details are assembled.
     """
-    if isinstance(value, float) and not math.isfinite(value):
-        # A non-finite float is not valid JSON. pydantic's response serialization silently turns it
-        # into null, so the reason vanishes with no error; degrade just this scalar to a string and
-        # leave a structured reason's shape intact.
-        return str(value)
     try:
-        json.dumps(value)
+        encoded = json.dumps(value)
     except (TypeError, ValueError):
         return str(value)
-    return value
+    # A non-finite float is not valid JSON, and a protobuf ``Value`` that holds one fails to
+    # serialize. Each one degrades to its string form, so a structured reason keeps its shape.
+    return json.loads(encoded, parse_constant=lambda name: str(float(name)))
 
 
 @dataclass

@@ -1,5 +1,6 @@
 """Tests for the StrandsA2AExecutor class."""
 
+import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -7,7 +8,7 @@ import pytest
 from a2a.helpers import new_data_part
 from a2a.types import Part
 from a2a.utils.errors import InternalError, InvalidParamsError, UnsupportedOperationError
-from google.protobuf.json_format import MessageToDict
+from google.protobuf.json_format import MessageToDict, MessageToJson
 
 from strands.agent.agent import Agent as SAAgent
 from strands.agent.agent_result import AgentResult as SAAgentResult
@@ -2506,11 +2507,13 @@ class _UnserializableReason:
     ("reason", "exp_reason"),
     [
         (_UnserializableReason(), "<custom reason>"),
-        # pydantic serializes a non-finite float to null, so the reason would vanish with no error.
+        # A protobuf Value that holds a non-finite float fails to serialize, so the response would be lost.
         (float("nan"), "nan"),
         (float("inf"), "inf"),
         # Only the non-finite scalar degrades; a structured reason keeps its shape.
-        ({"limit": float("inf"), "note": "cap"}, {"limit": float("inf"), "note": "cap"}),
+        ({"limit": float("-inf"), "note": "cap"}, {"limit": "-inf", "note": "cap"}),
+        # A protobuf Struct only takes string keys.
+        ({1: "first"}, {"1": "first"}),
     ],
 )
 async def test_interrupt_reason_that_is_not_json_falls_back_to_text(
@@ -2534,8 +2537,17 @@ async def test_interrupt_reason_that_is_not_json_falls_back_to_text(
 
 
 @pytest.mark.asyncio
-async def test_interrupt_reason_survives_wire_serialization(mock_strands_agent, mock_request_context, mock_event_queue):
-    """The reason a client actually receives is the degraded text, not a silent null."""
+@pytest.mark.parametrize(
+    ("reason", "exp_reason"),
+    [
+        (float("nan"), "nan"),
+        ({"limit": float("inf"), "note": "cap"}, {"limit": "inf", "note": "cap"}),
+    ],
+)
+async def test_interrupt_reason_survives_wire_serialization(
+    reason, exp_reason, mock_strands_agent, mock_request_context, mock_event_queue
+):
+    """The reason a client actually receives is the degraded text, not a serialization error."""
     from strands.interrupt import Interrupt
 
     executor = StrandsA2AExecutor(mock_strands_agent)
@@ -2544,13 +2556,12 @@ async def test_interrupt_reason_survives_wire_serialization(mock_strands_agent, 
         mock_strands_agent,
         mock_request_context,
         mock_event_queue,
-        [Interrupt(id="int-1", name="approval", reason=float("nan"))],
+        [Interrupt(id="int-1", name="approval", reason=reason)],
     )
 
-    wire = json.loads(_input_required_message(mock_event_queue).model_dump_json(exclude_none=True))
-    data_parts = [part for part in wire["parts"] if part["kind"] == "data"]
+    wire = json.loads(MessageToJson(_input_required_message(mock_event_queue)))
+    data_parts = [part for part in wire["parts"] if "data" in part]
     tru_reason = data_parts[0]["data"]["interrupts"][0]["reason"]
-    exp_reason = "nan"
     assert tru_reason == exp_reason
 
 
