@@ -28,8 +28,8 @@ function argument(name: string): string | undefined {
 async function prepareSamplesPreview(sourceDir: string): Promise<void> {
   const isCombinedPreview =
     process.env.GITHUB_ACTIONS === 'true' &&
-    process.env.PR_NUMBER === previewPullRequest &&
-    process.env.GITHUB_HEAD_REF === previewBranch
+    process.env.GITHUB_HEAD_REF === previewBranch &&
+    (!process.env.PR_NUMBER || process.env.PR_NUMBER === previewPullRequest)
   if (!isCombinedPreview) return
 
   const runGit = async (args: string[]): Promise<string> => {
