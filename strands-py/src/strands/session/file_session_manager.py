@@ -4,6 +4,7 @@ import errno
 import json
 import logging
 import os
+import re
 import shutil
 import stat
 import tempfile
@@ -27,6 +28,7 @@ logger = logging.getLogger(__name__)
 SESSION_PREFIX = "session_"
 AGENT_PREFIX = "agent_"
 MESSAGE_PREFIX = "message_"
+MESSAGE_FILENAME_PATTERN = re.compile(rf"{MESSAGE_PREFIX}([0-9]+)\.json")
 MULTI_AGENT_PREFIX = "multi_agent_"
 
 
@@ -304,14 +306,11 @@ class FileSessionManager(RepositorySessionManager, SessionRepository):
         # Read all message files, and record the index
         message_index_files: list[tuple[int, str]] = []
         for filename in os.listdir(messages_dir):
-            if filename.startswith(MESSAGE_PREFIX) and filename.endswith(".json"):
-                # Extract index from message_<index>.json format
-                try:
-                    index = int(filename[len(MESSAGE_PREFIX) : -5])  # Remove prefix and .json suffix
-                except ValueError:
-                    logger.warning("Skipping malformed message file: %s", filename)
-                    continue
-                message_index_files.append((index, filename))
+            match = MESSAGE_FILENAME_PATTERN.fullmatch(filename)
+            if match is None:
+                logger.warning("filename=<%s> | skipping malformed message file", filename)
+                continue
+            message_index_files.append((int(match.group(1)), filename))
 
         # Sort by index and extract just the filenames
         message_files = [f for _, f in sorted(message_index_files)]

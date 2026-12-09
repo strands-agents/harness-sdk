@@ -302,8 +302,23 @@ def test_list_messages_all(file_manager, sample_session, sample_agent):
     assert len(result) == 5
 
 
-def test_list_messages_ignores_malformed_message_filename(file_manager, sample_session, sample_agent, sample_message):
-    """Test listing messages skips files without a numeric message id."""
+@pytest.mark.parametrize(
+    "filename",
+    [
+        "message_backup.json",
+        "message_.json",
+        "message_-1.json",
+        "message_+1.json",
+        "message_ 1.json",
+        "message_1_0.json",
+        "message_1.json.bak",
+        "what_idk.docx",
+    ],
+)
+def test_list_messages_ignores_malformed_message_filename(
+    filename, file_manager, sample_session, sample_agent, sample_message
+):
+    """Test listing messages skips files that do not match message_<id>.json."""
     file_manager.create_session(sample_session)
     file_manager.create_agent(sample_session.session_id, sample_agent)
     file_manager.create_message(sample_session.session_id, sample_agent.agent_id, sample_message)
@@ -312,7 +327,7 @@ def test_list_messages_ignores_malformed_message_filename(file_manager, sample_s
         file_manager._get_agent_path(sample_session.session_id, sample_agent.agent_id),
         "messages",
     )
-    with open(os.path.join(messages_dir, "message_backup.json"), "w", encoding="utf-8") as f:
+    with open(os.path.join(messages_dir, filename), "w", encoding="utf-8") as f:
         json.dump({"message_id": "backup"}, f)
 
     result = file_manager.list_messages(sample_session.session_id, sample_agent.agent_id)
