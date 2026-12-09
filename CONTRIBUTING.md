@@ -85,11 +85,11 @@ cd strands-py
    ```
 
 
-2. Install the git hooks from the repository root:
+2. Install the git hooks. This needs [Node.js](https://nodejs.org/) (the version in `.node-version`) and [uv](https://docs.astral.sh/uv/):
    ```bash
    npm ci
    ```
-   This installs the repo's [husky](https://typicode.github.io/husky/) pre-commit hook. See [Pre-commit Hooks](#pre-commit-hooks) for what it runs.
+   This installs the repo's [husky](https://typicode.github.io/husky/) pre-commit hook. It works from `strands-py/` too, since npm uses the `package.json` at the repository root. Every commit also runs the TypeScript SDK build and tests, even when only Python files changed, so the first commit can take a while. See [Pre-commit Hooks](#pre-commit-hooks) for what it runs.
 
 3. Run code formatters manually:
    ```bash
@@ -124,11 +124,13 @@ The repo uses a single [husky](https://typicode.github.io/husky/) pre-commit hoo
 
 The hook doesn't run mypy or the Python tests, so run `hatch run prepare` from `strands-py/` before opening a pull request. Commit messages aren't checked locally; CI checks that pull request titles follow [Conventional Commits](https://www.conventionalcommits.org/).
 
-To run the hook's Python step on its own, from the repository root:
+To run the hook's Python step on its own (it checks only staged files), from the repository root:
 
 ```bash
 npm run lint:py
 ```
+
+To check the whole tree instead, run `hatch fmt --check` from `strands-py/`.
 
 ### Code Formatting and Style Guidelines
 
