@@ -6,9 +6,12 @@ from unittest.mock import Mock
 
 import pytest
 
+from strands import Agent, tool
+from strands.agent.agent_result import AgentResult
 from strands.interrupt import Interrupt, InterruptException, _InterruptState
 from strands.multiagent._agent_tool_streamer import (
     _INTERRUPTED_TURNS_KEY,
+    _PARENT_LOOP_KEYS,
     _AgentToolStreamer,
     _ChildAgentAdapter,
     _ChildMultiAgentAdapter,
@@ -17,6 +20,7 @@ from strands.multiagent.base import Status
 from strands.multiagent.graph import GraphResult
 from strands.multiagent.swarm import SwarmResult
 from strands.types._snapshot import Snapshot
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 TOOL_USE = {"toolUseId": "t", "name": "tool", "input": {}}
 
@@ -58,7 +62,7 @@ def test_multiagent_adapter_reports_incomplete_result_with_its_label():
     ],
 )
 def test_agent_adapter_reports_a_child_that_produced_no_answer_as_an_error(stop_reason, text, expected):
-    result = Mock(stop_reason=stop_reason, __str__=lambda self: text)
+    result = Mock(spec=AgentResult, stop_reason=stop_reason, __str__=lambda self: text)
 
     assert AGENT_ADAPTER.classify(Mock(), result) == expected
 
@@ -83,7 +87,7 @@ def test_multiagent_adapter_round_trips_orchestrator_state():
 @pytest.mark.asyncio
 async def test_stream_skips_terminal_result_and_retains_it(alist):
     child = Mock()
-    result = Mock(stop_reason="completed", interrupts=[])
+    result = Mock(spec=AgentResult, stop_reason="completed", interrupts=[])
     tool_streamer = _AgentToolStreamer(
         interrupt_state=None,
         tool_use_id=TOOL_USE["toolUseId"],
@@ -102,7 +106,7 @@ async def test_stream_skips_terminal_result_and_retains_it(alist):
 async def test_stream_stores_and_namespaces_child_interrupts(alist):
     child = Mock()
     child.take_snapshot.return_value = Snapshot(scope="agent", schema_version="1.0", data={}, app_data={})
-    result = Mock(stop_reason="interrupt", interrupts=[Interrupt("approval", "confirm")])
+    result = Mock(spec=AgentResult, stop_reason="interrupt", interrupts=[Interrupt("approval", "confirm")])
     tool_streamer = _AgentToolStreamer(
         interrupt_state=_InterruptState(),
         tool_use_id=TOOL_USE["toolUseId"],
@@ -190,7 +194,7 @@ def test_resume_returns_error_when_saved_turn_is_missing_or_unreadable(turn):
 async def test_raise_unfinished_raises_from_stream_and_resume(alist):
     child = Mock()
     child.take_snapshot.return_value = Snapshot(scope="agent", schema_version="1.0", data={}, app_data={})
-    result = Mock(stop_reason="interrupt", interrupts=[Interrupt("approval", "confirm")])
+    result = Mock(spec=AgentResult, stop_reason="interrupt", interrupts=[Interrupt("approval", "confirm")])
     parent_state = _InterruptState()
     tool_streamer = _AgentToolStreamer(
         interrupt_state=parent_state, tool_use_id=TOOL_USE["toolUseId"], namespace="v1:test", raise_unfinished=True
@@ -215,7 +219,7 @@ async def test_stream_clears_completed_child_turn_and_preserves_siblings(alist):
     parent_state = _InterruptState(context={_INTERRUPTED_TURNS_KEY: {"t": {"snapshot": "child"}, "t2": {}}})
     child = Mock()
     child.cancel_signal.is_set.return_value = False
-    result = Mock(stop_reason="end_turn", interrupts=[])
+    result = Mock(spec=AgentResult, stop_reason="end_turn", interrupts=[])
     tool_streamer = _AgentToolStreamer(
         interrupt_state=parent_state, tool_use_id=TOOL_USE["toolUseId"], namespace="v1:test"
     )
@@ -223,3 +227,32 @@ async def test_stream_clears_completed_child_turn_and_preserves_siblings(alist):
     await alist(tool_streamer.stream(AGENT_ADAPTER, child, _stream({"result": result})))
 
     assert parent_state.context[_INTERRUPTED_TURNS_KEY] == {"t2": {}}
+
+
+def test_parent_loop_keys_match_what_a_real_agent_writes():
+    captured: dict[str, Any] = {}
+
+    @tool(context=True)
+    def capture(tool_context) -> str:
+        """Record the invocation state the tool sees."""
+        captured.update(tool_context.invocation_state)
+        return "ok"
+
+    def tool_use_message(tool_use_id):
+        return {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": tool_use_id, "name": "capture", "input": {}}}],
+        }
+
+    # Two cycles, so the second also carries event_loop_parent_cycle_id.
+    agent = Agent(
+        model=MockedModelProvider(
+            [tool_use_message("t1"), tool_use_message("t2"), {"role": "assistant", "content": [{"text": "done"}]}]
+        ),
+        tools=[capture],
+        callback_handler=None,
+    )
+
+    agent("go", invocation_state={"caller": True})
+
+    assert set(captured) - {"caller"} == _PARENT_LOOP_KEYS
