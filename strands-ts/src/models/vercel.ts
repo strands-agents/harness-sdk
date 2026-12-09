@@ -13,7 +13,6 @@ import type {
   LanguageModelV3FilePart,
   LanguageModelV3FinishReason,
   LanguageModelV3FunctionTool,
-  LanguageModelV3Message,
   LanguageModelV3Prompt,
   LanguageModelV3ReasoningPart,
   LanguageModelV3StreamPart,
@@ -33,7 +32,7 @@ import { Message, TextBlock, type ToolResultContent } from '../types/messages.js
 import { encodeBase64, ImageBlock, DocumentBlock, VideoBlock } from '../types/media.js'
 import {
   Model,
-  resolveCacheSection,
+  resolveCacheSections,
   type BaseModelConfig,
   type CacheConfig,
   type CacheTTL,
@@ -99,7 +98,9 @@ export interface VercelModelConfig extends BaseModelConfig, LanguageModelCallSet
    * field (`ttl`, `toolsTTL`, `systemPromptTTL`, `messagesTTL`); Bedrock honors `systemPromptTTL` and
    * `messagesTTL`, caches tools as part of that prefix (so `toolsTTL` is inert), and under the default
    * `'auto'` strategy caches only models known to support it; OpenAI honors `cacheKey` and a retention
-   * `ttl`; every other provider ignores it with a one-time warning.
+   * `ttl`; every other provider ignores it with a one-time warning. On Bedrock, where the conversation cache point
+   * may go follows `modelId`, so set it to the underlying model when the provider's id does not name it, like an
+   * application inference profile ARN for Nova.
    */
   cacheConfig?: CacheConfig
 }
@@ -150,6 +151,7 @@ export class VercelModel extends Model<VercelModelConfig> {
   constructor(options: VercelModelOptions) {
     super()
     const { provider, modelId, maxTokens, ...callSettings } = options
+    validateCacheOrder(provider.provider, callSettings.cacheConfig)
     this._provider = provider
     this._config = {
       modelId: modelId ?? provider.modelId,
@@ -185,6 +187,7 @@ export class VercelModel extends Model<VercelModelConfig> {
   }
 
   updateConfig(config: VercelModelConfig): void {
+    validateCacheOrder(this._provider.provider, config.cacheConfig)
     this._config = { ...this._config, ...config }
   }
 
@@ -201,9 +204,23 @@ export class VercelModel extends Model<VercelModelConfig> {
       ...(toolChoice && { toolChoice }),
       ...(maxTokens != null && { maxOutputTokens: maxTokens }),
       ...callSettings,
+      // Abort the in-flight HTTP request when the caller cancels the stream, without
+      // discarding an abortSignal the caller configured on the model.
+      ...(options?.cancelSignal && {
+        abortSignal: callSettings.abortSignal
+          ? AbortSignal.any([callSettings.abortSignal, options.cancelSignal])
+          : options.cancelSignal,
+      }),
     }
 
-    applyVercelCacheConfig(callOptions, this._provider, cacheConfig, this.modelInfo, options?.dynamicTrailingBlocks)
+    applyVercelCacheConfig(
+      callOptions,
+      this._provider.provider,
+      this.modelId,
+      cacheConfig,
+      this.modelInfo,
+      options?.dynamicTrailingBlocks
+    )
 
     let result
     try {
@@ -260,7 +277,12 @@ export class VercelModel extends Model<VercelModelConfig> {
         }
       }
     } finally {
-      reader.releaseLock()
+      // Cancel (not just release) so the underlying provider stream stops on early exit.
+      try {
+        await reader.cancel()
+      } catch {
+        // The stream may have errored already; cleanup must not mask the in-flight error.
+      }
     }
   }
 }
@@ -269,6 +291,8 @@ export class VercelModel extends Model<VercelModelConfig> {
  * Applies a `CacheConfig` to a Vercel call by the underlying provider. See
  * {@link VercelModelConfig.cacheConfig} for the per-provider routing.
  *
+ * @param provider - The wrapped ai-sdk provider name, whose namespace picks the route
+ * @param modelId - The model the model info describes, which decides the per-model cache rules
  * @param modelInfo - What the SDK knows about the wrapped model; decides the default `'auto'` strategy
  * @param dynamicTrailingBlocks - Trailing content parts of the last user message a context injector
  * rebuilds every call; the conversation breakpoint stays ahead of them so the cached prefix is stable.
@@ -276,7 +300,8 @@ export class VercelModel extends Model<VercelModelConfig> {
  */
 function applyVercelCacheConfig(
   callOptions: LanguageModelV3CallOptions,
-  model: LanguageModelV3,
+  provider: string,
+  modelId: string,
   cacheConfig: CacheConfig | undefined,
   modelInfo: ModelInfo,
   dynamicTrailingBlocks = 0
@@ -284,22 +309,22 @@ function applyVercelCacheConfig(
   if (!cacheConfig) return
 
   // The segment before the first '.' is the provider namespace in the ai-sdk
-  switch (model.provider.split('.')[0]) {
+  switch (provider.split('.')[0]) {
     case 'anthropic':
-      if (!infoForbidsAutoCaching(cacheConfig, modelInfo, model.modelId)) {
+      if (!infoForbidsAutoCaching(cacheConfig, modelInfo, modelId)) {
         applyAnthropicCache(callOptions, cacheConfig, dynamicTrailingBlocks)
       }
       break
     case 'amazon-bedrock':
-      applyBedrockCache(callOptions, cacheConfig, dynamicTrailingBlocks, model.modelId, modelInfo)
+      applyBedrockCache(callOptions, cacheConfig, dynamicTrailingBlocks, modelId, modelInfo)
       break
     case 'openai':
-      if (!infoForbidsAutoCaching(cacheConfig, modelInfo, model.modelId)) {
+      if (!infoForbidsAutoCaching(cacheConfig, modelInfo, modelId)) {
         applyOpenAICache(callOptions, cacheConfig)
       }
       break
     default:
-      warnOnce(logger, `provider=<${model.provider}> | cacheConfig is not supported for this vercel provider, ignoring`)
+      warnOnce(logger, `provider=<${provider}> | cacheConfig is not supported for this vercel provider, ignoring`)
   }
 }
 
@@ -349,7 +374,8 @@ function applyAnthropicCache(
 ): void {
   if (!isCacheStrategySupported(cacheConfig)) return
 
-  const tools = resolveCacheSection(cacheConfig.toolsTTL, cacheConfig.ttl)
+  const sections = resolveCacheSections(cacheConfig)
+  const tools = sections.toolsTTL
   if (tools.enabled) {
     // Anthropic caches the whole prefix up to the last function tool, so one breakpoint on it covers
     // every tool definition; provider-defined tools carry no providerOptions and are skipped.
@@ -362,28 +388,26 @@ function applyAnthropicCache(
     }
   }
 
-  const systemPrompt = resolveCacheSection(cacheConfig.systemPromptTTL, cacheConfig.ttl)
+  const systemPrompt = sections.systemPromptTTL
   if (systemPrompt.enabled) {
     const system = callOptions.prompt.find((message) => message.role === 'system')
     if (system) setAnthropicCacheControl(system, systemPrompt.ttl)
   }
 
-  const messages = resolveCacheSection(cacheConfig.messagesTTL, cacheConfig.ttl)
+  const messages = sections.messagesTTL
   if (messages.enabled) {
-    // ai-sdk honors cacheControl on any user content part, so place it on the durable part directly
+    // ai-sdk honors cacheControl on any user content or tool-result part, so place it on the durable part directly
     // (message-level would land on the last part, ahead of no per-call content).
-    cacheLastUserMessage(callOptions.prompt, (userMessage) => {
-      const part = durableCachePart(userMessage.content, dynamicTrailingBlocks, () => true)
-      if (part) setAnthropicCacheControl(part, messages.ttl)
-      else logger.debug('last user message has no durable content, skipped conversation cache point')
-    })
+    const part = conversationCachePart(callOptions.prompt, dynamicTrailingBlocks, () => true)
+    if (part) setAnthropicCacheControl(part, messages.ttl)
   }
 }
 
 /**
- * Injects Bedrock `cachePoint` breakpoints on system and the last user message.
+ * Injects Bedrock `cachePoint` breakpoints on system and the conversation, the latter on the last durable part
+ * the model takes one after (see `bedrockAcceptsCachePointAfter`).
  *
- * @param modelId - The wrapped Bedrock model id, used in the skip warning
+ * @param modelId - The model the model info describes, which decides the per-model cache rules
  * @param modelInfo - What the SDK knows about the wrapped model; the default `'auto'` strategy follows its
  * `promptCaching`, falling back to the Claude name test for unlisted ids, matching `BedrockModel`
  * @internal
@@ -407,37 +431,60 @@ function applyBedrockCache(
     )
   }
 
-  const systemPrompt = bedrockCacheSection(cacheConfig.systemPromptTTL, cacheConfig, modelId)
+  const sections = bedrockCacheSections(cacheConfig)
+  const systemPrompt = bedrockCacheSection(sections.systemPromptTTL, modelId)
   if (systemPrompt.enabled) {
     const system = callOptions.prompt.find((message) => message.role === 'system')
     if (system) setBedrockCachePoint(system, systemPrompt.ttl)
   }
 
-  const messages = bedrockCacheSection(cacheConfig.messagesTTL, cacheConfig, modelId)
+  const messages = bedrockCacheSection(sections.messagesTTL, modelId)
   if (messages.enabled) {
-    cacheLastUserMessage(callOptions.prompt, (userMessage) => {
-      const part = durableCachePart(userMessage.content, dynamicTrailingBlocks, bedrockAcceptsCachePointAfter(modelId))
-      if (part) setBedrockCachePoint(part, messages.ttl)
-      else logger.debug('last user message has no durable part to cache after, skipped conversation cache point')
-    })
+    const part = conversationCachePart(
+      callOptions.prompt,
+      dynamicTrailingBlocks,
+      bedrockAcceptsCachePointAfter(modelId)
+    )
+    if (part) setBedrockCachePoint(part, messages.ttl)
   }
 }
 
 /**
- * Resolves a Bedrock cache section against `cacheConfig.ttl`, dropping the TTL with a one-time warning when the
- * wrapped model rejects one (matching `BedrockModel`).
+ * Resolves the cache sections for the amazon-bedrock adapter. It takes no tools checkpoint, so `toolsTTL` takes no
+ * part in the TTL order.
  *
- * @param section - The section's own setting
  * @param cacheConfig - The caller's cache configuration
+ * @internal
+ */
+function bedrockCacheSections(cacheConfig: CacheConfig): ReturnType<typeof resolveCacheSections> {
+  return resolveCacheSections({ ...cacheConfig, toolsTTL: false })
+}
+
+/**
+ * Throws when `cacheConfig` puts a longer TTL after a shorter one on a provider that reads its cache checkpoints in
+ * order, so the conflict surfaces when the model is configured rather than on every request. OpenAI cache lifetimes
+ * have no such order.
+ *
+ * @param provider - The ai-sdk provider name
+ * @param cacheConfig - The caller's cache configuration
+ * @internal
+ */
+function validateCacheOrder(provider: string, cacheConfig: CacheConfig | undefined): void {
+  if (!cacheConfig) return
+  const family = provider.split('.')[0]
+  if (family === 'anthropic') resolveCacheSections(cacheConfig)
+  else if (family === 'amazon-bedrock') bedrockCacheSections(cacheConfig)
+}
+
+/**
+ * Drops a resolved Bedrock cache section's TTL with a one-time warning when the wrapped model rejects one
+ * (matching `BedrockModel`).
+ *
+ * @param resolved - The resolved section
  * @param modelId - The wrapped Bedrock model id
  * @internal
  */
-function bedrockCacheSection(
-  section: boolean | CacheTTL | undefined,
-  cacheConfig: CacheConfig,
-  modelId: string
-): ResolvedCacheSection {
-  const resolved = resolveCacheSection(section, cacheConfig.ttl)
+function bedrockCacheSection(resolved: ResolvedCacheSection, modelId: string): ResolvedCacheSection {
   if (!resolved.ttl || !bedrockLimitsCachePoints(modelId)) return resolved
   warnOnce(logger, `model_id=<${modelId}> | ttl is not supported by this model, using the default cache duration`)
   return { enabled: resolved.enabled }
@@ -474,17 +521,16 @@ function bedrockModelSupportsCaching(cacheConfig: CacheConfig, modelId: string, 
 }
 
 /**
- * Picks which parts the wrapped Bedrock model takes a cache point directly after: text only on Nova, anything but a
- * non-PDF document otherwise (the Claude rule).
+ * Picks which parts the wrapped Bedrock model takes a cache point directly after: text only on Nova, which keeps the
+ * point on the last text ahead of a tool loop's results. Every other model gets the Claude rule, after anything but a
+ * non-PDF document, tool results included, as `BedrockModel` does for an id it cannot place.
  *
- * @param modelId - The wrapped Bedrock model id
+ * @param modelId - The model the model info describes
  * @internal
  */
-function bedrockAcceptsCachePointAfter(
-  modelId: string
-): (part: LanguageModelV3TextPart | LanguageModelV3FilePart) => boolean {
+function bedrockAcceptsCachePointAfter(modelId: string): (part: CacheablePart) => boolean {
   if (bedrockLimitsCachePoints(modelId)) return (part) => part.type === 'text'
-  return (part) => !blocksCachePoint(part)
+  return (part) => part.type === 'tool-result' || !blocksCachePoint(part)
 }
 
 /**
@@ -498,47 +544,38 @@ function blocksCachePoint(part: LanguageModelV3TextPart | LanguageModelV3FilePar
   return part.type === 'file' && !part.mediaType.startsWith('image/') && part.mediaType !== 'application/pdf'
 }
 
-/**
- * Finds the content part the conversation breakpoint should sit on: the last part at or before the
- * durable boundary that the provider accepts a breakpoint after.
- *
- * `dynamicTrailingBlocks` counts trailing parts a context injector rebuilds every call (e.g. a
- * per-turn timestamp); the breakpoint must stay ahead of them, or the cached prefix changes every
- * turn and is written but never read. `accepts` rejects part types the provider cannot carry a
- * breakpoint after. Returns undefined when nothing durable remains, so the caller skips the point.
- *
- * @internal
- */
-function durableCachePart(
-  content: Array<LanguageModelV3TextPart | LanguageModelV3FilePart>,
-  dynamicTrailingBlocks: number,
-  accepts: (part: LanguageModelV3TextPart | LanguageModelV3FilePart) => boolean
-): LanguageModelV3TextPart | LanguageModelV3FilePart | undefined {
-  for (let index = content.length - 1 - dynamicTrailingBlocks; index >= 0; index--) {
-    const part = content[index]
-    if (part && accepts(part)) return part
-  }
-  return undefined
-}
+/** A user-turn part a conversation cache breakpoint can sit on. */
+type CacheablePart = LanguageModelV3TextPart | LanguageModelV3FilePart | LanguageModelV3ToolResultPart
 
 /**
- * Locates the last user message and hands it to the provider-specific setter, which owns where the
- * cache breakpoint lands
+ * Finds the part the single conversation breakpoint sits on: the last user or tool-result part the provider accepts
+ * a breakpoint after. `VercelModel` sends a user message's tool results as `tool` messages ahead of its other
+ * content, so both are read in prompt order. Returns undefined when none qualifies, so the caller skips the point.
+ *
+ * `dynamicTrailingBlocks` counts the trailing parts a context injector rebuilds every call (e.g. a per-turn
+ * reminder); the breakpoint stays ahead of them, or the cached prefix changes every call and is written but never
+ * read. Anthropic looks for the previous call's entry only about 20 blocks back from the point, so a call adding
+ * more blocks than that since the last one, like a wide round of parallel tool use, writes the prefix without
+ * reading it.
  *
  * @internal
  */
-function cacheLastUserMessage(
-  prompt: LanguageModelV3CallOptions['prompt'],
-  setCachePoint: (userMessage: Extract<LanguageModelV3Message, { role: 'user' }>) => void
-): void {
-  for (let index = prompt.length - 1; index >= 0; index--) {
-    const message = prompt[index]
-    if (message?.role === 'user') {
-      setCachePoint(message)
-      return
-    }
+function conversationCachePart(
+  prompt: LanguageModelV3Prompt,
+  dynamicTrailingBlocks: number,
+  accepts: (part: CacheablePart) => boolean
+): CacheablePart | undefined {
+  const parts = prompt.flatMap((message): CacheablePart[] => {
+    if (message.role === 'user') return message.content
+    if (message.role === 'tool') return message.content.filter((part) => part.type === 'tool-result')
+    return []
+  })
+  for (let index = parts.length - 1 - dynamicTrailingBlocks; index >= 0; index--) {
+    const part = parts[index]!
+    if (accepts(part)) return part
   }
-  logger.debug('no user message to cache, skipped conversation cache point')
+  logger.debug('no durable part to cache after, skipped conversation cache point')
+  return undefined
 }
 
 /**
