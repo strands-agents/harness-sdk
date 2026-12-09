@@ -10,7 +10,7 @@ sourceLinks:
 
 Lays down the full content of a text file in one shot — creating it or overwriting whatever is there.
 
-The confirmation returned to the model is of the form `Wrote <N> lines to <path>.`, where `N` is the number of `\n`-separated entries in the content (so content ending with a newline reports one more entry than text lines, and empty content reports zero).
+The confirmation returned to the model is of the form `Wrote <N> lines to <path>.`, where `N` is the number of lines in the content as `cat -n` counts them (so a trailing newline ends the last line instead of starting another one, and empty content reports zero).
 
 :::caution[Security Warning]
 This tool writes files at arbitrary absolute paths with the full permissions of the process. Only use with trusted input and consider running in a [sandboxed environment](../../sandbox/index.mdx) for production.
