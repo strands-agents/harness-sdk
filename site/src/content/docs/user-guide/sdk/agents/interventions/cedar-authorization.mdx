@@ -142,7 +142,12 @@ Cedar policies can reference `context.session.call_count`, which tracks how many
 </Tabs>
 
 Call counts persist with the agent's state and survive session reloads. Only
-successful tool calls increment the counter. Counts are tracked per agent, so
+successful tool calls increment the counter. A restored session's counts are
+used as stored, with no check against what the handler counted itself, because
+session state is trusted input. Do not load sessions from sources you do not
+control; see [Session persistence best practices](../session-management#session-persistence-best-practices).
+To start a fresh budget, call <Syntax py="reset_call_counts(agent)" ts="resetCallCounts(agent)" rs="reset_call_counts(agent.app_state())" />.
+Counts are tracked per agent, so
 when several agents share one handler, each has its own budget. By default,
 agents created through delegation tools share the intervention handlers of the
 agent that calls the tool. This includes `subagent` in every SDK and `swarm` or
