@@ -752,6 +752,41 @@ describe('buildSampleGuides', () => {
     )
   })
 
+  it.each([
+    ['description', 'Inspect {process.env.X} before continuing.', '"{"'],
+    ['description', 'Inspect the closing } delimiter.', '"}"'],
+    ['checkpoint', 'Render a <b> tag.', '"<"'],
+  ] as const)('rejects unsafe MDX control characters in assembly lesson %s', async (field, value, character) => {
+    const source = { path: '01_first_agent.ts', run: 'npx tsx 01_first_agent.ts' }
+    configureTypeScriptWorkshop(source)
+    updateManifest((manifest) => {
+      const lesson = manifest.families!['agent-fundamentals']!.lessons[0]!
+      lesson[field] = value
+    })
+    write(`typescript/01-learn/01-workshop/${source.path}`, 'console.log("agent")\n')
+
+    await expect(buildSampleGuides({ sourceDir, outputDir })).rejects.toThrow(
+      `Workshop lesson first-agent ${field} contains MDX control character ${character} outside a code span or fenced code block`
+    )
+  })
+
+  it('allows MDX control characters inside inline and fenced code', async () => {
+    const source = { path: '01_first_agent.ts', run: 'npx tsx 01_first_agent.ts' }
+    configureTypeScriptWorkshop(source)
+    updateManifest((manifest) => {
+      const lesson = manifest.families!['agent-fundamentals']!.lessons[0]!
+      lesson.description = 'Inspect `{status, eta}` before continuing.'
+      lesson.checkpoint = ['The literal markup remains code:', '', '```html', '<b>{status}</b>', '```'].join('\n')
+    })
+    write(`typescript/01-learn/01-workshop/${source.path}`, 'console.log("agent")\n')
+
+    await buildSampleGuides({ sourceDir, outputDir })
+
+    const lesson = readFileSync(path.join(outputDir, 'typescript/workshop/first-agent.mdx'), 'utf8')
+    expect(lesson).toContain('Inspect `{status, eta}` before continuing.')
+    expect(lesson).toContain('<b>{status}</b>')
+  })
+
   it('uses Docker syntax highlighting for a Dockerfile lesson source', async () => {
     configureTypeScriptWorkshop({ path: 'Dockerfile', run: 'docker build -t support-app .' })
     write(

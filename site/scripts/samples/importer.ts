@@ -1184,6 +1184,43 @@ function workshopRunMarkdown(lesson: ManifestWorkshopLesson, run: string): strin
   ]
 }
 
+function assertMdxSafeProse(value: string, context: string): void {
+  const tree = unified().use(remarkParse).use(remarkGfm).parse(value)
+  const codeRanges: Array<{ start: number; end: number }> = []
+  for (const type of ['code', 'inlineCode'] as const) {
+    visit(tree, type, (node) => {
+      const start = node.position?.start.offset
+      const end = node.position?.end.offset
+      if (start !== undefined && end !== undefined) codeRanges.push({ start, end })
+    })
+  }
+
+  for (let index = 0; index < value.length; index += 1) {
+    const character = value[index]!
+    if (!['{', '}', '<'].includes(character)) continue
+    if (codeRanges.some((range) => index >= range.start && index < range.end)) continue
+    throw new Error(
+      `${context} contains MDX control character ${JSON.stringify(character)} outside a code span or fenced code block; wrap it in backticks or rewrite it`
+    )
+  }
+}
+
+function assertWorkshopLessonMdxSafe(lesson: ManifestWorkshopLesson): void {
+  if (lesson.implementation !== 'assembly') return
+  const prose: Array<[string, string | undefined]> = [
+    ['description', lesson.description],
+    ['story', lesson.story],
+    ['walkthrough', lesson.walkthrough],
+    ['tryIt', lesson.tryIt],
+    ['checkpoint', lesson.checkpoint],
+    ['challenge', lesson.challenge],
+    ...(lesson.concepts ?? []).map((concept, index): [string, string] => [`concepts[${index}]`, concept]),
+  ]
+  for (const [field, value] of prose) {
+    if (value !== undefined) assertMdxSafeProse(value, `Workshop lesson ${lesson.id} ${field}`)
+  }
+}
+
 function workshopLessonMarkdown(
   lesson: ManifestWorkshopLesson,
   source: WorkshopLessonSource,
@@ -1191,6 +1228,7 @@ function workshopLessonMarkdown(
   language: SampleLanguage,
   comparison?: WorkshopImplementationComparison
 ): string {
+  assertWorkshopLessonMdxSafe(lesson)
   assertNoSnippetDirective(lesson.description)
   if (lesson.story) assertNoSnippetDirective(lesson.story)
   for (const concept of lesson.concepts ?? []) assertNoSnippetDirective(concept)
