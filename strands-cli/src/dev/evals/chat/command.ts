@@ -18,10 +18,11 @@ import {
   STRANDS_EVALS_SKILL,
 } from '../package.js'
 import type { DevWorkspace } from '../../workspace.js'
-import { startEvalsOptimizationWithDefaults, evalsDevChatPart as evalsAgentTools } from './agent-tools.js'
+import { startEvalsOptimizationWithFlags, evalsDevChatPart as evalsAgentTools } from './agent-tools.js'
 import {
-  AUTO_OPTIMIZE_JOB,
+  AUTO_OPTIMIZE_STATUS_JOB,
   autoOptimizeJobs,
+  autoOptimizeStatusJobs,
   autoOptimizeRun,
   type AutoOptimizeRun,
   type AutoOptimizeRunOptions,
@@ -63,9 +64,18 @@ const OPTIMIZE_DETAILS = paragraphs(
   'The run goes on in the background, and a notice says when it finishes. Then its proposed edits appear on screen as a diff, one edit at a time: pick Apply this change or Leave it as it is. The agent source changes once every edit has an answer, and only with the edits you applied. Then run the experiment again from /experiment. Ask the agent to open the run in the evals UI for a closer look.',
   'While a diff is on screen you can also answer it in the chat: say "approve this" or "leave it", and the agent picks that choice for you. Any other message leaves the diff where it is.',
   'Esc closes a diff without an answer. The run stays on the line below the chat input, also after strands dev opens again, and clicking that line, or asking the agent, shows the diff again.',
-  'With Auto-accept optimization results on in /settings, a run that finishes writes its edits to the agent source without showing them. A run that you stopped still shows its edits for review.',
+  'With Auto-accept optimization results on, a run that finishes writes its edits to the agent source without showing them. A run that you stopped still shows its edits for review.',
   'strands dev saves the records in strands-dev/experiments/<name>/optimizations/. From a shell, strands dev optimize <experiment> runs the optimizer and prints the result, but it does not change the agent source.',
   `Experimental: strands dev runs the optimizer of ${STRANDS_EVALS_LABEL}, with strands-evals optimize run and strands-evals optimize resume.`
+)
+
+const AUTO_OPTIMIZE_DETAILS = paragraphs(
+  'Optimize this agent by itself every N chat turns, on only the chat turns since the last run.',
+  '/auto-optimize activates the optimize skill. The agent asks after how many chat turns to run, then every question of /optimize on screen: the knobs, the objective, the constraints, and the budget. Then it prints a review with the cost of each run and asks you to turn it on.',
+  'When you approve, strands dev saves the turns in strands-dev/.config and the flags in strands-dev/auto-optimize.json, so a new chat keeps them. The agent then asks if it must also optimize on your past chats now.',
+  'Each run copies the new turns, makes the experiment chat-history from them in a process of its own, and starts the optimizer with your flags. Each run is paid. The line below the chat input shows what is on, the turns to go, and the work and tokens of a run.',
+  'Ask the agent to change or turn off auto-optimize, or to apply optimization results without asking. These are not in /settings.',
+  `Experimental: strands dev makes the experiment and runs the optimizer of ${STRANDS_EVALS_LABEL}.`
 )
 
 const evalsSkill = (
@@ -122,7 +132,7 @@ const EVALS_COMMANDS: readonly ((sessions: Sessions, auto: AutoOptimizeRun) => D
     ),
     backgroundTools: BACKGROUND_TOOLS,
   }),
-  (sessions, auto): DevChatCommand => ({
+  (sessions): DevChatCommand => ({
     spec: {
       name: 'optimize',
       usage: '/optimize',
@@ -131,24 +141,15 @@ const EVALS_COMMANDS: readonly ((sessions: Sessions, auto: AutoOptimizeRun) => D
     },
     skill: evalsSkill(
       evalsCommandWorkflows.optimize,
-      (id) =>
-        id === AUTO_OPTIMIZE_JOB
-          ? 'how is the automatic optimization going?'
-          : `how is the optimization of ${optimizationName(sessions, id) ?? 'the experiment'} going?`,
+      (id) => `how is the optimization of ${optimizationName(sessions, id) ?? 'the experiment'} going?`,
       STRANDS_EVALS_OPTIMIZE_SKILL
     ),
     attach: (context): void => {
-      const { optimize, auto: counting } = sessions(context)
+      const { optimize } = sessions(context)
       optimize.reannounce()
-      counting.reannounce()
       void optimize.resume()
     },
-    // Auto-optimize counts the chat turns. When the cadence comes round, its work goes on away from the chat.
-    turnEnded: (context, turn): void => void sessions(context).auto.turnEnded(turn, auto),
-    jobs: mergedJobsFeed(
-      evalsJobsFeed(sessions().auto, autoOptimizeJobs),
-      evalsJobsFeed(sessions().optimize, evalsOptimizeJobs)
-    ),
+    jobs: evalsJobsFeed(sessions().optimize, evalsOptimizeJobs),
     backgroundTools: BACKGROUND_TOOLS,
     // A finished run's line is its review: open the diff it waits on instead of asking the chat.
     openJob: (context, job): boolean => {
@@ -156,6 +157,32 @@ const EVALS_COMMANDS: readonly ((sessions: Sessions, auto: AutoOptimizeRun) => D
       if (!evalsRunAwaitsReview(opened.optimize.snapshot(), job)) return false
       return showOptimizeReview(opened, job) && context.openPanel('ask')
     },
+  }),
+  (sessions, auto): DevChatCommand => ({
+    spec: {
+      name: 'auto-optimize',
+      usage: '/auto-optimize',
+      description: 'Optimize this agent by itself every N chat turns, on your new chats',
+      details: AUTO_OPTIMIZE_DETAILS,
+    },
+    skill: evalsSkill(
+      evalsCommandWorkflows.autoOptimize,
+      () => 'how is the automatic optimization going?',
+      STRANDS_EVALS_OPTIMIZE_SKILL
+    ),
+    attach: (context): void => {
+      const counting = sessions(context).auto
+      counting.reannounce()
+      void counting.refresh()
+    },
+    // It counts the chat turns. When the cadence comes round, its work goes on away from the chat.
+    turnEnded: (context, turn): void => void sessions(context).auto.turnEnded(turn, auto),
+    jobs: mergedJobsFeed(
+      evalsJobsFeed(sessions().auto, autoOptimizeJobs),
+      evalsJobsFeed(sessions().auto, autoOptimizeStatusJobs)
+    ),
+    // The state of auto-optimize is not work to ask about: the agent manages it when asked in the chat.
+    openJob: (_context, job): boolean => job === AUTO_OPTIMIZE_STATUS_JOB,
   }),
 ]
 
@@ -193,15 +220,31 @@ const targetWorkspace = (workspace: DevWorkspace, project: ImportedAgentProject)
   config: { ...workspace.config, language: project.language },
 })
 
+type AutoOptimizeParts = Partial<Pick<AutoOptimizeRunOptions, 'worker' | 'history' | 'now'>>
+
+/** What auto-optimize does when it is due: the same for the turns that make it due and for a backfill. */
+const autoOptimizeFor = (target: DevWorkspace, sessions: Sessions, parts: AutoOptimizeParts): AutoOptimizeRun =>
+  autoOptimizeRun({
+    workspace: target,
+    history: parts.history ?? evalsSessionHistory({ workspace: target, agent: () => ({}) }),
+    start: (experiment, flags, experimentTokens) =>
+      startEvalsOptimizationWithFlags(sessions, experiment, flags, experimentTokens),
+    ...parts,
+  })
+
 export const evalsDevChatPart = (
   workspace: DevWorkspace,
   project: ImportedAgentProject,
-  agent: () => EvalsAgentFacts
+  agent: () => EvalsAgentFacts,
+  autoOptimize: AutoOptimizeParts = {}
 ): DevChatPart => {
   const target = targetWorkspace(workspace, project)
+  const sessions: Sessions = () => evalsDevSessions({ workspace: target, agent })
+  const history = evalsSessionHistory({ workspace: target, agent })
   return evalsAgentTools({
-    sessions: () => evalsDevSessions({ workspace: target, agent }),
-    history: evalsSessionHistory({ workspace: target, agent }),
+    sessions,
+    history,
+    autoOptimize: autoOptimizeFor(target, sessions, { history, ...autoOptimize }),
   })
 }
 
@@ -211,7 +254,7 @@ export const evalsDevCommands = (
   project: ImportedAgentProject,
   agent: () => EvalsAgentFacts = () => ({}),
   settings?: () => EvalsDevSettings,
-  autoOptimize: Partial<Pick<AutoOptimizeRunOptions, 'worker' | 'history' | 'now'>> = {}
+  autoOptimize: AutoOptimizeParts = {}
 ): DevChatCommand[] => {
   const target = targetWorkspace(workspace, project)
   const sessions: Sessions = (context) =>
@@ -221,10 +264,8 @@ export const evalsDevCommands = (
       ...(settings ? { settings } : {}),
       ...(context ? { context } : {}),
     })
-  const auto = autoOptimizeRun({
-    workspace: target,
+  const auto = autoOptimizeFor(target, sessions, {
     history: evalsSessionHistory({ workspace: target, agent }),
-    start: (experiment) => startEvalsOptimizationWithDefaults(sessions, experiment),
     ...autoOptimize,
   })
   return [...EVALS_COMMANDS.map((make) => make(sessions, auto)), askCommand(sessions)]

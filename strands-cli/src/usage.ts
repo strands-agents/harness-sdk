@@ -14,6 +14,8 @@ import {
   type Model,
   type Usage,
 } from '@strands-agents/sdk'
+import { mkdirSync, writeFileSync } from 'node:fs'
+import { dirname } from 'node:path'
 
 export interface NormalizedUsage {
   inputTokens?: number
@@ -225,5 +227,20 @@ export function normalizeUsage(model: Model | undefined, usage: Usage): Normaliz
     outputTokens,
     ...common,
     totalTokens: Math.max(common.totalTokens, inputTokens + outputTokens),
+  }
+}
+
+/** Names a file that a `--print` turn writes its token usage to, for the strands dev process that started it. */
+export const USAGE_FILE_VARIABLE = 'STRANDS_CLI_USAGE_FILE'
+
+/** A best effort: a turn that finished is not failed by a file it could not write. */
+export const writeUsageFile = (usage: NormalizedUsage | undefined, env: NodeJS.ProcessEnv = process.env): void => {
+  const file = env[USAGE_FILE_VARIABLE]
+  if (!file || !usage) return
+  try {
+    mkdirSync(dirname(file), { recursive: true })
+    writeFileSync(file, `${JSON.stringify(usage)}\n`)
+  } catch {
+    // The caller reads a missing file as unknown usage.
   }
 }

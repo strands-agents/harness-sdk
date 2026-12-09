@@ -210,6 +210,10 @@ export interface OptimizeProgress {
   readonly phase?: OptimizePhase
   /** The case runs of the whole run, done and in all: the search, the check of the finalists, and the test. */
   readonly rollouts: TrialProgress
+  /** The tokens of the trials, their judges, and the proposer so far. */
+  readonly tokens?: number
+  /** The same tokens by iteration: the finished ones, then the one that goes. */
+  readonly tokensByIteration?: readonly number[]
 }
 
 export interface ProposedEdit {
@@ -262,6 +266,8 @@ export interface OptimizeRun {
   readonly record?: string
   /** Auto-optimize started the run: it is the second of its two stages, after the experiment was made. */
   readonly fromAutoOptimize?: boolean
+  /** The tokens that auto-optimize spent to make the experiment of this run. */
+  readonly experimentTokens?: number
   readonly state: OptimizeRunState
 }
 

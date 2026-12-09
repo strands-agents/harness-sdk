@@ -58,6 +58,8 @@ export interface EvalsOptimizeRecord {
   readonly awaitsReview?: boolean
   /** Auto-optimize started the run, on the experiment it made from the chats. */
   readonly fromAutoOptimize?: boolean
+  /** The tokens that auto-optimize spent to make the experiment of the run. */
+  readonly experimentTokens?: number
 }
 
 const missing = (error: unknown): boolean => isRecord(error) && error.code === 'ENOENT'
@@ -115,7 +117,8 @@ const isOptimizeRecord = (value: unknown): value is EvalsOptimizeRecord =>
   typeof value.startedAt === 'number' &&
   (value.pid === undefined || Number.isInteger(value.pid)) &&
   (value.awaitsReview === undefined || typeof value.awaitsReview === 'boolean') &&
-  (value.fromAutoOptimize === undefined || typeof value.fromAutoOptimize === 'boolean')
+  (value.fromAutoOptimize === undefined || typeof value.fromAutoOptimize === 'boolean') &&
+  (value.experimentTokens === undefined || typeof value.experimentTokens === 'number')
 
 /** Windows refuses to rename over a file held open, so the rename waits and tries again before it gives up. */
 const replaceFile = async (staging: string, path: string): Promise<void> => {

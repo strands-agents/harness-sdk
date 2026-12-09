@@ -146,17 +146,13 @@ export type SettingKey =
   | 'telemetry'
   | 'updatePrompts'
   | 'contextOffloadThreshold'
-  | 'autoAcceptOptimizationResults'
-  | 'autoOptimize'
 
 export interface SettingDefinition {
   key: SettingKey
   label: string
   section: SettingsCategory
-  /** `number` is a field that takes a whole number from 0 to `max`; it has no options. */
-  control: 'segmented' | 'toggle' | 'number'
+  control: 'segmented' | 'toggle'
   options: readonly { label: string; value: string | number | boolean }[]
-  max?: number
 }
 
 export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
@@ -256,24 +252,6 @@ export const SETTING_DEFINITIONS: readonly SettingDefinition[] = [
     ],
   },
   {
-    key: 'autoOptimize',
-    label: 'Auto-optimize every N turns',
-    section: 'Workspace',
-    control: 'number',
-    options: [],
-    max: AUTO_OPTIMIZE_MAX_TURNS,
-  },
-  {
-    key: 'autoAcceptOptimizationResults',
-    label: 'Auto-accept optimization results',
-    section: 'Workspace',
-    control: 'toggle',
-    options: [
-      { label: 'On', value: true },
-      { label: 'Off', value: false },
-    ],
-  },
-  {
     key: 'telemetry',
     label: 'Send anonymous usage data',
     section: 'Telemetry',
@@ -316,14 +294,6 @@ export function settingDescription(settings: ChatSettings, key: SettingKey): str
       return settings.updatePrompts
         ? 'on · asks before installing an available update'
         : 'off · available updates remain visible in the footer'
-    case 'autoAcceptOptimizationResults':
-      return settingValue(settings, key)
-        ? 'on · the edits of a finished optimization are written to the agent without a review'
-        : 'off · a finished optimization shows its edits, and you apply or leave each one'
-    case 'autoOptimize':
-      return settingValue(settings, key) === 0
-        ? 'off · an optimization runs only when you start one'
-        : `every ${settings.autoOptimize} chat turns · in the background, makes an experiment from your chats and optimizes on it · paid`
     case 'contextOffloadThreshold':
       return `${CONTEXT_OFFLOAD_THRESHOLD_OPTIONS.find(({ value }) => value === settings.contextOffloadThreshold)!.label} · tool-result tokens · applies at next launch`
     default:
@@ -332,9 +302,7 @@ export function settingDescription(settings: ChatSettings, key: SettingKey): str
 }
 
 /** Settings of a strands dev workspace, which its workspace layer saves and the user CLI config never holds. */
-export const WORKSPACE_SETTING_KEYS: ReadonlySet<string> = new Set(
-  SETTING_DEFINITIONS.filter(({ section }) => section === 'Workspace').map(({ key }) => key)
-)
+export const WORKSPACE_SETTING_KEYS: ReadonlySet<string> = new Set(Object.keys(WORKSPACE_SETTING_DEFAULTS))
 
 /**
  * Saved settings in today's names. Until the two were split, autoOptimize was the on/off of what is now
@@ -425,7 +393,6 @@ export function parseSettingUpdate(setting: string, current: ChatSettings): Part
     case 'agentMessaging':
     case 'telemetry':
     case 'updatePrompts':
-    case 'autoAcceptOptimizationResults':
       return { [name]: !current[name] }
     case 'toolOutput':
       if (selected !== undefined && selected !== 'hidden' && selected !== 'compact' && selected !== 'full') {
@@ -439,10 +406,6 @@ export function parseSettingUpdate(setting: string, current: ChatSettings): Part
     case 'frogTheme': {
       const frogTheme = FROG_THEMES.find((theme) => theme === selected)
       return frogTheme === undefined ? undefined : { frogTheme }
-    }
-    case 'autoOptimize': {
-      const cadence = /^\d+$/.test(selected ?? '') ? autoOptimizeCadence(Number(selected)) : undefined
-      return cadence === undefined ? undefined : { autoOptimize: cadence }
     }
     case 'contextOffloadThreshold': {
       const threshold =

@@ -165,3 +165,24 @@ export const mergedJobsFeed = (...feeds: readonly DevChatJobs[]): DevChatJobs =>
     },
   }
 }
+
+const THOUSAND = 1_000
+const MILLION = 1_000_000
+const TREND = '▁▂▃▄▅▆▇█'
+
+const shortNumber = (value: number, unit: number, suffix: string): string =>
+  `${value < 10 * unit ? (Math.round((value / unit) * 10) / 10).toString() : Math.round(value / unit).toString()}${suffix}`
+
+/** A token count short enough for the jobs line: 950, 1.5k, 612k, 1.2M. */
+export const evalsTokenText = (tokens: number): string => {
+  if (tokens < THOUSAND) return String(Math.round(tokens))
+  if (tokens < MILLION) return shortNumber(tokens, THOUSAND, 'k')
+  return shortNumber(tokens, MILLION, 'M')
+}
+
+/** One bar per value, from the lowest to the highest of them. */
+export const evalsTokenTrend = (values: readonly number[]): string => {
+  const low = Math.min(...values)
+  const span = Math.max(...values) - low
+  return values.map((value) => TREND[span === 0 ? 0 : Math.round(((value - low) / span) * (TREND.length - 1))]).join('')
+}

@@ -2762,7 +2762,7 @@ export class ChatController implements ChatControllerApi {
   private _openSettingsCategory(value: string, replace = false): boolean {
     const category =
       value === 'settings:Workspace' && this._workspaceAction && this._runtime.devWorkspace
-        ? { id: 'Workspace' as const, label: 'Strands dev workspace' }
+        ? { id: 'Workspace' as const, label: 'Strands Dev' }
         : SETTINGS_CATEGORIES.find(({ id }) => value === `settings:${id}`)
     if (!category) {
       return false
@@ -3207,9 +3207,10 @@ export class ChatController implements ChatControllerApi {
     const listening = this._devCommands.filter((command) => command.turnEnded)
     if (listening.length === 0) return
     const context = this._devCommandContext()
+    const tools = turn.entries.flatMap((entry) => (entry.type === 'tool' ? [entry.name] : []))
     for (const command of listening) {
       try {
-        command.turnEnded!(context, { prompt: turn.prompt })
+        command.turnEnded!(context, { prompt: turn.prompt, tools })
       } catch {
         // A command that fails here must not take the chat with it.
       }
