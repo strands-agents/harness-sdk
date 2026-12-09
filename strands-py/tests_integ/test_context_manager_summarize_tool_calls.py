@@ -15,6 +15,12 @@ from strands.types.tools import ToolResult, ToolUse
 from tests_integ.models import providers
 
 ORDER_ID = "ORD-48213"
+# The default instructions ask for what was about to happen next, which some models (gpt-4o) answer by describing
+# the pending lookup instead of its result; these make the result's identifiers part of what the summary must keep.
+SUMMARY_INSTRUCTIONS = (
+    "Summarize the conversation above, including the result of every tool call. Keep every identifier, tracking"
+    " number and date exactly as written. Output only the summary."
+)
 
 PROVIDERS = [
     pytest.param(provider, id=provider.id, marks=provider.mark)
@@ -44,7 +50,9 @@ def _tool_call_history() -> Messages:
 async def test_summarize_tool_call_history_in_single_request(provider: providers.ProviderInfo) -> None:
     model = provider.create_model()
     agent = Agent(model=model, messages=_tool_call_history(), callback_handler=None)
-    strategy = Offload.summarize("*", {"model": model}).when(context_utilization="50%", preserve_recent=2)
+    strategy = Offload.summarize("*", {"model": model, "system_prompt": SUMMARY_INSTRUCTIONS}).when(
+        context_utilization="50%", preserve_recent=2
+    )
 
     with unittest.mock.patch.object(model, "stream", wraps=model.stream) as stream:
         acted = await strategy.apply(ContextState(messages=agent.messages, agent=agent, utilization=1.0))
