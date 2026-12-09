@@ -274,18 +274,21 @@ function expectPersistentSidebar(
     expect(page.querySelector('.pagination-links a[rel="next"]')?.getAttribute('href')).toBe(next)
 
     const context = page.querySelector('.sample-guide__workshop-context')
-    expect(normalizeText(context?.textContent)).toContain(workshop.metadata.title)
+    const trailText = normalizeText(context?.querySelector('.sample-guide__workshop-trail')?.textContent)
     const lesson = sampleGuideWorkshopLesson(currentGuide, workshop)
     if (lesson) {
-      if (lesson.section) expect(normalizeText(context?.textContent)).toContain(lesson.section)
-      expect(normalizeText(context?.textContent)).toContain(`${lesson.order + 1} / ${workshop.metadata.lessons.length}`)
-      expect(normalizeText(context?.textContent)).not.toContain(languageLabel(currentGuide.data.language))
-      expect(context?.querySelector('.sample-guide__workshop-source')?.getAttribute('href')).toBe(
-        currentGuide.data.sourceUrl
-      )
+      expect(trailText).toContain(workshop.metadata.title)
+      if (lesson.section) expect(trailText).toContain(lesson.section)
+      expect(trailText).toContain(`${lesson.order + 1} / ${workshop.metadata.lessons.length}`)
+      expect(trailText).not.toContain(languageLabel(currentGuide.data.language))
     } else {
-      expect(normalizeText(context?.textContent)).toContain(languageLabel(currentGuide.data.language))
+      expect(trailText).not.toContain(workshop.metadata.title)
+      expect(trailText).not.toContain(languageLabel(currentGuide.data.language))
+      expect(trailText).toContain(`${workshop.metadata.lessons.length} lessons`)
     }
+    expect(context?.querySelector('.sample-guide__workshop-source')?.getAttribute('href')).toBe(
+      currentGuide.data.sourceUrl
+    )
     return
   }
 
@@ -346,8 +349,9 @@ describe('generated sample guide pages', () => {
 
       expect(page.querySelector('#_top')?.textContent.trim()).toBe(guide.data.title)
       expect(page.querySelectorAll('h1'), guide.id).toHaveLength(1)
-      const lesson = sampleGuideWorkshopLesson(guide, sampleGuideWorkshopForGuide(guides, guide))
-      const sourceLinks = lesson
+      const workshop = sampleGuideWorkshopForGuide(guides, guide)
+      const lesson = sampleGuideWorkshopLesson(guide, workshop)
+      const sourceLinks = workshop
         ? page.querySelectorAll('.sample-guide__workshop-source')
         : page.querySelectorAll('.sample-guide__source a')
       expect(sourceLinks[0]?.getAttribute('href')).toBe(guide.data.sourceUrl)
@@ -355,14 +359,13 @@ describe('generated sample guide pages', () => {
       expect(page.querySelector('[data-pagefind-body]')).not.toBeNull()
       expect(page.querySelector('.sample-guide__metadata')).toBeNull()
 
-      const workshop = sampleGuideWorkshopForGuide(guides, guide)
       const workshopContext = page.querySelector('.sample-guide__workshop-context')
       expect(workshopContext?.classList.contains('sample-guide__workshop-context--overview') ?? false, guide.id).toBe(
         sampleGuideKind(guide) === 'workshop-overview'
       )
-
       if (sampleGuideKind(guide) === 'workshop-lesson') {
         expect(sourceLinks).toHaveLength(1)
+        expect(page.querySelector('.sample-guide__workshop-header')).not.toBeNull()
         expect(page.querySelector('.sample-guide__setup')).toBeNull()
         expect(page.querySelector('.sample-guide__source')).toBeNull()
         expect(page.querySelector('.sample-guide__docs')).toBeNull()
@@ -380,6 +383,17 @@ describe('generated sample guide pages', () => {
       } else {
         expect(sourceLinks).toHaveLength(1)
         expect(page.querySelector('.sample-guide__source code')).toBeNull()
+        if (workshop) {
+          const languageLessonCount = workshop.lessonGuides.filter(
+            (entry) => entry.data.language === guide.data.language
+          ).length
+          expect(normalizeText(workshopContext?.textContent)).toContain(`${languageLessonCount} lessons`)
+          expect(page.querySelectorAll('.sample-guide__workshop-doc')).toHaveLength(guide.data.docs.length)
+          expect(page.querySelector('.sample-guide__source')).toBeNull()
+          expect(page.querySelector('.sample-guide__docs')).toBeNull()
+        } else {
+          expect(page.querySelector('.sample-guide__workshop-header')).toBeNull()
+        }
       }
 
       const markdownHref = page.querySelector('link[rel="alternate"][type="text/markdown"]')?.getAttribute('href')

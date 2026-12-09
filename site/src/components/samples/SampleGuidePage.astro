@@ -35,6 +35,21 @@ const nextGuide =
   workshopIndex >= 0 && workshopIndex < workshopSequence.length - 1 ? workshopSequence[workshopIndex + 1] : undefined
 const lessonSection = workshop && lesson ? sampleGuideWorkshopSection(workshop, lesson) : undefined
 const workshopLessonCount = workshop?.lessonGuides.filter((entry) => entry.data.language === guide.data.language).length
+const formatLevel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1)
+const workshopLevels = workshop?.metadata.sections?.map((section) => section.level) ?? []
+const workshopLevelLabel = workshop
+  ? workshopLevels.length > 1 && workshopLevels[0] !== workshopLevels.at(-1)
+    ? `${formatLevel(workshopLevels[0]!)} → ${formatLevel(workshopLevels.at(-1)!)}`
+    : formatLevel(workshopLevels[0] ?? workshop.metadata.level)
+  : undefined
+const formatDuration = (minutes: number) => {
+  if (minutes < 60) return `${minutes} minutes`
+  if (minutes % 60 === 0) {
+    const hours = minutes / 60
+    return `${hours} ${hours === 1 ? 'hour' : 'hours'}`
+  }
+  return `${Math.floor(minutes / 60)} hr ${minutes % 60} min`
+}
 
 const navigationLabel = (entry: SampleGuideEntry) => {
   const entryLesson = sampleGuideWorkshopLesson(entry, workshop)
@@ -84,61 +99,76 @@ Astro.locals.structuredData = [
 >
   {
     workshop && (
-      <div
+      <header
         class:list={[
-          'sample-guide__workshop-context',
-          kind === 'workshop-overview' && 'sample-guide__workshop-context--overview',
+          'sample-guide__workshop-header',
+          kind === 'workshop-overview' && 'sample-guide__workshop-header--overview',
         ]}
-        aria-label="Workshop progress"
       >
-        <div class="sample-guide__workshop-trail">
-          {overview && overview.data.slug !== guide.data.slug ? (
-            <a href={workshopHref(overview)}>{workshop.metadata.title}</a>
-          ) : (
-            <strong>{workshop.metadata.title}</strong>
-          )}
-          {lesson ? (
-            <>
-              {(lessonSection?.title ?? lesson.section) && (
-                <>
-                  <span aria-hidden="true">·</span>
-                  <span>{lessonSection?.title ?? lesson.section}</span>
-                </>
-              )}
-              <span aria-hidden="true">·</span>
-              <span>
-                {lesson.order + 1} / {workshopLessonCount}
-              </span>
-            </>
-          ) : (
-            <>
-              <span aria-hidden="true">·</span>
-              <span>{languageLabel(guide.data.language)}</span>
-            </>
-          )}
+        <div
+          class:list={[
+            'sample-guide__workshop-context',
+            kind === 'workshop-overview' && 'sample-guide__workshop-context--overview',
+          ]}
+          aria-label={lesson ? 'Workshop progress' : 'Workshop details'}
+        >
+          <div class="sample-guide__workshop-trail">
+            {lesson ? (
+              <>
+                {overview && <a href={workshopHref(overview)}>{workshop.metadata.title}</a>}
+                {(lessonSection?.title ?? lesson.section) && (
+                  <>
+                    <span aria-hidden="true">·</span>
+                    <span>{lessonSection?.title ?? lesson.section}</span>
+                  </>
+                )}
+                <span aria-hidden="true">·</span>
+                <span>
+                  {lesson.order + 1} / {workshopLessonCount}
+                </span>
+              </>
+            ) : (
+              <>
+                <span>{workshopLessonCount} lessons</span>
+                <span aria-hidden="true">·</span>
+                <span>{formatDuration(workshop.metadata.durationMinutes)}</span>
+                <span aria-hidden="true">·</span>
+                <span>{workshopLevelLabel}</span>
+              </>
+            )}
+          </div>
+          <nav class="sample-guide__workshop-actions" aria-label="Workshop resources">
+            <a
+              class="sample-guide__workshop-source"
+              href={guide.data.sourceUrl}
+              target="_blank"
+              rel="noopener"
+            >
+              Source
+            </a>
+            {!lesson &&
+              guide.data.docs.map((doc) => (
+                <a class="sample-guide__workshop-doc" href={doc.url}>
+                  {doc.label}
+                </a>
+              ))}
+          </nav>
         </div>
-        {lesson && (
-          <a class="sample-guide__workshop-source" href={guide.data.sourceUrl} target="_blank" rel="noopener">
-            Source
-          </a>
-        )}
-      </div>
+      </header>
     )
   }
 
   {
-    !lesson && (
+    !workshop && (
       <p class="sample-guide__source">
         <a href={guide.data.sourceUrl} target="_blank" rel="noopener">
-          {kind === 'workshop-overview'
-            ? 'View the complete workshop sample on GitHub'
-            : 'View the complete sample on GitHub'}
+          View the complete sample on GitHub
         </a>
       </p>
     )
   }
   {
-    !lesson && guide.data.docs.length > 0 && (
+    !workshop && guide.data.docs.length > 0 && (
       <p class="sample-guide__docs">
         Related documentation:{' '}
         {guide.data.docs.map((doc, index) => (
@@ -154,26 +184,33 @@ Astro.locals.structuredData = [
 </StarlightPage>
 
 <style>
+  .sample-guide__workshop-header {
+    margin-block-start: -0.25rem;
+  }
+
   .sample-guide__workshop-context {
     display: flex;
     flex-wrap: wrap;
     gap: 0.5rem 1rem;
     align-items: center;
-    padding-block-end: 0.75rem;
-    border-block-end: 1px solid var(--sl-color-gray-6);
     color: var(--sl-color-gray-3);
     font-size: var(--sl-text-sm);
   }
 
-  .sample-guide__workshop-trail {
+  .sample-guide__workshop-trail,
+  .sample-guide__workshop-actions {
     display: flex;
     flex-wrap: wrap;
     gap: 0.4rem;
     align-items: center;
   }
 
-  .sample-guide__workshop-context a,
-  .sample-guide__workshop-context strong {
+  .sample-guide__workshop-actions {
+    margin-inline-start: auto;
+    gap: 0.5rem 1rem;
+  }
+
+  .sample-guide__workshop-context a {
     color: var(--sl-color-text-accent);
     font-weight: 700;
     text-decoration: none;
@@ -183,13 +220,16 @@ Astro.locals.structuredData = [
     text-decoration: underline;
   }
 
-  .sample-guide__workshop-source {
-    margin-inline-start: auto;
-  }
-
   .sample-guide__source,
   .sample-guide__docs {
     color: var(--sl-color-gray-3);
     font-size: var(--sl-text-sm);
+  }
+
+  @media (max-width: 30rem) {
+    .sample-guide__workshop-actions {
+      width: 100%;
+      margin-inline-start: 0;
+    }
   }
 </style>
