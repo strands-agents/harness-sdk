@@ -2,8 +2,8 @@
 
 Before each user turn an internal ``ContextInjector`` re-surfaces a small block: the platform and
 current date (the date is why this is injected rather than baked into the system prompt — a value
-that changes each turn would bust the cached system-prompt prefix, whereas an ephemeral injection
-lands after it and leaves the cache warm), the working directory, the contents of the project's
+that changes each turn would bust the cached system-prompt prefix, whereas an injection lands
+after it and leaves the cache warm), the working directory, the contents of the project's
 ``AGENTS.md``, and links to other ``AGENTS.md`` / ``README.md`` files found a couple of levels down
 (links, not contents, so the block stays small — the agent reads them on demand).
 
@@ -14,6 +14,7 @@ memoized per agent; only the date is recomputed each turn, so the per-turn cost 
 
 from __future__ import annotations
 
+import re
 from datetime import date
 from typing import TYPE_CHECKING, Any
 
@@ -43,6 +44,10 @@ _DISCOVERED_FILES = ("AGENTS.md", "README.md")
 
 # Platform probe for a PowerShell sandbox: ``$IsLinux``/``$IsMacOS`` are unset ($null) on Windows PowerShell 5.1.
 _PWSH_PLATFORM_PROBE = "if ($IsLinux -or $IsMacOS) { uname -s } else { 'Windows' }"
+
+# A tag written in AGENTS.md would end the injected block early, so it is escaped as the subagent tool escapes
+# ``<parent_context>``.
+_REMINDER_TAG = re.compile(r"<(/?)system-reminder>")
 
 
 class EnvironmentContext(Plugin):
@@ -89,7 +94,8 @@ async def _render(agent: Agent, memo: dict[str, Any]) -> str | None:
         env.append(f"Working directory: {cwd}")
     sections = ["<environment>\n" + "\n".join(env) + "\n</environment>"]
     if agents_md:
-        sections.append(f"<AGENTS.md>\n{agents_md}\n</AGENTS.md>")
+        escaped = _REMINDER_TAG.sub(r"<\\\1system-reminder>", agents_md)
+        sections.append(f"<AGENTS.md>\n{escaped}\n</AGENTS.md>")
     if other_agents:
         sections.append("Other AGENTS.md files nearby (read as needed): " + ", ".join(other_agents))
     if readmes:
