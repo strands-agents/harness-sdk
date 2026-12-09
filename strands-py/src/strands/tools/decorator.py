@@ -666,6 +666,7 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
 
             # Note: "Too few arguments" expected for the _tool_func calls, hence the type ignore
 
+            result: Any
             if inspect.isasyncgenfunction(self._tool_func):
                 result = self._tool_func(**validated_input)  # type: ignore
             elif inspect.iscoroutinefunction(self._tool_func):

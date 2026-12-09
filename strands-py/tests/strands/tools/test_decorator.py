@@ -135,7 +135,6 @@ def test_get_display_properties(identity_tool):
 )
 @pytest.mark.asyncio
 async def test_stream(identity_tool, alist):
-    # Await results from sync-wrapped async tools (#4410).
     stream = identity_tool.stream({"toolUseId": "t1", "input": {"a": 2}}, {})
 
     tru_events = await alist(stream)
