@@ -91,8 +91,11 @@ else:
     15_000
   )
 
-  it('applies model and effort overrides to direct generated source', async () => {
+  it('applies a model override over an authored model in direct generated source', async () => {
     expect((await openAgent('"openai/gpt-5"', { model: bedrockModel, session: false })).info().model).toBe(bedrockModel)
+  })
+
+  it('applies model and effort overrides to direct generated source', async () => {
     const backend = await openAgent(undefined, { model: 'openai/gpt-5' })
     expect(backend.info().model).toBe('openai/gpt-5')
     await expect(backend.setEffort('none')).resolves.toBe('Off')
