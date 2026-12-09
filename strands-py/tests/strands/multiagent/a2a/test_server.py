@@ -6,8 +6,9 @@ from unittest.mock import MagicMock, patch
 import httpx
 import pytest
 from a2a.client import ClientConfig
-from a2a.types import AgentCapabilities, AgentCard, AgentSkill
+from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
 from fastapi import FastAPI
+from fastapi.testclient import TestClient
 from starlette.applications import Starlette
 
 from strands import Agent, ToolContext, tool
@@ -79,6 +80,33 @@ def test_a2a_agent_initialization_with_custom_skills(mock_strands_agent):
     assert len(a2a_agent.agent_skills) == 2
     assert a2a_agent.agent_skills[0].name == "custom_skill"
     assert a2a_agent.agent_skills[1].name == "another_skill"
+
+
+def test_public_agent_card_names_the_protocol_version_of_each_interface(mock_strands_agent):
+    """The endpoint answers A2A 1.0 and 0.3 requests, and a card must say which versions a URL speaks."""
+    mock_strands_agent.tool_registry.get_all_tools_config.return_value = {}
+
+    a2a_server = A2AServer(mock_strands_agent, skills=[])
+
+    tru_interfaces = list(a2a_server.public_agent_card.supported_interfaces)
+    exp_interfaces = [
+        AgentInterface(protocol_binding="JSONRPC", protocol_version="1.0", url="http://127.0.0.1:9000/"),
+        AgentInterface(protocol_binding="JSONRPC", protocol_version="0.3", url="http://127.0.0.1:9000/"),
+    ]
+    assert tru_interfaces == exp_interfaces
+
+
+def test_served_agent_card_keeps_the_fields_a_v0_3_client_reads(mock_strands_agent):
+    """A v0.3 client finds the endpoint in the top-level `url` of the card, not in `supportedInterfaces`."""
+    mock_strands_agent.tool_registry.get_all_tools_config.return_value = {}
+    a2a_server = A2AServer(mock_strands_agent, skills=[])
+
+    response = TestClient(a2a_server.to_starlette_app()).get("/.well-known/agent-card.json")
+
+    tru_card = response.json()
+    assert tru_card["url"] == "http://127.0.0.1:9000/"
+    assert tru_card["protocolVersion"] == "0.3"
+    assert tru_card["supportedInterfaces"][0]["protocolVersion"] == "1.0"
 
 
 def test_public_agent_card(mock_strands_agent):

@@ -14,6 +14,7 @@ from a2a.server.request_handlers import DefaultRequestHandler
 from a2a.server.routes import add_a2a_routes_to_fastapi, create_agent_card_routes, create_jsonrpc_routes
 from a2a.server.tasks import InMemoryTaskStore, PushNotificationConfigStore, PushNotificationSender, TaskStore
 from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
+from a2a.utils.constants import PROTOCOL_VERSION_0_3, PROTOCOL_VERSION_CURRENT
 from fastapi import FastAPI
 from starlette.applications import Starlette
 
@@ -183,7 +184,10 @@ class A2AServer:
         return AgentCard(
             name=self.name,
             description=self.description,
-            supported_interfaces=[AgentInterface(protocol_binding="JSONRPC", url=self.agent_card_url)],
+            supported_interfaces=[
+                AgentInterface(protocol_binding="JSONRPC", protocol_version=version, url=self.agent_card_url)
+                for version in (PROTOCOL_VERSION_CURRENT, PROTOCOL_VERSION_0_3)
+            ],
             version=self.version,
             skills=self.agent_skills,
             default_input_modes=["text"],
