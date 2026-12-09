@@ -394,7 +394,6 @@ Each interrupt has a server-generated id, and an answer is bound to the id of th
 
 ```json
 {
-  "kind": "data",
   "data": {
     "interrupts": [
       {
@@ -411,11 +410,13 @@ The `reason` is whatever the tool passed to `interrupt()`. A reason that is not
 JSON-encodable — a custom object, or a non-finite number like `NaN` — arrives as its
 string form instead.
 
+A client that still speaks A2A 0.3 (`message/send`) gets and sends the same data parts with
+`"kind": "data"` added.
+
 To answer, send a new message on the same `taskId` containing a data part that echoes the `interruptId` back with the response:
 
 ```json
 {
-  "kind": "data",
   "data": {
     "interruptResponse": {
       "interruptId": "v1:tool_call:tu-1:a71adb48-e65d-55fa-b155-0359c9cd3b66",
@@ -427,10 +428,9 @@ To answer, send a new message on the same `taskId` containing a data part that e
 
 The `response` becomes the return value of the `interrupt()` call that paused the tool. It is any JSON value except `null`, which the server refuses: a null answer would leave the interrupt unsatisfied and re-raise it. `false` and `0` are fine. Answer several interrupts in one message by sending one data part for each.
 
-A2A data parts carry numbers as protobuf `Value`, which has no integer type: a whole-number
-float like `1.0` is indistinguishable from the int `1` on the wire, so the server normalizes any
-whole float back to an int before it reaches `response`. A non-whole float such as `1.5` is
-unaffected.
+A2A data parts carry numbers as protobuf `Value`, which has no integer type, so every number
+reaches `response` as a Python `float`: a peer's `3` arrives as `3.0`. Convert it explicitly when
+your tool needs an `int`.
 
 Reading the ids off the status message and answering them:
 
