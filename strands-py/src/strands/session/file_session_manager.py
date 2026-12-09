@@ -306,11 +306,11 @@ class FileSessionManager(RepositorySessionManager, SessionRepository):
         # Read all message files, and record the index
         message_index_files: list[tuple[int, str]] = []
         for filename in os.listdir(messages_dir):
-            match = MESSAGE_FILENAME_PATTERN.fullmatch(filename)
-            if match:
-                message_index_files.append((int(match.group(1)), filename))
-            else:
-                logger.warning("filename=<%s> | skipping malformed message file", filename)
+            if filename.startswith(MESSAGE_PREFIX) and filename.endswith(".json"):
+                if match := MESSAGE_FILENAME_PATTERN.fullmatch(filename):
+                    message_index_files.append((int(match.group(1)), filename))
+                else:
+                    logger.warning("filename=<%s> | skipping malformed message file", filename)
 
         # Sort by index and extract just the filenames
         message_files = [f for _, f in sorted(message_index_files)]
