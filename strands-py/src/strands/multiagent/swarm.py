@@ -480,6 +480,7 @@ class Swarm(MultiAgentBase):
             invocation_state = {}
 
         self._current_invocation_context = _resolve_invocation_context(limits, invocation_context)
+        self.state.invocation_context = self._current_invocation_context
 
         await self.hooks.invoke_callbacks_async(
             BeforeMultiAgentInvocationEvent(self, invocation_state, invocation_context=self._current_invocation_context)
@@ -501,7 +502,7 @@ class Swarm(MultiAgentBase):
                 completion_status=Status.EXECUTING,
                 shared_context=self.shared_context,
             )
-        # Rebound on every run: a resumed run reuses the state but may belong to another request.
+        # A fresh run replaces the state above, so bind the context again.
         self.state.invocation_context = self._current_invocation_context
 
         span = self.tracer.start_multiagent_span(task, "swarm", custom_trace_attributes=self.trace_attributes)

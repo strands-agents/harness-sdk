@@ -308,6 +308,35 @@ async def test_graph_binds_a_resumed_run_to_its_own_request():
     assert [event for event in events if event.invocation_context is not result.invocation_context] == []
 
 
+def _two_run_agent(name):
+    """Agent with enough mocked responses to run twice."""
+    message = {"role": "assistant", "content": [{"text": f"{name} done"}]}
+    return Agent(
+        model=MockedModelProvider([message, message], [_usage(1, 1), _usage(1, 1)]),
+        name=name,
+        callback_handler=None,
+    )
+
+
+@pytest.mark.asyncio
+async def test_graph_binds_the_request_to_the_state_before_the_invocation_hook_fires():
+    builder = GraphBuilder()
+    builder.add_node(_two_run_agent("a"), "a")
+    graph = builder.build()
+    seen = []
+    graph.hooks.add_callback(
+        BeforeMultiAgentInvocationEvent, lambda event: seen.append(event.source.state.invocation_context)
+    )
+    first, second = _create_invocation_context(), _create_invocation_context()
+
+    await graph.invoke_async("go", invocation_context=first)
+    result = await graph.invoke_async("go", invocation_context=second)
+
+    assert result.status == Status.COMPLETED
+    assert seen[0] is first
+    assert seen[1] is second
+
+
 def test_graph_state_keeps_the_request_out_of_the_persisted_state():
     graph = _chain_graph(["a"])
     graph.state.invocation_context = _create_invocation_context()
@@ -392,6 +421,23 @@ async def test_swarm_binds_a_resumed_run_to_its_own_request():
     assert result.invocation_context is not interrupted.invocation_context
     assert swarm.state.invocation_context is result.invocation_context
     assert [event for event in events if event.invocation_context is not result.invocation_context] == []
+
+
+@pytest.mark.asyncio
+async def test_swarm_binds_the_request_to_the_state_before_the_invocation_hook_fires():
+    swarm = Swarm([_two_run_agent("a")])
+    seen = []
+    swarm.hooks.add_callback(
+        BeforeMultiAgentInvocationEvent, lambda event: seen.append(event.source.state.invocation_context)
+    )
+    first, second = _create_invocation_context(), _create_invocation_context()
+
+    await swarm.invoke_async("hello", invocation_context=first)
+    result = await swarm.invoke_async("hello", invocation_context=second)
+
+    assert result.status == Status.COMPLETED
+    assert seen[0] is first
+    assert seen[1] is second
 
 
 def test_swarm_state_keeps_the_request_out_of_the_persisted_state():

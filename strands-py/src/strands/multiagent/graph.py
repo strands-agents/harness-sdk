@@ -708,6 +708,7 @@ class Graph(MultiAgentBase):
 
         self._current_invocation_state = invocation_state
         self._current_invocation_context = _resolve_invocation_context(limits, invocation_context)
+        self.state.invocation_context = self._current_invocation_context
 
         await self.hooks.invoke_callbacks_async(
             BeforeMultiAgentInvocationEvent(self, invocation_state, invocation_context=self._current_invocation_context)
@@ -731,7 +732,7 @@ class Graph(MultiAgentBase):
         else:
             self.state.status = Status.EXECUTING
             self.state.start_time = start_time
-        # Rebound on every run: a resumed run reuses the state but may belong to another request.
+        # A fresh run replaces the state above, so bind the context again.
         self.state.invocation_context = self._current_invocation_context
 
         span = self.tracer.start_multiagent_span(task, "graph", custom_trace_attributes=self.trace_attributes)
