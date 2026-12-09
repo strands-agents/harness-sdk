@@ -68,10 +68,9 @@ export function makeShell(
       if (!context) {
         throw new Error('Tool context is required for shell operations')
       }
-      if (context.cancelSignal.aborted) throw new SandboxAbortError()
-
       const sandbox = boundSandbox ?? context.agent.sandbox
       try {
+        if (context.cancelSignal.aborted) throw new SandboxAbortError()
         const result = await sandbox.execute(input.command, {
           timeout: input.timeout ?? defaultTimeout,
           signal: context.cancelSignal,
