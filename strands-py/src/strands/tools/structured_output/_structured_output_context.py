@@ -198,8 +198,8 @@ class StructuredOutputContext:
                 registry.register_dynamic_tool(self.structured_output_tool)
             except ValueError as error:
                 raise ValueError(
-                    f"structured_output_model adds a tool named '{self.structured_output_tool.tool_name}', and the "
-                    "agent already has one; rename the agent's tool or the output model"
+                    f"Structured output requires adding a tool named '{self.structured_output_tool.tool_name}', "
+                    "but the agent already has one."
                 ) from error
             self.structured_output_registered = True
             logger.debug("Registered structured output tool: %s", self.structured_output_tool.tool_name)
