@@ -312,6 +312,9 @@ def test_list_messages_all(file_manager, sample_session, sample_agent):
         "message_ 1.json",
         "message_1_0.json",
         "message_1.json.bak",
+        "message_01.json",
+        "message_00.json",
+        "message_1xjson",
         "what_idk.docx",
     ],
 )

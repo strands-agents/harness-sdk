@@ -28,7 +28,7 @@ logger = logging.getLogger(__name__)
 SESSION_PREFIX = "session_"
 AGENT_PREFIX = "agent_"
 MESSAGE_PREFIX = "message_"
-MESSAGE_FILENAME_PATTERN = re.compile(rf"{MESSAGE_PREFIX}([0-9]+)\.json")
+MESSAGE_FILENAME_PATTERN = re.compile(rf"{MESSAGE_PREFIX}(0|[1-9][0-9]*)\.json")
 MULTI_AGENT_PREFIX = "multi_agent_"
 
 
