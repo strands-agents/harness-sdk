@@ -28,22 +28,31 @@ PDF = {"document": {"format": "pdf", "name": "b", "source": {"bytes": b"b"}}}
         ({}, None, (None, None, None)),
         ({"ttl": "1h"}, None, ("1h", "1h", "1h")),
         ({"ttl": "1h", "tools_ttl": True, "messages_ttl": "5m"}, None, ("1h", "1h", "5m")),
-        # An earlier section that only inherits is raised to a longer TTL set behind it.
+        ({"ttl": "1h", "tools_ttl": False, "system_prompt_ttl": False}, None, ("1h", "1h", "1h")),
+        # An empty section TTL is no TTL of its own, so it inherits.
+        ({"ttl": "1h", "tools_ttl": ""}, None, ("1h", "1h", "1h")),
+        ({"ttl": "2h", "messages_ttl": "1h"}, None, ("2h", "2h", "1h")),
+        ({"tools_ttl": "1h", "messages_ttl": "5m"}, None, ("1h", None, "5m")),
+    ],
+)
+def test_section_ttls_keeps_inherited_ttls_that_already_fit_without_a_warning(config, cache_tools, exp_ttls):
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        assert tuple(section_ttls(CacheConfig(**config), cache_tools)) == exp_ttls
+
+
+@pytest.mark.parametrize(
+    ("config", "cache_tools", "exp_ttls"),
+    [
         ({"tools_ttl": True, "messages_ttl": "1h"}, None, ("1h", "1h", "1h")),
         ({"messages_ttl": "1h"}, "default", ("1h", "1h", "1h")),
         ({"ttl": "5m", "tools_ttl": True, "system_prompt_ttl": "1h"}, None, ("1h", "1h", "5m")),
         # A disabled section takes no part in the order and keeps what it would inherit.
         ({"messages_ttl": "1h"}, None, (None, "1h", "1h")),
-        ({"ttl": "1h", "tools_ttl": False, "system_prompt_ttl": False}, None, ("1h", "1h", "1h")),
-        ({"tools_ttl": "1h", "messages_ttl": "5m"}, None, ("1h", None, "5m")),
-        # An empty section TTL is no TTL of its own, so it inherits.
-        ({"ttl": "1h", "tools_ttl": ""}, None, ("1h", "1h", "1h")),
-        ({"ttl": "2h", "messages_ttl": "1h"}, None, ("2h", "2h", "1h")),
     ],
 )
-def test_section_ttls_bends_inherited_ttls_to_fit(config, cache_tools, exp_ttls):
-    with warnings.catch_warnings():
-        warnings.simplefilter("error")
+def test_section_ttls_raises_an_inherited_ttl_ahead_of_a_longer_one_with_a_warning(config, cache_tools, exp_ttls):
+    with pytest.warns(UserWarning, match="raised the inherited cache ttl"):
         assert tuple(section_ttls(CacheConfig(**config), cache_tools)) == exp_ttls
 
 

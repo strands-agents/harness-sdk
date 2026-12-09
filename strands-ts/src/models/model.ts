@@ -109,9 +109,9 @@ export interface CacheConfig {
    *
    * Anthropic and Bedrock read checkpoints in the order tools, system prompt, messages, and reject a
    * longer TTL that follows a shorter one. A section that inherits this TTL (or the provider default)
-   * therefore bends to fit the TTLs set on other sections: `{ messagesTTL: '1h' }` sends `'1h'` on the
-   * tools and system prompt checkpoints too, and `{ ttl: '1h', toolsTTL: '5m' }` sends `'5m'` on every
-   * checkpoint, with a warning. TTLs set on two sections that put a longer one after a shorter one, such
+   * therefore bends to fit the TTLs set on other sections, with a warning: `{ messagesTTL: '1h' }` sends
+   * `'1h'` on the tools and system prompt checkpoints too, and `{ ttl: '1h', toolsTTL: '5m' }` sends `'5m'`
+   * on every checkpoint. TTLs set on two sections that put a longer one after a shorter one, such
    * as `{ toolsTTL: '5m', messagesTTL: '1h' }`, throw when the model is configured.
    *
    * The system prompt section's TTL also fills in for a cache point placed by hand in the system prompt
@@ -217,8 +217,8 @@ const CACHE_TTL_RANK: Record<string, number> = { '5m': 0, '1h': 1 }
  * Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock reject a
  * longer TTL after a shorter one. A TTL set on a section itself is kept as written. A section that only
  * inherits `ttl` or the provider default bends to fit: it is raised to a longer TTL set on a later
- * section, or lowered, with a warning, to a shorter TTL set on an earlier one. TTLs other than `'5m'` and
- * `'1h'` take no part in the ordering.
+ * section, or lowered to a shorter TTL set on an earlier one, with a warning either way. TTLs other than
+ * `'5m'` and `'1h'` take no part in the ordering.
  *
  * @param cacheConfig - The caller's cache configuration.
  * @returns Each section's enabled state and TTL.
@@ -250,6 +250,10 @@ export function resolveCacheSections(cacheConfig: CacheConfig): Record<CacheSect
     const floor = ranked.find((other) => sections.indexOf(other) > index && other.rank! > section.rank!)
     const cap = ranked.filter((other) => sections.indexOf(other) < index && other.rank! < section.rank!).at(-1)
     if (floor) {
+      warnOnce(
+        logger,
+        `section=<${section.name}>, ttl=<${section.resolved.ttl ?? 'default'}>, ${floor.name}=<${floor.resolved.ttl}> | raised the inherited cache ttl, a longer ttl may not follow a shorter one`
+      )
       section.resolved = { enabled: true, ttl: floor.resolved.ttl! }
     } else if (cap) {
       warnOnce(

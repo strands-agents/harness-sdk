@@ -184,9 +184,9 @@ class CacheConfig:
             When specified, auto-injected cache points will include this TTL value. Anthropic and Bedrock
             read checkpoints in the order tools, system prompt, messages, and reject a longer TTL that
             follows a shorter one. A section that inherits this TTL (or the provider default) therefore bends
-            to fit the TTLs set on other sections: ``messages_ttl="1h"`` sends "1h" on the tools and system
-            prompt checkpoints too, and ``ttl="1h", tools_ttl="5m"`` sends "5m" on every checkpoint, with a
-            warning. TTLs set on two sections that put a longer one after a shorter one, such as
+            to fit the TTLs set on other sections, with a warning: ``messages_ttl="1h"`` sends "1h" on the
+            tools and system prompt checkpoints too, and ``ttl="1h", tools_ttl="5m"`` sends "5m" on every
+            checkpoint. TTLs set on two sections that put a longer one after a shorter one, such as
             ``tools_ttl="5m", messages_ttl="1h"``, raise ``ValueError``. The system prompt section's TTL also
             fills in for a cache point that carries none of its own.
         system_prompt_ttl: Cache the system prompt, auto-injecting a cache point at its end so repeated calls with

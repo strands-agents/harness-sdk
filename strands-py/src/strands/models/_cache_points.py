@@ -45,8 +45,8 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
     Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock reject a longer TTL
     after a shorter one. A TTL set on a section itself is kept as written. A section that only inherits
     ``cache_config.ttl`` or the provider default bends to fit: it is raised to a longer TTL set on a later section, or
-    lowered, with a warning, to a shorter TTL set on an earlier one. TTLs other than ``"5m"`` and ``"1h"`` take no part
-    in the ordering. A disabled section takes no part either, and keeps the TTL it would inherit.
+    lowered to a shorter TTL set on an earlier one, with a warning either way. TTLs other than ``"5m"`` and ``"1h"``
+    take no part in the ordering. A disabled section takes no part either, and keeps the TTL it would inherit.
 
     Args:
         cache_config: The caller's cache configuration.
@@ -83,10 +83,15 @@ def section_ttls(cache_config: "CacheConfig", cache_tools: "str | CacheToolsConf
             continue
         floor = next((other for other, other_rank in ranked if other > index and other_rank > rank), None)
         cap = next((other for other, other_rank in reversed(ranked) if other < index and other_rank < rank), None)
+        # Caller depth varies, so stacklevel=1 pins dedup to these lines (once per distinct config shape).
         if floor is not None:
+            warnings.warn(
+                f"section=<{_SECTIONS[index]}>, ttl=<{ttls[index] or 'default'}>, {_SECTIONS[floor]}=<{ttls[floor]}> |"
+                " raised the inherited cache ttl, a longer ttl may not follow a shorter one",
+                stacklevel=1,
+            )
             ttls[index] = ttls[floor]
         elif cap is not None:
-            # Caller depth varies, so stacklevel=1 pins dedup to this line (once per distinct config shape).
             warnings.warn(
                 f"section=<{_SECTIONS[index]}>, ttl=<{ttls[index]}>, {_SECTIONS[cap]}=<{ttls[cap]}> | lowered the"
                 " inherited cache ttl, a longer ttl may not follow a shorter one",

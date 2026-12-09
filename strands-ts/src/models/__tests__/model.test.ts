@@ -1867,4 +1867,31 @@ describe('resolveCacheSections', () => {
   ])('rejects %j', (cacheConfig, error) => {
     expect(() => resolveCacheSections(cacheConfig)).toThrow(error)
   })
+
+  it.each<[CacheConfig, string]>([
+    [
+      { systemPromptTTL: '1h', messagesTTL: false },
+      'section=<toolsTTL>, ttl=<default>, systemPromptTTL=<1h> | raised the inherited cache ttl',
+    ],
+    [
+      { ttl: '1h', systemPromptTTL: '5m', toolsTTL: false },
+      'section=<messagesTTL>, ttl=<1h>, systemPromptTTL=<5m> | lowered the inherited cache ttl',
+    ],
+  ])('warns when it changes an inherited ttl for %j', (cacheConfig, warning) => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    resolveCacheSections(cacheConfig)
+
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(warning))
+    warnSpy.mockRestore()
+  })
+
+  it('does not warn when every inherited ttl already fits', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    resolveCacheSections({ ttl: '1h', toolsTTL: '1h', messagesTTL: '5m' })
+
+    expect(warnSpy).not.toHaveBeenCalled()
+    warnSpy.mockRestore()
+  })
 })
