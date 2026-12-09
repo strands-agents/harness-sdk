@@ -128,6 +128,35 @@ class TestStdioResultKeys:
         partial = {"stdout": "partial\n", "stderr": "warn\n", "exit_code": 124}
         assert str(exc_info.value) == f"Execution timed out after 0.3 seconds\n{json.dumps(partial)}"
 
+    @pytest.mark.asyncio
+    async def test_returns_stdio_keys_for_a_successful_command(self, stdio_shell):
+        result = await stdio_shell(command="echo out", tool_context=_tool_context())
+        assert result == {"stdout": "out\n", "stderr": "", "exit_code": 0}
+
+    @pytest.mark.asyncio
+    async def test_keeps_large_output_on_both_streams_apart(self, stdio_shell):
+        command = "head -c 300000 /dev/zero | tr '\\0' o; head -c 200000 /dev/zero | tr '\\0' e >&2"
+        result = await stdio_shell(command=command, tool_context=_tool_context())
+        assert result == {"stdout": "o" * 300000, "stderr": "e" * 200000, "exit_code": 0}
+
+    @pytest.mark.asyncio
+    async def test_cancel_partial_uses_stdio_keys(self, stdio_shell):
+        ctx = _tool_context()
+        asyncio.get_event_loop().call_later(0.3, ctx.cancel_signal.set)
+        with pytest.raises(SandboxAbortError) as exc_info:
+            await stdio_shell(command="echo partial; echo warn >&2; sleep 60", tool_context=ctx)
+        partial = {"stdout": "partial\n", "stderr": "warn\n", "exit_code": 130}
+        assert str(exc_info.value) == f"Execution aborted\n{json.dumps(partial)}"
+
+    # Pins the result that existing callers read: the opt-in must not change it.
+    @pytest.mark.parametrize("kwargs", [{}, {"result_keys": "output_error"}])
+    @pytest.mark.asyncio
+    async def test_default_keys_are_unchanged(self, kwargs):
+        tool = make_shell(sandbox=NotASandboxLocalEnvironment(), **kwargs)
+        result = await tool(command="echo out; echo warn >&2; exit 3", tool_context=_tool_context())
+        assert result == {"output": "out\n", "error": "warn\n", "exit_code": 3}
+        assert tool.tool_spec["description"] == SANDBOX_SHELL_DESCRIPTION
+
     def test_default_description_matches_keys(self, stdio_shell):
         assert stdio_shell.tool_spec["description"] == SANDBOX_SHELL_STDIO_DESCRIPTION
 
@@ -274,6 +303,13 @@ class TestDeprecatedBashAliases:
             tool = vended_tools.make_bash(name="sandbox_shell", description="custom desc")
         assert tool.tool_name == "sandbox_shell"
         assert tool.tool_spec["description"] == "custom desc"
+
+    def test_make_bash_alias_forwards_result_keys(self):
+        import strands.vended_tools as vended_tools
+
+        with pytest.deprecated_call(match="make_bash is deprecated"):
+            tool = vended_tools.make_bash(result_keys="stdout_stderr")
+        assert tool.tool_spec["description"] == SANDBOX_SHELL_STDIO_DESCRIPTION
 
     def test_make_bash_is_marked_deprecated_for_static_analysis(self):
         import strands.vended_tools as vended_tools

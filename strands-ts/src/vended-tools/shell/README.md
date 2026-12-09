@@ -76,7 +76,7 @@ default stays `'outputError'`. The Python SDK spells the same values `"output_er
 - **`ShellExecutionError`**: thrown when the sandbox fails to execute the command
 - **`SandboxAbortError`**: thrown when the agent cancels the call (`context.cancelSignal`); the sandbox is told to stop
   the command and the error propagates unwrapped, with the output captured so far appended to the message as JSON
-  (`{ output, error, exit_code: 130 }`)
+  (`{ output, error, exit_code: 130 }`, or `{ stdout, stderr, exit_code: 130 }` with `resultKeys: 'stdoutStderr'`)
 
 The two `Shell*` errors extend the `Bash*` error types from [`../bash`](../bash/), so `catch` clauses written before the
 rename keep matching.
