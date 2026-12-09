@@ -2982,7 +2982,7 @@ function translateBedrockError(unknownError: unknown): Error {
   const error = normalizeError(unknownError)
 
   if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
-    return new ContextWindowOverflowError(error.message)
+    return new ContextWindowOverflowError(error.message, { cause: unknownError })
   }
 
   if (isBedrockThrottlingError(unknownError)) {
