@@ -7,6 +7,7 @@ import pytest
 
 import strands
 from strands.agent.agent import Agent
+from strands.agent.agent_result import AgentResult
 from strands.agent.invocation_context import _create_invocation_context
 from strands.agent.state import AgentState
 from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
@@ -20,7 +21,7 @@ from strands.vended_tools.subagent.types import GENERALIST
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
-class _FakeResult:
+class _FakeResult(AgentResult):
     def __init__(self, text="done", stop_reason="end_turn", interrupts=None):
         self.text = text
         self.stop_reason = stop_reason

@@ -14,13 +14,14 @@ from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import quote
 
+from ..agent.agent_result import AgentResult
 from ..interrupt import Interrupt, InterruptException, _InterruptState
 from ..types._events import ToolInterruptEvent, ToolResultEvent
 from ..types._snapshot import Snapshot
 from ..types.event_loop import _LIMIT_STOP_REASONS, _limit_stop_message
 from ..types.tools import ToolResultContent, ToolUse
 from ._snapshot import load_snapshot, take_snapshot
-from .base import MultiAgentBase, Status
+from .base import MultiAgentBase, MultiAgentResult, Status
 
 if TYPE_CHECKING:
     from ..agent.agent import Agent
@@ -177,7 +178,7 @@ class _AgentToolStreamer:
         """Yield child progress events and retain terminal state for the tool."""
         async for event in events:
             # Other events can carry a caller's "result" key merged in from invocation_state.
-            if "result" in event and event.keys() <= {"result", "type"}:
+            if isinstance(event.get("result"), (AgentResult, MultiAgentResult)):
                 self.result = event["result"]
                 self._outcome = adapter.classify(child, self.result)
                 continue
