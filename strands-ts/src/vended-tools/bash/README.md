@@ -198,6 +198,8 @@ try {
 - Timeout can be configured per-command
 - On timeout, the bash process is killed immediately
 - A `BashTimeoutError` is thrown
+- Commands of one session run one at a time; the timeout of a command starts when the command starts, not while it
+  waits for an earlier command
 
 ## Limitations
 

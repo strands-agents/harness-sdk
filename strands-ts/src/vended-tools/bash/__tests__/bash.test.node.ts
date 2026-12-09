@@ -278,6 +278,20 @@ describe.skipIf(process.platform === 'win32')('bash tool', () => {
       expect(restarted).toStrictEqual({ status: 'fulfilled', value: 'Bash session restarted' })
     })
 
+    it('starts the timeout of a queued command when the command starts', async () => {
+      const { context } = createFreshContext()
+
+      const results = await Promise.all([
+        bash.invoke({ mode: 'execute', command: 'sleep 0.5; echo one', timeout: 5 }, context),
+        bash.invoke({ mode: 'execute', command: 'echo two', timeout: 0.2 }, context),
+      ])
+
+      expect(results).toStrictEqual([
+        { output: 'one', error: '' },
+        { output: 'two', error: '' },
+      ])
+    })
+
     it.each([
       ['a comment', '# a comment'],
       ['whitespace', '   '],
