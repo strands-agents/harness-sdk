@@ -18,6 +18,8 @@ import {
 describe('model display names', () => {
   it('presents Bedrock model IDs as official model names', () => {
     expect(modelDisplayName('global.anthropic.claude-opus-4-8')).toBe('Claude Opus 4.8')
+    expect(modelDisplayName('global.anthropic.claude-mythos-5-2')).toBe('Claude Mythos 5.2')
+    expect(modelDisplayName('claude-mythos-5-2')).toBe('Claude Mythos 5.2')
     expect(modelDisplayName('bedrock/openai.gpt-5.6-sol')).toBe('GPT-5.6 Sol')
     expect(modelDisplayName('bedrock/google.gemini-3.5-flash')).toBe('Gemini 3.5 Flash')
     expect(modelDisplayName('us.xai.grok-4.6')).toBe('Grok 4.6')

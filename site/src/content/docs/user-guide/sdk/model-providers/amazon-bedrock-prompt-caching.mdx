@@ -34,7 +34,7 @@ This disables only the auto-injected system point; tool and message caching are
 unaffected. A cache point you place by hand anywhere in the system prompt is
 honored as-is, and Strands does not add a second point.
 
-The auto-injected system cache point inherits the TTL you configured, so setting one `ttl` gives every cache point in the request the same duration. Bedrock requires TTLs to be non-increasing across the tool definitions, the system prompt, and the messages, and rejects a request where a longer TTL follows a shorter one.
+The auto-injected system cache point inherits the TTL you configured, so setting one `ttl` gives every cache point in the request the same duration. Bedrock requires TTLs to be non-increasing across the tool definitions, the system prompt, and the messages, and rejects a request where a longer TTL follows a shorter one. In Python and TypeScript, Strands keeps the order valid for you and logs a warning when it does: a section that inherits `ttl` (or the default) takes on a longer TTL set on a later section, so a 1-hour messages TTL alone caches the tool definitions and the system prompt for an hour too (at the 1-hour write price), and a shorter TTL set on an earlier section lowers the inherited ones. Two TTLs you set yourself in the wrong order, such as a 5-minute tools TTL and a 1-hour messages TTL, raise an error before any request is sent.
 
 The example below places the cache point by hand for fine-grained control. With
 <Syntax py="cache_config" ts="cacheConfig" rs="cache_config" /> you do not need to: the point is added for you.

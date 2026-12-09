@@ -29,7 +29,7 @@ from ._cache_points import (
     cache_control,
     cache_point,
     messages_with_cache_point,
-    section_ttl,
+    section_ttls,
     step_back_over_documents,
     system_with_cache_point,
     with_placed_points_normalized,
@@ -441,7 +441,7 @@ class LiteLLMModel(OpenAIModel):
         else:
             backend = self._backend()
             after_documents = backend is not None and backend[1] in _AFTER_DOCUMENT_PROVIDERS
-            messages_ttl = section_ttl(cache_config.messages_ttl, cache_config.ttl) if cache_config else None
+            messages_ttl = section_ttls(cache_config).messages if cache_config else None
             messages = with_placed_points_normalized(
                 messages, messages_ttl, step_back=not after_documents, align_ttl=cache_config is not None
             )
@@ -991,7 +991,7 @@ def _add_tools_cache_point(request: dict[str, Any], cache_config: CacheConfig | 
     """Mark the last tool with ``cache_control`` when ``tools_ttl`` is True or a TTL string."""
     if cache_config is None or cache_config.tools_ttl in (None, False) or not request.get("tools"):
         return
-    ttl = section_ttl(cache_config.tools_ttl, cache_config.ttl)
+    ttl = section_ttls(cache_config).tools
     marked = {**request["tools"][-1], "cache_control": cache_control(ttl)}
     request["tools"] = [*request["tools"][:-1], marked]
 
@@ -1049,8 +1049,8 @@ def _with_cache_points(
     Returns:
         The system prompt content and the messages to send.
     """
-    system_ttl = section_ttl(cache_config.system_prompt_ttl, cache_config.ttl)
-    messages_ttl = section_ttl(cache_config.messages_ttl, cache_config.ttl)
+    ttls = section_ttls(cache_config)
+    system_ttl, messages_ttl = ttls.system_prompt, ttls.messages
     system_prompt_content = with_point_ttls(system_prompt_content, system_ttl)
     if cache_config.system_prompt_ttl is not False:
         system_prompt_content = system_with_cache_point(system_prompt, system_prompt_content, cache_point(system_ttl))

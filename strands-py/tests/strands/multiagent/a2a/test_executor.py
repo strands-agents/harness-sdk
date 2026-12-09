@@ -50,10 +50,100 @@ def test_classify_file_type():
     assert executor._get_file_type_from_mime_type("application/pdf") == "document"
     assert executor._get_file_type_from_mime_type("application/json") == "document"
 
+    # Test audio types
+    assert executor._get_file_type_from_mime_type("audio/mp3") == "audio"
+    assert executor._get_file_type_from_mime_type("audio/mpeg") == "audio"
+
     # Test unknown/edge cases
-    assert executor._get_file_type_from_mime_type("audio/mp3") == "unknown"
+    assert executor._get_file_type_from_mime_type("audio/aiff") == "unknown"
     assert executor._get_file_type_from_mime_type(None) == "unknown"
     assert executor._get_file_type_from_mime_type("") == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "audio_format"),
+    [
+        ("audio/mpeg", "mp3"),
+        ("audio/mp3", "mp3"),
+        ("audio/opus", "opus"),
+        ("audio/wav", "wav"),
+        ("audio/x-wav", "wav"),
+        ("audio/wave", "wav"),
+        ("audio/vnd.wave", "wav"),
+        ("audio/aac", "aac"),
+        ("audio/flac", "flac"),
+        ("audio/x-flac", "flac"),
+        ("audio/mp4", "mp4"),
+        ("audio/m4a", "m4a"),
+        ("audio/x-m4a", "m4a"),
+        ("audio/ogg", "ogg"),
+        ("audio/x-matroska", "mkv"),
+        ("audio/x-aac", "x-aac"),
+        ("audio/pcm", "pcm"),
+        ("audio/webm", "webm"),
+        ("Audio/WAV", "wav"),
+    ],
+)
+def test_get_file_format_from_audio_mime_type(mime_type, audio_format):
+    executor = StrandsA2AExecutor(MagicMock())
+    assert executor._get_file_type_from_mime_type(mime_type) == "audio"
+    assert executor._get_file_format_from_mime_type(mime_type, "audio") == audio_format
+
+
+def _file_part(mime_type: str) -> MagicMock:
+    file_obj = MagicMock()
+    file_obj.name = "file"
+    file_obj.mime_type = mime_type
+    file_obj.bytes = base64.b64encode(b"fake-data").decode("utf-8")
+    file_obj.uri = None
+    part = MagicMock(spec=FilePart)
+    part.file = file_obj
+    part_mock = MagicMock()
+    part_mock.root = part
+    return part_mock
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "audio_format"),
+    [
+        ("audio/mpeg", "mp3"),
+        ("audio/wav", "wav"),
+        ("audio/x-wav", "wav"),
+        ("audio/wave", "wav"),
+        ("audio/x-m4a", "m4a"),
+    ],
+)
+def test_convert_audio_file_part_to_audio_content(mime_type, audio_format):
+    executor = StrandsA2AExecutor(MagicMock())
+
+    [block] = executor._convert_a2a_parts_to_content_blocks([_file_part(mime_type)])
+
+    assert block == {"audio": {"format": audio_format, "source": {"bytes": b"fake-data"}}}
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "block_type", "file_format"),
+    [
+        ("text/plain; charset=utf-8", "document", "txt"),
+        ("application/pdf; name=x", "document", "pdf"),
+        ("audio/mpeg; charset=binary", "audio", "mp3"),
+    ],
+)
+def test_convert_file_part_ignores_mime_parameters(mime_type, block_type, file_format):
+    executor = StrandsA2AExecutor(MagicMock())
+
+    [block] = executor._convert_a2a_parts_to_content_blocks([_file_part(mime_type)])
+
+    assert block[block_type]["format"] == file_format
+
+
+def test_convert_unsupported_audio_file_part_to_document():
+    executor = StrandsA2AExecutor(MagicMock())
+
+    [block] = executor._convert_a2a_parts_to_content_blocks([_file_part("audio/aiff")])
+
+    assert "document" in block
+    assert "audio" not in block
 
 
 def test_get_file_format_from_mime_type():

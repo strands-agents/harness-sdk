@@ -60,7 +60,7 @@ export class Interrupt {
     if (data.reason !== undefined) {
       this.reason = data.reason
     }
-    if (data.response !== undefined) {
+    if (Object.hasOwn(data, 'response') && data.response !== undefined) {
       this.response = data.response
     }
     // Default for legacy snapshots that predate the `source` field; current code
@@ -189,7 +189,7 @@ export class InterruptState implements InterruptStateData {
   context: Record<string, JSONValue>
 
   constructor() {
-    this.interrupts = {}
+    this.interrupts = Object.create(null)
     this.resumeResponses = undefined
     this.activated = false
     this.pendingToolExecution = undefined
@@ -266,7 +266,7 @@ export class InterruptState implements InterruptStateData {
    * Deactivates the interrupt state and clears all interrupts and context.
    */
   deactivate(): void {
-    this.interrupts = {}
+    this.interrupts = Object.create(null)
     this.resumeResponses = undefined
     this.activated = false
     this.pendingToolExecution = undefined
@@ -289,7 +289,7 @@ export class InterruptState implements InterruptStateData {
       const interruptId = content.interruptResponse.interruptId
       const response = content.interruptResponse.response
 
-      const interrupt = this.interrupts[interruptId]
+      const interrupt = Object.hasOwn(this.interrupts, interruptId) ? this.interrupts[interruptId] : undefined
       if (!interrupt) {
         throw new Error(`interrupt_id=<${interruptId}> | no interrupt found`)
       }
@@ -320,7 +320,7 @@ export class InterruptState implements InterruptStateData {
     response?: JSONValue,
     source?: InterruptSource
   ): Interrupt {
-    const existing = this.interrupts[id]
+    const existing = Object.hasOwn(this.interrupts, id) ? this.interrupts[id] : undefined
     if (existing) {
       return existing
     }
@@ -347,10 +347,9 @@ export class InterruptState implements InterruptStateData {
    * Serializes the interrupt state to a JSON-compatible object.
    */
   toJSON(): InterruptStateData {
-    const interrupts: Record<string, { id: string; name: string; reason?: JSONValue; response?: JSONValue }> = {}
-    for (const [id, interrupt] of Object.entries(this.interrupts)) {
-      interrupts[id] = interrupt.toJSON()
-    }
+    const interrupts = Object.fromEntries(
+      Object.entries(this.interrupts).map(([id, interrupt]) => [id, interrupt.toJSON()])
+    )
 
     return {
       interrupts,
@@ -489,7 +488,7 @@ export function interruptFromAgent<T>(
     interruptId,
     params.name,
     params.reason,
-    params.response,
+    Object.hasOwn(params, 'response') ? params.response : undefined,
     source
   )
 
@@ -525,7 +524,7 @@ export function interruptFromMultiAgentNode<T>(
       id: interruptId,
       name: params.name,
       ...(params.reason !== undefined && { reason: params.reason }),
-      ...(params.response !== undefined && { response: params.response }),
+      ...(Object.hasOwn(params, 'response') && params.response !== undefined && { response: params.response }),
       source,
     })
 

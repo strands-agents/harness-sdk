@@ -18,7 +18,7 @@ from ..types.citations import SearchResultBlock
 from ..types.content import ContentBlock, Messages, SystemContentBlock
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolSpec
-from ._cache_points import section_ttl
+from ._cache_points import section_ttls
 from ._defaults import DEFAULT_CONTEXT_WINDOW_LIMIT
 from ._model_info import ModelCapabilities, ModelInfo, ModelLimits, lookup_model_info
 from ._model_proxy import _latest_user_index
@@ -181,10 +181,14 @@ class CacheConfig:
               ``LiteLLMModel`` places them only where the backend can be Claude-style: a Claude model on any
               provider, ``anthropic/``, or a gateway id that doesn't name its backend.
         ttl: Optional TTL duration for cache entries (e.g. "5m", "1h").
-            When specified, auto-injected cache points will include this TTL value. Bedrock requires
-            checkpoint TTLs to be non-increasing across toolConfig, system and messages, and rejects a
-            longer TTL that follows a shorter one. This TTL also fills in for a cache point that carries
-            none of its own.
+            When specified, auto-injected cache points will include this TTL value. Anthropic and Bedrock
+            read checkpoints in the order tools, system prompt, messages, and reject a longer TTL that
+            follows a shorter one. A section that inherits this TTL (or the provider default) therefore bends
+            to fit the TTLs set on other sections, with a warning: ``messages_ttl="1h"`` sends "1h" on the
+            tools and system prompt checkpoints too, and ``ttl="1h", tools_ttl="5m"`` sends "5m" on every
+            checkpoint. TTLs set on two sections that put a longer one after a shorter one, such as
+            ``tools_ttl="5m", messages_ttl="1h"``, raise ``ValueError``. The system prompt section's TTL also
+            fills in for a cache point that carries none of its own.
         system_prompt_ttl: Cache the system prompt, auto-injecting a cache point at its end so repeated calls with
             the same static system prefix hit the cache. A TTL string (e.g. "1h") sets this section's own
             duration and is honored as written; True derives the duration from ``ttl``; False disables it.
@@ -214,12 +218,9 @@ class CacheConfig:
     tools_ttl: bool | str | None = None
     messages_ttl: bool | str | None = None
 
-
-def _messages_cache_ttl(cache_config: CacheConfig | None) -> str | None:
-    """TTL for the message cache point: a ``messages_ttl`` string, else ``cache_config.ttl``."""
-    if cache_config is None:
-        return None
-    return section_ttl(cache_config.messages_ttl, cache_config.ttl)
+    def __post_init__(self) -> None:
+        """Reject TTLs set on two sections that no provider accepts in that order."""
+        section_ttls(self)
 
 
 @dataclass
