@@ -19,11 +19,12 @@ import json
 import logging
 import os
 import re
+import sys
 from collections.abc import Callable
 from importlib import resources
-from typing import Any, NamedTuple
+from typing import Any, Literal, NamedTuple
 
-from strands.models import Model, ModelRouter
+from strands.models import BedrockModel, Model, ModelRouter
 
 from strands_harness import defaults
 from strands_harness.types.agent import Effort
@@ -39,7 +40,7 @@ _ANTHROPIC_WEB_SEARCH = {"type": "web_search_20260318", "name": "web_search", "a
 
 
 _VERSION_SUFFIX = re.compile(r"-(?:v\d+(?::\d+)?|\d+:\d+)$")
-_DATE_SUFFIX = re.compile(r"[-@]\d{8}$")
+_DATE_SUFFIX = re.compile(r"[-@](?:\d{8}|\d{4}-\d{2}-\d{2})$")
 # The shared model info (``shared/model-info.json``); hatch_build.py copies it into the package.
 _MODELS: dict[str, dict[str, Any]] = json.loads(
     resources.files("strands_harness").joinpath("model_info.json").read_text(encoding="utf-8")
@@ -83,12 +84,12 @@ _CUSTOM_ENDPOINT_VARS = {"anthropic": "ANTHROPIC_BASE_URL", "openai": "OPENAI_BA
 
 _BEDROCK_REGION_PREFIXES = ("global.", "apac.", "us.", "eu.", "au.", "jp.")
 _BEDROCK_GPT_PREFIXES = ("openai.gpt-5.", "openai.gpt-daybreak-", "openai.gpt-6-", "openai.gpt-6.")
+_BEDROCK_TEXT_ONLY_FAMILIES = ("openai.", "amazon.ergo-", "xai.grok-")
 
 # Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
 # regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
 _BEDROCK_WEB_FETCH_FAMILY_MODELS = {
     "amazon.": "amazon.nova-lite-v1:0",
-    "meta.": "meta.llama3-2-3b-instruct-v1:0",
     "mistral.": "mistral.mistral-small-2402-v1:0",
 }
 
@@ -105,17 +106,29 @@ _BEDROCK_GPT_OSS_LEVELS = ("low", "medium", "high")
 _BEDROCK_QWEN_LEVELS = ("none", "minimal", "low", "medium", "high", "xhigh", "max")
 _BEDROCK_XAI_LEVELS = ("low", "medium", "high", "xhigh")
 _BEDROCK_NOVA_LEVELS = ("low", "medium", "high")
+_BEDROCK_ERGO_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _GOOGLE_LEVELS = ("low", "medium", "high")
 _GOOGLE_MINIMAL_LEVELS = ("minimal", "low", "medium", "high")
+_GOOGLE_XHIGH_LEVELS = ("low", "medium", "high", "xhigh")
 # Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 # Gemma 4 on Mantle only reasons at ``high``.
+# GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+# low/medium/high/xhigh/max; they reject none/minimal.
+_OPENAI_GPT6_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _MODEL_LEVELS = {
     "google": (
+        ("gemini-4-neon", _GOOGLE_XHIGH_LEVELS),
+        ("gemini-4-hydrogen", _GOOGLE_XHIGH_LEVELS),
         ("gemini-3.1-flash-lite-image", ("minimal", "high")),
         ("gemini-3.6-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3.5-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3-flash-preview", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-robotics-er-2-preview", _GOOGLE_MINIMAL_LEVELS),
+    ),
+    "openai": (
+        ("gpt-6-astra", _OPENAI_GPT6_LEVELS),
+        ("gpt-6.1-sol", _OPENAI_GPT6_LEVELS),
+        ("gpt-6.2-", _OPENAI_GPT6_LEVELS),
     ),
     "bedrock-mantle": (("google.gemma-4-", ("none", "high")),),
 }
@@ -173,6 +186,8 @@ def _bedrock_levels(model_id: str) -> tuple[str, ...]:
         return _ANTHROPIC_LEVELS if _claude_thinking_mode(family) is not None else ()
     if family.startswith("amazon.nova-2"):
         return _BEDROCK_NOVA_LEVELS
+    if family.startswith("amazon.ergo-"):
+        return _BEDROCK_ERGO_LEVELS
     if family.startswith(("openai.gpt-5.4", "openai.gpt-5.5")):
         return _BEDROCK_GPT_NO_MAX_LEVELS
     if family.startswith(("openai.gpt-6-astra", "openai.gpt-6.1-sol")):
@@ -206,6 +221,8 @@ def _bedrock_thinking(model_id: str, effort: str | None) -> dict | None:
         return _claude_thinking_block(family, effort, _claude_max_tokens(model_id))
     if family.startswith("amazon.nova-2"):
         return {"reasoningConfig": {"type": "enabled", "maxReasoningEffort": effort}}
+    if family.startswith("amazon.ergo-"):
+        return {"reasoning": {"effort": effort}}
     if family.startswith(_BEDROCK_GPT_PREFIXES):
         return {"reasoning": {"effort": effort}}
     if family.startswith("openai.gpt-oss-"):
@@ -355,8 +372,9 @@ class Provider(NamedTuple):
     ``web_search`` is enabled through model config on the providers whose SDK exposes a
     non-clobbering seam for it (OpenAI Responses ``params.tools`` for OpenAI and bedrock-mantle,
     Gemini ``gemini_tools``, Anthropic-direct ``anthropic_tools``); ``_has_web_search`` narrows
-    bedrock-mantle to its GPT-5, GPT-6, and Daybreak models. Bedrock has none: Converse has no
-    mechanism, and Anthropic's web search tool isn't served on Bedrock.
+    bedrock-mantle to its GPT-5, GPT-6, and Daybreak models. Bedrock has none (Converse has no
+    mechanism, and Anthropic's web search tool isn't served on Bedrock), so every other Bedrock API
+    gets AgentCore web search as a harness tool instead (``_web_search_kind``).
 
     ``caching`` marks providers where prompt caching is in effect when requested, whether or not
     the harness configures anything: Bedrock, Anthropic direct, OpenAI, and bedrock-mantle (the harness
@@ -450,15 +468,56 @@ def _has_web_search(provider_name: str, name: str) -> bool:
     return provider_name != "bedrock-mantle" or name.startswith(_BEDROCK_GPT_PREFIXES)
 
 
-def supports_web_search(model: Model | ModelRouter | str | None) -> bool:
-    """Whether native web search can be enabled for ``model``.
+def _anthropic_bedrock_client(model: Model) -> Any:
+    """The client of an ``AnthropicModel`` on Anthropic's Bedrock (InvokeModel) or Mantle client, else ``None``."""
+    anthropic_model = sys.modules.get("strands.models.anthropic")  # loaded whenever such an instance exists
+    if anthropic_model is None or not isinstance(model, anthropic_model.AnthropicModel):
+        return None
+    import anthropic
 
-    A ``Model`` or ``ModelRouter`` instance has an unknown provider, so this is ``False``; the
-    caller configures search on the instance directly. ``None`` resolves to the default model.
+    bedrock_clients = tuple(
+        c for c in (getattr(anthropic, n, None) for n in ("AsyncAnthropicBedrock", "AsyncAnthropicBedrockMantle")) if c
+    )
+    return model.client if isinstance(model.client, bedrock_clients) else None
+
+
+def _on_bedrock(model: Model | ModelRouter) -> bool:
+    """Whether a model instance calls Amazon Bedrock: ``BedrockModel`` (Converse), an ``AnthropicModel`` on a
+    Bedrock or Mantle client, an OpenAI model with ``bedrock_mantle_config``, or a router of only those."""
+    if isinstance(model, ModelRouter):
+        return all(_on_bedrock(c.model) for c in model.candidates)
+    return (
+        isinstance(model, BedrockModel)
+        or _anthropic_bedrock_client(model) is not None
+        or getattr(model, "_bedrock_mantle_config", None) is not None
+    )
+
+
+def _web_search_kind(model: Model | ModelRouter | str | None) -> Literal["native", "agentcore"] | None:
+    """How ``web_search`` is served for ``model`` without the Exa opt-in: the provider's native
+    search, else AgentCore web search on any Bedrock API (a harness tool), else ``None``.
+
+    Bedrock means ``bedrock/...`` and ``bedrock-mantle/...`` strings (Mantle's GPT models have native
+    search instead) and instances that call Bedrock: ``BedrockModel``, an ``AnthropicModel`` on a
+    Bedrock or Mantle client, an OpenAI model with ``bedrock_mantle_config``, or a router of only
+    those. Any other instance has an unknown provider, so it gets ``None``.
     """
     if isinstance(model, (Model, ModelRouter)):
-        return False
-    return _has_web_search(*_split_provider(model or defaults.DEFAULT_MODEL))
+        return "agentcore" if _on_bedrock(model) else None
+    provider_name, name = _split_provider(model or defaults.DEFAULT_MODEL)
+    if _has_web_search(provider_name, name):
+        return "native"
+    return "agentcore" if provider_name in ("bedrock", "bedrock-mantle") else None
+
+
+def supports_web_search(model: Model | ModelRouter | str | None) -> bool:
+    """Whether ``web_search`` works for ``model`` without the Exa opt-in.
+
+    True where the provider has native web search, and on every Bedrock API, where AgentCore web
+    search serves it as the harness's native search. Any other instance has an unknown provider, so this is
+    ``False``. ``None`` resolves to the default model.
+    """
+    return _web_search_kind(model) is not None
 
 
 def supports_thinking(model: Model | str | None) -> bool:
@@ -476,7 +535,7 @@ def supports_thinking(model: Model | str | None) -> bool:
 def _supports_media(model: Model | ModelRouter | str | None) -> bool:
     """Whether ``model`` accepts image and document blocks in a tool result.
 
-    OpenAI-family models on Bedrock Converse reject both outright ("This model doesn't support the
+    OpenAI and Grok models on Bedrock Converse reject media tool results ("This model doesn't support the
     image field for user messages"), which fails the whole turn rather than degrading, so ``read``
     describes those files in text instead.
 
@@ -496,7 +555,7 @@ def _supports_media(model: Model | ModelRouter | str | None) -> bool:
         return True
     provider_name, name = _split_provider(model or defaults.DEFAULT_MODEL)
     if provider_name == "bedrock":
-        return not _bedrock_family(name).startswith("openai.")
+        return not _bedrock_family(name).startswith(_BEDROCK_TEXT_ONLY_FAMILIES)
     return True
 
 
@@ -515,7 +574,7 @@ def resolve_model(
     raise. For a ``provider/name`` string, ``effort`` is validated against the provider (and Bedrock
     model family); ``caching`` on a provider without it raises when explicit (``caching_explicit``)
     and otherwise warns and builds without it. ``web_search`` turns on the model's native search and
-    is only passed for models that have one (``supports_web_search``).
+    is only passed for models that have one (``_web_search_kind`` is ``"native"``).
     """
     _check_effort(effort)
     if isinstance(model, (Model, ModelRouter)):
@@ -567,15 +626,15 @@ def resolve_model(
 
 
 def _bedrock_web_fetch_model(name: str) -> str | None:
-    """Small Bedrock summarizer id for a Bedrock main model ``name``, or ``None`` if the family is
-    unidentifiable.
+    """Small Bedrock summarizer id for a Bedrock main model ``name``, or ``None`` if its family has no
+    mapped small model.
 
     Bedrock hosts models from several providers, so the summarizer follows the main model's family.
     An Anthropic-on-Bedrock model (an ``anthropic.`` prefix, after any cross-region prefix like
     ``us.``) gets Anthropic Haiku; an OpenAI-on-Bedrock model (an ``openai.`` prefix) gets the OpenAI
     small model hosted on Bedrock (``openai.`` + the OpenAI-provider summarizer), carrying the main
     model's cross-region prefix because those ids are only served through an inference profile.
-    Amazon, Meta, and Mistral families get their small regional models. The summarizer always shares
+    Amazon and Mistral families get their small regional models. The summarizer always shares
     the main model's credentials. A family with no mapped small model returns ``None`` so the caller
     can reuse the main model rather than guess.
     """
@@ -603,7 +662,7 @@ def resolve_web_fetch_model(
     reuse it as the summarizer. A router uses its concrete default model because auxiliary calls are
     outside the primary agent invocation and cannot share its routing decision. On Bedrock the
     summarizer follows the main model's family (Anthropic-on-Bedrock gets Haiku, OpenAI-on-Bedrock gets
-    the OpenAI small model, Amazon/Meta/Mistral get their small regional models); a Bedrock family
+    the OpenAI small model, Amazon/Mistral get their small regional models); a Bedrock family
     with no mapped small model reuses the main model and logs a warning
     rather than guessing. Thinking is never applied: summarizing a page is a fast task.
 
@@ -627,9 +686,8 @@ def resolve_web_fetch_model(
         small = _bedrock_web_fetch_model(name)
         if small is None:
             logger.warning(
-                f"model=<{main}> | could not identify the Bedrock model family for the web_fetch "
-                "summarizer; reusing the main model. Set builtin_tools={'web_fetch': {'model': ...}} to choose a "
-                "smaller one."
+                f"model=<{main}> | no small web_fetch summarizer is mapped for this Bedrock model family; "
+                "reusing the main model. Set builtin_tools={'web_fetch': {'model': ...}} to choose a smaller one."
             )
             return _concrete_model(resolve_model(main, main, effort="off"))
     elif (base_url_var := _CUSTOM_ENDPOINT_VARS.get(provider_name)) and os.environ.get(base_url_var):

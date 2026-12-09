@@ -51,7 +51,7 @@ const GOOGLE_ERROR_FACTORIES: Record<GoogleErrorType, (error: Error) => Error> =
  * ```typescript
  * const provider = new GoogleModel({
  *   apiKey: 'your-api-key',
- *   modelId: 'gemini-2.5-flash',
+ *   modelId: 'gemini-3.8-flash',
  *   params: { temperature: 0.7, maxOutputTokens: 1024 }
  * })
  *
@@ -85,13 +85,13 @@ export class GoogleModel extends Model<GoogleModelConfig> {
    * // With model configuration
    * const provider = new GoogleModel({
    *   apiKey: 'your-api-key',
-   *   modelId: 'gemini-2.5-flash',
+   *   modelId: 'gemini-3.8-flash',
    *   params: { temperature: 0.8, maxOutputTokens: 2048 }
    * })
    *
    * // Using environment variable for API key
    * const provider = new GoogleModel({
-   *   modelId: 'gemini-2.5-flash'
+   *   modelId: 'gemini-3.8-flash'
    * })
    *
    * // Using a pre-configured client instance
@@ -167,9 +167,10 @@ export class GoogleModel extends Model<GoogleModelConfig> {
     return this._config.modelId ?? MODEL_DEFAULTS.gemini.modelId
   }
 
-  /** Turns `serverSideSummary` off, which a `modelInfo` override still wins over. */
+  /** Turns `serverSideSummary` off and reports Gemini-signed reasoning as taken back; a `modelInfo` override wins. */
   override get modelInfo(): ModelInfo {
-    return ModelInfo.merge(super.modelInfo, SERVER_SIDE_SUMMARY_OFF, this._config.modelInfo)
+    const reasoning = { capabilities: { reasoningProvider: 'google' } }
+    return ModelInfo.merge(super.modelInfo, SERVER_SIDE_SUMMARY_OFF, reasoning, this._config.modelInfo)
   }
 
   /**
@@ -255,9 +256,11 @@ export class GoogleModel extends Model<GoogleModelConfig> {
       const stream = await this._client.models.generateContentStream(params)
 
       const streamState: GoogleStreamState = {
+        modelId: this.modelId,
         messageStarted: false,
         textContentBlockStarted: false,
         reasoningContentBlockStarted: false,
+        deferredSignatures: [],
         hasToolCalls: false,
         inputTokens: 0,
         outputTokens: 0,

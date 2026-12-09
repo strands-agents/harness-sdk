@@ -20,9 +20,14 @@ We're using [Astro](https://astro.build/) with the [Starlight](https://starlight
 
 ### 2. Route Middleware (`src/route-middleware.ts`)
 
-**What it does:** Filters the sidebar at buildtime so each page only shows items from its section, and applies collapse behavior via `applyCollapse()`. For API pages (Python and TypeScript), it dynamically generates sidebars from the docs collection and computes pagination links.
+**What it does:** Filters the sidebar at buildtime so each page only shows
+items from its section, and applies collapse behavior via `applyCollapse()`.
+For generated API pages (Python and TypeScript), it dynamically generates
+sidebars from the docs collection and computes pagination links. The Rust API
+route is a static landing page for the embedded rustdoc reference and uses the
+normal scoped sidebar.
 
-**Why:** The sidebar is organized around products (Strands harness, SDK, Shell, Evals SDK) plus Examples and Community. Without this middleware, every page would show the entire tree. The middleware scopes it to the current section (matched by the longest `basePath` in `navigation.yml`'s `navbar`), so more specific paths win. Each product's sidebar follows the same shape — Get started → Build guides → Run guides → Components → Reference. First-level bands always render open; depth ≥ 1 subgroups collapse by default (see `applyCollapse()`), and no first-level band sets `collapsed:`. The SDK is the largest scope — the SDK concepts, deploy, observability, and safety pages plus the generated API reference (`/docs/api/`) all resolve to it — while Strands harness, Shell, and Evals SDK each scope to their own product pages under `user-guide/`.
+**Why:** The sidebar is organized around products (Strands harness, SDK, Shell, Box, Stash, Evals SDK, and Decider) plus Examples and Community. Without this middleware, every page would show the entire tree. The middleware scopes it to the current section (matched by the longest `basePath` in `navigation.yml`'s `navbar`), so more specific paths win. Site-owned product sidebars follow Get started → Build guides → Run guides → Components → Reference. Federated products use the bands from their manifests; Stash uses Get started, Capabilities, Guides, Sources, Integrations, and Reference. First-level bands always render open; depth ≥ 1 subgroups collapse by default (see `applyCollapse()`), and no first-level band sets `collapsed:`. The SDK is the largest scope — the SDK concepts, deploy, observability, and safety pages plus the generated API reference (`/docs/api/`) all resolve to it — while Strands harness, Shell, Box, Stash, Evals SDK, and Decider each scope to their own product pages.
 
 **Product scoping, the switcher & hubs:** The scoped sidebar renders as the normal Starlight left rail. On product pages, `Sidebar.astro` leads with a **product switcher** (the current product slug, e.g. `/harness`, opening the full product list) so you can jump products without leaving the rail. The `PageTitle` override (`src/components/overrides/PageTitle.astro`) renders a product's hub page (`currentPath === product.href`) as a lightweight hero (slug eyebrow, H1, tagline, Quickstart CTA) and every other product page with a small slug eyebrow above the H1. The current product is resolved by `currentProduct()` (`src/util/current-product.ts`) using the same longest-`basePath` rule. Products are declared once in `navigation.yml` under `products:` (the single source of truth for the header "Products" dropdown), and per-product `navbar` `basePath` entries drive the scoping. API/Blog/Changelog pages keep their traditional left sidebar.
 
@@ -47,12 +52,12 @@ available in the repository but do not generate website routes.
 - Set `SAMPLES_SOURCE_DIR` to a checkout of the samples repository.
 - Set `SAMPLES_REQUIRE_SOURCE=1` to fail when the source checkout is missing or has no samples. Without it, the build clears generated guides and renders the local setup message at `/examples/`.
 
-At the start of a manual production deploy, the workflow checks out
-`strands-agents/samples@main` once and records the resulting commit SHA. If the dispatcher selects
-`locked`, it instead checks out the same Samples revision used by docs CI. `samples:sync` reads
-only that immutable checkout for the rest of the build. The workflow summary and resulting
-`gh-pages` commit record the samples revision alongside the external documentation snapshot.
-Samples commits and merges do not trigger site rebuilds.
+Docs CI and pull request previews check out `strands-agents/samples@main` once. Manual production
+deploys do the same by default, but an emergency `content_ref_overrides` input can select an exact
+Samples commit. `samples:sync` reads only that checkout for the rest of the build. Production
+records the resolved Samples revision alongside the external documentation revisions in the
+workflow summary and resulting `gh-pages` commit. Samples commits and merges do not trigger site
+rebuilds, but the next website build picks them up.
 
 The importer warns when a guide links to a missing file and fails when a guide references a missing image.
 
@@ -75,6 +80,13 @@ The importer warns when a guide links to a missing file and fails when a guide r
 const example = "This code will be included"
 // --8<-- [end:section_name]
 ```
+
+Rust `.rs` files use the same `// --8<--` region markers and live beside the
+page that includes them. The site-owned `rust-snippets` Cargo crate discovers
+and compiles them. Its dependency set is intentionally a superset for aggregate
+checking, so each page must still document the direct crates and optional
+features its rendered Rust regions use. TypeScript and Rust snippets are checked
+by `npm run typecheck:snippets`.
 
 ### 5. Relative Link Resolution (`src/util/links.ts`, `src/components/PageLink.astro`)
 
@@ -140,13 +152,13 @@ The collection base is `src/content` (not `src/content/docs`), so all doc slugs 
 ### 7. External Documentation Federation
 
 **What it does:** Imports versioned Markdown from product repositories into the Starlight
-content collection. The current integrations publish Box under `/docs/user-guide/box/` and
-Strands Decider under `/docs/labs/strands-decider/`.
+content collection. The current integrations publish Box and Stash under `/docs/user-guide/`
+and Strands Decider under `/docs/labs/strands-decider/`.
 
 **Why:** Product documentation changes with its implementation. Keeping the source Markdown
 in the product repository lets one commit update behavior and documentation together. The
-site owns the route prefix, publication status, navigation placement, presentation, tracked ref,
-and committed baseline; the upstream manifest owns each page's route suffix.
+site owns the route prefix, publication status, navigation placement, presentation, and tracked
+ref; the upstream manifest owns each page's route suffix.
 
 #### Upstream contract
 
@@ -154,8 +166,32 @@ Each product publishes `docs/site-manifest.json` with `schemaVersion`, product m
 an ordered page list. Each page declares a unique lowercase kebab-case ID, a unique normalized
 Markdown source under `docs/`, a unique route suffix composed of lowercase kebab-case path
 components, title, description, and `nav: { group: string, order: positive integer }`.
-Group/order pairs must also be unique. The files are not evaluated as MDX, so braces and
-import/export-like prose remain literal text.
+Group/order pairs must also be unique. Source files are Markdown; the generator writes
+`.mdx` so upstream pages can use any JSX component the site has auto-imported, under the
+MDX safety rules described below.
+
+`nav.group` accepts either a non-empty string (a flat top-level group) or an array of
+non-empty strings (a path of nested sidebar groups, outermost first). Uniqueness still
+holds: no two pages may share the same `(group-path, order)` tuple. A nested group's
+sidebar position comes from the minimum `order` of its descendants, so the first entry in
+a subgroup also fixes where the subgroup sits in its parent.
+
+The transformer parses each page with `remark-mdx` and rejects, anywhere in the
+tree:
+
+- `mdxjsEsm` — `import` / `export` statements
+- `mdxFlowExpression`, `mdxTextExpression` — bare `{expression}` in prose
+- `mdxJsxExpressionAttribute` — spread or expression-only attributes (`<Foo {...rest} />`)
+- `mdxJsxAttributeValueExpression` — expression-valued attributes (`<Foo n={1} />`)
+
+A JSX element whose attributes are all literal strings (or boolean-style bare
+attributes) passes regardless of name — including raw HTML tags. Data flow
+from upstream to components stays a literal pipe. The trust boundary is
+`astro-auto-import` in `astro.config.mjs`: upstream may use any component the
+site has auto-imported, and an unknown capitalized tag fails at Astro build
+time (a CI error, not a security event). Adding a new component for upstream
+repos to use is one auto-import entry in `astro.config.mjs`; the external-docs
+pipeline needs no change.
 
 Schema version 1 accepts source files anywhere under `docs/`. This broadens the `docs/user/`
 restriction without invalidating existing manifests. Within `docs/`, the manifest's explicit
@@ -167,32 +203,42 @@ is the publication authority: its `publicationStatus` determines whether importe
 preview or stable on this site. Preview pages render a documentation-preview caution and remain
 out of search and machine-readable publication surfaces. Stable imported pages are automatically
 included in `llms.txt`, `llms-full.txt`, search, and the sitemap; there is no separate
-machine-readable indexing switch. A lock-only update cannot promote pages.
+machine-readable indexing switch. Changing publication status does not require a coordinated
+source-repository change.
 
-#### Site registry and lock
+#### Site registry and source resolution
 
 `external-docs.config.json` owns the GitHub repository, tracked ref, manifest path, route
-prefix, sidebar label, and publication status. `external-docs.lock.json` maps product IDs to
-immutable baseline SHAs used by CI, local builds, and the production fallback.
-Ordinary CI and local site builds read the committed SHA, never the moving ref. At the start of a
-manual production deploy, `docs-deploy-github-pages.yml` defaults to resolving each tracked ref
-once and writes the result to the job's temporary lock file. The `content_snapshot` input applies
-the same choice to every upstream source: `latest` uses the tracked external documentation refs
-and Samples `main`, while `locked` uses the committed external documentation baseline and the
-Samples revision used by docs CI. The rest of the deploy generates and publishes from those
-immutable revisions, and any resulting `gh-pages` commit records them as one content snapshot.
-Upstream product commits do not trigger site rebuilds.
+prefix, sidebar label, and publication status. Each current product tracks `main`; every other ref
+is rejected by the config schema.
 
-The manually dispatched `docs-external-sync.yml` workflow remains available to validate a newer
-snapshot with the same `npm run cms:build` path as docs CI and open or update a draft lock-only PR.
-This refreshes the committed baseline used by CI; it is not required for production deployment.
-Automatic refreshes are intentionally disabled so upstream activity does not create recurring
-lock PRs. There is no fixed refresh cadence: maintainers run the workflow on demand before site
-changes that affect federation compatibility, or when they intentionally want CI and local builds
-to adopt a newer upstream baseline.
-The deprecated upstream status does not gate publication. This lets the site promote or preview a
-pinned snapshot without requiring a coordinated source-repository change. The workflow summary and
-PR body link to each upstream old-to-new commit comparison.
+Every `external-docs:generate` invocation creates a fresh shallow checkout for each product,
+fetches its configured `main` branch, and resolves `FETCH_HEAD` once. The manifest, Markdown pages,
+and linked assets all come from that checkout. Local builds, CI, pull request previews, and
+production deploys therefore use the latest `main` commit available when each product is fetched.
+A failed fetch fails the build instead of falling back to stale content.
+
+Manual production deploys accept an emergency-only `content_ref_overrides` input. The value is a
+comma-separated list of source IDs and exact revisions, such as
+`samples=<40-character SHA>,strands-box=<40-character SHA>,strands-decider=<40-character SHA>,strands-stash=<40-character SHA>`.
+Overrides apply only to that production run. CI, pull request previews, and production otherwise
+follow `main` for every source. Local builds follow `main` for external documentation products;
+Samples uses the `SAMPLES_SOURCE_DIR` behavior described above.
+
+If a documentation source's `main` revision breaks sample import, external documentation
+generation, or redirect validation:
+
+1. Copy the last known-good source revision from a successful deployment summary or `gh-pages`
+   commit message.
+2. Dispatch `Docs: Deploy to GitHub Pages` with that source and revision in
+   `content_ref_overrides`.
+3. Repair the upstream repository, then leave the input empty on the next production deploy.
+
+External product revisions are recorded in generated page provenance and generated navigation. The
+production deployment summary and resulting `gh-pages` commit record those revisions together with
+the resolved Samples revision. These are per-build records, not committed inputs. They also keep
+source and asset links internally consistent if a branch advances while a build is running.
+Upstream product commits do not trigger site rebuilds, but the next website build picks them up.
 
 #### Generated layout
 
@@ -200,15 +246,15 @@ PR body link to each upstream old-to-new commit comparison.
 
 ```text
 .build/external-docs/<product-id>/
-├── content/          # Generated .md pages
+├── content/          # Generated .mdx pages
 └── navigation.json  # Generated groups and page links
 ```
 
 Tracked content symlinks expose each product's generated content to Astro. Each
 `externalDocs: <product-id>` entry in `navigation.yml` expands that product's `navigation.json`;
 page lists do not need a second manually maintained copy. Static aliases serve the Box
-quickstart at `/docs/user-guide/box/` and Decider's overview at
-`/docs/labs/strands-decider/`.
+quickstart at `/docs/user-guide/box/`, Stash's overview at `/docs/user-guide/stash/`, and
+Decider's overview at `/docs/labs/strands-decider/`.
 
 The generator:
 
@@ -218,19 +264,20 @@ The generator:
 - rewrites links to other published manifest pages as page-relative site routes so they work
   under production and preview base paths;
 - rewrites other relative links and same-repository `blob`, `tree`, and raw `main` URLs to the
-  pinned commit while keeping GitHub edit URLs on the configured editable ref;
+  resolved build commit while keeping GitHub edit URLs on the configured editable ref;
 - treats unsupported `dw` and `cedar` code fences as plain text;
-- rejects unsafe paths, source symlinks, frontmatter, MDX-style components, executable
-  snippet includes, and unsafe raw HTML.
+- passes JSX elements through to the `.mdx` output so Astro resolves them via
+  auto-import, subject to the MDX safety rules above (no `import`/`export`, no
+  bare `{expression}`, no spread or expression-valued attributes);
+- rejects unsafe paths, source symlinks, frontmatter, executable snippet
+  includes, and anything the MDX validator blocks.
 
 #### Adding a product
 
 The importer core is reusable, but each product still requires explicit site wiring:
 
 1. Add the repository, tracked ref, manifest, route prefix, navigation label, and publication
-   status to
-   `external-docs.config.json`, plus its initial immutable revision to
-   `external-docs.lock.json`.
+   status to `external-docs.config.json`.
 2. Keep source files under `docs/`. The manifest page list explicitly selects which files the
    site publishes.
 3. Add a content symlink for the generated product directory and include its Markdown path in
@@ -245,11 +292,47 @@ machine-readable documentation endpoints also omit them until the site's publica
 changes to `stable`. Once stable, every page is included automatically.
 
 Build and development scripts generate external docs before Astro starts. To preview changes
-from a local product checkout instead of the lock, set its source environment variable:
+from a local product checkout instead of the configured remote ref, set its source environment
+variable:
 
 ```bash
-EXTERNAL_DOCS_STRANDS_BOX_SOURCE=/path/to/box npm run dev
+EXTERNAL_DOCS_STRANDS_BOX_SOURCE=/path/to/box \
+EXTERNAL_DOCS_STRANDS_DECIDER_SOURCE=/path/to/decider \
+EXTERNAL_DOCS_STRANDS_STASH_SOURCE=/path/to/stash \
+npm run dev
 ```
+
+Remote generation replaces each cached checkout and requires network access. Set a local source
+for every configured product, as above, to start the development server offline.
+
+### 8. Image Zoom (`starlight-image-zoom`)
+
+**What it does:** The [starlight-image-zoom](https://github.com/HiDeoo/starlight-image-zoom) Starlight plugin wraps every Markdown image in a zoom control, so readers can click a shrunk screenshot to see it at full size. Add `data-zoom-off` to an `<img>` to opt out; images inside links are never zoomable.
+
+**Site wiring:** The plugin normally installs its own `MarkdownContent` override, but it skips that when one already exists. Our `src/components/overrides/MarkdownContent.astro` therefore renders the plugin's `<ImageZoom />` element itself. The plugin also adds `rehype-raw` to the Markdown pipeline so it can see images written as raw HTML.
+
+**Limits:** It only wraps `<img>` and `<picture>` in Markdown. `<Diagram>` SVGs are inlined by a component and aren't zoomable.
+
+### 9. Docs Layout (`src/styles/custom.css`)
+
+**What it does:** Sets the docs text column to `--sl-content-width: 55rem` and, at 72rem and up on every page with both sidebars, gives the TOC a fixed column of `--sl-sidebar-width` (300px), matching the left sidebar, with the text centred between the two (`.right-sidebar-container` and `.main-pane` rules).
+
+**Why:** Starlight gives the TOC a column of the TOC width plus half the spare width and pushes the text against it, so on wide screens the text sits off centre with the spare space on its left. Centring the text balances the page, and gives wide tables and images equal room on both sides.
+
+**What readers see:** Below about 1480px there is no spare width, so the layout looks the same as Starlight's. Above that, the TOC stays pinned to the window's right edge, so it sits further from the text as the screen grows: about 220px away at 1920px and about 540px at 2560px, where Starlight keeps it 24px away.
+
+### 10. Wide Tables and Images (`src/styles/custom.css`)
+
+**What it does:** On large screens, a top-level table that doesn't fit the text column, or a Markdown image wider than it, grows into the spare room on both sides of the text, staying centred on it, up to `--wide-max` (72rem). Anything that fits keeps its normal width and position. Authors mark nothing, so imported product docs get it too. A component can opt in to the full wide width from its own styles with `--wide-grow` and `cqw`, as `FoundationComparison.astro` does, since the comparison wraps heavily at column width.
+
+**Why:** Tables with long cells wrap into tall rows at column width, and large screenshots are shrunk. A page-wide content width would make every paragraph harder to read, so only tables and images grow; prose and code blocks keep the column width.
+
+**How the width is worked out:** Only pages with the left sidebar get wider elements, and only at 72rem and up. Each side has `(100vw - sidebar - TOC - column) / 2 - panel padding` of room with a TOC (the text is centred between the sidebar and the TOC, see [Docs Layout](#9-docs-layout-srcstylescustomcss)), or `(100vw - sidebar - column) / 2 - panel padding` without one. With a 55rem column there is no room up to about 1536px screens; at 1728px each side gains 100px, and the 136px-per-side cap is reached at about 1850px.
+
+- **Tables** get `width: max-content` with `min-width: 100%` and the cap as `max-width`, so a table grows only as far as its unwrapped cells need, and a table too wide even at the cap still scrolls inside itself.
+- **Images** get the cap as `max-width`, so only an image wider than the column grows.
+- **Centring:** `.sl-markdown-content` is an inline-size container (which stops its first child's top margin collapsing through it, so that margin is set to 0), and each element is moved by `translateX(min(0px, 50cqw - 50%))`. That is 0 for an element no wider than the column and half its overhang for a wider one.
+- Only direct children of `.sl-markdown-content` widen. Inside an aside or a `<TabItem>` they stay at the width of their box. The block stops one 1.5rem panel padding short of the TOC, the sidebar or the window edge, which also absorbs the up to ~8px a classic scrollbar adds to `100vw`.
 
 ## Configuration (`astro.config.mjs`)
 
@@ -309,23 +392,44 @@ The documentation extends Starlight's default schema with custom fields that aut
 
 ### `externalDocs`
 
-Generated external pages record their product, repository, tracked ref, immutable revision,
+Generated external pages record their product, repository, tracked ref, resolved revision,
 and source file. Authors do not set this field by hand. The verified site publication status is
 recorded in the generated frontmatter: `preview` renders the upstream caution, while `stable`
 keeps the provenance without the caution.
 
 ### `languages`
 
-Indicates a feature is only available in specific SDK languages.
+Declares an explicit subset of SDK languages documented on a page. Omission
+means the page covers Python, TypeScript, and Rust.
 
 ```yaml
 ---
 title: My Feature
-languages: Python
+languages: [Python, TypeScript]
 ---
 ```
 
-Renders a note aside: "This provider is only supported in {languages}."
+Use this field for a documentation gap, not for an unavailable feature. The
+site preserves the reader's selected language and shows the gap only when that
+language is selected. The unavailable state replaces the page body and table
+of contents so another SDK's examples are never shown under that selection.
+
+### `unsupportedLanguages`
+
+Declares SDKs that do not implement the documented feature.
+
+```yaml
+---
+title: My Feature
+unsupportedLanguages: Rust
+---
+```
+
+An omitted `languages` field still covers every default language except those
+listed in `unsupportedLanguages`. The site preserves the reader's selected
+language and shows the unavailable state only for that language. The other
+SDKs' page body and table of contents remain hidden until the reader selects an
+available language.
 
 ### `community`
 
@@ -387,6 +491,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 <Tabs>
   <TabItem label="Python">Python code here</TabItem>
   <TabItem label="TypeScript">TypeScript code here</TabItem>
+  <TabItem label="Rust">Rust code here</TabItem>
 </Tabs>
 ```
 
@@ -401,6 +506,7 @@ We use [astro-auto-import](https://github.com/delucis/astro-auto-import) to make
 <Tabs>
   <Tab label="Python">pip install strands</Tab>
   <Tab label="TypeScript">npm install @strands-agents/sdk</Tab>
+  <Tab label="Rust">cargo add strands</Tab>
 </Tabs>
 ```
 
@@ -416,20 +522,21 @@ A wrapper around Starlight's `Tabs` that auto-generates a `syncKey` from tab lab
 
 ### `Syntax`
 
-Inline component for language-specific identifiers in prose. Renders the Python or TypeScript variant based on the global language toggle, avoiding the `"python_name (Python) or tsName (TypeScript)"` pattern. Auto-imported.
+Inline component for language-specific identifiers in prose. Renders the selected SDK variant based on the global language toggle, avoiding the `"python_name (Python) or tsName (TypeScript)"` pattern. Auto-imported.
 
 ```mdx
-Pass <Syntax py="context_manager" ts="contextManager" /> to configure...
+Pass <Syntax py="context_manager" ts="contextManager" rs="context_manager" /> to configure...
 ```
 
 Props:
 - `py` (required): Python syntax variant
 - `ts` (required): TypeScript syntax variant
+- `rs` (optional): Rust syntax variant; include it on shared three-language pages
 - `plain` (default: `false`): Renders as plain text instead of `<code>`.
 
 The component reads the same `localStorage` key as the language toggle and swaps live without page reload.
 
-**When to use:** Any time a single identifier, method name, or parameter differs between Python and TypeScript and you're writing shared prose (not inside a `<Tab>` section).
+**When to use:** Any time a single identifier, method name, or parameter differs between SDKs and you're writing shared prose (not inside a `<Tab>` section).
 
 **When NOT to use:** For code blocks (use `<Tabs>`), for conceptual differences between SDKs that aren't simple name swaps, or for content that only applies to one language.
 
@@ -442,10 +549,12 @@ Replaces the default anchor element to enable MkDocs-style relative linking. Res
 These override default Starlight components:
 
 - **`Head.astro`**: Adds Mermaid diagram support, loads `SiteScripts` (Shortbread + WebSDK), and emits the page JSON-LD `@graph` built by `src/util/structured-data.ts`. Non-docs pages add their own nodes (blog post, changelog release, integrations list, sample guide) by setting `Astro.locals.structuredData` in frontmatter.
+- **`EditLink.astro`**: Renders nothing, so Starlight's footer has no "Edit page" link; the edit link is in `PageActions` beside the title.
 - **`Header.astro`**: Custom header with navigation tabs and theme-aware logos (see [Header Navigation](#header-navigation) below).
 - **`Hero.astro`**: Suppresses the Starlight hero on `/blog/` paths. Blog pages pass a dummy `hero: { actions: [] }` to collapse Starlight's two-panel layout, and this override ensures that dummy hero has no visual output.
 - **`MarkdownContent.astro`**: Injects the custom frontmatter banners (experimental, external preview, community, languages) at the top of page content.
 - **`PageFrame.astro`**: Extends Starlight's default `PageFrame` to add a full-width site footer containing the `Copyright` component. The footer spans the content area (respecting sidebar offset) with `--sl-color-bg-nav` background to match the header.
+- **`PageTitle.astro`**: Renders the H1 (or the product hub hero) with `PageActions` beside it: small "View as Markdown" and "Edit on GitHub" links that sit next to the title when it fits and wrap below it otherwise. The Markdown link shows only on pages with an `/index.md` twin, decided by `src/util/markdown-twin.ts`, which `Head.astro` also uses for its `rel="alternate"` link.
 - **`Sidebar.astro`** and **`SidebarSublist.astro`**: Custom sidebar navigation that mimics MkDocs Material theme's `navigation.sections` behavior.
 
 #### Sidebar Navigation Style
@@ -713,6 +822,54 @@ extend: z.object({
 
 This allows the content collection to validate and expose the category for sidebar generation.
 
+## Rust API Reference
+
+The Rust API route (`src/content/docs/api/rust/index.mdx`) is a Starlight landing
+page for rustdoc HTML generated from the workspace crates. The generated pages
+are hosted on the same domain under `/docs/api/rust/reference/`, so guide links
+stay valid before the crates are published.
+
+### Generation Script (`scripts/api-generation-rust.ts`)
+
+Run the generator with:
+
+```bash
+npm run sdk:generate:rs
+```
+
+The script runs:
+
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc \
+  --workspace \
+  --all-features \
+  --no-deps
+```
+
+It uses the site-local `.build/rustdoc-target/` Cargo target directory and
+copies the resulting rustdoc tree to
+`public/docs/api/rust/reference/`. This includes the `strands`,
+`strands-macros`, and `strands-harness` crate pages plus rustdoc's shared
+search, source, and static assets. The generated public directory is ignored
+by Git and copied into `dist` as regular files, which keeps preview uploads
+independent of symlink handling.
+
+Rustdoc keeps its own navigation and search rather than joining the Starlight
+content collection or dynamic sidebar. Links from MDX use the
+`@api/rust/<rustdoc-path>` shorthand, which resolves to the embedded reference
+and remains base-path aware in previews. The generator and
+`test/rust-api-links.test.ts` validate every shorthand target and anchor
+against the generated rustdoc tree. The general Astro broken-link checker
+skips pages inside the generated reference because `cargo doc --no-deps`
+intentionally leaves dependency links external; the Rust-specific validator
+still checks every site-authored entry point.
+
+The Vite setup plugin generates missing Python and TypeScript references
+independently. When the Rust reference is missing, it generates rustdoc only if
+`cargo` is available; otherwise a normal local build continues with a warning.
+`npm run build:all` and CI generate all three references and fail if any
+generator is unavailable.
+
 
 ## Custom Landing Page
 
@@ -915,6 +1072,7 @@ Our implementation renders documentation through Astro's container API, applies 
 - `/{slug}/index.md` - Any doc page in raw markdown format
 - `/examples/{sample}/index.md` - Any generated sample guide in raw markdown format
 - `/integrations.json` - Integrations catalog feed built from the `catalog` collection, described by `/integrations.schema.json`
+- `/openapi.json` - OpenAPI 3.1 description of the public website data feeds
 
 ### Implementation Files
 
@@ -925,6 +1083,7 @@ Our implementation renders documentation through Astro's container API, applies 
 | `src/pages/[...slug]/index.md.ts` | Dynamic endpoint for individual pages |
 | `src/pages/examples/[...sample]/index.md.ts` | Dynamic endpoint for generated sample guides |
 | `src/pages/integrations.json.ts`, `src/pages/integrations.schema.json.ts` | Integrations feed and its JSON Schema (`src/util/catalog-feed.ts`) |
+| `src/pages/openapi.json.ts`, `src/util/openapi.ts` | OpenAPI document for the public integrations feed |
 | `src/util/render-to-markdown.ts` | Renders MDX entries via AstroContainer |
 | `src/util/html-to-markdown.ts` | HTML→Markdown conversion with custom rules |
 
@@ -956,7 +1115,7 @@ SITE_DOMAIN=https://strandsagents.com npm run build
 
 Without `SITE_DOMAIN`, links remain relative (e.g. `/user-guide/quickstart/`). With it set, they become absolute (e.g. `https://strandsagents.com/user-guide/quickstart/`).
 
-`SITE_DOMAIN` also sets Astro's `site`, which canonical URLs and every `og:image` and `twitter:image` use. It defaults to `https://strandsagents.com`, so a preview build sets it to the preview's own origin to make share images resolve there.
+`SITE_DOMAIN` also sets Astro's `site`, the origin for canonical URLs and share images. It defaults to `https://strandsagents.com`. PR previews build under `/pr-cms-<number>/`. After redirects are generated, the `preview-indexing` integration adds `noindex` to preview HTML and points local canonical links to their production paths. External canonical links retain their destination.
 
 ## Blog
 
@@ -1011,7 +1170,12 @@ Helper functions used across all blog pages:
 | `tagToSlug(tag)` / `slugToTag(slug)` | Bidirectional tag↔URL conversion |
 | `formatDate(date)` | Human-readable date (e.g., "February 20, 2026") |
 
-### Homepage Banner
+### Announcement Banner
+
+The announcement banner renders above the navigation on every page and scrolls away with the page. The homepage and
+product landing pages render it at the top of `<body>`. Every other page gets it from the `PageFrame` override, which
+publishes the banner's visible height as `--announcement-offset`. `--sl-nav-height` includes that offset, so the fixed
+header and everything pinned below it start under the banner.
 
 `AnnouncementBanner.astro` compares the newest published blog post with the newest active entry in
 `src/content/announcements/`. The newer item appears in the banner. A same-day manual announcement wins as an explicit
