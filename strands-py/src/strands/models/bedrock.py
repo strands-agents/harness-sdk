@@ -268,6 +268,36 @@ def _native_output_config(structured_output_model: type[BaseModel]) -> dict[str,
     }
 
 
+def _tool_blocks(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """The tool use and tool result blocks of a Converse conversation."""
+    return [
+        block for message in messages for block in message["content"] if "toolUse" in block or "toolResult" in block
+    ]
+
+
+def _remove_output_tool(request: dict[str, Any], output_tool_name: str) -> None:
+    """Remove the structured output tool from a native output request, which returns the result as text.
+
+    Without the tool, the schema is sent once, and Converse doesn't check it against tool input schema rules such as
+    Claude's limits on property names. The tool stays when the conversation already calls it. When no other tool is
+    left and the conversation holds tool blocks, the no-op tool takes its place, since Converse rejects tool blocks in
+    a request that defines no tools.
+    """
+    tool_config = request.get("toolConfig")
+    if not tool_config:
+        return
+    tool_blocks = _tool_blocks(request["messages"])
+    if any(block.get("toolUse", {}).get("name") == output_tool_name for block in tool_blocks):
+        return
+    tools = [tool for tool in tool_config["tools"] if tool.get("toolSpec", {}).get("name") != output_tool_name]
+    if any("toolSpec" in tool for tool in tools):
+        request["toolConfig"] = {**tool_config, "tools": tools}
+    elif tool_blocks:
+        request["toolConfig"] = {**tool_config, "tools": [{"toolSpec": noop_tool.tool_spec}]}
+    else:
+        del request["toolConfig"]
+
+
 def _is_unsupported_mechanism_error(
     error: ClientError, mechanism: StructuredOutputMechanism, model_id: str, output_model: type[BaseModel]
 ) -> bool:
@@ -398,6 +428,7 @@ class BedrockModel(Model):
     """
 
     _supports_structured_output = True
+    _native_output_allows_tool_calls = True
 
     class BedrockConfig(BaseModelConfig, total=False):
         """Configuration options for Bedrock models.
@@ -1472,6 +1503,7 @@ class BedrockModel(Model):
                 **request.get("outputConfig", {}),
                 **_native_output_config(structured_output_model),
             }
+            _remove_output_tool(variant, structured_output_model.__name__)
         return variant
 
     @staticmethod

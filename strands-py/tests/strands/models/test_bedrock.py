@@ -2680,7 +2680,7 @@ def _validation_error(message):
 
 def _mechanism(request):
     """The structured output mechanism a sent Converse request uses."""
-    if "tool" in request["toolConfig"]["toolChoice"]:
+    if "tool" in request.get("toolConfig", {}).get("toolChoice", {}):
         return "forced"
     return "native" if "outputConfig" in request else "auto"
 
@@ -2735,7 +2735,9 @@ async def test_stream_structured_output_starts_at_native_when_the_model_info_for
     )
 
     native_output_client.converse_stream.assert_called_once()
-    assert _mechanism(native_output_client.converse_stream.call_args.kwargs) == "native"
+    request = native_output_client.converse_stream.call_args.kwargs
+    assert _mechanism(request) == "native"
+    assert "toolConfig" not in request
 
 
 @pytest.mark.asyncio
@@ -2864,11 +2866,13 @@ async def test_stream_structured_output_separates_tool_result_turns(
 )
 @pytest.mark.parametrize("mechanism", ["native", "auto"])
 def test_structured_output_request_rebuilds_request_fields_for_auto_tool_choice(
-    bedrock_client, messages, test_output_model_cls, config, exp_request_fields, mechanism
+    bedrock_client, messages, test_output_model_cls, tool_spec, config, exp_request_fields, mechanism
 ):
     model = BedrockModel(model_id="m1", **config)
-    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
-    forced_request = model.format_request(messages, [tool_spec], tool_choice={"tool": {"name": tool_spec["name"]}})
+    output_tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+    forced_request = model.format_request(
+        messages, [tool_spec, output_tool_spec], tool_choice={"tool": {"name": output_tool_spec["name"]}}
+    )
 
     tru_request = model._structured_output_request(forced_request, mechanism, test_output_model_cls)
 
@@ -2898,6 +2902,45 @@ def test_structured_output_request_native_keeps_output_config(bedrock_client, me
     }
     assert tru_output_config == exp_output_config
     assert tru_schema == exp_schema
+
+
+@pytest.mark.parametrize(
+    ("with_other_tool", "history_tool_name", "exp_tool_names"),
+    [
+        (False, None, None),
+        (True, None, ["name"]),
+        (True, "TestOutputModel", ["name", "TestOutputModel"]),
+        (False, "name", ["noop"]),
+    ],
+    ids=["only_output_tool", "other_tool", "history_calls_output_tool", "history_holds_tool_blocks"],
+)
+def test_structured_output_request_native_removes_the_output_tool(
+    bedrock_client, messages, test_output_model_cls, tool_spec, with_other_tool, history_tool_name, exp_tool_names
+):
+    model = BedrockModel(model_id="m1")
+    output_tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+    tool_specs = [tool_spec, output_tool_spec] if with_other_tool else [output_tool_spec]
+    if history_tool_name:
+        messages = [
+            *messages,
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": history_tool_name, "input": {}}}],
+            },
+            {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "content": [{"text": "ok"}]}}]},
+        ]
+    forced_request = model.format_request(
+        messages, tool_specs, tool_choice={"tool": {"name": output_tool_spec["name"]}}
+    )
+
+    tru_request = model._structured_output_request(forced_request, "native", test_output_model_cls)
+
+    tru_tool_names = (
+        [tool["toolSpec"]["name"] for tool in tru_request["toolConfig"]["tools"]]
+        if "toolConfig" in tru_request
+        else None
+    )
+    assert tru_tool_names == exp_tool_names
 
 
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="This test requires Python 3.11 or higher (need add_note)")
