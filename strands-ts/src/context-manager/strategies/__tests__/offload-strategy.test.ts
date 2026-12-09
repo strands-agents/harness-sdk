@@ -17,6 +17,7 @@ import type { TruncateConfig } from '../../methods/truncate.js'
 import {
   InjectedBlock,
   Message,
+  ReasoningBlock,
   SummaryBlock,
   TextBlock,
   ToolReferenceBlock,
@@ -1092,6 +1093,24 @@ describe('EmergencyTruncateStrategy', () => {
     }
     expect(messages[1]!.content[0]).toBe(block)
     expect(resultTexts(messages)).toEqual(['result 4', 'result 5', 'result 6', 'result 7'])
+  })
+
+  it('keeps reasoning first when the summary moves', async () => {
+    // Anthropic requires reasoning to open the last assistant message, so a placeholder goes after it.
+    const reasoning = new ReasoningBlock({ text: 'think', signature: 'sig' })
+    const block = summary(false)
+    const [use0, result0] = toolCall('read', 'tu-0', 'result 0')
+    const [use1, result1] = toolCall('read', 'tu-1', 'r')
+    const messages = [
+      text('user', 'task'),
+      use0.with({ content: [reasoning, block, ...use0.content] }),
+      result0,
+      use1.with({ content: [reasoning, ...use1.content] }),
+      result1,
+    ]
+    expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
+    expect(messages[1]!.content.slice(0, 2)).toEqual([reasoning, block])
+    expect(resultTexts(messages)).toEqual(['r'])
   })
 
   it('drops a summarized block', async () => {

@@ -14,6 +14,7 @@ import { ModelProxy } from '../../../models/model-proxy.js'
 import {
   InjectedBlock,
   Message,
+  ReasoningBlock,
   SummaryBlock,
   TextBlock,
   type OffloadMethod,
@@ -374,11 +375,25 @@ function isSummary(block: ContentBlock): boolean {
   )
 }
 
-/** Puts `blocks` first in message 1, as a provider's summary must be, or in a new assistant message there. */
+/**
+ * Puts `blocks` at the start of message 1, or in a new assistant message there.
+ *
+ * A provider's summary goes first, as it must; a placeholder goes after any leading reasoning, which Anthropic
+ * requires to open the last assistant message.
+ */
 function prependToHead(messages: Message[], blocks: ContentBlock[]): void {
   const head = messages[1]!
-  if (head.role === 'assistant') messages[1] = head.with({ content: [...blocks, ...head.content] })
-  else messages.splice(1, 0, new Message({ role: 'assistant', content: blocks }))
+  if (head.role !== 'assistant') {
+    messages.splice(1, 0, new Message({ role: 'assistant', content: blocks }))
+    return
+  }
+  const lead = head.content.findIndex((block) => !(block instanceof ReasoningBlock))
+  const end = lead === -1 ? head.content.length : lead
+  const provided = blocks.filter((block) => block instanceof SummaryBlock)
+  const placeholders = blocks.filter((block) => !(block instanceof SummaryBlock))
+  messages[1] = head.with({
+    content: [...provided, ...head.content.slice(0, end), ...placeholders, ...head.content.slice(end)],
+  })
 }
 
 /**

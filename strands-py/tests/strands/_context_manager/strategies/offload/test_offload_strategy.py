@@ -844,6 +844,20 @@ class TestEmergencyTruncate:
         assert _result_texts(messages) == ["result 4", "result 5", "result 6", "result 7"]
 
     @pytest.mark.asyncio
+    async def test_keeps_reasoning_first_when_the_summary_moves(self):
+        """Anthropic requires reasoning to open the last assistant message, so a placeholder goes after it."""
+        reasoning = ContentBlock(reasoningContent={"reasoningText": {"text": "think", "signature": "sig"}})
+        summary = self._summary(False)
+        messages = [_text("user", "task"), *_tool_call("read", "tu-0", "result 0"), *_tool_call("read", "tu-1", "r")]
+        messages[1]["content"][:0] = [reasoning, summary]
+        messages[3]["content"].insert(0, reasoning)
+
+        assert await EmergencyTruncateStrategy().apply(_context(messages, 1.1, True)) is True
+
+        assert messages[1]["content"][:2] == [reasoning, summary]
+        assert _result_texts(messages) == ["r"]
+
+    @pytest.mark.asyncio
     async def test_drops_a_summarized_block(self):
         """A block-level summary stands for that block only, so it goes with its message like any other content."""
         block_summary = offload_placeholder("summarize", format_summarized("tool result", 900, "facts"), None, 900)

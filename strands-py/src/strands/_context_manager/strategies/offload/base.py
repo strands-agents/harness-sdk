@@ -458,13 +458,21 @@ def _is_summary(block: ContentBlock) -> bool:
 
 
 def _prepend_to_head(messages: Messages, blocks: list[ContentBlock]) -> None:
-    """Put ``blocks`` first in message 1, as a provider's summary must be, or in a new assistant message there."""
-    if messages[1]["role"] == "assistant":
-        carrier = messages[1].copy()
-        carrier["content"] = [*blocks, *carrier["content"]]
-        messages[1] = carrier
-    else:
+    """Put ``blocks`` at the start of message 1, or in a new assistant message there.
+
+    A provider's summary goes first, as it must; a placeholder goes after any leading reasoning, which Anthropic
+    requires to open the last assistant message.
+    """
+    if messages[1]["role"] != "assistant":
         messages.insert(1, new_message("assistant", blocks))
+        return
+    content = messages[1]["content"]
+    lead = next((index for index, block in enumerate(content) if "reasoningContent" not in block), len(content))
+    provided = [block for block in blocks if "summary" in block]
+    placeholders = [block for block in blocks if "summary" not in block]
+    carrier = messages[1].copy()
+    carrier["content"] = [*provided, *content[:lead], *placeholders, *content[lead:]]
+    messages[1] = carrier
 
 
 def _pinned_ids(messages: Messages) -> set[int]:
