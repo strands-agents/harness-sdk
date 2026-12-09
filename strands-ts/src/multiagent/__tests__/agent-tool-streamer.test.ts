@@ -168,6 +168,18 @@ describe('AgentToolStreamer', () => {
     expect(Object.keys(parentState.context[TURNS_KEY] as object)).toEqual(['t'])
   })
 
+  it('stores the child turn under a toolUseId that is a built-in property name', async () => {
+    const child = new Agent({ model: new MockMessageModel(), printer: false })
+    const parentState = new InterruptState()
+    parentState.context[TURNS_KEY] = { other: {} }
+    const tool = new AgentToolStreamer({ interruptState: parentState, toolUseId: '__proto__', namespace: 'test' })
+    const result = agentResult('interrupt', [new Interrupt({ id: 'approval', name: 'confirm' })])
+
+    await collectGenerator(tool.stream(AGENT_ADAPTER, child, events(result)))
+
+    expect(Object.keys(parentState.context[TURNS_KEY] as object)).toEqual(['other', '__proto__'])
+  })
+
   it('sets an error when the child does not produce a result', async () => {
     const tool = streamer()
 

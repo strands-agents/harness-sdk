@@ -1528,7 +1528,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     continuationEvent?: AfterInvocationEvent
   ): AsyncGenerator<AgentStreamEvent, AgentResult, undefined> {
     // Snapshot so a gate that re-reads its response after next() still resolves even if a tool cycle called deactivate().
-    const interruptsSnapshot = { ...this._interruptState.interrupts }
+    const interruptsSnapshot = Object.assign(Object.create(null), this._interruptState.interrupts)
     const context: AgentStreamContext = {
       agent: this,
       args,

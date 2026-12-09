@@ -218,6 +218,28 @@ describe('InterruptState', () => {
         state.resume([new InterruptResponseContent({ interruptId: 'unknown', response: 'yes' })])
       }).toThrow('interrupt_id=<unknown> | no interrupt found')
     })
+
+    it.each(['__proto__', 'constructor', 'toString'])('throws for built-in property name %s as interrupt ID', (id) => {
+      const state = new InterruptState()
+      state.getOrCreateInterrupt('int-1', 'test')
+      state.activate()
+
+      expect(() => {
+        state.resume([new InterruptResponseContent({ interruptId: id, response: 'yes' })])
+      }).toThrow(`interrupt_id=<${id}> | no interrupt found`)
+      expect(Object.prototype).not.toHaveProperty('response')
+    })
+
+    it.each(['__proto__', 'constructor', 'toString'])('resumes an interrupt whose ID is %s', (id) => {
+      const state = new InterruptState()
+      state.getOrCreateInterrupt(id, 'test')
+      state.activate()
+
+      state.resume([new InterruptResponseContent({ interruptId: id, response: 'yes' })])
+
+      expect(state.getInterruptsList()).toStrictEqual([expect.objectContaining({ id, response: 'yes' })])
+      expect(Object.prototype).not.toHaveProperty('response')
+    })
   })
 
   describe('serialization', () => {
@@ -231,6 +253,17 @@ describe('InterruptState', () => {
       const deserialized = InterruptState.fromJSON(JSON.parse(serialized))
 
       expect(deserialized.toJSON()).toStrictEqual(original.toJSON())
+    })
+
+    it('round-trips interrupts whose IDs are built-in property names', () => {
+      const original = new InterruptState()
+      for (const id of ['__proto__', 'constructor', 'toString']) original.getOrCreateInterrupt(id, 'test')
+      original.activate()
+
+      const deserialized = InterruptState.fromJSON(JSON.parse(JSON.stringify(original)))
+
+      expect(deserialized.getInterruptsList().map((i) => i.id)).toStrictEqual(['__proto__', 'constructor', 'toString'])
+      expect(JSON.stringify(deserialized)).toBe(JSON.stringify(original))
     })
 
     it('round-trips pendingToolExecution through JSON', () => {
@@ -416,6 +449,18 @@ describe('interruptFromAgent', () => {
   function createMockAgent(state: InterruptState) {
     return { _interruptState: state } as unknown as import('../types/agent.js').LocalAgent
   }
+
+  it('still interrupts when Object.prototype carries an inherited response', () => {
+    const state = new InterruptState()
+    const agent = createMockAgent(state)
+    Object.defineProperty(Object.prototype, 'response', { value: 'polluted', configurable: true })
+    try {
+      expect(() => interruptFromAgent(agent, 'test-id', { name: 'confirm' }, 'tool')).toThrow(InterruptError)
+      expect(state.interrupts['test-id']!.response).toBeUndefined()
+    } finally {
+      delete (Object.prototype as { response?: unknown }).response
+    }
+  })
 
   it('returns preemptive response immediately without throwing', () => {
     const state = new InterruptState()
