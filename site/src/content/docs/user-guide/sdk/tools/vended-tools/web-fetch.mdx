@@ -63,27 +63,6 @@ agent (a sandbox, microVM, or network policy) where it can be enforced
 consistently across all tools, including `shell`.
 :::
 
-### Private addresses
-
-By default, web fetch fetches any host, including loopback, link-local, and
-private addresses, so it works with local dev servers and internal services.
-In Python and TypeScript, pass
-<Syntax py="allow_private_addresses=False" ts="allowPrivateAddresses: false" />
-to the factory to refuse a URL whose host is, or resolves to, one of those
-addresses, and to check every redirect the same way.
-
-Refuse them for agents that handle untrusted input (web pages, documents, user
-messages) or run in production, where a URL chosen by the model could
-otherwise reach a cloud metadata endpoint or an internal service.
-
-- The host is resolved in the agent's process, so a host that process cannot
-  resolve is refused too. If a proxy or custom transport resolves names for
-  you, keep private addresses allowed and enforce egress there.
-- In TypeScript the check needs Node.js; on other runtimes every URL is refused.
-- The check catches mistakes and simple attacks; it is not egress control. A
-  hostname whose DNS answer changes between the check and the connection (DNS
-  rebinding) still gets through.
-
 **Example:**
 
 <Tabs>
@@ -166,5 +145,26 @@ Reading the full page as markdown with tighter response limits:
 
 </Tab>
 </Tabs>
+
+### Private addresses
+
+By default, web fetch fetches any host, including loopback, link-local, and
+private addresses, so it works with local dev servers and internal services.
+In Python and TypeScript, pass `allow_private_addresses=False` /
+`allowPrivateAddresses: false` to the factory to refuse a URL whose host is,
+or resolves to, one of those addresses, and to check every redirect the same
+way.
+
+Refuse them for agents that handle untrusted input (web pages, documents, user
+messages) or run in production, where a URL chosen by the model could
+otherwise reach a cloud metadata endpoint or an internal service.
+
+- The host is resolved in the agent's process, so a host that process cannot
+  resolve is refused too. If a proxy or custom transport resolves names for
+  you, keep private addresses allowed and enforce egress there.
+- In TypeScript the check needs Node.js; on other runtimes every URL is refused.
+- The check catches mistakes and simple attacks; it is not egress control. A
+  hostname whose DNS answer changes between the check and the connection (DNS
+  rebinding) still gets through.
 
 📖 [Full API Reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/web-fetch/README.md)

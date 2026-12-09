@@ -377,10 +377,10 @@ describe('webFetch tool', () => {
       expect(globalThis.fetch).not.toHaveBeenCalled()
     })
 
-    it('keeps the check for a truthy allowPrivateAddresses that is not true', async () => {
+    it.each(['false', null])('keeps the check for allowPrivateAddresses %o', async (value) => {
       mockFetch('secret')
       vi.mocked(isPublicHost).mockResolvedValueOnce(false)
-      const tool = makeWebFetch({ mode: 'markdown', allowPrivateAddresses: 'false' as never })
+      const tool = makeWebFetch({ mode: 'markdown', allowPrivateAddresses: value as never })
 
       await expect(tool.invoke({ url: 'http://127.0.0.1:8080/' })).rejects.toThrow(/fetch refused/)
       expect(globalThis.fetch).not.toHaveBeenCalled()

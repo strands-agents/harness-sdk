@@ -46,8 +46,8 @@ const webFetchAgenticInputSchema = z.object({
  */
 export function makeWebFetch(options: MakeWebFetchOptions = {}): ReturnType<typeof tool> {
   const { mode = 'agentic', model: analystModel } = options
-  // Any value other than `true` (or omitted) turns the check on, so a string from untyped config fails safe.
-  const allowPrivateAddresses = (options.allowPrivateAddresses ?? true) === true
+  // Any value other than `true` or `undefined` turns the check on, so untyped config fails safe.
+  const allowPrivateAddresses = options.allowPrivateAddresses === undefined || options.allowPrivateAddresses === true
   const maxBytes = options.maxBytes ?? DEFAULT_MAX_BYTES
   const maxContentChars = options.maxContentChars ?? DEFAULT_MAX_CONTENT_CHARS
   if (!Number.isFinite(maxBytes) || maxBytes <= 0) {
