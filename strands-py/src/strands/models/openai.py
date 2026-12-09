@@ -30,7 +30,6 @@ from ._model_info import SERVER_SIDE_SUMMARY_OFF, ChatCompletionsTools, ModelInf
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args
 from ._openai_cache import apply_cache_config
 from ._openai_errors import classify_openai_error
-from ._openai_formatting import format_document_filename
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
 from .model import BaseModelConfig, CacheConfig, Model
 
@@ -47,6 +46,24 @@ class Client(Protocol):
     def chat(self) -> Any:
         """Chat completions interface."""
         ...
+
+
+# DocumentFormat plus json and xml (TypeScript SDK document formats) and pptx, which Mantle accepts.
+_DOCUMENT_EXTENSIONS = frozenset(
+    {"pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml", "pptx"}
+)
+
+
+def _format_document_filename(name: str, document_format: str) -> str:
+    """Append the format as an extension unless the name already has a document extension.
+
+    OpenAI-compatible endpoints such as Bedrock Mantle reject a ``filename`` without one. A name with any extension
+    is also kept when ``document_format`` is not a known document format (e.g. an A2A fallback like ``x-python``).
+    """
+    _, dot, ext = name.rpartition(".")
+    if dot and ext and (ext.lower() in _DOCUMENT_EXTENSIONS or document_format not in _DOCUMENT_EXTENSIONS):
+        return name
+    return f"{name}.{document_format}"
 
 
 # The OpenAI API and Bedrock Mantle, where the tool limits in the shared model info were measured.
@@ -236,7 +253,7 @@ class OpenAIModel(Model):
             return {
                 "file": {
                     "file_data": f"data:{mime_type};base64,{file_data}",
-                    "filename": format_document_filename(content["document"]["name"], content["document"]["format"]),
+                    "filename": _format_document_filename(content["document"]["name"], content["document"]["format"]),
                 },
                 "type": "file",
             }
