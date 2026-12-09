@@ -169,7 +169,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ### 1. Environment Setup
 #### Prerequisites
 
-- Python 3.10+
+- Python 3.11+
 - Node.js 22+, npm
 - Rust 1.96+ for validating Rust documentation snippets and generating the
   embedded API reference

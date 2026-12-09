@@ -4,8 +4,8 @@ from __future__ import annotations
 
 import weakref
 from collections.abc import Callable
+from datetime import UTC
 from datetime import datetime as dt
-from datetime import timezone
 from typing import TYPE_CHECKING, Any
 
 import cedarpy
@@ -190,7 +190,7 @@ class CedarAuthorization(InterventionHandler):
             "input": tool_input,
             "session": {
                 **enricher_fields,
-                "hour_utc": dt.now(timezone.utc).hour,
+                "hour_utc": dt.now(UTC).hour,
                 "call_count": call_count,
             },
         }

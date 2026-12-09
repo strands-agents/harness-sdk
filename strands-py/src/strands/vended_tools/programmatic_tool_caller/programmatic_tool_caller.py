@@ -113,7 +113,7 @@ async def _await_bounded(coro: Awaitable[Any], timeout: float | None, cancel_sig
             await task
         if watch is not None and watch in done:
             raise _Cancelled
-        raise asyncio.TimeoutError
+        raise TimeoutError
     finally:
         # asyncio.wait leaves its children running if the wait itself is cancelled; cancel both so an
         # external cancel can't orphan the user coroutine (which could keep issuing tool calls detached).
@@ -238,7 +238,7 @@ def _make_async_tool_function(
         try:
             async with run.semaphore:
                 return await asyncio.wait_for(_execute_tool(tool_context, tool_name, kwargs), tool_timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise RuntimeError(
                 f"Tool '{tool_name}' timed out after {tool_timeout:g} seconds; it may still be running."
             ) from None
@@ -399,7 +399,7 @@ async def _run_code(
         await _await_bounded(_run_sandboxed(code, external_lookup, output), timeout, tool_context.cancel_signal)
     except _Cancelled:
         return _error_result(output.with_error("Execution cancelled."))
-    except asyncio.TimeoutError:
+    except TimeoutError:
         return _error_result(output.with_error(f"Execution error: timed out after {timeout:g} seconds."))
     except MontySyntaxError as error:
         return _error_result(_cap(f"Syntax error:\n{error.display()}"))

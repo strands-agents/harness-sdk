@@ -21,7 +21,6 @@ from typing_extensions import Unpack, override
 
 from strands.types.media import S3Location, SourceLocation
 
-from .._exception_notes import add_exception_note
 from ..event_loop import streaming
 from ..tools import convert_pydantic_to_tool_spec
 from ..tools._tool_helpers import noop_tool
@@ -2117,15 +2116,14 @@ class BedrockModel(Model):
             region = self.client.meta.region_name
 
             # Aid in debugging by adding more information
-            add_exception_note(e, f"└ Bedrock region: {region}")
-            add_exception_note(e, f"└ Model id: {self.config.get('model_id')}")
+            e.add_note(f"└ Bedrock region: {region}")
+            e.add_note(f"└ Model id: {self.config.get('model_id')}")
 
             if (
                 e.response["Error"]["Code"] == "AccessDeniedException"
                 and "You don't have access to the model" in error_message
             ):
-                add_exception_note(
-                    e,
+                e.add_note(
                     "└ For more information see "
                     "https://strandsagents.com/docs/user-guide/concepts/model-providers/amazon-bedrock/#required-iam-permissions",
                 )
@@ -2134,8 +2132,7 @@ class BedrockModel(Model):
                 e.response["Error"]["Code"] == "ValidationException"
                 and "The provided model identifier is invalid" in error_message
             ):
-                add_exception_note(
-                    e,
+                e.add_note(
                     "└ For more information see "
                     "https://strandsagents.com/docs/user-guide/concepts/model-providers/amazon-bedrock/#model-identifier-is-invalid",
                 )
@@ -2144,8 +2141,7 @@ class BedrockModel(Model):
                 e.response["Error"]["Code"] == "ValidationException"
                 and "with on-demand throughput isn’t supported" in error_message
             ):
-                add_exception_note(
-                    e,
+                e.add_note(
                     "└ For more information see "
                     "https://strandsagents.com/docs/user-guide/concepts/model-providers/amazon-bedrock/#on-demand-throughput-isnt-supported",
                 )

@@ -4,10 +4,8 @@ import json
 import logging
 import os
 import re
-import sys
 import threading
 import time
-import traceback
 import unittest.mock
 import warnings
 from unittest.mock import ANY
@@ -22,7 +20,6 @@ from botocore.serialize import create_serializer
 from botocore.session import Session as BotocoreSession
 
 import strands
-from strands import _exception_notes
 from strands._context_manager.placeholder import offload_placeholder
 from strands.models import BedrockModel, CacheConfig, CacheToolsConfig, ModelCapabilities, ModelInfo, ModelLimits
 from strands.models.bedrock import (
@@ -2900,7 +2897,6 @@ def test_structured_output_request_native_keeps_output_config(bedrock_client, me
     assert tru_schema == exp_schema
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="This test requires Python 3.11 or higher (need add_note)")
 @pytest.mark.asyncio
 async def test_add_note_on_client_error(bedrock_client, model, alist, messages):
     """Test that add_note is called on ClientError with region and model ID information."""
@@ -2915,36 +2911,6 @@ async def test_add_note_on_client_error(bedrock_client, model, alist, messages):
     assert err.value.__notes__ == ["└ Bedrock region: us-west-2", "└ Model id: m1"]
 
 
-@pytest.mark.asyncio
-async def test_add_note_on_client_error_without_add_notes(bedrock_client, model, alist, messages):
-    """Test that when add_note is not used, the region & model are still included in the error output."""
-    with unittest.mock.patch.object(_exception_notes, "supports_add_note", False):
-        # Mock the client error response
-        error_response = {"Error": {"Code": "ValidationException", "Message": "Some error message"}}
-        bedrock_client.converse_stream.side_effect = ClientError(error_response, "ConversationStream")
-
-        # Call the stream method which should catch and add notes to the exception
-        with pytest.raises(ClientError) as err:
-            await alist(model.stream(messages))
-
-    error_str = "".join(traceback.format_exception(err.value))
-    assert "└ Bedrock region: us-west-2" in error_str
-    assert "└ Model id: m1" in error_str
-
-
-@pytest.mark.asyncio
-async def test_no_add_note_when_not_available(bedrock_client, model, alist, messages):
-    """Verify that on any python version (even < 3.11 where add_note is not available, we get the right exception)."""
-    # Mock the client error response
-    error_response = {"Error": {"Code": "ValidationException", "Message": "Some error message"}}
-    bedrock_client.converse_stream.side_effect = ClientError(error_response, "ConversationStream")
-
-    # Call the stream method which should catch and add notes to the exception
-    with pytest.raises(ClientError):
-        await alist(model.stream(messages))
-
-
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="This test requires Python 3.11 or higher (need add_note)")
 @pytest.mark.asyncio
 async def test_add_note_on_access_denied_exception(bedrock_client, model, alist, messages):
     """Test that add_note adds documentation link for AccessDeniedException."""
@@ -2970,7 +2936,6 @@ async def test_add_note_on_access_denied_exception(bedrock_client, model, alist,
     ]
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="This test requires Python 3.11 or higher (need add_note)")
 @pytest.mark.asyncio
 async def test_add_note_on_validation_exception_identifier(bedrock_client, model, alist, messages):
     """Test that add_note adds documentation link for ValidationException about invalid model identifier."""
@@ -2996,7 +2961,6 @@ async def test_add_note_on_validation_exception_identifier(bedrock_client, model
     ]
 
 
-@pytest.mark.skipif(sys.version_info < (3, 11), reason="This test requires Python 3.11 or higher (need add_note)")
 @pytest.mark.asyncio
 async def test_add_note_on_validation_exception_throughput(bedrock_client, model, alist, messages):
     """Test that add_note adds documentation link for ValidationException about on-demand throughput."""

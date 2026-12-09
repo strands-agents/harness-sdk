@@ -10,7 +10,7 @@ import asyncio
 import json
 import re
 import uuid
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Any
 
@@ -38,7 +38,7 @@ def _now() -> str:
     This matches the format JavaScript's ``Date.prototype.toISOString()`` emits, so a record written
     by either SDK carries the same timestamp shape.
     """
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     return f"{now.strftime('%Y-%m-%dT%H:%M:%S')}.{now.microsecond // 1000:03d}Z"
 
 

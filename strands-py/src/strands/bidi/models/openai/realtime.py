@@ -564,7 +564,7 @@ class OpenAIRealtimeModel(BidiModel, AudioCapable):
 
             try:
                 message = await asyncio.wait_for(websocket.recv(), timeout=10)
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 continue
 
             openai_event = json.loads(message)

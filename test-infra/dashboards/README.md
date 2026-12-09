@@ -29,7 +29,7 @@ Top to bottom:
 6. **Merge queue / main only**: the pass rate over every run that was not a pull request (from the `Tests*`
    counters), and the top flaky tests over the nightly run on `main`, one table per matrix leg. Only nightly runs
    publish the per-test `Event` / `Branch` / `Leg` schema, one series per test and leg. Python needs a table per leg
-   because the `all` leg (Python 3.10) skips every bidi test and does not collect the mcp 1.x-only modules.
+   because the `all` leg (Python 3.11) skips every bidi test and does not collect the mcp 1.x-only modules.
 
 ## Publishing (manual, maintainers)
 

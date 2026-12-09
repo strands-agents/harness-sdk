@@ -19,9 +19,7 @@ try:
     from genai_prices import calc_price
     from genai_prices.types import TieredPrices
 except ImportError as error:
-    if sys.version_info < (3, 11):
-        reason = "requires Python 3.11 or later; InvocationContext.usage_by_model works without it"
-    elif isinstance(error, ModuleNotFoundError) and error.name == "genai_prices":
+    if isinstance(error, ModuleNotFoundError) and error.name == "genai_prices":
         reason = "requires the genai-prices package. Install with: pip install 'strands-agents[cost-estimator]'"
     else:
         reason = "supports genai-prices>=0.2.4,<0.3; the installed version is not compatible"

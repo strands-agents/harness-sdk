@@ -213,7 +213,7 @@ class XModel(Model):
 - **Everything after `system_prompt` in a `stream` override is keyword-only — place a bare `*` before `tool_choice`.** Every provider does this; it keeps the orchestrator's keyword call site stable as new options are added.
 - **Never buffer a stream into a list before yielding.** Consume upstream async iterables with `async for` and yield as you go.
 - **Async-first with thin sync facades.** Public APIs come in async form (`invoke_async`, `stream_async`) plus thin sync wrappers (`__call__`, `invoke`) that delegate via `_async.run_async`. Never block the event loop — wrap blocking or third-party-sync calls in `asyncio.to_thread` (see `bedrock.py`).
-- **The floor is Python 3.10.** Do not use `asyncio.TaskGroup` or `asyncio.timeout` (3.11+) without a `sys.version_info` gate and a 3.10 fallback (see `multiagent/swarm.py`); for concurrent work use `asyncio.create_task` and clean up in `finally` with `task.cancel()` then `await asyncio.gather(*tasks, return_exceptions=True)`.
+- **The floor is Python 3.11.** Do not use a stdlib API added after 3.11 without a `sys.version_info` gate and a fallback; for concurrent work use `asyncio.create_task` and clean up in `finally` with `task.cancel()` then `await asyncio.gather(*tasks, return_exceptions=True)`.
 - **Cancellation is cooperative.** Long-running integrations must propagate and observe the agent cancellation signal rather than blocking the event loop. *(The TypeScript SDK uses `AbortSignal` instead — see its AGENTS.md.)*
 
 ## MCP Tasks (Experimental)
@@ -283,7 +283,7 @@ The un-lintable rules an agent most often misses — every one is **enforced by 
 - Use a `Protocol` with `**kwargs` (not `Callable`) for extensible interfaces; compare tools by `tool_name`, not a string literal
 - Name hook events `…Event` with `Before{Action}Event`/`After{Action}Event` pairing (read `docs/HOOKS.md` first)
 - In a `stream` override, put a bare `*` before `tool_choice`; type it `AsyncGenerator[StreamEvent, None]`
-- Wrap blocking/sync work in `asyncio.to_thread`; gate any 3.11+ asyncio API behind `sys.version_info`
+- Wrap blocking/sync work in `asyncio.to_thread`; gate any stdlib API added after 3.11 behind `sys.version_info`
 - Name every variable for its content, even short-lived loop/catch bindings (`event`/`index`/`error`, never `e`/`i`/`x`)
 
 **Don't:**

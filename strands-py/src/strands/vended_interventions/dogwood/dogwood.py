@@ -7,13 +7,13 @@ import logging
 import time
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from decimal import Decimal
 from pathlib import Path
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, NotRequired
 
 from dogwood import DogwoodAuthorizer, DogwoodError, lower, validate
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from ...hooks.events import AfterToolCallEvent, BeforeToolCallEvent
 from ...interventions.actions import Deny, Proceed
@@ -448,7 +448,7 @@ def _as_float(value: DogwoodValue) -> DogwoodValue:
 
 def _cedar_datetime(timestamp: int) -> dict[str, Any]:
     """``timestamp`` as a Cedar ``datetime`` extension value, the JSON escape Dogwood accepts."""
-    moment = datetime.fromtimestamp(timestamp, timezone.utc).strftime("%Y-%m-%dT%H:%M:%SZ")
+    moment = datetime.fromtimestamp(timestamp, UTC).strftime("%Y-%m-%dT%H:%M:%SZ")
     return {"__extn": {"fn": "datetime", "arg": moment}}
 
 

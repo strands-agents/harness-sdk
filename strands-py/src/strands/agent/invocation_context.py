@@ -6,9 +6,7 @@ import inspect
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
-
-from typing_extensions import Required
+from typing import Any, Required
 
 from ..types.agent import _LIMITS_KEYS, Limits
 from ..types.event_loop import StopReason, Usage

@@ -16,7 +16,7 @@ on:
         required: true
         default: 'ALL'
         type: choice
-        options: ['ALL', '3.10', '3.11', '3.12', '3.13']
+        options: ['ALL', '3.11', '3.12', '3.13']
       architecture:
         description: 'Architecture'
         required: true
@@ -55,7 +55,7 @@ jobs:
     runs-on: strands-agents_ubuntu-latest_4-core
     strategy:
       matrix:
-        python-version: ${{ inputs.python_version == 'ALL' && fromJson('["3.10", "3.11", "3.12", "3.13"]') || fromJson(format('["{0}"]', inputs.python_version)) }}
+        python-version: ${{ inputs.python_version == 'ALL' && fromJson('["3.11", "3.12", "3.13"]') || fromJson(format('["{0}"]', inputs.python_version)) }}
         architecture: ${{ inputs.architecture == 'ALL' && fromJson('["x86_64", "aarch64"]') || fromJson(format('["{0}"]', inputs.architecture)) }}
         region: ${{ inputs.region == 'ALL' && fromJson('["us-east-1", "us-east-2", "us-west-1", "us-west-2", "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-west-1", "eu-west-2", "eu-west-3", "eu-north-1", "sa-east-1"]') || fromJson(format('["{0}"]', inputs.region)) }}
 
@@ -109,7 +109,7 @@ jobs:
     runs-on: strands-agents_ubuntu-latest_4-core
     strategy:
       matrix:
-        python-version: ${{ inputs.python_version == 'ALL' && fromJson('["3.10", "3.11", "3.12", "3.13"]') || fromJson(format('["{0}"]', inputs.python_version)) }}
+        python-version: ${{ inputs.python_version == 'ALL' && fromJson('["3.11", "3.12", "3.13"]') || fromJson(format('["{0}"]', inputs.python_version)) }}
         architecture: ${{ inputs.architecture == 'ALL' && fromJson('["x86_64", "aarch64"]') || fromJson(format('["{0}"]', inputs.architecture)) }}
         region: ${{ inputs.region == 'ALL' && fromJson('["us-east-1", "us-east-2", "us-west-1", "us-west-2", "ap-south-1", "ap-northeast-1", "ap-northeast-2", "ap-northeast-3", "ap-southeast-1", "ap-southeast-2", "ca-central-1", "eu-central-1", "eu-west-1", "eu-west-2", "eu-west-3", "eu-north-1", "sa-east-1"]') || fromJson(format('["{0}"]', inputs.region)) }}
 

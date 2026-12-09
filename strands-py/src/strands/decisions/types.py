@@ -4,9 +4,9 @@ See ``team/designs/0020-decision-models.md`` for the design rationale.
 """
 
 from dataclasses import dataclass
-from typing import Literal
+from typing import Literal, NotRequired
 
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from ..types.content import ContentBlock, Messages
 from ..types.event_loop import Usage

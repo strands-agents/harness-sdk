@@ -20,7 +20,7 @@ invoice depends on things the estimate cannot see. See
 
 ## Install
 
-The plugin needs the `cost-estimator` extra and Python 3.11 or later:
+The plugin needs the `cost-estimator` extra:
 
 ```bash
 pip install 'strands-agents[cost-estimator]'
@@ -28,9 +28,6 @@ pip install 'strands-agents[cost-estimator]'
 
 The prices ship inside the genai-prices package, so the plugin makes no network calls. To
 get newer prices, upgrade genai-prices.
-
-On Python 3.10 the plugin is unavailable, because genai-prices needs Python 3.11.
-[`usage_by_model`](#token-usage-per-model) still works there.
 
 ## Read the Estimate from the Stream
 

@@ -156,7 +156,7 @@ Releases within minor versions are additive and maintain backward compatibility.
 Python
 
 Import `deprecated` from `typing_extensions`, not `warnings`. The `warnings` version
-requires Python 3.13, and the SDK supports 3.10 and later; `typing_extensions` is already
+requires Python 3.13, and the SDK supports 3.11 and later; `typing_extensions` is already
 a dependency and backports it.
 
 ```python

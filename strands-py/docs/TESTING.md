@@ -15,7 +15,7 @@ hatch test                           # Run unit tests
 hatch test -c                        # Run with coverage
 hatch test tests/strands/agent/      # Run a specific directory
 hatch run test-integ                 # Run integration tests
-hatch test --all                     # All Python versions (3.10–3.14)
+hatch test --all                     # All Python versions (3.11–3.14)
 ```
 
 ## Test Fixtures Quick Reference

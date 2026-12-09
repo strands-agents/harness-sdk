@@ -12,7 +12,7 @@ The documentation site is built with [Astro](https://astro.build/) and the [Star
 
 ### Prerequisites
 
-- Python 3.10+
+- Python 3.11+
 - Node.js 22+, npm
 - Rust 1.96+ when validating Rust documentation snippets or generating the
   embedded API reference

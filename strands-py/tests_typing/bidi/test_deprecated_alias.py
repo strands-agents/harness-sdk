@@ -1,6 +1,6 @@
 """Typing compatibility for the deprecated bidirectional streaming namespace."""
 
-from typing_extensions import assert_type
+from typing import assert_type
 
 from strands.bidi import BidiAgent as StableBidiAgent
 from strands.bidi.io import AudioIO as StableAudioIO

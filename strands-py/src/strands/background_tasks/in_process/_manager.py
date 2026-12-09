@@ -232,11 +232,11 @@ class InProcessTaskManager:
         operation = asyncio.ensure_future(idle_wait)
         try:
             await asyncio.wait_for(asyncio.shield(operation), timeout=float(timeout))
-        except asyncio.TimeoutError as error:
+        except TimeoutError as error:
             cancel_signal.abort(error)
             try:
                 await operation
-            except asyncio.TimeoutError:
+            except TimeoutError:
                 pass
             raise BackgroundTaskTimeoutError(float(timeout)) from error
 

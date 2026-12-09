@@ -1786,7 +1786,7 @@ class MCPClient(ToolProvider):
                                     session_scope.enter_async_context(tools_changed_subscription(session)),
                                     timeout=self._startup_timeout,
                                 )
-                            except asyncio.TimeoutError as timeout_error:
+                            except TimeoutError as timeout_error:
                                 raise MCPClientInitializationError(
                                     "timed out opening the tools list-changed subscription"
                                 ) from timeout_error
@@ -2665,7 +2665,7 @@ class MCPClient(ToolProvider):
 
         try:
             return await asyncio.wait_for(execute(), timeout=timeout.total_seconds())
-        except asyncio.TimeoutError:
+        except TimeoutError:
             task_id = task_state.get("task_id")
             if task_id is not None:
                 await self._cancel_tool_call(task_state)
@@ -2763,7 +2763,6 @@ class MCPClient(ToolProvider):
         self._log_debug_with_thread("tool=<%s>, task_id=<%s> | task created", name, task_id)
 
         # Step 2: Poll until terminal status (with timeout protection)
-        # Note: Using asyncio.wait_for() instead of asyncio.timeout() for Python 3.10 compatibility
         async def _poll_until_terminal() -> GetTaskResult | None:
             """Inner function to poll task status until terminal state."""
             final = None
@@ -2779,7 +2778,7 @@ class MCPClient(ToolProvider):
 
         try:
             final_status = await asyncio.wait_for(_poll_until_terminal(), timeout=timeout.total_seconds())
-        except asyncio.TimeoutError:
+        except TimeoutError:
             self._log_debug_with_thread(
                 "tool=<%s>, task_id=<%s>, timeout_seconds=<%s> | task polling timed out",
                 name,

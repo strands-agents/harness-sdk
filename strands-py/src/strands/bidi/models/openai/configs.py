@@ -1,8 +1,8 @@
 """Configuration types for OpenAI bidirectional model providers."""
 
-from typing import Any, Literal
+from typing import Any, Literal, Required
 
-from typing_extensions import Required, TypedDict
+from typing_extensions import TypedDict
 
 __all__ = ["OpenAILiveAudioConfig", "OpenAILiveResponsesDelegationConfig"]
 

@@ -8,7 +8,7 @@ round-trip server JSON; the corresponding client methods raise ``RuntimeError``.
 
 from collections.abc import Mapping
 from datetime import datetime, timedelta
-from typing import Annotated, Any, Literal
+from typing import Annotated, Any, Literal, Self
 
 from mcp.types import (
     CallToolResult,
@@ -24,7 +24,7 @@ from mcp.types import (
     Result,
 )
 from pydantic import Field, field_validator, model_validator
-from typing_extensions import Self, TypedDict
+from typing_extensions import TypedDict
 
 _TASKS_EXTENSION = "io.modelcontextprotocol/tasks"
 _TASKS_PROTOCOL_VERSION = "2026-07-28"

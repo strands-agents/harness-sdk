@@ -3,7 +3,7 @@
 import base64
 import inspect
 from dataclasses import asdict, dataclass, field
-from datetime import datetime, timezone
+from datetime import UTC, datetime
 from enum import Enum
 from typing import TYPE_CHECKING, Any
 
@@ -69,8 +69,8 @@ class SessionMessage:
     message: Message
     message_id: int
     redact_message: Message | None = None
-    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    updated_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     @classmethod
     def from_message(cls, message: Message, index: int) -> "SessionMessage":
@@ -78,8 +78,8 @@ class SessionMessage:
         return cls(
             message=message,
             message_id=index,
-            created_at=datetime.now(timezone.utc).isoformat(),
-            updated_at=datetime.now(timezone.utc).isoformat(),
+            created_at=datetime.now(UTC).isoformat(),
+            updated_at=datetime.now(UTC).isoformat(),
         )
 
     def to_message(self) -> Message:
@@ -119,8 +119,8 @@ class SessionAgent:
     state: dict[str, Any]
     conversation_manager_state: dict[str, Any]
     _internal_state: dict[str, Any] = field(default_factory=dict)  # Strands managed state
-    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    updated_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     @classmethod
     def from_agent(cls, agent: "LocalAgent") -> "SessionAgent":
@@ -175,8 +175,8 @@ class Session:
 
     session_id: str
     session_type: SessionType
-    created_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
-    updated_at: str = field(default_factory=lambda: datetime.now(timezone.utc).isoformat())
+    created_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
+    updated_at: str = field(default_factory=lambda: datetime.now(UTC).isoformat())
 
     @classmethod
     def from_dict(cls, env: dict[str, Any]) -> "Session":

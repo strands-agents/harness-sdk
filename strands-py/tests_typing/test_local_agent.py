@@ -1,7 +1,5 @@
 import threading
-from typing import Any
-
-from typing_extensions import assert_type
+from typing import Any, assert_type
 
 from strands import Agent, LocalAgent, Snapshot, ToolContext, tool
 from strands._context_manager.context_manager import ContextManager

@@ -19,8 +19,8 @@ jobs:
       contents: read
     strategy:
       matrix:
-        # harness-py requires-python is >=3.10; cover each supported minor on Linux, plus the newest on Windows.
-        python-version: ["3.10", "3.11", "3.12", "3.13"]
+        # harness-py requires-python is >=3.11; cover each supported minor on Linux, plus the newest on Windows.
+        python-version: ["3.11", "3.12", "3.13"]
         os: [strands-agents_ubuntu-latest_4-core]
         include:
           - { python-version: "3.13", os: strands-agents_windows-latest_4-core }
