@@ -417,7 +417,7 @@ impl<'a> Formatter<'a> {
             let mut content = Vec::with_capacity(message.content.len());
             for block in &message.content {
                 if let ContentBlock::Reasoning(reasoning) = block
-                    && self.rejects_reasoning_block(reasoning)
+                    && self.should_drop_reasoning(reasoning)
                 {
                     dropped_reasoning = true;
                     continue;
@@ -437,7 +437,7 @@ impl<'a> Formatter<'a> {
         }
         if dropped_reasoning {
             tracing::debug!(
-                "model_id=<{}> | dropped reasoningContent blocks the model does not accept",
+                "model_id=<{}> | filtered reasoningContent blocks from messages",
                 self.model_id()
             );
         }
@@ -458,6 +458,14 @@ impl<'a> Formatter<'a> {
             }
         }
         Ok(formatted)
+    }
+
+    /// Whether a replayed reasoning block is removed from the request: `drop_reasoning` when it is
+    /// set, otherwise whether the model rejects the block.
+    fn should_drop_reasoning(&self, block: &ReasoningBlock) -> bool {
+        self.config
+            .drop_reasoning
+            .unwrap_or_else(|| self.rejects_reasoning_block(block))
     }
 
     /// Whether the configured model would reject this replayed reasoning block. Only blocks certain to

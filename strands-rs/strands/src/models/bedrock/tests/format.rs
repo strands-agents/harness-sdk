@@ -532,6 +532,137 @@ async fn drops_the_replayed_reasoning_model_id_rejects() {
     }
 }
 
+const APPLICATION_INFERENCE_PROFILE_ARN: &str =
+    "arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc123";
+
+fn drop_reasoning(model_id: &str, drop_reasoning: bool) -> BedrockModelConfig {
+    BedrockModelConfig {
+        drop_reasoning: Some(drop_reasoning),
+        ..with_model_id(model_id)
+    }
+}
+
+#[tokio::test]
+async fn drop_reasoning_overrides_what_the_model_rejects() {
+    let signed = json!({"reasoningContent": {"reasoningText": {"text": "Claude thinking", "signature": "sig"}}});
+    let unsigned = json!({"reasoningContent": {"reasoningText": {"text": "gpt-oss thinking"}}});
+    let redacted = json!({"reasoningContent": {"redactedContent": "AQID"}});
+    let all = vec![&signed, &unsigned, &redacted];
+    let cases = [
+        // `true` removes every block: the model's own signed and redacted reasoning, and what an ARN hides.
+        ("global.anthropic.claude-opus-5", true, vec![]),
+        ("openai.gpt-oss-120b-1:0", true, vec![]),
+        (APPLICATION_INFERENCE_PROFILE_ARN, true, vec![]),
+        // `false` sends every block, also the ones the model is known to reject.
+        ("global.anthropic.claude-opus-5", false, all.clone()),
+        ("us.amazon.nova-pro-v1:0", false, all.clone()),
+        ("us.deepseek.r1-v1:0", false, all),
+    ];
+    for (model_id, drop, expected) in cases {
+        let (model, transport) = provider(drop_reasoning(model_id, drop));
+        let messages = vec![
+            Message::user("Hello"),
+            assistant(vec![
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("Claude thinking").with_signature("sig")),
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("gpt-oss thinking")),
+                ContentBlock::Reasoning(ReasoningBlock::new().with_redacted_content(vec![1, 2, 3])),
+                ContentBlock::text("Response"),
+            ]),
+        ];
+        run(&model, request(messages, Options::default())).await;
+        let mut content: Vec<JsonValue> = expected.into_iter().cloned().collect();
+        content.push(json!({"text": "Response"}));
+        assert_eq!(
+            transport.last()["messages"][1]["content"],
+            JsonValue::Array(content),
+            "{model_id}, drop_reasoning={drop}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn drop_reasoning_keeps_tool_use() {
+    let (model, transport) = provider(drop_reasoning("global.anthropic.claude-opus-5", true));
+    let messages = vec![
+        Message::user("Hello"),
+        assistant(vec![
+            ContentBlock::Reasoning(ReasoningBlock::new().with_text("Claude thinking").with_signature("sig")),
+            ContentBlock::Reasoning(ReasoningBlock::new().with_redacted_content(vec![1, 2, 3])),
+            ContentBlock::ToolUse(ToolUseBlock::new("lookup", "t1", json!({"q": "x"}))),
+        ]),
+        user(vec![ContentBlock::ToolResult(ToolResultBlock::new(
+            "t1",
+            ToolResultStatus::Success,
+            vec![ToolResultContent::text("found")],
+        ))]),
+    ];
+    run(&model, request(messages, Options::default())).await;
+    assert_eq!(
+        transport.last()["messages"],
+        json!([
+            {"role": "user", "content": [{"text": "Hello"}]},
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "lookup", "input": {"q": "x"}}}]},
+            {"role": "user", "content": [
+                {"toolResult": {"toolUseId": "t1", "content": [{"text": "found"}], "status": "success"}}
+            ]}
+        ])
+    );
+}
+
+#[tokio::test]
+async fn drop_reasoning_applies_on_a_non_streaming_request() {
+    let signed = json!({"reasoningContent": {"reasoningText": {"text": "Claude thinking", "signature": "sig"}}});
+    let unsigned = json!({"reasoningContent": {"reasoningText": {"text": "gpt-oss thinking"}}});
+    let cases = [(true, vec![]), (false, vec![&signed, &unsigned])];
+    for (drop, expected) in cases {
+        let (model, transport) = provider(BedrockModelConfig {
+            stream: Some(false),
+            ..drop_reasoning("openai.gpt-oss-120b-1:0", drop)
+        });
+        let messages = vec![
+            Message::user("Hello"),
+            assistant(vec![
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("Claude thinking").with_signature("sig")),
+                ContentBlock::Reasoning(ReasoningBlock::new().with_text("gpt-oss thinking")),
+                ContentBlock::text("Response"),
+            ]),
+            Message::user("Follow up"),
+        ];
+        run(&model, request(messages, Options::default())).await;
+        let mut content: Vec<JsonValue> = expected.into_iter().cloned().collect();
+        content.push(json!({"text": "Response"}));
+        let sent = transport.requests(Command::Converse).pop().expect("a Converse request");
+        assert_eq!(
+            sent["messages"][1]["content"],
+            JsonValue::Array(content),
+            "drop_reasoning={drop}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn update_config_turns_drop_reasoning_on() {
+    let (model, transport) = provider(with_model_id(APPLICATION_INFERENCE_PROFILE_ARN));
+    model
+        .update_config(BedrockModelConfig {
+            drop_reasoning: Some(true),
+            ..BedrockModelConfig::default()
+        })
+        .unwrap();
+    let messages = vec![
+        Message::user("Hello"),
+        assistant(vec![
+            ContentBlock::Reasoning(ReasoningBlock::new().with_redacted_content(vec![1, 2, 3])),
+            ContentBlock::text("Response"),
+        ]),
+    ];
+    run(&model, request(messages, Options::default())).await;
+    assert_eq!(
+        transport.last()["messages"][1]["content"],
+        json!([{"text": "Response"}])
+    );
+}
+
 async fn formatted_messages(messages: Vec<Message>) -> JsonValue {
     let (model, transport) = provider(BedrockModelConfig::default());
     run(&model, request(messages, Options::default())).await;

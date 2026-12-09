@@ -633,12 +633,14 @@ fn options_carry_the_config_fields_and_convert_from_a_config() {
     let options = BedrockModelOptions::builder()
         .model_id("m1")
         .strict_tools(true)
+        .drop_reasoning(true)
         .region("eu-west-1")
         .build_options();
     assert_eq!(
         options.to_config(),
         BedrockModelConfig {
             strict_tools: Some(true),
+            drop_reasoning: Some(true),
             ..with_model_id("m1")
         }
     );

@@ -236,6 +236,13 @@ pub struct BedrockModelConfig {
     /// every full spec; a `model_info` override of `deferred_tool_loading` still wins. Default
     /// `false`.
     pub strict_tools: Option<bool>,
+    /// Whether to remove reasoning blocks from the messages before sending them to the model.
+    /// `Some(true)` removes every reasoning block, the model's own included: set it when the
+    /// conversation may contain reasoning produced by a different model, which some models reject,
+    /// and not on a Claude model that uses tools with thinking enabled, since Claude needs its
+    /// thinking blocks back during tool use. `Some(false)` sends every reasoning block. Unset, only
+    /// the blocks the model is known to reject are removed. The stored messages are not changed.
+    pub drop_reasoning: Option<bool>,
 }
 
 impl BedrockModelConfig {
@@ -258,6 +265,7 @@ impl BedrockModelConfig {
             guardrail_config,
             use_native_token_count,
             strict_tools,
+            drop_reasoning,
         } = update;
         replace(&mut self.model_id, model_id);
         replace(&mut self.max_tokens, max_tokens);
@@ -278,6 +286,7 @@ impl BedrockModelConfig {
         replace(&mut self.guardrail_config, guardrail_config);
         replace(&mut self.use_native_token_count, use_native_token_count);
         replace(&mut self.strict_tools, strict_tools);
+        replace(&mut self.drop_reasoning, drop_reasoning);
     }
 
     /// The [`BaseModelConfig`] fields of this configuration.
@@ -393,6 +402,8 @@ pub struct BedrockModelOptions {
     pub use_native_token_count: Option<bool>,
     /// [`BedrockModelConfig::strict_tools`].
     pub strict_tools: Option<bool>,
+    /// [`BedrockModelConfig::drop_reasoning`].
+    pub drop_reasoning: Option<bool>,
     /// AWS region of the Bedrock endpoint; wins over `sdk_config` and the environment.
     #[builder(into)]
     pub region: Option<String>,
@@ -444,6 +455,7 @@ impl BedrockModelOptions {
             guardrail_config: self.guardrail_config.clone(),
             use_native_token_count: self.use_native_token_count,
             strict_tools: self.strict_tools,
+            drop_reasoning: self.drop_reasoning,
         }
     }
 }
@@ -467,6 +479,7 @@ impl From<BedrockModelConfig> for BedrockModelOptions {
             guardrail_config,
             use_native_token_count,
             strict_tools,
+            drop_reasoning,
         } = config;
         Self {
             model_id,
@@ -485,6 +498,7 @@ impl From<BedrockModelConfig> for BedrockModelOptions {
             guardrail_config,
             use_native_token_count,
             strict_tools,
+            drop_reasoning,
             ..Self::default()
         }
     }
