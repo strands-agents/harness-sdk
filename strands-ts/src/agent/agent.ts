@@ -110,7 +110,7 @@ import { context as otelContext, propagation } from '@opentelemetry/api'
 import type { AttributeValue } from '@opentelemetry/api'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
-import { CancelledError, CheckpointError, StructuredOutputError } from '../errors.js'
+import { CancelledError, CheckpointError, StructuredOutputError, ToolValidationError } from '../errors.js'
 import { DefaultModelRetryStrategy } from '../retry/default-model-retry-strategy.js'
 import type { RetryStrategy } from '../retry/retry-strategy.js'
 import { warnOnDuplicateRetryStrategyTypes } from '../retry/retry-strategy.js'
@@ -1843,10 +1843,12 @@ export class Agent implements LocalAgent, InvokableAgent {
     const agentSpan = this._tracer.startAgentSpan(agentSpanOptions)
 
     let caughtError: Error | undefined
+    let structuredOutputRegistered = false
     try {
       // Register structured output tool if schema provided
       if (structuredOutputTool) {
-        this._toolRegistry.add(structuredOutputTool)
+        this._addStructuredOutputTool(structuredOutputTool)
+        structuredOutputRegistered = true
       }
 
       // Main agent loop - continues until model stops without requesting tools
@@ -2226,10 +2228,26 @@ export class Agent implements LocalAgent, InvokableAgent {
       })
 
       // Cleanup structured output tool
-      if (structuredOutputTool) {
+      if (structuredOutputRegistered) {
         this._toolRegistry.remove(STRUCTURED_OUTPUT_TOOL_NAME)
       }
     }
+  }
+
+  /**
+   * Registers the invocation's structured output tool.
+   *
+   * @param tool - The structured output tool
+   * @throws ToolValidationError when the agent already has a tool with the structured output tool's name
+   */
+  private _addStructuredOutputTool(tool: StructuredOutputTool): void {
+    if (this._toolRegistry.get(STRUCTURED_OUTPUT_TOOL_NAME)) {
+      throw new ToolValidationError(
+        `structuredOutputSchema adds a tool named '${STRUCTURED_OUTPUT_TOOL_NAME}', and the agent already has one; ` +
+          "rename the agent's tool"
+      )
+    }
+    this._toolRegistry.add(tool)
   }
 
   /**

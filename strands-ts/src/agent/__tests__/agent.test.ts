@@ -2053,6 +2053,22 @@ describe('Agent', () => {
       expect(model.callCount).toBe(1)
     })
 
+    it('throws and keeps an agent tool named like the structured output tool', async () => {
+      const tool = createMockTool(
+        STRUCTURED_OUTPUT_TOOL_NAME,
+        () => new ToolResultBlock({ toolUseId: 'tool-1', status: 'success', content: [] })
+      )
+      const model = new MockMessageModel()
+      const agent = new Agent({ model, tools: [tool], structuredOutputSchema: z.object({ value: z.number() }) })
+
+      await expect(agent.invoke('Test')).rejects.toThrow(
+        "structuredOutputSchema adds a tool named 'strands_structured_output', and the agent already has one; " +
+          "rename the agent's tool"
+      )
+      expect(agent.toolRegistry.get(STRUCTURED_OUTPUT_TOOL_NAME)).toBe(tool)
+      expect(model.callCount).toBe(0)
+    })
+
     it('forces structured output tool when model does not use it', async () => {
       const schema = z.object({ value: z.number() })
 
