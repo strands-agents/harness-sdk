@@ -504,7 +504,7 @@ describe('Model', () => {
             delta: { type: 'toolUseInputDelta', input: '{"expr": ' },
           }
           yield { type: 'modelContentBlockStopEvent' }
-          yield { type: 'modelContentBlockStartEvent' }
+          // No block start, like Bedrock text blocks, so only the reset at block stop clears the tool state
           yield {
             type: 'modelContentBlockDeltaEvent',
             delta: { type: 'textDelta', text: 'after' },

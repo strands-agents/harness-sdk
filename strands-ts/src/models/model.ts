@@ -632,7 +632,6 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
           case 'modelMessageStartEvent':
             messageRole = event.role
             contentBlocks.length = 0 // Reset
-            resetContentBlockState()
             break
 
           case 'modelContentBlockStartEvent':
