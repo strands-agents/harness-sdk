@@ -8,6 +8,7 @@ from typing import Any
 
 import pytest
 
+import strands
 from strands._context_manager.placeholder import (
     REMOVED_MESSAGES,
     format_offloaded,
@@ -17,9 +18,11 @@ from strands._context_manager.placeholder import (
 from strands._context_manager.strategies.offload import Offload
 from strands._context_manager.strategies.offload.summarize import BLOCK_SUMMARY_INSTRUCTIONS
 from strands._context_manager.types import ContextState
-from strands.agent.invocation_context import _create_invocation_context
+from strands.agent.invocation_context import ModelUsage, _create_invocation_context
 from strands.models import Model, SummarizeResult
+from strands.models._model_proxy import _latest_tools
 from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
+from strands.tools.registry import ToolRegistry
 from strands.types.content import ContentBlock, Message, Messages
 from strands.types.event_loop import Usage
 from strands.types.tools import ToolResult, ToolUse
@@ -265,7 +268,7 @@ class TestSummarizeStrategyPerBlock:
     @pytest.mark.asyncio
     async def test_skips_when_no_model(self):
         agent = unittest.mock.MagicMock()
-        agent.aux_model = None
+        agent.model = None
         strategy = Offload.summarize("assistant_text").when(block_threshold=100)
         messages: Messages = [
             Message(role="user", content=[ContentBlock(text="pin")]),
@@ -498,7 +501,7 @@ class TestSummarizeStrategyMessageLevel:
     @pytest.mark.asyncio
     async def test_no_model_returns_false(self):
         agent = unittest.mock.MagicMock()
-        agent.aux_model = None
+        agent.model = None
         strategy = Offload.summarize("*").when(context_utilization="80%")
         messages: Messages = [
             Message(role="user", content=[ContentBlock(text="pin")]),
@@ -623,6 +626,36 @@ class TestRunSummaryReplaysTheAgentRequest:
             "cancel_signal": mock_agent._cancel_signal,
             "agent_metadata": mock_agent._metadata,
         }
+
+    @pytest.mark.asyncio
+    async def test_sends_the_tools_of_the_latest_model_call_rather_than_the_registrys(self, mock_agent):
+        # InvokeModelStage.Input middleware rewrites the call's tools, and the replay shares the call's cache
+        # only when it sends the same ones (#6332).
+        transformed = [{**AGENT_TOOLS[0], "inputSchema": {"json": {"properties": {"_background_execution": {}}}}}]
+        _latest_tools[mock_agent] = transformed
+        messages = self._messages()
+        mock_agent.messages = messages
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        assert await strategy.apply(ContextState(messages=messages, agent=mock_agent, utilization=0.9)) is True
+
+        assert mock_agent.model.summarize.await_args.kwargs["tool_specs"] == transformed
+
+    @pytest.mark.asyncio
+    async def test_sends_the_tools_in_the_same_sorted_order_as_the_model_call(self, mock_agent):
+        # The summary must send the same tools block as the main loop to keep the cache and thinking valid (#5700).
+        mock_agent.tool_registry = ToolRegistry(sort_tool_specs=True)
+        for name in ["zeta", "alpha", "mike"]:
+            mock_agent.tool_registry.register_tool(strands.tool(lambda a: a, name=name))
+        messages = self._messages()
+        mock_agent.messages = messages
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        assert await strategy.apply(ContextState(messages=messages, agent=mock_agent, utilization=0.9)) is True
+
+        tru_tool_names = [spec["name"] for spec in mock_agent.model.summarize.await_args.kwargs["tool_specs"]]
+        exp_tool_names = ["alpha", "mike", "zeta"]
+        assert tru_tool_names == exp_tool_names
 
     @pytest.mark.asyncio
     async def test_summarizes_each_side_of_a_kept_pin_on_its_own(self):
@@ -764,10 +797,9 @@ class TestRunSummaryReplaysTheAgentRequest:
         aux_model.count_tokens = unittest.mock.AsyncMock(return_value=5000)
         aux_model.summarize = unittest.mock.AsyncMock(return_value=_summary("aux summary"))
         aux_model.model_info.capabilities.server_side_summary = False
-        mock_agent.aux_model = aux_model
         messages = self._messages()
         mock_agent.messages = messages
-        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+        strategy = Offload.summarize("*", {"model": aux_model}).when(context_utilization="80%", preserve_recent=1)
 
         assert await strategy.apply(ContextState(messages=messages, agent=mock_agent, utilization=0.9)) is True
 
@@ -820,7 +852,7 @@ class TestServerSideSummary:
             Message(role="assistant", content=[summary]),
             Message(role="user", content=[ContentBlock(text="recent")]),
         ]
-        # A stash ref is keyed by tracking id, so without one the summary's blocks take another message's refs.
+        # An archive ref is keyed by tracking id, so without one the summary's blocks take another message's refs.
         assert messages[1]["tracking_id"] not in (None, "", messages[0].get("tracking_id"))
 
     @pytest.mark.asyncio
@@ -900,11 +932,10 @@ class TestServerSideSummary:
         aux_model.stream = _make_stream_events("Summary of content.")
         aux_model.summarize = _base_summarize(aux_model)
         aux_model.model_info.capabilities.server_side_summary = aux_supports
-        mock_agent.aux_model = aux_model
         mock_agent.model.model_info.capabilities.server_side_summary = agent_supports
         messages = self._messages()
         mock_agent.messages = messages
-        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+        strategy = Offload.summarize("*", {"model": aux_model}).when(context_utilization="80%", preserve_recent=1)
 
         assert await strategy.apply(ContextState(messages=messages, agent=mock_agent, utilization=0.9)) is True
 
@@ -939,6 +970,32 @@ class TestServerSideSummary:
         mock_agent.model.summarize.assert_awaited_once()
         assert messages == self._messages()
         assert log in caplog.text
+
+    @pytest.mark.asyncio
+    async def test_leaves_the_summary_unplaced_when_the_messages_it_covers_leave_the_history(self, mock_agent, caplog):
+        mock_agent.model.model_info.capabilities.server_side_summary = True
+        messages = self._messages()
+        mock_agent.messages = messages
+
+        async def summarize(*_args, **_kwargs):
+            # The messages the summary covers leave the history while the provider is writing it.
+            del messages[1:3]
+            return _summary("compacted", "anthropic")
+
+        mock_agent.model.summarize = unittest.mock.AsyncMock(side_effect=summarize)
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        with caplog.at_level(logging.WARNING):
+            assert await strategy.apply(ContextState(messages=messages, agent=mock_agent, utilization=0.9)) is False
+
+        assert "leaving the summary unplaced" in caplog.text
+        # A summary stands in for the conversation's exact start, so placing it over a shortened history would take
+        # the message the next model call responds to.
+        assert without_tracking_ids(messages) == [
+            Message(role="user", content=[ContentBlock(text="task")]),
+            Message(role="assistant", content=[ContentBlock(text="old3")]),
+            Message(role="user", content=[ContentBlock(text="recent")]),
+        ]
 
     @pytest.mark.asyncio
     async def test_warns_that_a_client_side_summary_drops_kept_thinking(self, mock_agent, caplog):
@@ -1137,6 +1194,24 @@ class TestClientSideSummariesUseModelSummarize:
         assert request.usage == {"turns_taken": 0, "inputTokens": 100, "outputTokens": 20, "totalTokens": 120}
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("server_side_summary", [False, True])
+    async def test_a_summary_adds_its_usage_under_the_model_that_wrote_it(self, mock_agent, server_side_summary):
+        mock_agent.model.model_info.capabilities.server_side_summary = server_side_summary
+        mock_agent.model.get_config = unittest.mock.Mock(return_value={"model_id": "summary-model"})
+        usage = Usage(inputTokens=100, outputTokens=20, totalTokens=120)
+        content = [ContentBlock(summary={"provider": "anthropic", "text": "compacted"})]
+        mock_agent.model.summarize = unittest.mock.AsyncMock(return_value=SummarizeResult(content, usage))
+        messages = TestServerSideSummary._messages()
+        mock_agent.messages = messages
+        request = _create_invocation_context()
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        context = ContextState(messages=messages, agent=mock_agent, utilization=0.9, invocation_context=request)
+        assert await strategy.apply(context) is True
+
+        assert request.usage_by_model == [ModelUsage(provider_name=None, model_id="summary-model", usage=usage)]
+
+    @pytest.mark.asyncio
     async def test_warns_when_summarize_returns_no_text(self, mock_agent, caplog):
         mock_agent.model.summarize = unittest.mock.AsyncMock(return_value=SummarizeResult())
         messages = _tool_result_messages()
@@ -1263,7 +1338,9 @@ class TestSummarizingMessageRuns:
 
         texts = _texts(messages)
         assert texts[:5] == [["task"], ["a1"], ["u2"], ["a3"], ["u4"]]
-        assert format_summarized(REMOVED_MESSAGES, 2, "late run") in texts[5]
+        # u6 opens the current turn, so the late run is a5 alone.
+        assert format_summarized(REMOVED_MESSAGES, 1, "late run") in texts[5]
+        assert texts[6:] == [["u6"], ["a7"]]
 
 
 class TestABlockThresholdOnTheMessageTarget:
@@ -1361,7 +1438,7 @@ class TestSummarizerDiagnosticsAndModelChoice:
         assert request.usage == {"turns_taken": 5, **usage}
 
     @pytest.mark.asyncio
-    async def test_summarizes_with_the_agents_aux_model_when_the_strategy_has_no_model(self):
+    async def test_summarizes_with_the_agent_model_rather_than_its_aux_model_when_the_strategy_has_no_model(self):
         messages = [make_tool_result_message(LARGE_TEXT)]
         main_model = heuristic_model(summarize=_mock_summarize())
         aux_model = heuristic_model(summarize=_mock_summarize())
@@ -1370,5 +1447,5 @@ class TestSummarizerDiagnosticsAndModelChoice:
 
         assert await Offload.summarize("tool_results").apply(context) is True
 
-        aux_model.summarize.assert_awaited_once()
-        main_model.summarize.assert_not_awaited()
+        main_model.summarize.assert_awaited_once()
+        aux_model.summarize.assert_not_awaited()
