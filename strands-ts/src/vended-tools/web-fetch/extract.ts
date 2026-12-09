@@ -82,6 +82,14 @@ function _escapeUrl(url: string): string {
     .replace(/[()']/g, (char) => `%${char.charCodeAt(0).toString(16)}`)
 }
 
+// A block marker at the start of a line: "-", "=", ">", "~~~", "~"/"~~" at end of text,
+// or "+", "#", "1.", "1)" followed by a space or end of line/node.
+const BLOCK_MARKER = /^([^\S\n]*)(?=[-=>]|~~~|~{1,2}\s*$|(?:\+|#{1,6}|[0-9]+[.)])(?: |\s*$))([0-9]*)/gm
+
+// Active per-call sentinel inserted by td.escape() before potential block-start markers
+// and resolved in htmlToMarkdown() once line positions are known.
+let _blockMarkerSentinel = ''
+
 async function loadTurndown(): Promise<typeof TurndownService> {
   try {
     return (await import('turndown')).default
@@ -105,9 +113,32 @@ async function _createTurndownService(): Promise<TurndownService> {
   // Cast needed because svg/noscript/template are absent from HTMLElementTagNameMap.
   td.remove(DROPPED_ELEMENTS as unknown as import('turndown').Filter)
 
-  // turndown escapes "1. " at the start of text but not "1) ", which starts an ordered list too.
+  // Mark any remaining block-start markers (split across inline elements, preceded by spaces
+  // after dropped elements or Unicode spaces, "1) ", or later lines) so htmlToMarkdown can
+  // escape them only when they actually land at the start of a markdown line.
   const escape = td.escape.bind(td)
-  td.escape = (text: string): string => escape(text).replace(/^(\d+)\) /, '$1\\) ')
+  td.escape = (text: string): string => {
+    const escaped = escape(text)
+    if (!_blockMarkerSentinel) return escaped
+    return escaped.replace(BLOCK_MARKER, `$1$2${_blockMarkerSentinel}`)
+  }
+
+  // Fence any <pre> (with or without <code>) and choose a fence longer than any run of
+  // fence characters anywhere in the code, including indented lines.
+  td.addRule('fencedCodeBlock', {
+    filter: (node, options) => options.codeBlockStyle === 'fenced' && node.nodeName === 'PRE',
+    replacement: (_content, node, options) => {
+      const codeNode = node.firstChild && node.firstChild.nodeName === 'CODE' ? (node.firstChild as HTMLElement) : null
+      const className = codeNode?.getAttribute('class') ?? ''
+      const language = /language-(\S+)/.exec(className)?.[1] ?? ''
+      const code = (codeNode?.textContent ?? node.textContent ?? '').replace(/\r\n?/g, '\n')
+      const fenceChar = options.fence?.charAt(0) || '`'
+      const runs = code.match(new RegExp(`${fenceChar}{3,}`, 'g'))
+      const fenceSize = runs ? Math.max(...runs.map((r) => r.length)) + 1 : 3
+      const fence = fenceChar.repeat(fenceSize)
+      return `\n\n${fence}${language}\n${code.replace(/\n$/, '')}\n${fence}\n\n`
+    },
+  })
 
   // Render the <title> as a top-level heading so it appears in the document
   // body rather than being silently dropped (turndown ignores <head> elements).
@@ -176,11 +207,25 @@ let _turndownServicePromise: Promise<TurndownService> | null = null
 export async function htmlToMarkdown(html: string): Promise<string> {
   _turndownServicePromise ??= _createTurndownService()
   const td = await _turndownServicePromise
+  let sentinel = '\uE000'
+  if (typeof html === 'string') {
+    while (html.includes(sentinel)) {
+      sentinel += '\uE000'
+    }
+  }
+  _blockMarkerSentinel = sentinel
   try {
-    const markdown = td.turndown(html).trim()
+    const raw = td.turndown(html).trim()
+    const lineStartPattern = new RegExp(
+      `^((?:[^\\S\\n]*>(?: |(?=\\n|$))|[^\\S\\n]*(?:[-*+] +|\\d+\\. +)|#{1,6} )*[^\\S\\n]*[0-9]*)${sentinel}`,
+      'gm',
+    )
+    const markdown = raw.replace(lineStartPattern, '$1\\').replaceAll(sentinel, '')
     return markdown ? markdown + '\n' : ''
   } catch (error) {
     logger.warn(`error=<${error}> | html_to_markdown failed, returning raw html`)
     return html
+  } finally {
+    _blockMarkerSentinel = ''
   }
 }
