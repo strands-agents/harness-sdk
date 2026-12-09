@@ -84,39 +84,21 @@ function hasErrorCode(error: unknown, ...codes: string[]): boolean {
 }
 
 /**
- * Returns true if `path` is a symbolic link.
- *
- * @param path - Host filesystem path to check
- * @returns Whether a symbolic link exists at `path`
- */
-async function isSymlink(path: string): Promise<boolean> {
-  try {
-    const { lstat } = await import('node:fs/promises')
-    return (await lstat(path)).isSymbolicLink()
-  } catch {
-    return false
-  }
-}
-
-/**
- * Returns true if a directory below `root` on the way to `path` is a symbolic link. `root` and the
- * directories above it may be links; the walk stops at the first directory that does not exist yet.
+ * Returns true if `path`, or a directory between `root` and it, is a symbolic link. `root` and the
+ * directories above it may be links; the walk stops at the first path that does not exist yet.
  *
  * @param root - Storage root directory
- * @param path - Host filesystem path of a key
- * @returns Whether a linked directory lies between `root` and `path`
+ * @param path - Host filesystem path below `root`
+ * @returns Whether a symbolic link lies on the way from `root` to `path`
  */
-async function hasLinkedDirectory(root: string, path: string): Promise<boolean> {
+async function hasLinkBelow(root: string, path: string): Promise<boolean> {
   const { lstat } = await import('node:fs/promises')
-  const { dirname, join, relative, resolve, sep } = await import('node:path')
-  let dir = resolve(root)
-  const segments = relative(dir, dirname(resolve(path)))
-    .split(sep)
-    .filter(Boolean)
-  for (const segment of segments) {
-    dir = join(dir, segment)
+  const { join, relative, resolve, sep } = await import('node:path')
+  let current = resolve(root)
+  for (const segment of relative(current, resolve(path)).split(sep).filter(Boolean)) {
+    current = join(current, segment)
     try {
-      if ((await lstat(dir)).isSymbolicLink()) return true
+      if ((await lstat(current)).isSymbolicLink()) return true
     } catch {
       return false
     }
@@ -251,10 +233,7 @@ export class LocalFileStorage implements Storage {
     try {
       const { mkdir, writeFile, rename } = await import('node:fs/promises')
       const { dirname, resolve } = await import('node:path')
-      if (await isSymlink(path)) {
-        throw new StorageError(`Refusing to write '${normalized}' over a symbolic link in local storage`)
-      }
-      if (await hasLinkedDirectory(this._rootDir, path)) {
+      if (await hasLinkBelow(this._rootDir, path)) {
         throw new StorageError(`Refusing to write '${normalized}' through a symbolic link in local storage`)
       }
       // Directories above the storage root keep the default mode. Windows rejects mkdir on a drive
@@ -306,7 +285,7 @@ export class LocalFileStorage implements Storage {
     }
     try {
       const { open, constants } = await import('node:fs/promises')
-      if ((await isSymlink(path)) || (await hasLinkedDirectory(this._rootDir, path))) {
+      if (await hasLinkBelow(this._rootDir, path)) {
         throw refuseSymlink()
       }
       // O_NOFOLLOW (not on Windows) also refuses a link swapped in after the check above, and
@@ -351,7 +330,9 @@ export class LocalFileStorage implements Storage {
       }
       return
     }
-    if (await hasLinkedDirectory(this._rootDir, path)) {
+    // A link at the key itself is safe to delete: rm removes the link, not its target.
+    const { dirname } = await import('node:path')
+    if (await hasLinkBelow(this._rootDir, dirname(path))) {
       throw new StorageError(`Refusing to delete '${normalized}' through a symbolic link in local storage`)
     }
     try {

@@ -1,7 +1,7 @@
 import { describe, expect, it, beforeEach, afterEach, vi } from 'vitest'
 import { execFile } from 'child_process'
 import { promises as fs } from 'fs'
-import { join } from 'path'
+import { dirname, join } from 'path'
 import { tmpdir } from 'os'
 import { fileURLToPath } from 'url'
 import { promisify } from 'util'
@@ -389,35 +389,6 @@ describe('FileStorage', () => {
         expect(await mode(baseDir)).toBe(0o700)
       })
 
-      it('refuses to load through a symbolic link', async () => {
-        await fs.mkdir(snapshotsDir, { recursive: true })
-        await fs.symlink(outsidePath, latestPath)
-
-        const error = await storage.loadSnapshot({ location }).catch((caught: unknown) => caught)
-
-        expect(error).toMatchObject({
-          name: 'SessionError',
-          message: `Refusing to read symbolic link at ${latestPath}`,
-        })
-        // The check before the read raises without a cause; the O_NOFOLLOW refusal carries ELOOP.
-        expect((error as Error).cause).toBeUndefined()
-      })
-
-      it('refuses to save over a symbolic link', async () => {
-        const outside = await fs.readFile(outsidePath, 'utf8')
-        await fs.mkdir(snapshotsDir, { recursive: true })
-        await fs.symlink(outsidePath, latestPath)
-
-        await expect(
-          storage.saveSnapshot({ location, snapshotId: '1', isLatest: true, snapshot })
-        ).rejects.toMatchObject({
-          name: 'SessionError',
-          message: `Refusing to write to symbolic link at ${latestPath}`,
-        })
-        expect(await fs.readFile(outsidePath, 'utf8')).toBe(outside)
-        expect(await fs.readdir(snapshotsDir)).toEqual(['snapshot_latest.json'])
-      })
-
       it('does not write through a symbolic link planted at the temporary path', async () => {
         const outside = await fs.readFile(outsidePath, 'utf8')
         const writeFile = fs.writeFile.bind(fs)
@@ -440,7 +411,7 @@ describe('FileStorage', () => {
 
         await expect(storage.loadSnapshot({ location })).rejects.toMatchObject({
           name: 'SessionError',
-          message: `Refusing to read symbolic link at ${latestPath}`,
+          message: `Refusing to read through a symbolic link at ${latestPath}`,
           cause: expect.objectContaining({ code: 'ELOOP' }),
         })
       })
@@ -480,21 +451,45 @@ describe('FileStorage', () => {
         expect(warn).toHaveBeenCalledTimes(1)
       })
 
-      describe('with a symbolic link on a directory below the root', () => {
+      describe('with a symbolic link', () => {
         let outsideDir: string
+        const links = [
+          ['at the snapshot file', (): [string, string] => [latestPath, join(outsideDir, 'snapshot_latest.json')]],
+          ['on the snapshots directory', (): [string, string] => [snapshotsDir, outsideDir]],
+          ['on the session directory', (): [string, string] => [join(testDir, location.sessionId), outsideDir]],
+        ] as const
 
         beforeEach(async () => {
           outsideDir = `${testDir}-outside`
           await fs.mkdir(outsideDir)
+          await fs.writeFile(join(outsideDir, 'snapshot_latest.json'), JSON.stringify(snapshot))
         })
 
         afterEach(async () => {
           await fs.rm(outsideDir, { recursive: true, force: true })
         })
 
-        it('refuses to save through it', async () => {
-          await fs.mkdir(testDir, { recursive: true })
-          await fs.symlink(outsideDir, join(testDir, location.sessionId))
+        const plant = async (link: () => [string, string]): Promise<void> => {
+          const [path, target] = link()
+          await fs.mkdir(dirname(path), { recursive: true })
+          await fs.symlink(target, path)
+        }
+
+        it.each(links)('%s, refuses to load', async (_, link) => {
+          await plant(link)
+
+          const error = await storage.loadSnapshot({ location }).catch((caught: unknown) => caught)
+
+          expect(error).toMatchObject({
+            name: 'SessionError',
+            message: `Refusing to read through a symbolic link at ${latestPath}`,
+          })
+          // The check before the read raises without a cause; the O_NOFOLLOW refusal carries ELOOP.
+          expect((error as Error).cause).toBeUndefined()
+        })
+
+        it.each(links)('%s, refuses to save', async (_, link) => {
+          await plant(link)
 
           await expect(
             storage.saveSnapshot({ location, snapshotId: '1', isLatest: true, snapshot })
@@ -502,18 +497,8 @@ describe('FileStorage', () => {
             name: 'SessionError',
             message: `Refusing to write through a symbolic link at ${latestPath}`,
           })
-          expect(await fs.readdir(outsideDir)).toEqual([])
-        })
-
-        it('refuses to load through it', async () => {
-          await fs.writeFile(join(outsideDir, 'snapshot_latest.json'), JSON.stringify(snapshot))
-          await fs.mkdir(join(snapshotsDir, '..'), { recursive: true })
-          await fs.symlink(outsideDir, snapshotsDir)
-
-          await expect(storage.loadSnapshot({ location })).rejects.toMatchObject({
-            name: 'SessionError',
-            message: `Refusing to read through a symbolic link at ${latestPath}`,
-          })
+          expect(await fs.readdir(outsideDir)).toEqual(['snapshot_latest.json'])
+          expect(JSON.parse(await fs.readFile(join(outsideDir, 'snapshot_latest.json'), 'utf8'))).toEqual(snapshot)
         })
 
         it('follows a storage root that is itself a symbolic link', async () => {

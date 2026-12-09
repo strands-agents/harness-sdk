@@ -189,10 +189,7 @@ export class FileStorage implements SnapshotStorage {
       const target = resolve(path)
       // Only the shared imports are awaited before this save takes its place in the queue, which keeps call order.
       const written = (async (): Promise<void> => {
-        if (await this._isSymlink(path)) {
-          throw new SessionError(`Refusing to write to symbolic link at ${path}`)
-        }
-        if (await this._hasLinkedDirectory(path)) {
+        if (await this._hasLinkBelowRoot(path)) {
           throw new SessionError(`Refusing to write through a symbolic link at ${path}`)
         }
         // Directories above the storage root keep the default mode. Windows rejects mkdir on a drive
@@ -228,10 +225,7 @@ export class FileStorage implements SnapshotStorage {
    * unexpected filesystem errors.
    */
   private async _readJSON<T>(path: string): Promise<T | null> {
-    if (await this._isSymlink(path)) {
-      throw new SessionError(`Refusing to read symbolic link at ${path}`)
-    }
-    if (await this._hasLinkedDirectory(path)) {
+    if (await this._hasLinkBelowRoot(path)) {
       throw new SessionError(`Refusing to read through a symbolic link at ${path}`)
     }
     try {
@@ -260,7 +254,7 @@ export class FileStorage implements SnapshotStorage {
       }
       // ELOOP on Linux and macOS, EMLINK on FreeBSD.
       if (this._hasErrorCode(error, 'ELOOP') || this._hasErrorCode(error, 'EMLINK')) {
-        throw new SessionError(`Refusing to read symbolic link at ${path}`, { cause: error })
+        throw new SessionError(`Refusing to read through a symbolic link at ${path}`, { cause: error })
       }
       throw new SessionError(`File system error reading ${path}`, { cause: error })
     }
@@ -290,31 +284,18 @@ export class FileStorage implements SnapshotStorage {
     }
   }
 
-  /** Returns true if `path` is a symbolic link. */
-  private async _isSymlink(path: string): Promise<boolean> {
-    try {
-      const { promises: fs } = await import('fs')
-      return (await fs.lstat(path)).isSymbolicLink()
-    } catch {
-      return false
-    }
-  }
-
   /**
-   * Returns true if a directory below the storage root on the way to `path` is a symbolic link.
-   * The walk stops at the first directory that does not exist yet.
+   * Returns true if `path`, or a directory between the storage root and it, is a symbolic link.
+   * The walk stops at the first path that does not exist yet.
    */
-  private async _hasLinkedDirectory(path: string): Promise<boolean> {
+  private async _hasLinkBelowRoot(path: string): Promise<boolean> {
     const { promises: fs } = await (fsModule ??= import('fs'))
-    const { dirname, join, relative, resolve, sep } = await (pathModule ??= import('path'))
-    let dir = resolve(this._baseDir)
-    const segments = relative(dir, dirname(resolve(path)))
-      .split(sep)
-      .filter(Boolean)
-    for (const segment of segments) {
-      dir = join(dir, segment)
+    const { join, relative, resolve, sep } = await (pathModule ??= import('path'))
+    let current = resolve(this._baseDir)
+    for (const segment of relative(current, resolve(path)).split(sep).filter(Boolean)) {
+      current = join(current, segment)
       try {
-        if ((await fs.lstat(dir)).isSymbolicLink()) return true
+        if ((await fs.lstat(current)).isSymbolicLink()) return true
       } catch {
         return false
       }

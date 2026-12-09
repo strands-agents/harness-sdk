@@ -297,15 +297,15 @@ function checkNameCollisions(sources: ReadonlyArray<readonly [string, boolean, T
 /**
  * Creates the session directory private before the stores can write. The stash keeps only
  * its own folder private and can write first: for initial messages, while the context manager initializes.
- * The stash is rooted at that folder and follows a link there, so a linked session folder is refused here.
  */
 function sessionDirectoryPlugin(dir: string, sessionId: string): Plugin {
   return {
     name: 'strands:session-directory',
-    // A failure is left for the stores to report when they write.
     initAgent: async (): Promise<void> => {
+      // mkdir failures are left for the stores to report when they write.
       await mkdir(dirname(resolve(dir)), { recursive: true }).catch(() => {})
       await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => {})
+      // The stash is rooted at the session folder, and a store's root may be a link, so refuse one here.
       const sessionFolder = join(dir, sessionId)
       const linked = await lstat(sessionFolder).then(
         (stats) => stats.isSymbolicLink(),
@@ -464,8 +464,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
 
   let sessionManager = agentConfig.sessionManager
   let storage = agentConfig.storage
-  let sessionDir: string | undefined
-  let sessionId: string | undefined
+  let sessionDirectory: Plugin | undefined
   if (session && sessionManager === undefined) {
     if (session instanceof SessionManager) {
       sessionManager = session
@@ -474,8 +473,8 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
       if (sessionConfig.id !== undefined && sessionConfig.id.trim() === '') {
         throw new Error('session.id must be a non-empty string.')
       }
-      sessionDir = sessionConfig.dir ?? DEFAULT_SESSION_DIR
-      sessionId = sessionConfig.id ? sanitizeSessionId(sessionConfig.id) : randomUUID().slice(0, 8)
+      const sessionDir = sessionConfig.dir ?? DEFAULT_SESSION_DIR
+      const sessionId = sessionConfig.id ? sanitizeSessionId(sessionConfig.id) : randomUUID().slice(0, 8)
       sessionManager = new SessionManager({
         sessionId,
         storage: { snapshot: new SessionFileStorage(sessionDir) },
@@ -484,6 +483,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
       // The context manager's archive goes to files, not into the snapshot rewritten on every message. It
       // lives in the session's own folder because each folder under the session dir is read as a session.
       storage ??= new LocalFileStorage(join(sessionDir, sessionId))
+      sessionDirectory = sessionDirectoryPlugin(sessionDir, sessionId)
     }
   }
 
@@ -541,10 +541,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
     ...agentConfig,
     model: resolvedModel,
     tools: agentTools,
-    plugins:
-      sessionDir === undefined || sessionId === undefined
-        ? plugins
-        : [sessionDirectoryPlugin(sessionDir, sessionId), ...plugins],
+    plugins: sessionDirectory ? [sessionDirectory, ...plugins] : plugins,
     backgroundTasks: resolvedBackgroundTasks,
     contextManager,
     ...(sessionManager !== undefined && { sessionManager }),

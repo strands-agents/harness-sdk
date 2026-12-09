@@ -147,24 +147,6 @@ describe('LocalFileStorage', () => {
       expect(await mode(rootDir)).toBe(0o755)
     })
 
-    it('refuses to read through a symbolic link and logs it once', async () => {
-      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
-      const linkPath = join(rootDir, 'key.txt')
-      await mkdir(rootDir, { recursive: true })
-      await symlink(outsidePath, linkPath)
-
-      const error = await storage.read('key.txt').catch((caught: unknown) => caught)
-      await expect(storage.read('key.txt')).rejects.toThrow()
-
-      expect(error).toMatchObject({
-        name: 'StorageError',
-        message: "Refusing to read 'key.txt' through a symbolic link in local storage",
-      })
-      // The check before the read raises without a cause; the O_NOFOLLOW refusal carries ELOOP.
-      expect((error as Error).cause).toBeUndefined()
-      expect(warn.mock.calls).toEqual([[`path=<${linkPath}> | refusing to read symbolic link in local storage`]])
-    })
-
     it('refuses to read through a symbolic link swapped in after the check', async () => {
       await mkdir(rootDir, { recursive: true })
       await symlink(outsidePath, join(rootDir, 'key.txt'))
@@ -175,18 +157,6 @@ describe('LocalFileStorage', () => {
         message: "Refusing to read 'key.txt' through a symbolic link in local storage",
         cause: expect.objectContaining({ code: 'ELOOP' }),
       })
-    })
-
-    it('refuses to write over a symbolic link', async () => {
-      await mkdir(rootDir, { recursive: true })
-      await symlink(outsidePath, join(rootDir, 'key.txt'))
-
-      await expect(storage.write('key.txt', data)).rejects.toMatchObject({
-        name: 'StorageError',
-        message: "Refusing to write 'key.txt' over a symbolic link in local storage",
-      })
-      expect(await readFile(outsidePath, 'utf8')).toBe('outside')
-      expect(await readdir(rootDir)).toEqual(['key.txt'])
     })
 
     it('does not write through a symbolic link planted at the scratch path', async () => {
@@ -204,36 +174,61 @@ describe('LocalFileStorage', () => {
       expect(await readdir(rootDir)).toEqual([expect.stringMatching(/^key\.txt\.__strands_tmp_/)])
     })
 
-    describe('with a symbolic link on a directory below the root', () => {
+    describe('with a symbolic link', () => {
       let outsideDir: string
+      const links = [
+        [
+          'at the key',
+          'ns/key.txt',
+          (): [string, string] => [join(outsideDir, 'secret.txt'), join(rootDir, 'ns', 'key.txt')],
+        ],
+        [
+          'on a directory below the root',
+          'ns/linked/secret.txt',
+          (): [string, string] => [outsideDir, join(rootDir, 'ns', 'linked')],
+        ],
+      ] as const
+      const plantLinkedDirectory = (): Promise<void> => symlink(outsideDir, join(rootDir, 'ns', 'linked'))
 
       beforeEach(async () => {
         outsideDir = join(baseDir, 'outside')
         await mkdir(outsideDir)
         await writeFile(join(outsideDir, 'secret.txt'), 'outside')
         await mkdir(join(rootDir, 'ns'), { recursive: true })
-        await symlink(outsideDir, join(rootDir, 'ns', 'linked'))
       })
 
-      it('refuses to write through it', async () => {
-        await expect(storage.write('ns/linked/sub/pwn.txt', data)).rejects.toMatchObject({
+      it.each(links)('%s, refuses to read and logs it once', async (_, key, link) => {
+        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        await symlink(...link())
+
+        const error = await storage.read(key).catch((caught: unknown) => caught)
+        await expect(storage.read(key)).rejects.toThrow()
+
+        expect(error).toMatchObject({
           name: 'StorageError',
-          message: "Refusing to write 'ns/linked/sub/pwn.txt' through a symbolic link in local storage",
+          message: `Refusing to read '${key}' through a symbolic link in local storage`,
+        })
+        // The check before the read raises without a cause; the O_NOFOLLOW refusal carries ELOOP.
+        expect((error as Error).cause).toBeUndefined()
+        expect(warn.mock.calls).toEqual([
+          [`path=<${rootDir}/${key}> | refusing to read symbolic link in local storage`],
+        ])
+      })
+
+      it.each(links)('%s, refuses to write', async (_, key, link) => {
+        await symlink(...link())
+
+        await expect(storage.write(key, data)).rejects.toMatchObject({
+          name: 'StorageError',
+          message: `Refusing to write '${key}' through a symbolic link in local storage`,
         })
         expect(await readdir(outsideDir)).toEqual(['secret.txt'])
-      })
-
-      it('refuses to read through it', async () => {
-        vi.spyOn(logger, 'warn').mockImplementation(() => {})
-
-        await expect(storage.namespace('ns').read('linked/secret.txt')).rejects.toMatchObject({
-          name: 'StorageError',
-          message: "Refusing to read 'linked/secret.txt' through a symbolic link in local storage",
-        })
+        expect(await readFile(join(outsideDir, 'secret.txt'), 'utf8')).toBe('outside')
       })
 
       it('refuses a namespace whose directory is the link', async () => {
         vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        await plantLinkedDirectory()
         const namespaced = storage.namespace('ns').namespace('linked')
 
         await expect(namespaced.read('secret.txt')).rejects.toMatchObject({ name: 'StorageError' })
@@ -241,7 +236,9 @@ describe('LocalFileStorage', () => {
         expect(await readdir(outsideDir)).toEqual(['secret.txt'])
       })
 
-      it('refuses to delete through it', async () => {
+      it('refuses to delete through a linked directory', async () => {
+        await plantLinkedDirectory()
+
         await expect(storage.delete('ns/linked/secret.txt')).rejects.toMatchObject({ name: 'StorageError' })
         expect(await readdir(outsideDir)).toEqual(['secret.txt'])
       })
