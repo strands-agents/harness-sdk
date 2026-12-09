@@ -2289,7 +2289,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       type: 'modelMessageStopEvent',
       stopReason: this._transformStopReason(
         stopReasonRaw,
-        message.content?.some((block) => 'toolUse' in block)
+        content.some((block) => 'toolUse' in block)
       ),
     })
 
@@ -2377,6 +2377,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             toolUseId: ensureDefined(toolUse.toolUseId, 'toolUse.toolUseId'),
           }
           toolUseState.open = true
+        } else {
+          toolUseState.open = false
         }
 
         events.push(event)

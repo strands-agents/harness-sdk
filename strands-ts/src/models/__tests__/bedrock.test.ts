@@ -1933,11 +1933,56 @@ describe('BedrockModel', () => {
         expect(result.message.content).toEqual([new ToolUseBlock({ toolUseId: 'tooluse_a', name: 't1', input: {} })])
       })
 
+      it('reports toolUse when non-tool blocks precede and follow the tool use block', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockStart: {} }
+          yield { contentBlockDelta: { delta: { text: 'Checking...' } } }
+          yield { contentBlockStop: {} }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 'tooluse_a', name: 't1' } } } }
+          yield { contentBlockDelta: { delta: { toolUse: { input: '{}' } } } }
+          yield { contentBlockStop: {} }
+          yield { contentBlockStart: {} }
+          yield { contentBlockDelta: { delta: { text: 'Done.' } } }
+          yield { contentBlockStop: {} }
+          yield { messageStop: { stopReason: 'end_turn' } }
+        })
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+        const { result } = await collectGenerator(provider.streamAggregated(messages))
+
+        expect(result.stopReason).toBe('toolUse')
+        expect(result.message.content).toEqual([
+          new TextBlock('Checking...'),
+          new ToolUseBlock({ toolUseId: 'tooluse_a', name: 't1', input: {} }),
+          new TextBlock('Done.'),
+        ])
+      })
+
       it('keeps endTurn when the tool use block never stops', async () => {
         setupMockSend(async function* () {
           yield { messageStart: { role: 'assistant' } }
           yield { contentBlockStart: { start: { toolUse: { toolUseId: 'tooluse_a', name: 't1' } } } }
           yield { contentBlockDelta: { delta: { toolUse: { input: '{}' } } } }
+          yield { messageStop: { stopReason: 'end_turn' } }
+        })
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(events.at(-1)).toEqual({ type: 'modelMessageStopEvent', stopReason: 'endTurn' })
+      })
+
+      it('keeps endTurn when an unclosed tool use block is followed by a closed text block', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 'tooluse_a', name: 't1' } } } }
+          yield { contentBlockDelta: { delta: { toolUse: { input: '{}' } } } }
+          yield { contentBlockStart: {} }
+          yield { contentBlockDelta: { delta: { text: 'fallback' } } }
+          yield { contentBlockStop: {} }
           yield { messageStop: { stopReason: 'end_turn' } }
         })
         const provider = new BedrockModel()
