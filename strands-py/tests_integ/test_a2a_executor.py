@@ -210,8 +210,9 @@ async def test_a2a_agent_content_round_trip_streaming_enabled():
 async def test_a2a_agent_interrupt_round_trip():
     """End-to-end: A2AAgent sees interrupt content through convert_responses_to_agent_result.
 
-    Parks on input_required with a reason message, asserts the A2AAgent receives both
-    stop_reason="interrupt" AND the interrupt question text in the result content.
+    The agent streams text before it parks on input_required, so the question arrives after
+    artifact content. Asserts the A2AAgent receives stop_reason="interrupt", the streamed text
+    and the interrupt question.
     """
     from strands import tool
     from strands.agent.a2a_agent import A2AAgent
@@ -224,7 +225,10 @@ async def test_a2a_agent_interrupt_round_trip():
 
     tool_use_message = {
         "role": "assistant",
-        "content": [{"toolUse": {"toolUseId": "t1", "name": "ask_user", "input": {}}}],
+        "content": [
+            {"text": "Let me check with you."},
+            {"toolUse": {"toolUseId": "t1", "name": "ask_user", "input": {}}},
+        ],
     }
     model = MockedModelProvider([tool_use_message])
     strands_agent = Agent(
@@ -247,5 +251,7 @@ async def test_a2a_agent_interrupt_round_trip():
     result = await a2a_agent.invoke_async("Please ask for approval.")
 
     assert result.stop_reason == "interrupt"
-    content_text = " ".join(block["text"] for block in result.message["content"] if "text" in block)
-    assert "approve" in content_text.lower() or "interrupt" in content_text.lower()
+    assert result.message["content"] == [
+        {"text": "Let me check with you."},
+        {"text": "Agent requires input:\n- ask_interrupt: Do you approve this action?"},
+    ]
