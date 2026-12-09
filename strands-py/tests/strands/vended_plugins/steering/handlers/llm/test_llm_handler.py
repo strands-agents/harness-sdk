@@ -273,6 +273,24 @@ async def test_steer_before_tool_caches_only_the_instructions(model_id, cache_co
     assert second[0] == first[0]
 
 
+@pytest.mark.asyncio
+async def test_steer_before_tool_keeps_a_string_prompt_whole():
+    requests = []
+    model = BedrockModel(
+        model_id="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+        region_name="us-west-2",
+        cache_config=CacheConfig(strategy="auto"),
+    )
+    model.client.converse_stream = lambda **request: requests.append(request) or _proceed_reply(request)
+    mapper = Mock()
+    mapper.create_steering_prompt.return_value = "custom prompt"
+    handler = LLMSteeringHandler("Test prompt", model=model, prompt_mapper=mapper)
+
+    await handler.steer_before_tool(agent=Mock(), tool_use={"name": "search", "input": {}})
+
+    assert requests[0]["messages"][0]["content"] == [{"text": "custom prompt"}, {"cachePoint": {"type": "default"}}]
+
+
 def test_llm_steering_model():
     """Test LLMSteering pydantic model."""
     steering = LLMSteering(decision="proceed", reason="Test reason")
