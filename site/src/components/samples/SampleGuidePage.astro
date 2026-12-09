@@ -35,12 +35,23 @@ const nextGuide =
   workshopIndex >= 0 && workshopIndex < workshopSequence.length - 1 ? workshopSequence[workshopIndex + 1] : undefined
 const lessonSection = workshop && lesson ? sampleGuideWorkshopSection(workshop, lesson) : undefined
 const workshopLessonCount = workshop?.lessonGuides.filter((entry) => entry.data.language === guide.data.language).length
+const workshopLessonLabel =
+  workshopLessonCount === undefined
+    ? undefined
+    : `${workshopLessonCount} ${workshopLessonCount === 1 ? 'lesson' : 'lessons'}`
 const formatLevel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1)
-const workshopLevels = workshop?.metadata.sections?.map((section) => section.level) ?? []
+const levelOrder = ['beginner', 'intermediate', 'advanced'] as const
+const workshopLevels =
+  workshop?.metadata.sections?.filter((section) => section.status === 'available').map((section) => section.level) ?? []
+const workshopLevelIndexes = workshopLevels.map((level) => levelOrder.indexOf(level))
+const firstWorkshopLevel =
+  workshopLevelIndexes.length > 0 ? levelOrder[Math.min(...workshopLevelIndexes)] : workshop?.metadata.level
+const lastWorkshopLevel =
+  workshopLevelIndexes.length > 0 ? levelOrder[Math.max(...workshopLevelIndexes)] : workshop?.metadata.level
 const workshopLevelLabel = workshop
-  ? workshopLevels.length > 1 && workshopLevels[0] !== workshopLevels.at(-1)
-    ? `${formatLevel(workshopLevels[0]!)} → ${formatLevel(workshopLevels.at(-1)!)}`
-    : formatLevel(workshopLevels[0] ?? workshop.metadata.level)
+  ? firstWorkshopLevel !== lastWorkshopLevel
+    ? `${formatLevel(firstWorkshopLevel!)} → ${formatLevel(lastWorkshopLevel!)}`
+    : formatLevel(firstWorkshopLevel!)
   : undefined
 const formatDuration = (minutes: number) => {
   if (minutes < 60) return `${minutes} minutes`
@@ -129,7 +140,7 @@ Astro.locals.structuredData = [
               </>
             ) : (
               <>
-                <span>{workshopLessonCount} lessons</span>
+                <span>{workshopLessonLabel}</span>
                 <span aria-hidden="true">·</span>
                 <span>{formatDuration(workshop.metadata.durationMinutes)}</span>
                 <span aria-hidden="true">·</span>
