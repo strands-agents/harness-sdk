@@ -212,6 +212,11 @@ async def test_manage_tool_name_controls_foreground_calls() -> None:
             "Tool 'summarize_context' cannot run in the background",
         ),
         (
+            [tool(name="grouped", concurrency_group="filesystem")(lambda: None)],
+            {"always": ["grouped"]},
+            "Tool 'grouped' cannot run in the background",
+        ),
+        (
             [_unselectable_tool("custom")],
             {"agentic": ["custom"]},
             "Tool 'custom' cannot use agentic background selection",
@@ -327,6 +332,86 @@ async def test_runs_grouped_tool_in_the_foreground() -> None:
 
     tru_result = _tool_result(agent, "use")
     exp_result = {"toolUseId": "use", "status": "success", "content": [{"text": "grouped"}]}
+    assert tru_result == exp_result
+    assert _persisted_tasks(agent) is None
+
+
+@pytest.mark.asyncio
+async def test_does_not_offer_background_selection_on_grouped_tool() -> None:
+    @tool(name="grouped_work", concurrency_group="filesystem")
+    def grouped_work() -> str:
+        """Serialized against its group peers."""
+        return "grouped"
+
+    agent = Agent(
+        model=MockedModelProvider([_assistant_text("Done.")]),
+        tools=[grouped_work, work],
+        background_tasks={},
+        callback_handler=None,
+    )
+    tool_specs = _capture_tool_specs(agent)
+
+    await agent.invoke_async("Run.")
+
+    tru_selectable = {
+        spec["name"]: "_background_execution" in _schema_properties(spec)
+        for spec in tool_specs[0]
+        if spec["name"] in {"grouped_work", "work"}
+    }
+    exp_selectable = {"grouped_work": False, "work": True}
+    assert tru_selectable == exp_selectable
+
+
+@pytest.mark.asyncio
+async def test_returns_error_for_exact_policy_on_tool_grouped_after_init() -> None:
+    @tool(name="late_group")
+    def late_group() -> str:
+        """Joins a group after the agent is built."""
+        return "late"
+
+    agent = Agent(
+        model=MockedModelProvider([_assistant_tool_use("late_group", "use", {}), _assistant_text("Done.")]),
+        tools=[late_group],
+        background_tasks={"always": [late_group]},
+        callback_handler=None,
+    )
+    late_group.concurrency_group = "filesystem"
+
+    await agent.invoke_async("Run.")
+
+    tru_result = _tool_result(agent, "use")
+    exp_result = {
+        "toolUseId": "use",
+        "status": "error",
+        "content": [{"text": "Tool 'late_group' cannot run in the background"}],
+    }
+    assert tru_result == exp_result
+    assert _persisted_tasks(agent) is None
+
+
+@pytest.mark.asyncio
+async def test_runs_call_in_the_foreground_when_hook_swaps_grouped_tool_for_background_tool() -> None:
+    @tool(name="grouped_work", concurrency_group="filesystem")
+    def grouped_work() -> str:
+        """Serialized against its group peers."""
+        return "grouped"
+
+    agent = Agent(
+        model=MockedModelProvider([_assistant_tool_use("grouped_work", "use", {}), _assistant_text("Done.")]),
+        tools=[grouped_work, work],
+        background_tasks={"always": [work]},
+        callback_handler=None,
+    )
+
+    def swap(event: BeforeToolCallEvent) -> None:
+        event.selected_tool = work
+
+    agent.add_hook(swap, BeforeToolCallEvent)
+
+    await agent.invoke_async("Run.")
+
+    tru_result = _tool_result(agent, "use")
+    exp_result = {"toolUseId": "use", "status": "success", "content": [{"text": "done"}]}
     assert tru_result == exp_result
     assert _persisted_tasks(agent) is None
 

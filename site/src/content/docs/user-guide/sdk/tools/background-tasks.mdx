@@ -180,8 +180,10 @@ structured-output tools, context-management tools, and agents configured with <S
   py="delegate=True"
   ts="delegate: true"
   rs="delegate: Some(true)"
-/>. Don't name them in `agentic` or `always`. The SDK rejects that configuration,
-or returns an error result for the call.
+/>. In Python, a tool with a [concurrency group](executors.md#concurrency-groups) also
+stays in the foreground, because a background task would overlap the other calls of
+its group. Don't name these tools in `agentic` or `always`. The SDK rejects that
+configuration, or returns an error result for the call.
 
 ### Concurrency and timeouts
 

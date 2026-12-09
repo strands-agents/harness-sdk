@@ -192,18 +192,16 @@ class _BackgroundTasks(Plugin):
                 selected = value
             tool_use["input"] = stripped_input
 
-        # A grouped call never runs in the background: dispatch would let it overlap its group
-        # peers and break the concurrent executor's in-order, one-at-a-time lane guarantee.
-        for candidate in (requested_tool, effective_tool):
-            if candidate is not None and candidate.concurrency_group is not None:
-                return None
-
         policy = self._policy_for(effective_tool)
         if policy is None or policy.mode == "never":
             return None
         rejection = self._rejection_reason(effective_tool, policy.mode)
         if rejection is not None:
             return _tool_error(tool_use, f"Tool '{tool_use['name']}' {rejection}") if policy.exact else None
+        # The executor queued this call behind the requested tool's group, so a hook that swaps in an
+        # ungrouped tool must not move it to the background, where it would overlap its group peers.
+        if requested_tool is not None and requested_tool.concurrency_group is not None:
+            return None
         return True if policy.mode == "always" or selected else None
 
     async def submit_tool_call(
@@ -481,6 +479,8 @@ class _BackgroundTasks(Plugin):
             and tool_instance.tool_name not in _FOREGROUND_TOOL_NAMES
             and tool_instance.tool_type != "structured_output"
             and not (isinstance(tool_instance, _AgentAsTool) and tool_instance.delegate)
+            # A background dispatch would overlap the tool's group peers.
+            and tool_instance.concurrency_group is None
         )
 
     def _store_task(self, task: BackgroundTask) -> None:
