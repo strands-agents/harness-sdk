@@ -961,6 +961,12 @@ def test_supports_thinking_answers_for_consumers():
     assert supports_thinking(None) is True
 
 
+def test_supports_thinking_accepts_model_and_router_instances():
+    # https://github.com/strands-agents/harness-sdk/issues/6179
+    assert supports_thinking(BedrockModel(model_id="fast")) is True
+    assert supports_thinking(ModelRouter([BedrockModel(model_id="fast")])) is True
+
+
 @pytest.mark.parametrize(
     "model_id",
     [
