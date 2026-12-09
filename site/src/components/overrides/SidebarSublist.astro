@@ -1,6 +1,5 @@
 ---
 import { Icon, Badge } from '@astrojs/starlight/components';
-import { previewVersionedHref } from '../../util/links'
 import { languageCodeForLabel } from '../../util/source-links'
 
 interface Props {
@@ -30,7 +29,7 @@ function sidebarLang(label: string): string | undefined {
     return (
       <li>
         {entry.type === "link" ? (
-          <a href={previewVersionedHref(entry.href)} aria-current={entry.isCurrent ? "page" : undefined} class:list={[{ large: !nested }, entry.attrs?.class]}>
+          <a href={entry.href} aria-current={entry.isCurrent ? "page" : undefined} class:list={[{ large: !nested }, entry.attrs?.class]}>
             <span>{entry.label}</span>
             {entry.badge && (
               <Badge

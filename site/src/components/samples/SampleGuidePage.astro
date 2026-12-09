@@ -2,7 +2,7 @@
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import { render } from 'astro:content'
 import { CANONICAL_SAMPLES_REPOSITORY } from '../../config/samples'
-import { pathWithBase, previewVersionedHref } from '../../util/links'
+import { pathWithBase } from '../../util/links'
 import {
   buildSampleGuideSidebar,
   sampleGuideKind,
@@ -40,7 +40,7 @@ const navigationLabel = (entry: SampleGuideEntry) => {
   const entryLesson = sampleGuideWorkshopLesson(entry, workshop)
   return entryLesson ? `${String(entryLesson.order + 1).padStart(2, '0')} ${entryLesson.title}` : 'Workshop overview'
 }
-const workshopHref = (entry: SampleGuideEntry) => previewVersionedHref(pathWithBase(sampleGuidePath(entry)))
+const workshopHref = (entry: SampleGuideEntry) => pathWithBase(sampleGuidePath(entry))
 
 const workshopPrev =
   workshop && workshopIndex > 0 && previousGuide

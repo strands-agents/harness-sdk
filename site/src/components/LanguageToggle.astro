@@ -20,7 +20,7 @@ import {
 } from '../config/languages'
 import { getApiCounterpartMap } from '../util/api-counterparts'
 import { unavailableLanguageText } from '../util/language-availability'
-import { getBase, pathWithBase, previewVersionedHref } from '../util/links'
+import { getBase, pathWithBase } from '../util/links'
 import {
   sampleGuideLanguageFromPath,
   sampleGuideSwitchPath,
@@ -51,7 +51,7 @@ const currentSampleGuide = sampleGuideSlug
 function switchHref(lang: LanguageSlug): string | undefined {
   if (currentSampleGuide) {
     const target = sampleGuideSwitchPath(sampleGuides, currentSampleGuide.data.slug, lang)
-    return target ? previewVersionedHref(pathWithBase(target)) : undefined
+    return target ? pathWithBase(target) : undefined
   }
 
   const target = getLanguageSwitchTarget(currentPath, lang, docIds, apiCounterparts)
@@ -106,6 +106,7 @@ const languageOptions = [
   role="radiogroup"
   aria-label="Preferred language"
   data-page-language={pageLanguage}
+  data-route-language-authoritative={currentSampleGuide ? 'true' : undefined}
 >
   {
     languageOptions.map(({ slug, label, icon }) => {
@@ -126,6 +127,7 @@ const languageOptions = [
           data-lang={label}
           data-language-availability={availability}
           data-switch-href={target}
+          disabled={currentSampleGuide !== undefined && availability === 'unavailable'}
           title={unavailableText ? `${label}: ${unavailableText}` : undefined}
         >
           <span class="lang-icon" set:html={icon} />
@@ -262,9 +264,11 @@ const languageOptions = [
       });
     }
 
-    /** Language-specific routes are authoritative; other pages use the stored preference. */
+    /** Sample routes are authoritative; ordinary docs keep the stored preference. */
     function effectiveLanguage(lang) {
-      var pageLanguage = document.querySelector('language-toggle')?.dataset.pageLanguage;
+      var toggle = document.querySelector('language-toggle');
+      if (toggle?.dataset.routeLanguageAuthoritative !== 'true') return lang;
+      var pageLanguage = toggle.dataset.pageLanguage;
       if (!pageLanguage) return lang;
       return LANGUAGE_LABELS.find(function (label) {
         return label.toLowerCase() === pageLanguage;

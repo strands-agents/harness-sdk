@@ -84,21 +84,6 @@ export function pathWithBase(path: string): string {
 }
 
 /**
- * Add the current commit to internal preview links so a browser cannot reuse
- * a page from an earlier deployment at the same PR URL.
- */
-export function previewVersionedHref(href: string): string {
-  const previewSha = process.env.PR_HEAD_SHA?.trim()
-  const basePath = process.env.ASTRO_BASE_PATH ?? ''
-  if (!previewSha || !/^\/pr-cms-\d+\/?$/.test(basePath)) return href
-  if (!href.startsWith('/') || href.startsWith('//')) return href
-
-  const url = new URL(href, 'https://preview.local')
-  url.searchParams.set('preview', previewSha.slice(0, 9))
-  return `${url.pathname}${url.search}${url.hash}`
-}
-
-/**
  * Build a site URL with the configured origin and base path.
  * Returns a base-aware path when SITE_DOMAIN is not set.
  */

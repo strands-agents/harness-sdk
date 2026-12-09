@@ -5,7 +5,6 @@
  * collapse behind a native <details> toggle.
  */
 import type { ProductNavItem } from '../util/product-nav';
-import { previewVersionedHref } from '../util/links'
 
 interface Props {
   items: ProductNavItem[];
@@ -24,7 +23,7 @@ const containsCurrent = (item: ProductNavItem): boolean =>
     item.type === 'link' ? (
       <li>
         <a
-          href={previewVersionedHref(item.href)}
+          href={item.href}
           class="mnav__link"
           aria-current={item.href === currentPath ? 'page' : undefined}
           {...(item.external ? { target: '_blank', rel: 'noopener' } : {})}

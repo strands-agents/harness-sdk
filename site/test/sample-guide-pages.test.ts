@@ -5,7 +5,7 @@ import { parse } from 'node-html-parser'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_LANGUAGES, type SampleLanguage } from '../src/config/samples'
 import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../src/util/language-preference'
-import { pathWithBase, previewVersionedHref } from '../src/util/links'
+import { pathWithBase } from '../src/util/links'
 import {
   buildSampleGuideSidebar,
   groupSampleGuideCategories,
@@ -182,7 +182,7 @@ function configuredPathWithBase(value: string): string {
 }
 
 function renderedPathWithBase(value: string): string {
-  return previewVersionedHref(configuredPathWithBase(value))
+  return configuredPathWithBase(value)
 }
 
 function sampleGuideHref(guide: SampleGuideEntry): string {

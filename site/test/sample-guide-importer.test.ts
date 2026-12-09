@@ -641,6 +641,19 @@ describe('buildSampleGuides', () => {
     )
   })
 
+  it('rejects compound assembly run commands that cannot safely select the SDK implementation', async () => {
+    const source = {
+      path: '01_first_agent.ts',
+      run: 'npx tsx 01_first_agent.ts && echo complete',
+    }
+    configureTypeScriptWorkshop(source)
+    write(`typescript/01-learn/01-workshop/${source.path}`, 'console.log("agent")\n')
+
+    await expect(buildSampleGuides({ sourceDir, outputDir })).rejects.toThrow(
+      'Workshop lesson first-agent uses a compound run command that cannot be safely prefixed with STRANDS_IMPLEMENTATION=sdk'
+    )
+  })
+
   it('uses Docker syntax highlighting for a Dockerfile lesson source', async () => {
     configureTypeScriptWorkshop({ path: 'Dockerfile', run: 'docker build -t support-app .' })
     write(

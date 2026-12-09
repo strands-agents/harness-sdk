@@ -3,7 +3,7 @@ import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import { getCollection } from 'astro:content'
 import { SAMPLE_LANGUAGES } from '../config/samples'
 import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../util/language-preference'
-import { pathWithBase, previewVersionedHref } from '../util/links'
+import { pathWithBase } from '../util/links'
 import {
   groupSampleGuideWorkshops,
   sampleGuideKind,
@@ -20,7 +20,7 @@ const entryGuides =
 const targetByLanguage = Object.fromEntries(
   SAMPLE_LANGUAGES.map((language) => {
     const guide = entryGuides.find((entry) => entry.data.language === language)
-    return [language, guide ? previewVersionedHref(pathWithBase(sampleGuidePath(guide))) : undefined]
+    return [language, guide ? pathWithBase(sampleGuidePath(guide)) : undefined]
   })
 )
 const defaultLanguage = DEFAULT_LANGUAGE_LABEL.toLowerCase()

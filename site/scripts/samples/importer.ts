@@ -988,7 +988,7 @@ function workshopImplementationMarkdown(lesson: ManifestWorkshopLesson): string[
   const guidance = {
     assembly: {
       harness: "Harness assembles the agent from the lesson's model, prompt, tools, and safe workshop defaults.",
-      sdk: 'The direct Strands Harness SDK path assembles the same lesson inputs without Harness. The shared factory in the complete sample contains provider-specific constructor details.',
+      sdk: 'Using the Strands SDK directly assembles the same lesson inputs without the Harness convenience layer. The shared factory in the complete sample contains provider-specific constructor details.',
       shared: 'Prompts, tools, schemas, and application contracts are shared by both paths.',
     },
     'sdk-extension': {
@@ -1017,6 +1017,11 @@ function workshopImplementationMarkdown(lesson: ManifestWorkshopLesson): string[
 
 function workshopRunMarkdown(lesson: ManifestWorkshopLesson, run: string): string[] {
   if (lesson.implementation !== 'assembly') return [codeBlock(run, 'bash')]
+  if (/[\r\n;&|]/.test(run)) {
+    throw new Error(
+      `Workshop lesson ${lesson.id} uses a compound run command that cannot be safely prefixed with STRANDS_IMPLEMENTATION=sdk`
+    )
+  }
   return [
     '**Harness (default)**',
     '',

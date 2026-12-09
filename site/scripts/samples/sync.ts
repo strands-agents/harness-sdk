@@ -15,7 +15,6 @@ const execFileAsync = promisify(execFile)
 // Temporary combined preview for harness-sdk#6648 and samples#356. Remove before merge.
 const previewPullRequest = '6648'
 const previewBranch = 'codex/cross-language-workshop-preview'
-const previewSamplesRef = 'refs/pull/356/head'
 const previewSamplesRevision = 'f445983122ebed83ed3d5d18e9a3e13f70007c33'
 
 function argument(name: string): string | undefined {
@@ -40,7 +39,7 @@ async function prepareSamplesPreview(sourceDir: string): Promise<void> {
 
   if ((await runGit(['rev-parse', 'HEAD'])) === previewSamplesRevision) return
 
-  await runGit(['fetch', '--depth=1', 'origin', previewSamplesRef])
+  await runGit(['fetch', '--depth=1', 'origin', previewSamplesRevision])
   await runGit(['checkout', '--detach', 'FETCH_HEAD'])
   const resolvedRevision = await runGit(['rev-parse', 'HEAD'])
   if (resolvedRevision !== previewSamplesRevision) {
