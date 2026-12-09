@@ -278,7 +278,7 @@ export class AgentToolStreamer<TResult = unknown> {
     } else {
       if (this._persistInterruptedTurn) {
         state.context[INTERRUPTED_TURNS_KEY] = {
-          ...(this._turns() ?? {}),
+          ...this._turns(),
           [this._toolUseId]: deepCopy(adapter.takeSnapshot(child) as unknown as JSONValue),
         }
       }

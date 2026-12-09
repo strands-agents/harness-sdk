@@ -31,6 +31,7 @@ describe('Middleware interrupts', () => {
       ])
     })
 
+    // guards against an inherited Object.prototype.response answering a middleware interrupt (#6903)
     it('middleware still interrupts when Object.prototype carries an inherited response', async () => {
       const model = new MockMessageModel()
         .addTurn({ type: 'toolUseBlock', name: 'dangerousTool', toolUseId: 'tool-1', input: {} })

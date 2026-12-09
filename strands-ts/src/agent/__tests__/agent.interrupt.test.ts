@@ -21,7 +21,7 @@ import type { Snapshot } from '../../types/snapshot.js'
 import type { JSONValue } from '../../types/json.js'
 import type { Tool } from '../../tools/tool.js'
 
-// A regressed prototype-key test would otherwise leak Object.prototype.response into every later test.
+// A regressed #6903 test would otherwise leak Object.prototype.response into every later test.
 afterEach(() => {
   delete (Object.prototype as { response?: unknown }).response
 })
@@ -56,6 +56,29 @@ describe('Agent interrupt system', () => {
         stopReason: 'interrupt',
         interrupts: [{ name: 'confirm', reason: 'Please confirm' }],
       })
+    })
+
+    // guards against a built-in property name being accepted as an interrupt id on resume (#6903)
+    it('rejects a resume response for a built-in property name and still pauses on later interrupts', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-2', input: {} })
+      const tool = new FunctionTool({
+        name: 'confirmTool',
+        description: 'Needs confirmation',
+        inputSchema: { type: 'object', properties: {} },
+        callback: (_input, context) => context.interrupt({ name: 'confirm' }),
+      })
+      const agent = new Agent({ model, tools: [tool], printer: false })
+      expect((await agent.invoke('Go')).stopReason).toBe('interrupt')
+
+      await expect(
+        agent.invoke([new InterruptResponseContent({ interruptId: '__proto__', response: 'approved' })])
+      ).rejects.toThrow('interrupt_id=<__proto__> | no interrupt found')
+      expect(Object.prototype).not.toHaveProperty('response')
+
+      const other = new Agent({ model, tools: [tool], printer: false })
+      expect((await other.invoke('Go')).stopReason).toBe('interrupt')
     })
   })
 
@@ -210,6 +233,7 @@ describe('Agent interrupt system', () => {
       expect(model.callCount).toBe(2)
     })
 
+    // guards against a completed result under a built-in toolUseId being lost from the pending execution (#6903)
     it('keeps a completed tool result whose toolUseId is a built-in property name', async () => {
       const model = new MockMessageModel()
         .addTurn([
@@ -239,28 +263,6 @@ describe('Agent interrupt system', () => {
       ])
       expect(finalResult.stopReason).toBe('endTurn')
       expect(executionLog).toEqual(['A', 'B'])
-    })
-
-    it('rejects a resume response for a built-in property name and still pauses on later interrupts', async () => {
-      const model = new MockMessageModel()
-        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-1', input: {} })
-        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-2', input: {} })
-      const tool = new FunctionTool({
-        name: 'confirmTool',
-        description: 'Needs confirmation',
-        inputSchema: { type: 'object', properties: {} },
-        callback: (_input, context) => context.interrupt({ name: 'confirm' }),
-      })
-      const agent = new Agent({ model, tools: [tool], printer: false })
-      expect((await agent.invoke('Go')).stopReason).toBe('interrupt')
-
-      await expect(
-        agent.invoke([new InterruptResponseContent({ interruptId: '__proto__', response: 'approved' })])
-      ).rejects.toThrow('interrupt_id=<__proto__> | no interrupt found')
-      expect(Object.prototype).not.toHaveProperty('response')
-
-      const other = new Agent({ model, tools: [tool], printer: false })
-      expect((await other.invoke('Go')).stopReason).toBe('interrupt')
     })
   })
 

@@ -168,6 +168,7 @@ describe('AgentToolStreamer', () => {
     expect(Object.keys(parentState.context[TURNS_KEY] as object)).toEqual(['t'])
   })
 
+  // guards against a built-in toolUseId replacing the turns record's prototype instead of storing the turn (#6903)
   it('stores the child turn under a toolUseId that is a built-in property name', async () => {
     const child = new Agent({ model: new MockMessageModel(), printer: false })
     const parentState = new InterruptState()

@@ -26,8 +26,7 @@ export function createMiddlewareInterrupt(
 ): <T = JSONValue>(params: InterruptParams) => MiddlewareInterruptResult<T> {
   return <T = JSONValue>(params: InterruptParams): MiddlewareInterruptResult<T> => {
     const interruptId = `${idPrefix}:${params.name}`
-    const interrupts = priorResponses ?? interruptState.interrupts
-    const existing = Object.hasOwn(interrupts, interruptId) ? interrupts[interruptId] : undefined
+    const existing = (priorResponses ?? interruptState.interrupts)[interruptId]
     if (existing?.response !== undefined) {
       return { response: existing.response as T }
     }

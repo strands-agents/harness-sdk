@@ -12,7 +12,7 @@ import { logger } from '../logging/logger.js'
 import { SessionError } from '../errors.js'
 import { anyTrackingId } from '../__fixtures__/message-helpers.js'
 
-// A regressed prototype-key test would otherwise leak Object.prototype.response into every later test.
+// A regressed #6903 test would otherwise leak Object.prototype.response into every later test.
 afterEach(() => {
   delete (Object.prototype as { response?: unknown }).response
 })
@@ -224,6 +224,7 @@ describe('InterruptState', () => {
       }).toThrow('interrupt_id=<unknown> | no interrupt found')
     })
 
+    // guards against built-in property names resolving to an interrupt and polluting Object.prototype (#6903)
     it.each(['__proto__', 'constructor', 'toString'])('throws for built-in property name %s as interrupt ID', (id) => {
       const state = new InterruptState()
       state.getOrCreateInterrupt('int-1', 'test')
@@ -235,6 +236,7 @@ describe('InterruptState', () => {
       expect(Object.prototype).not.toHaveProperty('response')
     })
 
+    // guards against own interrupts with built-in property names being unreachable (#6903)
     it.each(['__proto__', 'constructor', 'toString'])('resumes an interrupt whose ID is %s', (id) => {
       const state = new InterruptState()
       state.getOrCreateInterrupt(id, 'test')
@@ -242,7 +244,7 @@ describe('InterruptState', () => {
 
       state.resume([new InterruptResponseContent({ interruptId: id, response: 'yes' })])
 
-      expect(state.getInterruptsList()).toStrictEqual([expect.objectContaining({ id, response: 'yes' })])
+      expect(state.getInterruptsList()).toEqual([new Interrupt({ id, name: 'test', response: 'yes' })])
       expect(Object.prototype).not.toHaveProperty('response')
     })
   })
@@ -260,6 +262,7 @@ describe('InterruptState', () => {
       expect(deserialized.toJSON()).toStrictEqual(original.toJSON())
     })
 
+    // guards against built-in property names being dropped or misread on snapshot restore (#6903)
     it('round-trips interrupts whose IDs are built-in property names', () => {
       const original = new InterruptState()
       for (const id of ['__proto__', 'constructor', 'toString']) original.getOrCreateInterrupt(id, 'test')
@@ -267,7 +270,11 @@ describe('InterruptState', () => {
 
       const deserialized = InterruptState.fromJSON(JSON.parse(JSON.stringify(original)))
 
-      expect(deserialized.getInterruptsList().map((i) => i.id)).toStrictEqual(['__proto__', 'constructor', 'toString'])
+      expect(deserialized.getInterruptsList()).toEqual([
+        new Interrupt({ id: '__proto__', name: 'test' }),
+        new Interrupt({ id: 'constructor', name: 'test' }),
+        new Interrupt({ id: 'toString', name: 'test' }),
+      ])
       expect(JSON.stringify(deserialized)).toBe(JSON.stringify(original))
     })
 
@@ -455,13 +462,14 @@ describe('interruptFromAgent', () => {
     return { _interruptState: state } as unknown as import('../types/agent.js').LocalAgent
   }
 
+  // guards against an inherited Object.prototype.response answering a new interrupt (#6903)
   it('still interrupts when Object.prototype carries an inherited response', () => {
     const state = new InterruptState()
     const agent = createMockAgent(state)
     Object.defineProperty(Object.prototype, 'response', { value: 'polluted', configurable: true })
     try {
       expect(() => interruptFromAgent(agent, 'test-id', { name: 'confirm' }, 'tool')).toThrow(InterruptError)
-      expect(state.interrupts['test-id']!.response).toBeUndefined()
+      expect(state.getInterruptsList()).toEqual([new Interrupt({ id: 'test-id', name: 'confirm', source: 'tool' })])
     } finally {
       delete (Object.prototype as { response?: unknown }).response
     }
