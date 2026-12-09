@@ -59,7 +59,7 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'alpha\nbeta\n')
       const out = await reader.invoke({ path: filePath }, ctx)
-      expect(out).toBe('     1\talpha\n     2\tbeta\n     3\t')
+      expect(out).toBe('     1\talpha\n     2\tbeta')
     })
 
     it('offset and limit page through the file', async () => {
@@ -73,7 +73,65 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'one\ntwo\n')
       const out = await reader.invoke({ path: filePath, offset: 100 }, ctx)
-      expect(out).toBe('[File has 3 lines; offset 100 is past the end.]')
+      expect(out).toBe('[File has 2 lines; offset 100 is past the end.]')
+    })
+
+    // Regression tests for https://github.com/strands-agents/harness-sdk/issues/6097: a trailing newline ends the
+    // last line and does not start another one.
+    it('a read that covers the file has no read-more notice', async () => {
+      const filePath = join(tmpPath, 'f.txt')
+      writeFileSync(filePath, 'a\nb\n')
+      const out = await reader.invoke({ path: filePath, limit: 2 }, ctx)
+      expect(out).toBe('     1\ta\n     2\tb')
+    })
+
+    it('offset past the end counts real lines only', async () => {
+      const filePath = join(tmpPath, 'f.txt')
+      writeFileSync(filePath, 'a\nb\n')
+      const out = await reader.invoke({ path: filePath, offset: 3 }, ctx)
+      expect(out).toBe('[File has 2 lines; offset 3 is past the end.]')
+    })
+
+    it('a window with a limit reports the real line count', async () => {
+      const filePath = join(tmpPath, 'f.txt')
+      writeFileSync(filePath, 'a\nb\n')
+      const out = await reader.invoke({ path: filePath, limit: 1 }, ctx)
+      expect(out).toBe('     1\ta\n[Showing lines 1-1 of 2. Use offset/limit to read more.]')
+    })
+
+    it('a window that skips the head keeps the notice', async () => {
+      const filePath = join(tmpPath, 'f.txt')
+      writeFileSync(filePath, 'a\nb\n')
+      const out = await reader.invoke({ path: filePath, offset: 2 }, ctx)
+      expect(out).toBe('     2\tb\n[Showing lines 2-2 of 2. Use offset/limit to read more.]')
+    })
+
+    it('an empty file reports empty', async () => {
+      const filePath = join(tmpPath, 'f.txt')
+      writeFileSync(filePath, '')
+      const out = await reader.invoke({ path: filePath }, ctx)
+      expect(out).toBe('[File is empty.]')
+    })
+
+    it('an empty file reports empty at any offset', async () => {
+      const filePath = join(tmpPath, 'f.txt')
+      writeFileSync(filePath, '')
+      const out = await reader.invoke({ path: filePath, offset: 5 }, ctx)
+      expect(out).toBe('[File is empty.]')
+    })
+
+    it.each([
+      ['a\nb', '     1\ta\n     2\tb'],
+      ['a\nb\n', '     1\ta\n     2\tb'],
+      ['a\n\n', '     1\ta\n     2\t'],
+      ['\n', '     1\t'],
+      ['\n\n', '     1\t\n     2\t'],
+      ['a\r\nb\r\n', '     1\ta\r\n     2\tb\r'],
+    ])('numbers the lines of %j', async (content, expected) => {
+      const filePath = join(tmpPath, 'f.txt')
+      writeFileSync(filePath, content)
+      const out = await reader.invoke({ path: filePath }, ctx)
+      expect(out).toBe(expected)
     })
   })
 
@@ -172,7 +230,7 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'data.csv')
       writeFileSync(filePath, 'a,b\n1,2\n')
       const out = await reader.invoke({ path: filePath }, ctx)
-      expect(out).toBe('     1\ta,b\n     2\t1,2\n     3\t')
+      expect(out).toBe('     1\ta,b\n     2\t1,2')
     })
 
     it.each([
@@ -214,7 +272,7 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'alpha\nbeta\n')
       const out = await readerTextOnly.invoke({ path: filePath }, ctx)
-      expect(out).toBe('     1\talpha\n     2\tbeta\n     3\t')
+      expect(out).toBe('     1\talpha\n     2\tbeta')
     })
   })
 
@@ -292,7 +350,7 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'bom.txt')
       writeFileSync(filePath, concat(new Uint8Array([0xef, 0xbb, 0xbf]), text('hello\n')))
       const out = await reader.invoke({ path: filePath }, ctx)
-      expect(out).toBe('     1\t\uFEFFhello\n     2\t')
+      expect(out).toBe('     1\t\uFEFFhello')
     })
 
     it('raises a clear error', async () => {
@@ -333,14 +391,14 @@ describe.skipIf(process.platform === 'win32')('read tool', () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'hello\n')
       const out = await read.invoke({ path: filePath }, toolContext())
-      expect(out).toBe('     1\thello\n     2\t')
+      expect(out).toBe('     1\thello')
     })
 
     it('bound sandbox does not require context', async () => {
       const filePath = join(tmpPath, 'f.txt')
       writeFileSync(filePath, 'hello\n')
       const out = await reader.invoke({ path: filePath })
-      expect(out).toBe('     1\thello\n     2\t')
+      expect(out).toBe('     1\thello')
     })
 
     it('unbound sandbox requires context', async () => {

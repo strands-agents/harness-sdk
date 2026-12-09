@@ -52,7 +52,9 @@ The default tool, produced by `makeWrite()`.
 
 ### Return Value
 
-A confirmation string of the form `Wrote <N> line(s) to <path>.`, where `N` is the number of `\n`-separated entries in the content. Content ending in a newline reports one more entry than text lines; empty content reports `0 lines`.
+A confirmation string of the form `Wrote <N> line(s) to <path>.`, where `N` is the number of lines in the content as
+`cat -n` counts them: a trailing newline ends the last line and does not start another one, so `a\nb\n` reports
+`2 lines`. Empty content reports `0 lines`.
 
 ### Error Handling
 
