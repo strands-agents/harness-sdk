@@ -3,14 +3,17 @@ import Anthropic from '@anthropic-ai/sdk'
 import { VERSION as SDK_VERSION } from '@anthropic-ai/sdk/version'
 import { isNode } from '../../__fixtures__/environment.js'
 import { AnthropicModel } from '../anthropic.js'
+import { acceptsMimeType, lookupModelInfo } from '../model-info.js'
 import { ModelProxy } from '../model-proxy.js'
 import { ContextWindowOverflowError, ModelError, ModelThrottledError } from '../../errors.js'
 import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
+import { thinkingHistory } from '../../__fixtures__/message-helpers.js'
 import {
   Message,
   TextBlock,
   CachePointBlock,
   GuardContentBlock,
+  ToolReferenceBlock,
   ToolResultBlock,
   JsonBlock,
   ReasoningBlock,
@@ -152,6 +155,14 @@ describe('AnthropicModel', () => {
       )
     })
 
+    it('does not warn when maxTokens is set through params', () => {
+      new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-unknown-9', params: { max_tokens: 1000 } })
+      expect(warnOnce).not.toHaveBeenCalledWith(
+        expect.objectContaining({ warn: expect.any(Function) }),
+        expect.stringContaining('using default maxTokens')
+      )
+    })
+
     it('warns when modelId is not explicitly set', () => {
       new AnthropicModel({ apiKey: 'sk-ant-test' })
       expect(warnOnce).toHaveBeenCalledWith(
@@ -215,13 +226,77 @@ describe('AnthropicModel', () => {
     })
 
     it.each([
+      ['claude-haiku-4-5-20251001', 'native'],
+      ['claude-opus-5-5', 'native'],
+      ['claude-opus-4-1', 'stubs'],
+      ['claude-3-5-haiku-20241022', 'stubs'],
+    ])('reports deferred tools from the shared model info for %s: %s', (modelId, expected) => {
+      const model = new AnthropicModel({ apiKey: 'sk-ant-test', modelId })
+      expect(model.modelInfo.capabilities?.deferredToolLoading).toBe(expected)
+    })
+
+    it.each([
       ['claude-opus-5-5', true],
       ['claude-opus-5-5-20260401', true],
+      ['claude-haiku-5-5', false], // the API takes them, the model rarely uses their text (#6227)
       ['claude-sonnet-5', false],
       ['claude-sonnet-4-6', false],
     ])('reports temporary messages from the shared model info for %s: %s', (modelId, expected) => {
       const model = new AnthropicModel({ apiKey: 'sk-ant-test', modelId })
       expect(model.modelInfo.capabilities?.temporaryMessages).toBe(expected)
+    })
+
+    const sendable = [
+      'image/png',
+      'image/jpeg',
+      'image/gif',
+      'image/webp',
+      'application/pdf',
+      'text/csv',
+      'text/html',
+      'text/markdown',
+      'text/plain',
+    ]
+
+    it('keeps only the listed types it sends', () => {
+      const docx = 'application/vnd.openxmlformats-officedocument.wordprocessingml.document'
+      expect(acceptsMimeType(lookupModelInfo('claude-sonnet-4-6'), docx)).toBe(true)
+      const info = new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-sonnet-4-6' }).modelInfo
+
+      expect(info.capabilities?.acceptedMimeTypes).toEqual([...sendable, 'application/json', 'application/xml'])
+      expect(acceptsMimeType(info, docx)).toBe(false)
+      expect(Object.isFrozen(info.capabilities?.acceptedMimeTypes)).toBe(true)
+    })
+
+    it.each(['claude-sonnet-4-20250514', 'claude-mythos-preview'])(
+      'narrows wildcards for %s to the types it sends',
+      (modelId) => {
+        const shared = lookupModelInfo(modelId)
+        expect(acceptsMimeType(shared, 'application/msword') || acceptsMimeType(shared, 'video/mp4')).toBe(true)
+        const info = new AnthropicModel({ apiKey: 'sk-ant-test', modelId }).modelInfo
+
+        for (const type of info.capabilities?.acceptedMimeTypes ?? [])
+          expect([...sendable, 'application/json', 'application/xml']).toContain(type)
+        expect(acceptsMimeType(info, 'application/msword')).toBe(false)
+        expect(acceptsMimeType(info, 'video/mp4')).toBe(false)
+      }
+    )
+
+    it('reports the types it sends when the shared data has no list', () => {
+      expect(lookupModelInfo('claude-3-opus-20240229').capabilities?.acceptedMimeTypes).toBeUndefined()
+      const info = new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-3-opus-20240229' }).modelInfo
+
+      expect(info.capabilities?.acceptedMimeTypes).toEqual([...sendable, 'application/json', 'application/xml'])
+      expect(acceptsMimeType(info, 'video/mp4')).toBe(false)
+    })
+
+    it('lets the modelInfo config set the accepted types', () => {
+      const model = new AnthropicModel({
+        apiKey: 'sk-ant-test',
+        modelId: 'claude-sonnet-4-6',
+        modelInfo: { capabilities: { acceptedMimeTypes: ['application/msword'] } },
+      })
+      expect(model.modelInfo.capabilities?.acceptedMimeTypes).toEqual(['application/msword'])
     })
 
     it('lets the modelInfo config turn temporary messages off', () => {
@@ -241,6 +316,21 @@ describe('AnthropicModel', () => {
 
       expect(model.getConfig().maxTokens).toBe(32_000)
       expect(model.modelInfo.limits?.maxOutputTokens).toBe(32_000)
+    })
+
+    it('treats a null params.max_tokens as unset', () => {
+      const model = new AnthropicModel({
+        apiKey: 'sk-ant-test',
+        modelId: 'claude-sonnet-4-6',
+        params: { max_tokens: null },
+      })
+      expect(model.getConfig().maxTokens).toBe(128_000)
+    })
+
+    it('reports params.max_tokens added through updateConfig', () => {
+      const model = new AnthropicModel({ apiKey: 'sk-ant-test', modelId: 'claude-sonnet-4-6' })
+      model.updateConfig({ params: { max_tokens: 1000 } })
+      expect(model.getConfig().maxTokens).toBe(1000)
     })
 
     it('defaults maxTokens to an info override of the output ceiling', () => {
@@ -392,10 +482,14 @@ describe('AnthropicModel', () => {
       expect(events).toContainEqual({ type: 'modelMessageStopEvent', stopReason: 'toolUse' })
     })
 
-    it('maps anthropic stop reason "refusal" to "refusal"', async () => {
+    it.each([
+      ['refusal', 'refusal'],
+      ['max_tokens', 'maxTokens'],
+      ['stop_sequence', 'stopSequence'],
+    ])('maps anthropic stop reason "%s" to "%s"', async (anthropicReason, expectedReason) => {
       const mockClient = createMockClient(async function* () {
         yield { type: 'message_start', message: { role: 'assistant', usage: { input_tokens: 1 } } }
-        yield { type: 'message_delta', delta: { stop_reason: 'refusal' }, usage: { output_tokens: 1 } }
+        yield { type: 'message_delta', delta: { stop_reason: anthropicReason }, usage: { output_tokens: 1 } }
         yield { type: 'message_stop' }
       })
 
@@ -404,7 +498,7 @@ describe('AnthropicModel', () => {
 
       const events = await collectIterator(provider.stream(messages))
 
-      expect(events).toContainEqual({ type: 'modelMessageStopEvent', stopReason: 'refusal' })
+      expect(events).toContainEqual({ type: 'modelMessageStopEvent', stopReason: expectedReason })
     })
 
     it('handles thinking/reasoning events', async () => {
@@ -436,7 +530,11 @@ describe('AnthropicModel', () => {
       })
       expect(events).toContainEqual({
         type: 'modelContentBlockDeltaEvent',
-        delta: { type: 'reasoningContentDelta', signature: 'sig_123' },
+        delta: {
+          type: 'reasoningContentDelta',
+          signature: 'sig_123',
+          providerData: { provider: 'anthropic', modelId: expect.any(String), data: {} },
+        },
       })
     })
 
@@ -460,7 +558,11 @@ describe('AnthropicModel', () => {
 
       expect(events).toContainEqual({
         type: 'modelContentBlockDeltaEvent',
-        delta: { type: 'reasoningContentDelta', redactedContent: new Uint8Array([117, 171, 90]) },
+        delta: {
+          type: 'reasoningContentDelta',
+          redactedContent: new Uint8Array([117, 171, 90]),
+          providerData: { provider: 'anthropic', modelId: expect.any(String), data: {} },
+        },
       })
     })
 
@@ -683,7 +785,7 @@ describe('AnthropicModel', () => {
       '400 messages.1.content.0: Invalid `signature` in `thinking` block. The block is bound to a different conversation.'
     const bindingError = Object.assign(new Error(bindingMessage), { status: 400 })
     const dropBlockThinking = { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'drop_block' } }
-    const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+    const messages = thinkingHistory('sig')
     const forced = {
       toolSpecs: [
         { name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const, properties: {} } },
@@ -728,6 +830,13 @@ describe('AnthropicModel', () => {
 
       expect(stream).toHaveBeenCalledTimes(3)
       expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: dropBlockThinking }), expectedOptions)
+
+      // A history without the stale blocks, like another conversation's or a compacted one, goes out unchanged.
+      await collectIterator(provider.stream(thinkingHistory('other-sig')))
+
+      expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: { type: 'adaptive' } }), {
+        headers: { 'anthropic-beta': 'other-beta' },
+      })
       warnSpy.mockRestore()
     })
 
@@ -800,11 +909,16 @@ describe('AnthropicModel', () => {
         params: { thinking: { type: 'adaptive', block_binding: { prefix_mismatch_behavior: 'error' } } },
       },
       { name: 'a forced tool and no thinking config', params: undefined, options: forced },
-    ])('re-throws the binding error with $name', async ({ params, options }) => {
+      {
+        name: 'no replayed thinking block',
+        params: { thinking: { type: 'adaptive' } },
+        history: [new Message({ role: 'user', content: [new TextBlock('Hi')] })],
+      },
+    ])('re-throws the binding error with $name', async ({ params, options, history }) => {
       const { stream, client } = createRejectingOnceClient()
       const provider = new AnthropicModel({ client, modelId: 'm1', ...(params && { params }) })
 
-      await expect(collectIterator(provider.stream(messages, options))).rejects.toThrow(
+      await expect(collectIterator(provider.stream(history ?? messages, options))).rejects.toThrow(
         'bound to a different conversation'
       )
       expect(stream).toHaveBeenCalledOnce()
@@ -841,6 +955,32 @@ describe('AnthropicModel', () => {
       await collectIterator(provider.stream(messages))
 
       expect((stream.mock.calls.at(-1) as unknown[])[0]).not.toHaveProperty('thinking')
+    })
+
+    it('keeps drop_block on when the retry fails after streaming', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      let calls = 0
+      const stream = vi.fn(() =>
+        (async function* () {
+          calls += 1
+          if (calls === 1) throw bindingError
+          yield { type: 'message_start', message: { role: 'assistant', usage: {} } }
+          if (calls === 2) throw new Error('connection reset')
+        })()
+      )
+      const provider = new AnthropicModel({
+        client: { messages: { stream } } as unknown as Anthropic,
+        modelId: 'm1',
+        params: { thinking: { type: 'adaptive' } },
+      })
+
+      await expect(collectIterator(provider.stream(messages))).rejects.toThrow('connection reset')
+      await collectIterator(provider.stream(messages))
+
+      expect(stream).toHaveBeenLastCalledWith(expect.objectContaining({ thinking: dropBlockThinking }), {
+        headers: { 'anthropic-beta': 'thinking-binding-controls-2026-08-01' },
+      })
+      warnSpy.mockRestore()
     })
 
     it('re-throws the binding message on a non-400 error', async () => {
@@ -972,7 +1112,7 @@ describe('AnthropicModel', () => {
       const { stream, client } = createRejectingClient(bindingError, forcedRejection)
       const provider = new AnthropicModel({ client, modelId: 'm1', params: { thinking: { type: 'adaptive' } } })
 
-      await collectIterator(provider.stream(messages, structuredOutputOptions))
+      await collectIterator(provider.stream(thinkingHistory('sig'), structuredOutputOptions))
 
       expect(
         sentRequests(stream).map((request) => [mechanismOf(request), 'block_binding' in (request.thinking ?? {})])
@@ -1044,6 +1184,35 @@ describe('AnthropicModel', () => {
         messages: [{ role: 'user', content: [{ type: 'text', text: 'Hello' }] }],
         stream: true,
       })
+    })
+
+    it('uses params.max_tokens when the model info has no output limit', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({
+        modelId: 'claude-unknown-9',
+        params: { max_tokens: 1000 },
+        client: mockClient,
+      })
+
+      await collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(provider.getConfig().maxTokens).toBe(1000)
+      expect(captured.request.max_tokens).toBe(1000)
+    })
+
+    it.each([{}, { maxTokens: 500 }])('getConfig reports params.max_tokens, the value sent (%o)', async (config) => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({
+        modelId: 'claude-sonnet-4-6',
+        params: { max_tokens: 1000 },
+        client: mockClient,
+        ...config,
+      })
+
+      await collectIterator(provider.stream([new Message({ role: 'user', content: [new TextBlock('Hello')] })]))
+
+      expect(provider.getConfig().maxTokens).toBe(1000)
+      expect(captured.request.max_tokens).toBe(1000)
     })
 
     it('never sends the durable message id to the provider', async () => {
@@ -1536,6 +1705,58 @@ describe('AnthropicModel', () => {
         expect(warnSpy).toHaveBeenCalled()
         warnSpy.mockRestore()
       })
+
+      describe('tool references', () => {
+        const shell = { name: 'shell', description: 'Run a command', inputSchema: { type: 'object' as const } }
+        const read = { name: 'read', description: 'Read a file', inputSchema: { type: 'object' as const } }
+        const shellText = `shell parameters: ${JSON.stringify(shell.inputSchema)}`
+        const sentToolResult = async (
+          content: ToolResultBlock['content'],
+          deferredTools: string[] = ['shell']
+        ): Promise<unknown> => {
+          const { captured, mockClient } = setupCapture()
+          const provider = new AnthropicModel({ client: mockClient })
+          const messages = [
+            new Message({
+              role: 'user',
+              content: [new ToolResultBlock({ toolUseId: 't1', status: 'success', content })],
+            }),
+          ]
+          await collectIterator(
+            provider.stream(messages, { toolSpecs: [shell, read], deferredTools: new Set(deferredTools) })
+          )
+          return captured.request.messages[0].content[0]
+        }
+        const toolResult = (content: unknown): unknown => ({
+          type: 'tool_result',
+          tool_use_id: 't1',
+          content,
+          is_error: false,
+        })
+
+        it('sends references to tools the request defers as tool_reference blocks', async () => {
+          expect(await sentToolResult([new ToolReferenceBlock({ name: 'shell' })])).toEqual(
+            toolResult([{ type: 'tool_reference', tool_name: 'shell' }])
+          )
+        })
+
+        it('sends a reference as text when the request does not defer the tool, as in a server-side summary', async () => {
+          expect(await sentToolResult([new ToolReferenceBlock({ name: 'shell' })], [])).toEqual(toolResult(shellText))
+        })
+
+        it.each([
+          ['other content', new TextBlock('note'), { type: 'text', text: 'note' }],
+          [
+            'a reference to a tool the request does not defer',
+            new ToolReferenceBlock({ name: 'read' }),
+            { type: 'text', text: `read parameters: ${JSON.stringify(read.inputSchema)}` },
+          ],
+        ])('sends every reference in a result as text when the result also holds %s', async (_name, other, sent) => {
+          expect(await sentToolResult([new ToolReferenceBlock({ name: 'shell' }), other])).toEqual(
+            toolResult([{ type: 'text', text: shellText }, sent])
+          )
+        })
+      })
     })
 
     describe('injected blocks', () => {
@@ -1607,6 +1828,19 @@ describe('AnthropicModel', () => {
 
         expect(captured.request.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: 'first' }] }])
         expect(captured.options).toBeUndefined()
+      })
+
+      it('receives a JSON document through the proxy, which it sends as text', async () => {
+        const { captured, mockClient } = setupCapture()
+        const proxy = new ModelProxy(new AnthropicModel({ client: mockClient, modelId: 'claude-sonnet-4-6' }))
+        const json = new DocumentBlock({ name: 'data', format: 'json', source: { text: '{"a": 1}' } })
+
+        // The capture client sends no response, so the aggregated stream ends in an error after the request.
+        await expect(
+          collectIterator(proxy.streamAggregated([new Message({ role: 'user', content: [json] })]))
+        ).rejects.toThrow()
+
+        expect(captured.request.messages).toEqual([{ role: 'user', content: [{ type: 'text', text: '{"a": 1}' }] }])
       })
 
       it('leaves cleared injected blocks out of the token estimate', async () => {
@@ -1976,6 +2210,84 @@ describe('AnthropicModel', () => {
 
       expect(breakpoints(captured.request)).toEqual([['tools', 't2', { type: 'ephemeral' }]])
       expect(captured.request.tools[0].cache_control).toBeUndefined()
+    })
+
+    it('sends deferred tools with defer_loading and caches the last non-deferred tool', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: { messagesTTL: false } })
+      const specs = [...toolSpecs, { name: 't3', description: 'tool three', inputSchema: { type: 'object' as const } }]
+
+      await collectIterator(
+        provider.stream([userMessage('Hi')], { toolSpecs: specs, deferredTools: new Set(['t1', 't3']) })
+      )
+
+      expect(captured.request.tools).toEqual([
+        { name: 't1', description: 'tool one', input_schema: { type: 'object' }, defer_loading: true },
+        { name: 't2', description: 'tool two', input_schema: { type: 'object' }, cache_control: { type: 'ephemeral' } },
+        { name: 't3', description: 'tool three', input_schema: { type: 'object' }, defer_loading: true },
+      ])
+    })
+
+    it('lists the deferred tools in the load_tools description, since the API hides them', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: { messagesTTL: false } })
+      const loader = {
+        name: 'load_tools',
+        description: 'Load tools.',
+        inputSchema: { type: 'object' as const },
+      }
+      await collectIterator(
+        provider.stream([userMessage('Hi')], {
+          toolSpecs: [loader, ...toolSpecs],
+          deferredTools: new Set(['t1']),
+        })
+      )
+      expect(captured.request.tools[0].description).toBe('Load tools.\n\nTools you can load:\n- t1: tool one')
+    })
+
+    it('omits defer_loading on a model without native deferred tools', async () => {
+      const { captured, mockClient } = setupCapture()
+      for (const config of [
+        { modelId: 'claude-opus-4-1' },
+        { modelId: 'claude-opus-5-5', modelInfo: { capabilities: { deferredToolLoading: 'unsupported' as const } } },
+      ]) {
+        await collectIterator(
+          new AnthropicModel({ client: mockClient, ...config }).stream([userMessage('Hi')], {
+            toolSpecs: [toolSpecs[0]!],
+            deferredTools: new Set(['t1']),
+          })
+        )
+        expect(captured.request.tools).toEqual([
+          { name: 't1', description: 'tool one', input_schema: { type: 'object' } },
+        ])
+      }
+    })
+
+    it('omits defer_loading on a tool the call does not defer', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient })
+
+      await collectIterator(
+        provider.stream([userMessage('Hi')], { toolSpecs: [toolSpecs[0]!], deferredTools: new Set(['t2']) })
+      )
+
+      expect(captured.request.tools).toEqual([
+        { name: 't1', description: 'tool one', input_schema: { type: 'object' } },
+      ])
+    })
+
+    it('adds no tools breakpoint when every tool is deferred', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: { messagesTTL: false } })
+
+      await collectIterator(
+        provider.stream([userMessage('Hi')], {
+          toolSpecs,
+          deferredTools: new Set(toolSpecs.map((spec) => spec.name)),
+        })
+      )
+
+      expect(breakpoints(captured.request)).toEqual([])
     })
 
     it('carries a toolsTTL onto cache_control', async () => {
@@ -3606,6 +3918,37 @@ describe('AnthropicModel server-side summary', () => {
     })
     expect(captured.options).toEqual({ headers: { 'anthropic-beta': 'compact-2026-09-04' } })
     expect(result).toEqual({ content: [storedCompaction('the summary', 's1')] })
+  })
+
+  it('drops stale thinking in the compaction request after a binding error', async () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    const { captured, client } = compactionClient({
+      stop_reason: 'compaction',
+      content: [{ type: 'compaction', content: 'the summary' }],
+    })
+    const bindingError = Object.assign(new Error('400 The block is bound to a different conversation.'), {
+      status: 400,
+    })
+    let calls = 0
+    client.messages.stream = vi.fn(() =>
+      (async function* () {
+        calls += 1
+        if (calls === 1) throw bindingError
+        yield { type: 'message_start', message: { role: 'assistant', usage: {} } }
+      })()
+    ) as unknown as Anthropic['messages']['stream']
+    const model = compactionModel(client)
+    const history = thinkingHistory('sig')
+
+    await collectIterator(model.stream(history))
+    await model.summarize(history)
+
+    expect(captured.request.thinking).toStrictEqual({
+      type: 'adaptive',
+      block_binding: { prefix_mismatch_behavior: 'drop_block' },
+    })
+    expect(captured.options.headers['anthropic-beta']).toContain('thinking-binding-controls-2026-08-01')
+    warnSpy.mockRestore()
   })
 
   it.each([
