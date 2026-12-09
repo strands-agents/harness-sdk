@@ -247,6 +247,20 @@ mod reasoning {
     // --8<-- [end:reasoning]
 }
 
+mod drop_reasoning {
+    // --8<-- [start:drop_reasoning]
+    use strands::models::bedrock::BedrockModel;
+
+    fn main() {
+        let model = BedrockModel::builder()
+            .model_id("arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/my-profile")
+            .drop_reasoning(true)
+            .build();
+        let _ = model;
+    }
+    // --8<-- [end:drop_reasoning]
+}
+
 mod structured_output {
     // --8<-- [start:structured_output]
     use schemars::JsonSchema;

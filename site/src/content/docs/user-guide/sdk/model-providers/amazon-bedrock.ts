@@ -149,6 +149,17 @@ async function reasoningAdaptive() {
   // --8<-- [end:reasoning]
 }
 
+// Reasoning from another model
+function dropReasoning() {
+  // --8<-- [start:drop_reasoning]
+  const bedrockModel = new BedrockModel({
+    modelId:
+      'arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/my-profile',
+    dropReasoning: true,
+  })
+  // --8<-- [end:drop_reasoning]
+}
+
 // Custom credentials configuration
 async function customCredentials() {
   // --8<-- [start:custom_credentials]

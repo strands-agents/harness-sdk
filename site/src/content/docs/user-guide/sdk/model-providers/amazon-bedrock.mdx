@@ -312,6 +312,7 @@ Common configuration parameters include:
 - `cache_config` - Configuration for prompt caching (e.g., `CacheConfig(strategy="auto")`)
 - `cache_tools` - Enable tool caching (deprecated, use `cache_config` with `CacheConfig(tools_ttl=...)`)
 - `strict_tools` - Enforce structured output on tool definitions. Bedrock's strict mode restricts which JSON Schema features tool input schemas may use (for example, `oneOf` is unsupported), so a schema that uses an unsupported feature fails at request time. See the [Bedrock structured output documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html)
+- `drop_reasoning` - Remove reasoning blocks from the messages sent to the model; see [Reasoning from another model](#reasoning-from-another-model)
 - `boto_session` - Custom boto3 session for AWS credentials
 - `api_key` - Amazon Bedrock API key for bearer token authentication; requests use the key instead of SigV4 signing
 - `additional_request_fields` - Additional model-specific parameters
@@ -327,6 +328,7 @@ Common configuration parameters include:
 - `maxTokens` - Maximum number of tokens to generate; defaults to the model's known output limit (`getConfig()` shows the value). Bedrock reserves `input + maxTokens` against your tokens-per-minute quota when a request starts, so set it explicitly for high-concurrency workloads
 - `stream` - Enable/disable streaming mode
 - `cacheConfig` - Enable prompt caching with `{ strategy: 'auto' }`, or `{ messagesTTL: false }` to cache the tool definitions and system prompt only
+- `dropReasoning` - Remove reasoning blocks from the messages sent to the model; see [Reasoning from another model](#reasoning-from-another-model)
 - `region` - AWS region to use
 - `apiKey` - Bedrock API key for bearer token authentication (alternative to SigV4 signing)
 - `clientConfig` - AWS SDK client configuration
@@ -338,7 +340,7 @@ Common configuration parameters include:
 transport settings:
 
 - `model_id`, `temperature`, `top_p`, `max_tokens`, and `stop_sequences`
-- `stream`, `cache_config`, `guardrail_config`, and `strict_tools`
+- `stream`, `cache_config`, `guardrail_config`, `strict_tools`, and `drop_reasoning`
 - `additional_request_fields` and `additional_args`
 - `region`, `endpoint_url`, `request_timeout`, and `api_key`
 - `credentials_provider` or a preconfigured `sdk_config`
@@ -882,6 +884,56 @@ Models can skip reasoning on simple requests, so don't assume every response has
 reasoning block. Read reasoning from these blocks rather than prompting the model to write
 it into its answer: newer Claude models, such as Claude Opus 5.5 and Claude Sonnet 5.5,
 may refuse requests that try to pull their reasoning into the response text.
+
+#### Reasoning from another model
+
+An agent that switches models, or resumes a session on another model, sends the new model
+the reasoning blocks that the earlier model wrote. A Bedrock model accepts reasoning only
+in the form it produces itself, and rejects the request otherwise, for example with
+`thinking.signature: Field required` on a Claude model. `BedrockModel` therefore leaves
+the reasoning blocks that the configured model is known to reject out of the request. The
+stored messages keep them.
+
+`BedrockModel` reads the model from the model ID, so it cannot apply this rule to an
+application inference profile ARN, and it cannot always tell which model wrote a redacted
+reasoning block. When a request still fails on replayed reasoning, set
+<Syntax py="drop_reasoning" ts="dropReasoning" rs="drop_reasoning" />:
+
+- <Syntax py="True" ts="true" rs="true" /> removes every reasoning block from the request, including the model's own.
+- <Syntax py="False" ts="false" rs="false" /> sends every reasoning block.
+- Unset, the default, removes only the blocks the model is known to reject.
+
+<Tabs>
+<Tab label="Python">
+
+```python
+from strands.models import BedrockModel
+
+bedrock_model = BedrockModel(
+    model_id="arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/my-profile",
+    drop_reasoning=True,
+)
+```
+</Tab>
+<Tab label="TypeScript">
+
+```typescript
+--8<-- "user-guide/sdk/model-providers/amazon-bedrock_imports.ts:drop_reasoning_imports"
+
+--8<-- "user-guide/sdk/model-providers/amazon-bedrock.ts:drop_reasoning"
+```
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/model-providers/amazon-bedrock.rs:drop_reasoning"
+```
+
+</Tab>
+</Tabs>
+
+Don't remove the reasoning of a Claude model that uses tools with thinking enabled:
+Claude needs its thinking blocks back during tool use.
 
 ### Structured Output
 

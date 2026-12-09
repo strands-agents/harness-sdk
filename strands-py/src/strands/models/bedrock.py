@@ -423,7 +423,10 @@ class BedrockModel(Model):
                 Bedrock default. Superseded by an explicitly set cache_config.tools_ttl.
             drop_reasoning: Flag to remove reasoningContent blocks from messages before sending them to the model.
                 Set to True when the conversation may contain reasoning produced by a different model, which some
-                models reject. When unset, only the blocks the model is known to reject are removed.
+                models reject. When unset, only the blocks the model is known to reject are removed. True removes
+                every reasoningContent block, the model's own included, so do not set it on a Claude model that
+                uses tools with thinking enabled: Claude needs its thinking blocks back during tool use. False
+                sends every reasoningContent block. The stored messages are not changed.
             guardrail_id: ID of the guardrail to apply. Must be set together with guardrail_version.
             guardrail_trace: Guardrail trace mode. Defaults to enabled.
             guardrail_version: Version of the guardrail to apply. Must be set together with guardrail_id.

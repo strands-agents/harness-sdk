@@ -18,6 +18,10 @@ import { Agent } from '@strands-agents/sdk'
 import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 // --8<-- [end:reasoning_imports]
 
+// --8<-- [start:drop_reasoning_imports]
+import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
+// --8<-- [end:drop_reasoning_imports]
+
 // --8<-- [start:request_timeout_imports]
 import { BedrockModel } from '@strands-agents/sdk/models/bedrock'
 // --8<-- [end:request_timeout_imports]
