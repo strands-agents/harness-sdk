@@ -13,6 +13,9 @@ import { ConversationManager, type ConversationManagerReduceOptions } from './co
  *
  * Does not register any proactive hooks. Overflow errors will not be retried
  * since `reduce` always returns `false`.
+ *
+ * @deprecated Removed in v2.0.0. Pass `contextManager: false` to the Agent instead. See
+ * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
  */
 export class NullConversationManager extends ConversationManager {
   /**
