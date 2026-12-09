@@ -91,8 +91,8 @@ def make_web_fetch(
         allow_private_addresses: Allow URLs whose host is, or resolves to, a loopback, link-local,
             private, or otherwise non-public address. Defaults to ``True``. Set it to ``False`` for
             agents that handle untrusted input or run in production: such a URL, a redirect to one,
-            and a host this process cannot resolve then raise ``WebFetchError``. The check does not
-            stop DNS rebinding.
+            and a host this process cannot resolve (such as one only a proxy resolves) then raise
+            ``WebFetchError``. The check does not stop DNS rebinding.
 
     Returns:
         A decorated tool that fetches a URL and extracts content according to

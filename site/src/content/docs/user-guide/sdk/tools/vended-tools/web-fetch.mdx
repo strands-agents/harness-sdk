@@ -155,9 +155,10 @@ In Python and TypeScript, pass `allow_private_addresses=False` /
 or resolves to, one of those addresses, and to check every redirect the same
 way.
 
-Refuse them for agents that handle untrusted input (web pages, documents, user
-messages) or run in production, where a URL chosen by the model could
-otherwise reach a cloud metadata endpoint or an internal service.
+Refuse them for agents that handle untrusted input (fetched pages, documents,
+user messages) or run in production, wherever a URL chosen by the model could
+reach a cloud metadata endpoint or an internal service. Keep the default for
+local development and for agents that must reach internal services.
 
 - The host is resolved in the agent's process, so a host that process cannot
   resolve is refused too. If a proxy or custom transport resolves names for

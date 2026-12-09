@@ -52,7 +52,8 @@ export interface MakeWebFetchOptions {
    * Allow URLs whose host is, or resolves to, a loopback, link-local, private, or otherwise
    * non-public address. Defaults to `true`. Set it to `false` for agents that handle untrusted
    * input or run in production: such a URL, a redirect to one, and a host this process cannot
-   * resolve are then refused. The check needs Node.js and does not stop DNS rebinding.
+   * resolve (such as one only a proxy resolves) are then refused. The check needs Node.js and
+   * does not stop DNS rebinding.
    */
   allowPrivateAddresses?: boolean
 }
