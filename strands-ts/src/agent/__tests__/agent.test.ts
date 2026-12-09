@@ -4,6 +4,8 @@ import { Agent, type ToolList } from '../agent.js'
 import { SessionManager } from '../../session/session-manager.js'
 import { McpClient } from '../../mcp/index.js'
 import { McpTool } from '../../tools/mcp-tool.js'
+import { ToolProvider } from '../../tools/tool-provider.js'
+import type { Tool } from '../../tools/tool.js'
 import { logger } from '../../logging/logger.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { collectGenerator, TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
@@ -3533,6 +3535,107 @@ describe('normalizeToolUseNames', () => {
           await agent.invoke('Test prompt')
         })()
       ).resolves.toBeUndefined()
+    })
+  })
+
+  describe('tool providers', () => {
+    class TestProvider extends ToolProvider {
+      readonly consumers = new Set<string>()
+      readonly addConsumer = vi.fn((id: string) => void this.consumers.add(id))
+      readonly removeConsumer = vi.fn(async (id: string) => void this.consumers.delete(id))
+      readonly loadTools = vi.fn(async (): Promise<Tool[]> => this.tools)
+
+      constructor(private readonly tools: Tool[]) {
+        super()
+      }
+    }
+
+    it('adds the agent as a consumer and registers provider tools on initialize', async () => {
+      const provider = new TestProvider([createRandomTool('provided')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+
+      await agent.initialize()
+
+      expect(agent.tools.map((t) => t.name)).toEqual(['provided'])
+      expect(provider.addConsumer).toHaveBeenCalledTimes(1)
+      expect(provider.addConsumer.mock.invocationCallOrder[0]).toBeLessThan(
+        provider.loadTools.mock.invocationCallOrder[0]!
+      )
+    })
+
+    it('collects providers nested in sub-arrays', async () => {
+      const provider = new TestProvider([createRandomTool('nested')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [[createRandomTool('plain'), [provider]]] })
+
+      await agent.initialize()
+
+      expect(agent.tools.map((t) => t.name).sort()).toEqual(['nested', 'plain'])
+    })
+
+    it('does not load providers twice when initialize is called twice', async () => {
+      const provider = new TestProvider([createRandomTool('provided')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+
+      await agent.initialize()
+      await agent.initialize()
+
+      expect(provider.loadTools).toHaveBeenCalledTimes(1)
+    })
+
+    it('removes the same consumer id on shutdown and tolerates a second shutdown', async () => {
+      const provider = new TestProvider([createRandomTool('provided')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+      await agent.initialize()
+      const consumerId = provider.addConsumer.mock.calls[0]![0]
+
+      await agent.shutdown()
+
+      expect(provider.removeConsumer).toHaveBeenCalledWith(consumerId)
+      expect(provider.consumers.size).toBe(0)
+      await expect(agent.shutdown()).resolves.toBeUndefined()
+    })
+
+    it('gives each agent a distinct consumer id', async () => {
+      const provider = new TestProvider([])
+      await new Agent({ model: new MockMessageModel(), tools: [provider] }).initialize()
+      await new Agent({ model: new MockMessageModel(), tools: [provider] }).initialize()
+
+      expect(provider.consumers.size).toBe(2)
+    })
+
+    it('flushes the memory manager and rethrows when removeConsumer rejects', async () => {
+      const memoryManager = new MemoryManager({
+        stores: [{ name: 'notes', writable: false, search: vi.fn().mockResolvedValue([]) }],
+      })
+      const flush = vi.spyOn(memoryManager, 'flush')
+      const failing = new TestProvider([])
+      failing.removeConsumer.mockRejectedValue(new Error('remove failed'))
+      const healthy = new TestProvider([])
+      const agent = new Agent({ model: new MockMessageModel(), memoryManager, tools: [failing, healthy] })
+      await agent.initialize()
+
+      await expect(agent.shutdown()).rejects.toThrow('remove failed')
+
+      expect(flush).toHaveBeenCalledTimes(1)
+      expect(healthy.removeConsumer).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not add consumers or load tools when shutdown runs before initialize', async () => {
+      const provider = new TestProvider([createRandomTool('provided')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+
+      await expect(agent.shutdown()).resolves.toBeUndefined()
+
+      expect(provider.addConsumer).not.toHaveBeenCalled()
+      expect(provider.loadTools).not.toHaveBeenCalled()
+    })
+
+    it('treats a structurally similar object as an ordinary tool, not a provider', () => {
+      const lookalike = { loadTools: vi.fn(), addConsumer: vi.fn(), removeConsumer: vi.fn() }
+
+      expect(() => new Agent({ model: new MockMessageModel(), tools: [lookalike as unknown as Tool] })).toThrow(
+        'Tool name must be a string'
+      )
     })
   })
 })
