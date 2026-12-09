@@ -48,8 +48,8 @@ _SUMMARIZER_PROMPT = (
 )
 
 
-# Quoted values stop at "<" so an unclosed quote can't scan the rest of the page (quadratic on hostile HTML).
-_IMG_TAG = re.compile(r"""(?is)<img\b(?:[^<>"']|"[^<"]*"|'[^<']*')*>""")
+# Quoted values may hold "<" but never "<img", so an unclosed quote can't scan the rest of the page.
+_IMG_TAG = re.compile(r"""(?is)<img\b(?:[^<>"']|"[^"<]*(?:<(?!img\b)[^"<]*)*"|'[^'<]*(?:<(?!img\b)[^'<]*)*')*>""")
 # One attribute per match, quoted values consumed whole, so ``alt=`` inside another value never matches.
 _ATTR = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""")
 
@@ -63,14 +63,16 @@ def _image_alt(match: re.Match[str]) -> str:
     for attr in _ATTR.finditer(match.group(0), len("<img")):
         if attr.group(1).lower() == "alt":
             value = next((group for group in attr.groups()[1:] if group is not None), "")
-            return f" {value} " if value else " "
+            # Escaped so a literal "<" can't open a tag in the strip below; unescaped with the rest.
+            return f" {value.replace('<', '&lt;')} " if value else " "
     return " "
 
 
 def _html_to_text(html: str) -> str:
     html = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", html)
     html = _IMG_TAG.sub(_image_alt, html)
-    text = re.sub(r"(?s)<[^>]+>", " ", html)
+    # An unclosed "<" ends at the next "<", keeping the strip linear.
+    text = re.sub(r"<[^<>]*(?:>|(?=<)|$)", " ", html)
     text = unescape(text)
     text = re.sub(r"[^\S\n]+", " ", text)
     text = re.sub(r"\n\s*\n\s*\n+", "\n\n", text)

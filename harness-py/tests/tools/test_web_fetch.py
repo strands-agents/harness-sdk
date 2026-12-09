@@ -57,6 +57,7 @@ def test_html_to_text_unescapes_entities_in_alt_text():
         ('<p><img src="x.png?alt=media" alt="logo"></p>', "logo"),
         ('<p>a <img data-alt="ignored" src=x> b</p>', "a b"),
         ("<p><img src=x.png?alt=media ALT=logo /></p>", "logo"),
+        ('<p><img alt="Supported" data-tip="<b>Yes</b>"> next</p>', "Supported next"),
     ],
 )
 def test_html_to_text_reads_only_the_alt_attribute(html, expected):
@@ -66,15 +67,15 @@ def test_html_to_text_reads_only_the_alt_attribute(html, expected):
 def test_html_to_text_keeps_text_after_a_literal_lt_in_alt():
     html = '<p><img alt="x < y"> keep this <b>bold</b></p>'
 
-    assert web_fetch_module._html_to_text(html) == "keep this bold"
+    assert web_fetch_module._html_to_text(html) == "x < y keep this bold"
 
 
-@pytest.mark.parametrize("chunk", ['<img "', "<img alt='"])
-def test_img_tag_match_is_linear_on_unclosed_quotes(chunk):
-    start = time.monotonic()
-    web_fetch_module._IMG_TAG.sub(" ", chunk * 20_000)
+@pytest.mark.parametrize("chunk", ['<img "', "<img alt='", '<img "x<', "<" * 6])
+def test_html_to_text_is_linear_on_unclosed_quotes(chunk):
+    start = time.perf_counter()
+    web_fetch_module._html_to_text(chunk * 80_000)
 
-    assert time.monotonic() - start < 2
+    assert time.perf_counter() - start < 2
 
 
 def test_html_to_text_decodes_body_entities_and_collapses_nbsp():
