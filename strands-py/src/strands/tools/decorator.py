@@ -779,6 +779,7 @@ def tool(
     context: bool | str = False,
     *,
     typed_input: bool = False,
+    strict: bool | None = None,
 ) -> Callable[[Callable[P, R]], DecoratedFunctionTool[P, R]]: ...
 # Suppressing the type error because we want callers to be able to use both `tool` and `tool()` at the
 # call site, but the actual implementation handles that and it's not representable via the type-system
@@ -790,6 +791,7 @@ def tool(  # type: ignore
     context: bool | str = False,
     *,
     typed_input: bool = False,
+    strict: bool | None = None,
 ) -> DecoratedFunctionTool[P, R] | Callable[[Callable[P, R]], DecoratedFunctionTool[P, R]]:
     """Decorator that transforms a Python function into a Strands tool.
 
@@ -821,6 +823,11 @@ def tool(  # type: ignore
         typed_input: When True, each argument is passed with the type its annotation declares after validation, so a
             BaseModel parameter receives a model instance instead of a dict. Defaults to False, which passes
             BaseModel values as plain dicts.
+        strict: When True, model providers that support strict tool use constrain the model's tool calls to
+            match the input schema exactly. When False, strict mode is off for this tool, which overrides
+            Bedrock's model-level `strict_tools`. Providers without strict tool use ignore it. OpenAI strict
+            mode requires every parameter, so the model also fills parameters that have defaults. To let the
+            model pass None, type the parameter as nullable without a default (e.g. `note: str | None`).
 
     Returns:
         An AgentTool that also mimics the original function when invoked
@@ -875,6 +882,8 @@ def tool(  # type: ignore
             tool_spec["description"] = description
         if inputSchema is not None:
             tool_spec["inputSchema"] = inputSchema
+        if strict is not None:
+            tool_spec["strict"] = strict
 
         tool_name = tool_spec.get("name", f.__name__)
 

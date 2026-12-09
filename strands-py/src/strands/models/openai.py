@@ -30,6 +30,7 @@ from ._model_info import SERVER_SIDE_SUMMARY_OFF, ChatCompletionsTools, ModelInf
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args
 from ._openai_cache import apply_cache_config
 from ._openai_errors import classify_openai_error
+from ._strict_schema import ensure_strict_json_schema
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
 from .model import BaseModelConfig, CacheConfig, Model
 
@@ -583,7 +584,12 @@ class OpenAIModel(Model):
                     "function": {
                         "name": tool_spec["name"],
                         "description": tool_spec["description"],
-                        "parameters": tool_spec["inputSchema"]["json"],
+                        "parameters": (
+                            ensure_strict_json_schema(tool_spec["inputSchema"]["json"], require_all_properties=True)
+                            if tool_spec.get("strict")
+                            else tool_spec["inputSchema"]["json"]
+                        ),
+                        **({"strict": tool_spec["strict"]} if "strict" in tool_spec else {}),
                     },
                 }
                 for tool_spec in tool_specs or []

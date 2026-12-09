@@ -349,6 +349,60 @@ def greet_typed(payload: Payload) -> str:
 </Tabs>
 
 
+### Strict Tool Use
+
+To make sure a tool always receives input that matches its schema, turn on strict tool use for that tool. The model provider then constrains the model's output, so the model can't send a wrong type or leave out a required parameter, and the agent doesn't spend a turn retrying a malformed call.
+
+<Tabs>
+<Tab label="Python">
+
+Pass `strict=True` to the decorator:
+
+```python
+from strands import tool
+
+@tool(strict=True)
+def book_table(restaurant: str, party_size: int) -> str:
+    """Book a table at a restaurant.
+
+    Args:
+        restaurant: The restaurant name
+        party_size: Number of guests
+    """
+    return f"Booked a table for {party_size} at {restaurant}"
+```
+
+`strict` is keyword-only. Each model provider handles it differently:
+
+| Model provider | Behavior |
+|---|---|
+| [Amazon Bedrock](../model-providers/amazon-bedrock.md) | Overrides the model's `strict_tools` setting for this tool. `strict=False` sends the tool without strict mode even when `strict_tools=True`. |
+| [Anthropic](../model-providers/anthropic.md) | Sends the setting on the tool definition. |
+| [OpenAI](../model-providers/openai.md) and [OpenAI Responses](../model-providers/openai-responses.md) | Sends the setting on the tool definition. With `strict=True`, also marks every parameter as required, as OpenAI strict mode expects. |
+| [LiteLLM](../model-providers/litellm.md) | Passes the setting to LiteLLM in the OpenAI tool format. |
+| Other providers | Ignore the setting. |
+
+With `strict=True`, every provider that sends the setting also adds `additionalProperties: false` to each object in the schema.
+
+Because OpenAI strict mode requires every parameter, the model fills in parameters that have defaults too. To let the model leave a value empty, type the parameter as nullable without a default, such as `notes: str | None`. When the model sends null, the tool receives `None`.
+
+Strict mode accepts only a subset of JSON Schema, and the subset differs by provider. A schema that uses an unsupported keyword fails at request time. See the limits for [Anthropic](https://platform.claude.com/docs/en/build-with-claude/structured-outputs#json-schema-limitations), [OpenAI](https://developers.openai.com/api/docs/guides/structured-outputs#supported-schemas), and [Amazon Bedrock](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html).
+</Tab>
+<Tab label="TypeScript">
+
+```ts
+// Not supported per tool: set strictTools on BedrockModel to use strict mode for every tool
+```
+</Tab>
+<Tab label="Rust">
+
+```rust
+// Not supported per tool: set strict_tools on BedrockModel to use strict mode for every tool
+```
+</Tab>
+</Tabs>
+
+
 ### Async Invocation
 
 Function tools can also be async. The default executor runs tool calls from the

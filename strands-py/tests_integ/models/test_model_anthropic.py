@@ -377,3 +377,17 @@ def test_context_injection_keeps_preserved_thinking_valid_and_the_cache_warm_whi
     assert calls >= 4
     usage = [message for message in agent.messages if message["role"] == "assistant"][-1]["metadata"]["usage"]
     assert usage.get("cacheReadInputTokens", 0) > 0
+
+
+def test_strict_tool_integration(model):
+    """Test that a strict tool invocation is accepted by the Anthropic API without a 400 validation error."""
+
+    @strands.tool(strict=True)
+    def strict_tool(text: str) -> str:
+        """A strict tool for testing."""
+        return f"Echo: {text}"
+
+    agent = Agent(model=model, tools=[strict_tool])
+    # The API should accept the request and respond normally without throwing a 400 validation error
+    result = agent("Call the strict tool with the text 'hello'")
+    assert result.message is not None

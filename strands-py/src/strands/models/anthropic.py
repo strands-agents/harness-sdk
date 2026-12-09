@@ -44,6 +44,7 @@ from ._native_output import (
     structured_output_mechanisms,
     unsupported_mechanisms,
 )
+from ._strict_schema import ensure_strict_json_schema
 from ._summarize import SummarizeResult
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
@@ -797,7 +798,12 @@ class AnthropicModel(Model):
             {
                 "name": tool_spec["name"],
                 "description": tool_spec["description"],
-                "input_schema": tool_spec["inputSchema"]["json"],
+                "input_schema": (
+                    ensure_strict_json_schema(tool_spec["inputSchema"]["json"])
+                    if tool_spec.get("strict")
+                    else tool_spec["inputSchema"]["json"]
+                ),
+                **({"strict": tool_spec["strict"]} if "strict" in tool_spec else {}),
             }
             for tool_spec in tool_specs or []
         ]

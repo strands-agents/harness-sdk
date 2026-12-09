@@ -50,6 +50,14 @@ class ToolSpec(TypedDict):
             when absent (`readOnlyHint` and `idempotentHint` default to False),
             and this field is absent entirely for non-MCP tools. This field is
             not sent to model provider APIs.
+        strict: Optional flag for strict tool use. When True, providers that support it
+            constrain the model's tool calls to match `inputSchema` exactly. When False,
+            strict mode is off for this tool, which overrides Bedrock's model-level
+            `strict_tools`. When absent, the provider's default applies.
+            Note: OpenAI strict mode requires every property, so the model also fills
+            optional ones. To let the model pass null, make the property nullable and
+            required. Not all model providers support this field. Providers that don't
+            support it should filter it out before sending to their API.
     """
 
     description: str
@@ -57,6 +65,7 @@ class ToolSpec(TypedDict):
     name: str
     outputSchema: NotRequired[JSONSchema]
     annotations: NotRequired[dict[str, object]]
+    strict: NotRequired[bool]
 
 
 class Tool(TypedDict):
