@@ -1,4 +1,5 @@
 ---
+unsupportedLanguages: Rust
 title: Configure the sandbox
 description: Bind host directories, inject credentials per URL, set the network allowlist, and tune resource limits for Strands Shell, in code or from a TOML file.
 sidebar:
@@ -11,9 +12,10 @@ which directories the agent sees, which credentials get injected on which reques
 and which internal URLs the shell may reach. This guide covers each option, plus
 resource limits and the TOML format that captures the whole policy in one file.
 
-Every option is available both as a constructor argument and as a TOML key. Use the constructor when the policy is dynamic (per session, computed at runtime); use TOML when the policy is static and you want it under version control or shared with the [MCP server](mcp-server.md).
-
-The examples below use the Python API. The Node.js API takes the same options as a config object with camelCase keys (`allowedUrls`, `configFile`, `maxOutput`), and the TOML format is identical across both.
+Use constructor options when the policy is dynamic (per session or computed at
+runtime). Use TOML when the policy is static, needs to be shared with the
+[MCP server](mcp-server.md), scopes credentials by method or query parameter, or
+configures nested MCP servers.
 
 ## Binds
 
@@ -24,26 +26,58 @@ Each bind has a mode that decides how host and sandbox relate:
 - `copy` snapshots the host directory into the VFS at construction time. The agent's reads and writes stay inside the sandbox and don't touch your host files. Use this for source code.
 - `direct` passes reads and writes through to the host in real time. The agent can modify your live files, and host-side changes after construction are visible to the agent. Use this only for designated output directories.
 
-```python
-import strands_shell
+<Tabs>
+  <Tab label="Python">
+    ```python
+    import strands_shell
 
-shell = strands_shell.Shell(
-    binds=[
-        strands_shell.Bind("/host/project", "/workspace", mode="copy"),
-        strands_shell.Bind("/tmp/output", "/output", mode="direct"),
-    ],
-)
-```
+    shell = strands_shell.Shell(
+        binds=[
+            strands_shell.Bind("/host/project", "/workspace", mode="copy"),
+            strands_shell.Bind("/tmp/output", "/output", mode="direct"),
+        ],
+    )
+    ```
+  </Tab>
+  <Tab label="TypeScript">
+    ```typescript
+    --8<-- "user-guide/shell/configuration_imports.ts:shell_imports"
+
+    --8<-- "user-guide/shell/configuration.ts:binds"
+    ```
+  </Tab>
+</Tabs>
 
 :::caution
-The TOML parser defaults `mode` to `copy` when omitted, but the Python and Node.js constructors default to `direct`. Always pass `mode` explicitly when constructing a `Bind` in code to avoid accidentally granting live host access.
+The TOML parser defaults `mode` to `copy` when omitted, but code constructors default
+to `direct`. Always pass `mode` explicitly to avoid accidentally granting live host
+access.
 :::
 
-Add `readonly=True` to reject writes through a mount even in `direct` mode, which lets you expose a live host directory for reading without risking modification.
+Set the read-only option to reject writes through a mount even in `direct` mode. This
+lets you expose a live host directory for reading without risking modification.
 
-```python
-strands_shell.Bind("/host/reference", "/ref", mode="direct", readonly=True)
-```
+<Tabs>
+  <Tab label="Python">
+    ```python
+    import strands_shell
+
+    reference = strands_shell.Bind(
+        "/host/reference",
+        "/ref",
+        mode="direct",
+        readonly=True,
+    )
+    ```
+  </Tab>
+  <Tab label="TypeScript">
+    ```typescript
+    --8<-- "user-guide/shell/configuration_imports.ts:shell_imports"
+
+    --8<-- "user-guide/shell/configuration.ts:readonly_bind"
+    ```
+  </Tab>
+</Tabs>
 
 :::caution
 A `direct` bind is live. The agent can read and modify host files in real time, including deleting them. Avoid `direct`-binding a directory that holds secrets, credentials, or configuration you don't want the agent to change. When in doubt, use `copy`.
@@ -53,19 +87,33 @@ A `direct` bind is live. The agent can read and modify host files in real time, 
 
 A credential rule attaches a secret to a URL prefix. When a command makes a request to a matching URL, the Kernel injects the secret as a bearer token at request time. The agent doesn't hold the value: it doesn't appear in the environment, in command output, or in the Lua scripting context.
 
-Provide the secret one of two ways, and exactly one: an inline `token`, or an `env_var` resolved against the process environment when the shell is constructed.
+Provide the secret one of two ways, and exactly one: an inline `token`, or an
+environment variable that resolves when the shell is constructed.
 
-```python
-shell = strands_shell.Shell(
-    credentials=[
-        strands_shell.Cred("https://api.example.com/", env_var="API_TOKEN"),
-    ],
-    allowed_urls=["https://api.example.com/"],
-)
+<Tabs>
+  <Tab label="Python">
+    ```python
+    import strands_shell
 
-# The bearer token from $API_TOKEN is injected automatically.
-result = shell.run("curl https://api.example.com/v1/status")
-```
+    shell = strands_shell.Shell(
+        credentials=[
+            strands_shell.Cred("https://api.example.com/", env_var="API_TOKEN"),
+        ],
+        allowed_urls=["https://api.example.com/"],
+    )
+
+    # The bearer token from $API_TOKEN is injected automatically.
+    result = shell.run("curl https://api.example.com/v1/status")
+    ```
+  </Tab>
+  <Tab label="TypeScript">
+    ```typescript
+    --8<-- "user-guide/shell/configuration_imports.ts:shell_imports"
+
+    --8<-- "user-guide/shell/configuration.ts:credentials"
+    ```
+  </Tab>
+</Tabs>
 
 The Kernel matches on URL prefix with a path-boundary check, and it injects only on the original request. It doesn't re-inject on a redirect, even a redirect back to the same host, which closes the credential-exfiltration path where an agent follows a redirect to a logging endpoint.
 
@@ -73,13 +121,27 @@ The Kernel matches on URL prefix with a path-boundary check, and it injects only
 
 By default `curl` blocks private address ranges (RFC1918, link-local, loopback, and cloud metadata endpoints such as IMDS) while letting public URLs through. The block happens at DNS-resolution time, so a public hostname that resolves to a private address is still blocked.
 
-To permit a specific internal host, add its URL prefix to `allowed_urls`.
+To permit a specific internal host, add its URL prefix to
+<Syntax py="allowed_urls" ts="allowedUrls" />.
 
-```python
-shell = strands_shell.Shell(
-    allowed_urls=["https://internal-api.corp.example.com/"],
-)
-```
+<Tabs>
+  <Tab label="Python">
+    ```python
+    import strands_shell
+
+    shell = strands_shell.Shell(
+        allowed_urls=["https://internal-api.corp.example.com/"],
+    )
+    ```
+  </Tab>
+  <Tab label="TypeScript">
+    ```typescript
+    --8<-- "user-guide/shell/configuration_imports.ts:shell_imports"
+
+    --8<-- "user-guide/shell/configuration.ts:network_access"
+    ```
+  </Tab>
+</Tabs>
 
 :::caution
 Don't allowlist a bare scheme like `https://`. A prefix that broad permits every host and disables the SSRF guard entirely. List the specific endpoints the agent needs.
@@ -93,42 +155,73 @@ Three top-level settings tune how commands run:
 - `timeout` sets a per-command wall-clock limit in seconds. It defaults to 30, which bounds runaway commands out of the box; raise it for long-running work. It must be a positive, finite number.
 - `umask` sets the file-creation mask. The default is `0o022`.
 
-```python
-shell = strands_shell.Shell(
-    env={"PROJECT": "demo"},
-    timeout=30.0,
-)
-```
+<Tabs>
+  <Tab label="Python">
+    ```python
+    import strands_shell
+
+    shell = strands_shell.Shell(
+        env={"PROJECT": "demo"},
+        timeout=30.0,
+    )
+    ```
+  </Tab>
+  <Tab label="TypeScript">
+    ```typescript
+    --8<-- "user-guide/shell/configuration_imports.ts:shell_imports"
+
+    --8<-- "user-guide/shell/configuration.ts:behavior"
+    ```
+  </Tab>
+</Tabs>
 
 ## Resource limits
 
-Resource caps go in a single `Limits` bundle, separate from behavioral settings so protective caps stay visually distinct from runtime behavior. Override only the caps you care about; the rest keep their defaults.
+Resource caps go in a single <Syntax py="Limits" ts="ShellLimits" /> bundle, separate
+from behavioral settings so protective caps stay visually distinct from runtime
+behavior. Override only the caps you care about; the rest keep their defaults.
 
-```python
-shell = strands_shell.Shell(
-    limits=strands_shell.Limits(
-        max_output=1 << 20,
-        max_file_size=10 << 20,
-    ),
-)
-```
+<Tabs>
+  <Tab label="Python">
+    ```python
+    import strands_shell
+
+    shell = strands_shell.Shell(
+        limits=strands_shell.Limits(
+            max_output=1 << 20,
+            max_file_size=10 << 20,
+        ),
+    )
+    ```
+  </Tab>
+  <Tab label="TypeScript">
+    ```typescript
+    --8<-- "user-guide/shell/configuration_imports.ts:shell_imports"
+
+    --8<-- "user-guide/shell/configuration.ts:limits"
+    ```
+  </Tab>
+</Tabs>
 
 | Limit | Default | Caps |
 |---|---|---|
-| `max_output` | 1 MiB | Bytes of output captured from a single command |
-| `max_file_size` | 10 MiB | Bytes a single file may reach on write or read |
-| `max_fds` | 128 | Open file descriptors at once |
-| `max_bg_jobs` | 8 | Concurrent background jobs |
-| `max_pipeline` | 16 | Stages in a single pipeline |
-| `max_input` | 1 MiB | Bytes of a single input |
-| `max_inodes` | 10,000 | Total files and directories in the VFS |
-| `max_depth` | 64 | Directory nesting depth |
+| <Syntax py="max_output" ts="maxOutput" /> | 1 MiB | Command output bytes |
+| <Syntax py="max_file_size" ts="maxFileSize" /> | 10 MiB | File size |
+| <Syntax py="max_fds" ts="maxFds" /> | 128 | Open file descriptors at once |
+| <Syntax py="max_bg_jobs" ts="maxBgJobs" /> | 8 | Concurrent background jobs |
+| <Syntax py="max_pipeline" ts="maxPipeline" /> | 16 | Stages in a single pipeline |
+| <Syntax py="max_input" ts="maxInput" /> | 1 MiB | Bytes of a single input |
+| <Syntax py="max_inodes" ts="maxInodes" /> | 10,000 | VFS entries |
+| <Syntax py="max_depth" ts="maxDepth" /> | 64 | Directory nesting depth |
 
 These caps are best-effort. They stop a runaway agent from exhausting memory or hanging; they aren't a defense against an adversary actively trying to break out. For hard guarantees, see the [security model](security.md).
 
 ## TOML configuration
 
-When the policy is static, declare it in a TOML file. The Python and Node.js constructors accept a config file path, and the [MCP server](mcp-server.md) reads the same format through its `--config` flag. Pass a file and explicit constructor arguments together, and the explicit arguments win.
+When the policy is static, declare it in a TOML file. Code constructors accept a config
+file path, and the [MCP server](mcp-server.md) reads the same format through its
+`--config` flag. Pass a file and explicit constructor arguments together, and the
+explicit arguments win.
 
 ```toml
 umask = "022"
@@ -161,14 +254,28 @@ max_output = 1048576
 
 Load it in code:
 
-```python
-shell = strands_shell.Shell(config_file="sandbox.toml")
-```
+<Tabs>
+  <Tab label="Python">
+    ```python
+    import strands_shell
+
+    shell = strands_shell.Shell(config_file="sandbox.toml")
+    ```
+  </Tab>
+  <Tab label="TypeScript">
+    ```typescript
+    --8<-- "user-guide/shell/configuration_imports.ts:shell_imports"
+
+    --8<-- "user-guide/shell/configuration.ts:config_file"
+    ```
+  </Tab>
+</Tabs>
 
 A few rules the parser enforces:
 
 - Unknown keys are rejected, so a typo like `timeout_seconds` fails loudly instead of being silently ignored.
-- In TOML, `bind` mode defaults to `copy` when omitted. Note that this differs from the Python and Node.js constructors, which default to `direct`. Always specify `mode` explicitly in code.
+- In TOML, `bind` mode defaults to `copy` when omitted. Code constructors default to
+  `direct`, so always specify `mode` explicitly in code.
 - A `cred` entry needs a `kind` (`bearer` or `query`) and exactly one of `api_key` or `api_key_env`. A `query` credential also needs a `param` naming the query parameter.
 - `timeout` is in whole seconds and defaults to 30 when the key is absent. A value of `0` is rejected, because it would expire every command immediately.
 
