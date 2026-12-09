@@ -16,6 +16,8 @@ const SYNCHRONIZED_OUTPUT_END = '\u001b[?2026l'
 const SAVE_CURSOR = '\u001b7'
 const RESTORE_CURSOR = '\u001b8'
 const CURSOR_HOME = '\u001b[H'
+const HIDE_CURSOR = '\u001b[?25l'
+const SHOW_CURSOR = '\u001b[?25h'
 
 export interface TerminalOutput {
   isTTY?: boolean
@@ -122,6 +124,18 @@ export async function copyTerminalText(text: string, output: TerminalOutput = pr
   }
 }
 
+interface CursorPosition {
+  x: number
+  y: number
+}
+
+const inputCursors = new WeakMap<NodeJS.WriteStream, (position: CursorPosition | undefined) => void>()
+
+/** Rests the cursor where text is edited, because terminals draw unfinished input method text at the cursor. */
+export function setInputCursor(position: CursorPosition | undefined, output: NodeJS.WriteStream): void {
+  inputCursors.get(output)?.(position)
+}
+
 export function createInkOutputs(
   output: NodeJS.WriteStream,
   errorOutput: NodeJS.WriteStream,
@@ -133,6 +147,8 @@ export function createInkOutputs(
   if (!parkCursor && !stripSynchronization) return { stdout: output, stderr: errorOutput }
 
   let cursorSaved = false
+  let restingPosition = CURSOR_HOME
+  let drawing = false
   const wrap = (stream: NodeJS.WriteStream): NodeJS.WriteStream =>
     new Proxy(stream, {
       get(target, property): unknown {
@@ -143,9 +159,11 @@ export function createInkOutputs(
                 chunk = chunk.replaceAll(SYNCHRONIZED_OUTPUT_START, '').replaceAll(SYNCHRONIZED_OUTPUT_END, '')
               }
               if (parkCursor && chunk && chunk !== SYNCHRONIZED_OUTPUT_START && chunk !== SYNCHRONIZED_OUTPUT_END) {
+                // Ink hides the cursor to draw, and shows it before another program such as an editor takes over.
+                drawing = chunk === HIDE_CURSOR || (drawing && chunk !== SHOW_CURSOR)
                 // A bottom-row cursor makes the terminal scroll before delivering a height resize.
                 // Both streams must resume from the last write to their shared terminal.
-                chunk = `${cursorSaved ? RESTORE_CURSOR : ''}${chunk}${SAVE_CURSOR}${CURSOR_HOME}`
+                chunk = `${cursorSaved ? RESTORE_CURSOR : ''}${chunk}${SAVE_CURSOR}${restingPosition}`
                 cursorSaved = true
               }
             }
@@ -157,6 +175,10 @@ export function createInkOutputs(
       },
     })
   const stdout = wrap(output)
+  inputCursors.set(stdout, (position) => {
+    restingPosition = position ? `\u001b[${position.y + 1};${position.x + 1}H` : CURSOR_HOME
+    if (drawing) output.write(restingPosition)
+  })
   const stderr =
     parkCursor && shareTerminal(output, errorOutput)
       ? errorOutput === output

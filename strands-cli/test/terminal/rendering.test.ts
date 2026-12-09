@@ -1,13 +1,20 @@
 import { PassThrough } from 'node:stream'
 import headless from '@xterm/headless'
+import { Text, useApp, usePaste } from 'ink'
+import { createElement, type ReactElement } from 'react'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
 import {
   createInkOutputs,
   enterAlternateScreen,
   pauseMouseReporting,
+  setInputCursor,
   setTerminalMouseMotion,
 } from '../../src/terminal/terminal.js'
+import { ChatController } from '../../src/ui/chat/controller.js'
+import { runInkChat } from '../../src/ui/run.js'
+import { idleBackend } from '../fixtures/chat-backend.js'
+import { render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 
 describe('terminal output cursor', () => {
   afterEach(() => vi.unstubAllEnvs())
@@ -62,6 +69,71 @@ describe('terminal output cursor', () => {
     expect(streams.stdout).toBe(output)
     expect(streams.stderr).toBe(output)
     output.destroy()
+  })
+
+  // https://github.com/strands-agents/harness-sdk/issues/4555
+  it('stays on the prompt caret, where the terminal draws unfinished input method text', async () => {
+    const input = ttyInput()
+    const output = ttyOutput(40, 20)
+    const screen = new headless.Terminal({ cols: 40, rows: 20, allowProposedApi: true, convertEol: true })
+    output.on('data', (chunk: Buffer) => screen.write(chunk))
+    const throughCursor = (): string => {
+      const { cursorX, cursorY } = screen.buffer.active
+      const line = screen.buffer.active.getLine(cursorY)!
+      return line.translateToString(false, 0, cursorX) + line.getCell(cursorX)!.getChars()
+    }
+    const controller = new ChatController(idleBackend(), { settings: { animations: false } })
+    const running = runInkChat(controller, {
+      input,
+      output,
+      errorOutput: output,
+      renderApp: (element, options) => render(element, { ...options, debug: false, patchConsole: false }),
+    })
+    try {
+      await expect.poll(throughCursor).toBe(' │ ▌')
+      input.write('가각')
+      await expect.poll(throughCursor).toBe(' │ 가각▌')
+      input.write('\x1b[D')
+      await expect.poll(throughCursor).toBe(' │ 가각')
+      input.write('나'.repeat(20))
+      await expect.poll(throughCursor).toBe(` │ ${'나'.repeat(4)}각`)
+      Object.assign(output, { columns: 30, rows: 16 })
+      screen.resize(30, 16)
+      output.emit('resize')
+      await expect.poll(throughCursor).toBe(` │ ${'나'.repeat(9)}각`)
+      await controller.submit('/help')
+      await expect.poll(() => [screen.buffer.active.cursorX, screen.buffer.active.cursorY]).toEqual([0, 0])
+      controller.dismissPanel()
+      await expect.poll(throughCursor).toBe(` │ ${'나'.repeat(9)}각`)
+    } finally {
+      controller.close(0)
+      await running
+      screen.dispose()
+      input.destroy()
+      output.destroy()
+    }
+  })
+
+  it('moves only while Ink has the terminal, and returns to the caret after an editor closes', async () => {
+    const output = ttyOutput(20, 5)
+    const write = vi.spyOn(output, 'write')
+    const { stdout } = createInkOutputs(output, output, true)
+    let app!: ReturnType<typeof useApp>
+    const App = (): ReactElement => {
+      app = useApp()
+      usePaste(() => {}) // Ink turns this off after it gives up the terminal.
+      return createElement(Text, null, 'prompt')
+    }
+    const instance = render(createElement(App), { stdin: ttyInput(), stdout, stderr: stdout, debug: false })
+    await instance.waitUntilRenderFlush()
+    setInputCursor({ x: 4, y: 2 }, stdout)
+    expect(write).toHaveBeenLastCalledWith('\x1b[3;5H')
+    await app.suspendTerminal(() => {
+      write.mockClear()
+      setInputCursor({ x: 5, y: 2 }, stdout)
+      expect(write).not.toHaveBeenCalled()
+    })
+    expect(write.mock.calls.join('')).toContain('\x1b[3;6H')
   })
 })
 
