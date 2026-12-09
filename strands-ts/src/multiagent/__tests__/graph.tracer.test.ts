@@ -2,10 +2,13 @@ import { describe, expect, it, vi, beforeEach, type MockInstance } from 'vitest'
 import { Agent } from '../../agent/agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { TextBlock } from '../../types/messages.js'
+import { ModelError } from '../../errors.js'
 import { Tracer } from '../../telemetry/tracer.js'
 import { Graph } from '../graph.js'
-import { BeforeNodeCallEvent } from '../events.js'
-import { Status } from '../state.js'
+import { BeforeNodeCallEvent, type MultiAgentStreamEvent } from '../events.js'
+import type { MultiAgentInput } from '../multiagent.js'
+import { Node, type NodeInputOptions } from '../nodes.js'
+import { Status, type MultiAgentState, type NodeResultUpdate } from '../state.js'
 
 interface MockTracerInstance {
   startAgentSpan: MockInstance
@@ -64,6 +67,27 @@ function makeAgentWithUsage(id: string, text = 'reply'): Agent {
   return new Agent({ model, printer: false, id })
 }
 
+/** Aborts the given controller mid-execution, then throws. */
+class AbortingNode extends Node {
+  constructor(
+    id: string,
+    private readonly _controller: AbortController
+  ) {
+    super(id, {})
+  }
+
+  // eslint-disable-next-line require-yield
+  async *handle(
+    _input: MultiAgentInput,
+    _state: MultiAgentState,
+    options?: NodeInputOptions
+  ): AsyncGenerator<MultiAgentStreamEvent, NodeResultUpdate, undefined> {
+    this._controller.abort()
+    options?.cancelSignal?.throwIfAborted()
+    return {}
+  }
+}
+
 describe('Graph tracer integration', () => {
   let graph: Graph
   let tracer: MockTracerInstance
@@ -89,6 +113,7 @@ describe('Graph tracer integration', () => {
       expect(endOpts).toEqual({
         duration: expect.any(Number),
         usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+        status: Status.COMPLETED,
       })
       expect(endOpts.duration).toBeGreaterThanOrEqual(0)
     })
@@ -179,8 +204,16 @@ describe('Graph tracer integration', () => {
       expect(endOpts).toEqual({
         status: Status.FAILED,
         duration: expect.any(Number),
+        error: new ModelError('agent exploded', { cause: new Error('agent exploded') }),
       })
       expect(endOpts.duration).toBeGreaterThanOrEqual(0)
+
+      const [, graphEndOpts] = tracer.endMultiAgentSpan.mock.calls[0]!
+      expect(graphEndOpts).toEqual({
+        status: Status.FAILED,
+        duration: expect.any(Number),
+        usage: { inputTokens: 0, outputTokens: 0, totalTokens: 0 },
+      })
     })
 
     it('ends node span with CANCELLED status and zero duration when cancelled by hook', async () => {
@@ -193,6 +226,21 @@ describe('Graph tracer integration', () => {
       await graph.invoke('Hello')
 
       expect(tracer.endNodeSpan.mock.calls).toEqual([[{ mock: 'nodeSpan' }, { status: Status.CANCELLED, duration: 0 }]])
+    })
+
+    it('ends node span with CANCELLED status and no error when aborted via cancelSignal', async () => {
+      const controller = new AbortController()
+      const node = new AbortingNode('a', controller)
+      const nodeStream = vi.spyOn(node, 'stream')
+      graph = new Graph({ nodes: [node], edges: [] })
+      tracer = getGraphTracer()
+
+      await graph.invoke('Hello', { cancelSignal: controller.signal }).catch(() => {})
+
+      expect(nodeStream).toHaveBeenCalledTimes(1)
+      expect(tracer.endNodeSpan.mock.calls).toEqual([
+        [{ mock: 'nodeSpan' }, { status: Status.CANCELLED, duration: expect.any(Number) }],
+      ])
     })
 
     it('ends node span with INTERRUPTED status when a hook raises an interrupt', async () => {
