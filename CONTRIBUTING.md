@@ -248,7 +248,9 @@ For docs contribution guidelines, see [site/CONTRIBUTING.md](./site/CONTRIBUTING
 
 CI fails a PR that adds a markdown line over 250 characters. Code blocks, tables, headings, and YAML frontmatter are
 exempt, and `site/`, `.github/`, and `team/designs/` are not checked. Run `npm run lint:md` to check, and
-`npm run format:md` to fix: it runs Prettier on each flagged file and rewraps it at 120 columns.
+`npm run format:md` to fix: it runs Prettier on each flagged file and rewraps the whole file at 120 columns. Prettier
+can't wrap inline HTML, long code spans, or URLs, so if `lint:md` still flags a line after `format:md`, break it by
+hand. Consider putting the rewrap in its own commit.
 
 ### PR Size and Complexity
 
