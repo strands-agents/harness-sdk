@@ -244,6 +244,12 @@ npm run typecheck:snippets # type check code examples
 
 For docs contribution guidelines, see [site/CONTRIBUTING.md](./site/CONTRIBUTING.md).
 
+### Markdown Line Length
+
+CI fails a PR that adds a markdown line over 250 characters. Code blocks, tables, headings, and YAML frontmatter are
+exempt, and `site/`, `.github/`, and `team/designs/` are not checked. Run `npm run lint:md` to check, and
+`npm run format:md` to fix: it runs Prettier on each flagged file and rewraps it at 120 columns.
+
 ### PR Size and Complexity
 
 Every PR is labeled with a `size/*` and a `complexity/*` label. Both are informational — they help reviewers budget

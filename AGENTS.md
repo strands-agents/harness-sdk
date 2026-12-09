@@ -62,6 +62,9 @@ itself doesn't:
 - **Commits**: Use [conventional commits](https://www.conventionalcommits.org/) — `feat:`, `fix:`, `refactor:`, `docs:`,
   etc.
 - **CI**: The `ci.yml` merge gate detects which paths changed and runs only relevant checks.
+- **Markdown line length**: CI fails markdown lines over 250 characters (code blocks, tables, headings, and frontmatter
+  exempt; `site/`, `.github/`, and `team/designs/` unchecked). Check with `npm run lint:md`; fix with
+  `npm run format:md`, which rewraps flagged files at 120 columns. Wrap new prose at 120.
 - **Skills**: Reusable, repo-specific workflows live under `.agents/skills/` — for PRs (`pr-create`, `pr-writer`,
   `pr-feedback`), docs (`docs-writer`, `docs-reviewer`, `docs-audit`, `docs-verifier`, `docs-planner`), and code review
   (`strands-review`). See [`.agents/skills/README.md`](./.agents/skills/README.md) for what each does and when to use
