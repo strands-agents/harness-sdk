@@ -716,7 +716,14 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
                 logger.error('unable to parse tool input JSON', e)
                 toolInputParseError = e
                 // Kept only for the maxTokens partial message; any other stop reason throws on toolInputParseError.
-                contentBlocks.push(new ToolUseBlock({ name: toolName, toolUseId, input: {} }))
+                contentBlocks.push(
+                  new ToolUseBlock({
+                    name: toolName,
+                    toolUseId,
+                    input: {},
+                    ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
+                  })
+                )
                 toolUseId = ''
                 toolName = ''
                 toolReasoningSignature = ''

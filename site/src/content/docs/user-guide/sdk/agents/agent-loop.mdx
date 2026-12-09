@@ -138,8 +138,9 @@ Each model invocation ends with a stop reason that determines what happens next:
 - **Max tokens**
   (<Syntax py="max_tokens" ts="maxTokens" rs="StopReason::MaxTokens" />):
   The model's response was
-  truncated because it hit the token limit. The loop terminates with an error, but the
-  truncated response is kept in history so you can invoke the agent again. See
+  truncated because it hit the token limit. The loop terminates with an error. In Python
+  and TypeScript, the truncated response is kept in history so you can invoke the agent
+  again. See
   [MaxTokensReachedException](#maxtokensreachedexception).
 - **Stop sequence**
   (<Syntax py="stop_sequence" ts="stopSequence" rs="StopReason::StopSequence" />):

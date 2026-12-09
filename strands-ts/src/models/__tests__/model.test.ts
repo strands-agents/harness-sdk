@@ -409,9 +409,9 @@ describe('Model', () => {
 
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
 
-        await expect(async () => await collectGenerator(provider.streamAggregated(messages))).rejects.toThrow(
-          MaxTokensError
-        )
+        const error = await collectGenerator(provider.streamAggregated(messages)).catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(MaxTokensError)
+        expect((error as MaxTokensError).partialMessage.content).toStrictEqual([])
       })
 
       it('throws MaxTokensError when contentBlockStop arrives with truncated tool input JSON and stopReason is maxTokens', async () => {
@@ -419,7 +419,7 @@ describe('Model', () => {
           yield { type: 'modelMessageStartEvent', role: 'assistant' }
           yield {
             type: 'modelContentBlockStartEvent',
-            start: { type: 'toolUseStart', toolUseId: 't', name: 'tool' },
+            start: { type: 'toolUseStart', toolUseId: 't', name: 'tool', reasoningSignature: 'sig' },
           }
           yield {
             type: 'modelContentBlockDeltaEvent',
@@ -437,7 +437,7 @@ describe('Model', () => {
         const error = await collectGenerator(provider.streamAggregated(messages)).catch((e: unknown) => e)
         expect(error).toBeInstanceOf(MaxTokensError)
         expect((error as MaxTokensError).partialMessage.content).toStrictEqual([
-          new ToolUseBlock({ name: 'tool', toolUseId: 't', input: {} }),
+          new ToolUseBlock({ name: 'tool', toolUseId: 't', input: {}, reasoningSignature: 'sig' }),
           new TextBlock('after'),
         ])
       })
