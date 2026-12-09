@@ -823,7 +823,16 @@ class StrandsA2AExecutor(AgentExecutor):
                     file_format = self._get_file_format_from_mime_type(mime_type, file_type)
                     raw_bytes = part.raw
 
-                    if file_type == "image":
+                    if file_type == "audio":
+                        content_blocks.append(
+                            ContentBlock(
+                                audio=AudioContent(
+                                    format=file_format,  # type: ignore
+                                    source=AudioSource(bytes=raw_bytes),
+                                )
+                            )
+                        )
+                    elif file_type == "image":
                         content_blocks.append(
                             ContentBlock(
                                 image=ImageContent(

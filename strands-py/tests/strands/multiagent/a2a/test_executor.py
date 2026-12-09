@@ -90,17 +90,8 @@ def test_get_file_format_from_audio_mime_type(mime_type, audio_format):
     assert executor._get_file_format_from_mime_type(mime_type, "audio") == audio_format
 
 
-def _file_part(mime_type: str) -> MagicMock:
-    file_obj = MagicMock()
-    file_obj.name = "file"
-    file_obj.mime_type = mime_type
-    file_obj.bytes = base64.b64encode(b"fake-data").decode("utf-8")
-    file_obj.uri = None
-    part = MagicMock(spec=FilePart)
-    part.file = file_obj
-    part_mock = MagicMock()
-    part_mock.root = part
-    return part_mock
+def _file_part(mime_type: str) -> Part:
+    return Part(raw=b"fake-data", media_type=mime_type, filename="file")
 
 
 @pytest.mark.parametrize(
