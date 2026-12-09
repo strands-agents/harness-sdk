@@ -259,6 +259,24 @@ describe('GoogleModel', () => {
       expect((captured.config as { abortSignal?: AbortSignal }).abortSignal).toBe(controller.signal)
     })
 
+    it.each(['params', 'cancelSignal'] as const)(
+      'combines a params abortSignal with the cancellation signal: %s aborts (#3992)',
+      async (aborted) => {
+        const { client, captured } = createMockClientWithCapture()
+        const paramsController = new AbortController()
+        const cancelController = new AbortController()
+        const provider = new GoogleModel({ client, params: { abortSignal: paramsController.signal } })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+        await collectIterator(provider.stream(messages, { cancelSignal: cancelController.signal }))
+
+        const signal = (captured.config as { abortSignal?: AbortSignal }).abortSignal!
+        expect(signal.aborted).toBe(false)
+        ;(aborted === 'params' ? paramsController : cancelController).abort()
+        expect(signal.aborted).toBe(true)
+      }
+    )
+
     it('emits message start and stop events', async () => {
       const { provider, messages } = setupStreamTest(async function* () {
         yield {

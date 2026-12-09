@@ -844,7 +844,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       ...rest,
       compaction: { type: 'summarize', ...(options?.instructions && { instructions: options.instructions }) },
     } as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming
-    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA])
+    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA], options?.cancelSignal)
 
     // On-demand compaction is only on the beta endpoint, which a narrower injected client may not have.
     const beta = (this._client as Partial<Pick<Anthropic, 'beta'>>).beta
@@ -857,6 +857,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       response = await beta.messages.stream(params, requestOptions).finalMessage()
     } catch (error) {
       if (!(error instanceof Anthropic.APIError)) throw this._translateError(error)
+      // A cancel aborts the request; the base implementation then sends nothing, so this is no failure.
+      if (options?.cancelSignal?.aborted) return { content: [] }
       logger.warn(
         `model_id=<${this._config.modelId}>, error=<${error.message}> | compaction request failed | summarizing client-side`
       )

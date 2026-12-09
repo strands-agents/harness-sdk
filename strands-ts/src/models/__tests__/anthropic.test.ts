@@ -56,12 +56,20 @@ vi.mock('@anthropic-ai/sdk', async (importOriginal) => {
     }
   })
   // The real error classes, so `instanceof Anthropic.APIError` works against the mock.
-  const { APIError, APIConnectionError, APIConnectionTimeoutError, BadRequestError, InternalServerError } = actual
+  const {
+    APIError,
+    APIConnectionError,
+    APIConnectionTimeoutError,
+    APIUserAbortError,
+    BadRequestError,
+    InternalServerError,
+  } = actual
   return {
     default: Object.assign(mockConstructor, {
       APIError,
       APIConnectionError,
       APIConnectionTimeoutError,
+      APIUserAbortError,
       BadRequestError,
       InternalServerError,
     }),
@@ -4136,6 +4144,47 @@ describe('AnthropicModel server-side summary', () => {
 
     expect(result).toEqual({ content: [], usage: createEmptyUsage() })
     expect(client.messages.stream).not.toHaveBeenCalled()
+    expect(warnSpy).not.toHaveBeenCalled()
+    warnSpy.mockRestore()
+  })
+
+  it('passes the cancellation signal to the compaction request (#3992)', async () => {
+    const { captured, client } = compactionClient({
+      stop_reason: 'compaction',
+      content: [{ type: 'compaction', content: 'the summary', signature: 's1' }],
+    })
+    const controller = new AbortController()
+
+    await compactionModel(client).summarize(hi(), { cancelSignal: controller.signal })
+
+    expect(captured.options).toEqual({
+      headers: { 'anthropic-beta': 'compact-2026-09-04' },
+      signal: controller.signal,
+    })
+  })
+
+  it('stops on a cancel during compaction instead of reporting a failure (#3992)', async () => {
+    const controller = new AbortController()
+    const client = {
+      messages: { stream: vi.fn() },
+      beta: {
+        messages: {
+          stream: vi.fn(() => ({
+            finalMessage: async () => {
+              controller.abort()
+              throw new Anthropic.APIUserAbortError()
+            },
+          })),
+        },
+      },
+    } as unknown as Anthropic
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    const result = await compactionModel(client).summarize(hi(), { cancelSignal: controller.signal })
+
+    expect(result).toEqual({ content: [], usage: createEmptyUsage() })
+    expect(client.messages.stream).not.toHaveBeenCalled()
+    expect(warnSpy).not.toHaveBeenCalled()
     warnSpy.mockRestore()
   })
 

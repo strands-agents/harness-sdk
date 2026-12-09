@@ -159,6 +159,24 @@ describe('VercelModel', () => {
       expect(callArgs().abortSignal).toBe(controller.signal)
     })
 
+    it.each(['config', 'cancelSignal'] as const)(
+      'combines a configured abortSignal with the cancellation signal: %s aborts (#3992)',
+      async (aborted) => {
+        const configController = new AbortController()
+        const cancelController = new AbortController()
+        const { callArgs, collect } = setupCaptureTest(undefined, { abortSignal: configController.signal })
+
+        await collect([new Message({ role: 'user', content: [new TextBlock('Hello')] })], {
+          cancelSignal: cancelController.signal,
+        })
+
+        const signal = callArgs().abortSignal!
+        expect(signal.aborted).toBe(false)
+        ;(aborted === 'config' ? configController : cancelController).abort()
+        expect(signal.aborted).toBe(true)
+      }
+    )
+
     it('cancels the provider stream when the consumer exits early (#3992)', async () => {
       let cancelled = false
       const mock: LanguageModelV3 = {

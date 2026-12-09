@@ -304,10 +304,6 @@ export class GoogleModel extends Model<GoogleModelConfig> {
     const contents = formatMessages(messages)
     const config: GenerateContentConfig = {}
 
-    // Abort the in-flight HTTP request when the caller cancels the stream
-    if (options?.cancelSignal) {
-      config.abortSignal = options.cancelSignal
-    }
     // Add system instruction
     if (options?.systemPrompt !== undefined) {
       if (typeof options.systemPrompt === 'string') {
@@ -368,6 +364,14 @@ export class GoogleModel extends Model<GoogleModelConfig> {
     // Spread params object for forward compatibility
     if (this._config.params) {
       Object.assign(config, this._config.params)
+    }
+
+    // Abort the in-flight HTTP request when the caller cancels the stream. Runs after the params spread
+    // so an abortSignal configured in params is combined with the caller's signal, not replacing it.
+    if (options?.cancelSignal) {
+      config.abortSignal = config.abortSignal
+        ? AbortSignal.any([config.abortSignal, options.cancelSignal])
+        : options.cancelSignal
     }
 
     // Gemini Developer API requires this flag when mixing function declarations with built-in tools.
