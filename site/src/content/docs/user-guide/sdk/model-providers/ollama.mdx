@@ -87,6 +87,61 @@ agent = Agent(model=ollama_model)
 agent("Tell me about Strands agents.") # Prints model output to stdout by default
 ```
 
+## Switch between hosted OpenAI and local Ollama
+
+Run the same Python agent against hosted OpenAI and an Ollama model on your machine.
+Only the model configuration changes. Both runs ask “Has order A-104 shipped?”,
+call `lookup_order` against a fictional order, and return an `OrderStatus` Pydantic
+object. The example prints a label as each text or tool-input event arrives and
+writes OpenTelemetry spans to standard error.
+
+Install the SDK with both provider extras in a Python 3.10 or newer environment.
+
+```bash
+python -m pip install 'strands-agents[openai,ollama]'
+```
+
+The hosted run uses `gpt-4o-mini` by default and reads `OPENAI_API_KEY` from
+your environment. For the local run, start Ollama with `ollama serve` in another
+terminal if it isn't already running. Then pull the example model.
+
+```bash
+ollama pull gemma4:e2b-it-bf16
+```
+
+Save the following script as `hosted_to_local.py`.
+
+```python
+--8<-- "user-guide/sdk/model-providers/hosted_to_local.py"
+```
+
+Run each provider from the directory containing the script.
+
+```bash
+python hosted_to_local.py openai 2>openai-trace.log
+python hosted_to_local.py ollama 2>ollama-trace.log
+```
+
+With Python 3.13.14, `strands-agents` 1.69.0, and Ollama 0.40.6 running
+`gemma4:e2b-it-bf16`, the local run printed the following output.
+
+```text
+Streamed tool input
+Streamed tool input
+{"order_id":"A-104","status":"shipped"}
+```
+
+The script checks that `lookup_order` succeeded and that the validated object
+matches the order. In `ollama-trace.log`, `invoke_agent Strands Agents` was the
+root span. The `chat`, `execute_tool lookup_order`, and `execute_tool OrderStatus`
+spans shared its `trace_id`. Inspect `openai-trace.log` the same way after the hosted run.
+
+Set `OPENAI_MODEL_ID` or `OLLAMA_MODEL_ID` to try another model. Pull the
+corresponding tag before running Ollama. Choose a model that supports tool
+calling. The Ollama provider cannot force a tool call, so a local model may skip
+the lookup or fail to return the requested schema. The script reports a failure
+in either case. The number and order of stream events can also differ by model.
+
 ## Configuration Options
 
 The [`OllamaModel`](@api/python/strands.models.ollama) supports various [configuration parameters](@api/python/strands.models.ollama#OllamaModel.OllamaConfig):

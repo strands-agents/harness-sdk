@@ -44,11 +44,9 @@ else.
 
 ## Provider capabilities
 
-You get the same core behavior from every first-party provider, because each one
-reaches the agent through the same `Model` interface: streaming responses, tool
-calling, and structured output work the same way whichever provider you configure.
-Prompt caching is the capability that varies most, because it depends on the
-underlying model API.
+First-party providers connect to the agent through a common `Model` interface for
+streaming, tool calling, and structured output. The table describes provider
+capabilities. Support also depends on the model and server you choose.
 
 | Provider | Streaming | Tool calling | Structured output | Prompt caching |
 |---|:--:|:--:|:--:|:--:|
@@ -66,6 +64,9 @@ underlying model API.
 | Vercel | ✓ | ✓ | ✓ | ✓ |
 | Writer | ✓ | ✓ | ✓ | |
 | Custom provider | ✓ | | | |
+
+To check streaming, tool execution, structured output, and OpenTelemetry tracing
+for a specific model pair, [run the same Python agent on hosted OpenAI and local Ollama](./ollama.md#switch-between-hosted-openai-and-local-ollama).
 
 Streaming uses an async interface in every SDK, so an async event stream is
 available wherever streaming is. The Python SDK implements structured output on
