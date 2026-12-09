@@ -238,9 +238,9 @@ for every option.
   When it expires, the run stops and the model receives an error, along with anything the
   code already printed.
 - `tool_timeout` (Python) or `toolTimeout` (TypeScript): wall-clock ceiling for one tool
-  call made by the code. Not available in Rust. Defaults to 30 minutes. An expired call raises a `RuntimeError` that
-  the code can catch. The tool is asked to cancel, but one that cannot be interrupted may
-  still finish.
+  call made by the code. Defaults to 30 minutes. An expired call raises a `RuntimeError`
+  that the code can catch. The tool is asked to cancel, but one that cannot be interrupted
+  may still finish. Rust has no per-call timeout; only `timeout` bounds the run.
 - `name` and `description`: the tool name (`programmatic_tool_caller` by default) and the
   description shown to the model.
 - `isolation` (Rust only): where the interpreter runs. The default, `Isolation::Auto`, uses
