@@ -5,6 +5,7 @@ import shape from '../assets/next-steps/shape.svg?raw';
 import shapeMobile from '../assets/next-steps/shape-mobile.svg?raw';
 import InstallCommand from './InstallCommand.astro';
 import { pathWithBase } from '../util/links';
+import { LEGAL_LINKS } from '../config/footer';
 
 interface Props {
   // Render the green curved transition above the footer. On by default so every
@@ -19,7 +20,7 @@ const columns = [
   {
     title: 'Get Started',
     links: [
-      { label: 'Quickstart', href: pathWithBase('/docs/user-guide/sdk/quickstart/python/') },
+      { label: 'Quickstart', href: pathWithBase('/docs/user-guide/harness/quickstart/') },
       { label: 'Migrate', href: pathWithBase('/docs/user-guide/migrate/choosing-an-agent-foundation/') },
       { label: 'Tutorials', href: pathWithBase('/examples/') },
       { label: 'Guides', href: pathWithBase('/docs/user-guide/sdk/') },
@@ -58,22 +59,13 @@ const columns = [
     title: 'Resources',
     links: [
       { label: 'Docs', href: pathWithBase('/docs/user-guide/sdk/quickstart/overview/') },
+      { label: 'FAQ', href: pathWithBase('/faq/') },
       { label: 'Examples', href: pathWithBase('/examples/') },
       { label: 'API References', href: pathWithBase('/docs/api/python/') },
       { label: 'Changelog', href: pathWithBase('/changelog/') },
       { label: 'Blog', href: pathWithBase('/blog/') },
     ],
   },
-];
-
-const legal = [
-  { label: 'Privacy', href: 'https://aws.amazon.com/privacy/' },
-  { label: 'Site terms', href: 'https://aws.amazon.com/terms/' },
-  { label: 'License', href: 'https://github.com/strands-agents/harness-sdk/blob/main/LICENSE.APACHE' },
-  { label: 'Cookies', href: 'https://aws.amazon.com/legal/cookies/' },
-  // Shortbread's click handler (SiteScripts.astro) opens the cookie
-  // customization dialog for the element with this id.
-  { label: 'Preferences', href: '#', id: 'cookie-preferences' },
 ];
 ---
 
@@ -101,6 +93,7 @@ const legal = [
                 <a
                   href={link.href}
                   class="footer__link"
+                  {...(link.label === 'API References' ? { 'data-footer-api-link': '' } : {})}
                   {...(link.external ? { target: '_blank', rel: 'noopener' } : {})}
                 >{link.label}</a>
               </li>
@@ -116,6 +109,8 @@ const legal = [
               <button type="button" class="footer__pref-opt" data-lang="Python">Python</button>
               <span class="footer__pref-sep">/</span>
               <button type="button" class="footer__pref-opt" data-lang="TypeScript">TypeScript</button>
+              <span class="footer__pref-sep">/</span>
+              <button type="button" class="footer__pref-opt" data-lang="Rust">Rust</button>
             </span>
           </li>
           <li>
@@ -134,7 +129,7 @@ const legal = [
     <div class="footer__bottom">
       <div class="footer__aws" role="img" aria-label="AWS" set:html={awsLogo} />
       <ul class="footer__legal" role="list">
-        {legal.map((item) => (
+        {LEGAL_LINKS.map((item) => (
           <li>
             <a
               href={item.href}
@@ -439,25 +434,34 @@ const legal = [
   // (which has no Starlight chrome). They share the same storage keys, so the
   // header and footer stay in sync.
   import { LANGUAGE_STORAGE_KEY, DEFAULT_LANGUAGE_LABEL } from '../util/language-preference'
+  import { SDK_LANGUAGE_LABEL_LIST, sdkLanguageFromLabel } from '../config/languages'
   const THEME_KEY = 'starlight-theme'
 
   // ---- Language ----
   const langGroup = document.querySelector('[data-footer-lang]')
+  const languageLabels = new Set<string>(SDK_LANGUAGE_LABEL_LIST)
   function currentLang() {
     try {
-      return localStorage.getItem(LANGUAGE_STORAGE_KEY) === 'Python' ? 'Python' : 'TypeScript'
+      const stored = localStorage.getItem(LANGUAGE_STORAGE_KEY)
+      return stored && languageLabels.has(stored) ? stored : DEFAULT_LANGUAGE_LABEL
     } catch {
-      return 'TypeScript'
+      return DEFAULT_LANGUAGE_LABEL
     }
   }
   function paintLang(lang: string) {
     langGroup?.querySelectorAll<HTMLButtonElement>('[data-lang]').forEach((b) => {
       b.setAttribute('aria-pressed', b.dataset.lang === lang ? 'true' : 'false')
     })
+    const apiLink = document.querySelector<HTMLAnchorElement>('[data-footer-api-link]')
+    const slug = sdkLanguageFromLabel(lang) ?? 'typescript'
+    if (apiLink) {
+      apiLink.href = apiLink.href.replace(/\/api\/(?:python|typescript|rust)\//, `/api/${slug}/`)
+    }
   }
   langGroup?.querySelectorAll<HTMLButtonElement>('[data-lang]').forEach((btn) => {
     btn.addEventListener('click', () => {
-      const lang = btn.dataset.lang === 'Python' ? 'Python' : 'TypeScript'
+      const requested = btn.dataset.lang
+      const lang = requested && languageLabels.has(requested) ? requested : DEFAULT_LANGUAGE_LABEL
       try {
         localStorage.setItem(LANGUAGE_STORAGE_KEY, lang)
       } catch {}
@@ -470,7 +474,7 @@ const legal = [
   // Keep the footer in sync when language changes elsewhere.
   window.addEventListener('lang-change', (e: Event) => {
     const lang = (e as CustomEvent).detail
-    paintLang(lang === 'Python' ? 'Python' : 'TypeScript')
+    paintLang(languageLabels.has(lang) ? lang : DEFAULT_LANGUAGE_LABEL)
   })
   paintLang(currentLang())
 

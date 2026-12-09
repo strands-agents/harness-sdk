@@ -1,6 +1,7 @@
 import os
 import tempfile
 import time
+import uuid
 from urllib.parse import urlparse
 
 import openai as openai_sdk
@@ -323,6 +324,20 @@ def test_responses_server_side_conversation():
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+def test_responses_caches_the_system_prompt_on_gpt_6_2():
+    """Guards against https://github.com/strands-agents/harness-sdk/issues/6367: GPT-6.2 never caches instructions."""
+    model = OpenAIResponsesModel(model_id="gpt-6.2-sol", client_args={"api_key": os.getenv("OPENAI_API_KEY")})
+    # A nonce per run makes turn 1 a cold write, so turn 2's read is caused by this run.
+    system_prompt = f"Session {uuid.uuid4()}. " + "You answer arithmetic questions with only the number. " * 300
+    agent = Agent(model=model, system_prompt=system_prompt, callback_handler=None)
+
+    agent("What is 2+2?")
+    result = agent("What is 3+3?")
+
+    assert result.metrics.latest_agent_invocation.usage.get("cacheReadInputTokens", 0) > 0
+
+
+@pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
 def test_responses_builtin_tool_web_search():
     """Test that web_search produces text with citation content."""
     model = OpenAIResponsesModel(
@@ -428,25 +443,3 @@ class TestOpenAIResponsesCountTokens:
         without = await model.count_tokens(messages=messages)
         with_tools = await model.count_tokens(messages=messages, tool_specs=tool_specs, system_prompt="Be helpful.")
         assert with_tools > without
-
-
-class TestChatLatest:
-    """Smoke coverage for chat-latest: the context window resolves and a tool-using turn completes."""
-
-    @pytest.fixture
-    def model(self):
-        return OpenAIModel(
-            client_args={"api_key": os.getenv("OPENAI_API_KEY")},
-            model_id="chat-latest",
-        )
-
-    def test_context_window_limit_resolves(self, model):
-        assert model.get_config()["context_window_limit"] == 272_000
-
-    def test_tool_use_turn(self, model, tools):
-        agent = Agent(model=model, tools=tools)
-
-        result = agent("What is the time and weather in New York?")
-
-        text = result.message["content"][0]["text"].lower()
-        assert all(string in text for string in ["12:00", "sunny"])

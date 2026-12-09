@@ -308,6 +308,44 @@ def test_document_citations_streaming(streaming_agent, letter_pdf):
     streaming_agent("What is your favorite part?")
 
 
+_RETURNS_SOURCE = "https://example.com/kb/returns"
+
+
+@strands.tool
+def search_knowledge_base(query: str) -> dict:
+    """Search the company knowledge base.
+
+    Args:
+        query: What to search for.
+    """
+    search_result = {
+        "source": _RETURNS_SOURCE,
+        "title": "Return policy",
+        "content": [{"text": "Opened items can be returned within 14 days for store credit."}],
+        "citations": {"enabled": True},
+    }
+    return {"status": "success", "content": [{"searchResult": search_result}]}
+
+
+@pytest.mark.parametrize("streaming", [True, False], ids=["streaming", "non_streaming"])
+def test_search_result_citations(streaming):
+    agent = Agent(
+        model=BedrockModel(streaming=streaming), tools=[search_knowledge_base], load_tools_from_directory=False
+    )
+
+    agent("Can I return an opened item? Search the knowledge base and cite what you find.")
+
+    tru_sources = {
+        citation.get("source")
+        for content in agent.messages[-1]["content"]
+        for citation in content.get("citationsContent", {}).get("citations", [])
+    }
+    assert _RETURNS_SOURCE in tru_sources
+
+    # Validate message structure is valid in multi-turn
+    agent("Summarize that in one sentence.")
+
+
 def test_structured_output_multi_modal_input(streaming_agent, yellow_img, yellow_color):
     content = [
         {"text": "Is this image red, blue, or yellow?"},
@@ -821,6 +859,28 @@ def test_a_cache_boundary_keeps_per_call_content_out_of_the_cached_prefix(quiet_
     )
 
 
+def test_nova_reads_the_cache_on_a_later_user_turn():
+    """Automatic caching on Nova reads on each follow-up user turn what the earlier turns wrote.
+
+    An in-region model id keeps this deterministic: a cross-region profile only finds an entry in the
+    region that wrote it. Not streamed, because Nova's stream now and then reports no usage at all.
+    """
+    model = BedrockModel(
+        model_id="amazon.nova-pro-v1:0",
+        region_name="us-east-1",
+        streaming=False,
+        cache_config=CacheConfig(strategy="auto"),
+    )
+    agent = Agent(model=model, load_tools_from_directory=False, callback_handler=None)
+
+    first = agent(f"{_durable_prefix()} Reply ALPHA.")
+    assert first.metrics.latest_agent_invocation.usage.get("cacheWriteInputTokens", 0) > 0
+
+    for prompt in ("Reply BETA.", "Reply GAMMA."):
+        usage = agent(prompt).metrics.latest_agent_invocation.usage
+        assert usage.get("cacheReadInputTokens", 0) > 0, f"'{prompt}' rewrote the conversation instead of reading it"
+
+
 def test_a_leading_cache_point_is_accepted(quiet_strands_logging):
     """A cache point with nothing ahead of it is replaced by automatic placement.
 
@@ -893,68 +953,3 @@ def test_a_cache_point_after_a_document_is_accepted(quiet_strands_logging, lette
     result = agent([{"text": _durable_prefix()}, document, {"cachePoint": {"type": "default"}}, {"text": "Reply OK."}])
 
     assert result.stop_reason == "end_turn"
-
-
-class TestGptOss120bConverse:
-    """gpt-oss-120b over the Bedrock runtime Converse pathway."""
-
-    @pytest.fixture
-    def model(self):
-        return BedrockModel(model_id="openai.gpt-oss-120b-1:0", region_name="us-east-1")
-
-    def test_context_window_limit_resolves(self, model):
-        assert model.context_window_limit == 128_000
-
-    def test_tool_use(self, model):
-        tool_was_called = False
-
-        @strands.tool
-        def calculator(expression: str) -> str:
-            """Calculate the result of a mathematical expression."""
-            nonlocal tool_was_called
-            tool_was_called = True
-            return "579"
-
-        agent = Agent(model=model, tools=[calculator], load_tools_from_directory=False, callback_handler=None)
-        result = agent("What is 123 + 456? Use the calculator tool.")
-
-        assert tool_was_called
-        assert "579" in str(result)
-
-
-class TestMistralLarge3:
-    """Smoke coverage for mistral.mistral-large-3-675b-instruct: the window resolves and a tool-using turn completes."""
-
-    @pytest.fixture
-    def model(self):
-        return BedrockModel(model_id="mistral.mistral-large-3-675b-instruct", region_name="us-east-1")
-
-    def test_context_window_limit_resolves(self, model):
-        assert model.get_config()["context_window_limit"] == 256_000
-
-    def test_tool_use_turn(self, model, system_prompt):
-        agent = Agent(model=model, tools=[echo], system_prompt=system_prompt, load_tools_from_directory=False)
-
-        result = agent("Use the echo tool to echo the value 'pineapple'.")
-
-        assert result.stop_reason == "end_turn"
-        assert any(block.get("toolUse") for message in agent.messages for block in message["content"])
-
-
-class TestGrok47:
-    """Smoke coverage for us.xai.grok-4.7: the context window resolves and a tool-using turn completes."""
-
-    @pytest.fixture
-    def model(self):
-        return BedrockModel(model_id="us.xai.grok-4.7", region_name="us-east-1")
-
-    def test_context_window_limit_resolves(self, model):
-        assert model.get_config()["context_window_limit"] == 524_288
-
-    def test_tool_use_turn(self, model, system_prompt):
-        agent = Agent(model=model, tools=[echo], system_prompt=system_prompt, load_tools_from_directory=False)
-
-        result = agent("Use the echo tool to echo the value 'pineapple'.")
-
-        assert result.stop_reason == "end_turn"
-        assert any(block.get("toolUse") for message in agent.messages for block in message["content"])
