@@ -30,6 +30,7 @@ from ._model_info import SERVER_SIDE_SUMMARY_OFF, ChatCompletionsTools, ModelInf
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args
 from ._openai_cache import apply_cache_config
 from ._openai_errors import classify_openai_error
+from ._openai_formatting import format_document_filename
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
 from .model import BaseModelConfig, CacheConfig, Model
 
@@ -235,7 +236,7 @@ class OpenAIModel(Model):
             return {
                 "file": {
                     "file_data": f"data:{mime_type};base64,{file_data}",
-                    "filename": content["document"]["name"],
+                    "filename": format_document_filename(content["document"]["name"], content["document"]["format"]),
                 },
                 "type": "file",
             }

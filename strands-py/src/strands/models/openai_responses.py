@@ -80,6 +80,7 @@ from ._model_info import (  # noqa: E402
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args  # noqa: E402
 from ._openai_cache import CACHE_LIFETIMES, apply_cache_config  # noqa: E402
 from ._openai_errors import classify_openai_error  # noqa: E402
+from ._openai_formatting import format_document_filename  # noqa: E402
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys  # noqa: E402
 from .model import BaseModelConfig, CacheConfig, Model  # noqa: E402
 
@@ -1070,9 +1071,7 @@ class OpenAIResponsesModel(Model):
         if "document" in content:
             doc = content["document"]
             data_url = _encode_media_to_data_url(doc["source"]["bytes"], doc["format"], "document")
-            name = doc.get("name", "document")
-            suffix = f".{doc['format']}"
-            filename = name if name.endswith(suffix) else f"{name}{suffix}"
+            filename = format_document_filename(doc.get("name", "document"), doc["format"])
             return {"type": "input_file", "filename": filename, "file_data": data_url}
 
         if "image" in content:
@@ -1147,9 +1146,7 @@ class OpenAIResponsesModel(Model):
                 has_media = True
                 doc = content["document"]
                 data_url = _encode_media_to_data_url(doc["source"]["bytes"], doc["format"], "document")
-                name = doc.get("name", "document")
-                suffix = f".{doc['format']}"
-                filename = name if name.endswith(suffix) else f"{name}{suffix}"
+                filename = format_document_filename(doc.get("name", "document"), doc["format"])
                 output_parts.append({"type": "input_file", "filename": filename, "file_data": data_url})
 
         # Return array if has media content, otherwise join as string for simpler text-only cases
