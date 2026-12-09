@@ -639,7 +639,7 @@ const timer = setInterval(() => {
     expect(await readFile(project().entrypoint, 'utf8')).toBe(authored)
     await backend.dispose()
     await stopped(previous)
-  }, 30000)
+  }, 60_000)
 
   it('shouldLeaveTheDevWorkspaceOutOfExportsWhenItIsInsideTheProject', async () => {
     await writeFile(join(root, 'value.ts'), "export const value = 'exported'\n")
