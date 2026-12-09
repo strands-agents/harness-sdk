@@ -495,6 +495,7 @@ class TestAsk:
 
         assert result.usage is None
 
+    # guards against reporting usage whose token counts are not non-negative safe integers (#6408)
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
         "usage",
@@ -525,16 +526,24 @@ class TestAsk:
         assert invocation_context.usage == original_usage
 
     @pytest.mark.asyncio
-    async def test_reports_integral_float_token_counters_as_integers(self, provider: _ProviderCase):
+    @pytest.mark.parametrize(
+        ("input_tokens", "expected"),
+        [("12.0", 12), ("9007199254740991", 2**53 - 1), ("9007199254740991.0", 2**53 - 1)],
+        ids=["integral-float", "max-safe-integer", "max-safe-integral-float"],
+    )
+    async def test_reports_integral_token_counters_as_integers(
+        self, provider: _ProviderCase, input_tokens: str, expected: int
+    ):
         raw = (
             '{"model":"resolved-model","answers":{"q":{"type":"noul","noul":1}},'
-            '"usage":{"input_tokens":12.0,"output_tokens":3}}'
+            f'"usage":{{"input_tokens":{input_tokens},"output_tokens":3}}}}'
         )
         decision = provider.model_cls(api_key="test-key", http_client=_fake_text_client(raw))
 
         result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
-        assert result.usage == {"inputTokens": 12, "outputTokens": 3, "totalTokens": 15}
+        assert result.usage == {"inputTokens": expected, "outputTokens": 3, "totalTokens": expected + 3}
+        assert all(type(count) is int for count in result.usage.values())
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
