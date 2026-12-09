@@ -8,13 +8,20 @@ sourceLinks:
   - path: strands-ts/src/retry/model-retry-strategy.ts
   - path: strands-ts/src/retry/default-model-retry-strategy.ts
   - path: strands-ts/src/retry/backoff-strategy.ts
+  - path: strands-rs/strands/src/retry/default_model_retry_strategy.rs
+  - path: strands-rs/strands/src/retry/backoff_strategy.rs
 ---
 
-Model providers occasionally encounter errors such as rate limits, service unavailability, or network timeouts. By default, the agent retries throttled responses automatically with exponential backoff. The <Syntax py="Agent.retry_strategy" ts="Agent.retryStrategy" /> parameter lets you customize this behavior.
+Model providers occasionally encounter errors such as rate limits, service
+unavailability, or network timeouts. By default, the agent retries provider errors
+automatically with exponential backoff. The <Syntax py="Agent.retry_strategy" ts="Agent.retryStrategy" rs="Agent::builder().retry_strategy()" />
+parameter lets you customize this behavior.
 
 ## Default Behavior
 
-Without configuration, agents retry throttling errors up to 5 times (6 total attempts) with exponential backoff starting at 4 seconds:
+Without configuration, agents retry up to 5 times (6 total attempts) with
+exponential backoff starting at 4 seconds. The sequence below shows the
+exponential schedule before any configured jitter:
 
 ```
 Attempt 1: fails → wait 4s
@@ -43,16 +50,32 @@ agent = Agent(
     )
 )
 ```
+
 </Tab>
 <Tab label="TypeScript">
 
-In TypeScript, `ModelRetryStrategy` is the abstract base class. Use `DefaultModelRetryStrategy` for the standard configurable strategy:
+`ModelRetryStrategy` is the abstract base class. Use
+`DefaultModelRetryStrategy` for the standard configurable strategy:
 
 ```typescript
 --8<-- "user-guide/sdk/agents/retry-strategies_imports.ts:default_strategy_imports"
 
 --8<-- "user-guide/sdk/agents/retry-strategies.ts:default_strategy"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+The hook example later on this page uses Tokio's timer API:
+
+```bash
+cargo add tokio --features time
+```
+
+```rust
+--8<-- "user-guide/sdk/agents/retry-strategies.rs:default_strategy"
+```
+
 </Tab>
 </Tabs>
 
@@ -61,29 +84,40 @@ In TypeScript, `ModelRetryStrategy` is the abstract base class. Use `DefaultMode
 <Tabs>
 <Tab label="Python">
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `max_attempts` | `int` | `6` | Total number of attempts including the initial call. Set to `1` to disable retries. |
-| `initial_delay` | `float` | `4` | Seconds to wait before the first retry. Subsequent retries double this value. |
-| `max_delay` | `float` | `240` | Maximum seconds to wait between retries. Caps the exponential growth. |
-| `backoff` | `BackoffStrategy` | `ExponentialBackoff(base_delay=initial_delay, max_delay=max_delay, jitter="none")` | Computes delay between retries. Cannot be combined with `initial_delay` or `max_delay`. See [Backoff Strategies](#backoff-strategies). |
+| Parameter       | Type              | Default                                                                            | Description                                                                                                                            |
+| --------------- | ----------------- | ---------------------------------------------------------------------------------- | -------------------------------------------------------------------------------------------------------------------------------------- |
+| `max_attempts`  | `int`             | `6`                                                                                | Total number of attempts including the initial call. Set to `1` to disable retries.                                                    |
+| `initial_delay` | `float`           | `4`                                                                                | Seconds to wait before the first retry. Subsequent retries double this value.                                                          |
+| `max_delay`     | `float`           | `240`                                                                              | Maximum seconds to wait between retries. Caps the exponential growth.                                                                  |
+| `backoff`       | `BackoffStrategy` | `ExponentialBackoff(base_delay=initial_delay, max_delay=max_delay, jitter="none")` | Computes delay between retries. Cannot be combined with `initial_delay` or `max_delay`. See [Backoff Strategies](#backoff-strategies). |
 
 </Tab>
 <Tab label="TypeScript">
 
 `DefaultModelRetryStrategy` accepts:
 
-| Parameter | Type | Default | Description |
-|-----------|------|---------|-------------|
-| `maxAttempts` | `number` | `6` | Total number of attempts including the initial call. Must be `>= 1`. |
-| `backoff` | `BackoffStrategy` | `new ExponentialBackoff({ baseMs: 4000, maxMs: 240000 })` | Computes delay between retries. See [Backoff Strategies](#backoff-strategies). |
+| Parameter     | Type              | Default                                                   | Description                                                                    |
+| ------------- | ----------------- | --------------------------------------------------------- | ------------------------------------------------------------------------------ |
+| `maxAttempts` | `number`          | `6`                                                       | Total number of attempts including the initial call. Must be `>= 1`.           |
+| `backoff`     | `BackoffStrategy` | `new ExponentialBackoff({ baseMs: 4000, maxMs: 240000 })` | Computes delay between retries. See [Backoff Strategies](#backoff-strategies). |
+
+</Tab>
+<Tab label="Rust">
+
+`DefaultModelRetryStrategyOptions` accepts:
+
+| Parameter      | Type                       | Default                         | Description                                                           |
+| -------------- | -------------------------- | ------------------------------- | --------------------------------------------------------------------- |
+| `max_attempts` | `u32`                      | `6`                             | Total attempts, including the initial call.                           |
+| `backoff`      | `Arc<dyn BackoffStrategy>` | 4–240s exponential, full jitter | Computes delay.                                                       |
+| `is_retryable` | `IsRetryable`              | Throttling and network errors   | Replaces the default error classifier; call the default to extend it. |
 
 </Tab>
 </Tabs>
 
 ### Backoff Strategies
 
-The delay between retries is delegated to a `BackoffStrategy` passed via the `backoff` parameter. Both SDKs ship three built-in strategies:
+The delay between retries is delegated to a `BackoffStrategy` passed via the `backoff` parameter. Each SDK ships three built-in strategies:
 
 - `ExponentialBackoff`: delay grows exponentially with each attempt, capped at a maximum.
 - `LinearBackoff`: delay grows linearly with each attempt, capped at a maximum.
@@ -137,6 +171,17 @@ For delay math outside the built-in strategies, implement the `BackoffStrategy` 
 ```
 
 </Tab>
+<Tab label="Rust">
+
+The SDK ships `ExponentialBackoff`, `LinearBackoff`, and `ConstantBackoff`.
+Exponential and linear backoff support `None`, `Full`, `Equal`, and
+`Decorrelated` jitter through `JitterKind`.
+
+```rust
+--8<-- "user-guide/sdk/agents/retry-strategies.rs:custom_backoff"
+```
+
+</Tab>
 </Tabs>
 
 ## Disabling Retries
@@ -153,6 +198,10 @@ agent = Agent(
     retry_strategy=None
 )
 ```
+
+The agent loop still re-asks the model when a response stops for tool use
+but contains no tool use block. That retry is part of the loop, not the retry strategy.
+
 </Tab>
 <Tab label="TypeScript">
 
@@ -161,12 +210,41 @@ agent = Agent(
 
 --8<-- "user-guide/sdk/agents/retry-strategies.ts:disable"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/agents/retry-strategies.rs:disable"
+```
+
 </Tab>
 </Tabs>
 
 ## When Retries Occur
 
-Default retry strategies handle throttling errors (<Syntax py="ModelThrottledException" ts="ModelThrottledError" />) raised by model providers for rate-limiting. Other exceptions propagate immediately without retry.
+The default strategy retries provider errors that are safe to repeat:
+
+<Tabs>
+<Tab label="Python">
+
+The default strategy retries `ModelThrottledException`. Other errors propagate
+immediately unless you expand the retryable set.
+
+</Tab>
+<Tab label="TypeScript">
+
+The default strategy retries `ModelThrottledError` and `ModelNetworkError`.
+Other errors propagate immediately unless you expand the retryable set.
+
+</Tab>
+<Tab label="Rust">
+
+The default strategy retries `ModelThrottledError` and `ModelNetworkError`.
+Other errors propagate immediately unless you expand the retryable set.
+
+</Tab>
+</Tabs>
 
 To extend or narrow the retryable set, see [Custom Retry Logic](#custom-retry-logic).
 
@@ -174,8 +252,8 @@ To extend or narrow the retryable set, see [Custom Retry Logic](#custom-retry-lo
 
 For more control over retry decisions, such as validating model responses or handling additional error types, you have two options:
 
-1. Subclass the retry strategy class to own the full decision shape and reuse hook plumbing.
-2. Use a hook on `AfterModelCallEvent` to set `event.retry = true` directly.
+1. Customize or implement a retry strategy to own the full decision shape.
+2. Use a hook on `AfterModelCallEvent` and request a retry with <Syntax py="event.retry = True" ts="event.retry = true" rs="event.set_retry(true)" />.
 
 ### Subclassing the Retry Strategy
 
@@ -220,7 +298,11 @@ A retry-strategy instance carries per-turn state and must not be shared across a
 </Tab>
 <Tab label="TypeScript">
 
-To extend or narrow which errors are retryable, subclass `DefaultModelRetryStrategy` and override `isRetryable`. The default implementation retries `ModelThrottledError` only; `super.isRetryable(error)` preserves that base behavior so you can opt additional error types in (or specific ones out) without reimplementing the rest of the retry policy.
+To extend or narrow which errors are retryable, subclass
+`DefaultModelRetryStrategy` and override `isRetryable`. The default
+implementation retries `ModelThrottledError` and `ModelNetworkError`;
+`super.isRetryable(error)` preserves that behavior while you add or remove
+specific error types.
 
 ```typescript
 --8<-- "user-guide/sdk/agents/retry-strategies_imports.ts:custom_subclass_imports"
@@ -233,11 +315,27 @@ For full control over the retry decision (custom backoff state, attempt-aware lo
 A retry-strategy instance carries per-turn state and must not be shared across agents. Create a new instance per agent.
 
 </Tab>
+<Tab label="Rust">
+
+Pass an `IsRetryable` classifier to extend or replace the default retryable set.
+Call `DefaultModelRetryStrategy::is_default_retryable()` inside the classifier
+to preserve throttling and network retries:
+
+```rust
+--8<-- "user-guide/sdk/agents/retry-strategies.rs:custom_retryable"
+```
+
+A retry-strategy instance carries per-turn state and must not be shared across
+agents. Create a new instance per agent.
+
+</Tab>
 </Tabs>
 
 ### Using a Hook
 
-Hooks are simpler when you only need to inspect a model error and request a retry. Set `event.retry = true` from an `AfterModelCallEvent` callback. Hooks do not introduce delays automatically; the example below adds a 2-second wait.
+Hooks are simpler when you only need to inspect a model error and request a
+retry. From an `AfterModelCallEvent` callback, use <Syntax py="event.retry = True" ts="event.retry = true" rs="event.set_retry(true)" />. Hooks do not introduce delays
+automatically; the example below adds a 2-second wait.
 
 <Tabs>
 <Tab label="Python">
@@ -261,6 +359,7 @@ async def maybe_retry(event: AfterModelCallEvent) -> None:
 
 agent = Agent(hooks=[maybe_retry])
 ```
+
 </Tab>
 <Tab label="TypeScript">
 
@@ -271,6 +370,17 @@ The `AfterModelCallEvent` exposes `attemptCount` (1-indexed). Use it to bound re
 
 --8<-- "user-guide/sdk/agents/retry-strategies.ts:hook_retry"
 ```
+
+</Tab>
+<Tab label="Rust">
+
+`AfterModelCallEvent::attempt_count()` is 1-indexed. Disable the built-in
+strategy when the hook should own all retries:
+
+```rust
+--8<-- "user-guide/sdk/agents/retry-strategies.rs:hook_retry"
+```
+
 </Tab>
 </Tabs>
 

@@ -6,6 +6,7 @@ when and how to retry failed model calls.
 
 import asyncio
 import logging
+import threading
 import time
 from typing import Any
 
@@ -21,6 +22,18 @@ logger = logging.getLogger(__name__)
 _DEFAULT_MAX_ATTEMPTS = 6
 _DEFAULT_INITIAL_DELAY = 4
 _DEFAULT_MAX_DELAY = 240
+
+
+async def _wait_for_retry_delay(delay: float, cancel_signal: threading.Event) -> None:
+    """Wait for a retry delay or cancellation without blocking an executor thread."""
+    loop = asyncio.get_running_loop()
+    deadline = loop.time() + delay
+    # threading.Event has no async notification hook; poll as the Agent's external-signal linker does.
+    while not cancel_signal.is_set():
+        remaining = deadline - loop.time()
+        if remaining <= 0:
+            return
+        await asyncio.sleep(min(remaining, 0.05))
 
 
 class ModelRetryStrategy(HookProvider):
@@ -212,5 +225,7 @@ class ModelRetryStrategy(HookProvider):
             return
 
         self._backwards_compatible_event_to_yield = EventLoopThrottleEvent(delay=decision.wait)
-        await asyncio.sleep(decision.wait)
+        # Wait for the delay or cancellation, whichever comes first.
+        await _wait_for_retry_delay(decision.wait, event.agent.cancel_signal)
+        # Set retry so the event loop can observe cancellation before another model call.
         event.retry = True
