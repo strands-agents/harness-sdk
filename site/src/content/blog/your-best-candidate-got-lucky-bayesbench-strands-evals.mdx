@@ -1,0 +1,270 @@
+---
+title: "Your best candidate got lucky: the statistics behind harness optimization in Strands Evals"
+date: 2026-12-09T09:00:00Z
+description: "Rank 24 versions of an agent by their scores on 20 tasks and the winner is mostly the luckiest one. We rebuild BayesBench, the model the Strands Evals optimizer ranks candidates with, from scratch in a notebook and check every piece against the package."
+authors:
+  - ariel-nabavian
+  - fabio-nonato-de-paula
+tags:
+  - Evaluation
+  - Optimization
+  - Open Source
+  - Strands harness
+draft: false
+---
+
+import ThemedFigure from '@components/blog/ThemedFigure.astro'
+import loopLight from './resources/bayesbench-from-scratch/loop-light.svg'
+import loopDark from './resources/bayesbench-from-scratch/loop-dark.svg'
+import luckyLight from './resources/bayesbench-from-scratch/lucky-light.png'
+import luckyDark from './resources/bayesbench-from-scratch/lucky-dark.png'
+import updateLight from './resources/bayesbench-from-scratch/update-light.png'
+import updateDark from './resources/bayesbench-from-scratch/update-dark.png'
+import designLight from './resources/bayesbench-from-scratch/design-light.png'
+import designDark from './resources/bayesbench-from-scratch/design-dark.png'
+import tauLight from './resources/bayesbench-from-scratch/tau-light.png'
+import tauDark from './resources/bayesbench-from-scratch/tau-dark.png'
+import effectsLight from './resources/bayesbench-from-scratch/effects-light.png'
+import effectsDark from './resources/bayesbench-from-scratch/effects-dark.png'
+import zscoresLight from './resources/bayesbench-from-scratch/zscores-light.png'
+import zscoresDark from './resources/bayesbench-from-scratch/zscores-dark.png'
+import shrinkageLight from './resources/bayesbench-from-scratch/shrinkage-real-light.png'
+import shrinkageDark from './resources/bayesbench-from-scratch/shrinkage-real-dark.png'
+import scoreboardLight from './resources/bayesbench-from-scratch/scoreboard-light.png'
+import scoreboardDark from './resources/bayesbench-from-scratch/scoreboard-dark.png'
+
+export const notebookPage = `${import.meta.env.BASE_URL}embeds/bayesbench-from-scratch/notebook.html`
+export const notebookFile = `${import.meta.env.BASE_URL}embeds/bayesbench-from-scratch/bayesbench_from_scratch.ipynb`
+export const plottingHelper = `${import.meta.env.BASE_URL}embeds/bayesbench-from-scratch/viz.py`
+
+When we [introduced harness optimization in Strands Evals](/blog/introducing-harness-optimization-strands-evals/), one short paragraph carried a lot of weight:
+
+> Because agent runs are noisy, a candidate can reach the top of the ranking on a few lucky runs. So the optimizer doesn't rank candidates by their raw average scores. After each step, it fits a Bayesian model to all the results so far and ranks candidates by the model's estimates. The model gives less weight to a score that rests on only a few runs, so a lucky result doesn't carry a candidate to the top.
+
+This post opens that box. The model is called BayesBench, and it's what separates the optimizer from a loop that sorts a leaderboard. Every candidate gets an estimate with an error bar. A constraint counts as met only when the model is 90% sure. And the model tests its own predictions, and steps aside when they fail.
+
+BayesBench lives in `strands_evals.optimization.bayesbench`: about 900 lines of numpy and scipy, with a core that fits in 30. To show that, we rebuilt it from scratch in a <a href={notebookPage}>notebook</a>, one piece at a time, and checked after each piece that the package returns the same numbers. Every figure and number below comes from that notebook.
+
+One ground rule before we start: **the data is simulated**. We invent the true pass rate of every candidate, so we can measure how wrong each estimate is. The model never sees the truth, only pass or fail.
+
+<ThemedFigure
+  light={loopLight}
+  dark={loopDark}
+  alt="Flow chart of the optimizer's loop: propose candidates, run them on training tasks, fit the score model, rank by the model's estimates, then validate finalists and test the pick against the baseline."
+  caption="Figure 1: Where the score model sits in the optimizer's loop"
+  maxWidth={520}
+/>
+
+## The leaderboard crowns the luckiest candidate
+
+Picture a small optimization run. The harness has three things the optimizer may change: `effort` (how long the model thinks), `context` (the context manager), and the system prompt. There's a baseline and 23 candidates the search proposed, each with a rewritten prompt. Every candidate runs once on the same 20 training tasks, and each run passes or fails.
+
+We set the truth ourselves. High effort is worth 5 points of pass rate, the `agentic` context manager is worth 4, and each rewrite moves things by a few points. The true pass rates end up between 0.38 and 0.65.
+
+Then we run it. A candidate's raw score is the share of its 20 tasks that passed, and a share of 20 coin flips is good to about ±0.11. That's more than the real differences between candidates.
+
+<ThemedFigure
+  light={luckyLight}
+  dark={luckyDark}
+  alt="Scatter plot of raw score against true pass rate for 24 candidates. Candidate c06 scored 0.75 but its true pass rate is 0.52. The baseline scored 0.30 with the same true pass rate of 0.52."
+  caption="Figure 2: Raw scores against the truth, one run per task"
+  maxWidth={600}
+/>
+
+Candidate `c06` tops the leaderboard at 0.75. Its true pass rate is 0.519. The baseline scored 0.30, and its true pass rate is 0.521. The leaderboard says `c06` beats the baseline by 45 points. In truth they're the same harness.
+
+Nothing is wrong with `c06`. Take 24 noisy numbers and keep the largest, and you've mostly selected for luck. The more candidates you try, the luckier the winner gets. An optimizer tries a lot of candidates.
+
+## A score counts for as much as the evidence behind it
+
+You fix this one candidate at a time by asking what you believed before the score came in. `c06` is one more version of the same harness, so it's probably about average: 0.558, give or take 0.07. Then 20 tasks say 0.75, give or take 0.11. Both are bell curves over the same unknown number, and combining them is a weighted average:
+
+```python
+average_score, spread = 0.558, 0.07
+score, score_noise = 0.75, 0.111
+
+weight = spread**2 / (spread**2 + score_noise**2)
+estimate = average_score + weight * (score - average_score)
+
+print(f"weight {weight:.2f}, estimate {estimate:.3f}")
+```
+
+```text
+weight 0.28, estimate 0.613
+```
+
+<ThemedFigure
+  light={updateLight}
+  dark={updateDark}
+  alt="Three bell curves over pass rate: a wide prior centered at 0.558, a measurement centered at 0.75, and a posterior centered at 0.613."
+  caption="Figure 3: One candidate's score, before and after its 20 tasks"
+/>
+
+The score moves the estimate 28% of the way, because 20 tasks isn't much evidence. Feed the same formula a 0.75 from 5 tasks and the weight is 9%. From 320 tasks it's 86%. That's the sentence from the launch post, "less weight to a score that rests on only a few runs," as arithmetic.
+
+## Candidates that share settings vouch for each other
+
+Pulling `c06` toward the average helps, but it wastes information. Three other candidates run the same settings as `c06`, high effort with the default context manager, and each of their scores says something about it.
+
+BayesBench shares that information by writing a pass rate as a sum of pieces: a baseline level, the candidate's `effort`, its `context`, how those two interact, whether its prompt was rewritten, the candidate's own effect, and how hard the task is. Each result switches some pieces on. That gives 49 unknown effects for 480 pass/fail results.
+
+<ThemedFigure
+  light={designLight}
+  dark={designDark}
+  alt="Grid of six example rows. Each row is one candidate on one task, with colored cells marking which effects are switched on: settings, rewritten, the candidate's own effect, and the task."
+  caption="Figure 4: Each result switches on the effects that explain it"
+/>
+
+What makes this work is how tightly each piece is held near zero before any data arrives. A setting may move the pass rate by about 0.15. A candidate's own effect, on top of its settings, is held to about 0.05. So when a candidate posts a surprising score, the model first asks its settings to explain it, and every other candidate with those settings gets a vote. Only the remainder is credited to the candidate itself.
+
+The update is the same weighted average as before, with matrices. Here it is with `np.linalg.inv`, next to the package's `Posterior` (in the notebook, `X` is the 480 × 49 grid of switches and `y` is the 480 results):
+
+```python
+import numpy as np
+from strands_evals.optimization.bayesbench import Posterior
+
+precision = np.diag(1 / prior_var) + X.T @ X / noise
+covariance = np.linalg.inv(precision)
+effects = covariance @ (prior_mean / prior_var + X.T @ y / noise)
+
+package = Posterior(prior_mean, prior_var).condition(X, y, noise)
+print("largest gap:", np.abs(effects - package.mean).max())
+```
+
+```text
+largest gap: 1.3405943022348765e-14
+```
+
+With this model `c06` drops from first to third. The top two are now `c16` and `c17`, which are the two best candidates in truth.
+
+## The data decides how far a candidate can stand out
+
+That 0.05 is a leash, and its length matters more than any other number in the model. Too short, and a candidate is nothing but its settings: a rewrite that really is better can never stand out. Too long, and every candidate explains its own score: the lucky winner is back.
+
+BayesBench doesn't ask you to pick. It scores each leash length by how well it predicted the results that came in, a quantity called the evidence. For this kind of model the evidence is one line of scipy, and the notebook's version matches the package's `log_evidence` to 12 digits.
+
+<ThemedFigure
+  light={tauLight}
+  dark={tauDark}
+  alt="Two line charts over eight leash lengths. Left: error against the truth. Right: log evidence. With 20 runs per task both point to a leash of 0.04. With 1 run per task both are flat up to 0.04 and get worse beyond it."
+  caption="Figure 5: The error we want to minimize (left) and the evidence we can compute (right)"
+/>
+
+The green curves use a richer dataset, 20 runs per task. The evidence peaks at 0.04, where the error is lowest. And 0.04 is the true spread of the rewrites we invented. The model found it without seeing the truth.
+
+The blue curves are our run, with one run per task. The evidence is flat from 0.0025 to 0.04: 20 coin flips per candidate can't tell "rewrites don't matter" from "rewrites matter a little." But it firmly rules out the long leashes. Put plainly, the data itself says the big gaps on the leaderboard are mostly luck.
+
+When the evidence can't choose, BayesBench doesn't. It keeps the 24 most plausible settings of its prior scales, out of a grid of 160, and averages their answers, each weighted by its evidence.
+
+## Every answer comes with an error bar
+
+Once you have a posterior over the effects, any question of the form "how much is this, minus that?" has an answer with a 90% interval.
+
+<ThemedFigure
+  light={effectsLight}
+  dark={effectsDark}
+  alt="Four estimates with 90% intervals and the true values marked: high versus medium effort, low versus medium effort, agentic versus auto context, and candidate c16 versus c06."
+  caption="Figure 6: Four questions, with 90% intervals and the truth"
+/>
+
+The model is 96% sure that high effort helps, and the interval covers the true +0.05. It's less sure about the other two settings, and the intervals say so by crossing zero.
+
+The last row is the miss. The model prefers `c16` to `c06` by 3 points, and the true gap is 13. A 90% interval misses 1 time in 10, and `c06`'s lucky score is why this one does. We left it in.
+
+This is also how the optimizer handles constraints. Say you asked for a pass rate of at least 0.60. At this point in the notebook, the estimate for `c16` is 0.661 ± 0.054, which is above the floor. That isn't enough:
+
+```python
+from strands_evals.optimization import AtLeast
+from strands_evals.optimization.score_model.ranking import p_met
+from strands_evals.types.optimization import Estimate
+
+estimate = Estimate(mean=0.661, sd=0.054)
+print(round(p_met(AtLeast("TaskSuccess", 0.60), estimate), 3))
+```
+
+```text
+0.871
+```
+
+The model is 87% sure, and the optimizer wants 90%. More runs would narrow the estimate and settle it either way. A lucky candidate can't slip past a constraint on a thin margin.
+
+## The model checks itself, and steps aside when it fails
+
+All of this trusts the model, and the model is an assumption. Pass and fail aren't bell curves. If the noise is larger than the model thinks, every error bar above is too narrow.
+
+So BayesBench predicts before it looks. Before a new candidate's results are absorbed, the current fit predicts its score. The surprise, divided by how wrong the model expected to be, is a z-score. An honest model's z-scores average 0 with a spread of 1.
+
+<ThemedFigure
+  light={zscoresLight}
+  dark={zscoresDark}
+  alt="Two scatter plots of z-scores for 60 held-out candidates. With honest noise almost all fall within plus or minus 2. With the noise understated four times, many fall outside."
+  caption="Figure 7: Held-out z-scores with honest noise (left) and with the noise understated 4 times (right)"
+/>
+
+We broke it on purpose by telling the model its measurements are 4 times more precise than they are. The z-scores come out twice as wide. BayesBench tests them in windows of 15, and flags a window whose sum of squares passes 32.8 (an honest model averages 15). The honest stream gives 15.4, 11.4, 12.8 and 15.1. The broken one gives 58.4, 48.7, 50.6 and 60.4.
+
+When a metric is flagged, the optimizer stops using the model for it and ranks that metric by measured means. The model has to earn its place in the loop.
+
+## Does it help?
+
+`BayesBenchModel` is the class the optimizer calls after every search step, and it chains the pieces above. Chained the same way, the notebook's from-scratch pieces reproduce its 24 estimates and 24 error bars exactly: the largest gap is 0.0.
+
+<ThemedFigure
+  light={shrinkageLight}
+  dark={shrinkageDark}
+  alt="For each of 24 candidates: the raw score, the model's estimate with a 90% interval, and the true pass rate. Estimates sit closer to the truth than raw scores for most candidates."
+  caption="Figure 8: BayesBenchModel on our run. The raw winner is c06. The model puts c16 and c17, the two true best, on top."
+/>
+
+Look at the left edge, too. The baseline had a bad day, 6 of 20, and the model only half corrects it. Nothing else shares the baseline's default prompt, so nothing can vouch for it. This is why the optimizer doesn't make its final call on training runs. The finalists and the baseline run again on validation tasks, and the pick is measured against the baseline on test tasks.
+
+One run proves little, and we chose this one because it shows the problem clearly. So we repeated the experiment in 200 simulated worlds, each with new tasks, new candidates, and new luck.
+
+<ThemedFigure
+  light={scoreboardLight}
+  dark={scoreboardDark}
+  alt="Four pairs of bars comparing raw scores with BayesBenchModel over 200 simulated worlds: error of an estimate 0.103 versus 0.054, winner's score minus its true pass rate 0.173 versus 0.011, picked the true best 16.5% versus 23.0%, and pass rate given up 0.060 versus 0.050."
+  caption="Figure 9: Raw scores against BayesBenchModel, averaged over 200 simulated worlds"
+/>
+
+- The estimates are twice as accurate. The typical error falls from 0.103 to 0.054.
+- The winner stops overpromising. The top raw score overstates its candidate's true pass rate by 17 points on average. The model's top estimate overstates by 1.
+- The pick improves, modestly. The model finds the true best candidate in 23% of worlds instead of 16.5%, and gives up 5.0 points of pass rate instead of 6.0.
+
+That last number deserves a plain reading. With 20 pass/fail tasks and candidates a few points apart, the information to find the single best candidate isn't in the data, and no model can invent it. What BayesBench buys you is a number you can believe, and the constraint check depends on it.
+
+Two limits to keep in mind. These worlds are simulated, and they're built from the same kind of pieces the model assumes. For results on real agents, see the benchmark table in the [launch post](/blog/introducing-harness-optimization-strands-evals/). And the model is closed form: fast enough to refit after every search step, and deterministic, so a resumed run refits to the same numbers. The price is treating pass/fail scores as if their noise were Gaussian. The held-out check is the guard for that.
+
+## How we made this post: the explainer-notebook skill
+
+We didn't write the notebook by hand. A coding agent wrote it, using a skill we call `explainer-notebook`. A skill is a folder of instructions and scripts that a coding agent loads when a task calls for it, the same mechanism as the [optimize skill](https://github.com/strands-agents/evals/tree/main/.agents/skills/optimize) in Strands Evals.
+
+Agents are good at producing notebooks that look right. This skill is a set of rules for producing one that is right:
+
+- **Build it from scratch, then use the real package, then print the match.** Every piece in this post was checked this way, down to "largest gap: 0.0." When the numbers differ, that difference becomes the next cell.
+- **Predict, then run.** The prose states the number to expect before the cell that computes it.
+- **Break it on purpose.** Show the failure, then the fix, on the same plot. The long leash and the understated noise both come from this rule.
+- **Simulated data says so, and keeps the truth.** Every estimate gets plotted against what it was estimating.
+- **Every equation gets a "where" list.** No symbol is left for the reader to guess.
+- **No cell ships unexecuted.** New cells enter the notebook through a script that runs the whole notebook in a copy and refuses to write if a new cell fails or warns.
+
+The rules shaped the claims as much as the cells. The 200-world experiment exists because one seed proves nothing, and it's the reason this post says the pick improves "modestly." The number was on the screen.
+
+The notebook's plotting helper reads the theme from an environment variable, so two runs drew every figure here for both site themes. And a second script in the skill turns the executed notebook into a static page. You can scroll the result below, or <a href={notebookPage}>open it in its own tab</a>.
+
+<iframe
+  src={notebookPage}
+  title="The executed notebook: BayesBench from scratch"
+  loading="lazy"
+  style="width: 100%; height: 640px; border: 1px solid var(--sl-color-hairline); border-radius: 8px; margin: 1.5rem 0; background: #fff;"
+></iframe>
+
+## Try it out
+
+To run the notebook yourself, download <a href={notebookFile}>the notebook</a> and its plotting helper, <a href={plottingHelper}>viz.py</a>, into one folder. Then install Strands Evals with the optimization extra, plus the plotting packages (the first diagram also needs the Graphviz `dot` program):
+
+```bash
+pip install 'strands-agents-evals[optimization]' matplotlib graphviz jupyterlab
+```
+
+To run the optimizer on your own agent, start with [Introducing harness optimization in Strands Evals](/blog/introducing-harness-optimization-strands-evals/). If the model's estimates surprise you on your own tasks, we'd like to see it: [open an issue](https://github.com/strands-agents/evals/issues) or come tell us on [Discord](https://discord.gg/strands).
