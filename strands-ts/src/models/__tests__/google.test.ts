@@ -496,6 +496,36 @@ describe('GoogleModel', () => {
       expect(stopEvent).toBeDefined()
       expect(stopEvent!.stopReason).toBe('maxTokens')
     })
+
+    it.each([
+      { finishReason: 'STOP', stopReason: 'toolUse' },
+      { finishReason: 'MAX_TOKENS', stopReason: 'maxTokens' },
+    ])(
+      'maps finish reason $finishReason to $stopReason when a tool call was emitted',
+      async ({ finishReason, stopReason }) => {
+        const { provider, messages } = setupStreamTest(async function* () {
+          yield {
+            candidates: [
+              {
+                content: { parts: [{ functionCall: { id: 'c1', name: 'calculator', args: { expression: '2+2' } } }] },
+              },
+            ],
+          }
+          yield { candidates: [{ finishReason }] }
+        })
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(events).toContainEqual({
+          type: 'modelContentBlockStartEvent',
+          start: { type: 'toolUseStart', name: 'calculator', toolUseId: 'c1' },
+        })
+        expect(events.find((e) => e.type === 'modelMessageStopEvent')).toEqual({
+          type: 'modelMessageStopEvent',
+          stopReason,
+        })
+      }
+    )
   })
 
   describe('error handling', () => {
@@ -1440,6 +1470,40 @@ describe('GoogleModel', () => {
           response: { output: [{ text: 'result text' }] },
         },
       })
+    })
+
+    it('puts function responses in their own user turn when other parts follow', () => {
+      const toolUseBlock = new ToolUseBlock({ toolUseId: 'c1', name: 'read_file', input: {} })
+      const toolResultBlock = new ToolResultBlock({
+        toolUseId: 'c1',
+        status: 'success',
+        content: [new TextBlock('lines')],
+      })
+      const messages = [
+        new Message({ role: 'user', content: [new TextBlock('read it')] }),
+        new Message({ role: 'assistant', content: [toolUseBlock] }),
+        new Message({ role: 'user', content: [toolResultBlock, new TextBlock('Now summarize.')] }),
+      ]
+
+      const contents = formatMessages(messages)
+
+      expect(contents.map((c) => [c.role, c.parts!.map((p) => Object.keys(p)[0])])).toEqual([
+        ['user', ['text']],
+        ['model', ['functionCall']],
+        ['user', ['functionResponse']],
+        ['user', ['text']],
+      ])
+    })
+
+    it('keeps a user turn of only function responses whole', () => {
+      const results = ['c1', 'c2'].map(
+        (toolUseId) => new ToolResultBlock({ toolUseId, status: 'success', content: [new TextBlock('ok')] })
+      )
+
+      const contents = formatMessages([new Message({ role: 'user', content: results })])
+
+      expect(contents).toHaveLength(1)
+      expect(contents[0]!.parts).toHaveLength(2)
     })
 
     it('resolves tool name from toolUseId in toolResultBlock', () => {

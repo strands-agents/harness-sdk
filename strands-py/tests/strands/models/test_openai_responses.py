@@ -219,6 +219,29 @@ def test_format_request_message_content_unsupported_type():
         OpenAIResponsesModel._format_request_message_content(content)
 
 
+@pytest.mark.parametrize(
+    "name, document_format, exp_filename",
+    [
+        ("report", "pdf", "report.pdf"),
+        ("report.pdf", "pdf", "report.pdf"),
+        ("REPORT.PDF", "pdf", "REPORT.PDF"),
+        ("notes.v2", "txt", "notes.v2.txt"),
+        ("report.pdf", "txt", "report.pdf"),
+        ("chart.png", "pdf", "chart.png.pdf"),
+        ("deck.pptx", "txt", "deck.pptx"),
+        ("script.py", "x-python", "script.py"),
+        ("notes.odt", "vnd.oasis.opendocument.text", "notes.odt"),
+        ("script", "x-python", "script.x-python"),
+    ],
+)
+def test_format_request_message_content_document_filename(name, document_format, exp_filename):
+    content = {"document": {"format": document_format, "name": name, "source": {"bytes": b"\x01\x02\x03"}}}
+
+    tru_result = OpenAIResponsesModel._format_request_message_content(content)
+
+    assert tru_result["filename"] == exp_filename
+
+
 def test_format_request_message_tool_call_preserves_non_ascii():
     tool_use = {
         "input": {"query": "東京"},
@@ -359,6 +382,20 @@ def test_format_request_tool_message_with_document():
     assert "file_data" in tru_result["output"][0]
     assert "file_url" not in tru_result["output"][0]
     assert tru_result["output"][1]["filename"] == "document.pdf"
+
+
+def test_format_request_tool_message_appends_format_extension_to_bare_document_name():
+    tool_result = {
+        "content": [{"document": {"format": "pdf", "name": "report", "source": {"bytes": b"\x01"}}}],
+        "status": "success",
+        "toolUseId": "doc_tool",
+    }
+
+    tru_result = OpenAIResponsesModel._format_request_tool_message(tool_result)
+
+    assert tru_result["output"] == [
+        {"type": "input_file", "filename": "report.pdf", "file_data": "data:application/pdf;base64,AQ=="}
+    ]
 
 
 def test_format_request_tool_message_skips_location_source_document(caplog):
