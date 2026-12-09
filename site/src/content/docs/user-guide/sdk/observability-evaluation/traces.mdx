@@ -422,6 +422,16 @@ Common visualization options include:
 4. **Zipkin**: Lightweight distributed tracing
 5. **Opik**: For evaluating and optimizing multi-agent systems
 6. **Confident AI**: For tracing, online evals, and annotation queues
+7. **cetra**: Open-source LLM observability and evaluation platform that ingests OTLP traces
+
+To send traces to [cetra](https://cetra.sh), point the OTLP exporter at your cetra server and authenticate with an `sk-cetra-…` API key. Use `https://eu1.cetra.sh` on cetra Cloud or `http://localhost:8080` when self-hosting:
+
+```bash
+export OTEL_EXPORTER_OTLP_ENDPOINT="<CETRA_URL>"
+export OTEL_EXPORTER_OTLP_HEADERS="Authorization=Bearer%20<SK_CETRA_KEY>"
+```
+
+See the [cetra Strands Agents guide](https://cetra.sh/docs/integrations/strands/) for the full setup.
 
 ## Local Development Setup
 
