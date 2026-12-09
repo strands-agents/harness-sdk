@@ -393,6 +393,7 @@ class TestFileStorage:
         with pytest.raises(StorageError, match="symbolic link"):
             await storage.store("key_1", b"content")
         assert target.read_text() == "original"
+        assert storage._content_types == {}
 
 
 class TestS3Storage:
@@ -618,7 +619,7 @@ class TestFileStorageWithSandbox:
 
         # First use loads (reads) the sidecar.
         with pytest.raises(StorageError, match="symbolic link"):
-            await FileStorage(artifact_dir=str(artifacts), sandbox=sandbox).store("key_1", b"content")
+            await FileStorage(artifact_dir=str(artifacts), sandbox=sandbox).retrieve("missing")
 
         # A link that appears after the sidecar was loaded is refused on write.
         (artifacts / ".metadata.json").unlink()
@@ -629,6 +630,11 @@ class TestFileStorageWithSandbox:
         with pytest.raises(StorageError, match="symbolic link"):
             await storage.store("key_2", b"content")
         assert target.read_text() == "original"
+        assert len(storage._content_types) == 1
+
+        # The instance recovers once the link is gone.
+        (artifacts / ".metadata.json").unlink()
+        await storage.store("key_3", b"content")
 
     @pytest.mark.asyncio
     async def test_skips_symlink_check_when_sandbox_cannot_execute(self, tmp_path):

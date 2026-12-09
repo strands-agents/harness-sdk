@@ -185,6 +185,11 @@ describe('FileStorage', () => {
       await fs.symlink(target, metadataPath)
       await expect(storage.store('key2', new TextEncoder().encode('b'), 'text/plain')).rejects.toThrow(/symbolic link/)
       expect(await fs.readFile(target, 'utf-8')).toBe('{"secret":"x"}')
+
+      // The instance recovers once the link is gone, and the refused entry is not persisted.
+      await fs.unlink(metadataPath)
+      await storage.store('key3', new TextEncoder().encode('c'), 'text/plain')
+      expect(await fs.readFile(metadataPath, 'utf-8')).not.toContain('key2')
     }
   )
 })

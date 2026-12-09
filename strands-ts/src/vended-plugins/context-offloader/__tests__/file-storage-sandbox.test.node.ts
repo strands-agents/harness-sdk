@@ -119,7 +119,7 @@ describe.skipIf(process.platform === 'win32')('FileStorage with sandbox', () => 
 
     // First use loads (reads) the sidecar.
     const fresh = new FileStorage({ artifactDir, sandbox: linkedSandbox })
-    await expect(fresh.store('key1', new TextEncoder().encode('a'), 'text/plain')).rejects.toThrow(StorageError)
+    await expect(fresh.retrieve('missing')).rejects.toThrow(StorageError)
 
     // A link that appears after the sidecar was loaded is refused on write.
     fs.unlinkSync(metadataPath)
@@ -129,6 +129,11 @@ describe.skipIf(process.platform === 'win32')('FileStorage with sandbox', () => 
     fs.symlinkSync(target, metadataPath)
     await expect(loaded.store('key2', new TextEncoder().encode('b'), 'text/plain')).rejects.toThrow(/symbolic link/)
     expect(fs.readFileSync(target, 'utf-8')).toBe('original')
+
+    // The instance recovers once the link is gone, and the refused entry is not persisted.
+    fs.unlinkSync(metadataPath)
+    await loaded.store('key3', new TextEncoder().encode('c'), 'text/plain')
+    expect(fs.readFileSync(metadataPath, 'utf-8')).not.toContain('key2')
   })
 
   it('skips the symbolic link check when the sandbox cannot run it', async () => {
