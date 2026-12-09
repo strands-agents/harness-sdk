@@ -1,3 +1,6 @@
+import AutoSyncTabs from '@components/AutoSyncTabs.astro'
+import { TabItem } from '@astrojs/starlight/components'
+
 Riley has asked the support team where order ORD-123 is. Start with one agent response.
 
 **In this lesson**
@@ -5,17 +8,32 @@ Riley has asked the support team where order ORD-123 is. Start with one agent re
 - Create an agent with a focused system prompt.
 - Send one support request through the agent loop.
 
-## Strands Harness and Harness SDK
+## Choose your agent assembly
 
-**Harness (recommended):** Harness assembles the agent from the lesson's model, prompt, tools, and safe workshop defaults.
+Harness is the recommended default. The lesson inputs stay the same; switch tabs to compare only the assembly layer.
 
-**Strands SDK (direct):** Using the Strands SDK directly assembles the same lesson inputs without the Harness convenience layer. The shared factory in the complete sample contains provider-specific constructor details.
+<AutoSyncTabs syncKey="workshop-agent-implementation">
+  <TabItem label="Harness (recommended)">
+    [View src/assembly.rs on GitHub](https://github.com/strands-agents/samples/blob/<source-commit>/rust/01-learn/01-agent-fundamentals/src/assembly.rs#L2-L2)
 
-**Shared:** Prompts, tools, schemas, and application contracts are shared by both paths.
+    ```rust
+    create_harness(options).await
+    ```
+  </TabItem>
+  <TabItem label="Harness SDK (direct)">
+    [View src/assembly.rs on GitHub](https://github.com/strands-agents/samples/blob/<source-commit>/rust/01-learn/01-agent-fundamentals/src/assembly.rs#L6-L6)
+
+    ```rust
+    Agent::new(config)
+    ```
+  </TabItem>
+</AutoSyncTabs>
 
 ## Build it
 
 The model provider handles the model request while the system prompt defines the support role.
+
+**Shared lesson code**
 
 ```rust
 // first-agent
@@ -24,17 +42,18 @@ fn main() { println!("rust lesson"); }
 
 ## Run and verify
 
-**Harness (default)**
-
-```bash
-cargo run --features bedrock --example first_agent
-```
-
-**Strands SDK (direct)**
-
-```bash
-STRANDS_IMPLEMENTATION=sdk cargo run --features bedrock --example first_agent
-```
+<AutoSyncTabs syncKey="workshop-agent-implementation">
+  <TabItem label="Harness (recommended)">
+    ```bash
+    cargo run --features bedrock --example first_agent
+    ```
+  </TabItem>
+  <TabItem label="Harness SDK (direct)">
+    ```bash
+    STRANDS_IMPLEMENTATION=sdk cargo run --features bedrock --example first_agent
+    ```
+  </TabItem>
+</AutoSyncTabs>
 
 Run the lesson with the Riley support request and inspect the model response.
 

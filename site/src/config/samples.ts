@@ -24,6 +24,28 @@ export const sampleWorkshopLessonSourcesSchema = z
   })
   .strict()
 
+export const sampleWorkshopImplementationVariantSourceSchema = z
+  .object({
+    path: sampleNonEmptyStringSchema,
+    region: sampleFamilyIdSchema,
+  })
+  .strict()
+
+export const sampleWorkshopImplementationLanguageSourcesSchema = z
+  .object({
+    harness: sampleWorkshopImplementationVariantSourceSchema,
+    sdk: sampleWorkshopImplementationVariantSourceSchema,
+  })
+  .strict()
+
+export const sampleWorkshopImplementationSourcesSchema = z
+  .object({
+    python: sampleWorkshopImplementationLanguageSourcesSchema.optional(),
+    typescript: sampleWorkshopImplementationLanguageSourcesSchema.optional(),
+    rust: sampleWorkshopImplementationLanguageSourcesSchema.optional(),
+  })
+  .strict()
+
 export const sampleWorkshopSectionSchema = z
   .object({
     id: sampleFamilyIdSchema,
@@ -98,6 +120,7 @@ export const sampleWorkshopFamilyDefinitionSchema = z
     level: z.enum(['beginner', 'intermediate', 'advanced']),
     durationMinutes: z.number().int().positive(),
     defaultImplementation: z.literal('harness'),
+    implementationSources: sampleWorkshopImplementationSourcesSchema.optional(),
     sections: z.array(sampleWorkshopSectionSchema).min(1).optional(),
     lessons: z.array(sampleWorkshopLessonDefinitionSchema).min(1),
     samples: sampleWorkshopSamplesSchema,

@@ -439,6 +439,62 @@ describe('generated sample guide pages', () => {
 
     expect(builtPage(guide).querySelector('.expressive-code')).not.toBeNull()
   })
+
+  it('compares real assembly variants without duplicating shared lesson code', () => {
+    const guideForImplementation = (implementation: 'assembly' | 'sdk-extension' | 'application') =>
+      guides.find((guide) => {
+        if (guide.data.language !== 'python' || sampleGuideKind(guide) !== 'workshop-lesson') return false
+        const workshop = sampleGuideWorkshopForGuide(guides, guide)
+        return sampleGuideWorkshopLesson(guide, workshop)?.implementation === implementation
+      })
+
+    const assemblyGuide = guideForImplementation('assembly')
+    const extensionGuide = guideForImplementation('sdk-extension')
+    const applicationGuide = guideForImplementation('application')
+    if (!assemblyGuide || !extensionGuide || !applicationGuide) {
+      throw new Error('Expected generated assembly, SDK extension, and application workshop lessons.')
+    }
+
+    const assemblyPage = builtPage(assemblyGuide)
+    const implementationTabs = assemblyPage.querySelectorAll(
+      'starlight-tabs[data-sync-key="workshop-agent-implementation"]'
+    )
+    expect(implementationTabs).toHaveLength(2)
+
+    for (const tabs of implementationTabs) {
+      expect(tabs.getAttribute('data-sync-key')).toBe('workshop-agent-implementation')
+      expect(tabs.querySelectorAll('[role="tab"]').map((tab) => normalizeText(tab.textContent))).toEqual([
+        'Harness (recommended)',
+        'Harness SDK (direct)',
+      ])
+    }
+
+    const [codeTabs, runTabs] = implementationTabs
+    const implementationCode = codeTabs!
+      .querySelectorAll('button[data-code]')
+      .map((button) => button.getAttribute('data-code'))
+    expect(implementationCode).toHaveLength(2)
+    expect(new Set(implementationCode).size).toBe(2)
+
+    const implementationSources = codeTabs!
+      .querySelectorAll('[role="tabpanel"] a')
+      .map((link) => link.getAttribute('href'))
+      .filter((href): href is string => href?.startsWith('https://github.com/strands-agents/samples/blob/') ?? false)
+    expect(implementationSources).toHaveLength(2)
+    expect(new Set(implementationSources).size).toBe(2)
+
+    const runCommands = runTabs!.querySelectorAll('button[data-code]').map((button) => button.getAttribute('data-code'))
+    expect(runCommands).toHaveLength(2)
+    expect(new Set(runCommands).size).toBe(2)
+
+    const extensionPage = builtPage(extensionGuide)
+    expect(extensionPage.querySelector('#strands-harness-sdk-capability')).not.toBeNull()
+    expect(extensionPage.querySelector('[data-sync-key="workshop-agent-implementation"]')).toBeNull()
+
+    const applicationPage = builtPage(applicationGuide)
+    expect(applicationPage.querySelector('#application-code')).not.toBeNull()
+    expect(applicationPage.querySelector('[data-sync-key="workshop-agent-implementation"]')).toBeNull()
+  })
 })
 
 describe('isSampleGuidePath', () => {

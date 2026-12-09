@@ -29,6 +29,15 @@ interface ManifestFixture {
       level: 'beginner' | 'intermediate' | 'advanced'
       durationMinutes: number
       defaultImplementation: 'harness'
+      implementationSources?: Partial<
+        Record<
+          'python' | 'typescript' | 'rust',
+          {
+            harness: { path: string; region: string }
+            sdk: { path: string; region: string }
+          }
+        >
+      >
       sections?: Array<{
         id: string
         title: string
@@ -127,6 +136,12 @@ function configureTypeScriptWorkshop(source?: { path: string; run: string }): vo
         level: 'beginner',
         durationMinutes: 15,
         defaultImplementation: 'harness',
+        implementationSources: {
+          typescript: {
+            harness: { path: 'src/agent-factory.ts', region: 'harness-assembly' },
+            sdk: { path: 'src/agent-factory.ts', region: 'sdk-assembly' },
+          },
+        },
         lessons: [
           {
             id: 'first-agent',
@@ -141,6 +156,19 @@ function configureTypeScriptWorkshop(source?: { path: string; run: string }): vo
       },
     }
   })
+  write(
+    'typescript/01-learn/01-workshop/src/agent-factory.ts',
+    [
+      '// workshop-region harness-assembly:start',
+      'return createHarness({ model });',
+      '// workshop-region harness-assembly:end',
+      '',
+      '// workshop-region sdk-assembly:start',
+      'return new Agent({ model });',
+      '// workshop-region sdk-assembly:end',
+      '',
+    ].join('\n')
+  )
 }
 
 beforeEach(() => {
@@ -489,6 +517,20 @@ describe('buildSampleGuides', () => {
           level: 'beginner',
           durationMinutes: 60,
           defaultImplementation: 'harness',
+          implementationSources: {
+            python: {
+              harness: { path: 'agent_factory.py', region: 'harness-assembly' },
+              sdk: { path: 'agent_factory.py', region: 'sdk-assembly' },
+            },
+            typescript: {
+              harness: { path: 'src/agent-factory.ts', region: 'harness-assembly' },
+              sdk: { path: 'src/agent-factory.ts', region: 'sdk-assembly' },
+            },
+            rust: {
+              harness: { path: 'src/assembly.rs', region: 'harness-assembly' },
+              sdk: { path: 'src/assembly.rs', region: 'sdk-assembly' },
+            },
+          },
           sections,
           lessons: lessons.filter((lesson) => lesson.sectionId !== 'deployment'),
           samples: {
@@ -502,6 +544,45 @@ describe('buildSampleGuides', () => {
     write(
       'rust/01-learn/01-agent-fundamentals/README.md',
       '# Agent Fundamentals in Rust\n\nFollow the shared workshop in Rust.\n'
+    )
+    write(
+      'python/01-learn/01-workshop/agent_factory.py',
+      [
+        '# workshop-region harness-assembly:start',
+        'return create_harness(model=model)',
+        '# workshop-region harness-assembly:end',
+        '',
+        '# workshop-region sdk-assembly:start',
+        'return Agent(model=model)',
+        '# workshop-region sdk-assembly:end',
+        '',
+      ].join('\n')
+    )
+    write(
+      'typescript/01-learn/01-workshop/src/agent-factory.ts',
+      [
+        '// workshop-region harness-assembly:start',
+        'return createHarness({ model });',
+        '// workshop-region harness-assembly:end',
+        '',
+        '// workshop-region sdk-assembly:start',
+        'return new Agent({ model });',
+        '// workshop-region sdk-assembly:end',
+        '',
+      ].join('\n')
+    )
+    write(
+      'rust/01-learn/01-agent-fundamentals/src/assembly.rs',
+      [
+        '// workshop-region harness-assembly:start',
+        'create_harness(options).await',
+        '// workshop-region harness-assembly:end',
+        '',
+        '// workshop-region sdk-assembly:start',
+        'Agent::new(config)',
+        '// workshop-region sdk-assembly:end',
+        '',
+      ].join('\n')
     )
     for (const lesson of lessons) {
       write(`python/01-learn/01-workshop/${lesson.sources.python!.path}`, `# ${lesson.id}\nprint("python lesson")\n`)
@@ -523,22 +604,29 @@ describe('buildSampleGuides', () => {
     })
 
     const outputFiles = (readdirSync(outputDir, { recursive: true }) as string[])
-      .filter((file) => file.endsWith('.md'))
+      .filter((file) => file.endsWith('.md') || file.endsWith('.mdx'))
       .sort()
     const availableLessons = lessons.filter((lesson) => lesson.sectionId !== 'deployment')
     expect(outputFiles).toEqual(
       [
         'python/workshop.md',
-        ...availableLessons.map((lesson) => `python/workshop/${lesson.id}.md`),
+        ...availableLessons.map(
+          (lesson) => `python/workshop/${lesson.id}.${lesson.implementation === 'assembly' ? 'mdx' : 'md'}`
+        ),
         'rust/agent-fundamentals.md',
-        ...availableLessons.map((lesson) => `rust/agent-fundamentals/${lesson.id}.md`),
+        ...availableLessons.map(
+          (lesson) => `rust/agent-fundamentals/${lesson.id}.${lesson.implementation === 'assembly' ? 'mdx' : 'md'}`
+        ),
         'typescript/workshop.md',
-        ...availableLessons.map((lesson) => `typescript/workshop/${lesson.id}.md`),
+        ...availableLessons.map(
+          (lesson) => `typescript/workshop/${lesson.id}.${lesson.implementation === 'assembly' ? 'mdx' : 'md'}`
+        ),
         'python/notebook.md',
         'typescript/readme.md',
       ].sort()
     )
     expect(outputFiles).not.toContain('rust/agent-fundamentals/deploy-agent.md')
+    expect(outputFiles).not.toContain('rust/agent-fundamentals/deploy-agent.mdx')
 
     const manifest = readManifest()
     const family = manifest.families!['agent-fundamentals']!
@@ -566,7 +654,7 @@ describe('buildSampleGuides', () => {
 
     const firstLesson = availableLessons[0]!
     const rustLesson = generatedGuide(
-      readFileSync(path.join(outputDir, 'rust/agent-fundamentals/first-agent.md'), 'utf8')
+      readFileSync(path.join(outputDir, 'rust/agent-fundamentals/first-agent.mdx'), 'utf8')
     )
     expect(rustLesson.frontmatter).toEqual({
       catalogMode: 'curated',
@@ -588,14 +676,18 @@ describe('buildSampleGuides', () => {
       sourceUrl: `https://github.com/strands-agents/samples/blob/${commit}/${rustSample.path}/${firstLesson.sources.rust!.path}`,
       order: 13,
     })
-    await expect(rustLesson.body.trimStart()).toMatchFileSnapshot(
+    await expect(rustLesson.body.trimStart().replaceAll(commit, '<source-commit>')).toMatchFileSnapshot(
       './snapshots/sample-guide-importer/workshop-lesson.md'
     )
+    expect(rustLesson.body).toContain('<AutoSyncTabs syncKey="workshop-agent-implementation">')
+    expect(rustLesson.body).toContain('create_harness(options).await')
+    expect(rustLesson.body).toContain('Agent::new(config)')
 
     const rustSdkExtension = generatedGuide(
       readFileSync(path.join(outputDir, 'rust/agent-fundamentals/stream-responses.md'), 'utf8')
     )
-    expect(rustSdkExtension.body).toContain('The same Harness SDK extension API works')
+    expect(rustSdkExtension.body).toContain('The same extension code works')
+    expect(rustSdkExtension.body).not.toContain('WorkshopImplementationCodeTabs')
     expect(rustSdkExtension.body).not.toContain('STRANDS_IMPLEMENTATION=sdk')
     expect(rustSdkExtension.body.split('cargo run --features bedrock --example stream_responses').length - 1).toBe(1)
   })
@@ -611,6 +703,12 @@ describe('buildSampleGuides', () => {
           level: 'beginner',
           durationMinutes: 60,
           defaultImplementation: 'harness',
+          implementationSources: {
+            python: {
+              harness: { path: 'agent_factory.py', region: 'harness-assembly' },
+              sdk: { path: 'agent_factory.py', region: 'sdk-assembly' },
+            },
+          },
           lessons: [
             {
               id: 'first-agent',
@@ -663,7 +761,7 @@ describe('buildSampleGuides', () => {
 
     await buildSampleGuides({ sourceDir, outputDir })
 
-    const lesson = readFileSync(path.join(outputDir, 'typescript/workshop/first-agent.md'), 'utf8')
+    const lesson = readFileSync(path.join(outputDir, 'typescript/workshop/first-agent.mdx'), 'utf8')
     expect(lesson).toContain('```dockerfile')
   })
 

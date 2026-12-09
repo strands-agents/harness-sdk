@@ -105,7 +105,28 @@ const familyMetadataSchema = sampleWorkshopFamilyDefinitionSchema.transform((fam
     }
     return { ...lesson, sources }
   })
-  return { ...family, lessons }
+  const implementationSources = family.implementationSources ? { ...family.implementationSources } : undefined
+  for (const language of SAMPLE_LANGUAGES) {
+    const languageSources = implementationSources?.[language]
+    if (!languageSources) continue
+    const normalizedSources = { ...languageSources }
+    for (const implementation of ['harness', 'sdk'] as const) {
+      const source = languageSources[implementation]
+      const parsedPath = relativePathSchema.safeParse(source.path)
+      if (!parsedPath.success) {
+        for (const issue of parsedPath.error.issues) {
+          context.addIssue({
+            ...issue,
+            path: ['implementationSources', language, implementation, 'path', ...issue.path],
+          })
+        }
+        continue
+      }
+      normalizedSources[implementation] = { ...source, path: parsedPath.data }
+    }
+    implementationSources![language] = normalizedSources
+  }
+  return { ...family, lessons, ...(implementationSources ? { implementationSources } : {}) }
 })
 
 const documentationSchema = z
@@ -299,6 +320,17 @@ function parseManifest(value: unknown) {
         }
       }
     }
+    const hasAssemblyLessons = metadata.lessons.some((lesson) => lesson.implementation === 'assembly')
+    for (const language of SAMPLE_LANGUAGES) {
+      const hasSample = metadata.samples[language] !== undefined
+      const hasImplementationSources = metadata.implementationSources?.[language] !== undefined
+      if (hasAssemblyLessons && hasSample && !hasImplementationSources) {
+        throw new Error(`Sample family ${familyId} has no ${language} implementation sources`)
+      }
+      if (!hasSample && hasImplementationSources) {
+        throw new Error(`Sample family ${familyId} has implementation sources for unmapped language ${language}`)
+      }
+    }
     for (const section of metadata.sections ?? []) {
       if (section.status === 'available' && !lessonCountBySection.has(section.id)) {
         throw new Error(`Sample family ${familyId} available section ${section.id} must define at least one lesson`)
@@ -478,6 +510,18 @@ interface WorkshopLessonSource {
   run: string
 }
 
+interface WorkshopImplementationVariant {
+  code: string
+  language: string
+  sourcePath: string
+  sourceUrl: string
+}
+
+interface WorkshopImplementationComparison {
+  harness: WorkshopImplementationVariant
+  sdk: WorkshopImplementationVariant
+}
+
 function isRecord(value: unknown): value is Record<string, unknown> {
   return typeof value === 'object' && value !== null && !Array.isArray(value)
 }
@@ -574,6 +618,89 @@ async function resolveWorkshopLessonSource(
     repositoryPath: path.posix.join(sample.path, source.path),
     sourcePath: source.path,
     run: source.run,
+  }
+}
+
+function dedentCode(lines: string[]): string {
+  while (lines[0]?.trim() === '') lines.shift()
+  while (lines.at(-1)?.trim() === '') lines.pop()
+  const indentation = lines.filter((line) => line.trim() !== '').map((line) => line.match(/^\s*/)?.[0].length ?? 0)
+  const minimumIndentation = indentation.length > 0 ? Math.min(...indentation) : 0
+  return lines.map((line) => line.slice(minimumIndentation)).join('\n')
+}
+
+function extractWorkshopRegion(
+  sourceCode: string,
+  region: string,
+  sourcePath: string
+): { code: string; startLine: number; endLine: number } {
+  const startMarker = `workshop-region ${region}:start`
+  const endMarker = `workshop-region ${region}:end`
+  const lines = sourceCode.split('\n')
+  const startLines = lines.flatMap((line, index) => (line.includes(startMarker) ? [index] : []))
+  const endLines = lines.flatMap((line, index) => (line.includes(endMarker) ? [index] : []))
+
+  if (startLines.length !== 1 || endLines.length !== 1) {
+    throw new Error(`${sourcePath} must contain exactly one ${startMarker} marker and one ${endMarker} marker`)
+  }
+  const startIndex = startLines[0]!
+  const endIndex = endLines[0]!
+  if (endIndex <= startIndex + 1) {
+    throw new Error(`${sourcePath} workshop region ${region} must contain code between its markers`)
+  }
+
+  return {
+    code: dedentCode(lines.slice(startIndex + 1, endIndex)),
+    startLine: startIndex + 2,
+    endLine: endIndex,
+  }
+}
+
+async function resolveWorkshopImplementationComparison(
+  sourceDir: string,
+  sample: ManifestSample,
+  commit: string
+): Promise<WorkshopImplementationComparison> {
+  const sources = sample.familyMetadata?.implementationSources?.[sample.language]
+  if (!sources) {
+    throw new Error(`Sample family ${sample.family} has no ${sample.language} implementation sources`)
+  }
+
+  const sampleRoot = await realpath(path.join(sourceDir, sample.path))
+  if (!isInside(sourceDir, sampleRoot)) throw new Error(`${sample.path} resolves outside the samples checkout`)
+  const sourceCache = new Map<string, string>()
+
+  const resolveVariant = async (implementation: 'harness' | 'sdk'): Promise<WorkshopImplementationVariant> => {
+    const source = sources[implementation]
+    let filePath: string
+    try {
+      filePath = await realpath(path.join(sampleRoot, source.path))
+    } catch (error) {
+      if (!hasErrorCode(error, 'ENOENT')) throw error
+      throw new Error(`${sample.path} ${implementation} implementation source does not exist: ${source.path}`)
+    }
+    if (!isInside(sampleRoot, filePath)) {
+      throw new Error(`${sample.path} ${implementation} implementation source resolves outside its sample directory`)
+    }
+
+    let sourceCode = sourceCache.get(filePath)
+    if (sourceCode === undefined) {
+      sourceCode = await readTextFile(filePath, MAX_GUIDE_BYTES)
+      sourceCache.set(filePath, sourceCode)
+    }
+    const region = extractWorkshopRegion(sourceCode, source.region, source.path)
+    const repositoryPath = path.posix.join(sample.path, source.path)
+    return {
+      code: region.code,
+      language: fileLanguage(source.path, sample.language),
+      sourcePath: source.path,
+      sourceUrl: `${lessonSourceUrl(commit, repositoryPath)}#L${region.startLine}-L${region.endLine}`,
+    }
+  }
+
+  return {
+    harness: await resolveVariant('harness'),
+    sdk: await resolveVariant('sdk'),
   }
 }
 
@@ -984,34 +1111,61 @@ function frontmatter(sample: ManifestSample, guide: GuideFrontmatter): string {
   ].join('\n')
 }
 
-function workshopImplementationMarkdown(lesson: ManifestWorkshopLesson): string[] {
-  const guidance = {
-    assembly: {
-      harness: "Harness assembles the agent from the lesson's model, prompt, tools, and safe workshop defaults.",
-      sdk: 'Using the Strands SDK directly assembles the same lesson inputs without the Harness convenience layer. The shared factory in the complete sample contains provider-specific constructor details.',
-      shared: 'Prompts, tools, schemas, and application contracts are shared by both paths.',
-    },
-    'sdk-extension': {
-      harness:
-        'Harness remains the recommended starting point when this lesson assembles an agent. The extension itself comes from the Harness SDK.',
-      sdk: 'The same Harness SDK extension API works on an agent assembled directly. Deterministic extension examples may not create an agent at all.',
-      shared: 'The hook, policy, integration, memory, or routing contract is shared after assembly.',
-    },
-    application: {
-      harness: 'Model-backed runs still use Harness by default.',
-      sdk: 'Set `STRANDS_IMPLEMENTATION=sdk` on a model-backed run to use direct Strands SDK assembly.',
-      shared: 'This step belongs to the application or deployment boundary, so its implementation is shared.',
-    },
-  }[lesson.implementation]
+const WORKSHOP_IMPLEMENTATION_IMPORTS = [
+  "import AutoSyncTabs from '@components/AutoSyncTabs.astro'",
+  "import { TabItem } from '@astrojs/starlight/components'",
+]
 
+function mdxTab(label: string, content: string[]): string[] {
   return [
-    '## Strands Harness and Harness SDK',
+    `  <TabItem label=${JSON.stringify(label)}>`,
+    ...content.map((line) => (line === '' ? '' : `    ${line}`)),
+    '  </TabItem>',
+  ]
+}
+
+function workshopImplementationCodeTabsMarkdown(comparison: WorkshopImplementationComparison): string[] {
+  return [
+    '<AutoSyncTabs syncKey="workshop-agent-implementation">',
+    ...mdxTab('Harness (recommended)', [
+      `[View ${comparison.harness.sourcePath} on GitHub](${comparison.harness.sourceUrl})`,
+      '',
+      ...codeBlock(comparison.harness.code, comparison.harness.language).split('\n'),
+    ]),
+    ...mdxTab('Harness SDK (direct)', [
+      `[View ${comparison.sdk.sourcePath} on GitHub](${comparison.sdk.sourceUrl})`,
+      '',
+      ...codeBlock(comparison.sdk.code, comparison.sdk.language).split('\n'),
+    ]),
+    '</AutoSyncTabs>',
+  ]
+}
+
+function workshopImplementationMarkdown(
+  lesson: ManifestWorkshopLesson,
+  comparison: WorkshopImplementationComparison | undefined
+): string[] {
+  if (lesson.implementation === 'assembly') {
+    if (!comparison) throw new Error(`Workshop lesson ${lesson.id} has no implementation comparison`)
+    return [
+      '## Choose your agent assembly',
+      '',
+      'Harness is the recommended default. The lesson inputs stay the same; switch tabs to compare only the assembly layer.',
+      '',
+      ...workshopImplementationCodeTabsMarkdown(comparison),
+    ]
+  }
+  if (lesson.implementation === 'sdk-extension') {
+    return [
+      '## Strands Harness SDK capability',
+      '',
+      'This lesson uses a Strands Harness SDK capability. The same extension code works with a Harness-assembled or directly assembled agent; deterministic examples may not assemble an agent at all.',
+    ]
+  }
+  return [
+    '## Application code',
     '',
-    `**Harness (recommended):** ${guidance.harness}`,
-    '',
-    `**Strands SDK (direct):** ${guidance.sdk}`,
-    '',
-    `**Shared:** ${guidance.shared}`,
+    'This lesson sits outside agent assembly, so its application, deployment, or operational code is shared. Any model-backed path still defaults to Harness.',
   ]
 }
 
@@ -1023,13 +1177,10 @@ function workshopRunMarkdown(lesson: ManifestWorkshopLesson, run: string): strin
     )
   }
   return [
-    '**Harness (default)**',
-    '',
-    codeBlock(run, 'bash'),
-    '',
-    '**Strands SDK (direct)**',
-    '',
-    codeBlock(`STRANDS_IMPLEMENTATION=sdk ${run}`, 'bash'),
+    '<AutoSyncTabs syncKey="workshop-agent-implementation">',
+    ...mdxTab('Harness (recommended)', codeBlock(run, 'bash').split('\n')),
+    ...mdxTab('Harness SDK (direct)', codeBlock(`STRANDS_IMPLEMENTATION=sdk ${run}`, 'bash').split('\n')),
+    '</AutoSyncTabs>',
   ]
 }
 
@@ -1037,7 +1188,8 @@ function workshopLessonMarkdown(
   lesson: ManifestWorkshopLesson,
   source: WorkshopLessonSource,
   sourceCode: string,
-  language: SampleLanguage
+  language: SampleLanguage,
+  comparison?: WorkshopImplementationComparison
 ): string {
   assertNoSnippetDirective(lesson.description)
   if (lesson.story) assertNoSnippetDirective(lesson.story)
@@ -1048,21 +1200,30 @@ function workshopLessonMarkdown(
   if (lesson.challenge) assertNoSnippetDirective(lesson.challenge)
   assertNoSnippetDirective(source.run)
   assertNoSnippetDirective(sourceCode)
+  if (comparison) {
+    assertNoSnippetDirective(comparison.harness.code)
+    assertNoSnippetDirective(comparison.sdk.code)
+  }
+
+  const imports = lesson.implementation === 'assembly' ? [...WORKSHOP_IMPLEMENTATION_IMPORTS, ''] : []
+  const sharedCodeLabel = lesson.implementation === 'assembly' ? ['**Shared lesson code**', ''] : []
 
   if (lesson.story && lesson.concepts && lesson.walkthrough && lesson.tryIt && lesson.challenge) {
     return [
+      ...imports,
       lesson.story,
       '',
       '**In this lesson**',
       '',
       ...lesson.concepts.map((concept) => `- ${concept}`),
       '',
-      ...workshopImplementationMarkdown(lesson),
+      ...workshopImplementationMarkdown(lesson, comparison),
       '',
       '## Build it',
       '',
       lesson.walkthrough,
       '',
+      ...sharedCodeLabel,
       codeBlock(sourceCode.trimEnd(), fileLanguage(source.sourcePath, language)),
       '',
       '## Run and verify',
@@ -1078,17 +1239,19 @@ function workshopLessonMarkdown(
   }
 
   return [
+    ...imports,
     lesson.description,
     '',
-    ...workshopImplementationMarkdown(lesson),
+    ...workshopImplementationMarkdown(lesson, comparison),
+    '',
+    '## Build it',
+    '',
+    ...sharedCodeLabel,
+    codeBlock(sourceCode.trimEnd(), fileLanguage(source.sourcePath, language)),
     '',
     '## Run',
     '',
     ...workshopRunMarkdown(lesson, source.run),
-    '',
-    '## Source',
-    '',
-    codeBlock(sourceCode.trimEnd(), fileLanguage(source.sourcePath, language)),
     '',
     '## Checkpoint',
     '',
@@ -1150,6 +1313,9 @@ export async function buildSampleGuides(options: BuildSampleGuidesOptions): Prom
     pageOrder += 1
 
     const lessons = sample.familyMetadata?.lessons ?? []
+    const implementationComparison = lessons.some((lesson) => lesson.implementation === 'assembly')
+      ? await resolveWorkshopImplementationComparison(sourceDir, sample, commit)
+      : undefined
     for (const [lessonOrder, lesson] of lessons.entries()) {
       const lessonSource = await resolveWorkshopLessonSource(sourceDir, sample, lesson)
       const sourceCode = await readTextFile(lessonSource.filePath, MAX_GUIDE_BYTES)
@@ -1160,7 +1326,8 @@ export async function buildSampleGuides(options: BuildSampleGuidesOptions): Prom
         sourcePath: lessonSource.sourcePath,
       }
       const lessonSlug = `${sample.slug}/${lesson.id}`
-      const lessonOutputPath = path.join(options.outputDir, `${lessonSlug}.md`)
+      const lessonExtension = lesson.implementation === 'assembly' ? 'mdx' : 'md'
+      const lessonOutputPath = path.join(options.outputDir, `${lessonSlug}.${lessonExtension}`)
       await mkdir(path.dirname(lessonOutputPath), { recursive: true })
       await writeFile(
         lessonOutputPath,
@@ -1172,7 +1339,7 @@ export async function buildSampleGuides(options: BuildSampleGuidesOptions): Prom
           workshopLesson,
           sourceUrl: lessonSourceUrl(commit, lessonSource.repositoryPath),
           order: pageOrder,
-        })}${workshopLessonMarkdown(lesson, lessonSource, sourceCode, sample.language)}\n`
+        })}${workshopLessonMarkdown(lesson, lessonSource, sourceCode, sample.language, implementationComparison)}\n`
       )
       pageOrder += 1
     }

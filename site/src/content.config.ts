@@ -520,7 +520,7 @@ export const collections = {
   sampleGuides: defineCollection({
     loader: glob({
       base: '.build/samples/pages',
-      pattern: '**/*.md',
+      pattern: '**/*.{md,mdx}',
     }),
     schema: sampleGuideSchema,
   }),
