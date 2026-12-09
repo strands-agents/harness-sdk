@@ -83,15 +83,13 @@ class TestReadText:
         file_path.write_text("a\nb\n")
         out = await reader(path=str(file_path), limit=2, tool_context=ctx)
         assert out == "     1\ta\n     2\tb"
-        assert "Use offset/limit to read more" not in out
 
     @pytest.mark.asyncio
     async def test_offset_past_end_counts_real_lines_only(self, reader, ctx, tmp_path):
         file_path = tmp_path / "f.txt"
         file_path.write_text("a\nb\n")
         out = await reader(path=str(file_path), offset=3, tool_context=ctx)
-        assert "File has 2 lines" in out
-        assert "offset 3 is past the end" in out
+        assert out == "[File has 2 lines; offset 3 is past the end.]"
 
     @pytest.mark.asyncio
     async def test_empty_file_reports_empty(self, reader, ctx, tmp_path):
@@ -101,12 +99,44 @@ class TestReadText:
         assert out == "[File is empty.]"
 
     @pytest.mark.asyncio
-    async def test_reading_the_last_line_does_not_claim_more(self, reader, ctx, tmp_path):
+    async def test_empty_file_reports_empty_at_any_offset(self, reader, ctx, tmp_path):
+        file_path = tmp_path / "f.txt"
+        file_path.write_text("")
+        out = await reader(path=str(file_path), offset=5, tool_context=ctx)
+        assert out == "[File is empty.]"
+
+    @pytest.mark.asyncio
+    async def test_window_that_skips_the_head_keeps_the_notice(self, reader, ctx, tmp_path):
+        # The notice marks every window that does not cover the whole file, also one that ends at the last line.
         file_path = tmp_path / "f.txt"
         file_path.write_text("a\nb\n")
         out = await reader(path=str(file_path), offset=2, tool_context=ctx)
-        assert "     2\tb" in out
-        assert "Use offset/limit to read more" not in out
+        assert out == "     2\tb\n[Showing lines 2-2 of 2. Use offset/limit to read more.]"
+
+    @pytest.mark.asyncio
+    async def test_limit_window_reports_the_real_line_count(self, reader, ctx, tmp_path):
+        file_path = tmp_path / "f.txt"
+        file_path.write_text("a\nb\n")
+        out = await reader(path=str(file_path), limit=1, tool_context=ctx)
+        assert out == "     1\ta\n[Showing lines 1-1 of 2. Use offset/limit to read more.]"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("content", "expected"),
+        [
+            ("a\nb", "     1\ta\n     2\tb"),
+            ("a\nb\n", "     1\ta\n     2\tb"),
+            ("a\n\n", "     1\ta\n     2\t"),
+            ("\n", "     1\t"),
+            ("\n\n", "     1\t\n     2\t"),
+            ("a\r\nb\r\n", "     1\ta\r\n     2\tb\r"),
+        ],
+    )
+    async def test_line_endings(self, reader, ctx, tmp_path, content, expected):
+        file_path = tmp_path / "f.txt"
+        file_path.write_bytes(content.encode())
+        out = await reader(path=str(file_path), tool_context=ctx)
+        assert out == expected
 
 
 class TestReadImage:
