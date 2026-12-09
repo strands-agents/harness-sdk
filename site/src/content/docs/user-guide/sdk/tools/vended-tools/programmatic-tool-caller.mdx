@@ -73,7 +73,9 @@ agent("Count the TODOs in /app/src/agent.py, /app/src/tools.py, and /app/src/hoo
 The tool description tells the model how to write the code:
 
 - **Call tools.** Each exposed tool is an `async` function that takes keyword arguments
-  only: `await tool_name(key=value)`. `asyncio.gather` runs calls concurrently.
+  only: `await tool_name(key=value)`. `asyncio.gather` runs calls concurrently. A run
+  that ends with calls still unfinished (not awaited, or left behind by a failed
+  `asyncio.gather`) cancels them and returns an error naming those tools.
 - **Print what matters.** Only text sent to `print()` returns to the model.
 - **Use results as data.** Structured content and JSON text (an object or array) arrive
   parsed, as a `dict` or `list`. Anything else arrives as a string.
@@ -227,9 +229,10 @@ Every run has fixed limits that are separate from the timeouts:
 - **Output:** 200,000 characters. Longer output is truncated.
 
 In TypeScript, the tool falls back to a WebAssembly build of Monty when the native addon
-cannot load, for example on Alpine Linux. That build has the same limits but runs the code
-more slowly, and a run that times out while the code is computing loses what it printed
-since its last tool call.
+cannot load, for example on Alpine Linux or a glibc older than 2.38 (Amazon Linux 2023 and
+earlier, Ubuntu 22.04). That build has the same limits but runs the code more slowly, and a
+run that times out or is cancelled while the code is computing loses what it printed since
+its last tool call.
 
 Also in TypeScript, a run that times out or is cancelled while the code is computing
 returns at once, but its interpreter keeps running in the background until the compute

@@ -38,8 +38,8 @@ async function programmaticToolCallerStreamExample() {
     'Count the TODOs in /app/src/agent.py, /app/src/tools.py, and /app/src/hooks.py'
   for await (const event of agent.stream(prompt)) {
     if (event.type === 'toolStreamUpdateEvent') {
-      const data = event.event.data as ProgrammaticToolCallerPrintEvent
-      if (data.type === 'print') {
+      const data = event.event.data as ProgrammaticToolCallerPrintEvent | undefined
+      if (data?.type === 'print') {
         process.stdout.write(data.text)
       }
     }
