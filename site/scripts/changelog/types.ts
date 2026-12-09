@@ -1,8 +1,8 @@
 // Shared interfaces for the changelog generator. Mirrors the injected-dependency
 // shapes the pure modules consumed as JSDoc typedefs in the devtools .cjs source.
 
-export type Sdk = 'harness' | 'evals'
-export type Language = 'python' | 'typescript'
+export type Sdk = 'sdk' | 'harness' | 'cli' | 'evals' | 'box' | 'shell'
+export type Language = 'python' | 'typescript' | 'rust'
 
 export interface TagMeta {
   sdk: Sdk
@@ -51,7 +51,7 @@ export interface Enrichment {
   breaking: boolean
   commit: string | null
   author: string | null
-  languages: string[] | null
+  streams: string[] | null
   docsOnly: boolean
 }
 

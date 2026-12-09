@@ -14,6 +14,7 @@ ignores the installed line doesn't need.
 """
 
 import asyncio
+import inspect
 from collections.abc import AsyncGenerator, AsyncIterator, Callable
 from contextlib import AbstractAsyncContextManager, AsyncExitStack, asynccontextmanager
 from datetime import timedelta
@@ -27,6 +28,8 @@ __all__ = [
     "MCP_V2",
     "GetSessionIdCallback",
     "MCPError",
+    "MCPReadStream",
+    "MCPWriteStream",
     "call_tool",
     "client_credentials_auth",
     "get_prompt",
@@ -70,6 +73,18 @@ except ImportError:
     # mcp 2.x removed protocol sessions, so its transports never yield a
     # session-id callback; the alias survives only to type 1.x transports.
     GetSessionIdCallback = Callable[[], str | None]  # type: ignore[misc, assignment]
+
+try:
+    # mcp 2.x types every client transport as yielding a pair of the covariant
+    # `ReadStream`/`WriteStream` protocols; the concrete memory streams are one
+    # implementation among several.
+    from mcp.client._transport import ReadStream as MCPReadStream  # type: ignore[import-not-found, attr-defined]
+    from mcp.client._transport import WriteStream as MCPWriteStream  # type: ignore[import-not-found, attr-defined]
+except ImportError:
+    # mcp 1.x has no stream protocols: every transport yields anyio memory
+    # object streams, so they are the common currency there.
+    from anyio.streams.memory import MemoryObjectReceiveStream as MCPReadStream  # type: ignore[assignment]
+    from anyio.streams.memory import MemoryObjectSendStream as MCPWriteStream  # type: ignore[assignment]
 
 
 async def _drive_input_required(session: ClientSession, call_once: Callable[[Any, str | None], Any]) -> Any:
@@ -181,13 +196,21 @@ async def call_tool(
     return await _drive_input_required(session, call_once)
 
 
+def client_credentials_supports_issuer() -> bool:
+    """Whether the installed `mcp` provider takes `issuer`: 1.30.0 on the 1.x line, 2.2.0 on the 2.x line."""
+    from mcp.client.auth.extensions.client_credentials import ClientCredentialsOAuthProvider
+
+    return "issuer" in inspect.signature(ClientCredentialsOAuthProvider).parameters
+
+
 def client_credentials_auth(
-    server_url: str, storage: Any, client_id: str, client_secret: str, scope: str | None
+    server_url: str, storage: Any, client_id: str, client_secret: str, scope: str | None, issuer: str | None
 ) -> httpx.Auth:
     """Construct the OAuth client_credentials provider, on either `mcp` major line.
 
     `mcp` 2.x renamed the provider's `scopes` keyword to `scope`. The import
     path and the space-joined scope string value are the same on both lines.
+    The `issuer` keyword exists from `mcp` 1.30.0 on the 1.x line and 2.2.0 on the 2.x line.
 
     Args:
         server_url: The MCP server endpoint URL the grant authenticates against.
@@ -195,26 +218,29 @@ def client_credentials_auth(
         client_id: The OAuth client identifier.
         client_secret: The OAuth client secret.
         scope: Space-joined OAuth scopes to request, if any.
+        issuer: The issuer URL of the authorization server the credentials belong to, if any.
 
     Returns:
         The provider, an HTTPX auth implementation.
+
+    Raises:
+        ValueError: If `issuer` is set and the installed `mcp` cannot enforce it.
     """
     from mcp.client.auth.extensions.client_credentials import ClientCredentialsOAuthProvider
 
-    if MCP_V2:
-        return ClientCredentialsOAuthProvider(  # type: ignore[return-value]
-            server_url=server_url,
-            storage=storage,
-            client_id=client_id,
-            client_secret=client_secret,
-            scope=scope,  # type: ignore[call-arg]
-        )
+    options: dict[str, Any] = {"scope" if MCP_V2 else "scopes": scope}
+    if issuer is not None:
+        if not client_credentials_supports_issuer():
+            raise ValueError("MCPClient: 'auth' key 'issuer' requires mcp>=1.30.0 on the 1.x line or mcp>=2.2.0")
+        options["issuer"] = issuer
+    # The provider's own missing-issuer warning stays visible: catch_warnings() resets the
+    # once-per-location registry, so suppressing it would make MCPClient's warning repeat.
     return ClientCredentialsOAuthProvider(  # type: ignore[return-value]
         server_url=server_url,
         storage=storage,
         client_id=client_id,
         client_secret=client_secret,
-        scopes=scope,  # type: ignore[call-arg]
+        **options,
     )
 
 
@@ -587,14 +613,16 @@ async def tools_changed_subscription(session: ClientSession) -> AsyncIterator[An
 def _wrap_auth_for_httpx2(auth: httpx.Auth | None) -> Any:
     """Translate an `httpx.Auth` handler into the auth protocol mcp 2.x expects.
 
-    mcp 2.x is built on `httpx2`, whose client rejects `httpx.Auth` instances at request time. The two Auth protocols
+    mcp 2.x is built on `httpx2`, whose client rejects `httpx.Auth` instances at construction. The two Auth protocols
     are identical apart from their request and response model classes, so an `httpx.Auth` is driven through an adapter
     that converts the models at each step of the flow. Values that are not `httpx.Auth` instances, which includes the
     `httpx2.Auth` implementations such as the 2.x OAuth providers, pass through unchanged.
 
-    The adapter mutates only the headers of the outgoing httpx2 request, which covers header-based schemes (basic,
-    bearer, digest, token refresh). It is async-only because every mcp 2.x transport drives auth through an async
-    client.
+    The adapter sends whatever request the flow yields. Header and URL changes to the original request are copied back
+    onto it, and a step aimed at another URL (httpx's token-refresh pattern) is sent as its own request. Response
+    bodies handed to the flow are already decoded, so their wire framing headers (`content-encoding`,
+    `content-length`, `transfer-encoding`) are dropped. The adapter is async-only because every mcp 2.x transport
+    drives auth through an async client.
     """
     # Non-`httpx.Auth` values return before the httpx2 import so this path also
     # works where httpx2 is absent (the mcp 1.x install with `MCP_V2` forced on
@@ -602,9 +630,46 @@ def _wrap_auth_for_httpx2(auth: httpx.Auth | None) -> Any:
     if not isinstance(auth, httpx.Auth):
         return auth
 
-    import httpx2
+    import httpx2  # type: ignore[import-not-found]
 
     wrapped = auth
+
+    def _loaded_content(request: Any) -> bytes | None:
+        # A flow may read `request.content` without declaring `requires_request_body`;
+        # hand it the body whenever httpx2 already has it in memory.
+        try:
+            return request.content  # type: ignore[no-any-return]
+        except httpx2.RequestNotRead:
+            return None
+
+    async def _outgoing_request(request: Any, translated_request: httpx.Request, step: httpx.Request) -> Any:
+        if step is translated_request:
+            request.headers = httpx2.Headers(step.headers.raw)
+            if str(step.url) != str(request.url):
+                request.url = httpx2.URL(str(step.url))
+            return request
+        # The flow issued its own request (httpx's token-refresh pattern): send
+        # that request, never the original one, so its target and body are honored.
+        # Only the timeout carries over from the original request's extensions;
+        # the rest (such as `sni_hostname`) is specific to the original host.
+        timeout_extension = {key: value for key, value in request.extensions.items() if key == "timeout"}
+        return httpx2.Request(
+            str(step.method),
+            str(step.url),
+            headers=step.headers.raw,
+            content=await step.aread(),
+            extensions=timeout_extension,
+        )
+
+    def _translate_response(response: Any, response_body: bytes, step: httpx.Request) -> httpx.Response:
+        # `response_body` is already decoded, so the wire framing headers no longer
+        # describe it; keeping `content-encoding` would make httpx decode it again.
+        headers = [
+            (name, value)
+            for name, value in response.headers.raw
+            if name.lower() not in (b"content-encoding", b"content-length", b"transfer-encoding")
+        ]
+        return httpx.Response(response.status_code, headers=headers, content=response_body, request=step)
 
     class _HttpxAuthAdapter(httpx2.Auth):  # type: ignore[misc]
         """Drives an `httpx.Auth` flow with httpx2 request and response models."""
@@ -613,29 +678,26 @@ def _wrap_auth_for_httpx2(auth: httpx.Auth | None) -> Any:
         requires_response_body = wrapped.requires_response_body
 
         async def async_auth_flow(self, request: Any) -> AsyncGenerator[Any, Any]:
-            request_body = None
             if wrapped.requires_request_body:
                 await request.aread()
-                request_body = request.content
             translated_request = httpx.Request(
-                str(request.method), str(request.url), headers=request.headers.raw, content=request_body
+                str(request.method), str(request.url), headers=request.headers.raw, content=_loaded_content(request)
             )
             flow = wrapped.async_auth_flow(translated_request)
-            step = await flow.__anext__()
-            while True:
-                request.headers = httpx2.Headers(step.headers.raw)
-                response = yield request
-                response_body = b""
-                if wrapped.requires_response_body:
-                    await response.aread()
-                    response_body = response.content
-                translated_response = httpx.Response(
-                    response.status_code, headers=response.headers.raw, content=response_body, request=step
-                )
-                try:
-                    step = await flow.asend(translated_response)
-                except StopAsyncIteration:
-                    return
+            try:
+                step = await flow.__anext__()
+                while True:
+                    response = yield await _outgoing_request(request, translated_request, step)
+                    response_body = b""
+                    if wrapped.requires_response_body:
+                        await response.aread()
+                        response_body = response.content
+                    try:
+                        step = await flow.asend(_translate_response(response, response_body, step))
+                    except StopAsyncIteration:
+                        return
+            finally:
+                await flow.aclose()
 
         def sync_auth_flow(self, request: Any) -> Any:
             raise RuntimeError("this auth adapter only supports async clients; mcp 2.x transports are async")

@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from strands.models.llamacpp import LlamaCppModel
 from strands.models.model import CacheConfig
@@ -437,6 +437,56 @@ async def test_stream_basic() -> None:
         assert "usage" in metadata_chunks[0]["metadata"]
 
 
+@pytest.mark.parametrize(
+    ("arguments", "finish_reason", "expected_stop_reason"),
+    [
+        ('{"path": "notes.md", "content": "Lorem ipsum dol', "length", "max_tokens"),
+        ('{"path": "notes.md"}', "tool_calls", "tool_use"),
+        ('{"path": "notes.md"}', "stop", "tool_use"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_tool_call_stop_reason(arguments, finish_reason, expected_stop_reason) -> None:
+    """A tool call cut off by max_tokens reports max_tokens, not tool_use."""
+    model = LlamaCppModel()
+
+    events = [
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "write_file", "arguments": ""},
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+        {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": arguments}}]}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+    ]
+
+    async def mock_aiter_lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+        yield "data: [DONE]"
+
+    mock_response = AsyncMock()
+    mock_response.aiter_lines = mock_aiter_lines
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(model.client, "post", return_value=mock_response):
+        chunks = [chunk async for chunk in model.stream([{"role": "user", "content": [{"text": "save my notes"}]}])]
+
+    assert [c["messageStop"] for c in chunks if "messageStop" in c] == [{"stopReason": expected_stop_reason}]
+
+
 @pytest.mark.asyncio
 async def test_stream_surfaces_cache_read_tokens() -> None:
     """A reused KV prefix is surfaced as cacheReadInputTokens, like the other cache-aware providers.
@@ -694,6 +744,25 @@ async def test_structured_output_with_json_schema() -> None:
 
 
 @pytest.mark.asyncio
+async def test_structured_output_shows_the_schema_to_the_model() -> None:
+    class TestOutput(BaseModel):
+        answer: str = Field(description="ANSWER-MARKER")
+
+    model = LlamaCppModel()
+    system_prompts = []
+
+    async def mock_stream(*_args, system_prompt=None, **_kwargs):
+        system_prompts.append(system_prompt)
+        yield {"contentBlockDelta": {"delta": {"text": '{"answer": "yes"}'}}}
+
+    with patch.object(model, "stream", side_effect=mock_stream):
+        [event async for event in model.structured_output(TestOutput, [{"role": "user", "content": [{"text": "hi"}]}])]
+
+    schema = json.dumps(TestOutput.model_json_schema())
+    assert system_prompts == [f"Respond with JSON that matches this JSON schema:\n{schema}"]
+
+
+@pytest.mark.asyncio
 async def test_structured_output_invalid_json_error() -> None:
     """Test structured output raises error for invalid JSON."""
 
@@ -842,6 +911,30 @@ def test_format_messages_with_image() -> None:
     assert result[0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
+@pytest.mark.parametrize(
+    ("image", "exp_detail"),
+    [
+        ({"format": "png", "source": {"bytes": b"image"}}, "auto"),
+        ({"format": "png", "source": {"bytes": b"image"}, "detail": "low"}, "low"),
+        ({"format": "png", "source": {"bytes": b"image"}, "detail": None}, "auto"),
+    ],
+    ids=["detail_unset", "detail_set", "detail_null"],
+)
+def test_format_message_content_image_detail(image, exp_detail) -> None:
+    model = LlamaCppModel()
+
+    tru_content = model._format_message_content({"image": image})
+    exp_content = {
+        "image_url": {
+            "detail": exp_detail,
+            "format": "image/png",
+            "url": "data:image/png;base64,aW1hZ2U=",
+        },
+        "type": "image_url",
+    }
+    assert tru_content == exp_content
+
+
 def test_format_messages_with_mixed_content() -> None:
     """Test that _format_messages handles mixed audio and image content correctly."""
     model = LlamaCppModel()
@@ -879,6 +972,49 @@ def test_format_messages_with_mixed_content() -> None:
     assert result[0]["content"][2]["type"] == "image_url"
     assert "image_url" in result[0]["content"][2]
     assert result[0]["content"][2]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+@pytest.mark.parametrize("text_position", [None, "before", "after"])
+def test_format_messages_orders_tool_results_before_injected_text(text_position) -> None:
+    """Test that tool results stay adjacent to the tool calls they answer."""
+    model = LlamaCppModel()
+
+    messages = [
+        {"role": "user", "content": [{"text": "What is 2+2?"}]},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "c1", "name": "calculator", "input": {"expression": "2+2"}}}],
+        },
+        {
+            "role": "user",
+            "content": [
+                *([{"text": "Injected context"}] if text_position == "before" else []),
+                {"toolResult": {"toolUseId": "c1", "status": "success", "content": [{"text": "4"}]}},
+                *([{"text": "Injected context"}] if text_position == "after" else []),
+            ],
+        },
+    ]
+
+    tru_messages = model._format_messages(messages)
+    exp_messages = [
+        {"role": "user", "content": [{"text": "What is 2+2?", "type": "text"}]},
+        {
+            "role": "assistant",
+            "content": [],
+            "tool_calls": [
+                {
+                    "function": {"arguments": '{"expression": "2+2"}', "name": "calculator"},
+                    "id": "c1",
+                    "type": "function",
+                }
+            ],
+        },
+        {"role": "tool", "content": [{"text": "4", "type": "text"}], "tool_call_id": "c1"},
+    ]
+    if text_position:
+        exp_messages.append({"role": "user", "content": [{"text": "Injected context", "type": "text"}]})
+
+    assert tru_messages == exp_messages
 
 
 def test_format_request_filters_s3_source_image(caplog) -> None:
@@ -1066,3 +1202,40 @@ class TestCountTokens:
         model.client.post.assert_not_called()
         assert isinstance(result, int)
         assert result >= 0
+
+
+def test_format_request_logs_skipped_blocks_once_per_request(caplog):
+    caplog.set_level(logging.WARNING, logger="strands.models.llamacpp")
+    s3_image = {"image": {"format": "png", "source": {"location": {"type": "s3", "uri": "s3://bucket/key.png"}}}}
+    messages = []
+    for turn in range(3):
+        messages.append({"role": "user", "content": [{"text": "look"}, s3_image]})
+        messages.append({"role": "assistant", "content": [{"text": f"answer {turn}"}]})
+
+    LlamaCppModel()._format_request(messages)
+
+    messages_logged = [record.getMessage() for record in caplog.records]
+    assert len(messages_logged) == 1
+    assert "count=<3> | Location sources are not supported by llama.cpp" in messages_logged[0]
+
+
+def test_format_request_skips_reasoning_content() -> None:
+    """Test that reasoningContent blocks from other providers are silently skipped."""
+    model = LlamaCppModel()
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"text": "Hello"},
+                {"reasoningContent": {"reasoningText": {"text": "Let me think...", "signature": "sig"}}},
+            ],
+        },
+    ]
+
+    # Should not raise — reasoningContent is silently dropped
+    request = model._format_request(messages)
+    # Only the text block should appear in the formatted request
+    user_messages = [m for m in request["messages"] if m["role"] == "user"]
+    assert len(user_messages) == 1
+    assert user_messages[0]["content"] == [{"type": "text", "text": "Hello"}]

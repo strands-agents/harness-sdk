@@ -1,8 +1,8 @@
 import { readFile } from 'node:fs/promises'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/sdk/client/stdio.js'
-import { SSEClientTransport } from '@modelcontextprotocol/sdk/client/sse.js'
+import { StdioClientTransport, getDefaultEnvironment } from '@modelcontextprotocol/client/stdio'
+import { SSEClientTransport } from '@modelcontextprotocol/client'
 import type { McpClientConfig, McpClientOptions, McpToolFilters, McpTransport } from './client.js'
 import type { McpLoadServersOptions, McpServerConfig } from './config.js'
 import { logger } from '../logging/index.js'
@@ -96,6 +96,7 @@ function buildHttpConfig(server: McpServerConfig): McpClientConfig {
       clientId: interpolateEnv(server.auth.clientId),
       clientSecret: interpolateEnv(server.auth.clientSecret),
       ...(server.auth.scopes && { scopes: server.auth.scopes.map(interpolateEnv) }),
+      ...(server.auth.issuer != null && { issuer: interpolateEnv(server.auth.issuer) }),
     }
   }
   return config
