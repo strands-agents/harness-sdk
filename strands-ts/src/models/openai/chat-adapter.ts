@@ -17,7 +17,11 @@ import { warnOnce } from '../../logging/warn-once.js'
 import { lookupChatCompletionsTools } from '../model-info.js'
 import type { ChatCompletionsTools } from '../model-info.js'
 import { MODEL_DEFAULTS } from '../defaults.js'
-import { formatImageDataUrl, warnManagedParams as warnManagedParamsShared } from './formatting.js'
+import {
+  formatDocumentFilename,
+  formatImageDataUrl,
+  warnManagedParams as warnManagedParamsShared,
+} from './formatting.js'
 import { applyCacheConfig } from './cache.js'
 import type { ChatStreamState, OpenAIChatConfig } from './types.js'
 
@@ -279,7 +283,7 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
                     type: 'file',
                     file: {
                       file_data: `data:${mimeType};base64,${base64}`,
-                      filename: docBlock.name,
+                      filename: formatDocumentFilename(docBlock),
                     },
                   })
                   break
@@ -426,7 +430,7 @@ function formatImageContentPart(
 ): OpenAI.Chat.Completions.ChatCompletionContentPartImage | undefined {
   const url = formatImageDataUrl(imageBlock)
   if (!url) return undefined
-  return { type: 'image_url', image_url: { url } }
+  return { type: 'image_url', image_url: { url, ...(imageBlock.detail && { detail: imageBlock.detail }) } }
 }
 
 function splitToolResultMedia(
@@ -460,20 +464,16 @@ function splitToolResultMedia(
     }
   }
 
-  return [textParts.join(''), imageParts]
+  return [textParts.join('\n'), imageParts]
 }
 
 /**
  * Maps a Chat Completions streaming chunk to one or more SDK events. Mutates
- * `state` and `activeToolCalls` as a side effect.
+ * `state` as a side effect.
  *
  * @internal
  */
-export function mapChatChunkToEvents(
-  chunk: { choices: unknown[] },
-  state: ChatStreamState,
-  activeToolCalls: Map<number, boolean>
-): ModelStreamEvent[] {
+export function mapChatChunkToEvents(chunk: { choices: unknown[] }, state: ChatStreamState): ModelStreamEvent[] {
   const events: ModelStreamEvent[] = []
 
   if (!chunk.choices || chunk.choices.length === 0) return events
@@ -513,18 +513,16 @@ export function mapChatChunkToEvents(
       }
 
       if (toolCall.id && toolCall.function?.name) {
-        events.push({
-          type: 'modelContentBlockStartEvent',
-          start: { type: 'toolUseStart', name: toolCall.function.name, toolUseId: toolCall.id },
+        state.toolCalls.set(toolCall.index, {
+          name: toolCall.function.name,
+          toolUseId: toolCall.id,
+          inputDeltas: [],
         })
-        activeToolCalls.set(toolCall.index, true)
       }
 
-      if (toolCall.function?.arguments) {
-        events.push({
-          type: 'modelContentBlockDeltaEvent',
-          delta: { type: 'toolUseInputDelta', input: toolCall.function.arguments },
-        })
+      const bufferedCall = state.toolCalls.get(toolCall.index)
+      if (bufferedCall && toolCall.function?.arguments) {
+        bufferedCall.inputDeltas.push(toolCall.function.arguments)
       }
     }
   }
@@ -535,10 +533,22 @@ export function mapChatChunkToEvents(
       state.textContentBlockStarted = false
     }
 
-    for (const [index] of activeToolCalls) {
+    // Blocks accumulate one at a time in streamAggregated, so buffered parallel
+    // tool calls flush as sequential start/deltas/stop sequences.
+    for (const [, toolCall] of state.toolCalls) {
+      events.push({
+        type: 'modelContentBlockStartEvent',
+        start: { type: 'toolUseStart', name: toolCall.name, toolUseId: toolCall.toolUseId },
+      })
+      for (const input of toolCall.inputDeltas) {
+        events.push({
+          type: 'modelContentBlockDeltaEvent',
+          delta: { type: 'toolUseInputDelta', input },
+        })
+      }
       events.push({ type: 'modelContentBlockStopEvent' })
-      activeToolCalls.delete(index)
     }
+    state.toolCalls.clear()
 
     const stopReasonMap: Record<string, StopReason> = {
       stop: 'endTurn',

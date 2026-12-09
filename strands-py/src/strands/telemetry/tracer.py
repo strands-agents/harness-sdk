@@ -23,6 +23,7 @@ from ..types.multiagent import MultiAgentInput
 from ..types.streaming import Metrics, StopReason, Usage
 from ..types.tools import ToolResult, ToolUse
 from ..types.traces import Attributes, AttributeValue
+from .config import _telemetry_disabled
 from .metrics import _total_prompt_tokens
 
 if TYPE_CHECKING:
@@ -31,6 +32,17 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 REDACTED_VALUE = "[REDACTED]"
+
+
+class _PassthroughTracer(trace_api.NoOpTracer):
+    """No-op tracer that keeps the caller's span active.
+
+    Before opentelemetry-api 1.40, ``NoOpTracer.start_span`` returns ``INVALID_SPAN``; activating
+    that via ``use_span`` would make spans the host opens inside an agent start a new trace.
+    """
+
+    def start_span(self, name: str, context: Any = None, *args: Any, **kwargs: Any) -> Span:
+        return trace_api.NonRecordingSpan(trace_api.get_current_span(context).get_span_context())
 
 
 class JSONEncoder(json.JSONEncoder):
@@ -91,6 +103,13 @@ class Tracer:
     Both attributes are controlled by including "gen_ai_latest_experimental", "gen_ai_tool_definitions",
     or "gen_ai_use_latest_invocation_tokens", respectively, in the OTEL_SEMCONV_STABILITY_OPT_IN environment variable.
 
+    Including "gen_ai_usage_on_model_spans_only" records `gen_ai.usage.*` only on model invocation (`chat`) spans
+    and leaves it off the agent span, so each model call's tokens appear once in a trace. Use it with backends that
+    total token usage by summing every span (such as Opik and Datadog), where the agent span's accumulated usage
+    would otherwise count the same tokens twice. It takes precedence over "gen_ai_use_latest_invocation_tokens".
+    Python sets usage on no other container span today; one that adds it must respect this value too, as the
+    TypeScript multi-agent and node spans do.
+
     Including "gen_ai_span_attributes_only" records message content directly as span attributes instead of
     span events, for backends that cannot read span events. This applies to the aggregated content events
     (latest-convention "gen_ai.*" messages and the "memory.query"/"memory.content" events); the legacy
@@ -116,9 +135,18 @@ class Tracer:
     def __init__(self) -> None:
         """Initialize the tracer."""
         self.service_name = __name__
-        self.tracer_provider: trace_api.TracerProvider | None = None
-        self.tracer_provider = trace_api.get_tracer_provider()
-        self.tracer = self.tracer_provider.get_tracer(self.service_name)
+        self.tracer_provider: trace_api.TracerProvider
+        if _telemetry_disabled():
+            # Honor the disable env vars at the instance level: the global provider
+            # is registered elsewhere (possibly by the host app), so silencing
+            # Strands means emitting through a no-op provider here rather than
+            # relying on what happens to be globally registered (#1059).
+            logger.debug("telemetry disabled via env var; using no-op tracer provider")
+            self.tracer_provider = trace_api.NoOpTracerProvider()
+            self.tracer: trace_api.Tracer = _PassthroughTracer()
+        else:
+            self.tracer_provider = trace_api.get_tracer_provider()
+            self.tracer = self.tracer_provider.get_tracer(self.service_name)
         ThreadingInstrumentor().instrument()
 
         # Read OTEL_SEMCONV_STABILITY_OPT_IN environment variable
@@ -127,6 +155,11 @@ class Tracer:
         self.use_latest_genai_conventions = "gen_ai_latest_experimental" in opt_in_values
         self._include_tool_definitions = "gen_ai_tool_definitions" in opt_in_values
         self._use_latest_invocation_tokens = "gen_ai_use_latest_invocation_tokens" in opt_in_values
+        self._usage_on_model_spans_only = "gen_ai_usage_on_model_spans_only" in opt_in_values
+        if self._usage_on_model_spans_only and self._use_latest_invocation_tokens:
+            logger.warning(
+                "gen_ai_use_latest_invocation_tokens is ignored because gen_ai_usage_on_model_spans_only is set"
+            )
         self._span_attributes_only = self.is_langfuse or "gen_ai_span_attributes_only" in opt_in_values
 
         unredacted_token = next(
@@ -500,7 +533,10 @@ class Tracer:
                 "gen_ai.choice",
                 event_attributes={
                     "finish_reason": str(stop_reason),
-                    "message": self._redact("gen_ai.output.messages", serialize(message["content"])),
+                    "message": self._redact(
+                        "gen_ai.output.messages",
+                        serialize(self._map_content_blocks_to_stable_format(message["content"])),
+                    ),
                 },
             )
 
@@ -539,6 +575,9 @@ class Tracer:
 
         span_name = f"execute_tool {tool['name']}"
         span = self._start_span(span_name, parent_span, attributes=attributes, span_kind=trace_api.SpanKind.INTERNAL)
+
+        if not span.is_recording():
+            return span
 
         if self.use_latest_genai_conventions:
             # The execute_tool span convention records tool inputs in the dedicated
@@ -700,7 +739,9 @@ class Tracer:
             return
 
         event_attributes: dict[str, AttributeValue] = {
-            "message": self._redact("gen_ai.output.messages", serialize(message["content"])),
+            "message": self._redact(
+                "gen_ai.output.messages", serialize(self._map_content_blocks_to_stable_format(message["content"]))
+            ),
         }
 
         if tool_result_message:
@@ -843,9 +884,13 @@ class Tracer:
                     },
                 )
 
-            if hasattr(response, "metrics") and hasattr(response.metrics, "accumulated_usage"):
-                if self.is_langfuse:
-                    attributes.update({"langfuse.observation.type": "span"})
+            has_usage = hasattr(response, "metrics") and hasattr(response.metrics, "accumulated_usage")
+            # Stops Langfuse from making the agent span a generation that repeats its calls' tokens. Kept even with
+            # gen_ai_usage_on_model_spans_only, since older Langfuse versions would render it as an empty generation.
+            if has_usage and self.is_langfuse:
+                attributes.update({"langfuse.observation.type": "span"})
+            # With gen_ai_usage_on_model_spans_only, usage stays on the chat spans so summing every span counts it once.
+            if has_usage and not self._usage_on_model_spans_only:
                 if self._use_latest_invocation_tokens:
                     latest_invocation = response.metrics.latest_agent_invocation
                     if latest_invocation is None:
@@ -1313,7 +1358,7 @@ class Tracer:
             system_prompt: Optional system prompt string.
             system_prompt_content: Optional list of system prompt content blocks.
         """
-        if system_prompt is None and system_prompt_content is None:
+        if not span.is_recording() or (system_prompt is None and system_prompt_content is None):
             return
 
         if self.use_latest_genai_conventions:
@@ -1360,6 +1405,9 @@ class Tracer:
             span: The span to which events will be added.
             messages: List of messages being sent to the agent.
         """
+        if not span.is_recording():
+            return
+
         if self.use_latest_genai_conventions:
             input_messages: list = []
             for message in messages:
@@ -1380,6 +1428,24 @@ class Tracer:
                     self._get_event_name_for_message(message),
                     {"content": self._redact(redact_key, serialize(message["content"]))},
                 )
+
+    @staticmethod
+    def _reasoning_text(block: dict[str, Any]) -> str | None:
+        """Return a reasoning block's text; its signature and redacted content are never exported."""
+        return (block["reasoningContent"].get("reasoningText") or {}).get("text")
+
+    def _map_content_blocks_to_stable_format(self, content_blocks: list[ContentBlock]) -> list[dict[str, Any]]:
+        """Map reasoning blocks to their text for the stable conventions; other blocks are exported as is."""
+        blocks: list[dict[str, Any]] = []
+
+        for block in cast(list[dict[str, Any]], content_blocks):
+            if "reasoningContent" in block:
+                text = self._reasoning_text(block)
+                if text:
+                    blocks.append({"type": "reasoning", "text": text})
+            else:
+                blocks.append(block)
+        return blocks
 
     def _map_content_blocks_to_otel_parts(
         self, content_blocks: list[ContentBlock] | list[InterruptResponseContent]
@@ -1402,6 +1468,10 @@ class Tracer:
                 parts.append({"type": "text", "content": block["text"]})
             elif "injected" in block:
                 parts.append({"type": "text", "content": block["injected"]["text"]})
+            elif "reasoningContent" in block:
+                # Standard ReasoningPart
+                text = self._reasoning_text(block)
+                parts.append({"type": "reasoning", "content": text} if text else {"type": "reasoningContent"})
             elif "toolUse" in block:
                 # Standard ToolCallRequestPart
                 tool_use = block["toolUse"]
