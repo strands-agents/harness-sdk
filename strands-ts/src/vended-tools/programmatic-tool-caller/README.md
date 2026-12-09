@@ -19,7 +19,7 @@ Requires Node.js and the `@pydantic/monty` package, version 1.6 or later, which 
 npm install @pydantic/monty@^1.6.0
 ```
 
-Where the native addon cannot load, for example on Alpine Linux, the tool logs a warning and runs the interpreter as WebAssembly, which is slower.
+Where the native addon cannot load, for example on Alpine Linux or a glibc older than 2.38 (Amazon Linux 2023 and earlier, Ubuntu 22.04), the tool logs a warning and runs the interpreter as WebAssembly, which is slower.
 
 ## Usage
 
@@ -72,15 +72,15 @@ import type { ProgrammaticToolCallerPrintEvent } from '@strands-agents/sdk/vende
 
 for await (const event of agent.stream('Count the lines in every .ts file under src')) {
   if (event.type === 'toolStreamUpdateEvent') {
-    const data = event.event.data as ProgrammaticToolCallerPrintEvent
-    if (data.type === 'print') {
+    const data = event.event.data as ProgrammaticToolCallerPrintEvent | undefined
+    if (data?.type === 'print') {
       process.stdout.write(data.text)
     }
   }
 }
 ```
 
-One event can carry several `print()` calls, and streaming stops at the output limit. Stream events from the tools the code calls are not forwarded. On the WebAssembly fallback, events arrive when the code awaits a tool or ends, not while it computes.
+One event can carry several `print()` calls, and streaming stops at the output limit. Stream events from the tools the code calls are not forwarded. On the WebAssembly fallback, events arrive when the code awaits a tool or ends, not while it computes, so a run that times out or is cancelled mid-computation loses what it printed since its last tool call.
 
 ### Limits
 

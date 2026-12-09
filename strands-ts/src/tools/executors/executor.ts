@@ -1,6 +1,7 @@
 import { normalizeError } from '../../errors.js'
 import { AfterToolCallEvent, BeforeToolCallEvent, ToolStreamUpdateEvent } from '../../hooks/events.js'
 import { InterruptError, interruptFromAgent } from '../../interrupt.js'
+import { logger } from '../../logging/logger.js'
 import { createMiddlewareInterrupt } from '../../middleware/interrupt.js'
 import { ExecuteToolStage } from '../../middleware/index.js'
 import { deepCopy } from '../../types/json.js'
@@ -17,7 +18,7 @@ import type { AgentStreamEvent, InvocationState } from '../../types/agent.js'
 import type { InterruptParams } from '../../types/interrupt.js'
 import type { JSONValue } from '../../types/json.js'
 import type { Message, ToolResultBlockData } from '../../types/messages.js'
-import type { Tool, ToolContext } from '../tool.js'
+import type { Tool, ToolContext, ToolStreamEvent } from '../tool.js'
 
 /**
  * Dependencies supplied for one tool-executor invocation.
@@ -383,15 +384,33 @@ export abstract class ToolExecutor {
         // Iterate manually to wrap raw tool events at the agent boundary and
         // re-enter the tool span for every asynchronous step.
         const toolGenerator = options.tracer.withSpanContext(toolSpan, () => effectiveTool.stream(toolContext))
-        let toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
-        while (!toolNext.done) {
-          yield new ToolStreamUpdateEvent({
-            agent: options.agent,
-            invocationContext: options.invocationContext,
-            event: toolNext.value,
-            invocationState,
-          })
+        let toolNext: IteratorResult<ToolStreamEvent, ToolResultBlock>
+        try {
           toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
+          while (!toolNext.done) {
+            yield new ToolStreamUpdateEvent({
+              agent: options.agent,
+              invocationContext: options.invocationContext,
+              event: toolNext.value,
+              invocationState,
+            })
+            toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
+          }
+        } finally {
+          // A consumer that stops early closes the tool's stream too, so the tool can stop its work. Not
+          // awaited: the agent's cancel signal has not fired, so cleanup that waits on it would block the consumer.
+          const logCleanupError = (cleanupError: unknown): void =>
+            logger.warn(
+              `tool=<${toolUse.name}>, error=<${normalizeError(cleanupError).message}> | tool stream cleanup failed after early close`
+            )
+          // A FunctionTool reports a failing cleanup as an error result; another tool rejects.
+          void options.tracer
+            .withSpanContext(toolSpan, () => toolGenerator.return(undefined as never))
+            .then((closed) => {
+              if (closed.value instanceof ToolResultBlock && closed.value.error) {
+                logCleanupError(closed.value.error)
+              }
+            }, logCleanupError)
         }
 
         toolResult =

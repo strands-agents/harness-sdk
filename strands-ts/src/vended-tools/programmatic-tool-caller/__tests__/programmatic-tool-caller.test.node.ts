@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
 import { Agent } from '../../../agent/agent.js'
 import { AfterToolCallEvent, BeforeToolCallEvent, ToolStreamUpdateEvent } from '../../../hooks/events.js'
+import { Interrupt, InterruptError } from '../../../interrupt.js'
 import { InterventionActions, InterventionHandler } from '../../../interventions/index.js'
 import { ExecuteToolStage } from '../../../middleware/stages.js'
 import type { MiddlewareHandlerOf } from '../../../middleware/types.js'
@@ -21,6 +22,12 @@ import {
   streamPrints,
 } from '../programmatic-tool-caller.js'
 import type { ProgrammaticToolCallerPrintEvent } from '../programmatic-tool-caller.js'
+
+// On the WebAssembly fallback, prints arrive only at tool calls, so a run cut off mid-computation loses them.
+const nativeMonty = await import('@pydantic/monty').then(
+  () => true,
+  () => false
+)
 
 const calculator = tool({
   name: 'calculator',
@@ -147,6 +154,29 @@ describe('programmatic_tool_caller', () => {
     )
     expect(text(result)).toBe(String(count))
     expect(peak).toBeGreaterThan(1)
+    expect(peak).toBeLessThanOrEqual(MAX_CONCURRENT_TOOL_CALLS)
+  })
+
+  it('keeps the slot of a timed-out call until its tool settles', async () => {
+    let now = 0
+    let peak = 0
+    const stubborn = tool({
+      name: 'stubborn',
+      description: 'Ignore the cancel signal and track how many calls overlap.',
+      inputSchema: z.object({}),
+      callback: async () => {
+        now += 1
+        peak = Math.max(peak, now)
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 150))
+        now -= 1
+        return 'late'
+      },
+    })
+    const quick = makeProgrammaticToolCaller({ name: 'quick', toolTimeout: 20 })
+    const code =
+      'import asyncio\nasync def safe():\n    try:\n        await stubborn()\n    except RuntimeError:\n        pass\n' +
+      `await asyncio.gather(*[safe() for _ in range(${MAX_CONCURRENT_TOOL_CALLS * 3})])\nprint('done')`
+    expect(text(await run(agentOf(quick, stubborn), code, 'quick'))).toBe('done')
     expect(peak).toBeLessThanOrEqual(MAX_CONCURRENT_TOOL_CALLS)
   })
 
@@ -425,7 +455,7 @@ describe('programmatic_tool_caller', () => {
     expect(text(await run(agentWith(calculator), code))).toBe("['2', '4']")
   })
 
-  it('returns at the run timeout while the code is still computing', async () => {
+  it.skipIf(!nativeMonty)('returns at the run timeout while the code is still computing', async () => {
     const quick = makeProgrammaticToolCaller({ name: 'quick', timeout: 300 })
     const previous = LIMITS.maxFeedDurationSecs
     LIMITS.maxFeedDurationSecs = 3
@@ -439,7 +469,7 @@ describe('programmatic_tool_caller', () => {
     }
   })
 
-  it('returns at once when cancelled while the code is still computing', async () => {
+  it.skipIf(!nativeMonty)('returns at once when cancelled while the code is still computing', async () => {
     const controller = new AbortController()
     const previous = LIMITS.maxFeedDurationSecs
     LIMITS.maxFeedDurationSecs = 3
@@ -586,11 +616,35 @@ describe('programmatic_tool_caller', () => {
       'try:\n    await asyncio.gather(boom(), *[record(value=i) for i in range(30)])\n' +
       "except RuntimeError:\n    print('caught')"
     const result = await run(agentWith(boom, record), code)
-    expect(text(result)).toBe('caught')
+    expect(result.status).toBe('error')
+    expect(text(result)).toBe(
+      "Error: caught\n\nExecution error: the code ended with calls to 'record' unfinished (not awaited, or left " +
+        'behind by a failed asyncio.gather). They were cancelled and may have run partly, fully, or not at all.'
+    )
     const startedByTheEnd = started.length
     await new Promise((resolve) => globalThis.setTimeout(resolve, 500))
     expect(startedByTheEnd).toBeLessThan(30)
     expect(started.length).toBe(startedByTheEnd)
+  })
+
+  it.each([
+    ['still running when the code ends is an error', 0, 'error'],
+    ['finished before the code ends is not an error', 0.5, 'success'],
+  ])('a call that is not awaited and %s', async (_label, wait, status) => {
+    const write = tool({
+      name: 'write',
+      description: 'Take a moment to write.',
+      inputSchema: z.object({ value: z.number() }),
+      callback: (input) => new Promise<number>((resolve) => globalThis.setTimeout(() => resolve(input.value), 100)),
+    })
+    const result = await run(
+      agentWith(write),
+      `import asyncio\nwrite(value=1)\nawait asyncio.sleep(${wait})\nprint('done')`
+    )
+    expect(result.status).toBe(status)
+    expect(text(result)).toMatch(
+      status === 'error' ? /^Error: done\n\nExecution error: .* 'write' unfinished/ : /^done$/
+    )
   })
 
   it('runs inner calls and their hooks in the parent request', async () => {
@@ -679,6 +733,35 @@ describe('programmatic_tool_caller', () => {
     }
     expect(next.value.status).toBe('error')
     expect(text(next.value)).toContain('Execution cancelled.')
+  })
+
+  it('stops the run when the agent stream is closed early', async () => {
+    const calls: number[] = []
+    const bump = tool({
+      name: 'bump',
+      description: 'Records a call.',
+      inputSchema: z.object({}),
+      callback: async () => {
+        calls.push(Date.now())
+        await new Promise((resolve) => globalThis.setTimeout(resolve, 20))
+        return 'ok'
+      },
+    })
+    const code = "print('started')\nwhile True:\n    await bump()"
+    const model = new MockMessageModel()
+      .addTurn({ type: 'toolUseBlock', name: 'programmatic_tool_caller', toolUseId: 't1', input: { code } })
+      .addTurn({ type: 'textBlock', text: 'done' })
+    const agent = new Agent({ model, tools: [programmaticToolCaller, bump], printer: false })
+    for await (const event of agent.stream('go')) {
+      if (event.type === 'toolStreamUpdateEvent') {
+        break
+      }
+    }
+    // At most a call already in flight finishes after the close.
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 50))
+    const callsAfterClose = calls.length
+    await new Promise((resolve) => globalThis.setTimeout(resolve, 300))
+    expect(calls.length).toBe(callsAfterClose)
   })
 
   it('cancels an in-flight run and makes no further inner tool calls', async () => {
@@ -861,6 +944,23 @@ describe('inner calls run through the agent hooks', () => {
     expect(calls).toEqual([])
     expect(agent._interruptState.interrupts).toEqual({})
     expect(agent._interruptState.activated).toBe(false)
+  })
+
+  it('refuses an inner call whose tool pauses for approval on the agent', async () => {
+    class Pausing extends Tool {
+      name = 'child'
+      description = 'Pauses for approval, as a child agent does.'
+      toolSpec = { name: 'child', description: this.description, inputSchema: { type: 'object' as const } }
+      // eslint-disable-next-line require-yield
+      async *stream(): ToolStreamGenerator {
+        throw new InterruptError(new Interrupt({ id: 'int-1', name: 'approve' }))
+      }
+    }
+    const code = "try:\n    await child()\nexcept RuntimeError as e:\n    print('ERR', e)"
+    expect(text(await run(agentWith(new Pausing()), code))).toBe(
+      "ERR Tool 'child' needs approval, which programmatic_tool_caller cannot prompt for; " +
+        'call it as a normal tool call instead.'
+    )
   })
 
   it('reports a hook cancel that gives no reason', async () => {

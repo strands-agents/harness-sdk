@@ -71,9 +71,11 @@ export function permissionRuleDecision(
 ): 'allow' | 'deny' | undefined {
   const subject = permissionSubject(toolName, input, workspace)
   const deny = toolPatterns(rules.deny, toolName)
-  if (deny.whole || (subject && deny.patterns.some((pattern) => subjectDenied(subject, pattern)))) return 'deny'
+  if (deny.whole || (subject && deny.patterns.some((pattern) => subjectDenied(subject, pattern, workspace)))) {
+    return 'deny'
+  }
   const allow = toolPatterns(rules.allow, toolName)
-  if (allow.whole || (subject && subjectAllowed(subject, allow.patterns))) return 'allow'
+  if (allow.whole || (subject && subjectAllowed(subject, allow.patterns, workspace))) return 'allow'
   return undefined
 }
 
@@ -139,6 +141,23 @@ function urlSubject(value: string): PermissionSubject | undefined {
   }
 }
 
+// Deny ignores scheme, query, fragment and userinfo, like prefix rules; allow ignores only the fragment.
+function exactUrlMatches(
+  subject: Extract<PermissionSubject, { kind: 'url' }>,
+  pattern: string,
+  deny: boolean
+): boolean {
+  try {
+    const rule = new URL(pattern.trim())
+    if (deny) return `${rule.host}${rule.pathname}` === subject.key
+    const call = new URL(subject.url)
+    call.hash = rule.hash = ''
+    return call.href === rule.href
+  } catch {
+    return false
+  }
+}
+
 function toolPatterns(rules: readonly string[], toolName: string): { whole: boolean; patterns: string[] } {
   const parsed = rules.map(parsePermissionRule).filter((rule) => rule.tool === toolName)
   return {
@@ -147,8 +166,9 @@ function toolPatterns(rules: readonly string[], toolName: string): { whole: bool
   }
 }
 
-function subjectAllowed(subject: PermissionSubject, patterns: readonly string[]): boolean {
-  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern))
+function subjectAllowed(subject: PermissionSubject, patterns: readonly string[], workspace: string): boolean {
+  if (subject.kind === 'path') return patterns.some((pattern) => pathMatches(subject.path, resolve(workspace, pattern)))
+  if (subject.kind !== 'command') return patterns.some((pattern) => subjectMatches(subject, pattern, false))
   if (patterns.includes(subject.command)) return true
   // Prefix rules cover a compound command only when every part is covered and nothing is hidden in substitutions.
   const parsed = parseShell(subject.command)
@@ -159,19 +179,34 @@ function subjectAllowed(subject: PermissionSubject, patterns: readonly string[])
   )
 }
 
-function subjectDenied(subject: PermissionSubject, pattern: string): boolean {
-  if (subject.kind !== 'command') return subjectMatches(subject, pattern)
+// Deny patterns also match canonicalized (e.g. macOS /tmp), never narrower than raw; allow patterns don't follow links.
+function subjectDenied(subject: PermissionSubject, pattern: string, workspace: string): boolean {
+  if (subject.kind === 'path') {
+    return (
+      pathMatches(subject.path, pattern) || pathMatches(subject.path, canonicalPattern(resolve(workspace, pattern)))
+    )
+  }
+  if (subject.kind !== 'command') return subjectMatches(subject, pattern, true)
   return (
     subject.command === pattern ||
     parseShell(subject.command).segments.some((words) => commandWordsMatch(words, pattern))
   )
 }
 
-function subjectMatches(subject: Exclude<PermissionSubject, { kind: 'command' }>, pattern: string): boolean {
+function subjectMatches(
+  subject: Extract<PermissionSubject, { kind: 'action' | 'url' }>,
+  pattern: string,
+  deny: boolean
+): boolean {
   if (subject.kind === 'action') return subject.action === pattern
-  if (subject.kind === 'path') return pathMatches(subject.path, pattern)
-  if (pattern.includes('://')) return subject.url === pattern
+  if (pattern.includes('://')) return exactUrlMatches(subject, pattern, deny)
   return prefixMatches(subject.key, pattern, '/')
+}
+
+function canonicalPattern(pattern: string): string {
+  return pattern.endsWith(`${sep}${WILDCARD}`)
+    ? join(canonicalPath(dirname(pattern)), WILDCARD)
+    : canonicalPath(pattern)
 }
 
 function pathMatches(path: string, pattern: string): boolean {
