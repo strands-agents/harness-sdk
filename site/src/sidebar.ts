@@ -27,11 +27,19 @@ interface NavConfigItem {
 }
 type NavConfigEntry = string | NavConfigItem
 
-interface NavbarLink {
+export interface NavLink {
+  /** Display label for the link */
   label: string
+  /** URL path or full URL for external links */
   href: string
-  basePath?: string
+  /** Paths used for active state and sidebar filtering. Defaults to href. */
+  basePath?: string | string[]
+  /** Exclude sidebar and pagination links owned by a more specific nav section. */
+  excludeNestedSections?: boolean
+  /** Set to true for external links (opens in new tab) */
   external?: boolean
+  /** Set to 'right' to push this link to the right side of the nav bar */
+  align?: 'right'
 }
 
 export interface GitHubLink {
@@ -65,7 +73,12 @@ export interface Product {
   slug: string
   /** Homepage card color key (--card-accent-* in fonts.css), e.g. "teal". */
   accent?: string
+  /** Product landing page used by marketing surfaces and product switchers. */
   href: string
+  /** Docs hub used to scope docs navigation when it differs from the landing page. */
+  docsHref?: string
+  /** Shorter description used in the desktop and mobile navigation menus. */
+  navDescription?: string
   description: string
   /** Source repository URL, e.g. "https://github.com/strands-agents/shell". */
   repository: string
@@ -75,7 +88,7 @@ export interface Product {
 }
 
 interface NavigationConfig {
-  navbar: NavbarLink[]
+  navbar: NavLink[]
   sidebar: NavConfigItem[]
   products?: Product[]
   github: {
@@ -231,7 +244,7 @@ export function loadSidebarFromConfig(
 /**
  * Load navbar links from navigation.yml config
  */
-export function loadNavbarFromConfig(configPath: string): NavbarLink[] {
+export function loadNavbarFromConfig(configPath: string): NavLink[] {
   const config = loadNavigationConfig(configPath)
   return config.navbar || []
 }

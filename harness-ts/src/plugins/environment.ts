@@ -13,7 +13,8 @@
  * and memoized per agent; only the date is recomputed each turn, so the per-turn cost is negligible.
  *
  * `AGENTS.md` contents are injected verbatim — a prompt-injection surface, but repo docs are treated
- * as trusted, the same files the agent's `read` tool already surfaces, so they aren't escaped.
+ * as trusted, the same files the agent's `read` tool already surfaces. Only `<system-reminder>` tags
+ * in them are escaped, so the file cannot end the injected block early.
  */
 
 import { type LocalAgent, type Plugin, type Sandbox } from '@strands-agents/sdk'
@@ -39,6 +40,9 @@ const DISCOVERED_FILES = ['AGENTS.md', 'README.md']
 
 // Platform probe for a PowerShell sandbox: `$IsLinux`/`$IsMacOS` are unset ($null) on Windows PowerShell 5.1.
 const PWSH_PLATFORM_PROBE = "if ($IsLinux -or $IsMacOS) { uname -s } else { 'Windows' }"
+
+// Escaped the way the subagent tool escapes `<parent_context>`.
+const REMINDER_TAG = /<(\/?)system-reminder>/g
 
 interface Gathered {
   platform: string | undefined
@@ -112,7 +116,7 @@ function render(g: Gathered): string {
   }
   const sections = [`<environment>\n${env.join('\n')}\n</environment>`]
   if (g.agentsMd) {
-    sections.push(`<AGENTS.md>\n${g.agentsMd}\n</AGENTS.md>`)
+    sections.push(`<AGENTS.md>\n${g.agentsMd.replace(REMINDER_TAG, '<\\$1system-reminder>')}\n</AGENTS.md>`)
   }
   if (g.otherAgents.length > 0) {
     sections.push('Other AGENTS.md files nearby (read as needed): ' + g.otherAgents.join(', '))

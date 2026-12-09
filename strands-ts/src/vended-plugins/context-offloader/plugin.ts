@@ -7,9 +7,11 @@ import { TextBlock, JsonBlock, ToolResultBlock, Message } from '../../types/mess
 import type { ToolResultContent } from '../../types/messages.js'
 import { ImageBlock, VideoBlock, DocumentBlock } from '../../types/media.js'
 import type { ImageFormat, VideoFormat, DocumentFormat } from '../../types/media.js'
+import { holdsToolReference } from '../../models/tool-references.js'
 import { tool } from '../../tools/tool-factory.js'
 import { z } from 'zod'
 import { logger } from '../../logging/logger.js'
+import { warnOnce } from '../../logging/warn-once.js'
 import type { JSONValue } from '../../types/json.js'
 import { FileStorage, InMemoryStorage as LegacyInMemoryStorage, type Storage as OffloaderStorage } from './storage.js'
 import { resolveNamespace, type Storage } from '../../storage/storage.js'
@@ -207,6 +209,10 @@ export interface ContextOffloaderConfig {
  *   })],
  * })
  * ```
+ *
+ * @deprecated Removed in v2.0.0. Pass `contextManager: { strategies: ['largeToolOffloading'] }` to the
+ * Agent, or a `ContextManager` built from `Offload.truncate` strategies. See
+ * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
  */
 export class ContextOffloader implements Plugin {
   readonly name = 'strands:context-offloader'
@@ -224,6 +230,12 @@ export class ContextOffloader implements Plugin {
   private _retrievalTool: Tool | undefined
 
   constructor(config: ContextOffloaderConfig) {
+    warnOnce(
+      logger,
+      'ContextOffloader is deprecated and is removed in v2.0.0 | pass ' +
+        "contextManager: { strategies: ['largeToolOffloading'] } to the Agent instead, see " +
+        'https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api'
+    )
     const maxResultTokens = config.maxResultTokens ?? DEFAULT_MAX_RESULT_TOKENS
     const previewTokens = config.previewTokens ?? DEFAULT_PREVIEW_TOKENS
 
@@ -472,6 +484,8 @@ export class ContextOffloader implements Plugin {
 
     // Skip results from the retrieval tool to prevent circular offloading
     if (this._includeRetrievalTool && event.toolUse.name === RETRIEVAL_TOOL_NAME) return
+    // A tool reference is what keeps a loaded tool's schema in the model's context.
+    if (holdsToolReference(event.result)) return
 
     const content = event.result.content
     const toolUseId = event.result.toolUseId

@@ -2,7 +2,7 @@ import { describe, it, expect, vi } from 'vitest'
 import { ContextOffloader } from '../plugin.js'
 import { InMemoryStorage } from '../storage.js'
 import { AfterToolCallEvent, BeforeModelCallEvent } from '../../../hooks/events.js'
-import { TextBlock, JsonBlock, ToolResultBlock } from '../../../types/messages.js'
+import { TextBlock, JsonBlock, ToolReferenceBlock, ToolResultBlock } from '../../../types/messages.js'
 import { ImageBlock, VideoBlock, DocumentBlock } from '../../../types/media.js'
 import { createMockAgent, invokeTrackedHook } from '../../../__fixtures__/agent-helpers.js'
 import { collectGenerator } from '../../../__fixtures__/model-test-helpers.js'
@@ -19,7 +19,12 @@ function makeMockAgent() {
 
 function makeEvent(
   content: InstanceType<
-    typeof TextBlock | typeof JsonBlock | typeof ImageBlock | typeof VideoBlock | typeof DocumentBlock
+    | typeof TextBlock
+    | typeof JsonBlock
+    | typeof ImageBlock
+    | typeof VideoBlock
+    | typeof DocumentBlock
+    | typeof ToolReferenceBlock
   >[],
   overrides?: { status?: 'success' | 'error'; toolName?: string }
 ) {
@@ -130,6 +135,39 @@ describe('ContextOffloader', () => {
       await invokeTrackedHook(agent, event)
 
       expect((event.result.content[0] as TextBlock).text).toBe('x'.repeat(1000))
+    })
+
+    it('does not offload tool results made of tool references, which keep the loaded schemas in context', async () => {
+      const plugin = new ContextOffloader({ storage: new InMemoryStorage(), maxResultTokens: 10, previewTokens: 5 })
+      const agent = createMockAgent()
+      plugin.initAgent(agent)
+      const event = makeEvent([new ToolReferenceBlock({ name: 'shell' })], { toolName: 'load_tools' })
+      vi.spyOn(event.agent.model, 'countTokens').mockResolvedValue(1000)
+
+      await invokeTrackedHook(agent, event)
+
+      expect(event.result.content).toEqual([new ToolReferenceBlock({ name: 'shell' })])
+    })
+
+    it('does not offload a tool result that holds a tool reference among other content', async () => {
+      const plugin = new ContextOffloader({ storage: new InMemoryStorage(), maxResultTokens: 10, previewTokens: 5 })
+      const agent = createMockAgent()
+      plugin.initAgent(agent)
+      const content = [new TextBlock('a'.repeat(2000)), new ToolReferenceBlock({ name: 'shell' })]
+      const event = makeEvent(content)
+      await invokeTrackedHook(agent, event)
+      expect(event.result.content).toEqual(content)
+    })
+
+    it('offloads a load_tools result that holds text, like any other tool result', async () => {
+      const plugin = new ContextOffloader({ storage: new InMemoryStorage(), maxResultTokens: 100, previewTokens: 10 })
+      const agent = createMockAgent()
+      plugin.initAgent(agent)
+      const event = makeEvent([new TextBlock('a'.repeat(2000))], { toolName: 'load_tools' })
+
+      await invokeTrackedHook(agent, event)
+
+      expect((event.result.content[0] as TextBlock).text).toMatch(/^\[Offloaded: /)
     })
 
     it('offloads large text results', async () => {
@@ -549,6 +587,22 @@ describe('ContextOffloader', () => {
       })) as string
 
       expect(result).toContain("No matches found for pattern 'nonexistent'")
+    })
+
+    it('keeps the pagination notice when nothing matches', async () => {
+      const storage = new InMemoryStorage()
+      const notice = '[Showing lines 1-200 of 5000. Use offset/limit to read more.]'
+      const content = Array.from({ length: 200 }, (_, i) => `line ${i + 1}`).join('\n') + '\n' + notice
+      const ref = await storage.store('k1', new TextEncoder().encode(content), 'text/plain')
+
+      const plugin = new ContextOffloader({ storage, includeRetrievalTool: true })
+      const result = (await getRetrievalTool(plugin).invoke({ reference: ref, pattern: 'needle' })) as string
+
+      expect(result.startsWith("No matches found for pattern 'needle' (searched 201 lines).\n\n")).toBe(true)
+      expect(result).toContain(
+        '[This reference holds only a window of the original output ("Showing lines 1-200 of 5000. Use offset/limit ' +
+          'to read more."). The rest is not stored here; call the original tool again with an offset to get it.]'
+      )
     })
 
     it('truncates output when too many matches', async () => {
