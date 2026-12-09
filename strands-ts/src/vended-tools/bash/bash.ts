@@ -184,8 +184,9 @@ class BashSession {
 
       // Send command with sentinel
       try {
-        // Commands read stdin from /dev/null so they cannot consume the input that follows them.
-        stdin.write(`{\n${command}\n} < /dev/null\necho "${sentinel}"\n`)
+        // Commands read stdin from /dev/null so they cannot consume the input that follows them. eval takes
+        // the command as one quoted word, so no command text can end the wrapper or leave it open.
+        stdin.write(`eval '${command.replace(/'/g, "'\\''")}' < /dev/null\necho "${sentinel}"\n`)
       } catch (err) {
         cleanup()
         this.stop()

@@ -277,6 +277,83 @@ describe.skipIf(process.platform === 'win32')('bash tool', () => {
       expect(queued).toStrictEqual({ status: 'rejected', reason: new BashSessionError('Bash session was restarted') })
       expect(restarted).toStrictEqual({ status: 'fulfilled', value: 'Bash session restarted' })
     })
+
+    it.each([
+      ['a comment', '# a comment'],
+      ['whitespace', '   '],
+      ['a blank line', '\n'],
+    ])('returns empty output for a command that is only %s and keeps the session', async (_name, command) => {
+      const { context } = createFreshContext()
+
+      await bash.invoke({ mode: 'execute', command: 'KEPT=yes', timeout: 5 }, context)
+      const result = await bash.invoke({ mode: 'execute', command, timeout: 5 }, context)
+      const nextResult = await bash.invoke({ mode: 'execute', command: 'echo "$KEPT"', timeout: 5 }, context)
+
+      expect(result).toStrictEqual({ output: '', error: '' })
+      expect(nextResult).toStrictEqual({ output: 'yes', error: '' })
+    })
+
+    it.each([
+      ['ends with a comment', 'echo hi # trailing', 'hi'],
+      ['contains a here-document', 'cat <<EOF\nheredoc line\nEOF', 'heredoc line'],
+      ['spans several lines', 'echo one\necho two', 'one\ntwo'],
+      ['ends with &', 'sleep 0.1 &', ''],
+      ['contains single quotes', "echo 'it'\\''s' 'a  b'", "it's a  b"],
+      ['reads the status of its own pipeline', '(exit 7); echo "status=$?"', 'status=7'],
+      [
+        'uses on a later line an alias it defines',
+        "shopt -s expand_aliases\nalias greet='echo aliased'\ngreet",
+        'aliased',
+      ],
+    ])('runs a command that %s', async (_name, command, output) => {
+      const { context } = createFreshContext()
+
+      const result = await bash.invoke({ mode: 'execute', command, timeout: 5 }, context)
+
+      expect(result).toStrictEqual({ output, error: '' })
+    })
+
+    it('returns stdout and stderr of a command separately', async () => {
+      const { context } = createFreshContext()
+
+      const result = await bash.invoke({ mode: 'execute', command: 'echo err >&2; echo out', timeout: 5 }, context)
+
+      expect(result).toStrictEqual({ output: 'out', error: 'err' })
+    })
+
+    it('reports the exit code of a command that exits the shell', async () => {
+      const { context } = createFreshContext()
+
+      await expect(bash.invoke({ mode: 'execute', command: 'exit 3', timeout: 5 }, context)).rejects.toThrow(
+        new BashSessionError('Bash process exited unexpectedly with code 3')
+      )
+    })
+
+    it('reports a syntax error on stderr and keeps the session', async () => {
+      const { context } = createFreshContext()
+
+      await bash.invoke({ mode: 'execute', command: 'KEPT=yes', timeout: 5 }, context)
+      const result = (await bash.invoke({ mode: 'execute', command: 'if then', timeout: 5 }, context)) as BashOutput
+      const nextResult = await bash.invoke({ mode: 'execute', command: 'echo "$KEPT"', timeout: 5 }, context)
+
+      expect(result.output).toBe('')
+      expect(result.error).toContain('syntax error')
+      expect(nextResult).toStrictEqual({ output: 'yes', error: '' })
+    })
+
+    it.each([
+      ['ends with a backslash', 'echo a \\'],
+      ['leaves a quote open', 'echo "abc'],
+      ['leaves a here-document open', 'cat <<EOF\nabc'],
+      ['closes a brace it did not open', 'echo a; }; cat; { :'],
+    ])('keeps executing later commands after a command that %s', async (_name, command) => {
+      const { context } = createFreshContext()
+
+      await bash.invoke({ mode: 'execute', command, timeout: 2 }, context)
+      const nextResult = await bash.invoke({ mode: 'execute', command: 'echo $((6 * 7))', timeout: 5 }, context)
+
+      expect(nextResult).toStrictEqual({ output: '42', error: '' })
+    })
   })
 
   describe('timeout handling', () => {
