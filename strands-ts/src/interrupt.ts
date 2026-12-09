@@ -14,6 +14,7 @@ import type { JSONValue } from './types/json.js'
 import type { LocalAgent } from './types/agent.js'
 import { Message, ToolResultBlock, type MessageData, type ToolResultBlockData } from './types/messages.js'
 import { SessionError } from './errors.js'
+import { logger } from './logging/logger.js'
 
 /**
  * Origin of an interrupt:
@@ -398,11 +399,14 @@ export class InterruptState implements InterruptStateData {
  * Checks that restored pending tool execution data can be resumed: an assistant message with tool uses,
  * and completed results keyed by tool use ids from that message.
  *
+ * Well-formed data the agent loop could not replay (no tool uses, or a result for an unknown tool use) is dropped
+ * with a warning, so a persisted session stays loadable and the next invocation calls the model again.
+ *
  * @param pending - The restored pending tool execution data
- * @returns The same data, unchanged
+ * @returns The same data, unchanged, or undefined when it cannot be replayed
  * @throws SessionError naming the malformed field
  */
-function validatePendingToolExecution(pending: PendingToolExecution): PendingToolExecution {
+function validatePendingToolExecution(pending: PendingToolExecution): PendingToolExecution | undefined {
   const assistantMessage = parseRestoredData('field=<pendingToolExecution.assistantMessageData>', () =>
     Message.fromJSON(pending.assistantMessageData)
   )
@@ -416,9 +420,10 @@ function validatePendingToolExecution(pending: PendingToolExecution): PendingToo
     assistantMessage.content.flatMap((block) => (block.type === 'toolUseBlock' ? [block.toolUseId] : []))
   )
   if (toolUseIds.size === 0) {
-    throw new SessionError(
-      'field=<pendingToolExecution.assistantMessageData.content> | pending tool execution message has no tool uses'
+    logger.warn(
+      'field=<pendingToolExecution.assistantMessageData.content> | pending tool execution message has no tool uses, dropping it'
     )
+    return undefined
   }
 
   const completedToolResults: unknown = pending.completedToolResults
@@ -434,10 +439,11 @@ function validatePendingToolExecution(pending: PendingToolExecution): PendingToo
 
   for (const [toolUseId, resultData] of Object.entries(pending.completedToolResults)) {
     const field = `field=<pendingToolExecution.completedToolResults>, tool_use_id=<${toolUseId}>`
-    if (!toolUseIds.has(toolUseId)) {
-      throw new SessionError(`${field} | does not match a tool use in the pending assistant message`)
-    }
     parseRestoredData(field, () => ToolResultBlock.fromJSON(resultData))
+    if (!toolUseIds.has(toolUseId)) {
+      logger.warn(`${field} | does not match a tool use in the pending assistant message, dropping it`)
+      return undefined
+    }
   }
 
   return pending
