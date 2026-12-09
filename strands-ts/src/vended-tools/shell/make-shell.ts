@@ -52,6 +52,16 @@ function resolveShellArgs(
   return { boundSandbox, options }
 }
 
+/** The typed timeout error: the partial output on the field for its key names, and as JSON in the message. */
+function toTimeoutError(err: SandboxTimeoutError, stdio: boolean): ShellTimeoutError {
+  if (stdio) {
+    const partial: ShellStdioOutput = { stdout: err.stdout, stderr: err.stderr, exit_code: 124 }
+    return new ShellTimeoutError(`${err.message}\n${JSON.stringify(partial)}`, undefined, partial)
+  }
+  const partial: ShellOutput = { output: err.stdout, error: err.stderr, exit_code: 124 }
+  return new ShellTimeoutError(`${err.message}\n${JSON.stringify(partial)}`, partial)
+}
+
 export function makeShell(options?: MakeShellOptions): ReturnType<typeof tool>
 export function makeShell(sandbox: Sandbox | undefined, options?: MakeShellOptions): ReturnType<typeof tool>
 export function makeShell(
@@ -106,11 +116,7 @@ export function makeShell(
         if (err instanceof SandboxTimeoutError) {
           // Thrown errors reach the model as `Error: <message>`, so the partial output rides in the message.
           // 124 is the timeout(1) convention for a command killed by its time limit.
-          const partial = toResult(err.stdout, err.stderr, 124)
-          throw new ShellTimeoutError<ShellOutput | ShellStdioOutput>(
-            `${err.message}\n${JSON.stringify(partial)}`,
-            partial
-          )
+          throw toTimeoutError(err, stdio)
         }
         throw new ShellExecutionError((err as Error).message)
       }

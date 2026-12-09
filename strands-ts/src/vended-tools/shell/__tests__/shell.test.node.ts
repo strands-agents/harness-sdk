@@ -266,23 +266,34 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
     })
   })
 
-  describe("resultKeys: 'stdout_stderr'", () => {
-    it('returns stdout, stderr, and exit_code', async () => {
+  describe('resultKeys', () => {
+    it("'stdout_stderr' returns stdout, stderr, and exit_code", async () => {
       const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdout_stderr' })
       const result = await sandboxShell.invoke({ command: 'echo out; echo warn >&2; exit 3' }, context)
 
       expect(result).toStrictEqual({ stdout: 'out\n', stderr: 'warn\n', exit_code: 3 })
     })
 
-    it('timeout partial uses the same keys', async () => {
+    it("'stdout_stderr' puts the timeout partial on partialStdio and in the message", async () => {
       const { sandboxShell, context } = createSandboxShell({ resultKeys: 'stdout_stderr' })
       const error = await sandboxShell
         .invoke({ command: 'echo partial; echo warn >&2; sleep 5', timeout: 0.3 }, context)
         .catch((e) => e)
 
       expect(error).toBeInstanceOf(ShellTimeoutError)
-      expect(error.partial).toStrictEqual({ stdout: 'partial\n', stderr: 'warn\n', exit_code: 124 })
-      expect(error.message).toBe(`Execution timed out after 0.3 seconds\n${JSON.stringify(error.partial)}`)
+      expect(error.partialStdio).toStrictEqual({ stdout: 'partial\n', stderr: 'warn\n', exit_code: 124 })
+      expect(error.partial).toBeUndefined()
+      expect(error.message).toBe(`Execution timed out after 0.3 seconds\n${JSON.stringify(error.partialStdio)}`)
+    })
+
+    it('the default keys leave partialStdio unset on a timeout', async () => {
+      const { sandboxShell, context } = createSandboxShell()
+      const error = await sandboxShell
+        .invoke({ command: 'echo partial; sleep 5', timeout: 0.3 }, context)
+        .catch((e) => e)
+
+      expect(error.partial).toStrictEqual({ output: 'partial\n', error: '', exit_code: 124 })
+      expect(error.partialStdio).toBeUndefined()
     })
 
     it('rejects an unknown resultKeys value', () => {

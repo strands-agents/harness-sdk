@@ -69,9 +69,9 @@ description names those keys instead.
 ### Error Handling
 
 - **`ShellTimeoutError`**: thrown when a command exceeds its timeout. The output captured before the kill is on
-  `error.partial` (`{ output, error, exit_code: 124 }`, or `{ stdout, stderr, exit_code: 124 }` with
-  `resultKeys: 'stdout_stderr'`) and appended to the message as JSON, so the model still sees
-  it on the failed tool result
+  `error.partial` (`{ output, error, exit_code: 124 }`) and appended to the message as JSON, so the model still sees it
+  on the failed tool result. With `resultKeys: 'stdout_stderr'` it is on `error.partialStdio`
+  (`{ stdout, stderr, exit_code: 124 }`) instead, and the message carries those keys
 - **`ShellExecutionError`**: thrown when the sandbox fails to execute the command
 - **`SandboxAbortError`**: thrown when the agent cancels the call (`context.cancelSignal`); the sandbox is told to stop
   the command and the error propagates unwrapped, with the output captured so far appended to the message as JSON
