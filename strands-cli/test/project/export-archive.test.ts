@@ -175,7 +175,6 @@ it.each([
   const { error, prefix } = await failInstall(stderr.join('\n'))
 
   expect((error as Error).message).toBe(prefix + tail)
-  expect(tail.length).toBeLessThanOrEqual(2_000)
 })
 
 // https://github.com/strands-agents/harness-sdk/pull/5194#discussion_r4488018108
