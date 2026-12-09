@@ -193,7 +193,7 @@ class _ResponseAccumulator:
         artifact_content = self.artifact_content
         if artifact_content or self.terminal_message_content:
             return artifact_content + self.terminal_message_content
-        return self.narration_content or self.task_content or self.message_content
+        return self.task_content or self.message_content or self.narration_content
 
 
 def convert_responses_to_agent_result(responses: Sequence[A2AResponse]) -> AgentResult:
@@ -208,10 +208,10 @@ def convert_responses_to_agent_result(responses: Sequence[A2AResponse]) -> Agent
     - a terminal ``status_update`` message (one whose state is in ``_STATE_TO_STOP_REASON``,
       e.g. input_required or failed) is appended after any artifact content, since it carries
       the actionable text (an approval prompt, a failure reason) rather than duplicating it.
+    - a ``task`` or ``message`` response supplies content directly when no artifact or
+      terminal-status content was found.
     - a non-terminal ``status_update`` message is progress narration and is only used as a
-      fallback when no artifact or terminal-status content was found.
-    - a bare ``task`` or ``message`` response (no separate update events) supplies content
-      directly.
+      fallback when nothing else carried content.
 
     Maps A2A task lifecycle states to appropriate Strands stop_reasons:
     - completed → end_turn

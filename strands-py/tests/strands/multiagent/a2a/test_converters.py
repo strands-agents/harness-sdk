@@ -507,6 +507,28 @@ def test_task_with_artifacts_ignores_status_message():
     assert "status text" not in content_texts
 
 
+def test_task_artifacts_take_precedence_over_progress_narration():
+    """Progress narration is only a fallback, so a task snapshot that carries the answer wins over it."""
+    narration = TaskStatusUpdateEvent(
+        task_id="t1",
+        context_id="c1",
+        status=TaskStatus(
+            state=TaskState.TASK_STATE_WORKING,
+            message=A2AMessage(message_id="m1", role=Role.ROLE_AGENT, parts=[Part(text="thinking...")]),
+        ),
+    )
+    task = Task(
+        id="t1",
+        context_id="c1",
+        status=TaskStatus(state=TaskState.TASK_STATE_COMPLETED),
+        artifacts=[Artifact(artifact_id="a1", parts=[Part(text="final answer")])],
+    )
+
+    tru_result = convert_responses_to_agent_result([StreamResponse(status_update=narration), StreamResponse(task=task)])
+
+    assert tru_result.message["content"] == [{"text": "final answer"}]
+
+
 def test_state_to_stop_reason_covers_all_lifecycle_states():
     """Verify _STATE_TO_STOP_REASON has mappings for all documented lifecycle states.
 
