@@ -307,7 +307,7 @@ impl Agent {
     fn add_structured_output_tool(&mut self, tool: &StructuredOutputTool) -> Result<()> {
         if self.local.tool_registry().get(STRUCTURED_OUTPUT_TOOL_NAME).is_some() {
             return Err(ToolValidationError::new(format!(
-                "structured_output_schema adds a tool named '{STRUCTURED_OUTPUT_TOOL_NAME}', and the agent already has one; rename the agent's tool"
+                "Structured output requires adding a tool named '{STRUCTURED_OUTPUT_TOOL_NAME}', but the agent already has one."
             ))
             .into());
         }

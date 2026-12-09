@@ -1711,7 +1711,7 @@ mod structured_output {
         assert!(matches!(error, Error::ToolValidation(_)));
         assert_eq!(
             error.to_string(),
-            "structured_output_schema adds a tool named 'strands_structured_output', and the agent already has one; rename the agent's tool"
+            "Structured output requires adding a tool named 'strands_structured_output', but the agent already has one."
         );
         assert!(agent.tool_registry().get(STRUCTURED_OUTPUT_TOOL_NAME).is_some());
         assert_eq!(model.call_count(), 0);
