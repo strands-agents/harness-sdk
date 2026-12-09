@@ -98,7 +98,7 @@ describe('Offload.summarize', () => {
       expect((block.content[0] as TextBlock).text).toContain('[Summarized:')
     })
 
-    it('summarizes with agent.auxModel when the strategy has no model', async () => {
+    it('summarizes with agent.model rather than agent.auxModel when the strategy has no model', async () => {
       const largeText = 'x'.repeat(2500 * 4 + 100)
       const messages = [makeToolResultMessage(largeText)]
       const mainModel = {
@@ -115,8 +115,8 @@ describe('Offload.summarize', () => {
       const result = await strategy.apply({ messages, agent, utilization: 0.9 })
 
       expect(result).toBe(true)
-      expect(auxModel.summarize).toHaveBeenCalledTimes(1)
-      expect(mainModel.summarize).not.toHaveBeenCalled()
+      expect(mainModel.summarize).toHaveBeenCalledTimes(1)
+      expect(auxModel.summarize).not.toHaveBeenCalled()
     })
 
     it('summarizes assistant text blocks', async () => {
@@ -345,10 +345,7 @@ function baseModel(serverSideSummary = false) {
 }
 
 /** An agent on a {@link baseModel}, with a system prompt, a tool, a cancel signal and agent metadata. */
-function mockAgent(
-  messages: Message[],
-  options: { serverSideSummary?: boolean; systemPrompt?: string | null; auxModel?: unknown } = {}
-) {
+function mockAgent(messages: Message[], options: { serverSideSummary?: boolean; systemPrompt?: string | null } = {}) {
   const spies = baseModel(options.serverSideSummary)
   const controller = new AbortController()
   const systemPrompt = options.systemPrompt === undefined ? AGENT_PROMPT : options.systemPrompt
@@ -360,7 +357,6 @@ function mockAgent(
       cancelSignal: controller.signal,
       agentMetadata: { sessionId: 'session' },
       ...(systemPrompt !== null && { systemPrompt }),
-      ...(options.auxModel !== undefined && { auxModel: options.auxModel }),
     } as unknown as Partial<Agent>,
   })
   return { agent, controller, ...spies }
@@ -418,7 +414,11 @@ const summarizedToolResult = (summary: string): { role: string; content: unknown
 const pinned = (text: string): Message =>
   new Message({ role: 'user', content: [new TextBlock(text)], metadata: { custom: { pinned: true } } })
 
-const perMessage = () => Offload.summarize('*').when({ contextUtilization: '80%', preserveRecent: 1 })
+const perMessage = (model?: unknown) =>
+  Offload.summarize('*', model ? { model: model as Model } : undefined).when({
+    contextUtilization: '80%',
+    preserveRecent: 1,
+  })
 const perBlock = (config?: { systemPrompt: string }) =>
   Offload.summarize('toolResults', config).when({ blockThreshold: 100 })
 
@@ -479,7 +479,9 @@ describe('summarizing message runs', () => {
 
     const texts = messages.map((message) => message.content.map((block) => (block as TextBlock).text))
     expect(texts.slice(0, 5)).toEqual([['task'], ['a1'], ['u2'], ['a3'], ['u4']])
-    expect(texts[5]).toContain(formatSummarized(REMOVED_MESSAGES, 2, 'late run'))
+    // u6 opens the current turn, so the late run is a5 alone.
+    expect(texts[5]).toContain(formatSummarized(REMOVED_MESSAGES, 1, 'late run'))
+    expect(texts.slice(6)).toEqual([['u6'], ['a7']])
     warnSpy.mockRestore()
   })
 })
@@ -743,9 +745,9 @@ describe('a summarized run replays the agent request', () => {
       modelInfo: {},
       summarize: vi.fn(async (_messages: Message[]) => summaryResult('aux summary')),
     }
-    const { agent } = mockAgent(messages, { auxModel })
+    const { agent } = mockAgent(messages)
 
-    expect(await perMessage().apply({ messages, agent, utilization: 0.9 })).toBe(true)
+    expect(await perMessage(auxModel).apply({ messages, agent, utilization: 0.9 })).toBe(true)
 
     const expected = replayMessages().slice(0, 4)
     expected[1] = new Message({ role: 'assistant', content: [new TextBlock('old1')] })
@@ -797,6 +799,39 @@ describe('server-side summary', () => {
 
   const sizeFiltered = () =>
     Offload.summarize('*').when({ contextUtilization: '50%', blockThreshold: 100, preserveRecent: 1 })
+
+  it('does not warn about covering the current request', async () => {
+    const messages = [
+      new Message({ role: 'user', content: [new TextBlock('task')] }),
+      new Message({ role: 'assistant', content: [new TextBlock('old1')] }),
+      new Message({
+        role: 'user',
+        content: [new TextBlock('request')],
+        metadata: { custom: { turn_opener: true } },
+      }),
+      new Message({
+        role: 'assistant',
+        content: [new ToolUseBlock({ name: 'read_file', toolUseId: 't1', input: {} })],
+      }),
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('one')] })],
+      }),
+      new Message({ role: 'assistant', content: [new TextBlock('reading more')] }),
+      new Message({ role: 'user', content: [new TextBlock('recent')] }),
+    ]
+    const { agent, summarize } = mockAgent(messages, { serverSideSummary: true })
+    summarize.mockResolvedValue({ content: [new SummaryBlock({ provider: 'anthropic', text: 'compacted' })] })
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    expect(await perMessage().apply({ messages, agent, utilization: 0.9 })).toBe(true)
+
+    // The request is never eligible, but a server-side summary stands in for the conversation's start, so it covers
+    // the request on purpose rather than by mistake.
+    expect(summarize.mock.calls[0]![0]).toHaveLength(6)
+    expect(warnSpy).not.toHaveBeenCalledWith(expect.stringContaining('were not eligible'))
+    warnSpy.mockRestore()
+  })
 
   it('replaces the opening run with the server-side summary', async () => {
     const messages = serverSideMessages()
@@ -926,10 +961,10 @@ describe('server-side summary', () => {
     const messages = serverSideMessages()
     const agent = createMockAgent({
       messages,
-      extra: { model: agentModel, auxModel } as unknown as Partial<Agent>,
+      extra: { model: agentModel } as unknown as Partial<Agent>,
     })
 
-    expect(await perMessage().apply({ messages, agent, utilization: 0.9 })).toBe(true)
+    expect(await perMessage(auxModel).apply({ messages, agent, utilization: 0.9 })).toBe(true)
 
     expect(turns(messages)).toEqual([
       { role: 'user', content: [new TextBlock('task')] },
@@ -1048,9 +1083,9 @@ describe('server-side summary', () => {
   ])('requires both models to support server-side summary: $name', async ({ agentSupports, auxSupports }) => {
     const messages = serverSideMessages()
     const aux = baseModel(auxSupports)
-    const { agent } = mockAgent(messages, { serverSideSummary: agentSupports, auxModel: aux.model })
+    const { agent } = mockAgent(messages, { serverSideSummary: agentSupports })
 
-    expect(await perMessage().apply({ messages, agent, utilization: 0.9 })).toBe(true)
+    expect(await perMessage(aux.model).apply({ messages, agent, utilization: 0.9 })).toBe(true)
 
     expect(turns(messages)).toEqual([
       { role: 'user', content: [new TextBlock('task')] },

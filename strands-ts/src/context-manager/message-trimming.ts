@@ -7,9 +7,9 @@
 
 import { logger } from '../logging/logger.js'
 import { Message, ToolResultBlock, ToolUseBlock } from '../types/messages.js'
-import type { MessageMetadata, OffloadMethod, TextBlock } from '../types/messages.js'
-import { carriedTokens, offloadPlaceholder } from './placeholder.js'
-import type { Stash } from './stash.js'
+import type { ContentBlock, MessageMetadata, OffloadMethod, TextBlock } from '../types/messages.js'
+import { carriedTokens, offloadPlaceholder, SUMMARY_FOLLOWS_NEXT_USER_MESSAGE } from './placeholder.js'
+import type { Archive } from './archive.js'
 import type { Model } from '../models/model.js'
 
 /**
@@ -89,20 +89,33 @@ export function withPairs(messages: Message[], toRemove: Message[]): Message[] {
 /**
  * Adds a marker as assistant content at the gap left by removed messages.
  *
- * The marker is appended to an assistant message beside the gap, which keeps that message's
- * tracking id and block indices for stash refs, or becomes its own assistant message. It never
- * joins message 0, and the last message is never removed, so a new marker never ends the history.
+ * The marker joins an assistant message beside the gap, before any trailing `toolUse` blocks, which
+ * keeps that message's tracking id for archive refs; otherwise it becomes its own assistant message.
+ * It never joins message 0, and the last message is never removed, so a new marker never ends the
+ * history.
  */
 export function insertMarker(messages: Message[], index: number, marker: TextBlock): void {
   index = Math.max(1, Math.min(index, messages.length))
   for (const neighbor of [index - 1, index]) {
     const carrier = messages[neighbor]
     if (neighbor > 0 && carrier?.role === 'assistant') {
-      messages[neighbor] = carrier.with({ content: [...carrier.content, marker] })
+      messages[neighbor] = carrier.with({ content: contentWithMarker(carrier.content, marker) })
       return
     }
   }
   messages.splice(index, 0, new Message({ role: 'assistant', content: [marker] }))
+}
+
+/**
+ * The carrier's content with the marker added before any trailing `toolUse` blocks.
+ *
+ * Anthropic models with thinking enabled reject a request whose assistant message carries a text
+ * block after a `toolUse` block, as assistant prefill.
+ */
+function contentWithMarker(content: ContentBlock[], marker: TextBlock): ContentBlock[] {
+  let end = content.length
+  while (end > 0 && content[end - 1] instanceof ToolUseBlock) end--
+  return [...content.slice(0, end), marker, ...content.slice(end)]
 }
 
 /**
@@ -141,14 +154,17 @@ function mergeMetadata(earlier?: MessageMetadata, later?: MessageMetadata): Mess
 /**
  * Writes the placeholder for messages about to be removed with their tool pairs: its text, such as
  * `[Dropped: earlier messages, ~1,200 tokens]` or a summary, and the tokens it stands for. Returning null keeps
- * them, as summarize does when its model call fails.
+ * them, as summarize does when its model call fails. A run joined through a kept message includes it.
  */
 type PlaceholderText = (removed: Message[]) => Promise<{ text: string; tokens: number } | null>
 
 /**
- * Removes messages with their tool pairs and leaves one placeholder for each contiguous run of them, each stashed
- * under its own reference. A run whose text is null is kept, and a failed stash write leaves the placeholder without
+ * Removes messages with their tool pairs and leaves one placeholder for each contiguous run of them, each archived
+ * under its own reference. A run whose text is null is kept, and a failed archive write leaves the placeholder without
  * a reference. Callers restore alternation once they are done.
+ *
+ * A `keep` message between two runs joins them into one run, which keeps one stretch of the history together; `keep`
+ * stays in the history at the run's start, with the placeholder after it.
  *
  * @returns Whether anything was removed
  * @internal
@@ -158,35 +174,64 @@ export async function removeMessages(
   toRemove: Message[],
   textFor: PlaceholderText,
   method: OffloadMethod,
-  stash: Stash | undefined
+  archive: Archive | undefined,
+  keep?: Message
 ): Promise<boolean> {
   let acted = false
+  const runs = joinedThrough(messages, splitIntoRuns(messages, withPairs(messages, toRemove)), keep)
   // Last run first, so removing a run leaves the earlier runs' positions unchanged.
-  for (const run of splitIntoRuns(messages, withPairs(messages, toRemove)).reverse()) {
-    if (await removeRun(messages, run, textFor, method, stash)) acted = true
+  for (const run of runs.reverse()) {
+    if (await removeRun(messages, run, textFor, method, archive, keep)) acted = true
   }
   return acted
 }
 
-/** Replaces a contiguous run of messages with one placeholder. */
+/**
+ * Replaces a contiguous run of messages with one placeholder.
+ *
+ * A `keep` message inside the run stays in the history at the run's start, since it is not part of what the
+ * placeholder stands for. When a user message precedes the run, a marker pointing at the summary goes before `keep`,
+ * so restoring alternation does not merge it into a user message that holds an earlier request.
+ */
 async function removeRun(
   messages: Message[],
   run: Message[],
   textFor: PlaceholderText,
   method: OffloadMethod,
-  stash: Stash | undefined
+  archive: Archive | undefined,
+  keep: Message | undefined
 ): Promise<boolean> {
   const placeholder = await textFor(run)
   if (placeholder === null) return false
 
-  const stashRef = await stashRemoved(stash, run, method)
-  const start = runStart(messages, run)
+  const removed = run.filter((message) => message !== keep)
+  const archiveRef = await archiveRemoved(archive, removed, method)
+  let start = runStart(messages, run)
   if (start === undefined) return false
-  // Stashed before the splice and the marker inserted without an await between: a cancellation here would
+  // Archived before the splice and the marker inserted without an await between: a cancellation here would
   // otherwise leave the run neither in the history nor retrievable.
   messages.splice(start, run.length)
-  insertMarker(messages, start, offloadPlaceholder(method, placeholder.text, stashRef, placeholder.tokens))
+  if (removed.length < run.length) {
+    messages.splice(start, 0, keep!)
+    if (start > 0 && messages[start - 1]!.role === 'user') {
+      insertMarker(messages, start, offloadPlaceholder(method, SUMMARY_FOLLOWS_NEXT_USER_MESSAGE, undefined))
+      start += 1
+    }
+    start += 1
+  }
+  insertMarker(messages, start, offloadPlaceholder(method, placeholder.text, archiveRef, placeholder.tokens))
   return true
+}
+
+/** `runs` with the two runs either side of `keep` joined into one through it. */
+function joinedThrough(messages: Message[], runs: Message[][], keep: Message | undefined): Message[][] {
+  if (keep === undefined) return runs
+  const index = messages.indexOf(keep)
+  if (index < 1 || index + 1 >= messages.length) return runs
+  const [before, after] = [messages[index - 1], messages[index + 1]]
+  const position = runs.findIndex((run, at) => run.at(-1) === before && runs[at + 1]?.[0] === after)
+  if (position === -1) return runs
+  return [...runs.slice(0, position), [...runs[position]!, keep, ...runs[position + 1]!], ...runs.slice(position + 2)]
 }
 
 /**
@@ -194,7 +239,7 @@ async function removeRun(
  *
  * A pass awaits between selecting a run and removing it, so the run can be displaced or broken up before the
  * removal reaches it. Removing `run.length` messages from a stale start takes messages nobody selected, and those
- * are not in the stash entry the run was written to.
+ * are not in the archive entry the run was written to.
  */
 function runStart(messages: Message[], run: Message[]): number | undefined {
   const start = messages.indexOf(run[0]!)
@@ -212,21 +257,21 @@ export function holdsRun(messages: Message[], start: number, run: Message[]): bo
 }
 
 /**
- * The reference a run of removed messages is retrievable under, or undefined when there is no stash or the write
+ * The reference a run of removed messages is retrievable under, or undefined when there is no archive or the write
  * failed, which leaves the placeholder without a reference rather than keeping content the caller has accounted for.
  *
  * @internal
  */
-export async function stashRemoved(
-  stash: Stash | undefined,
+export async function archiveRemoved(
+  archive: Archive | undefined,
   removed: Message[],
   method: OffloadMethod
 ): Promise<string | undefined> {
-  if (!stash || removed.length === 0) return undefined
+  if (!archive || removed.length === 0) return undefined
   try {
-    return await stash.storeRemoved(removed)
+    return await archive.storeRemoved(removed)
   } catch (error) {
-    logger.warn(`method=<${method}>, error=<${error}> | failed to stash removed messages`)
+    logger.warn(`method=<${method}>, error=<${error}> | failed to archive removed messages`)
     return undefined
   }
 }

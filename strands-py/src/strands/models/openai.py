@@ -48,6 +48,24 @@ class Client(Protocol):
         ...
 
 
+# DocumentFormat plus json and xml (TypeScript SDK document formats) and pptx, which Mantle accepts.
+_DOCUMENT_EXTENSIONS = frozenset(
+    {"pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml", "pptx"}
+)
+
+
+def _format_document_filename(name: str, document_format: str) -> str:
+    """Append the format as an extension unless the name already has a document extension.
+
+    OpenAI-compatible endpoints such as Bedrock Mantle reject a ``filename`` without one. A name with any extension
+    is also kept when ``document_format`` is not a known document format (e.g. an A2A fallback like ``x-python``).
+    """
+    _, dot, ext = name.rpartition(".")
+    if dot and ext and (ext.lower() in _DOCUMENT_EXTENSIONS or document_format not in _DOCUMENT_EXTENSIONS):
+        return name
+    return f"{name}.{document_format}"
+
+
 # The OpenAI API and Bedrock Mantle, where the tool limits in the shared model info were measured.
 _TOOL_LIMITS_HOST = re.compile(r"api\.openai\.com|bedrock-mantle\.[a-z0-9-]+\.api\.aws")
 
@@ -235,7 +253,7 @@ class OpenAIModel(Model):
             return {
                 "file": {
                     "file_data": f"data:{mime_type};base64,{file_data}",
-                    "filename": content["document"]["name"],
+                    "filename": _format_document_filename(content["document"]["name"], content["document"]["format"]),
                 },
                 "type": "file",
             }
@@ -246,7 +264,7 @@ class OpenAIModel(Model):
 
             return {
                 "image_url": {
-                    "detail": "auto",
+                    "detail": content["image"].get("detail") or "auto",
                     "format": mime_type,
                     "url": f"data:{mime_type};base64,{image_data}",
                 },
@@ -595,9 +613,17 @@ class OpenAIModel(Model):
         if stream:
             request["stream_options"] = stream_options
 
-        apply_cache_config(request, cast(CacheConfig | None, self.config.get("cache_config")), agent_metadata)
+        apply_cache_config(request, self._routing_cache_config(), agent_metadata)
 
         return request
+
+    def _routing_cache_config(self) -> CacheConfig | None:
+        """The cache config the OpenAI routing fields are built from.
+
+        A subclass that applies some fields itself returns a narrower config, so they are neither mapped onto
+        OpenAI's fields nor reported as having no effect.
+        """
+        return cast(CacheConfig | None, self.config.get("cache_config"))
 
     def format_chunk(self, event: dict[str, Any], **kwargs: Any) -> StreamEvent:
         """Format an OpenAI response event into a standardized message chunk.

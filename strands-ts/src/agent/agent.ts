@@ -27,7 +27,7 @@ import { deepCopy } from '../types/json.js'
 import type { JSONValue } from '../types/json.js'
 import { McpClient } from '../mcp/index.js'
 import type { McpTool } from '../tools/mcp-tool.js'
-import { isValidToolName, type Tool } from '../tools/tool.js'
+import { isValidToolName, type Tool, type ToolContext } from '../tools/tool.js'
 import type { ToolChoice, ToolSpec } from '../tools/types.js'
 import { cloneSystemPrompt, systemPromptFromData } from '../types/messages.js'
 import { normalizeError, ConcurrentInvocationError } from '../errors.js'
@@ -37,7 +37,7 @@ import { ModelRouter } from '../models/routing/router.js'
 import type { BaseModelConfig, StreamAggregatedResult, StreamOptions } from '../models/model.js'
 import type { AgentMetadata } from './agent-metadata.js'
 import { ModelPlugin } from '../plugins/model-plugin.js'
-import { totalPromptTokens, isModelStreamEvent } from '../models/streaming.js'
+import { totalPromptTokens, isModelStreamEvent, type ModelMetadataEvent } from '../models/streaming.js'
 import { InvocationContextImpl, reachedLimit, resolveInvocationContext } from './invocation-context.js'
 import { ToolRegistry } from '../registry/tool-registry.js'
 import { StateStore } from '../state-store.js'
@@ -50,7 +50,7 @@ import type { LifecycleObserver } from '../types/lifecycle-observer.js'
 import { PluginRegistry } from '../plugins/registry.js'
 import { SlidingWindowConversationManager } from '../conversation-manager/sliding-window-conversation-manager.js'
 import { NullConversationManager } from '../conversation-manager/null-conversation-manager.js'
-import { ConversationManager } from '../conversation-manager/conversation-manager.js'
+import { ConversationManager, MIGRATION_GUIDE_URL } from '../conversation-manager/conversation-manager.js'
 import { AgentDelegation } from './agent-delegation.js'
 import type { Storage } from '../storage/storage.js'
 import { HookRegistryImplementation } from '../hooks/registry.js'
@@ -80,6 +80,7 @@ import {
   AfterToolsEvent,
   BeforeInvocationEvent,
   BeforeModelCallEvent,
+  BeforeToolCallEvent,
   BeforeToolsEvent,
   HookableEvent,
   MessageAddedEvent,
@@ -87,9 +88,11 @@ import {
   ContentBlockEvent,
   ModelMessageEvent,
   ToolResultEvent,
+  ToolStreamUpdateEvent,
   AgentResultEvent,
   InterruptEvent,
   type ModelStopData,
+  type ToolUseData,
 } from '../hooks/events.js'
 import { StructuredOutputTool, STRUCTURED_OUTPUT_TOOL_NAME } from '../tools/structured-output-tool.js'
 import { ConcurrentToolExecutor } from '../tools/executors/concurrent.js'
@@ -109,11 +112,13 @@ import { AgentMetrics, Meter } from '../telemetry/meter.js'
 import { context as otelContext, propagation } from '@opentelemetry/api'
 import type { AttributeValue } from '@opentelemetry/api'
 import { logger } from '../logging/logger.js'
+import { warnOnce } from '../logging/warn-once.js'
 import { CancelledError, CheckpointError, StructuredOutputError } from '../errors.js'
 import { DefaultModelRetryStrategy } from '../retry/default-model-retry-strategy.js'
 import type { RetryStrategy } from '../retry/retry-strategy.js'
 import { warnOnDuplicateRetryStrategyTypes } from '../retry/retry-strategy.js'
 import { InterruptError, InterruptState } from '../interrupt.js'
+import { discardInterruptedTurn } from '../multiagent/agent-tool-streamer.js'
 import { Checkpoint, type CheckpointPosition, type CheckpointResumeContent } from '../experimental/checkpoint.js'
 import { isInterruptResponseContent, type InterruptResponseContent } from '../types/interrupt.js'
 import { takeSnapshot as takeSnapshotInternal, loadSnapshot as loadSnapshotInternal } from './snapshot.js'
@@ -185,9 +190,10 @@ export type AgentConfig = {
    */
   model?: Model<BaseModelConfig> | ModelRouter | string
   /**
-   * Model for the auxiliary side calls the SDK makes outside the main agent loop: context
-   * summarization, memory extraction, the HITL risk classifier, LLM steering, the goal judge, and
-   * the `web_fetch` analyst. Defaults to `model`, so leaving it unset changes nothing; set it
+   * Model for the auxiliary side calls the SDK makes outside the main agent loop:
+   * conversation-manager summarization, memory extraction, the HITL risk classifier, LLM steering,
+   * the goal judge, and the `web_fetch` analyst. The context manager's summarize strategy does
+   * not use it; it resolves `this model > model`. Defaults to `model`, so leaving it unset changes nothing; set it
    * (typically to a smaller, cheaper model) to move every side call off the main model at once.
    * Each side call resolves its model as `component's own model > auxModel > model`.
    * Accepts a Model or a string representing a Bedrock model ID, like `model`; a ModelRouter is
@@ -229,6 +235,9 @@ export type AgentConfig = {
   /**
    * Conversation manager for handling message history and context overflow.
    * Defaults to SlidingWindowConversationManager with windowSize of 40.
+   *
+   * @deprecated Removed in v2.0.0. Use `contextManager` instead. See
+   * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
    */
   conversationManager?: ConversationManager
   /**
@@ -238,7 +247,7 @@ export type AgentConfig = {
    * - `"agentic"`: (Experimental) Lets the model drive context management via injected tools,
    *   with a higher truncation threshold and summarization only on overflow.
    *   This mode may change in future versions.
-   * - `ContextManagerConfig` object: Custom strategy pipeline and stash configuration.
+   * - `ContextManagerConfig` object: Custom strategy pipeline and archive configuration.
    * - `ContextManager` instance: Used as-is. An instance binds to one agent; construct one per `Agent`.
    * - `false`: Explicitly disable context management (no compression, no offloading).
    *
@@ -357,11 +366,21 @@ export type AgentConfig = {
  * When contextManager is undefined, falls back to the default SlidingWindowConversationManager.
  * When a preset, config object, instance, or false, uses NullConversationManager —
  * the ContextManager owns overflow recovery and proactive compression.
+ *
+ * A user-provided conversation manager is deprecated, so this is where the notice is raised: the
+ * parameter is the only place an explicit manager can be told apart from the internal default.
  */
 function resolveConversationManager(
   contextManager: ContextManagerStrategy | undefined,
   conversationManager: ConversationManager | undefined
 ): ConversationManager {
+  if (conversationManager) {
+    warnOnce(
+      logger,
+      'the conversationManager parameter is deprecated and is removed in v2.0.0 | use contextManager instead, ' +
+        `see ${MIGRATION_GUIDE_URL}`
+    )
+  }
   if (contextManager === undefined) {
     return conversationManager ?? new SlidingWindowConversationManager({ windowSize: 40 })
   }
@@ -400,11 +419,16 @@ const DEFAULT_AGENT_NAME = 'Strands Agent'
 /** Default identifier assigned to agents when none is provided. */
 const DEFAULT_AGENT_ID = 'agent'
 
+const refusedOutputPlaceholder = (stopReason: StopReason): string =>
+  `[This response was stopped by a safety filter (stop reason: ${stopReason}). Its partial output was removed from the conversation.]`
+
+const REFUSAL_STOP_REASONS: ReadonlySet<StopReason> = new Set<StopReason>(['contentFiltered', 'refusal'])
+
 /** Result returned by tool-execution generators, threading the AfterToolsEvent back to the main loop. */
 type ToolsExecutionResult = { message: Message; afterToolsEvent: AfterToolsEvent; toolsSkipped: boolean }
 
 /** Model reached by the middleware terminal; empty when the chain short-circuits or fails before reaching it. */
-type InvokedModelRef = { model?: Model }
+type InvokedModelRef = { model?: Model; finished?: ModelMetadataEvent | undefined }
 
 /** How a turn that ended without a tool call continues: retry with the structured output tool forced, or end. */
 type TextTurnOutcome = { retry: true } | { retry: false; stopReason: StopReason; structuredOutput?: JSONValue }
@@ -565,6 +589,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _structuredOutputSchema?: z.ZodSchema | undefined
   /** Tracer instance for creating and managing OpenTelemetry spans. */
   private _tracer: Tracer
+  private readonly _traceAttributes: Record<string, AttributeValue> | undefined
   /** Meter instance for accumulating loop metrics during invocation. */
   private _meter: Meter
   /** Interrupt state for human-in-the-loop workflows. */
@@ -726,6 +751,7 @@ export class Agent implements LocalAgent, InvokableAgent {
 
     // Initialize tracer - OTEL returns no-op tracer if not configured
     this._tracer = new Tracer(config?.traceAttributes)
+    this._traceAttributes = config?.traceAttributes
 
     // Initialize meter for local metrics accumulation
     this._meter = new Meter()
@@ -885,17 +911,45 @@ export class Agent implements LocalAgent, InvokableAgent {
       return
     }
 
-    // Initialize MCP clients and register their tools
-    await Promise.all(
-      this._mcpClients.map(async (client) => {
-        let registered = await client.listTools()
-        this._toolRegistry.add(registered)
-        // The client's own list of old names includes tools this agent skipped, so track what was registered.
+    const preMcpToolNames = new Set(this._toolRegistry.list().map((tool) => tool.name))
+    // The client's own list of old names includes tools this agent skipped, so track what was registered.
+    const registeredByClient = this._mcpClients.map(() => [] as McpTool[])
+    const initializationByClient = this._mcpClients.map(() => ({
+      pending: undefined as McpTool[] | undefined,
+      refreshVersion: 0,
+      listingVersion: 0,
+      committed: false,
+    }))
+
+    // Start every listing concurrently, but buffer refreshes until registration commits in configured client order.
+    const initialToolsByClient = await Promise.all(
+      this._mcpClients.map((client, index) => {
+        const initialization = initializationByClient[index]!
         client.onToolsChanged = (_oldTools, newTools): void => {
-          registered = this._replaceMcpTools(client, registered, newTools)
+          if (!initialization.committed) {
+            initialization.pending = newTools
+            initialization.refreshVersion += 1
+            return
+          }
+          registeredByClient[index] = this._replaceMcpTools(
+            client,
+            registeredByClient[index]!,
+            newTools,
+            this._findMcpInsertAnchor(index, registeredByClient, preMcpToolNames)
+          )
         }
+        initialization.listingVersion = initialization.refreshVersion
+        return client.listTools()
       })
     )
+    for (const [index, initialTools] of initialToolsByClient.entries()) {
+      const initialization = initializationByClient[index]!
+      const registered =
+        initialization.refreshVersion === initialization.listingVersion ? initialTools : initialization.pending!
+      this._toolRegistry.add(registered)
+      registeredByClient[index] = registered
+      initialization.committed = true
+    }
 
     // Register tools vended by the sandbox. The host default vends nothing. A tool
     // is skipped if the user already registered one with that name.
@@ -926,6 +980,26 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
+   * Finds the first registered tool that should follow an MCP client's configured slot.
+   *
+   * @param clientIndex - The client's position in the configured MCP client list
+   * @param registeredByClient - The tools currently owned by each MCP client
+   * @param preMcpToolNames - Tool names registered before MCP initialization
+   * @returns The tool to insert before, or undefined to append
+   */
+  private _findMcpInsertAnchor(
+    clientIndex: number,
+    registeredByClient: readonly McpTool[][],
+    preMcpToolNames: ReadonlySet<string>
+  ): Tool | undefined {
+    const mcpTools = new Set<Tool>(registeredByClient.flat())
+    const precedingMcpTools = new Set<Tool>(registeredByClient.slice(0, clientIndex).flat())
+    return this._toolRegistry.list().find((tool) => {
+      if (precedingMcpTools.has(tool)) return false
+      return mcpTools.has(tool) || !preMcpToolNames.has(tool.name)
+    })
+  }
+  /**
    * Swaps an MCP client's registered tools for its refreshed list. A refreshed tool that is invalid, or that takes the
    * name of a tool from another source such as `retrieve_context`, is skipped with a warning; the rest of the refresh
    * applies. A skipped tool comes back only on this client's next refresh, even if the other source drops the name first.
@@ -933,10 +1007,16 @@ export class Agent implements LocalAgent, InvokableAgent {
    * @param client - The MCP client whose tools changed
    * @param current - The tools the client has registered
    * @param refreshed - The client's refreshed tools
+   * @param insertBefore - Where to insert when the client currently has no registered tools
    * @returns The tools the client has registered afterwards
    */
-  private _replaceMcpTools(client: McpClient, current: McpTool[], refreshed: McpTool[]): McpTool[] {
-    const skipped = this._toolRegistry.swap(current, refreshed)
+  private _replaceMcpTools(
+    client: McpClient,
+    current: McpTool[],
+    refreshed: McpTool[],
+    insertBefore?: Tool
+  ): McpTool[] {
+    const skipped = this._toolRegistry.swap(current, refreshed, insertBefore)
     for (const { tool, error } of skipped) {
       logger.warn(
         `client=<${client.clientName}>, tool_name=<${tool.name}>, error=<${error.message}> | skipping refreshed mcp tool`
@@ -1674,6 +1754,90 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
+   * Runs one tool call outside a model turn the way the executor runs a model-issued one: hooks,
+   * middleware, the tool, and retry. Such a call cannot pause for a response, so `context.interrupt`
+   * answers every interrupt it raises (hook, middleware, or tool): it returns the response, or throws to
+   * refuse the call with the error's message.
+   *
+   * @param toolUse - Tool call to execute
+   * @param context - Invocation state, cancel signal, request, and interrupt handler for the call
+   * @returns The tool result
+   * @throws The error of a hook or middleware that fails, which includes an interrupt that middleware
+   *   raises and `context.interrupt` refuses
+   * @throws InterruptError if the tool registers an interrupt on the agent itself, as a child agent that
+   *   pauses does; the interrupt and the child's stored turn are removed from the agent first
+   * @internal
+   */
+  async _executeToolCall(
+    toolUse: ToolUseData,
+    context: Pick<ToolContext, 'invocationState' | 'cancelSignal' | 'invocationContext' | 'interrupt'>
+  ): Promise<ToolResultBlock> {
+    // What `context.interrupt` last threw, so a refusal that a hook swallows still cancels the call.
+    const refused: { error?: unknown } = {}
+    const interrupt: ToolContext['interrupt'] = (params) => {
+      try {
+        return context.interrupt(params)
+      } catch (error) {
+        refused.error = error
+        throw error
+      }
+    }
+    try {
+      return await this._toolExecutor.executeDirect(
+        {
+          agent: this,
+          middlewareRegistry: this._middlewareRegistry,
+          // As for background tasks: keep local trace state apart from the tool call this one runs inside.
+          tracer: new Tracer(this._traceAttributes),
+          meter: this._meter,
+          cancelSignal: context.cancelSignal,
+          hookInterrupt: interrupt,
+          toolInterrupt: interrupt,
+          middlewareInterrupt: (params) => ({ response: interrupt(params) }),
+          invocationContext: context.invocationContext,
+        },
+        toolUse,
+        context.invocationState,
+        (event) => this._invokeDirectCallHooks(event, refused)
+      )
+    } catch (error) {
+      // A tool can register interrupts on the agent itself, as a child agent that pauses does; nothing
+      // resumes them from here.
+      if (error instanceof InterruptError) {
+        for (const pending of error.interrupts) {
+          delete this._interruptState.interrupts[pending.id]
+        }
+        discardInterruptedTurn(this._interruptState, toolUse.toolUseId)
+      }
+      throw error
+    }
+  }
+
+  /** Invokes the hooks of one event of a direct tool call; a refused interrupt cancels the call. */
+  private async _invokeDirectCallHooks(event: AgentStreamEvent, refused: { error?: unknown }): Promise<void> {
+    // The tool's own stream events stay inside the call, so hooks do not see them either.
+    if (!(event instanceof HookableEvent) || event instanceof ToolStreamUpdateEvent) {
+      return
+    }
+    if (!(event instanceof BeforeToolCallEvent)) {
+      await this._hooksRegistry.invokeCallbacks(event)
+      return
+    }
+    refused.error = undefined
+    try {
+      await this._hooksRegistry.invokeCallbacks(event)
+    } catch (error) {
+      if (refused.error === undefined || error !== refused.error) {
+        throw error
+      }
+    }
+    // Applied here rather than by the throw alone, which a hook's error handling may swallow.
+    if (refused.error !== undefined) {
+      event.cancel = normalizeError(refused.error).message
+    }
+  }
+
+  /**
    * Invokes hook callbacks and printer for a stream event.
    *
    * @param event - The event to process
@@ -1769,10 +1933,12 @@ export class Agent implements LocalAgent, InvokableAgent {
     const agentSpan = this._tracer.startAgentSpan(agentSpanOptions)
 
     let caughtError: Error | undefined
+    let structuredOutputRegistered = false
     try {
       // Register structured output tool if schema provided
       if (structuredOutputTool) {
         this._toolRegistry.add(structuredOutputTool)
+        structuredOutputRegistered = true
       }
 
       // Main agent loop - continues until model stops without requesting tools
@@ -1875,7 +2041,7 @@ export class Agent implements LocalAgent, InvokableAgent {
               }
 
               // End of turn, carrying any structured output the retry returned as text.
-              yield this._appendMessage(modelResult.message, invocationState, invocationContext)
+              yield this._appendMessage(this._withoutRefusedOutput(modelResult), invocationState, invocationContext)
               result = new AgentResult({
                 invocationContext,
                 stopReason: textTurn.stopReason,
@@ -2152,7 +2318,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       })
 
       // Cleanup structured output tool
-      if (structuredOutputTool) {
+      if (structuredOutputRegistered) {
         this._toolRegistry.remove(STRUCTURED_OUTPUT_TOOL_NAME)
       }
     }
@@ -2368,6 +2534,11 @@ export class Agent implements LocalAgent, InvokableAgent {
         throw new TypeError('Input prompt is blank. Provide non-blank text or at least one non-text content block.')
       }
     }
+    for (const message of messages) {
+      if (message.role === 'user' && message.content.some((block) => block.type === 'toolUseBlock')) {
+        throw new TypeError("User messages cannot contain 'toolUse' content blocks.")
+      }
+    }
     return messages
   }
 
@@ -2531,6 +2702,7 @@ export class Agent implements LocalAgent, InvokableAgent {
         const model = invokedModelRef.model ?? selectedModel
 
         this._meter.updateCycle(result.metadata)
+        invokedModelRef.finished = undefined
 
         yield new ModelMessageEvent({
           invocationContext,
@@ -2541,7 +2713,7 @@ export class Agent implements LocalAgent, InvokableAgent {
         })
 
         if (result.redaction?.userMessage) {
-          this._redactLastUserMessage(result.redaction.userMessage)
+          await this._redactLastUserMessage(result.redaction.userMessage)
         }
 
         const stopData: ModelStopData = {
@@ -2567,6 +2739,8 @@ export class Agent implements LocalAgent, InvokableAgent {
 
         return result
       } catch (error) {
+        // A call that finished before something above the terminal threw is metered here.
+        this._meter.updateCycle(invokedModelRef.finished)
         const routedModel = this._modelRouter?.getRoutedModel(this, invocationState) ?? selectedModel
         // A failure before the terminal ran (e.g. in input middleware) is attributed to the routed model.
         const failedModel = invokedModelRef.model ?? routedModel
@@ -2613,7 +2787,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    *
    * @param invocationState - Per-invocation state shared across hooks and tools
    * @param selectedModel - Model the chain starts with; middleware may replace it
-   * @param invokedModelRef - Slot filled with the model the terminal actually invoked
+   * @param invokedModelRef - Slot filled with the model the terminal actually invoked and its finished call's metadata
    * @param toolChoice - Optional tool choice to force specific tool usage
    * @param projectedInputTokens - Estimated input token count for this call
    * @param structuredOutputSchema - Schema the call must produce, passed on the structured output retry
@@ -2686,12 +2860,13 @@ export class Agent implements LocalAgent, InvokableAgent {
             ctx.invocationState,
             invocationContext
           )
-          let iterResult = await gen.next()
+          let iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
           while (!iterResult.done) {
             yield iterResult.value
-            iterResult = await gen.next()
+            iterResult = await self._tracer.withSpanContext(modelSpan, () => gen.next())
           }
 
+          invokedModelRef.finished = iterResult.value.metadata
           const usage = iterResult.value.metadata?.usage
           const metrics = iterResult.value.metadata?.metrics
           self._tracer.endModelInvokeSpan(modelSpan, {
@@ -2754,13 +2929,18 @@ export class Agent implements LocalAgent, InvokableAgent {
     messages = fillEmptyAssistantMessages(normalizeToolUseNames(messages))
     const proxy = new ModelProxy(model, this)
     const streamGenerator = proxy.streamAggregated(messages, streamOptions, invocationContext)
+    let streamedMetadata: ModelMetadataEvent | undefined
     try {
       let result = await streamGenerator.next()
 
       while (!result.done) {
-        this._throwIfCancelled()
-
         const event = result.value
+        // Captured before the cancel check: the proxy counts this usage once the cancel error is thrown into it below.
+        if (isModelStreamEvent(event) && event.type === 'modelMetadataEvent') {
+          streamedMetadata = event
+        }
+
+        this._throwIfCancelled()
 
         if (isModelStreamEvent(event)) {
           // ModelStreamEvent: wrap in ModelStreamUpdateEvent
@@ -2775,6 +2955,11 @@ export class Agent implements LocalAgent, InvokableAgent {
       // result.done is true, result.value contains the return value
       return result.value
     } catch (error) {
+      // An error thrown here at a `yield` (a cancellation or a hook's) reaches the proxy, which counts the usage
+      // already reported and closes the model stream; a proxy that threw is already done, so this just rejects.
+      await streamGenerator.throw(error).catch(() => {})
+      // The provider already spent the usage a failed call reported; the agent loop sees no result to meter.
+      this._meter.updateCycle(streamedMetadata)
       // Provider transports typically surface cancellation as AbortError.
       // Preserve the Agent cancellation contract when the shared signal fired.
       this._throwIfCancelled()
@@ -2897,8 +3082,19 @@ export class Agent implements LocalAgent, InvokableAgent {
     )
   }
 
+  // A refused response must not be replayed: the partial output re-triggers the classifier on
+  // every later turn. Keep a placeholder so the history still alternates user and assistant.
+  private _withoutRefusedOutput(modelResult: { message: Message; stopReason: StopReason }): Message {
+    if (!REFUSAL_STOP_REASONS.has(modelResult.stopReason)) return modelResult.message
+    return new Message({
+      role: 'assistant',
+      content: [new TextBlock(refusedOutputPlaceholder(modelResult.stopReason))],
+      trackingId: modelResult.message.trackingId,
+    })
+  }
+
   /**
-   * Redacts the last user message in the conversation history.
+   * Redacts the last user message in the conversation history and the context-manager archive.
    * Called when guardrails block user input and redaction is enabled.
    *
    * Follows the redaction strategy:
@@ -2909,7 +3105,7 @@ export class Agent implements LocalAgent, InvokableAgent {
    *
    * @param redactMessage - The redaction message to replace the content with
    */
-  private _redactLastUserMessage(redactMessage: string): void {
+  private async _redactLastUserMessage(redactMessage: string): Promise<void> {
     // Session managers and hooks may append non-user messages after the user turn.
     let lastUserIndex = this.messages.length - 1
     while (lastUserIndex >= 0 && this.messages[lastUserIndex]!.role !== 'user') {
@@ -2920,6 +3116,8 @@ export class Agent implements LocalAgent, InvokableAgent {
       return
     }
     const lastUserMessage = this.messages[lastUserIndex]!
+    const archive = this.contextManager?.archive
+    const ownerIds = archive?.ownerIdsOf(lastUserMessage) ?? []
 
     // Collect only tool result blocks with redacted content
     const redactedContent: ContentBlock[] = []
@@ -2941,12 +3139,14 @@ export class Agent implements LocalAgent, InvokableAgent {
       redactedContent.push(new TextBlock(redactMessage))
     }
 
-    this.messages[lastUserIndex] = new Message({
+    const redactedMessage = new Message({
       role: 'user',
       content: redactedContent,
       // Redaction rewrites content but it's the same logical message, so keep its tracking id.
       trackingId: lastUserMessage.trackingId,
     })
+    this.messages[lastUserIndex] = redactedMessage
+    await archive?.redactMessage(redactedMessage, ownerIds)
   }
 
   /**

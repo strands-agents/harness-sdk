@@ -437,6 +437,56 @@ async def test_stream_basic() -> None:
         assert "usage" in metadata_chunks[0]["metadata"]
 
 
+@pytest.mark.parametrize(
+    ("arguments", "finish_reason", "expected_stop_reason"),
+    [
+        ('{"path": "notes.md", "content": "Lorem ipsum dol', "length", "max_tokens"),
+        ('{"path": "notes.md"}', "tool_calls", "tool_use"),
+        ('{"path": "notes.md"}', "stop", "tool_use"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_tool_call_stop_reason(arguments, finish_reason, expected_stop_reason) -> None:
+    """A tool call cut off by max_tokens reports max_tokens, not tool_use."""
+    model = LlamaCppModel()
+
+    events = [
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "write_file", "arguments": ""},
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+        {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": arguments}}]}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+    ]
+
+    async def mock_aiter_lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+        yield "data: [DONE]"
+
+    mock_response = AsyncMock()
+    mock_response.aiter_lines = mock_aiter_lines
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(model.client, "post", return_value=mock_response):
+        chunks = [chunk async for chunk in model.stream([{"role": "user", "content": [{"text": "save my notes"}]}])]
+
+    assert [c["messageStop"] for c in chunks if "messageStop" in c] == [{"stopReason": expected_stop_reason}]
+
+
 @pytest.mark.asyncio
 async def test_stream_surfaces_cache_read_tokens() -> None:
     """A reused KV prefix is surfaced as cacheReadInputTokens, like the other cache-aware providers.
@@ -654,6 +704,64 @@ async def test_stream_with_server_overload_error() -> None:
 
 
 @pytest.mark.asyncio
+async def test_stream_with_rate_limit_error() -> None:
+    """A 429 must surface as ModelThrottledException, as stream() documents.
+
+    httpx raises HTTPStatusError for every non-2xx, and the ``except
+    httpx.HTTPStatusError`` clause runs before the generic handler below it, so a
+    429 used to fall through that clause's bare ``raise``.
+    """
+    model = LlamaCppModel()
+
+    error_response = httpx.Response(
+        status_code=429,
+        text='{"error": "rate limit reached"}',
+        request=httpx.Request("POST", "http://test.com"),
+    )
+    error = httpx.HTTPStatusError(
+        "Too Many Requests",
+        request=error_response.request,
+        response=error_response,
+    )
+
+    with patch.object(model.client, "post", side_effect=error):
+        messages = [{"role": "user", "content": [{"text": "Test"}]}]
+
+        with pytest.raises(ModelThrottledException) as exc_info:
+            async for _ in model.stream(messages):
+                pass
+
+        assert "rate limiting requests" in str(exc_info.value)
+        assert isinstance(exc_info.value.__cause__, httpx.HTTPStatusError)
+
+
+@pytest.mark.asyncio
+async def test_stream_with_other_client_error_still_raises_status_error() -> None:
+    """Control: an unmapped status must not become ModelThrottledException."""
+    model = LlamaCppModel()
+
+    error_response = httpx.Response(
+        status_code=401,
+        text="unauthorized",
+        request=httpx.Request("POST", "http://test.com"),
+    )
+    error = httpx.HTTPStatusError(
+        "Unauthorized",
+        request=error_response.request,
+        response=error_response,
+    )
+
+    with patch.object(model.client, "post", side_effect=error):
+        messages = [{"role": "user", "content": [{"text": "Test"}]}]
+
+        with pytest.raises(httpx.HTTPStatusError) as exc_info:
+            async for _ in model.stream(messages):
+                pass
+
+        assert exc_info.value.response.status_code == 401
+
+
+@pytest.mark.asyncio
 async def test_structured_output_with_json_schema() -> None:
     """Test structured output using JSON schema."""
 
@@ -859,6 +967,30 @@ def test_format_messages_with_image() -> None:
     assert "image_url" in result[0]["content"][1]
     assert "url" in result[0]["content"][1]["image_url"]
     assert result[0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
+
+
+@pytest.mark.parametrize(
+    ("image", "exp_detail"),
+    [
+        ({"format": "png", "source": {"bytes": b"image"}}, "auto"),
+        ({"format": "png", "source": {"bytes": b"image"}, "detail": "low"}, "low"),
+        ({"format": "png", "source": {"bytes": b"image"}, "detail": None}, "auto"),
+    ],
+    ids=["detail_unset", "detail_set", "detail_null"],
+)
+def test_format_message_content_image_detail(image, exp_detail) -> None:
+    model = LlamaCppModel()
+
+    tru_content = model._format_message_content({"image": image})
+    exp_content = {
+        "image_url": {
+            "detail": exp_detail,
+            "format": "image/png",
+            "url": "data:image/png;base64,aW1hZ2U=",
+        },
+        "type": "image_url",
+    }
+    assert tru_content == exp_content
 
 
 def test_format_messages_with_mixed_content() -> None:
@@ -1143,3 +1275,25 @@ def test_format_request_logs_skipped_blocks_once_per_request(caplog):
     messages_logged = [record.getMessage() for record in caplog.records]
     assert len(messages_logged) == 1
     assert "count=<3> | Location sources are not supported by llama.cpp" in messages_logged[0]
+
+
+def test_format_request_skips_reasoning_content() -> None:
+    """Test that reasoningContent blocks from other providers are silently skipped."""
+    model = LlamaCppModel()
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"text": "Hello"},
+                {"reasoningContent": {"reasoningText": {"text": "Let me think...", "signature": "sig"}}},
+            ],
+        },
+    ]
+
+    # Should not raise — reasoningContent is silently dropped
+    request = model._format_request(messages)
+    # Only the text block should appear in the formatted request
+    user_messages = [m for m in request["messages"] if m["role"] == "user"]
+    assert len(user_messages) == 1
+    assert user_messages[0]["content"] == [{"type": "text", "text": "Hello"}]
