@@ -20,15 +20,20 @@ Example:
 
 import json
 import logging
+import os
 import re
+import shlex
 import threading
 import time
+import uuid
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Protocol, runtime_checkable
 
 import boto3
 from botocore.config import Config as BotocoreConfig
 from botocore.exceptions import ClientError
+
+from ...types.exceptions import StorageError
 
 if TYPE_CHECKING:
     from ...sandbox.base import Sandbox
@@ -109,7 +114,9 @@ class FileStorage:
 
     Files are written to the configured artifact directory with unique names.
     File extensions are derived from the content type. A ``.metadata.json``
-    sidecar file tracks content types so they survive process restarts.
+    sidecar file tracks content types so they survive process restarts. If the
+    sidecar is a symbolic link, it is refused with ``StorageError`` (in a sandbox,
+    only when the sandbox can run ``test -L``).
 
     When constructed without a ``sandbox``, writes go to the host filesystem.
     When used by :class:`ContextOffloader`, the plugin binds a per-agent copy to
@@ -228,6 +235,7 @@ class FileStorage:
                 filename = f"{timestamp_ms}_{self._counter}_{sanitized_key}{ext}"
                 self._content_types[filename] = content_type
             # Persist the content-type sidecar, then the artifact itself.
+            await self._refuse_sandbox_metadata_link()
             await self._sandbox.write_text(self._artifact_path(self._METADATA_FILE), json.dumps(self._content_types))
             file_path = self._artifact_path(filename)
             await self._sandbox.write_file(file_path, content)
@@ -313,6 +321,7 @@ class FileStorage:
         if self._metadata_loaded:
             return
         assert self._sandbox is not None
+        await self._refuse_sandbox_metadata_link()
         try:
             raw = await self._sandbox.read_text(self._artifact_path(self._METADATA_FILE))
             loaded = json.loads(raw)
@@ -321,9 +330,27 @@ class FileStorage:
             self._content_types = {}
         self._metadata_loaded = True
 
+    async def _refuse_sandbox_metadata_link(self) -> None:
+        """Raise if the sidecar is a symbolic link inside the sandbox (POSIX ``test -L``; skipped if it can't run)."""
+        assert self._sandbox is not None
+        path = self._artifact_path(self._METADATA_FILE)
+        try:
+            result = await self._sandbox.execute(f"test -L {shlex.quote(path)}")
+        except Exception:
+            return
+        if result.exit_code == 0:
+            raise StorageError(f"Refusing to use {path} because it is a symbolic link")
+
+    def _refuse_metadata_link(self) -> Path:
+        """Return the host sidecar path, raising if it is a symbolic link."""
+        metadata_path = self._artifact_dir / self._METADATA_FILE
+        if metadata_path.is_symlink():
+            raise StorageError(f"Refusing to use {metadata_path} because it is a symbolic link")
+        return metadata_path
+
     def _load_metadata(self) -> dict[str, str]:
         """Load content type metadata from the sidecar file (host filesystem)."""
-        metadata_path = self._artifact_dir / self._METADATA_FILE
+        metadata_path = self._refuse_metadata_link()
         if metadata_path.is_file():
             try:
                 result: dict[str, str] = json.loads(metadata_path.read_text(encoding="utf-8"))
@@ -334,8 +361,15 @@ class FileStorage:
 
     def _save_metadata(self) -> None:
         """Save content type metadata to the sidecar file (host filesystem)."""
-        metadata_path = self._artifact_dir / self._METADATA_FILE
-        metadata_path.write_text(json.dumps(self._content_types), encoding="utf-8")
+        metadata_path = self._refuse_metadata_link()
+        # Rename over the sidecar so a link swapped in after the check is replaced, not followed.
+        tmp_path = metadata_path.with_name(f"{self._METADATA_FILE}.{uuid.uuid4().hex}.tmp")
+        try:
+            tmp_path.write_text(json.dumps(self._content_types), encoding="utf-8")
+            os.replace(tmp_path, metadata_path)
+        except BaseException:
+            tmp_path.unlink(missing_ok=True)
+            raise
 
 
 class InMemoryStorage:
