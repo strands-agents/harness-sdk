@@ -18,6 +18,41 @@ import { validateAbsolutePath } from '../paths.js'
 export const DEFAULT_EDIT_DESCRIPTION =
   'Replace an exact string in a text file. `old_str` must appear in the file exactly once. Files must use absolute paths.'
 
+// The model writes LF and cannot see a file's CRLF, so any line break matches either.
+const LINE_BREAK = /\r?\n/g
+
+/**
+ * Return the ending of the line containing `index`, or of the last line break before it.
+ */
+function lineEndingAt(content: string, index: number): string {
+  let newline = content.indexOf('\n', index)
+  if (newline === -1) newline = content.lastIndexOf('\n')
+  return newline > 0 && content[newline - 1] === '\r' ? '\r\n' : '\n'
+}
+
+/**
+ * Return the `[start, end)` spans where `oldStr` appears in `content`, left to right and without
+ * overlap, with each line break in `oldStr` matching LF or CRLF. Walks the lines with `startsWith`
+ * instead of building a `RegExp`, which V8 rejects for a long `oldStr`.
+ */
+function findMatches(content: string, oldStr: string): Array<[number, number]> {
+  const [first = '', ...rest] = oldStr.split(LINE_BREAK)
+  const matches: Array<[number, number]> = []
+  let start = content.indexOf(first)
+  while (start !== -1) {
+    let end = start + first.length
+    for (const line of rest) {
+      const next = content.startsWith('\r\n', end) ? end + 2 : content[end] === '\n' ? end + 1 : -1
+      end = next !== -1 && content.startsWith(line, next) ? next + line.length : -1
+      if (end === -1) break
+    }
+    if (end !== -1) matches.push([start, end])
+    // An empty first line (old_str starts with a line break) is found at every index, even past the end.
+    start = start < content.length ? content.indexOf(first, end !== -1 ? end : start + 1) : -1
+  }
+  return matches
+}
+
 const editInputSchema = z.object({
   path: z.string().describe('Absolute path to the file.'),
   old_str: z.string().describe('Exact text to find. Must be unique within the file.'),
@@ -68,14 +103,14 @@ export function makeEdit(
       const sandbox = boundSandbox ?? context!.agent.sandbox
 
       const content = await sandbox.readText(input.path)
-      const occurrences = content.split(input.old_str).length - 1
-      if (occurrences === 0) throw new Error(`old_str did not appear verbatim in ${input.path}.`)
-      if (occurrences > 1) throw new Error(`old_str appears ${occurrences} times in ${input.path}; make it unique.`)
-      // Function replacer so `$&`-style patterns in new_str are inserted literally.
-      await sandbox.writeText(
-        input.path,
-        content.replace(input.old_str, () => input.new_str)
-      )
+      const matches = findMatches(content, input.old_str)
+      const match = matches[0]
+      if (!match) throw new Error(`old_str did not appear verbatim in ${input.path}.`)
+      if (matches.length > 1)
+        throw new Error(`old_str appears ${matches.length} times in ${input.path}; make it unique.`)
+      const [start, end] = match
+      const replacement = input.new_str.replace(LINE_BREAK, lineEndingAt(content, start))
+      await sandbox.writeText(input.path, content.slice(0, start) + replacement + content.slice(end))
       return `Edited ${input.path}.`
     },
   })

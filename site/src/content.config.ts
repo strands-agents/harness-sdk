@@ -1,28 +1,114 @@
+import { fileURLToPath } from 'node:url'
+
 import { defineCollection, type SchemaContext } from 'astro:content'
 import { z } from 'astro/zod'
 import { docsSchema } from '@astrojs/starlight/schema'
 import { glob, file } from 'astro/loaders'
+import fastGlob from 'fast-glob'
 import { pathToDocsSlug } from './util/links'
 import { TagSchema } from './config/tags'
 import { SDK_META, hasLanguageStreams, type Sdk } from './config/changelog'
+import { DEFAULT_DOC_LANGUAGES, SDK_LANGUAGES, normalizeSdkLanguage, normalizeSdkLanguages } from './config/languages'
 
-export const ALL_SDK_LANGUAGES = ['python', 'typescript'] as const
+export const ALL_SDK_LANGUAGES = SDK_LANGUAGES
+
+function optionalGlob(options: Parameters<typeof glob>[0]) {
+  const loader = glob(options)
+  return {
+    ...loader,
+    async load(context: Parameters<typeof loader.load>[0]) {
+      const base = options.base ? new URL(options.base, context.config.root) : context.config.root
+      const basePath = fileURLToPath(base)
+      const files = await fastGlob(options.pattern, { cwd: basePath, onlyFiles: true })
+      if (files.length > 0) return loader.load(context)
+
+      context.store.clear()
+      context.watcher?.add(basePath)
+    },
+  }
+}
+
+const docsLanguageSchema = z.string().superRefine((value, ctx) => {
+  if (!normalizeSdkLanguage(value)) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      message: `unknown SDK language "${value}"`,
+    })
+  }
+})
 
 export const docsLanguagesSchema = z
-  .union([z.string(), z.array(z.string())])
+  .union([docsLanguageSchema, z.array(docsLanguageSchema).min(1)])
   .optional()
-  .superRefine((val, ctx) => {
-    if (!val) return
-    const langs = Array.isArray(val) ? val.map((l) => l.toLowerCase()) : [val.toLowerCase()]
-    if (ALL_SDK_LANGUAGES.every((l) => langs.includes(l))) {
+  .superRefine((value, ctx) => {
+    if (!Array.isArray(value)) return
+    const normalized = value.map(normalizeSdkLanguage).filter(Boolean)
+    if (new Set(normalized).size !== normalized.length) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
-        message:
-          'languages must not list all supported SDKs (python and typescript) — ' +
-          'omit the field entirely when a feature is available in all languages',
+        message: 'languages must not contain duplicates',
+      })
+    }
+    if (
+      normalized.length === DEFAULT_DOC_LANGUAGES.length &&
+      DEFAULT_DOC_LANGUAGES.every((language) => normalized.includes(language))
+    ) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'omit languages when the page documents every default SDK language',
       })
     }
   })
+
+export const docsUnsupportedLanguagesSchema = z
+  .union([docsLanguageSchema, z.array(docsLanguageSchema).min(1)])
+  .optional()
+  .superRefine((value, ctx) => {
+    if (!Array.isArray(value)) return
+    const normalized = value.map(normalizeSdkLanguage).filter(Boolean)
+    if (new Set(normalized).size !== normalized.length) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        message: 'unsupportedLanguages must not contain duplicates',
+      })
+    }
+  })
+
+function validateDocsLanguageSupport(
+  data: {
+    languages?: string | string[] | undefined
+    unsupportedLanguages?: string | string[] | undefined
+  },
+  ctx: z.RefinementCtx
+) {
+  const unsupported = normalizeSdkLanguages(data.unsupportedLanguages ?? [])
+  const documented = normalizeSdkLanguages(
+    data.languages ?? DEFAULT_DOC_LANGUAGES.filter((language) => !unsupported.includes(language))
+  )
+  if (unsupported.length === SDK_LANGUAGES.length) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ['unsupportedLanguages'],
+      message: 'a documentation page must support at least one SDK language',
+    })
+  }
+  for (const language of unsupported) {
+    if (documented.includes(language)) {
+      ctx.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['unsupportedLanguages'],
+        message: `${language} cannot be both documented and unsupported`,
+      })
+    }
+  }
+}
+
+export const docsLanguageSupportSchema = z
+  .object({
+    languages: docsLanguagesSchema,
+    unsupportedLanguages: docsUnsupportedLanguagesSchema,
+  })
+  .superRefine(validateDocsLanguageSupport)
 
 const authorSchema = z.object({
   name: z.string(),
@@ -47,6 +133,17 @@ export const sourceLinkSchema = z.object({
 })
 export type SourceLink = z.infer<typeof sourceLinkSchema>
 
+export const externalDocsSchema = z.object({
+  product: z.string(),
+  productId: z.string(),
+  status: z.enum(['preview', 'stable']),
+  repository: z.string().url().startsWith('https://github.com/'),
+  ref: z.string(),
+  revision: z.string().regex(/^[0-9a-f]{40}$/),
+  source: z.string(),
+})
+export type ExternalDocsProvenance = z.infer<typeof externalDocsSchema>
+
 export const changelogEntrySchema = z.object({
   type: z.enum(['feat', 'fix', 'breaking', 'chore', 'docs', 'perf', 'refactor', 'test', 'other']),
   breaking: z.boolean().default(false),
@@ -64,7 +161,7 @@ export type ChangelogEntry = z.infer<typeof changelogEntrySchema>
 export const changelogFrontmatterSchema = z
   .object({
     sdk: z.enum(Object.keys(SDK_META) as [Sdk, ...Sdk[]]),
-    language: z.enum(['python', 'typescript']).optional(),
+    language: z.enum(SDK_LANGUAGES).optional(),
     version: z.string(),
     tag: z.string(),
     date: z.coerce.date(),
@@ -76,13 +173,13 @@ export const changelogFrontmatterSchema = z
   })
   // Tie `language` to `sdk` so bad data can't create bogus streams/routes:
   // per-language products (sdk, harness) require it; single-stream products
-  // (evals, cli, box) omit the field entirely.
+  // (evals, cli, box, shell) omit the field entirely.
   .superRefine((d, ctx) => {
     if (hasLanguageStreams(d.sdk) && d.language === undefined) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['language'],
-        message: `${d.sdk} releases require a language (python or typescript)`,
+        message: `${d.sdk} releases require a language (${SDK_LANGUAGES.join(', ')})`,
       })
     }
     if (!hasLanguageStreams(d.sdk) && d.language !== undefined) {
@@ -99,13 +196,13 @@ export type ChangelogFrontmatter = z.infer<typeof changelogFrontmatterSchema>
 // integration (documented by a vendor dev-guide, no Strands-specific
 // installable package) as covering that language, so it still participates
 // in the language facet. The registry link derives from the package name at
-// build time (see toCardModel in util/catalog.ts), so entries never declare
+// build time (see toPublicModel in util/catalog.ts), so entries never declare
 // registry URLs. `.strict()` makes a submitted `registry:` (or any other
 // stray key) fail the build with a clear error instead of being silently
 // ignored.
 const catalogLanguageSchema = z
   .object({
-    // Package name as published on the registry (PyPI or npm)
+    // Package name as published on the registry (PyPI, npm, or crates.io)
     package: z.string().optional(),
   })
   .strict()
@@ -119,6 +216,7 @@ export const catalogEntrySchema = z
     // import from components without tangling content config into the UI).
     integrationType: z.enum([
       'model-provider',
+      'decision-model',
       'tool',
       'session-manager',
       'memory-store',
@@ -138,6 +236,7 @@ export const catalogEntrySchema = z
       .object({
         python: catalogLanguageSchema.optional(),
         typescript: catalogLanguageSchema.optional(),
+        rust: catalogLanguageSchema.optional(),
       })
       .strict(),
     // The single self-declared link: the maintainer shown on the card derives
@@ -167,11 +266,11 @@ export const catalogEntrySchema = z
   // clear error instead of being silently dropped.
   .strict()
   .superRefine((d, ctx) => {
-    if (!d.languages.python && !d.languages.typescript) {
+    if (!d.languages.python && !d.languages.typescript && !d.languages.rust) {
       ctx.addIssue({
         code: z.ZodIssueCode.custom,
         path: ['languages'],
-        message: 'at least one language block (python or typescript) is required',
+        message: 'at least one language block (python, typescript, or rust) is required',
       })
     }
   })
@@ -248,8 +347,15 @@ export type LearnEvent = z.infer<typeof eventSchema>
 export const announcementSchema = z
   .object({
     title: z.string(),
-    href: z.string(),
+    // Required unless `links` is set.
+    href: z.string().optional(),
     linkText: z.string().default('Learn more'),
+    // Several links shown one at a time (e.g. two launches on one day). Shown instead of title and
+    // linkText; title becomes the accessible label for the group.
+    links: z
+      .array(z.object({ title: z.string(), href: z.string() }))
+      .min(2)
+      .optional(),
     // Shown for ANNOUNCEMENT_DAYS from this date; bump it when the content is updated.
     date: eventDate,
     // Last day shown, overriding the ANNOUNCEMENT_DAYS window.
@@ -259,7 +365,49 @@ export const announcementSchema = z
     message: 'expires must not be before date',
     path: ['expires'],
   })
+  .refine((a) => a.href !== undefined || a.links !== undefined, {
+    message: 'href is required unless links is set',
+    path: ['href'],
+  })
 export type Announcement = z.infer<typeof announcementSchema>
+
+const sampleGuideSchema = z
+  .object({
+    catalogMode: z.enum(['legacy', 'curated']),
+    title: z.string(),
+    description: z.string(),
+    slug: z.string(),
+    language: z.enum(DEFAULT_DOC_LANGUAGES),
+    category: z.string(),
+    categoryLabel: z.string(),
+    collection: z
+      .object({
+        id: z.string(),
+        label: z.string(),
+        description: z.string().optional(),
+        order: z.number().int().nonnegative(),
+      })
+      .optional(),
+    docs: z.array(
+      z.object({
+        label: z.string(),
+        url: z.string().url().startsWith('https://', 'documentation links must use https'),
+      })
+    ),
+    family: z.string().optional(),
+    sourceUrl: z.string().url(),
+    order: z.number().int().nonnegative(),
+  })
+  .strict()
+  .superRefine((guide, context) => {
+    if (!guide.slug.startsWith(`${guide.language}/`)) {
+      context.addIssue({
+        code: z.ZodIssueCode.custom,
+        path: ['slug'],
+        message: `slug must begin with the guide language "${guide.language}/"`,
+      })
+    }
+  })
 
 export const collections = {
   authors: defineCollection({
@@ -317,11 +465,18 @@ export const collections = {
     schema: eventSchema,
   }),
   announcements: defineCollection({
-    loader: glob({
+    loader: optionalGlob({
       base: 'src/content/announcements',
       pattern: '**/*.{yml,yaml}',
     }),
     schema: announcementSchema,
+  }),
+  sampleGuides: defineCollection({
+    loader: glob({
+      base: '.build/samples/pages',
+      pattern: '**/*.md',
+    }),
+    schema: sampleGuideSchema,
   }),
   docs: defineCollection({
     loader: glob({
@@ -332,53 +487,60 @@ export const collections = {
       pattern: [
         '404.mdx',
 
-        'docs/user-guide/**/*.mdx',
+        'docs/user-guide/**/*.{md,mdx}',
         'docs/learning/**/*.mdx',
         'docs/integrations/**/*.mdx',
         'docs/contribute/**/*.mdx',
         'docs/examples/**/[!index]*.mdx',
-        'docs/labs/**/*.mdx',
+        'docs/labs/**/*.{md,mdx}',
         'docs/api/python/**/*.mdx',
         'docs/api/typescript/**/*.(md|mdx)',
+        'docs/api/rust/**/*.mdx',
       ],
       generateId: generateDocsId,
     }),
     schema: docsSchema({
       // We have certain flags/behavior based on the following properties; see CMS-README.md for more info
-      extend: z.object({
-        languages: docsLanguagesSchema,
-        community: z.boolean().default(false),
-        experimental: z.boolean().default(false),
-        // Drives the derived "New" sidebar badge for NEW_BADGE_DAYS after this
-        // date (see route-middleware.ts). Never hand-write a literal New badge.
-        addedDate: z.coerce.date().optional(),
-        // Category for TypeScript API docs (classes, interfaces, type-aliases, functions)
-        category: z.string().optional(),
-        // Integration type for filtering (e.g., 'model-provider' for model providers)
-        integrationType: z
-          .enum([
-            'model-provider',
-            'tool',
-            'session-manager',
-            'memory-store',
-            'storage',
-            'integration',
-            'plugin',
-            'observability',
-            'agent-extension',
-            'intervention',
-          ])
-          .optional(),
-        // Short description for catalog listings
-        description: z.string().optional(),
-        // Array of slugs that should redirect to this page (e.g., old URLs)
-        redirectFrom: z.array(z.string()).optional(),
-        // Tags from src/config/tags.yml — drive the build-time "Related pages" block
-        tags: z.array(TagSchema).default([]),
-        // Pointers to the SDK implementation behind this page. Rendered as an
-        // "Implementation" section on headless surfaces only (index.md, llms-full.txt).
-        sourceLinks: z.array(sourceLinkSchema).optional(),
-      }),
+      extend: z
+        .object({
+          languages: docsLanguagesSchema,
+          unsupportedLanguages: docsUnsupportedLanguagesSchema,
+          community: z.boolean().default(false),
+          experimental: z.boolean().default(false),
+          // Drives the derived "New" sidebar badge for NEW_BADGE_DAYS after this
+          // date (see route-middleware.ts). Never hand-write a literal New badge.
+          addedDate: z.coerce.date().optional(),
+          // Category for TypeScript API docs (classes, interfaces, type-aliases, functions)
+          category: z.string().optional(),
+          // Integration type for filtering (e.g., 'model-provider' for model providers)
+          integrationType: z
+            .enum([
+              'model-provider',
+              'decision-model',
+              'tool',
+              'session-manager',
+              'memory-store',
+              'storage',
+              'integration',
+              'plugin',
+              'observability',
+              'agent-extension',
+              'intervention',
+            ])
+            .optional(),
+          // Short description for catalog listings
+          description: z.string().optional(),
+          // Array of slugs that should redirect to this page (e.g., old URLs)
+          redirectFrom: z.array(z.string()).optional(),
+          // Tags from src/config/tags.yml — drive the build-time "Related pages" block
+          tags: z.array(TagSchema).default([]),
+          // Pointers to the SDK implementation behind this page. Rendered as an
+          // "Implementation" section on headless surfaces only (index.md, llms-full.txt).
+          sourceLinks: z.array(sourceLinkSchema).optional(),
+          // Provenance for generated pages imported from another repository.
+          externalDocs: externalDocsSchema.optional(),
+        })
+        .superRefine(validateDocsLanguageSupport),
     }),
   }),
 }

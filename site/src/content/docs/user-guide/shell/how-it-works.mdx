@@ -1,4 +1,5 @@
 ---
+unsupportedLanguages: Rust
 title: How it works
 description: Why Strands Shell isolates at the process instead of the kernel, how the Kernel boundary and shell engine fit together, and where that tradeoff holds.
 sidebar:
@@ -27,7 +28,7 @@ millisecond.
 | Isolation | Container namespace | MicroVM | In-process VFS |
 | Network | iptables or sidecar | Platform policy | URL allowlist plus SSRF guard |
 | Secrets | Environment variables the agent can read | Platform-specific | Injected per request, agent doesn't see them |
-| Setup | Docker daemon | API key plus network | `pip install strands-shell` |
+| Setup | Docker daemon | API key plus network | Package install |
 | Platforms | Linux | Cloud only | macOS, Linux, WASM |
 
 This is a different tradeoff, not a strictly better one. A container isolates at the
@@ -52,8 +53,8 @@ address ranges by default; credentials are injected per request and stripped bef
 agent can read them.
 
 Strands Shell is written in Rust and compiles from one source to native bindings for
-Python (via PyO3) and Node.js (via napi-rs), plus a WASM target. All three surfaces
-expose the same functionality.
+Python (via PyO3) and Node.js (via napi-rs), plus a WASM target. The native bindings
+wrap the same core. WASM uses the same engine with a smaller host surface.
 
 ## What it is, and what it is not
 
