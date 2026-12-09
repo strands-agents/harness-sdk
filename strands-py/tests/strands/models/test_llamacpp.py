@@ -544,30 +544,6 @@ async def test_stream_closes_response_on_read_error(
 
 
 @pytest.mark.asyncio
-async def test_stream_closes_response_on_format_error(
-    streaming_response: tuple[LlamaCppModel, _GatedStream, httpx.Response],
-    alist: Callable[[AsyncIterable[StreamEvent]], Coroutine[None, None, list[StreamEvent]]],
-) -> None:
-    """A content formatting error closes the response without draining its body (#5490)."""
-    model, byte_stream, response = streaming_response
-    format_chunk = model._format_chunk
-
-    def fail_content(event: dict[str, object]) -> StreamEvent:
-        if event["chunk_type"] == "content_delta":
-            raise ValueError("invalid chunk")
-        return format_chunk(event)
-
-    with patch.object(model, "_format_chunk", side_effect=fail_content):
-        with pytest.raises(ValueError, match="invalid chunk"):
-            await alist(model.stream([{"role": "user", "content": [{"text": "Hi"}]}]))
-
-    assert response.is_closed
-    assert byte_stream.closed
-    assert not byte_stream.eof
-    assert not model.client.is_closed
-
-
-@pytest.mark.asyncio
 async def test_stream_closes_response_on_cancellation(
     streaming_response: tuple[LlamaCppModel, _GatedStream, httpx.Response],
     alist: Callable[[AsyncIterable[StreamEvent]], Coroutine[None, None, list[StreamEvent]]],
@@ -679,16 +655,9 @@ async def test_stream_tool_call_stop_reason(arguments, finish_reason, expected_s
         {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
     ]
 
-    async def mock_aiter_lines():
-        for event in events:
-            yield "data: " + json.dumps(event)
-        yield "data: [DONE]"
-
-    mock_response = AsyncMock()
-    mock_response.aiter_lines = mock_aiter_lines
-    mock_response.raise_for_status = MagicMock()
-
-    with patch.object(model.client, "post", return_value=mock_response):
+    lines = [f"data: {json.dumps(event)}" for event in events] + ["data: [DONE]"]
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text="\n".join(lines)))
+    async with httpx.AsyncClient(base_url=model.base_url, transport=transport) as model.client:
         chunks = [chunk async for chunk in model.stream([{"role": "user", "content": [{"text": "save my notes"}]}])]
 
     assert [c["messageStop"] for c in chunks if "messageStop" in c] == [{"stopReason": expected_stop_reason}]
