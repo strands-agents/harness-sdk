@@ -16,6 +16,7 @@ on:
     paths:
       - 'strands-cli/**'
       # Unit tests in test/<folder>/ don't affect these tests; test/fixtures/ does.
+      # Keep in sync with the strands-cli-runtime filter in ci.yml.
       - '!strands-cli/test/*/**'
       - 'strands-cli/test/fixtures/**'
       - '.github/workflows/harness-cli-*'

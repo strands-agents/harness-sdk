@@ -97,7 +97,8 @@ jobs:
               - '.github/workflows/ci.yml'
             # strands-cli minus the unit tests in test/<folder>/ (test/fixtures/ stays in), so a
             # unit-test-only change skips the TUI and package jobs. picomatch's `!(test)` also
-            # drops test*-named folders, which `test?*` adds back.
+            # drops test*-named folders, which `test?*` adds back. Keep in sync with the
+            # pull_request_target paths in harness-cli-integration-test.yml.
             strands-cli-runtime:
               - 'strands-cli/!(test)/**/!(*.md)'
               - 'strands-cli/test?*/**/!(*.md)'
