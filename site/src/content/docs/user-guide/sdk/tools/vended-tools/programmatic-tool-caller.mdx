@@ -5,6 +5,7 @@ tags: [tool-authoring]
 sourceLinks:
   - path: strands-ts/src/vended-tools/programmatic-tool-caller/programmatic-tool-caller.ts
   - path: strands-py/src/strands/vended_tools/programmatic_tool_caller/programmatic_tool_caller.py
+  - path: harness-rs/strands-harness/src/tools/programmatic_tool_caller.rs
 ---
 
 Lets the model orchestrate the agent's other tools by writing Python, instead of making
@@ -18,7 +19,7 @@ files, call an API once per row, fan out to subagents), or when intermediate res
 large. A tool's return value stays in the code's scope unless the code prints it, so the
 bulk never enters the context window.
 
-_Supported in: Node.js (TypeScript); Python._
+_Supported in: Node.js (TypeScript); Python; Rust._
 
 :::note[Install required]
 <Tabs>
@@ -36,6 +37,20 @@ does not install for you:
 
 ```bash
 npm install @pydantic/monty@^1.6.0
+```
+</Tab>
+<Tab label="Rust">
+The tool ships in the `strands-harness` crate and works with a plain `strands` agent:
+
+```bash
+cargo add strands-harness strands
+```
+
+To isolate interpreter crashes and hard-cap its memory, also install the worker version
+the crate pins. Without it, the interpreter runs in your process with a warning:
+
+```bash
+cargo install monty-runtime --version 1.5.0 --locked
 ```
 </Tab>
 </Tabs>
@@ -66,6 +81,13 @@ agent("Count the TODOs in /app/src/agent.py, /app/src/tools.py, and /app/src/hoo
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/tools/vended-tools/programmatic-tool-caller.rs:example"
+```
+
+</Tab>
 </Tabs>
 
 ## What the code can do
@@ -75,7 +97,8 @@ The tool description tells the model how to write the code:
 - **Call tools.** Each exposed tool is an `async` function that takes keyword arguments
   only: `await tool_name(key=value)`. `asyncio.gather` runs calls concurrently. A run
   that ends with calls still unfinished (not awaited, or left behind by a failed
-  `asyncio.gather`) cancels them and returns an error naming those tools.
+  `asyncio.gather`) cancels them and returns an error naming those tools. In Rust, such
+  calls are dropped without an error.
 - **Print what matters.** Only text sent to `print()` returns to the model.
 - **Use results as data.** Structured content and JSON text (an object or array) arrive
   parsed, as a `dict` or `list`. Anything else arrives as a string.
@@ -109,7 +132,7 @@ and the features that are missing: generators, class inheritance, and `del`.
 
 ## Stream the output
 
-While the code runs, the tool emits what it prints as
+In Python and TypeScript, while the code runs, the tool emits what it prints as
 [tool stream events](../custom-tools.mdx#tool-streaming), so an application can show
 progress before the run ends. The data of each event is an object with `type` set to
 `print` and the printed `text`:
@@ -147,6 +170,12 @@ asyncio.run(main())
 ```
 
 </Tab>
+<Tab label="Rust">
+
+The Rust tool does not stream what the code prints. The output arrives once, as the tool
+result.
+
+</Tab>
 </Tabs>
 
 - The text arrives as it was printed, newlines included. One event can carry several
@@ -162,7 +191,7 @@ asyncio.run(main())
 
 ## Configuration
 
-<Syntax py="make_programmatic_tool_caller" ts="makeProgrammaticToolCaller" /> creates a
+<Syntax py="make_programmatic_tool_caller" ts="makeProgrammaticToolCaller" rs="make_programmatic_tool_caller" /> creates a
 tool with its own settings:
 
 <Tabs>
@@ -190,25 +219,40 @@ agent = Agent(tools=[programmatic_tool_caller, read, write])
 ```
 
 </Tab>
+<Tab label="Rust">
+
+```rust
+--8<-- "user-guide/sdk/tools/vended-tools/programmatic-tool-caller.rs:custom"
+```
+
+See [`MakeProgrammaticToolCallerOptions`](@api/rust/strands_harness/tools/programmatic_tool_caller/struct.MakeProgrammaticToolCallerOptions.html)
+for every option.
+
+</Tab>
 </Tabs>
 
-- <Syntax py="allowed_tools" ts="allowedTools" />: registry names of the tools the code
+- <Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" />: registry names of the tools the code
   can call. Defaults to every other registered tool.
-- `timeout`: wall-clock ceiling for one run, tool calls included. Defaults to 60 minutes.
+- `timeout`: wall-clock ceiling for one run, tool calls included. Defaults to 60 minutes
+  (15 minutes in Rust).
   When it expires, the run stops and the model receives an error, along with anything the
   code already printed.
-- <Syntax py="tool_timeout" ts="toolTimeout" />: wall-clock ceiling for one tool call
-  made by the code. Defaults to 30 minutes. An expired call raises a `RuntimeError` that
+- `tool_timeout` (Python) or `toolTimeout` (TypeScript): wall-clock ceiling for one tool
+  call made by the code. Not available in Rust. Defaults to 30 minutes. An expired call raises a `RuntimeError` that
   the code can catch. The tool is asked to cancel, but one that cannot be interrupted may
   still finish.
 - `name` and `description`: the tool name (`programmatic_tool_caller` by default) and the
   description shown to the model.
+- `isolation` (Rust only): where the interpreter runs. The default, `Isolation::Auto`, uses
+  the worker from `MONTY_BIN` or `PATH` when it finds one and otherwise runs in-process.
+  `Isolation::Subprocess(path)` names the worker, and `Isolation::InProcess` skips it.
 
 Timeouts are in seconds in Python (defaults `3600` and `1800`) and in milliseconds in
 TypeScript (defaults `3_600_000` and `1_800_000`). Pass
-<Syntax py="None" ts="Infinity" /> to disable one. Any other value must be a positive
-number, and in TypeScript a whole number of at most 2,147,483,647 ms (about 24.8 days), or
-the tool cannot be created.
+<Syntax py="None" ts="Infinity" rs="None" /> to disable one. In Python and TypeScript any other
+value must be a positive, finite number, and in TypeScript a whole number of at most
+2,147,483,647 ms (about 24.8 days), or the tool cannot be created. In Rust the timeout is a
+`Duration`, set with `.timeout(Some(duration))`.
 
 The defaults are long on purpose, so the code can drive slow tools such as subagents.
 Lower them when you want tighter bounds.
@@ -219,10 +263,13 @@ Every run has fixed limits that are separate from the timeouts:
 
 - **Compute:** 60 seconds of interpreter time. The clock pauses while a tool call is in
   flight, so slow tools do not count against it.
-- **Memory:** 256 MiB.
+- **Memory:** 256 MiB. In Rust this is a hard cap only when the interpreter runs in the
+  worker. In-process, it bounds each allocation, not the total.
 - **Suspensions:** 1,000 per run, which is roughly 500 to 1,000 tool calls. Calls made
-  with `asyncio.gather` cost more than calls awaited one at a time.
-- **Sleep:** `time.sleep` and `asyncio.sleep` wait for at most 10 seconds each. A sleep
+  with `asyncio.gather` cost more than calls awaited one at a time, except in Rust, where
+  they cost less.
+- **Sleep:** `time.sleep` and `asyncio.sleep` wait for at most 10 seconds each (no cap in
+  Rust). A sleep
   is one suspension and does not count as compute, so the run timeout is what bounds
   code that sleeps in a loop.
 - **Concurrency:** 10 tool calls in flight at once. Further calls wait for a free slot.
@@ -254,7 +301,7 @@ tool [middleware](../../agents/middleware.mdx) and `AfterToolCallEvent.retry` ap
 them too.
 
 A programmatic tool caller is never exposed to the code: not itself, and not another
-instance, even when its name is in <Syntax py="allowed_tools" ts="allowedTools" />.
+instance, even when its name is in <Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" />.
 
 ## Security
 
@@ -262,7 +309,7 @@ Monty is a language-level sandbox, not an OS-level one. The code has no filesyst
 network, environment, or subprocess access of its own, but it reaches exactly what the
 agent's tools reach: with a shell tool registered, the code can run shell commands.
 Narrow what the code can call with
-<Syntax py="allowed_tools" ts="allowedTools" />. For an OS boundary around the tools
+<Syntax py="allowed_tools" ts="allowedTools" rs="allowed_tools" />. For an OS boundary around the tools
 themselves, run the agent in a [sandbox](../../sandbox/index.mdx).
 
-[Full API reference](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/programmatic-tool-caller/README.md)
+Full API reference: [TypeScript](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/vended-tools/programmatic-tool-caller/README.md)
