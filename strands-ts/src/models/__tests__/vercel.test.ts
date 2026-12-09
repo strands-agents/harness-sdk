@@ -1222,6 +1222,35 @@ describe('VercelModel', () => {
       return system?.providerOptions?.anthropic?.cacheControl
     }
 
+    it.each(['anthropic.messages', 'amazon-bedrock'])(
+      'rejects ttls set out of order when a %s model is configured',
+      (provider) => {
+        const cacheConfig = { systemPromptTTL: '5m', messagesTTL: '1h' }
+        const error = 'cacheConfig.systemPromptTTL=<5m> is shorter than cacheConfig.messagesTTL=<1h>'
+
+        expect(() => new VercelModel({ provider: createMockModel(minimalParts, provider), cacheConfig })).toThrow(error)
+        const model = new VercelModel({ provider: createMockModel(minimalParts, provider) })
+        expect(() => model.updateConfig({ cacheConfig })).toThrow(error)
+        expect(model.getConfig().cacheConfig).toBeUndefined()
+      }
+    )
+
+    it('leaves the ttl order to the amazon-bedrock adapter, which takes no tools checkpoint', () => {
+      const cacheConfig = { toolsTTL: '5m', messagesTTL: '1h' }
+
+      expect(
+        () => new VercelModel({ provider: createMockModel(minimalParts, 'amazon-bedrock'), cacheConfig })
+      ).not.toThrow()
+    })
+
+    it('does not order ttls for an openai model, whose cache lifetimes have no order', () => {
+      const cacheConfig = { toolsTTL: '5m', messagesTTL: '1h' }
+
+      expect(
+        () => new VercelModel({ provider: createMockModel(minimalParts, 'openai.responses'), cacheConfig })
+      ).not.toThrow()
+    })
+
     it('strips cacheConfig from downstream call settings', async () => {
       const { collect, callArgs } = setupCaptureTest(minimalParts, { cacheConfig: { ttl: '1h' } }, 'anthropic.messages')
       await collect(userMessages)

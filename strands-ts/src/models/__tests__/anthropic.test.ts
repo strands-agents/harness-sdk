@@ -2600,6 +2600,18 @@ describe('AnthropicModel', () => {
       expect(captured.request.system[0].cache_control).toEqual({ type: 'ephemeral', ttl: '1h' })
     })
 
+    it('raises the system cache point to a longer messagesTTL behind it', async () => {
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: { messagesTTL: '1h' } })
+
+      await collectIterator(provider.stream([userMessage('Hi')], { systemPrompt: 'static prompt' }))
+
+      expect(breakpoints(captured.request)).toEqual([
+        ['system', 'text', { type: 'ephemeral', ttl: '1h' }],
+        ['messages', 0, { type: 'ephemeral', ttl: '1h' }],
+      ])
+    })
+
     it('does not auto-inject a system cache point when systemPromptTTL is false', async () => {
       const { captured, mockClient } = setupCapture()
       const provider = new AnthropicModel({
