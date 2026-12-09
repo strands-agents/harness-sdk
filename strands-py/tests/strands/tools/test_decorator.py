@@ -2440,3 +2440,60 @@ def test_typed_input_is_keyword_only():
         strands.tool(None, None, None, None, False, True)  # type: ignore[call-overload]
     with pytest.raises(TypeError):
         strands.tools.decorator.FunctionToolMetadata(f, None, True)  # type: ignore[call-arg]
+
+
+def test_tool_decorator_with_tags():
+    """Tags can be attached to a tool and stay out of the model-facing spec."""
+
+    @strands.tool(tags=["data", "api"])
+    def tagged(query: str) -> str:
+        """Search for data.
+
+        Args:
+            query: The search query.
+
+        Returns:
+            Search results.
+        """
+        return f"results for {query}"
+
+    assert tagged.tags == ["data", "api"]
+    # Tags are tool metadata, not part of the spec that goes to model providers.
+    assert "tags" not in tagged.tool_spec
+
+
+def test_tool_decorator_without_tags_defaults_to_empty():
+    """A tool without tags exposes an empty tag list."""
+
+    @strands.tool
+    def untagged(query: str) -> str:
+        """Search for data.
+
+        Args:
+            query: The search query.
+
+        Returns:
+            Search results.
+        """
+        return f"results for {query}"
+
+    assert untagged.tags == []
+
+
+def test_tool_decorator_tags_survive_method_binding():
+    """Tags are preserved when a decorated tool is bound as a method."""
+
+    class Searcher:
+        @strands.tool(tags=["data"])
+        def search(self, query: str) -> str:
+            """Search for data.
+
+            Args:
+                query: The search query.
+
+            Returns:
+                Search results.
+            """
+            return f"results for {query}"
+
+    assert Searcher().search.tags == ["data"]

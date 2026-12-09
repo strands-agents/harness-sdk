@@ -198,10 +198,35 @@ class A2AServer:
         Returns:
             list[AgentSkill]: A list of skills this agent provides.
         """
+        tags_by_tool = self._get_tags_by_tool_name()
+
         return [
-            AgentSkill(name=config["name"], id=config["name"], description=config["description"], tags=[])
+            AgentSkill(
+                name=config["name"],
+                id=config["name"],
+                description=config["description"],
+                tags=tags_by_tool.get(config["name"], []),
+            )
             for config in self.strands_agent.tool_registry.get_all_tools_config().values()
         ]
+
+    def _get_tags_by_tool_name(self) -> dict[str, list[str]]:
+        """Map tool names to their tags.
+
+        Tool configurations are keyed by the registry's tool name while a skill is named after
+        the tool spec's name, so both are registered to keep the lookup working either way.
+
+        Returns:
+            Dictionary mapping tool name to the tool's list of tags.
+        """
+        tags_by_tool: dict[str, list[str]] = {}
+        for tool_name, tool in self.strands_agent.tool_registry.get_all_tools().items():
+            tags = list(tool.tags)
+            tags_by_tool[tool_name] = tags
+            spec_name = tool.tool_spec.get("name")
+            if isinstance(spec_name, str):
+                tags_by_tool.setdefault(spec_name, tags)
+        return tags_by_tool
 
     @property
     def agent_card_url(self) -> str:
