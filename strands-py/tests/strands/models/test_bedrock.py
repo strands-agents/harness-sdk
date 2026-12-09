@@ -3582,6 +3582,108 @@ def test_format_request_drop_reasoning(bedrock_client, model_id, config, exp_con
     assert tru_content == exp_content
 
 
+APPLICATION_INFERENCE_PROFILE_ARN = "arn:aws:bedrock:us-west-2:123456789012:application-inference-profile/abc123"
+
+
+@pytest.mark.parametrize(
+    ("model_id", "drop_reasoning", "exp_reasoning"),
+    [
+        # True removes every block: the model's own signed and redacted reasoning, and what an ARN hides.
+        ("global.anthropic.claude-opus-5", True, []),
+        ("openai.gpt-oss-120b-1:0", True, []),
+        (APPLICATION_INFERENCE_PROFILE_ARN, True, []),
+        # False sends every block, also the ones the model is known to reject.
+        ("global.anthropic.claude-opus-5", False, [SIGNED_REASONING, UNSIGNED_REASONING, REDACTED_REASONING]),
+        ("us.amazon.nova-pro-v1:0", False, [SIGNED_REASONING, UNSIGNED_REASONING, REDACTED_REASONING]),
+        ("us.deepseek.r1-v1:0", False, [SIGNED_REASONING, UNSIGNED_REASONING, REDACTED_REASONING]),
+        # None is the same as leaving the option out.
+        ("global.anthropic.claude-opus-5", None, [SIGNED_REASONING, REDACTED_REASONING]),
+        ("us.amazon.nova-pro-v1:0", None, [REDACTED_REASONING]),
+    ],
+)
+def test_format_request_drop_reasoning_overrides_what_the_model_rejects(
+    bedrock_client, model_id, drop_reasoning, exp_reasoning
+):
+    model = BedrockModel(model_id=model_id, drop_reasoning=drop_reasoning)
+    messages = [
+        {"role": "user", "content": [{"text": "Hello"}]},
+        {
+            "role": "assistant",
+            "content": [SIGNED_REASONING, UNSIGNED_REASONING, REDACTED_REASONING, {"text": "Response"}],
+        },
+    ]
+
+    tru_content = model.format_request(messages)["messages"][1]["content"]
+    exp_content = [*exp_reasoning, {"text": "Response"}]
+    assert tru_content == exp_content
+
+
+def test_format_request_drop_reasoning_keeps_tool_use_and_stored_messages(bedrock_client):
+    model = BedrockModel(model_id="global.anthropic.claude-opus-5", drop_reasoning=True)
+    tool_use = {"toolUse": {"toolUseId": "t1", "name": "lookup", "input": {"q": "x"}}}
+    tool_result = {"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "found"}]}}
+    messages = [
+        {"role": "user", "content": [{"text": "Hello"}]},
+        {"role": "assistant", "content": [SIGNED_REASONING, REDACTED_REASONING, tool_use]},
+        {"role": "user", "content": [tool_result]},
+    ]
+    exp_stored = copy.deepcopy(messages)
+
+    tru_messages = model.format_request(messages)["messages"]
+
+    exp_messages = [
+        {"role": "user", "content": [{"text": "Hello"}]},
+        {"role": "assistant", "content": [tool_use]},
+        {"role": "user", "content": [tool_result]},
+    ]
+    assert tru_messages == exp_messages
+    assert messages == exp_stored
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("streaming", "drop_reasoning", "exp_content"),
+    [
+        (True, True, [{"text": "Response"}]),
+        (False, True, [{"text": "Response"}]),
+        (True, False, [SIGNED_REASONING, UNSIGNED_REASONING, {"text": "Response"}]),
+        (False, False, [SIGNED_REASONING, UNSIGNED_REASONING, {"text": "Response"}]),
+    ],
+)
+async def test_stream_drop_reasoning(bedrock_client, alist, streaming, drop_reasoning, exp_content):
+    model = BedrockModel(model_id="openai.gpt-oss-120b-1:0", streaming=streaming, drop_reasoning=drop_reasoning)
+    messages = [
+        {"role": "user", "content": [{"text": "Hello"}]},
+        {"role": "assistant", "content": [SIGNED_REASONING, UNSIGNED_REASONING, {"text": "Response"}]},
+        {"role": "user", "content": [{"text": "Follow up"}]},
+    ]
+    bedrock_client.converse_stream.return_value = {"stream": []}
+    bedrock_client.converse.return_value = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "ok"}]}},
+        "stopReason": "end_turn",
+    }
+
+    await alist(model.stream(messages))
+
+    converse_method = bedrock_client.converse_stream if streaming else bedrock_client.converse
+    tru_content = converse_method.call_args[1]["messages"][1]["content"]
+    assert tru_content == exp_content
+
+
+def test_update_config_drop_reasoning(bedrock_client):
+    model = BedrockModel(model_id=APPLICATION_INFERENCE_PROFILE_ARN)
+    messages = [
+        {"role": "user", "content": [{"text": "Hello"}]},
+        {"role": "assistant", "content": [REDACTED_REASONING, {"text": "Response"}]},
+    ]
+
+    model.update_config(drop_reasoning=True)
+
+    tru_content = model.format_request(messages)["messages"][1]["content"]
+    exp_content = [{"text": "Response"}]
+    assert tru_content == exp_content
+
+
 @pytest.mark.parametrize(
     ("block_type", "block", "exp_block"),
     [
