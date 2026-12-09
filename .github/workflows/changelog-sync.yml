@@ -204,7 +204,10 @@ jobs:
     runs-on: strands-agents_ubuntu-latest_4-core
     # Runs are serialized per job. A queued job that GitHub replaces with a
     # newer one loses nothing: each run generates everything the branch is
-    # still missing, and push-data checks out the branch's current tip.
+    # still missing. The artifact holds only the files this run wrote, so an
+    # overlapping run can't restore older copies of files another run pushed.
+    outputs:
+      count: ${{ steps.stage.outputs.count }}
     concurrency:
       group: changelog-data-generate
       cancel-in-progress: false
@@ -280,18 +283,31 @@ jobs:
 
       # Hand over what was generated even if one source failed, so the others
       # aren't held back; the failed step still fails the run.
-      - name: Upload release files
+      - name: Stage the files this run wrote
+        id: stage
         if: success() || failure()
+        working-directory: changelog-data
+        run: |
+          staged="$RUNNER_TEMP/changelog-staged"
+          mkdir -p "$staged"
+          git add -A changelog
+          git diff --cached --name-only --diff-filter=AM --relative=changelog -- changelog > "$RUNNER_TEMP/changed.txt"
+          (cd changelog && xargs -r -d '\n' cp --parents -t "$staged" < "$RUNNER_TEMP/changed.txt")
+          echo "count=$(wc -l < "$RUNNER_TEMP/changed.txt")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release files
+        if: (success() || failure()) && steps.stage.outputs.count != '0'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: changelog-data
-          path: changelog-data/changelog
+          path: ${{ runner.temp }}/changelog-staged
           if-no-files-found: error
           overwrite: true
 
   push-data:
     needs: generate-data
-    if: ${{ !cancelled() && needs.generate-data.result != 'skipped' }}
+    # Skipped when generate-data wrote nothing, the common case on the schedule.
+    if: ${{ !cancelled() && needs.generate-data.outputs.count != '' && needs.generate-data.outputs.count != '0' }}
     runs-on: strands-agents_ubuntu-latest_4-core
     concurrency:
       group: changelog-data-push
