@@ -1,10 +1,4 @@
-r"""Line counting shared across sandbox-routed file tools.
-
-``cat -n`` and ``wc -l`` count a trailing newline as the end of the last line, not
-as the start of an extra one: ``"a\nb\n"`` is two lines, not three. Splitting on
-``"\n"`` alone yields a phantom empty final element, which made the read tool
-show a line that does not exist and tell the model there was more to read.
-"""
+"""Line counting shared across sandbox-routed file tools."""
 
 from __future__ import annotations
 
