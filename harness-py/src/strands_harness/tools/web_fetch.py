@@ -49,22 +49,22 @@ _SUMMARIZER_PROMPT = (
 
 
 _IMG_TAG = re.compile(r"""(?is)<img\b(?:[^>"']|"[^"]*"|'[^']*')*>""")
-_ALT_ATTR = re.compile(r"""\balt\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+))""", re.IGNORECASE)
+# One attribute per match, quoted values consumed whole, so ``alt=`` inside another value never matches.
+_ATTR = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""")
 
 
 def _image_alt(match: re.Match[str]) -> str:
     """The ``alt`` of an ``<img>``, or a space when it has none.
 
     Capability tables mark a cell with an image whose only meaning is in ``alt``
-    (``alt="supported"`` / ``alt="not-supported"``), so stripping the tag strips
-    the answer. The value is kept verbatim here and unescaped once all tags are
-    gone, so an ``alt`` containing ``<`` cannot re-open a tag.
+    (``alt="supported"`` / ``alt="not-supported"``), so stripping the tag strips the answer.
     """
-    alt = _ALT_ATTR.search(match.group(0))
-    if alt is None:
-        return " "
-    value = next(group for group in alt.groups() if group is not None)
-    return f" {value} " if value else " "
+    for attr in _ATTR.finditer(match.group(0), len("<img")):
+        if attr.group(1).lower() == "alt":
+            value = next((group for group in attr.groups()[1:] if group is not None), "")
+            # Escaped so a literal "<" can't open a tag in the strip below; unescaped with the rest.
+            return f" {value.replace('<', '&lt;')} " if value else " "
+    return " "
 
 
 def _html_to_text(html: str) -> str:
@@ -72,7 +72,7 @@ def _html_to_text(html: str) -> str:
     html = _IMG_TAG.sub(_image_alt, html)
     text = re.sub(r"(?s)<[^>]+>", " ", html)
     text = unescape(text)
-    text = re.sub(r"[ \t]+", " ", text)
+    text = re.sub(r"[ \t\xa0]+", " ", text)
     text = re.sub(r"\n\s*\n\s*\n+", "\n\n", text)
     return text.strip()
 

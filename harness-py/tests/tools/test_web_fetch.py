@@ -32,10 +32,10 @@ def test_html_to_text_keeps_image_alt_text():
         '<tr><td>Cross-region inference</td><td><img alt="supported" src="yes.png"></td>'
         '<td><img alt="not-supported" src="no.png"></td></tr></table>'
     )
-    text = web_fetch_module._html_to_text(html)
 
-    assert "supported" in text
-    assert "not-supported" in text
+    assert web_fetch_module._html_to_text(html) == (
+        "Capability bedrock-runtime bedrock-mantle Cross-region inference supported not-supported"
+    )
 
 
 def test_html_to_text_reads_quoted_and_unquoted_alt_text():
@@ -48,6 +48,31 @@ def test_html_to_text_unescapes_entities_in_alt_text():
     html = '<p><img alt="a &amp; b"></p>'
 
     assert web_fetch_module._html_to_text(html) == "a & b"
+
+
+@pytest.mark.parametrize(
+    "html, expected",
+    [
+        ('<p>a <img src="https://example.com/o/a.png?alt=media&token=abc"> b</p>', "a b"),
+        ('<p><img src="x.png?alt=media" alt="logo"></p>', "logo"),
+        ('<p>a <img data-alt="ignored" src=x> b</p>', "a b"),
+        ("<p><img src=x.png?alt=media ALT=logo /></p>", "logo"),
+    ],
+)
+def test_html_to_text_reads_only_the_alt_attribute(html, expected):
+    assert web_fetch_module._html_to_text(html) == expected
+
+
+def test_html_to_text_keeps_text_after_a_literal_lt_in_alt():
+    html = '<p><img alt="x < y"> keep this <b>bold</b></p>'
+
+    assert web_fetch_module._html_to_text(html) == "x < y keep this bold"
+
+
+def test_html_to_text_decodes_body_entities_and_collapses_nbsp():
+    html = "<p>a&nbsp;&nbsp;b &amp; c</p>"
+
+    assert web_fetch_module._html_to_text(html) == "a b & c"
 
 
 class _Sandbox:
