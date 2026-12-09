@@ -511,7 +511,7 @@ describe('Offload message-level with role alternation', () => {
     expect(await strategy.apply(context)).toBe(true)
 
     const marker = offloadPlaceholder('drop', formatDroppedMessages(removedTokens), undefined, removedTokens)
-    expect(messages).toEqual([q1, toolUse.with({ content: [...toolUse.content, marker] }), toolResult, a3])
+    expect(messages).toEqual([q1, toolUse.with({ content: [marker, ...toolUse.content] }), toolResult, a3])
     expect(messages[2]).toBe(toolResult)
   })
 
@@ -940,6 +940,21 @@ describe('insertMarker', () => {
     insertMarker(messages, 1, new TextBlock('marker'))
     expect(messages).toHaveLength(3)
     expect(messages[1]!.content).toEqual([new TextBlock('a1'), new TextBlock('marker')])
+  })
+
+  // A text block after a toolUse reads as assistant prefill to Anthropic models with thinking enabled.
+  it('places the marker before trailing tool use blocks', () => {
+    const toolUse = new ToolUseBlock({ toolUseId: 'tu-1', name: 'read', input: {} })
+    const tu2 = new ToolUseBlock({ toolUseId: 'tu-2', name: 'read', input: {} })
+    const carrier = new Message({ role: 'assistant', content: [new TextBlock('a1'), toolUse, tu2] })
+    const [task, u1] = [text('user', 'task'), text('user', 'u1')]
+    const messages = [task, carrier, u1]
+    insertMarker(messages, 1, new TextBlock('marker'))
+    expect(messages).toEqual([
+      task,
+      carrier.with({ content: [new TextBlock('a1'), new TextBlock('marker'), toolUse, tu2] }),
+      u1,
+    ])
   })
 
   it.each([
@@ -1586,5 +1601,40 @@ describe('truncate whole messages', () => {
     expect(await strategy.apply(makeContext(messages, 0.9))).toBe(false)
 
     expect(textsOf(messages)).toEqual(afterFirstPass)
+  })
+})
+
+describe('message-level offload alternation repair on error', () => {
+  it('repairs alternation when a multi-run pass throws after removing an earlier run', async () => {
+    const large = 'x'.repeat(2500 * 4 + 100)
+    const u0 = text('user', large)
+    const a0 = text('assistant', 'short-0')
+    const u1 = text('user', large)
+    const a1 = text('assistant', 'short-1')
+    const u2 = text('user', large)
+    const a2 = text('assistant', 'short-2')
+    const u3 = text('user', large)
+    const messages = [u0, a0, u1, a1, u2, a2, u3]
+
+    const context = makeContext(messages)
+    const originalCountTokens = context.agent.model.countTokens.bind(context.agent.model)
+    let u1CountCalls = 0
+    vi.spyOn(context.agent.model, 'countTokens').mockImplementation(async (batch) => {
+      if (batch.length === 1 && batch[0] === u1 && ++u1CountCalls === 2) {
+        throw new Error('CountTokens throttled')
+      }
+      return originalCountTokens(batch)
+    })
+
+    await expect(Offload.drop('*').when({ blockThreshold: 2500 }).apply(context)).rejects.toThrow(
+      'CountTokens throttled'
+    )
+
+    // u2 was removed and its marker appended to a1 before u1 threw, leaving a1 and a2 adjacent;
+    // repairAlternation in finally must merge them so no consecutive same-role messages remain.
+    for (let index = 0; index < messages.length - 1; index++) {
+      expect(messages[index]!.role).not.toBe(messages[index + 1]!.role)
+    }
+    expect(messages.map((message) => message.role)).toEqual(['user', 'assistant', 'user', 'assistant', 'user'])
   })
 })

@@ -328,7 +328,7 @@ snapshot before the first invocation.
 - **Agent Initialization**: When an agent is created with a session manager, it automatically restores any existing state and messages from the session.
 - **Message Addition**: When a new message is added to the conversation, it's automatically persisted to the session (`SnapshotSessionManager` does this under `save_latest_on="message"`).
 - **Agent Invocation**: After each agent invocation, the agent state is synchronized with the session to capture any updates (`SnapshotSessionManager` default, `save_latest_on="invocation"`).
-- **Message Redaction**: When sensitive information needs to be redacted, the session manager replaces the original message with a redacted version while maintaining conversation flow. `SnapshotSessionManager` flushes the redacted content to the latest snapshot under every strategy.
+- **Message Redaction**: When sensitive information needs to be redacted, the session manager replaces the original message with a redacted version while maintaining conversation flow. `SnapshotSessionManager` flushes the redacted content to `snapshot_latest` under every strategy and does not rewrite immutable snapshots.
 - **Snapshot Trigger** (`SnapshotSessionManager`): Creates an immutable checkpoint when the `snapshot_trigger` callback returns `True`.
 
 </Tab>
@@ -451,6 +451,15 @@ agent("Continue our previous conversation.")
 A [snapshot](./snapshots.mdx) captures agent state at a point in time.
 Snapshot-based managers persist `snapshot_latest` and append-only immutable
 snapshots identified by UUID v7. You can restore the agent to any checkpoint.
+
+:::caution[Redaction does not rewrite immutable snapshots]
+A guardrail redaction updates `snapshot_latest` only. An immutable snapshot keeps what it held when it was written, so a checkpoint taken before a model call saw a message keeps the original if a guardrail later redacts it, and restoring that checkpoint returns the original. In Python this happens in two ways:
+
+- a hook saves a checkpoint before the model call, for example `save_snapshot(is_latest=False)` on `BeforeModelCallEvent`
+- `snapshot_trigger` checkpoints an invocation that stopped early (a model error, or the turn limit after a tool result), and `agent()` then continues from it
+
+Other copies of the message, such as context-manager archive entries, are not rewritten either.
+:::
 
 ### Creating immutable snapshots
 
@@ -785,6 +794,18 @@ symlinked directories.
                 └── snapshots/
                     └── snapshot_latest.json
 ```
+
+`FileStorage` and `LocalFileStorage` on the host filesystem create the storage
+root and new directories below it with mode `0o700`, and write files with mode
+`0o600`. They leave existing directory permissions unchanged; `FileStorage`
+logs a warning when the root is accessible by group or others. Both refuse to
+read or write a file when the file, or any directory between the storage root
+and the file, is a symlink; the root itself and the directories above it may be
+symlinks. They also refuse to read anything that is not a regular file, such as
+a named pipe. The directory checks run before the file is opened, so they do not
+stop a process with write access inside the root that swaps in a link at that
+moment. A `LocalFileStorage` bound to a sandbox uses the sandbox's
+permissions and symlink handling.
 
 </Tab>
 <Tab label="Rust">

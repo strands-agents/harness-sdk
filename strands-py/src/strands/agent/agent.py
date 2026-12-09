@@ -335,6 +335,10 @@ class Agent(AgentBase, LocalAgent):
                 If explicitly set to None, null_callback_handler is used.
             conversation_manager: Manager for conversation history and context window.
                 Defaults to strands.agent.conversation_manager.SlidingWindowConversationManager if None.
+
+                Deprecated: This parameter will be removed in v2.0.0. Use ``context_manager`` instead.
+                Migration guide:
+                https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api
             record_direct_tool_call: Whether to record direct tool calls in message history.
                 Defaults to True.
             load_tools_from_directory: Whether to load and automatically reload tools in the `./tools/` directory.

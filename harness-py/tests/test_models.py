@@ -386,6 +386,26 @@ def test_astra_and_6_1_sol_on_bedrock_resolve_effort_without_none(model_id):
 
 
 @pytest.mark.parametrize(
+    "model_id", ["gpt-6.2-sol-healthcare", "gpt-6.2-sol", "gpt-6.1-sol-healthcare", "gpt-6-astra-healthcare"]
+)
+def test_gpt6_on_openai_resolves_effort_without_none_or_minimal(model_id):
+    # https://github.com/strands-agents/harness-sdk/issues/6557
+    for effort, level in [("low", "low"), ("max", "max")]:
+        model = resolve(f"openai/{model_id}", effort=effort)
+        assert model.config["params"]["reasoning"] == {"effort": level}
+    assert resolve(f"openai/{model_id}", effort="off").config.get("params", {}).get("reasoning") is None
+    with pytest.raises(ValueError, match="not supported"):
+        resolve(f"openai/{model_id}", effort="minimal")
+
+
+def test_gpt5_on_openai_keeps_none_and_minimal():
+    model = resolve("openai/gpt-5.6-sol", effort="off")
+    assert model.config["params"]["reasoning"] == {"effort": "none"}
+    model = resolve("openai/gpt-5.6-sol", effort="minimal")
+    assert model.config["params"]["reasoning"] == {"effort": "minimal"}
+
+
+@pytest.mark.parametrize(
     "model_id", ["openai.gpt-5.4", "us.openai.gpt-5.4", "openai.gpt-5.5", "us.openai.gpt-5.5", "global.openai.gpt-5.5"]
 )
 def test_gpt_5_4_and_5_5_on_bedrock_resolve_effort_without_max(model_id):
@@ -1030,3 +1050,16 @@ def test_supports_media_requires_every_router_candidate_to_support_it():
         ]
     )
     assert _supports_media(mixed) is False
+
+
+# https://github.com/strands-agents/harness-sdk/issues/5556
+def test_supports_media_is_false_for_grok_on_bedrock_converse():
+    assert _supports_media("xai.grok-4.7") is False
+    assert _supports_media("bedrock/global.xai.grok-4.7") is False
+    assert _supports_media("bedrock/us.xai.grok-4.6") is False
+    assert _supports_media("bedrock-mantle/xai.grok-4.3") is True
+
+    grok = BedrockModel(model_id="us.xai.grok-4.7")
+    claude = BedrockModel(model_id="global.anthropic.claude-opus-4-8")
+    assert _supports_media(grok) is False
+    assert _supports_media(ModelRouter([claude, grok])) is False

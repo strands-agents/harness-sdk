@@ -86,3 +86,28 @@ mod structured_output {
     }
     // --8<-- [end:structured_output]
 }
+
+mod image_detail {
+    // --8<-- [start:image_detail]
+    use strands::models::openai::{OpenAIApi, OpenAIModel};
+    use strands::{Agent, ContentBlock, ImageBlock, ImageDetail, ImageFormat, ImageSource};
+
+    #[tokio::main]
+    async fn main() -> strands::Result<()> {
+        let model = OpenAIModel::builder()
+            .api(OpenAIApi::Chat)
+            .model_id("gpt-4o")
+            .api_key("<KEY>")
+            .build()?;
+        let mut agent = Agent::builder().model(model).build()?;
+
+        let image_bytes = std::fs::read("path/to/car.jpg")?;
+        let image = ImageBlock::new(ImageFormat::Jpeg, ImageSource::Bytes(image_bytes))
+            .with_detail(ImageDetail::Low);
+        agent
+            .invoke(vec![ContentBlock::text("What color is this car?"), image.into()])
+            .await?;
+        Ok(())
+    }
+    // --8<-- [end:image_detail]
+}

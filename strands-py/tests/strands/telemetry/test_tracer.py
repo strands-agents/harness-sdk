@@ -64,6 +64,88 @@ def test_init_default():
     assert tracer.tracer is not None
 
 
+@pytest.mark.parametrize("disable_var", ["OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"])
+def test_init_disabled_uses_noop_tracer_over_global_provider(disable_var, monkeypatch):
+    """When disabled, the Tracer instance emits through a no-op provider even if a real
+    provider is registered globally — the tracer reads from global, so gating only the
+    StrandsTelemetry setup is not enough to silence it (#1059)."""
+    from opentelemetry.sdk.trace import TracerProvider as SDKTracerProvider
+    from opentelemetry.trace import NoOpTracer, NoOpTracerProvider
+
+    for name in ("OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
+    # Host app owns OTel: a real provider is globally registered.
+    real_provider = SDKTracerProvider()
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer_provider", return_value=real_provider):
+        monkeypatch.setenv(disable_var, "true")
+        tracer = Tracer()
+
+    assert isinstance(tracer.tracer_provider, NoOpTracerProvider)
+    assert isinstance(tracer.tracer, NoOpTracer)
+    span = tracer.tracer.start_span("s")
+    assert span.is_recording() is False
+
+
+def test_disabled_agent_keeps_host_spans_parented_and_unpolluted(monkeypatch):
+    """With STRANDS_OTEL_DISABLED set and a real provider owned by the host, no Strands span is
+    exported, a host span opened inside a tool stays in the host's trace under its parent, and
+    AgentResult metrics are still collected (#1059)."""
+    from opentelemetry.sdk.trace import TracerProvider as SDKTracerProvider
+    from opentelemetry.sdk.trace.export import SimpleSpanProcessor
+    from opentelemetry.sdk.trace.export.in_memory_span_exporter import InMemorySpanExporter
+
+    from strands import Agent, tool
+    from tests.fixtures.mocked_model_provider import MockedModelProvider
+
+    exporter = InMemorySpanExporter()
+    provider = SDKTracerProvider()
+    provider.add_span_processor(SimpleSpanProcessor(exporter))
+    host_tracer = provider.get_tracer("host")
+
+    @tool
+    def host_work() -> str:
+        """Open a host-owned span while Strands is executing the tool."""
+        with host_tracer.start_as_current_span("host.inner"):
+            return "done"
+
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "host_work", "input": {}}}]},
+            {"role": "assistant", "content": [{"text": "finished"}]},
+        ]
+    )
+
+    monkeypatch.delenv("OTEL_SDK_DISABLED", raising=False)
+    monkeypatch.setenv("STRANDS_OTEL_DISABLED", "true")
+    with (
+        mock.patch("strands.telemetry.tracer._tracer_instance", None),
+        mock.patch("strands.telemetry.tracer.trace_api.get_tracer_provider", return_value=provider),
+    ):
+        agent = Agent(model=model, tools=[host_work], callback_handler=None)
+        with host_tracer.start_as_current_span("host.request"):
+            result = agent("go")
+
+    spans = {span.name: span for span in exporter.get_finished_spans()}
+    assert set(spans) == {"host.request", "host.inner"}
+    outer, inner = spans["host.request"], spans["host.inner"]
+    assert inner.context.trace_id == outer.context.trace_id
+    assert inner.parent is not None
+    assert inner.parent.span_id == outer.context.span_id
+    assert result.metrics.traces
+
+
+def test_init_enabled_uses_global_provider(monkeypatch):
+    """With no disable env var, the Tracer instance uses the global provider unchanged."""
+    for name in ("OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
+    sentinel_provider = mock.MagicMock()
+    with mock.patch("strands.telemetry.tracer.trace_api.get_tracer_provider", return_value=sentinel_provider):
+        tracer = Tracer()
+
+    assert tracer.tracer_provider is sentinel_provider
+    sentinel_provider.get_tracer.assert_called_once_with(tracer.service_name)
+
+
 def test_start_span_no_tracer():
     """Test starting a span when no tracer is configured."""
     tracer = Tracer()
@@ -547,6 +629,49 @@ def test_end_model_invoke_span_latest_conventions_does_not_export_redacted_reaso
     output_messages = mock_span.add_event.call_args.kwargs["attributes"]["gen_ai.output.messages"]
     parts = json.loads(output_messages)[0]["parts"]
     assert parts == [{"type": "reasoningContent"}, {"type": "text", "content": "done"}]
+
+
+def test_end_model_invoke_span_stable_conventions_maps_reasoning_text_to_reasoning_part(mock_span):
+    tracer = Tracer()
+    message = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "Multiply 17 by 23.", "signature": "sig-secret"}}},
+            {"text": "391"},
+        ],
+    }
+
+    usage = Usage(inputTokens=10, outputTokens=20, totalTokens=30)
+    tracer.end_model_invoke_span(mock_span, message, usage, Metrics(latencyMs=20), "end_turn")
+
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.choice",
+        attributes={
+            "finish_reason": "end_turn",
+            "message": json.dumps([{"type": "reasoning", "text": "Multiply 17 by 23."}, {"text": "391"}]),
+        },
+    )
+
+
+@pytest.mark.parametrize(
+    "reasoning_content",
+    [
+        {"redactedContent": b"\x01\x02\x03"},
+        {"reasoningText": None},
+        {"reasoningText": {"text": "", "signature": "sig-secret"}},
+    ],
+)
+def test_end_model_invoke_span_stable_conventions_does_not_export_reasoning_without_text(mock_span, reasoning_content):
+    tracer = Tracer()
+    message = {"role": "assistant", "content": [{"reasoningContent": reasoning_content}, {"text": "done"}]}
+
+    usage = Usage(inputTokens=10, outputTokens=20, totalTokens=30)
+    tracer.end_model_invoke_span(mock_span, message, usage, Metrics(latencyMs=20), "end_turn")
+
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.choice",
+        attributes={"finish_reason": "end_turn", "message": json.dumps([{"text": "done"}])},
+    )
 
 
 def test_start_tool_call_span(mock_tracer):
@@ -1037,6 +1162,31 @@ def test_end_event_loop_cycle_span_latest_conventions(mock_span, monkeypatch):
     )
     mock_span.set_status.assert_called_once_with(StatusCode.OK)
     mock_span.end.assert_called_once()
+
+
+def test_end_event_loop_cycle_span_stable_conventions_maps_reasoning_text_to_reasoning_part(mock_span):
+    tracer = Tracer()
+    message = {
+        "role": "assistant",
+        "content": [
+            {"reasoningContent": {"reasoningText": {"text": "Multiply 17 by 23.", "signature": "sig-secret"}}},
+            {"toolUse": {"toolUseId": "calc-1", "name": "calc", "input": {"expression": "17 * 23"}}},
+        ],
+    }
+    tool_result_message = {
+        "role": "user",
+        "content": [{"toolResult": {"toolUseId": "calc-1", "status": "success", "content": [{"text": "391"}]}}],
+    }
+
+    tracer.end_event_loop_cycle_span(mock_span, message, tool_result_message)
+
+    mock_span.add_event.assert_called_once_with(
+        "gen_ai.choice",
+        attributes={
+            "message": json.dumps([{"type": "reasoning", "text": "Multiply 17 by 23."}, message["content"][1]]),
+            "tool.result": json.dumps(tool_result_message["content"]),
+        },
+    )
 
 
 def test_start_agent_span(mock_tracer):
@@ -2905,3 +3055,53 @@ class TestSpanAttributesOnly:
 
             mock_span.set_attributes.assert_not_called()
             mock_span.add_event.assert_not_called()
+
+
+def _start_span_calls(tracer):
+    messages = [{"role": "user", "content": [{"text": "Hello"}]}]
+    tool = {"name": "test-tool", "toolUseId": "123", "input": {"param": "value"}}
+    return {
+        "model": lambda: tracer.start_model_invoke_span(messages=messages, model_id="m", system_prompt="sys"),
+        "cycle": lambda: tracer.start_event_loop_cycle_span({"event_loop_cycle_id": "c"}, messages=messages),
+        "agent": lambda: tracer.start_agent_span(messages=messages, agent_name="a"),
+        "tool": lambda: tracer.start_tool_call_span(tool),
+    }
+
+
+@pytest.mark.parametrize("span_type", ["model", "cycle", "agent", "tool"])
+@pytest.mark.parametrize("semconv", ["", "gen_ai_latest_experimental"])
+def test_start_span_skips_serialization_when_not_recording(mock_tracer, monkeypatch, span_type, semconv):
+    """Span content is not serialized for a span that will not be exported."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", semconv)
+    tracer = Tracer()
+    tracer.tracer = mock_tracer
+
+    mock_span = mock.MagicMock()
+    mock_span.is_recording.return_value = False
+    mock_tracer.start_span.return_value = mock_span
+
+    with mock.patch("strands.telemetry.tracer.serialize") as mock_serialize:
+        span = _start_span_calls(tracer)[span_type]()
+
+    assert span is mock_span
+    mock_serialize.assert_not_called()
+    mock_span.add_event.assert_not_called()
+
+
+@pytest.mark.parametrize("span_type", ["model", "cycle", "agent", "tool"])
+@pytest.mark.parametrize("semconv", ["", "gen_ai_latest_experimental"])
+def test_start_span_serializes_when_recording(mock_tracer, monkeypatch, span_type, semconv):
+    """A recording span still receives its serialized content."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", semconv)
+    tracer = Tracer()
+    tracer.tracer = mock_tracer
+
+    mock_span = mock.MagicMock()
+    mock_span.is_recording.return_value = True
+    mock_tracer.start_span.return_value = mock_span
+
+    with mock.patch("strands.telemetry.tracer.serialize", wraps=serialize) as mock_serialize:
+        _start_span_calls(tracer)[span_type]()
+
+    mock_serialize.assert_called()
+    mock_span.add_event.assert_called()
