@@ -12,7 +12,7 @@ function manifest() {
     pages: [
       {
         id: 'getting-started',
-        source: 'docs/user/getting-started.md',
+        source: 'docs/getting-started.md',
         slug: 'quickstart',
         title: 'Getting started',
         description: 'Install and run Box.',
@@ -25,9 +25,45 @@ function manifest() {
   }
 }
 
+function expectedManifest(input: ReturnType<typeof manifest>) {
+  return {
+    ...input,
+    pages: input.pages.map((page) => ({
+      ...page,
+      nav: { ...page.nav, group: [page.nav.group] },
+    })),
+  }
+}
+
 describe('external docs schema', () => {
   it('accepts the versioned upstream manifest contract', () => {
-    expect(parseExternalDocsManifest(manifest())).toEqual(manifest())
+    expect(parseExternalDocsManifest(manifest())).toEqual(expectedManifest(manifest()))
+  })
+
+  it('accepts a nested nav.group path for sub-dropdowns', () => {
+    const nested = manifest()
+    nested.pages[0]!.nav.group = ['Using Decider', 'Models'] as unknown as string
+    const parsed = parseExternalDocsManifest(nested)
+    expect(parsed.pages[0]!.nav.group).toEqual(['Using Decider', 'Models'])
+  })
+
+  it('rejects an empty nav.group array', () => {
+    const empty = manifest()
+    empty.pages[0]!.nav.group = [] as unknown as string
+    expect(() => parseExternalDocsManifest(empty)).toThrow(/non-empty string or array/)
+  })
+
+  it('accepts manifests without the deprecated upstream status', () => {
+    const input = manifest()
+    const withoutStatus = {
+      ...input,
+      product: {
+        id: input.product.id,
+        name: input.product.name,
+      },
+    }
+
+    expect(parseExternalDocsManifest(withoutStatus)).toEqual(expectedManifest(withoutStatus))
   })
 
   it('rejects unknown fields and unsupported product status', () => {
@@ -44,7 +80,7 @@ describe('external docs schema', () => {
     duplicate.pages.push({
       ...duplicate.pages[0]!,
       id: 'configuration',
-      source: 'docs/user/configuration.md',
+      source: 'docs/configuration.md',
     })
     expect(() => parseExternalDocsManifest(duplicate)).toThrow(/page slug "quickstart" is duplicated/)
 
@@ -57,8 +93,8 @@ describe('external docs schema', () => {
     'docs/user/../design/architecture.md',
     'docs/user\\getting-started.md',
     '../docs/user/getting-started.md',
-    'docs/design/architecture.md',
-  ])('rejects unsafe or unpublished source path %s', (source) => {
+    'README.md',
+  ])('rejects unsafe or non-docs source path %s', (source) => {
     const invalid = manifest()
     invalid.pages[0]!.source = source
     expect(() => parseExternalDocsManifest(invalid)).toThrow()
@@ -111,6 +147,25 @@ describe('external docs schema', () => {
         ],
       })
     ).toThrow(/without \.git/)
+  })
+
+  it('rejects refs other than main', () => {
+    const config = {
+      schemaVersion: 1,
+      products: [
+        {
+          id: 'strands-box',
+          repository: 'https://github.com/strands-agents/box',
+          ref: 'a'.repeat(40),
+          manifest: 'docs/site-manifest.json',
+          routePrefix: 'docs/user-guide/box/source',
+          navLabel: 'Upstream docs preview',
+          publicationStatus: 'preview',
+        },
+      ],
+    }
+
+    expect(() => parseExternalDocsConfig(config)).toThrow(/must be "main"/)
   })
 
   it('rejects an unsupported site publication status', () => {

@@ -521,6 +521,28 @@ describe('ImageBlock toJSON/fromJSON', () => {
     expect(restored).toEqual(original)
   })
 
+  it('serializes and round-trips detail when set', () => {
+    const original = new ImageBlock({ format: 'jpeg', source: { bytes: new Uint8Array([255, 216]) }, detail: 'low' })
+    const json = original.toJSON()
+    expect(json).toStrictEqual({ image: { format: 'jpeg', source: { bytes: '/9g=' }, detail: 'low' } })
+    const restored = ImageBlock.fromJSON(json)
+    expect(restored.detail).toBe('low')
+    expect(restored).toEqual(original)
+  })
+
+  it('omits detail from JSON output when unset', () => {
+    const block = new ImageBlock({ format: 'jpeg', source: { bytes: new Uint8Array([255, 216]) } })
+    expect(block.toJSON()).toStrictEqual({ image: { format: 'jpeg', source: { bytes: '/9g=' } } })
+    expect(ImageBlock.fromJSON(block.toJSON()).detail).toBeUndefined()
+  })
+
+  it('treats a null detail from JSON as unset', () => {
+    const json = { image: { format: 'jpeg', source: { bytes: '/9g=' }, detail: null } }
+    const block = ImageBlock.fromJSON(json as unknown as Parameters<typeof ImageBlock.fromJSON>[0])
+    expect(block.detail).toBeUndefined()
+    expect(block.toJSON()).toStrictEqual({ image: { format: 'jpeg', source: { bytes: '/9g=' } } })
+  })
+
   it('encodes bytes as base64 in JSON output', () => {
     const block = new ImageBlock({
       format: 'jpeg',

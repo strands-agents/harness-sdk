@@ -9,7 +9,7 @@ import writerai
 import strands
 from strands.models.model import CacheConfig
 from strands.models.writer import WriterModel
-from strands.types.exceptions import ContextWindowOverflowException
+from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 
 
 @pytest.fixture
@@ -366,7 +366,6 @@ def test_format_request_with_empty_content(model, model_id, stream_options):
     [
         ({"video": {}}, "video"),
         ({"document": {}}, "document"),
-        ({"reasoningContent": {}}, "reasoningContent"),
         ({"other": {}}, "other"),
     ],
 )
@@ -380,6 +379,22 @@ def test_format_request_with_unsupported_type(model, content, content_type):
 
     with pytest.raises(TypeError, match=f"content_type=<{content_type}> | unsupported type"):
         model.format_request(messages)
+
+
+def test_format_request_skips_reasoning_content(model):
+    """Test that reasoningContent blocks from other providers are silently skipped."""
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"text": "Hello"},
+                {"reasoningContent": {"reasoningText": {"text": "Let me think...", "signature": "sig"}}},
+            ],
+        },
+    ]
+
+    # Should not raise — reasoningContent is silently dropped
+    model.format_request(messages)
 
 
 class AsyncStreamWrapper:
@@ -677,6 +692,18 @@ async def test_stream_non_overflow_bad_request_propagates(writer_client, model, 
     messages = [{"role": "user", "content": [{"text": "test"}]}]
     with pytest.raises(writerai.BadRequestError, match="invalid 'model' parameter"):
         await alist(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_stream_rate_limit_as_throttle(writer_client, model, alist):
+    error = writerai.RateLimitError("Rate limit exceeded", response=unittest.mock.Mock(), body=None)
+    writer_client.chat.chat = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException, match="Rate limit exceeded") as exc_info:
+        await alist(model.stream(messages))
+
+    assert exc_info.value.__cause__ == error
 
 
 @pytest.mark.asyncio
