@@ -807,47 +807,62 @@ class TestEmergencyTruncate:
         return offload_placeholder("summarize", format_summarized(REMOVED_MESSAGES, 900, "the user is Ada"), None, 900)
 
     @staticmethod
-    def _summary_tool_loop(summary: ContentBlock, calls: int) -> Messages:
-        """One turn of tool calls whose first tool use shares its message with ``summary``, as a marker joins one."""
+    def _tool_loop(first: ContentBlock, calls: int) -> Messages:
+        """One turn of tool calls, the first tool use sharing its message with ``first``, as a marker joins one."""
         messages = [_text("user", "task")]
         for index in range(calls):
-            tool_use, tool_result = _tool_call("read", f"tu-{index}", "x")
+            tool_use, tool_result = _tool_call("read", f"tu-{index}", f"result {index}")
             if index == 0:
-                tool_use["content"].insert(0, summary)
+                tool_use["content"].insert(0, first)
             messages += [tool_use, tool_result]
         return messages
 
     @pytest.mark.parametrize("provider", [False, True], ids=["client_side", "server_side"])
     @pytest.mark.asyncio
-    async def test_keeps_a_summary_of_earlier_messages(self, provider):
-        """The summary is the oldest message after message 0, and the only record of what it summarized."""
+    async def test_keeps_a_summary_of_earlier_messages_first_in_message_1(self, provider):
+        """The summary is the oldest content after message 0, and a provider's summary must lead its message."""
         summary = self._summary(provider)
         messages = [_text("user", "task"), Message(role="assistant", content=[ContentBlock(text="a0"), summary])]
-        messages += [*_conversation(8)[1:], _text("user", "now")]
+        messages += [*_conversation(8)[2:], _text("user", "now")]
 
         assert await EmergencyTruncateStrategy().apply(_context(messages, 1.1, True)) is True
 
-        assert len(messages) < 19
-        assert any(block is summary for message in messages for block in message["content"])
-
-    @pytest.mark.asyncio
-    async def test_keeps_the_tool_result_paired_with_a_summary(self):
-        """Removing the result would take its tool use, and the summary beside it, along with it."""
-        summary = self._summary(False)
-        messages = self._summary_tool_loop(summary, 6)
-        tool_result = messages[2]
-
-        assert await EmergencyTruncateStrategy().apply(_context(messages, 1.1, True)) is True
-
-        assert len(messages) < 13
+        assert "a0" not in _all_text(messages)
         assert messages[1]["content"][0] is summary
-        assert messages[2] is tool_result
+
+    @pytest.mark.parametrize("provider", [False, True], ids=["client_side", "server_side"])
+    @pytest.mark.asyncio
+    async def test_drops_the_oldest_tool_results_across_passes_while_keeping_the_summary(self, provider):
+        """Only the summary is kept, so the tool results around it go in order rather than piling up beside it."""
+        summary = self._summary(provider)
+        messages = self._tool_loop(summary, 8)
+
+        for _ in range(3):
+            assert await EmergencyTruncateStrategy().apply(_context(messages, 1.1, True)) is True
+
+        assert messages[1]["content"][0] is summary
+        assert _result_texts(messages) == ["result 4", "result 5", "result 6", "result 7"]
 
     @pytest.mark.asyncio
-    async def test_drops_a_summary_when_nothing_else_can_go(self):
-        """The final tool pair is never removed, so the summary goes rather than the overflow being unrecoverable."""
-        summary = self._summary(False)
-        messages = self._summary_tool_loop(summary, 2)
+    async def test_drops_a_summarized_block(self):
+        """A block-level summary stands for that block only, so it goes with its message like any other content."""
+        block_summary = offload_placeholder("summarize", format_summarized("tool result", 900, "facts"), None, 900)
+        messages = self._tool_loop(block_summary, 6)
+
+        assert await EmergencyTruncateStrategy().apply(_context(messages, 1.1, True)) is True
+
+        assert not any(block is block_summary for message in messages for block in message["content"])
+
+    @pytest.mark.asyncio
+    async def test_drops_a_summary_when_nothing_else_would_go(self):
+        """Putting it back would leave the history as it was, so the overflow could never recover."""
+        summary = self._summary(True)
+        messages = [
+            _text("user", "task"),
+            Message(role="assistant", content=[summary]),
+            _text("user", "now"),
+            *_tool_call("read", "tu-0", "result 0"),
+        ]
 
         assert await EmergencyTruncateStrategy().apply(_context(messages, 1.1, True)) is True
 

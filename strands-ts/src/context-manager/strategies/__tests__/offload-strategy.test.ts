@@ -1050,12 +1050,12 @@ describe('EmergencyTruncateStrategy', () => {
     return offloadPlaceholder('summarize', formatSummarized(REMOVED_MESSAGES, 900, 'the user is Ada'), undefined, 900)
   }
 
-  /** One turn of tool calls whose first tool use shares its message with `block`, as a marker joins one. */
-  function summaryToolLoop(block: ContentBlock, calls: number): Message[] {
+  /** One turn of tool calls, the first tool use sharing its message with `first`, as a marker joins one. */
+  function toolLoop(first: ContentBlock, calls: number): Message[] {
     const messages = [text('user', 'task')]
     for (let index = 0; index < calls; index++) {
-      const [toolUse, toolResult] = toolCall('read', `tu-${index}`, 'x')
-      messages.push(index === 0 ? toolUse.with({ content: [block, ...toolUse.content] }) : toolUse, toolResult)
+      const [toolUse, toolResult] = toolCall('read', `tu-${index}`, `result ${index}`)
+      messages.push(index === 0 ? toolUse.with({ content: [first, ...toolUse.content] }) : toolUse, toolResult)
     }
     return messages
   }
@@ -1066,35 +1066,51 @@ describe('EmergencyTruncateStrategy', () => {
   it.each([
     ['client-side', false],
     ['server-side', true],
-  ])('keeps a %s summary of earlier messages', async (_name, provider) => {
-    // The summary is the oldest message after message 0, and the only record of what it summarized.
+  ])('keeps a %s summary of earlier messages first in message 1', async (_name, provider) => {
+    // The summary is the oldest content after message 0, and a provider's summary must lead its message.
     const block = summary(provider)
     const messages = [
       text('user', 'task'),
       new Message({ role: 'assistant', content: [new TextBlock('a0'), block] }),
-      ...conversation(8).slice(1),
+      ...conversation(8).slice(2),
       text('user', 'now'),
     ]
     expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
-    expect(messages.length).toBeLessThan(19)
-    expect(holds(messages, block)).toBe(true)
-  })
-
-  it('keeps the tool result paired with a summary', async () => {
-    // Removing the result would take its tool use, and the summary beside it, along with it.
-    const block = summary(false)
-    const messages = summaryToolLoop(block, 6)
-    const toolResult = messages[2]
-    expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
-    expect(messages.length).toBeLessThan(13)
     expect(messages[1]!.content[0]).toBe(block)
-    expect(messages[2]).toBe(toolResult)
+    expect(messages[1]!.content.some((kept) => kept instanceof TextBlock && kept.text === 'a0')).toBe(false)
   })
 
-  it('drops a summary when nothing else can go', async () => {
-    // The final tool pair is never removed, so the summary goes rather than the overflow being unrecoverable.
-    const block = summary(false)
-    const messages = summaryToolLoop(block, 2)
+  it.each([
+    ['client-side', false],
+    ['server-side', true],
+  ])('drops the oldest tool results across passes while keeping a %s summary', async (_name, provider) => {
+    // Only the summary is kept, so the tool results around it go in order rather than piling up beside it.
+    const block = summary(provider)
+    const messages = toolLoop(block, 8)
+    for (let pass = 0; pass < 3; pass++) {
+      expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
+    }
+    expect(messages[1]!.content[0]).toBe(block)
+    expect(resultTexts(messages)).toEqual(['result 4', 'result 5', 'result 6', 'result 7'])
+  })
+
+  it('drops a summarized block', async () => {
+    // A block-level summary stands for that block only, so it goes with its message like any other content.
+    const blockSummary = offloadPlaceholder('summarize', formatSummarized('tool result', 900, 'facts'), undefined, 900)
+    const messages = toolLoop(blockSummary, 6)
+    expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
+    expect(holds(messages, blockSummary)).toBe(false)
+  })
+
+  it('drops a summary when nothing else would go', async () => {
+    // Putting it back would leave the history as it was, so the overflow could never recover.
+    const block = summary(true)
+    const messages = [
+      text('user', 'task'),
+      new Message({ role: 'assistant', content: [block] }),
+      text('user', 'now'),
+      ...toolCall('read', 'tu-0', 'result 0'),
+    ]
     expect(await new EmergencyTruncateStrategy().apply(makeContext(messages, 1.1, true))).toBe(true)
     expect(holds(messages, block)).toBe(false)
   })

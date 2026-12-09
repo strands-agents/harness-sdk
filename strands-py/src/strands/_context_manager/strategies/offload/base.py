@@ -13,9 +13,16 @@ from ....models._model_proxy import ModelProxy
 from ....types.content import ContentBlock, Message, Messages
 from ....types.offload import OffloadMethod
 from ....types.tools import ToolResult, ToolResultContent
-from ...message_trimming import collect_removable_with_pair, remove_messages, repair_alternation
+from ...message_trimming import (
+    collect_removable_with_pair,
+    new_message,
+    remove_messages,
+    repair_alternation,
+    with_pairs,
+)
 from ...placeholder import (
     REMOVED_MESSAGES,
+    SUMMARY_FOLLOWS_NEXT_USER_MESSAGE,
     carried_tokens,
     format_elided,
     is_offloaded,
@@ -367,7 +374,7 @@ class EmergencyTruncateStrategy:
     It recomputes utilization once every user-configured strategy has run, and is appended internally by the
     ContextManager rather than being part of the public API. Pins are ignored so an all-pinned overflow is still
     recoverable, but the user message that opened the current turn is kept, so the agent does not go on to answer an
-    earlier request. Summaries of earlier messages are dropped only when nothing else can be.
+    earlier request. A summary of earlier messages among the removed ones is kept, at the front of the history.
     """
 
     name = "offload:emergency-truncate"
@@ -394,9 +401,7 @@ class EmergencyTruncateStrategy:
                 return False
 
         opener = current_turn_opener(messages)
-        if await self._truncate(context, opener, keep_summaries=True):
-            return True
-        if await self._truncate(context, opener, keep_summaries=False):
+        if await self._truncate(context, opener):
             return True
         if context.overflow and opener is not None:
             logger.warning(
@@ -405,11 +410,8 @@ class EmergencyTruncateStrategy:
             )
         return False
 
-    async def _truncate(self, context: ContextState, opener: int | None, keep_summaries: bool) -> bool:
-        """Elide the oldest fifth of the messages, keeping message 0, the ``opener`` and the last message.
-
-        With ``keep_summaries``, a message holding a summary of earlier messages is kept too, with its tool partner.
-        """
+    async def _truncate(self, context: ContextState, opener: int | None) -> bool:
+        """Elide the oldest fifth of the messages, keeping message 0, the ``opener`` and the last message."""
         messages = context.messages
         remove_count = max(1, int(len(messages[1:]) * _EMERGENCY_REMOVAL_RATIO))
         # With an opener kept, a message of only placeholders would come back as a fresh marker, so it is skipped.
@@ -419,7 +421,6 @@ class EmergencyTruncateStrategy:
             if index > 0
             and index != opener
             and not _pairs_with_opener(messages, index, opener)
-            and not (keep_summaries and _pairs_with_summary(messages, index))
             and (opener is None or not all(is_offloaded(block) for block in message["content"]))
         ]
         if len(removable) <= remove_count:
@@ -427,13 +428,43 @@ class EmergencyTruncateStrategy:
         # Cut just before an assistant message, which holds no tool result to orphan and never merges into message 0.
         if removable[remove_count]["role"] != "assistant":
             remove_count += 1
+        to_remove = removable[:remove_count]
+        removed_blocks = [block for message in with_pairs(messages, to_remove) for block in message["content"]]
+        # Only when other content goes too, so a pass over nothing but summaries and markers still shrinks the history.
+        summaries = [block for block in removed_blocks if _is_summary(block)]
+        if all(_is_summary(block) or is_offloaded(block) for block in removed_blocks):
+            summaries = []
         model = context.agent.model
-        if not await remove_messages(
-            messages, removable[:remove_count], model, format_elided, "truncate", context.archive
-        ):
+        if not await remove_messages(messages, to_remove, model, format_elided, "truncate", context.archive):
             return False
+        summaries = [block for block in summaries if not any(block is kept for m in messages for kept in m["content"])]
+        if summaries:
+            _prepend_to_head(messages, summaries)
         repair_alternation(messages)
         return True
+
+
+_MESSAGES_SUMMARY_PREFIX = f"[Summarized: {REMOVED_MESSAGES}"
+
+
+def _is_summary(block: ContentBlock) -> bool:
+    """Whether ``block`` is a provider's summary or a message-level summary placeholder, not a summarized block."""
+    if "summary" in block:
+        return True
+    text = block.get("text", "")
+    return (
+        is_offloaded(block) and text.startswith(_MESSAGES_SUMMARY_PREFIX) and text != SUMMARY_FOLLOWS_NEXT_USER_MESSAGE
+    )
+
+
+def _prepend_to_head(messages: Messages, blocks: list[ContentBlock]) -> None:
+    """Put ``blocks`` first in message 1, as a provider's summary must be, or in a new assistant message there."""
+    if messages[1]["role"] == "assistant":
+        carrier = messages[1].copy()
+        carrier["content"] = [*blocks, *carrier["content"]]
+        messages[1] = carrier
+    else:
+        messages.insert(1, new_message("assistant", blocks))
 
 
 def _pinned_ids(messages: Messages) -> set[int]:
@@ -449,21 +480,6 @@ def _pairs_with_opener(messages: Messages, index: int, opener: int | None) -> bo
     """
     return opener is not None and any(
         partner is messages[opener] for partner in collect_removable_with_pair(messages, index)
-    )
-
-
-_MESSAGES_SUMMARY_PREFIX = f"[Summarized: {REMOVED_MESSAGES}"
-
-
-def _pairs_with_summary(messages: Messages, index: int) -> bool:
-    """Whether the message at ``index``, or the tool partner removed with it, holds a summary of earlier messages.
-
-    That is a provider's summary block or a message-level summary placeholder; a summarized block is not one.
-    """
-    return any(
-        "summary" in block or (is_offloaded(block) and block["text"].startswith(_MESSAGES_SUMMARY_PREFIX))
-        for partner in collect_removable_with_pair(messages, index)
-        for block in partner["content"]
     )
 
 

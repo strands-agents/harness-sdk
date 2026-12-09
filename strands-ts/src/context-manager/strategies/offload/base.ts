@@ -25,8 +25,21 @@ import type { LocalAgent } from '../../../types/agent.js'
 import type { ContextStrategy, ContextState } from '../../types.js'
 import type { Archive } from '../../archive.js'
 import { RETRIEVAL_TOOL_NAME } from '../../retrieval-tool.js'
-import { carriedTokens, formatElided, isOffloaded, offloadPlaceholder, REMOVED_MESSAGES } from '../../placeholder.js'
-import { collectRemovableWithPair, placeholderFor, removeMessages, repairAlternation } from '../../message-trimming.js'
+import {
+  carriedTokens,
+  formatElided,
+  isOffloaded,
+  offloadPlaceholder,
+  REMOVED_MESSAGES,
+  SUMMARY_FOLLOWS_NEXT_USER_MESSAGE,
+} from '../../placeholder.js'
+import {
+  collectRemovableWithPair,
+  placeholderFor,
+  removeMessages,
+  repairAlternation,
+  withPairs,
+} from '../../message-trimming.js'
 import { holdsToolReference } from '../../../models/tool-references.js'
 import { isPinned } from '../../../conversation-manager/compression/pin-message.js'
 import { ResolvedConditions, type OffloadConditions } from './conditions.js'
@@ -291,8 +304,8 @@ const EMERGENCY_REMOVAL_RATIO = 0.2
  * when the context window is still overflowing after all user-configured strategies have run.
  * Appended internally by ContextManager — not part of the public builder API.
  * Pins are ignored so an all-pinned overflow is still recoverable, but message 0 and the user
- * message that opened the current turn are kept. Summaries of earlier messages are dropped only when
- * nothing else can be.
+ * message that opened the current turn are kept. A summary of earlier messages among the removed ones is kept,
+ * at the front of the history.
  *
  * TODO: add a ContextManagerConfig flag to disable this for users who want full control.
  *
@@ -313,19 +326,15 @@ export class EmergencyTruncateStrategy implements ContextStrategy {
     }
 
     const opener = currentTurnOpener(messages)
-    if (await this._truncate(context, opener, true)) return true
-    if (await this._truncate(context, opener, false)) return true
+    if (await this._truncate(context, opener)) return true
     if (context.overflow && opener !== undefined) {
       logger.warn(`openerIndex=<${opener}> | cannot reduce context without removing the current request, keeping it`)
     }
     return false
   }
 
-  /**
-   * Elides the oldest fifth of the messages, keeping message 0, the `opener` and the last message.
-   * With `keepSummaries`, a message holding a summary of earlier messages is kept too, with its tool partner.
-   */
-  private async _truncate(context: ContextState, opener: number | undefined, keepSummaries: boolean): Promise<boolean> {
+  /** Elides the oldest fifth of the messages, keeping message 0, the `opener` and the last message. */
+  private async _truncate(context: ContextState, opener: number | undefined): Promise<boolean> {
     const { messages, agent } = context
     let removeCount = Math.max(1, Math.floor((messages.length - 1) * EMERGENCY_REMOVAL_RATIO))
     // With an opener kept, a message of only placeholders would come back as a fresh marker, so it is skipped.
@@ -334,16 +343,20 @@ export class EmergencyTruncateStrategy implements ContextStrategy {
         index > 0 &&
         index !== opener &&
         !pairsWithOpener(messages, index, opener) &&
-        !(keepSummaries && pairsWithSummary(messages, index)) &&
         (opener === undefined || !message.content.every(isOffloaded))
     )
     if (removable.length <= removeCount) return false
     // Cut just before an assistant message, which holds no tool result to orphan and never merges into message 0.
     if (removable[removeCount]!.role !== 'assistant') removeCount += 1
+    const toRemove = removable.slice(0, removeCount)
+    const removedBlocks = withPairs(messages, toRemove).flatMap((message) => message.content)
+    // Only when other content goes too, so a pass over nothing but summaries and markers still shrinks the history.
+    let summaries = removedBlocks.filter(isSummary)
+    if (removedBlocks.every((block) => isSummary(block) || isOffloaded(block))) summaries = []
     const textFor = placeholderFor(agent.model, formatElided)
-    if (!(await removeMessages(messages, removable.slice(0, removeCount), textFor, 'truncate', context.archive))) {
-      return false
-    }
+    if (!(await removeMessages(messages, toRemove, textFor, 'truncate', context.archive))) return false
+    summaries = summaries.filter((block) => !messages.some((message) => message.content.includes(block)))
+    if (summaries.length > 0) prependToHead(messages, summaries)
     repairAlternation(messages)
     return true
   }
@@ -351,16 +364,21 @@ export class EmergencyTruncateStrategy implements ContextStrategy {
 
 const MESSAGES_SUMMARY_PREFIX = `[Summarized: ${REMOVED_MESSAGES}`
 
-/**
- * Whether the message at `index`, or the tool partner removed with it, holds a summary of earlier messages.
- * That is a provider's summary block or a message-level summary placeholder; a summarized block is not one.
- */
-function pairsWithSummary(messages: Message[], index: number): boolean {
-  return collectRemovableWithPair(messages, index).some((partner) =>
-    partner.content.some(
-      (block) => block instanceof SummaryBlock || (isOffloaded(block) && block.text.startsWith(MESSAGES_SUMMARY_PREFIX))
-    )
+/** Whether `block` is a provider's summary or a message-level summary placeholder, not a summarized block. */
+function isSummary(block: ContentBlock): boolean {
+  if (block instanceof SummaryBlock) return true
+  return (
+    isOffloaded(block) &&
+    block.text.startsWith(MESSAGES_SUMMARY_PREFIX) &&
+    block.text !== SUMMARY_FOLLOWS_NEXT_USER_MESSAGE
   )
+}
+
+/** Puts `blocks` first in message 1, as a provider's summary must be, or in a new assistant message there. */
+function prependToHead(messages: Message[], blocks: ContentBlock[]): void {
+  const head = messages[1]!
+  if (head.role === 'assistant') messages[1] = head.with({ content: [...blocks, ...head.content] })
+  else messages.splice(1, 0, new Message({ role: 'assistant', content: blocks }))
 }
 
 /**
