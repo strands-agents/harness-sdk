@@ -36,10 +36,10 @@ re-cases both on read (`cache_points`). There is no version field: the shape is 
 tests validate every entry strictly against it and those few extra fields, and a shape change updates the loaders in the
 same PR. `capabilities.stateful` is owned by the provider and is not read from this file.
 `capabilities.temporaryMessages` says which models accept temporary messages and use their text; only a provider that
-can send them acts on it. Claude Haiku 5.5 accepts them but rarely uses the text, so it is `false`.
-`capabilities.forcedToolChoice` is also `false` for Claude Haiku 5.5, although the model accepts a forced tool choice: a
-forced call skips thinking, so its structured output uses native output instead. That makes the entry a choice, not a
-fact about the model; #6236 has the measurements and what would let it go back to `true`.
+can send them acts on it. Claude Haiku 5.5 accepts them but rarely uses the text, and Claude Fable 5.1 often ignores it,
+so both are `false`. `capabilities.forcedToolChoice` is also `false` for Claude Haiku 5.5, although the model accepts a
+forced tool choice: a forced call skips thinking, so its structured output uses native output instead. That makes the
+entry a choice, not a fact about the model; #6236 has the measurements and what would let it go back to `true`.
 `capabilities.deferredToolLoading` is `native` where the model vendor's own API defers tool schemas, which only a
 provider that sends the deferral flag acts on, and `unsupported` for a model that can't take a deferred tool as a stub
 (name and description with an open schema), such as one that constrains its tool calls to the stub's schema and sends
