@@ -893,7 +893,9 @@ export class Graph implements MultiAgent {
     for (const [id, node] of this.nodes) {
       if (state.node(id)?.status !== Status.PENDING) continue
       const incoming = this.edges.filter((e) => e.target.id === id)
-      if (await this._allDependenciesSatisfied(incoming, state)) unscheduled.push(node)
+      if (this._sources.includes(node) || (await this._allDependenciesSatisfied(incoming, state))) {
+        unscheduled.push(node)
+      }
     }
     return [...routed, ...unscheduled]
   }

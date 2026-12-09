@@ -356,6 +356,48 @@ describe('Multi-agent interrupts: round-trip', () => {
         ],
       })
     }, 2_000)
+
+    it('runs an unscheduled explicit source with an incoming cycle edge on resume', async () => {
+      const interrupterModel = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-i', input: {} })
+        .addTurn({ type: 'textBlock', text: 'interrupter done' })
+      const interrupter = new Agent({
+        model: interrupterModel,
+        tools: [interruptingTool('confirmTool', 'confirm', 'approved')],
+        printer: false,
+        id: 'interrupter',
+      })
+      const cycleEntry = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'cycleEntry done' }),
+        printer: false,
+        id: 'cycleEntry',
+      })
+      const cycleNext = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'cycleNext done' }),
+        printer: false,
+        id: 'cycleNext',
+      })
+      const graph = new Graph({
+        nodes: [interrupter, cycleEntry, cycleNext],
+        edges: [['cycleEntry', 'cycleNext'], { source: 'cycleNext', target: 'cycleEntry', handler: () => false }],
+        sources: ['interrupter', 'cycleEntry'],
+        maxConcurrency: 1,
+      })
+      const paused = await graph.invoke('begin')
+      expect(nodeStatuses(paused)).toEqual([{ nodeId: 'interrupter', status: Status.INTERRUPTED }])
+      const response = new InterruptResponseContent({ interruptId: paused.interrupts![0]!.id, response: 'yes' })
+
+      const result = await graph.invoke([response])
+
+      expect({ status: result.status, nodes: nodeStatuses(result) }).toEqual({
+        status: Status.COMPLETED,
+        nodes: [
+          { nodeId: 'interrupter', status: Status.COMPLETED },
+          { nodeId: 'cycleEntry', status: Status.COMPLETED },
+          { nodeId: 'cycleNext', status: Status.COMPLETED },
+        ],
+      })
+    }, 2_000)
   })
 
   it('Nested orchestrator: interrupts bubble up on first run but do not round-trip without a nested SessionManager', async () => {
