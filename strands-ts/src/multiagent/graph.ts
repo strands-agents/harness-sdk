@@ -324,15 +324,7 @@ export class Graph implements MultiAgent {
       contentInput = (resumeResponses ? state._pendingInput : input) as MultiAgentContentInput | undefined
 
       targets = interruptResponsesByNode
-        ? [...interruptResponsesByNode.keys()].map((id) => {
-            const node = this.nodes.get(id)
-            if (!node) {
-              throw new Error(
-                `node_id=<${id}>, graph_id=<${this.id}> | resume response targets a node missing from the graph; topology changed between save and resume?`
-              )
-            }
-            return node
-          })
+        ? await this._findInterruptResumeTargets(interruptResponsesByNode, state)
         : ((await this._findResumeTargets(state)) ?? [...this._sources])
       // Stash only after edge handlers succeed so a restored pause keeps its original input.
       if (!resumeResponses) state._pendingInput = input
@@ -357,7 +349,7 @@ export class Graph implements MultiAgent {
     let caughtError: Error | undefined
     let result: MultiAgentResult | undefined
     try {
-      while (targets.length > 0 || streams.size > 0) {
+      while ((!interrupted && targets.length > 0) || streams.size > 0) {
         if (execTimeoutHandle !== undefined && execController.signal.aborted) {
           throw new Error(`timeout=<${this.config.timeout}>, graph_id=<${this.id}> | graph exceeded wall-clock budget`)
         }
@@ -873,6 +865,37 @@ export class Graph implements MultiAgent {
 
     logger.debug('all nodes completed in restored state | starting fresh')
     return undefined
+  }
+
+  /**
+   * Finds the nodes to run when resuming from an interrupt: the nodes the responses are
+   * routed to, then any node that became ready but was never scheduled before the pause.
+   *
+   * @param interruptResponsesByNode - Resume responses grouped by the node they target.
+   * @param state - Restored multi-agent execution state.
+   * @returns Routed nodes followed by ready, not-yet-run nodes.
+   * @throws Error when a response targets a node missing from the graph.
+   */
+  private async _findInterruptResumeTargets(
+    interruptResponsesByNode: ReadonlyMap<string, InterruptResponseContent[]>,
+    state: MultiAgentState
+  ): Promise<Node[]> {
+    const routed = [...interruptResponsesByNode.keys()].map((id) => {
+      const node = this.nodes.get(id)
+      if (!node) {
+        throw new Error(
+          `node_id=<${id}>, graph_id=<${this.id}> | resume response targets a node missing from the graph; topology changed between save and resume?`
+        )
+      }
+      return node
+    })
+    const unscheduled: Node[] = []
+    for (const [id, node] of this.nodes) {
+      if (state.node(id)?.status !== Status.PENDING) continue
+      const incoming = this.edges.filter((e) => e.target.id === id)
+      if (await this._allDependenciesSatisfied(incoming, state)) unscheduled.push(node)
+    }
+    return [...routed, ...unscheduled]
   }
 
   /**
