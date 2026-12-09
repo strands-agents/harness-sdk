@@ -1275,6 +1275,8 @@ async def test_structured_output_does_not_mutate_caller_params(outcome):
                 async for _ in model.structured_output(Output, [{"role": "user", "content": [{"text": "hi"}]}]):
                     pass
         assert requests[0]["json_schema"] == Output.model_json_schema()
+        assert requests[0]["cache_prompt"] is True
+        assert requests[0]["temperature"] == 0.2
         assert params == original
         assert model.config["params"] is params
     finally:
