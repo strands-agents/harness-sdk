@@ -862,18 +862,13 @@ class LlamaCppModel(Model):
         # Get the JSON schema from the Pydantic model
         schema = output_model.model_json_schema()
 
-        # Store current params to restore later
-        params = self.config.get("params", {})
-        original_params = dict(params) if isinstance(params, dict) else {}
+        # Swap in a new dict so the caller's params object is never mutated, then restore that same object.
+        missing = object()
+        saved_params = self.config.get("params", missing)
+        base_params = saved_params if isinstance(saved_params, dict) else {}
 
         try:
-            # Configure for JSON output with schema constraint
-            params = self.config.get("params", {})
-            if not isinstance(params, dict):
-                params = {}
-            params["json_schema"] = schema
-            params["cache_prompt"] = True
-            self.config["params"] = params
+            self.config["params"] = {**base_params, "json_schema": schema, "cache_prompt": True}
 
             # Collect the response
             response_text = ""
@@ -893,5 +888,7 @@ class LlamaCppModel(Model):
             yield {"output": output_instance}
 
         finally:
-            # Restore original configuration
-            self.config["params"] = original_params
+            if saved_params is missing:
+                self.config.pop("params", None)
+            else:
+                self.config["params"] = saved_params
