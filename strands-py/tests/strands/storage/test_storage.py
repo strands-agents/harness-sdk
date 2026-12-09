@@ -12,6 +12,25 @@ from strands.storage.storage import (
 from strands.types.exceptions import StorageError
 
 
+class _DictStorage:
+    """Custom Storage without namespace() that stores keys verbatim, so only the view validates them."""
+
+    def __init__(self, data: dict[str, bytes] | None = None):
+        self.data = data or {}
+
+    async def write(self, key: str, data: bytes) -> None:
+        self.data[key] = data
+
+    async def read(self, key: str) -> bytes | None:
+        return self.data.get(key)
+
+    async def delete(self, key: str) -> None:
+        self.data.pop(key, None)
+
+    async def list(self, query: str = "") -> list[str]:
+        return sorted(key for key in self.data if key.startswith(query))
+
+
 class TestNormalizeKey:
     def test_simple_key(self):
         assert _normalize_key("foo/bar") == "foo/bar"
@@ -151,6 +170,46 @@ class TestNamespacedStorage:
         assert "a.md" in keys
         assert all(not r.key.startswith("scope/") for r in results)
         assert all("other" not in r.key for r in results)
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("empty_key", ["", "/", "///"])
+    async def test_rejects_empty_key_without_touching_parent(self, empty_key):
+        backend = _DictStorage({"prefix": b"\x01"})
+        view = _resolve_namespace(backend, "prefix")
+
+        with pytest.raises(StorageError, match="Storage key must not be empty"):
+            await view.read(empty_key)
+        with pytest.raises(StorageError, match="Storage key must not be empty"):
+            await view.write(empty_key, b"\x09")
+        with pytest.raises(StorageError, match="Storage key must not be empty"):
+            await view.delete(empty_key)
+
+        assert backend.data == {"prefix": b"\x01"}
+
+    @pytest.mark.asyncio
+    async def test_custom_storage_valid_operations_and_nested_namespace(self):
+        backend = _DictStorage({"prefix": b"parent", "prefix/sub": b"sub-parent"})
+        view = _resolve_namespace(backend, "prefix")
+
+        await view.write("child", b"value")
+        assert await view.read("child") == b"value"
+        assert await view.list("") == ["child", "sub"]
+        await view.delete("child")
+        assert await view.read("child") is None
+
+        await view.write("a//b/", b"verbatim")
+        assert backend.data.pop("prefix/a//b/") == b"verbatim"
+
+        nested = view.namespace("sub")
+        for empty_key in ("", "/", "///"):
+            with pytest.raises(StorageError, match="Storage key must not be empty"):
+                await nested.read(empty_key)
+            with pytest.raises(StorageError, match="Storage key must not be empty"):
+                await nested.write(empty_key, b"overwrite")
+            with pytest.raises(StorageError, match="Storage key must not be empty"):
+                await nested.delete(empty_key)
+
+        assert backend.data == {"prefix": b"parent", "prefix/sub": b"sub-parent"}
 
 
 class TestStorageProtocol:
