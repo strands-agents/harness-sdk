@@ -121,7 +121,7 @@ def lookup_order(order_id: str) -> str:
 
 
 model = BedrockNovaSonicModel(
-    model_id="amazon.nova-2-sonic-v1:0",
+    model_id="amazon.nova-2-5-sonic",
     tool_choice={"tool": {"name": lookup_order.tool_name}},
 )
 agent = BidiAgent(model=model, tools=[lookup_order])

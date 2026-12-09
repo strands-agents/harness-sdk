@@ -525,9 +525,7 @@ def test__get_prompt_start_event_tool_configuration(
     boto_session, weather_tool_specs, exp_weather_tools, tool_choice, exp_choice
 ):
     """Prompt start sends tool choice alongside tools only when it is set."""
-    model = BedrockNovaSonicModel(
-        model_id="amazon.nova-2-sonic-v1:0", boto_session=boto_session, tool_choice=tool_choice
-    )
+    model = BedrockNovaSonicModel(model_id="amazon.nova-2-5-sonic", boto_session=boto_session, tool_choice=tool_choice)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
@@ -541,7 +539,7 @@ def test__get_prompt_start_event_tool_configuration(
 def test__get_prompt_start_event_warns_on_unknown_tool_choice_name(boto_session, weather_tool_specs, exp_weather_tools):
     """Nova Sonic ignores a forced tool name that matches no provided tool, so the SDK warns."""
     model = BedrockNovaSonicModel(
-        model_id="amazon.nova-2-sonic-v1:0", boto_session=boto_session, tool_choice={"tool": {"name": "lookup_order"}}
+        model_id="amazon.nova-2-5-sonic", boto_session=boto_session, tool_choice={"tool": {"name": "lookup_order"}}
     )
 
     with pytest.warns(UserWarning, match="lookup_order"):
@@ -561,9 +559,7 @@ def test__get_prompt_start_event_warns_on_unknown_tool_choice_name(boto_session,
 )
 def test__get_prompt_start_event_tool_choice_without_tools(boto_session, tool_choice):
     """Tool choice is not sent when there are no tools to choose from."""
-    model = BedrockNovaSonicModel(
-        model_id="amazon.nova-2-sonic-v1:0", boto_session=boto_session, tool_choice=tool_choice
-    )
+    model = BedrockNovaSonicModel(model_id="amazon.nova-2-5-sonic", boto_session=boto_session, tool_choice=tool_choice)
 
     with warnings.catch_warnings():
         warnings.simplefilter("error")
