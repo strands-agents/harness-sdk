@@ -15,6 +15,9 @@ on:
     branches: [main]
     paths:
       - 'strands-cli/**'
+      # Unit tests in test/<folder>/ don't affect these tests; test/fixtures/ does.
+      - '!strands-cli/test/*/**'
+      - 'strands-cli/test/fixtures/**'
       - '.github/workflows/harness-cli-*'
   merge_group:
     types: [checks_requested]

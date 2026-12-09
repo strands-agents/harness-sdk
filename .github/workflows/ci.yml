@@ -28,6 +28,7 @@ jobs:
       strands-py-src: ${{ steps.filter.outputs.strands-py-src }}
       strands-ts-src: ${{ steps.filter.outputs.strands-ts-src }}
       strands-cli: ${{ steps.filter.outputs.strands-cli }}
+      strands-cli-runtime: ${{ steps.filter.outputs.strands-cli-runtime }}
       pr-metrics: ${{ steps.filter.outputs.pr-metrics }}
       integ-metrics: ${{ steps.filter.outputs.integ-metrics }}
     steps:
@@ -92,6 +93,16 @@ jobs:
               - 'shared/**/!(*.md)'
             strands-cli:
               - 'strands-cli/**/!(*.md)'
+              - '.github/workflows/harness-cli-*'
+              - '.github/workflows/ci.yml'
+            # strands-cli minus the unit tests in test/<folder>/ (test/fixtures/ stays in), so a
+            # unit-test-only change skips the TUI and package jobs. picomatch's `!(test)` also
+            # drops test*-named folders, which `test?*` adds back.
+            strands-cli-runtime:
+              - 'strands-cli/!(test)/**/!(*.md)'
+              - 'strands-cli/test?*/**/!(*.md)'
+              - 'strands-cli/test/!(*.md)'
+              - 'strands-cli/test/fixtures/**/!(*.md)'
               - '.github/workflows/harness-cli-*'
               - '.github/workflows/ci.yml'
             pr-metrics:
@@ -204,7 +215,7 @@ jobs:
   cli-tui-integration:
     name: Strands CLI TUI Integration
     needs: detect-changes
-    if: needs.detect-changes.outputs.strands-cli == 'true'
+    if: needs.detect-changes.outputs.strands-cli == 'true' && needs.detect-changes.outputs.strands-cli-runtime == 'true'
     uses: ./.github/workflows/harness-cli-tui-integration-test.yml
     permissions:
       contents: read
@@ -212,7 +223,7 @@ jobs:
   cli-package:
     name: Strands CLI Package
     needs: detect-changes
-    if: needs.detect-changes.outputs.strands-cli == 'true'
+    if: needs.detect-changes.outputs.strands-cli == 'true' && needs.detect-changes.outputs.strands-cli-runtime == 'true'
     uses: ./.github/workflows/harness-cli-test-package-pack.yml
     permissions:
       contents: read
