@@ -545,6 +545,9 @@ class Graph(MultiAgentBase):
         self.nodes = nodes
         self.edges = edges
         self.entry_points = entry_points
+        # nodes and edges are fixed after init, so their order is computed once here
+        self._node_positions = {node_id: i for i, node_id in enumerate(nodes)}
+        self._sorted_edges = sorted(edges, key=self._edge_position)
         self.max_node_executions = max_node_executions
         self.execution_timeout = execution_timeout
         self.node_timeout = node_timeout
@@ -690,8 +693,8 @@ class Graph(MultiAgentBase):
                 status=Status.EXECUTING,
                 task=task,
                 total_nodes=len(self.nodes),
-                edges=[(edge.from_node, edge.to_node) for edge in self._ordered_edges()],
-                entry_points=sorted(self.entry_points, key=self._node_order_key()),
+                edges=[(edge.from_node, edge.to_node) for edge in self._sorted_edges],
+                entry_points=sorted(self.entry_points, key=self._node_position),
                 start_time=start_time,
             )
         else:
@@ -815,7 +818,7 @@ class Graph(MultiAgentBase):
         """Execute graph and yield TypedEvent objects."""
         if self._interrupt_state.activated:
             ready_nodes = [self.nodes[node_id] for node_id in self._interrupt_state.context["completed_nodes"]]
-            ready_nodes.extend(self.state.interrupted_nodes)
+            ready_nodes.extend(sorted(self.state.interrupted_nodes, key=self._node_position))
 
             self.state.interrupted_nodes.clear()
 
@@ -823,7 +826,7 @@ class Graph(MultiAgentBase):
             ready_nodes = self._resume_next_nodes
 
         else:
-            ready_nodes = sorted(self.entry_points, key=self._node_order_key())
+            ready_nodes = sorted(self.entry_points, key=self._node_position)
 
         while ready_nodes:
             # Check execution limits before continuing
@@ -996,15 +999,17 @@ class Graph(MultiAgentBase):
 
         return timeout_exception
 
-    def _node_order_key(self) -> Callable[[GraphNode], int]:
-        """Return a sort key giving each node's position in nodes, so set iteration order can't leak into execution."""
-        positions = {node_id: i for i, node_id in enumerate(self.nodes)}
-        return lambda node: positions.get(node.node_id, len(positions))
+    def _node_position(self, node: GraphNode) -> int:
+        """Return the node's position in nodes, so set iteration order can't leak into execution."""
+        return self._node_positions.get(node.node_id, len(self._node_positions))
 
-    def _ordered_edges(self) -> list[GraphEdge]:
-        """Return edges sorted by source then target node position."""
-        key = self._node_order_key()
-        return sorted(self.edges, key=lambda edge: (key(edge.from_node), key(edge.to_node)))
+    def _edge_position(self, edge: GraphEdge) -> tuple[int, int]:
+        """Return the edge's sort key: source node position, then target node position."""
+        return self._node_position(edge.from_node), self._node_position(edge.to_node)
+
+    def _sorted_node_ids(self, nodes: set[GraphNode]) -> list[str]:
+        """Return the ids of the given nodes in node position order."""
+        return [node.node_id for node in sorted(nodes, key=self._node_position)]
 
     def _find_newly_ready_nodes(self, completed_batch: list["GraphNode"]) -> list["GraphNode"]:
         """Find nodes that became ready after the last execution.
@@ -1023,7 +1028,7 @@ class Graph(MultiAgentBase):
         candidates = {edge.to_node for edge in self.edges if edge.from_node in completed_batch}
 
         newly_ready = []
-        for node in sorted(candidates, key=self._node_order_key()):
+        for node in sorted(candidates, key=self._node_position):
             if self._is_node_ready_with_conditions(node, completed_batch):
                 newly_ready.append(node)
         return newly_ready
@@ -1293,7 +1298,7 @@ class Graph(MultiAgentBase):
 
         # Get satisfied dependencies
         dependency_results = {}
-        for edge in self._ordered_edges():
+        for edge in self._sorted_edges:
             if (
                 edge.to_node == node
                 and edge.from_node in self.state.completed_nodes
@@ -1369,9 +1374,9 @@ class Graph(MultiAgentBase):
             "type": "graph",
             "id": self.id,
             "status": self.state.status.value,
-            "completed_nodes": [n.node_id for n in self.state.completed_nodes],
-            "failed_nodes": [n.node_id for n in self.state.failed_nodes],
-            "interrupted_nodes": [n.node_id for n in self.state.interrupted_nodes],
+            "completed_nodes": self._sorted_node_ids(self.state.completed_nodes),
+            "failed_nodes": self._sorted_node_ids(self.state.failed_nodes),
+            "interrupted_nodes": self._sorted_node_ids(self.state.interrupted_nodes),
             "node_results": {k: v.to_dict() for k, v in (self.state.results or {}).items()},
             "next_nodes_to_execute": next_nodes,
             "current_task": encode_bytes_values(self.state.task),
