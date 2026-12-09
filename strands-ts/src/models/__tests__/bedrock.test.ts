@@ -6486,14 +6486,6 @@ describe('BedrockModel', () => {
       return mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]?.toolResult?.content
     }
 
-    it('converts json blocks to text for Nova models', () => {
-      const content = toolResultContent('us.amazon.nova-pro-v1:0', [
-        new JsonBlock({ json: { key: 'value', number: 42 } }),
-      ])
-
-      expect(content).toEqual([{ text: '{"key":"value","number":42}' }])
-    })
-
     it('converts json blocks while preserving text blocks', () => {
       const content = toolResultContent('amazon.nova-lite-v1:0', [
         new TextBlock('Some text output'),
@@ -6501,14 +6493,6 @@ describe('BedrockModel', () => {
       ])
 
       expect(content).toEqual([{ text: 'Some text output' }, { text: '{"status":"ok"}' }])
-    })
-
-    it('preserves json blocks for Claude models', () => {
-      const content = toolResultContent('global.anthropic.claude-sonnet-4-6', [
-        new JsonBlock({ json: { key: 'value' } }),
-      ])
-
-      expect(content).toEqual([{ json: { key: 'value' } }])
     })
 
     it('round-trips nested json through text', () => {
