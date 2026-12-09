@@ -125,10 +125,12 @@ class TruncateStrategy(BaseOffloadStrategy):
         agent: Agent,
         tool_name: str | None,
         invocation_context: InvocationContext | None = None,
+        archive: Archive | None = None,
     ) -> tuple[str, list[ToolResultContent]] | None:
         if is_tool_result_block(block):
             tool_result = block["toolResult"]
-            truncated = _truncate_tool_result_block(tool_result, self._truncate_config)
+            # Large strings are previewed under their field refs only when the archive holds them there.
+            truncated = _truncate_tool_result_block(tool_result, self._truncate_config, split=archive is not None)
             if truncated is None:
                 return None
             logger.debug("tool_use_id=<%s>, tokens=<%s> | truncated tool result", tool_result["toolUseId"], tokens)

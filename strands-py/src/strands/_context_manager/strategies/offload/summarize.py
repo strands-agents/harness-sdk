@@ -43,6 +43,7 @@ if TYPE_CHECKING:
     from ....agent.invocation_context import InvocationContext
     from ....models._summarize import SummarizeResult
     from ....models.model import Model
+    from ...archive import Archive
 
 logger = logging.getLogger(__name__)
 
@@ -268,6 +269,7 @@ class SummarizeStrategy(BaseOffloadStrategy):
         agent: Agent,
         tool_name: str | None,
         invocation_context: InvocationContext | None = None,
+        archive: Archive | None = None,
     ) -> tuple[str, list[ToolResultContent]] | None:
         model = self._resolve_model(agent)
         # A cancelled agent leaves the remaining blocks as they are rather than sending a request for each.

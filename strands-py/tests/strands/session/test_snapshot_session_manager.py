@@ -1700,7 +1700,7 @@ class TestSnapshotArchiveIntegration:
                                 "toolUse": {
                                     "toolUseId": "tu-2",
                                     "name": "retrieve_context",
-                                    "input": {"reference": "tu-1_0"},
+                                    "input": {"reference": "fields/tu-1_0/text"},
                                 }
                             }
                         ],
@@ -1711,8 +1711,11 @@ class TestSnapshotArchiveIntegration:
         )
         resumed_agent("read it in full")
 
+        # Large text is archived as raw text under a field ref; the block itself keeps a marker (#4741).
         assert _tool_result_text(resumed_agent, "tu-2") == full_result
-        assert asyncio.run(resumed_agent.context_manager.archive.retrieve("tu-1_0")) == {"text": full_result}
+        archive = resumed_agent.context_manager.archive
+        assert asyncio.run(archive.retrieve("fields/tu-1_0/text")) == full_result
+        assert asyncio.run(archive.retrieve("tu-1_0")) == {"text": "[ref: fields/tu-1_0/text (1 lines, 34,000 chars)]"}
 
 
 # ---------------------------------------------------------------------------

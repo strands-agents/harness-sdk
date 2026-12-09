@@ -14,9 +14,13 @@ from typing_extensions import TypedDict
 from ...types.content import ContentBlock
 from ...types.tools import ToolResult, ToolResultContent
 from ..placeholder import format_truncated, is_offloaded
+from ..split import split_large_strings
 
 DEFAULT_PREVIEW_TOKENS = 1000
 CHARS_PER_TOKEN = 4
+# Strings at least this long are archived as their own raw-text entry; shorter ones fit in a default preview anyway.
+# The preview splits at the same constant so every field ref it shows exists in the archive.
+SPLIT_THRESHOLD_CHARS = DEFAULT_PREVIEW_TOKENS * CHARS_PER_TOKEN
 
 DEFAULT_PREVIEW = "head_tail"
 
@@ -72,13 +76,24 @@ def _build_preview(full_text: str, block_count: int, config: TruncateConfig | No
 
 
 def _truncate_tool_result_block(
-    tool_result: ToolResult, config: TruncateConfig | None = None
+    tool_result: ToolResult, config: TruncateConfig | None = None, *, split: bool = False
 ) -> tuple[str, list[ToolResultContent]] | None:
-    """Split a tool result into a preview of its text and JSON items, and the items kept as they are."""
+    """Split a tool result into a preview of its text and JSON items, and the items kept as they are.
+
+    With ``split``, large strings are previewed after the items, under the field refs the archive stores them at, and
+    those refs are listed at the end so they survive head/tail elision.
+    """
     textual: list[str] = []
+    bodies: list[str] = []
+    field_refs: list[str] = []
     kept: list[ToolResultContent] = []
 
-    for content in tool_result["content"]:
+    for index, content in enumerate(tool_result["content"]):
+        fields: dict[str, str] = {}
+        if split and not is_offloaded(content):
+            content, fields = split_large_strings(content, f"{tool_result['toolUseId']}_{index}", SPLIT_THRESHOLD_CHARS)
+        field_refs.extend(fields)
+        bodies.extend(f"[{ref}]\n{text}" for ref, text in fields.items())
         if "text" in content and not is_offloaded(content):
             textual.append(content["text"])
         elif "json" in content:
@@ -89,9 +104,11 @@ def _truncate_tool_result_block(
     if not textual:
         return None
 
-    full_text = "\n".join(textual)
+    full_text = "\n".join(textual + bodies)
     preview = _build_preview(full_text, len(textual), config)
-    return None if preview == full_text else (preview, kept)
+    if preview == full_text:
+        return None
+    return (f"{preview}\n\n[refs: {', '.join(field_refs)}]" if field_refs else preview), kept
 
 
 def _truncate_text_block(block: ContentBlock, config: TruncateConfig | None = None) -> str | None:
