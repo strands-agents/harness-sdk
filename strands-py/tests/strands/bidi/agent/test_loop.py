@@ -2054,3 +2054,104 @@ async def test_tool_groups_execute_and_deliver_independently(streaming_agent):
     finally:
         release_first.set()
         await reader.aclose()
+
+
+async def _read_until_tool_result_messages(reader, count):
+    """Drain the receive stream until ``count`` tool groups delivered their results."""
+    while count:
+        event = await asyncio.wait_for(anext(reader), 2)
+        if isinstance(event, ToolResultMessageEvent):
+            count -= 1
+
+
+@pytest.mark.asyncio
+async def test_same_group_tools_run_one_at_a_time_across_tool_events(streaming_agent):
+    agent = streaming_agent
+    checkpoints = []
+
+    @tool(concurrency_group="actuator")
+    async def grouped_tool(name: str) -> str:
+        """Record when the call starts and ends."""
+        checkpoints.append(f"start:{name}")
+        await asyncio.sleep(0.01)
+        checkpoints.append(f"end:{name}")
+        return name
+
+    agent.tool_registry.register_tool(grouped_tool)
+    calls = [{"toolUseId": name, "name": grouped_tool.tool_name, "input": {"name": name}} for name in "abc"]
+    reader = agent.receive()
+    try:
+        await agent.model.emit(BidiToolUseBlocksEvent(calls[:2]))
+        await agent.model.emit(BidiToolUseBlocksEvent(calls[2:]))
+        await _read_until_tool_result_messages(reader, 2)
+    finally:
+        await reader.aclose()
+
+    tru_checkpoints = checkpoints
+    exp_checkpoints = ["start:a", "end:a", "start:b", "end:b", "start:c", "end:c"]
+    assert tru_checkpoints == exp_checkpoints
+
+
+@pytest.mark.asyncio
+async def test_failed_tool_releases_its_group(streaming_agent):
+    agent = streaming_agent
+
+    @tool(concurrency_group="actuator")
+    async def grouped_tool(name: str) -> str:
+        """Fail the first call."""
+        if name == "a":
+            raise ValueError("boom")
+        return name
+
+    agent.tool_registry.register_tool(grouped_tool)
+    calls = [{"toolUseId": name, "name": grouped_tool.tool_name, "input": {"name": name}} for name in "ab"]
+    sent = []
+    agent.model.send = unittest.mock.AsyncMock(side_effect=sent.append)
+    reader = agent.receive()
+    try:
+        await agent.model.emit(BidiToolUseBlocksEvent(calls))
+        await _read_until_tool_result_messages(reader, 1)
+        await asyncio.sleep(0)
+    finally:
+        await reader.aclose()
+
+    tru_statuses = [(block.tool_use_id, block.status) for message in sent for block in message.content]
+    exp_statuses = [("a", "error"), ("b", "success")]
+    assert tru_statuses == exp_statuses
+
+
+@pytest.mark.asyncio
+async def test_stopped_connection_releases_its_groups(streaming_agent):
+    agent = streaming_agent
+    started = asyncio.Event()
+    hang = True
+
+    @tool(concurrency_group="actuator")
+    async def grouped_tool() -> str:
+        """Hang until the connection stops, then answer at once."""
+        started.set()
+        if hang:
+            await asyncio.Event().wait()
+        return "done"
+
+    agent.tool_registry.register_tool(grouped_tool)
+    call = {"toolUseId": "call", "name": grouped_tool.tool_name, "input": {}}
+    await agent.model.emit(BidiToolUseBlocksEvent([call]))
+    reader = agent.receive()
+    assert await asyncio.wait_for(anext(reader), 2) == BidiToolUseBlocksEvent([call])
+    await asyncio.wait_for(started.wait(), 2)
+    await reader.aclose()
+    await agent.stop()
+
+    hang = False
+    await agent.start()
+    reader = agent.receive()
+    try:
+        await agent.model.emit(BidiToolUseBlocksEvent([call]))
+        assert await asyncio.wait_for(anext(reader), 2) == BidiToolUseBlocksEvent([call])
+        tru_event = await asyncio.wait_for(anext(reader), 2)
+    finally:
+        await reader.aclose()
+
+    exp_event = ToolResultEvent({"toolUseId": "call", "status": "success", "content": [{"text": "done"}]})
+    assert tru_event == exp_event

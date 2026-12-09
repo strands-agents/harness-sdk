@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 from opentelemetry.trace import Span
 
 from ...telemetry.tracer import get_tracer
+from ...tools.executors._executor import _lookup_tool
 from ...types._events import ToolInterruptEvent, ToolResultEvent, ToolResultMessageEvent
 from ...types.content import ContentBlock, Message
 from ...types.tools import ToolResult, ToolResultBlock, ToolUse
@@ -89,6 +90,7 @@ class _AgentLoop:
         _agent: BidiAgent instance to loop.
         _started: Flag if agent loop has started.
         _task_pool: Track active async tasks created in loop.
+        _group_locks: One lock per tool concurrency group, held while a tool of that group runs.
         _event_queue: Queue output and connection lifecycle events for receiver.
         _invocation_state: Optional context to pass to tools during execution.
             This allows passing custom data (user_id, session_id, database connections, etc.)
@@ -108,6 +110,7 @@ class _AgentLoop:
         self._agent = agent
         self._started = False
         self._task_pool = _TaskPool()
+        self._group_locks: dict[str, asyncio.Lock] = {}
         self._event_queue: asyncio.Queue
         self._invocation_state: dict[str, Any]
         self._model_task: asyncio.Task | None = None
@@ -194,6 +197,7 @@ class _AgentLoop:
         self._event_queue = asyncio.Queue(maxsize=1)
 
         self._task_pool = _TaskPool()
+        self._group_locks = {}
         self._model_task = self._task_pool.create(self._run_model(self._generation))
 
         self._invocation_state = invocation_state if invocation_state is not None else {}
@@ -737,7 +741,7 @@ class _AgentLoop:
         """Execute a provider's tool group concurrently and send its results together."""
         try:
             async with _TaskGroup() as task_group:
-                tasks = [task_group.create_task(self._run_tool(tool_use)) for tool_use in tool_uses]
+                tasks = [task_group.create_task(self._run_tool_in_group(tool_use)) for tool_use in tool_uses]
 
             tool_results = [task.result() for task in tasks]
             tool_use_message: Message = {
@@ -772,6 +776,26 @@ class _AgentLoop:
             )
         except Exception as error:
             await self._event_queue.put(error)
+
+    async def _run_tool_in_group(self, tool_use: ToolUse) -> ToolResult:
+        """Run a tool call, one at a time with the other calls of its tool's concurrency group.
+
+        A provider can deliver each tool call in its own event, so the lock spans the connection
+        rather than one event. Calls that wait run in the order the model requested them.
+
+        Args:
+            tool_use: Tool use request from model.
+
+        Returns:
+            The tool result.
+        """
+        tool = _lookup_tool(self._agent, tool_use["name"])
+        group = tool.concurrency_group if tool is not None else None
+        if group is None:
+            return await self._run_tool(tool_use)
+
+        async with self._group_locks.setdefault(group, asyncio.Lock()):
+            return await self._run_tool(tool_use)
 
     async def _run_tool(self, tool_use: ToolUse) -> ToolResult:
         """Task for running tool requested by the model using the tool executor.
