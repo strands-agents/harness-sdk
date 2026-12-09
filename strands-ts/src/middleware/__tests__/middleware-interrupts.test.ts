@@ -31,6 +31,25 @@ describe('Middleware interrupts', () => {
       ])
     })
 
+    // guards against an inherited Object.prototype.response answering a middleware interrupt (#6903)
+    it('middleware still interrupts when Object.prototype carries an inherited response', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'dangerousTool', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'Should not reach' })
+      const agent = new Agent({ model, tools: [createMockTool('dangerousTool', () => 'executed')], printer: false })
+      agent.addMiddleware(ExecuteToolStage, async function* (context, next) {
+        context.interrupt({ name: 'approve_tool' })
+        return yield* next(context)
+      })
+
+      Object.defineProperty(Object.prototype, 'response', { value: 'polluted', configurable: true })
+      try {
+        expect((await agent.invoke('Do the dangerous thing')).stopReason).toBe('interrupt')
+      } finally {
+        delete (Object.prototype as { response?: unknown }).response
+      }
+    })
+
     it('middleware gets response on resume and continues execution', async () => {
       const model = new MockMessageModel()
         .addTurn({ type: 'toolUseBlock', name: 'dangerousTool', toolUseId: 'tool-1', input: {} })
