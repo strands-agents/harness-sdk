@@ -11,6 +11,8 @@ import { pathWithBase } from './util/links'
 import { navLinks, type NavLink } from './config/navbar'
 import { isNew, NEW_BADGE } from './util/new-badge'
 import { buildIntegrationsSidebar } from './util/integrations-sidebar'
+import { buildLastModMap, getGitPrefix } from './util/git-dates'
+import { isSampleGuidePath } from './util/sample-guides'
 
 type SidebarEntry = StarlightRouteData['sidebar'][number]
 type SidebarGroup = Extract<SidebarEntry, { type: 'group' }>
@@ -19,10 +21,14 @@ function isSidebarGroup(entry: SidebarEntry): entry is SidebarGroup {
   return entry.type === 'group'
 }
 
+function getNavBasePaths(link: NavLink): string[] {
+  const basePath = link.basePath || link.href
+  return Array.isArray(basePath) ? basePath : [basePath]
+}
+
 /**
  * Find which nav section the current page belongs to based on URL path.
  * Matches the most specific basePath (longest match wins).
- * Also checks additionalBasePaths for nav items that span multiple sections.
  */
 export function findCurrentNavSection(currentPath: string, links: NavLink[]): NavLink | undefined {
   let bestMatch: NavLink | undefined
@@ -30,8 +36,7 @@ export function findCurrentNavSection(currentPath: string, links: NavLink[]): Na
 
   for (const link of links) {
     if (link.external) continue
-    const basePaths = link.basePath ? (Array.isArray(link.basePath) ? link.basePath : [link.basePath]) : [link.href]
-    for (const bp of basePaths) {
+    for (const bp of getNavBasePaths(link)) {
       if (currentPath.startsWith(bp) && bp.length > bestMatchLength) {
         bestMatch = link
         bestMatchLength = bp.length
@@ -43,32 +48,24 @@ export function findCurrentNavSection(currentPath: string, links: NavLink[]): Na
 }
 
 /**
- * Filter sidebar entries to only include items matching one or more base paths.
+ * Filter sidebar entries to the current navigation section.
  * If the result is a single top-level group, unwrap it to return just its entries.
  */
-export function filterSidebarByBasePath(entries: SidebarEntry[], basePath: string | string[]): SidebarEntry[] {
-  const basePaths = Array.isArray(basePath) ? basePath : [basePath]
-
-  const matchesAnyBase = (href: string) => basePaths.some((bp) => href.startsWith(bp))
+export function filterSidebar(entries: SidebarEntry[], matchesSection: (href: string) => boolean): SidebarEntry[] {
   const isExternal = (href: string) => /^https?:\/\//.test(href)
 
-  // Whether this level has any base-path match (directly or in a subgroup).
-  // External links (a project repo, say) never match a docs base path; they ride
-  // along only when a sibling anchors this level, so they can't keep an unrelated
-  // group alive in every section.
-  const hasBaseMatch = (items: SidebarEntry[]): boolean =>
-    items.some((e) =>
-      e.type === 'link' ? matchesAnyBase(e.href) : e.type === 'group' ? hasBaseMatch(e.entries) : false
-    )
-  const anchored = hasBaseMatch(entries)
+  // Whether this level has a direct section match. External links (a project
+  // repo, say) ride along with a sibling section landing page, but not with a
+  // match nested inside another product's subgroup.
+  const anchored = entries.some((entry) => entry.type === 'link' && matchesSection(entry.href))
 
   const filtered = entries
     .map((entry) => {
       if (entry.type === 'link') {
-        return matchesAnyBase(entry.href) || (anchored && isExternal(entry.href)) ? entry : null
+        return matchesSection(entry.href) || (anchored && isExternal(entry.href)) ? entry : null
       }
       if (entry.type === 'group') {
-        const filteredEntries = filterSidebarByBasePath(entry.entries, basePaths)
+        const filteredEntries = filterSidebar(entry.entries, matchesSection)
         return filteredEntries.length > 0 ? { ...entry, entries: filteredEntries } : null
       }
       return null
@@ -153,8 +150,22 @@ async function buildTitlesByHref(): Promise<Map<string, string>> {
   return map
 }
 
+// Docs "Last updated" dates from one `git log` over the docs content, shared by
+// every page render. Starlight's `lastUpdated` option stays off: its build-time
+// git data nearly doubled peak build memory. Deploy checkouts use
+// fetch-depth: 0, so these dates are accurate in CI.
+let docsLastUpdated: { prefix: string; dates: Map<string, string> } | undefined
+
+function lastUpdatedFor(filePath: string): Date | undefined {
+  docsLastUpdated ??= { prefix: getGitPrefix(), dates: buildLastModMap('src/content/docs') }
+  const date = docsLastUpdated.dates.get(docsLastUpdated.prefix + filePath)
+  return date ? new Date(date) : undefined
+}
+
 export const onRequest = defineRouteMiddleware(async (context) => {
   const { starlightRoute } = context.locals
+  const filePath = starlightRoute.entry?.filePath
+  if (filePath) starlightRoute.lastUpdated = lastUpdatedFor(filePath)
   const { sidebar } = starlightRoute
   const currentPath = context.url.pathname
   const currentSlug = starlightRoute.id
@@ -183,6 +194,9 @@ export const onRequest = defineRouteMiddleware(async (context) => {
     starlightRoute.pagination = { prev: undefined, next: undefined }
     return
   }
+
+  // Generated sample guides supply their own language/category sidebar.
+  if (isSampleGuidePath(currentPath)) return
 
   // The /integrations/ catalog page supplies its own sidebar: a single group of
   // type filters. Keep that group intact (skipping the base-path filter that
@@ -255,20 +269,18 @@ export const onRequest = defineRouteMiddleware(async (context) => {
     return
   }
 
-  const bp = currentNav.basePath || currentNav.href
-  const allBasePaths = Array.isArray(bp) ? bp : [bp]
-
-  // Otherwise filter it down to the major section that we're in. The scoped
-  // result renders as the left sidebar (Starlight's normal rail).
-  const filteredSidebar = filterSidebarByBasePath(sidebar, allBasePaths)
+  const basePaths = getNavBasePaths(currentNav)
+  const matchesSection = (href: string) =>
+    basePaths.some((basePath) => href.startsWith(basePath)) &&
+    (!currentNav.excludeNestedSections || findCurrentNavSection(href, navLinks) === currentNav)
+  const filteredSidebar = filterSidebar(sidebar, matchesSection)
   starlightRoute.sidebar = applyNewBadges(applyCollapse(filteredSidebar), await buildNewPageHrefs(new Date()))
 
   // Starlight pre-computes pagination before middleware; prune links outside the current nav section.
-  const matchesAnyBase = (href: string) => allBasePaths.some((bp) => href.startsWith(bp))
   const titlesByHref = await buildTitlesByHref()
   const { prev, next } = starlightRoute.pagination
   starlightRoute.pagination = {
-    prev: prev && matchesAnyBase(prev.href) ? { ...prev, label: titlesByHref.get(prev.href) ?? prev.label } : undefined,
-    next: next && matchesAnyBase(next.href) ? { ...next, label: titlesByHref.get(next.href) ?? next.label } : undefined,
+    prev: prev && matchesSection(prev.href) ? { ...prev, label: titlesByHref.get(prev.href) ?? prev.label } : undefined,
+    next: next && matchesSection(next.href) ? { ...next, label: titlesByHref.get(next.href) ?? next.label } : undefined,
   }
 })

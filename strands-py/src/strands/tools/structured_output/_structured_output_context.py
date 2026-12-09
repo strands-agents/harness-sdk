@@ -9,7 +9,7 @@ from pydantic import BaseModel, ValidationError
 from ...types.content import Message
 from ...types.exceptions import StructuredOutputException
 from ...types.tools import ToolChoice, ToolSpec, ToolUse
-from .structured_output_tool import StructuredOutputTool
+from ._structured_output_tool import StructuredOutputTool
 
 if TYPE_CHECKING:
     from ..registry import ToolRegistry
@@ -60,6 +60,7 @@ class StructuredOutputContext:
         self.results: dict[str, BaseModel] = {}
         self.structured_output_model: type[BaseModel] | None = structured_output_model
         self.structured_output_tool: StructuredOutputTool | None = None
+        self.structured_output_registered: bool = False
         self.forced_mode: bool = False
         self.force_attempted: bool = False
         self.tool_choice: ToolChoice | None = None
@@ -188,9 +189,19 @@ class StructuredOutputContext:
 
         Args:
             registry: The tool registry to register the tool with.
+
+        Raises:
+            ValueError: If the registry already has a tool with the structured output tool's name.
         """
-        if self.structured_output_tool and self.structured_output_tool.tool_name not in registry.dynamic_tools:
-            registry.register_dynamic_tool(self.structured_output_tool)
+        if self.structured_output_tool and not self.structured_output_registered:
+            try:
+                registry.register_dynamic_tool(self.structured_output_tool)
+            except ValueError as error:
+                raise ValueError(
+                    f"Structured output requires adding a tool named '{self.structured_output_tool.tool_name}', "
+                    "but the agent already has one."
+                ) from error
+            self.structured_output_registered = True
             logger.debug("Registered structured output tool: %s", self.structured_output_tool.tool_name)
 
     def cleanup(self, registry: "ToolRegistry") -> None:
@@ -199,6 +210,7 @@ class StructuredOutputContext:
         Args:
             registry: The tool registry to clean up the tool from.
         """
-        if self.structured_output_tool and self.structured_output_tool.tool_name in registry.dynamic_tools:
-            del registry.dynamic_tools[self.structured_output_tool.tool_name]
+        if self.structured_output_tool and self.structured_output_registered:
+            registry.remove(self.structured_output_tool.tool_name)
+            self.structured_output_registered = False
             logger.debug("Cleaned up structured output tool: %s", self.structured_output_tool.tool_name)

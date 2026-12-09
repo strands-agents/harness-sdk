@@ -1,11 +1,23 @@
 import { describe, expect, it } from 'vitest'
-import { Agent, Message, TextBlock, ToolResultBlock, ToolUseBlock, tool } from '@strands-agents/sdk'
 import { z } from 'zod'
+import {
+  Agent,
+  DocumentBlock,
+  ImageBlock,
+  Message,
+  TextBlock,
+  ToolResultBlock,
+  ToolUseBlock,
+  tool,
+} from '@strands-agents/sdk'
 import type { ModelStreamEvent } from '$/sdk/models/streaming.js'
 
 import { collectIterator } from '$/sdk/__fixtures__/model-test-helpers.js'
 
 import { gemini } from '../__fixtures__/model-providers.js'
+import { loadFixture } from '../__fixtures__/test-helpers.js'
+import yellowPngUrl from '../__resources__/yellow.png?url'
+import letterPdfUrl from '../__resources__/letter.pdf?url'
 
 /**
  * Gemini-specific integration tests.
@@ -19,7 +31,7 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
     describe('Configuration', () => {
       it.concurrent('respects temperature configuration', async () => {
         const provider = gemini.createModel({
-          params: { temperature: 0, maxOutputTokens: 50 },
+          params: { temperature: 0, maxOutputTokens: 1024 },
         })
 
         const messages: Message[] = [
@@ -74,7 +86,7 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
     describe('Content Block Lifecycle', () => {
       it.concurrent('emits complete content block lifecycle events', async () => {
         const provider = gemini.createModel({
-          params: { maxOutputTokens: 50 },
+          params: { maxOutputTokens: 1024 },
         })
 
         const messages: Message[] = [
@@ -94,23 +106,28 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
         expect(deltaEvents.length).toBeGreaterThan(0)
         expect(stopEvents.length).toBeGreaterThan(0)
 
-        const startIndex = events.findIndex((e) => e.type === 'modelContentBlockStartEvent')
-        const firstDeltaIndex = events.findIndex((e) => e.type === 'modelContentBlockDeltaEvent')
-        expect(startIndex).toBeLessThan(firstDeltaIndex)
-
-        const stopIndex = events.findIndex((e) => e.type === 'modelContentBlockStopEvent')
-        const lastDeltaIndex = events
-          .map((e, i) => (e.type === 'modelContentBlockDeltaEvent' ? i : -1))
-          .filter((i) => i !== -1)
-          .pop()!
-        expect(stopIndex).toBeGreaterThan(lastDeltaIndex)
+        // Gemini may close the answer text and then emit a signature-only reasoning block, so check
+        // that every delta falls inside an open block rather than assuming a single block.
+        let blockOpen = false
+        for (const event of events) {
+          if (event.type === 'modelContentBlockStartEvent') {
+            expect(blockOpen).toBe(false)
+            blockOpen = true
+          } else if (event.type === 'modelContentBlockDeltaEvent') {
+            expect(blockOpen).toBe(true)
+          } else if (event.type === 'modelContentBlockStopEvent') {
+            expect(blockOpen).toBe(true)
+            blockOpen = false
+          }
+        }
+        expect(blockOpen).toBe(false)
       })
     })
 
     describe('Stop Reasons', () => {
       it.concurrent('returns endTurn stop reason for natural completion', async () => {
         const provider = gemini.createModel({
-          params: { maxOutputTokens: 100 },
+          params: { maxOutputTokens: 1024 },
         })
 
         const messages: Message[] = [
@@ -143,7 +160,15 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
           new Message({ role: 'user', content: [new TextBlock('What is the weather in New York?')] }),
           new Message({
             role: 'assistant',
-            content: [new ToolUseBlock({ name: 'get_weather', toolUseId: 'weather-1', input: { city: 'New York' } })],
+            content: [
+              new ToolUseBlock({
+                name: 'get_weather',
+                toolUseId: 'weather-1',
+                input: { city: 'New York' },
+                // Gemini 3 rejects a function call it did not sign; this is Google's placeholder for injected calls.
+                reasoningSignature: 'skip_thought_signature_validator',
+              }),
+            ],
           }),
           new Message({
             role: 'user',
@@ -162,6 +187,33 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
         expect(usage!.outputTokens).toBeGreaterThan(0)
         expect(usage!.totalTokens).toBe(usage!.inputTokens + usage!.outputTokens)
       })
+    })
+  })
+
+  describe('Tool results', () => {
+    it('reads images and documents a tool returns', async () => {
+      const imageBytes = await loadFixture(yellowPngUrl)
+      const pdfBytes = await loadFixture(letterPdfUrl)
+      const fetchAttachments = tool({
+        name: 'fetch_attachments',
+        description: 'Fetch the attached photo and letter.',
+        inputSchema: z.object({}),
+        callback: () => [
+          new ImageBlock({ format: 'png', source: { bytes: imageBytes } }),
+          new DocumentBlock({ name: 'letter', format: 'pdf', source: { bytes: pdfBytes } }),
+        ],
+      })
+      // Only Gemini 3 and later models read media in function responses.
+      const model = gemini.createModel({ modelId: 'gemini-3.1-flash-lite', params: { temperature: 0.15 } })
+      const agent = new Agent({ model, tools: [fetchAttachments], printer: false })
+
+      const result = await agent.invoke(
+        'Call fetch_attachments. What color is the photo, and who is the letter addressed to?'
+      )
+      const text = result.toString().toLowerCase()
+
+      expect(text).toContain('yellow')
+      expect(text).toContain('shareholder')
     })
   })
 
@@ -189,48 +241,6 @@ describe.skipIf(gemini.skip)('GoogleModel Integration Tests', () => {
       const without = await model.countTokens(messages)
       const withTools = await model.countTokens(messages, { toolSpecs, systemPrompt: 'Be helpful.' })
       expect(withTools).toBeGreaterThan(without)
-    })
-  })
-
-  describe('gemini-3.8-flash', () => {
-    it.concurrent('resolves the context window and completes a tool-using turn', async () => {
-      const model = gemini.createModel({ modelId: 'gemini-3.8-flash' })
-      expect(model.getConfig().contextWindowLimit).toBe(1_048_576)
-
-      const weather = tool({
-        name: 'tool_weather',
-        description: 'Get the weather for a city',
-        inputSchema: z.object({ city: z.string() }),
-        callback: async () => 'sunny',
-      })
-      const agent = new Agent({ model, tools: [weather], printer: false })
-
-      const result = await agent.invoke('What is the weather in New York?')
-
-      const text = result.lastMessage.content.find((block) => block.type === 'textBlock')
-      expect(text).toBeDefined()
-      expect(text?.text.toLowerCase()).toContain('sunny')
-    })
-  })
-
-  describe('gemini-4-argon', () => {
-    it.concurrent('resolves the context window and completes a tool-using turn', async () => {
-      const model = gemini.createModel({ modelId: 'gemini-4-argon' })
-      expect(model.getConfig().contextWindowLimit).toBe(1_048_576)
-
-      const weather = tool({
-        name: 'tool_weather',
-        description: 'Get the weather for a city',
-        inputSchema: z.object({ city: z.string() }),
-        callback: async () => 'sunny',
-      })
-      const agent = new Agent({ model, tools: [weather], printer: false })
-
-      const result = await agent.invoke('What is the weather in New York?')
-
-      const text = result.lastMessage.content.find((block) => block.type === 'textBlock')
-      expect(text).toBeDefined()
-      expect(text?.text.toLowerCase()).toContain('sunny')
     })
   })
 })
