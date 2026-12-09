@@ -1751,6 +1751,70 @@ async def test_tool_async_generator():
 
 
 @pytest.mark.asyncio
+async def test_tool_async_function_behind_sync_decorator_is_awaited():
+    """Regression test for #4410: a sync wrapper around an async tool returns a coroutine that must be awaited."""
+    calls: list[str] = []
+
+    def sync_decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    @strands.tool
+    @sync_decorator
+    async def lookup_customer(name: str) -> str:
+        """Look up a customer.
+
+        Args:
+            name: Customer name.
+        """
+        calls.append(name)
+        return f"found {name}"
+
+    tool_use: ToolUse = {"toolUseId": "t1", "name": "lookup_customer", "input": {"name": "Acme"}}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        events = [event async for event in lookup_customer.stream(tool_use, {})]
+
+    assert calls == ["Acme"]
+    assert events == [ToolResultEvent({"toolUseId": "t1", "status": "success", "content": [{"text": "found Acme"}]})]
+
+
+@pytest.mark.asyncio
+async def test_tool_async_generator_behind_sync_decorator_is_streamed():
+    """A sync wrapper around an async generator tool returns an async generator that must be streamed."""
+
+    def sync_decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    @strands.tool
+    @sync_decorator
+    async def stream_customer(name: str):
+        """Stream a customer lookup.
+
+        Args:
+            name: Customer name.
+        """
+        yield "working"
+        yield f"found {name}"
+
+    tool_use: ToolUse = {"toolUseId": "t1", "name": "stream_customer", "input": {"name": "Acme"}}
+    events = [event async for event in stream_customer.stream(tool_use, {})]
+
+    assert events == [
+        ToolStreamEvent(tool_use, "working"),
+        ToolStreamEvent(tool_use, "found Acme"),
+        ToolResultEvent({"toolUseId": "t1", "status": "success", "content": [{"text": "found Acme"}]}),
+    ]
+
+
+@pytest.mark.asyncio
 async def test_tool_async_generator_exceptions_result_in_error():
     """Test that async generators handle exceptions."""
 
