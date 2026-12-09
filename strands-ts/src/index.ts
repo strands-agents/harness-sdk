@@ -72,6 +72,7 @@ export type {
   ToolUseBlockData,
   ToolResultBlockData,
   ReasoningBlockData,
+  ReasoningProviderData,
   CachePointBlockData,
   GuardContentBlockData,
   SummaryBlockData,
@@ -81,6 +82,7 @@ export type {
   GuardImageFormat,
   GuardImageSource,
   InjectedBlockData,
+  ToolReferenceBlockData,
   ContentBlock,
   ContentBlockData,
   MessageData,
@@ -101,6 +103,7 @@ export {
   GuardContentBlock,
   InjectedBlock,
   SummaryBlock,
+  ToolReferenceBlock,
   UnknownBlock,
   Message,
   JsonBlock,
@@ -132,6 +135,7 @@ export type {
   AudioSourceData,
   AudioBlockData,
   ImageFormat,
+  ImageDetail,
   ImageSource,
   ImageSourceData,
   ImageBlockData,
@@ -214,7 +218,7 @@ export type {
   CacheConfig,
 } from './models/model.js'
 export type { SummarizeResult } from './models/summarize.js'
-export type { ModelCapabilities, ModelLimits, PromptCaching } from './models/model-info.js'
+export type { ModelCapabilities, ModelLimits, PromptCaching, DeferredToolLoading } from './models/model-info.js'
 export { ModelInfo } from './models/model-info.js'
 
 export { Model } from './models/model.js'
@@ -324,14 +328,10 @@ export {
   type RetryDecision,
 } from './retry/index.js'
 
-// Context Manager (experimental)
-export type { ContextManagerStrategy } from './context-manager/context-manager.js'
-export type { ContextManagerConfig, ContextStrategy, ContextState, StashConfig } from './context-manager/types.js'
-export { Offload } from './context-manager/strategies/offload/index.js'
-export type { OffloadTarget, OffloadConditions, OffloadStrategy } from './context-manager/strategies/offload/index.js'
-export type { TruncateConfig } from './context-manager/methods/truncate.js'
-export type { SummarizeConfig } from './context-manager/strategies/offload/summarize.js'
-export type { StrategyPresetName } from './context-manager/presets.js'
+// Context Manager
+// Note: the context manager is intentionally not exported here — its surface lives at
+// '@strands-agents/sdk/context-manager'. Python keeps it in a submodule too, currently
+// `strands.experimental.context_manager`.
 
 // Conversation Manager
 export {

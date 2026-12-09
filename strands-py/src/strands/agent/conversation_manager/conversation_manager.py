@@ -4,6 +4,8 @@ import logging
 from abc import ABC, abstractmethod
 from typing import TYPE_CHECKING, Any, TypedDict, Union
 
+from typing_extensions import deprecated
+
 from ...hooks.events import BeforeModelCallEvent
 from ...hooks.registry import HookProvider, HookRegistry
 from ...types.content import Message
@@ -15,6 +17,24 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_COMPRESSION_THRESHOLD = 0.7
+
+_MIGRATION_GUIDE_URL = "https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api"
+
+
+def _deprecation_message(name: str, replacement: str) -> str:
+    """Build the deprecation notice for a conversation manager.
+
+    Args:
+        name: The deprecated class name.
+        replacement: Sentence describing the ``context_manager`` equivalent.
+
+    Returns:
+        The notice shared by the ``@deprecated`` marker and the runtime warning.
+    """
+    return (
+        f"{name} is deprecated and will be removed in v2.0.0. {replacement} "
+        f"See the migration guide: {_MIGRATION_GUIDE_URL}"
+    )
 
 
 class ProactiveCompressionConfig(TypedDict, total=False):
@@ -29,8 +49,22 @@ class ProactiveCompressionConfig(TypedDict, total=False):
     compression_threshold: float
 
 
+@deprecated(
+    _deprecation_message(
+        "ConversationManager",
+        "Implement a context strategy and pass it to the Agent's context_manager parameter instead.",
+    ),
+    # Subclasses are still constructed internally for the default and no-op paths; the runtime notice is
+    # raised from the Agent instead, where an explicitly supplied manager can be told apart from a default.
+    category=None,
+)
 class ConversationManager(ABC, HookProvider):
     """Abstract base class for managing conversation history.
+
+    Deprecated: This class will be removed in v2.0.0. Implement a context strategy and pass it through
+    the Agent's ``context_manager`` parameter instead. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+    for migration steps.
 
     This class provides an interface for implementing conversation management strategies to control the size of message
     arrays/conversation histories, helping to:

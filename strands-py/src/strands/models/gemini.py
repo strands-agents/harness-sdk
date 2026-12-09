@@ -10,7 +10,8 @@ import mimetypes
 import os
 import secrets
 from collections import Counter
-from collections.abc import AsyncGenerator, Mapping
+from collections.abc import AsyncGenerator, Iterator, Mapping
+from contextlib import contextmanager
 from typing import Any, TypeVar, cast
 
 import pydantic
@@ -24,7 +25,7 @@ from ..types.media import DocumentContent, ImageContent
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceToolDict, ToolResult, ToolResultContent, ToolSpec
 from ._defaults import resolve_config_metadata
-from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys
 from .model import BaseModelConfig, Model
 
@@ -66,6 +67,34 @@ def _tool_result_media(item: ToolResultContent) -> tuple[ImageContent | Document
         document = item["document"]
         return document, document.get("name") or f"document.{document['format']}"
     raise TypeError(f"content_type=<{next(iter(item))}> | unsupported type")
+
+
+@contextmanager
+def _map_client_errors() -> Iterator[None]:
+    """Translate Gemini client and server errors into the Strands exceptions the agent loop handles."""
+    try:
+        yield
+    except (genai.errors.ClientError, genai.errors.ServerError) as error:
+        # When the response body is not JSON, google-genai sets status to the HTTP reason
+        # phrase ("Too Many Requests"), so the HTTP code is the reliable throttling signal.
+        if error.code in (429, 503) or error.status in ("RESOURCE_EXHAUSTED", "UNAVAILABLE"):
+            raise ModelThrottledException(error.message or str(error)) from error
+        if error.status == "INVALID_ARGUMENT" and "exceeds the maximum number of tokens" in (error.message or ""):
+            raise ContextWindowOverflowException(error.message) from error
+        raise
+
+
+def _split_function_responses(parts: list[genai.types.Part], role: str) -> list[genai.types.Content]:
+    """One content for ``parts``, or two when a user turn holds function responses alongside other parts.
+
+    Vertex AI rejects a user turn whose function responses are followed by text, so the function responses go in a
+    turn of their own, right after the model's function calls, and the other parts follow in a second user turn.
+    """
+    responses = [part for part in parts if part.function_response is not None]
+    others = [part for part in parts if part.function_response is None]
+    if role != "user" or not responses or not others:
+        return [genai.types.Content(parts=parts, role=role)]
+    return [genai.types.Content(parts=responses, role=role), genai.types.Content(parts=others, role=role)]
 
 
 class GeminiModel(Model):
@@ -156,11 +185,15 @@ class GeminiModel(Model):
     @property
     @override
     def model_info(self) -> ModelInfo:
-        """Reports server-side summary as off, which a ``model_info`` override still wins over.
+        """Reports server-side summary as off and Gemini-signed reasoning as taken back.
 
-        The Gemini API has no server-side summary, including for Claude models served through it.
+        The Gemini API has no server-side summary, including for Claude models served through it. A ``model_info``
+        override still wins over both.
         """
-        return ModelInfo.merge(super().model_info, SERVER_SIDE_SUMMARY_OFF, self.get_config().get("model_info"))
+        reasoning = ModelInfo(capabilities=ModelCapabilities(reasoning_provider="google"))
+        return ModelInfo.merge(
+            super().model_info, SERVER_SIDE_SUMMARY_OFF, reasoning, self.get_config().get("model_info")
+        )
 
     @override
     def get_config(self) -> GeminiConfig:
@@ -336,12 +369,7 @@ class GeminiModel(Model):
                     continue
                 parts.append(self._format_request_content_part(content, tool_use_id_to_name, skipped))
 
-            contents.append(
-                genai.types.Content(
-                    parts=parts,
-                    role="user" if message["role"] == "user" else "model",
-                )
-            )
+            contents.extend(_split_function_responses(parts, role="user" if message["role"] == "user" else "model"))
 
         _log_skipped_blocks(logger, skipped)
         return contents
@@ -549,6 +577,12 @@ class GeminiModel(Model):
                                 "delta": {
                                     "reasoningContent": {
                                         "signature": base64.b64encode(event["data"].thought_signature).decode("ascii"),
+                                        # Bound to the vendor, so any Gemini model takes it back.
+                                        "providerData": {
+                                            "provider": "google",
+                                            "modelId": self.config["model_id"],
+                                            "data": {},
+                                        },
                                     },
                                 },
                             },
@@ -617,6 +651,24 @@ class GeminiModel(Model):
 
             case _:  # pragma: no cover
                 raise RuntimeError(f"chunk_type=<{event['chunk_type']} | unknown type")
+
+    def _format_message_stop(self, finish_reason: Any, tool_used: bool) -> StreamEvent:
+        """Format the message stop event for a finished stream.
+
+        A function call only turns a normal stop into tool_use. A truncated or blocked turn keeps its reason, so
+        the event loop does not run tools from an incomplete response.
+
+        Args:
+            finish_reason: The finish reason of the last candidate.
+            tool_used: Whether the stream emitted a function call.
+
+        Returns:
+            The formatted message stop event.
+        """
+        stop_event = self._format_chunk({"chunk_type": "message_stop", "data": finish_reason})
+        if tool_used and stop_event["messageStop"]["stopReason"] == "end_turn":
+            return self._format_chunk({"chunk_type": "message_stop", "data": "TOOL_USE"})
+        return stop_event
 
     @override
     async def count_tokens(
@@ -712,7 +764,7 @@ class GeminiModel(Model):
 
         client = self._get_client().aio
 
-        try:
+        with _map_client_errors():
             response = await client.models.generate_content_stream(**request)
 
             yield self._format_chunk({"chunk_type": "message_start"})
@@ -787,29 +839,9 @@ class GeminiModel(Model):
                     },
                 )
                 yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
-            yield self._format_chunk(
-                {
-                    "chunk_type": "message_stop",
-                    "data": "TOOL_USE" if tool_used else (candidate.finish_reason if candidate else "STOP"),
-                }
-            )
+            yield self._format_message_stop(candidate.finish_reason if candidate else "STOP", tool_used)
             if event and event.usage_metadata is not None:
                 yield self._format_chunk({"chunk_type": "metadata", "data": event.usage_metadata})
-
-        except (genai.errors.ClientError, genai.errors.ServerError) as error:
-            # When the response body is not JSON, google-genai sets status to the HTTP reason
-            # phrase ("Too Many Requests"), so the HTTP code is the reliable throttling signal.
-            if error.code in (429, 503):
-                raise ModelThrottledException(error.message or str(error)) from error
-            match error.status:
-                case "RESOURCE_EXHAUSTED" | "UNAVAILABLE":
-                    raise ModelThrottledException(error.message or str(error)) from error
-                case "INVALID_ARGUMENT":
-                    if error.message and "exceeds the maximum number of tokens" in error.message:
-                        raise ContextWindowOverflowException(error.message) from error
-                    raise error
-                case _:
-                    raise error
 
     @override
     async def structured_output(
@@ -827,6 +859,10 @@ class GeminiModel(Model):
 
         Yields:
             Model events with the last being the structured output.
+
+        Raises:
+            ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: If the request is throttled by Gemini.
         """
         params = {
             **(self.config.get("params") or {}),
@@ -835,7 +871,8 @@ class GeminiModel(Model):
         }
         request = self._format_request(prompt, None, system_prompt, params)
         client = self._get_client().aio
-        response = await client.models.generate_content(**request)
+        with _map_client_errors():
+            response = await client.models.generate_content(**request)
         yield {"output": output_model.model_validate(response.parsed)}
 
     @staticmethod
