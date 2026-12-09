@@ -51,7 +51,7 @@ jobs:
       # Derived paths (defined once, used everywhere)
       BUILD_OUTPUT_DIR: site/dist
       S3_PATH: pr-cms-${{ github.event.pull_request.number }}
-      PREVIEW_URL: https://${{ secrets.CLOUDFRONT_DOMAIN }}/pr-cms-${{ github.event.pull_request.number }}/docs/user-guide/quickstart/overview/
+      PREVIEW_URL: https://${{ secrets.CLOUDFRONT_DOMAIN }}/pr-cms-${{ github.event.pull_request.number }}/
       RUN_URL: ${{ github.server_url }}/${{ github.repository }}/actions/runs/${{ github.run_id }}
 
     defaults:
@@ -70,8 +70,8 @@ jobs:
       - name: Checkout samples
         uses: actions/checkout@v7
         with:
-          # Intentionally unpinned: each site build imports the latest samples default branch.
           repository: strands-agents/samples
+          ref: main
           path: samples-source
           persist-credentials: false
 
@@ -84,6 +84,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
 
       - name: Build CMS
         env:
@@ -104,6 +108,7 @@ jobs:
         working-directory: .
         run: |
           aws s3 sync ${{ env.BUILD_OUTPUT_DIR }}/ s3://${{ env.S3_BUCKET }}/${{ env.S3_PATH }}/ \
+            --delete \
             --cache-control "public, max-age=3600"
 
       - name: Invalidate CloudFront cache for PR preview
@@ -168,7 +173,7 @@ jobs:
               return `- [${label}](${baseUrl}${urlPath})`;
             });
 
-            const fallbackUrl = `${baseUrl}/docs/user-guide/quickstart/overview/`;
+            const fallbackUrl = `${baseUrl}/`;
 
             // Find existing bot comment
             const comments = await github.rest.issues.listComments({

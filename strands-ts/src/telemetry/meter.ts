@@ -11,12 +11,12 @@
  */
 
 import type { Counter, Histogram, Meter as OtelMeter } from '@opentelemetry/api'
-import { metrics as otelMetrics } from '@opentelemetry/api'
+import { createNoopMeter, metrics as otelMetrics } from '@opentelemetry/api'
 import type { Usage, Metrics, ModelMetadataEventData } from '../models/streaming.js'
 import { accumulateUsage, createEmptyUsage, totalPromptTokens } from '../models/streaming.js'
 import type { ToolUse } from '../tools/types.js'
 import type { JSONSerializable } from '../types/json.js'
-import { getServiceName } from './utils.js'
+import { getServiceName, telemetryDisabled } from './utils.js'
 
 /**
  * Per-tool execution metrics.
@@ -353,7 +353,9 @@ export class Meter {
   private readonly _otelTimeToFirstToken: Histogram
 
   constructor() {
-    this._otelMeter = otelMetrics.getMeter(getServiceName())
+    // The global meter provider may be owned by the host application; when telemetry is
+    // disabled, create no-op instruments instead of live ones on the host's provider (#1059).
+    this._otelMeter = telemetryDisabled() ? createNoopMeter() : otelMetrics.getMeter(getServiceName())
 
     this._otelCycleCounter = this._otelMeter.createCounter('gen_ai.agent.cycle.count', {
       description: 'Number of agent loop cycles executed',
