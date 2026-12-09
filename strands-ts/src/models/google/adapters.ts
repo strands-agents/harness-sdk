@@ -18,6 +18,7 @@ import type {
   ReasoningBlock,
   ToolUseBlock,
   ToolResultBlock,
+  ReasoningProviderData,
 } from '../../types/messages.js'
 import type { ModelStreamEvent } from '../streaming.js'
 import type { GoogleStreamState } from './types.js'
@@ -28,8 +29,8 @@ import { logger } from '../../logging/logger.js'
 /**
  * Mapping of Gemini finish reasons to SDK stop reasons.
  * Only MAX_TOKENS needs explicit mapping; everything else defaults to endTurn.
- * Tool use stop reason is determined by the hasToolCalls flag in GoogleStreamState,
- * since Gemini does not have a tool use finish reason.
+ * Gemini has no tool use finish reason, so a function call (the hasToolCalls flag in
+ * GoogleStreamState) turns endTurn into toolUse; a truncated turn keeps maxTokens.
  *
  * @internal
  */
@@ -160,12 +161,12 @@ function formatImageBlock(block: ImageBlock): Part[] {
  * @internal
  */
 function formatReasoningBlock(block: ReasoningBlock): Part[] {
-  if (!block.text) {
+  if (!block.text && !block.signature) {
     return []
   }
 
   const part: Part = {
-    text: block.text,
+    text: block.text ?? '',
     thought: true,
   }
 
@@ -343,6 +344,16 @@ function formatToolResultBlock(block: ToolResultBlock, toolUseIdToName: Map<stri
 // =============================================================================
 
 /**
+ * Signature fields for a reasoning delta, bound to the vendor so any Gemini model takes it back.
+ */
+function signedReasoning(
+  signature: string,
+  streamState: GoogleStreamState
+): { signature: string; providerData: ReasoningProviderData } {
+  return { signature, providerData: { provider: 'google', modelId: streamState.modelId, data: {} } }
+}
+
+/**
  * Maps a Gemini response chunk to SDK streaming events.
  *
  * @param chunk - Gemini response chunk
@@ -438,9 +449,8 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
       }
 
       // Handle text and reasoning parts
-      if ('text' in part && part.text) {
-        const isThought = 'thought' in part && part.thought === true
-
+      const isThought = part.thought === true
+      if (part.text) {
         if (isThought) {
           // Handle reasoning content
           // Close text block if transitioning from text to reasoning
@@ -462,11 +472,7 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
             delta: {
               type: 'reasoningContentDelta',
               text: part.text,
-              // Bound to the vendor, so any Gemini model takes it back.
-              ...(signature !== undefined && {
-                signature,
-                providerData: { provider: 'google', modelId: streamState.modelId, data: {} },
-              }),
+              ...(signature !== undefined && signedReasoning(signature, streamState)),
             },
           })
         } else {
@@ -491,6 +497,24 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
           })
         }
       }
+
+      // A signature can ride on a non-thought text part or on a part with no text at all (Gemini
+      // attaches it to a trailing empty part). Inside a text block it is held until the message
+      // ends so the answer stays one block; otherwise it gets a reasoning block of its own.
+      if (part.thoughtSignature && !(part.text && isThought)) {
+        if (streamState.textContentBlockStarted) {
+          streamState.deferredSignatures.push(part.thoughtSignature)
+          continue
+        }
+        if (!streamState.reasoningContentBlockStarted) {
+          streamState.reasoningContentBlockStarted = true
+          events.push({ type: 'modelContentBlockStartEvent' })
+        }
+        events.push({
+          type: 'modelContentBlockDeltaEvent',
+          delta: { type: 'reasoningContentDelta', ...signedReasoning(part.thoughtSignature, streamState) },
+        })
+      }
     }
   }
 
@@ -506,8 +530,18 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
       events.push({ type: 'modelContentBlockStopEvent' })
       streamState.reasoningContentBlockStarted = false
     }
+    for (const signature of streamState.deferredSignatures) {
+      events.push({ type: 'modelContentBlockStartEvent' })
+      events.push({
+        type: 'modelContentBlockDeltaEvent',
+        delta: { type: 'reasoningContentDelta', ...signedReasoning(signature, streamState) },
+      })
+      events.push({ type: 'modelContentBlockStopEvent' })
+    }
+    streamState.deferredSignatures = []
 
-    const stopReason = streamState.hasToolCalls ? 'toolUse' : FINISH_REASON_MAP[finishReason] || 'endTurn'
+    const mappedStopReason = FINISH_REASON_MAP[finishReason] || 'endTurn'
+    const stopReason = streamState.hasToolCalls && mappedStopReason === 'endTurn' ? 'toolUse' : mappedStopReason
 
     events.push({
       type: 'modelMessageStopEvent',

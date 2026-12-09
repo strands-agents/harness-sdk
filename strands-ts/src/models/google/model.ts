@@ -51,7 +51,7 @@ const GOOGLE_ERROR_FACTORIES: Record<GoogleErrorType, (error: Error) => Error> =
  * ```typescript
  * const provider = new GoogleModel({
  *   apiKey: 'your-api-key',
- *   modelId: 'gemini-2.5-flash',
+ *   modelId: 'gemini-3.8-flash',
  *   params: { temperature: 0.7, maxOutputTokens: 1024 }
  * })
  *
@@ -85,13 +85,13 @@ export class GoogleModel extends Model<GoogleModelConfig> {
    * // With model configuration
    * const provider = new GoogleModel({
    *   apiKey: 'your-api-key',
-   *   modelId: 'gemini-2.5-flash',
+   *   modelId: 'gemini-3.8-flash',
    *   params: { temperature: 0.8, maxOutputTokens: 2048 }
    * })
    *
    * // Using environment variable for API key
    * const provider = new GoogleModel({
-   *   modelId: 'gemini-2.5-flash'
+   *   modelId: 'gemini-3.8-flash'
    * })
    *
    * // Using a pre-configured client instance
@@ -260,6 +260,7 @@ export class GoogleModel extends Model<GoogleModelConfig> {
         messageStarted: false,
         textContentBlockStarted: false,
         reasoningContentBlockStarted: false,
+        deferredSignatures: [],
         hasToolCalls: false,
         inputTokens: 0,
         outputTokens: 0,

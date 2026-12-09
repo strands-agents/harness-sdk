@@ -53,7 +53,14 @@ from ._native_output import (
     unsupported_mechanisms,
 )
 from ._strict_schema import ensure_strict_json_schema
-from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
+from ._thinking_binding import (
+    THINKING_BINDING_BETA,
+    StaleThinking,
+    is_thinking_binding_error,
+    record_stale_thinking,
+    replayed_thinking_keys,
+    thinking_with_drop_block,
+)
 from ._validation import _warn_on_deprecated_cache_tools, validate_config_keys
 from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model, _messages_cache_ttl
 
@@ -210,6 +217,41 @@ def _nova_cache_point_positions(
     return positions
 
 
+def _strip_blank_json_keys(value: Any) -> Any:
+    """Drop empty/whitespace-only object keys (recursively) for Bedrock Converse.
+
+    Bedrock rejects toolUse.input and toolResult json objects that contain blank keys
+    at any depth with a ValidationException. Models can emit such keys; a @tool with a
+    Pydantic input model ignores them, so the tool may succeed while a later
+    replay of the same history fails.
+
+    A key is blank when ``str.strip()`` leaves nothing. That also drops keys made only
+    of a few characters Bedrock accepts, such as U+00A0, which is simpler than tracking
+    Bedrock's undocumented set of rejected characters.
+    """
+    if isinstance(value, dict):
+        return {
+            key: _strip_blank_json_keys(child)
+            for key, child in value.items()
+            if isinstance(key, str) and key.strip() != ""
+        }
+    if isinstance(value, list):
+        return [_strip_blank_json_keys(child) for child in value]
+    return value
+
+
+def _normalize_bedrock_tool_input(tool_input: Any) -> dict[str, Any]:
+    """Normalize toolUse.input before sending it to Bedrock Converse.
+
+    Non-dict inputs become ``{}`` (see #4625). Dict inputs also have blank keys
+    stripped, since Bedrock rejects them (#5667).
+    """
+    if not isinstance(tool_input, dict):
+        return {}
+    stripped: dict[str, Any] = _strip_blank_json_keys(tool_input)
+    return stripped
+
+
 def _clear_skip_count_tokens_cache() -> None:
     """Clear the cache of model IDs for which CountTokens API calls should be skipped."""
     _SKIP_COUNT_TOKENS_MODELS.clear()
@@ -361,7 +403,9 @@ class BedrockModel(Model):
         """Configuration options for Bedrock models.
 
         Attributes:
-            additional_args: Any additional arguments to include in the request
+            additional_args: Any additional arguments to include in the request. Spread over the built request;
+                an ``inferenceConfig`` here is merged per key over the one built from the typed options, so the
+                caller's keys win.
             additional_request_fields: Additional fields to include in the Bedrock request
             additional_response_field_paths: Additional response field paths to extract
             cache_prompt: Cache point type for the system prompt (deprecated, use cache_config)
@@ -467,7 +511,7 @@ class BedrockModel(Model):
             include_tool_result_status="auto",
         )
         self._tool_result_turn_separation_model_id: str | None = None
-        self._drop_stale_thinking_model_id: str | None = None
+        self._stale_thinking: StaleThinking = {}
         self.update_config(**model_config)
 
         logger.debug("config=<%s> | initializing", self.config)
@@ -677,7 +721,19 @@ class BedrockModel(Model):
         if self._tool_result_turn_separation_model_id == self.config["model_id"]:
             formatted_messages = self._separate_tool_result_turns(formatted_messages)
 
-        return {
+        additional_args = self.config.get("additional_args") or {}
+        inference_config = {
+            key: value
+            for key, value in [
+                ("maxTokens", self.get_config().get("max_tokens")),
+                ("temperature", self.config.get("temperature")),
+                ("topP", self.config.get("top_p")),
+                ("stopSequences", self.config.get("stop_sequences")),
+            ]
+            if value is not None
+        }
+
+        request: dict[str, Any] = {
             "modelId": self.config["model_id"],
             "messages": formatted_messages,
             "system": self._apply_system_cache_ttl(system_blocks, tools_cache_point),
@@ -731,22 +787,11 @@ class BedrockModel(Model):
                 if self.config.get("guardrail_id") and self.config.get("guardrail_version")
                 else {}
             ),
-            "inferenceConfig": {
-                key: value
-                for key, value in [
-                    ("maxTokens", self.get_config().get("max_tokens")),
-                    ("temperature", self.config.get("temperature")),
-                    ("topP", self.config.get("top_p")),
-                    ("stopSequences", self.config.get("stop_sequences")),
-                ]
-                if value is not None
-            },
-            **(
-                self.config["additional_args"]
-                if "additional_args" in self.config and self.config["additional_args"] is not None
-                else {}
-            ),
+            "inferenceConfig": inference_config,
         }
+        request.update(additional_args)
+        request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
+        return request
 
     def _get_additional_request_fields(self, tool_choice: ToolChoice | None) -> dict[str, Any]:
         """Get additional request fields, removing thinking if tool_choice forces tool use.
@@ -779,9 +824,16 @@ class BedrockModel(Model):
     def _converse(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
         """Invoke the model, retrying once with drop_block when an edit before replayed thinking made it stale.
 
-        The retry turns drop_block on for every later request to this model, since the stale blocks stay in history.
+        The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
+        blocks stay in history.
         """
-        if self._drop_stale_thinking_model_id == request["modelId"] and (latched := _request_with_drop_block(request)):
+        if (
+            self._stale_thinking
+            and not self._stale_thinking.keys().isdisjoint(
+                replayed_thinking_keys(request["modelId"], request.get("messages") or [])
+            )
+            and (latched := _request_with_drop_block(request))
+        ):
             logger.debug("model_id=<%s> | sending drop_block for stale thinking", request["modelId"])
             request = latched
         try:
@@ -789,7 +841,11 @@ class BedrockModel(Model):
         except ClientError as error:
             error_code = error.response.get("Error", {}).get("Code")
             is_binding_error = error_code == "ValidationException" and is_thinking_binding_error(error)
-            retry_request = _request_with_drop_block(request) if is_binding_error else None
+            replayed = (
+                replayed_thinking_keys(request["modelId"], request.get("messages") or []) if is_binding_error else set()
+            )
+            # Without a replayed key nothing latches, so like AnthropicModel it raises rather than retry every turn.
+            retry_request = _request_with_drop_block(request) if replayed else None
             if retry_request is None:
                 raise
 
@@ -799,7 +855,7 @@ class BedrockModel(Model):
         )
         response = self._send_with_cache_point_fallback(converse_method, retry_request)
         # Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-        self._drop_stale_thinking_model_id = request["modelId"]
+        record_stale_thinking(self._stale_thinking, replayed)
         return response
 
     def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
@@ -849,6 +905,9 @@ class BedrockModel(Model):
         Returns:
             The blocks, with a cache point replaced rather than mutated since the caller owns the block.
         """
+        if not system_blocks:
+            return system_blocks
+
         ttl: str | None = None
         cache_config = self.config.get("cache_config")
         caching = cache_config is not None and self._cache_strategy == "anthropic"
@@ -1584,6 +1643,18 @@ class BedrockModel(Model):
 
             return {"reasoningContent": result}
 
+        # https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_SearchResultBlock.html
+        if "searchResult" in content:
+            search_result = content["searchResult"]
+            result = {
+                "source": search_result["source"],
+                "title": search_result["title"],
+                "content": [{"text": block["text"]} for block in search_result["content"]],
+            }
+            if "citations" in search_result:
+                result["citations"] = {"enabled": search_result["citations"]["enabled"]}
+            return {"searchResult": result}
+
         # Pass through text and other simple content types
         if "text" in content:
             return {"text": content["text"]}
@@ -1605,7 +1676,7 @@ class BedrockModel(Model):
                         formatted_content.append({"text": json.dumps(tool_result_content["json"])})
                     else:
                         # Handle json field since not in ContentBlock but valid in ToolResultContent
-                        formatted_content.append({"json": tool_result_content["json"]})
+                        formatted_content.append({"json": _strip_blank_json_keys(tool_result_content["json"])})
                 else:
                     formatted_message_content = self._format_request_message_content(
                         cast(ContentBlock, tool_result_content)
@@ -1625,10 +1696,9 @@ class BedrockModel(Model):
         # https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolUseBlock.html
         if "toolUse" in content:
             tool_use = content["toolUse"]
-            tool_input = tool_use.get("input")
             return {
                 "toolUse": {
-                    "input": tool_input if isinstance(tool_input, dict) else {},
+                    "input": _normalize_bedrock_tool_input(tool_use.get("input")),
                     "name": tool_use["name"],
                     "toolUseId": tool_use["toolUseId"],
                 }
@@ -1669,6 +1739,10 @@ class BedrockModel(Model):
                             filtered_citation["sourceContent"] = filtered_source_content
                     if "title" in citation:
                         filtered_citation["title"] = citation["title"]
+                    # Send source only when Bedrock returned one. Search result citations require it,
+                    # and some models reject it on document citations.
+                    if citation.get("source"):
+                        filtered_citation["source"] = citation["source"]
                     result["citations"].append(filtered_citation)
 
             if "content" in citations:
@@ -2158,6 +2232,8 @@ class BedrockModel(Model):
                         citation_metadata["location"] = citation["location"]
                     if "sourceContent" in citation:
                         citation_metadata["sourceContent"] = citation["sourceContent"]
+                    if "source" in citation:
+                        citation_metadata["source"] = citation["source"]
                     yield {"contentBlockDelta": {"delta": {"citation": citation_metadata}}}
 
             # Yield contentBlockStop event

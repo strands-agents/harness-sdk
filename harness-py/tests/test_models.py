@@ -295,6 +295,7 @@ _BEDROCK_REASONING_EFFORT = ("additional_request_fields", "reasoning_effort")
         ("bedrock/openai.gpt-oss-120b-1:0", _BEDROCK_REASONING_EFFORT, "medium"),
         ("bedrock/qwen.qwen3-32b-v1:0", _BEDROCK_REASONING_EFFORT, "high"),
         ("bedrock/us.xai.grok-4", _BEDROCK_REASONING_EFFORT, "high"),
+        ("bedrock/us.amazon.ergo-1.0", _BEDROCK_GPT, "medium"),
         (
             "bedrock/global.amazon.nova-2-lite-v1:0",
             ("additional_request_fields", "reasoningConfig", "maxReasoningEffort"),
@@ -385,6 +386,26 @@ def test_astra_and_6_1_sol_on_bedrock_resolve_effort_without_none(model_id):
 
 
 @pytest.mark.parametrize(
+    "model_id", ["gpt-6.2-sol-healthcare", "gpt-6.2-sol", "gpt-6.1-sol-healthcare", "gpt-6-astra-healthcare"]
+)
+def test_gpt6_on_openai_resolves_effort_without_none_or_minimal(model_id):
+    # https://github.com/strands-agents/harness-sdk/issues/6557
+    for effort, level in [("low", "low"), ("max", "max")]:
+        model = resolve(f"openai/{model_id}", effort=effort)
+        assert model.config["params"]["reasoning"] == {"effort": level}
+    assert resolve(f"openai/{model_id}", effort="off").config.get("params", {}).get("reasoning") is None
+    with pytest.raises(ValueError, match="not supported"):
+        resolve(f"openai/{model_id}", effort="minimal")
+
+
+def test_gpt5_on_openai_keeps_none_and_minimal():
+    model = resolve("openai/gpt-5.6-sol", effort="off")
+    assert model.config["params"]["reasoning"] == {"effort": "none"}
+    model = resolve("openai/gpt-5.6-sol", effort="minimal")
+    assert model.config["params"]["reasoning"] == {"effort": "minimal"}
+
+
+@pytest.mark.parametrize(
     "model_id", ["openai.gpt-5.4", "us.openai.gpt-5.4", "openai.gpt-5.5", "us.openai.gpt-5.5", "global.openai.gpt-5.5"]
 )
 def test_gpt_5_4_and_5_5_on_bedrock_resolve_effort_without_max(model_id):
@@ -469,6 +490,25 @@ def test_xai_grok_on_bedrock_uses_its_reasoning_field_and_levels():
         resolve("bedrock/us.xai.grok-4.6", effort="max")
 
 
+_ERGO_IDS = ["amazon.ergo-1.0", "us.amazon.ergo-1.0", "global.amazon.ergo-1.0"]
+
+
+@pytest.mark.parametrize("model_id", _ERGO_IDS)
+@pytest.mark.parametrize("level", ["low", "medium", "high", "xhigh", "max"])
+def test_ergo_on_bedrock_sends_each_level_as_reasoning_effort(model_id, level):
+    model = resolve(f"bedrock/{model_id}", effort=level)
+    assert model.config["additional_request_fields"] == {"reasoning": {"effort": level}}
+
+
+@pytest.mark.parametrize("model_id", _ERGO_IDS)
+def test_ergo_on_bedrock_runs_at_medium_by_default_and_sends_no_reasoning_field_when_off(model_id):
+    assert supports_thinking(f"bedrock/{model_id}") is True
+    assert resolve(f"bedrock/{model_id}").config["additional_request_fields"] == {"reasoning": {"effort": "medium"}}
+    assert "additional_request_fields" not in resolve(f"bedrock/{model_id}", effort="off").config
+    with pytest.raises(ValueError, match=f"not supported by Bedrock model {model_id}"):
+        resolve(f"bedrock/{model_id}", effort="minimal")
+
+
 def test_unknown_bedrock_family_does_not_get_claude_thinking_fields():
     model = resolve("bedrock/amazon.nova-pro-v1:0")
     assert "additional_request_fields" not in model.config
@@ -517,6 +557,11 @@ def test_google_auto_maps_to_high_thinking_level():
     ("model", "effort", "expected"),
     [
         ("google/gemini-4-argon", "minimal", "Supported levels: low, medium, high"),
+        ("google/gemini-4-argon", "xhigh", "Supported levels: low, medium, high"),
+        ("google/gemini-4-neon", "xhigh", "xhigh"),
+        ("google/gemini-4-neon", "minimal", "Supported levels: low, medium, high, xhigh"),
+        ("google/gemini-4-hydrogen", "xhigh", "xhigh"),
+        ("google/gemini-4-hydrogen", "minimal", "Supported levels: low, medium, high, xhigh"),
         ("google/gemini-3.6-flash", "minimal", "minimal"),
         ("google/gemini-3.1-flash-lite-image", "minimal", "minimal"),
         ("google/gemini-3.1-flash-lite-image", "low", "Supported levels: minimal, high"),
@@ -953,6 +998,17 @@ def test_supports_media_is_false_for_openai_on_bedrock_converse():
     assert _supports_media(None) is True
 
 
+@pytest.mark.parametrize("model", ["bedrock/amazon.ergo-1.0", "bedrock/us.amazon.ergo-1.0", "global.amazon.ergo-1.0"])
+def test_supports_media_is_false_for_ergo_on_bedrock_converse(model):
+    assert _supports_media(model) is False
+
+
+def test_supports_media_is_false_for_an_ergo_bedrock_instance():
+    from strands.models import BedrockModel
+
+    assert _supports_media(BedrockModel(model_id="us.amazon.ergo-1.0")) is False
+
+
 def test_bedrock_web_fetch_summarizer_keeps_the_inference_profile_prefix():
     from strands_harness.models import _bedrock_web_fetch_model
 
@@ -994,3 +1050,16 @@ def test_supports_media_requires_every_router_candidate_to_support_it():
         ]
     )
     assert _supports_media(mixed) is False
+
+
+# https://github.com/strands-agents/harness-sdk/issues/5556
+def test_supports_media_is_false_for_grok_on_bedrock_converse():
+    assert _supports_media("xai.grok-4.7") is False
+    assert _supports_media("bedrock/global.xai.grok-4.7") is False
+    assert _supports_media("bedrock/us.xai.grok-4.6") is False
+    assert _supports_media("bedrock-mantle/xai.grok-4.3") is True
+
+    grok = BedrockModel(model_id="us.xai.grok-4.7")
+    claude = BedrockModel(model_id="global.anthropic.claude-opus-4-8")
+    assert _supports_media(grok) is False
+    assert _supports_media(ModelRouter([claude, grok])) is False

@@ -1,6 +1,6 @@
 import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { ApiError, GoogleGenAI, FunctionCallingConfigMode, type GenerateContentResponse } from '@google/genai'
-import { collectIterator } from '../../__fixtures__/model-test-helpers.js'
+import { collectGenerator, collectIterator } from '../../__fixtures__/model-test-helpers.js'
 import { GoogleModel } from '../google/model.js'
 import { ContextWindowOverflowError, ModelThrottledError, ModelNetworkError } from '../../errors.js'
 import {
@@ -496,6 +496,36 @@ describe('GoogleModel', () => {
       expect(stopEvent).toBeDefined()
       expect(stopEvent!.stopReason).toBe('maxTokens')
     })
+
+    it.each([
+      { finishReason: 'STOP', stopReason: 'toolUse' },
+      { finishReason: 'MAX_TOKENS', stopReason: 'maxTokens' },
+    ])(
+      'maps finish reason $finishReason to $stopReason when a tool call was emitted',
+      async ({ finishReason, stopReason }) => {
+        const { provider, messages } = setupStreamTest(async function* () {
+          yield {
+            candidates: [
+              {
+                content: { parts: [{ functionCall: { id: 'c1', name: 'calculator', args: { expression: '2+2' } } }] },
+              },
+            ],
+          }
+          yield { candidates: [{ finishReason }] }
+        })
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(events).toContainEqual({
+          type: 'modelContentBlockStartEvent',
+          start: { type: 'toolUseStart', name: 'calculator', toolUseId: 'c1' },
+        })
+        expect(events.find((e) => e.type === 'modelMessageStopEvent')).toEqual({
+          type: 'modelMessageStopEvent',
+          stopReason,
+        })
+      }
+    )
   })
 
   describe('error handling', () => {
@@ -884,6 +914,15 @@ describe('GoogleModel', () => {
         expect(contents[0]!.parts).toEqual([{ text: 'Thinking...', thought: true, thoughtSignature: 'sig123' }])
       })
 
+      it('formats a signature-only reasoning block as an empty thought part carrying the signature', () => {
+        const reasoningBlock = new ReasoningBlock({ signature: 'sig123' })
+
+        const contents = formatBlock(reasoningBlock, 'assistant')
+
+        expect(contents).toHaveLength(1)
+        expect(contents[0]!.parts).toEqual([{ text: '', thought: true, thoughtSignature: 'sig123' }])
+      })
+
       it('skips reasoning block with empty text', () => {
         const reasoningBlock = new ReasoningBlock({ text: '' })
 
@@ -1031,6 +1070,153 @@ describe('GoogleModel', () => {
           providerData: { provider: 'google', modelId: expect.any(String), data: {} },
         },
       })
+    })
+
+    it('keeps a signature arriving on a separate empty thought part in the open reasoning block', async () => {
+      const { provider, messages } = setupStreamTest(async function* () {
+        yield {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: 'test reason', thought: true },
+                  { thought: true, thoughtSignature: 'YWJj' },
+                ],
+              },
+            },
+          ],
+        }
+        yield { candidates: [{ finishReason: 'STOP' }] }
+      })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
+
+      const { result } = await collectGenerator(provider.streamAggregated(messages))
+
+      expect(result.message.content).toEqual([
+        new ReasoningBlock({ text: 'test reason', signature: 'YWJj', providerData }),
+      ])
+      expect(formatMessages([result.message])[0]!.parts).toEqual([
+        { text: 'test reason', thought: true, thoughtSignature: 'YWJj' },
+      ])
+    })
+
+    it('emits a signature arriving after a text part as its own reasoning block', async () => {
+      const { provider, messages } = setupStreamTest(async function* () {
+        yield {
+          candidates: [{ content: { parts: [{ text: 'hello' }, { thought: true, thoughtSignature: 'YWJj' }] } }],
+        }
+        yield { candidates: [{ finishReason: 'STOP' }] }
+      })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
+
+      const { result } = await collectGenerator(provider.streamAggregated(messages))
+
+      expect(result.message.content).toEqual([
+        new TextBlock('hello'),
+        new ReasoningBlock({ signature: 'YWJj', providerData }),
+      ])
+      expect(formatMessages([result.message])[0]!.parts).toEqual([
+        { text: 'hello' },
+        { text: '', thought: true, thoughtSignature: 'YWJj' },
+      ])
+    })
+
+    it('does not split answer text around a signature riding on a text part', async () => {
+      const { provider, messages } = setupStreamTest(async function* () {
+        yield { candidates: [{ content: { parts: [{ text: 'The time is 12:00', thoughtSignature: 'YWJj' }] } }] }
+        yield { candidates: [{ content: { parts: [{ text: ' and it is sunny.' }] }, finishReason: 'STOP' }] }
+      })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
+
+      const { result } = await collectGenerator(provider.streamAggregated(messages))
+
+      expect(result.message.content).toEqual([
+        new TextBlock('The time is 12:00 and it is sunny.'),
+        new ReasoningBlock({ signature: 'YWJj', providerData }),
+      ])
+      expect(formatMessages([result.message])[0]!.parts).toEqual([
+        { text: 'The time is 12:00 and it is sunny.' },
+        { text: '', thought: true, thoughtSignature: 'YWJj' },
+      ])
+    })
+
+    it('keeps every signature that arrives inside one text block', async () => {
+      const { provider, messages } = setupStreamTest(async function* () {
+        yield { candidates: [{ content: { parts: [{ text: 'The time is 12:00', thoughtSignature: 'c2lnMQ==' }] } }] }
+        yield {
+          candidates: [
+            {
+              content: { parts: [{ text: ' and it is sunny.' }, { thought: true, thoughtSignature: 'c2lnMg==' }] },
+              finishReason: 'STOP',
+            },
+          ],
+        }
+      })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
+
+      const { result } = await collectGenerator(provider.streamAggregated(messages))
+
+      expect(result.message.content).toEqual([
+        new TextBlock('The time is 12:00 and it is sunny.'),
+        new ReasoningBlock({ signature: 'c2lnMQ==', providerData }),
+        new ReasoningBlock({ signature: 'c2lnMg==', providerData }),
+      ])
+      expect(formatMessages([result.message])[0]!.parts).toEqual([
+        { text: 'The time is 12:00 and it is sunny.' },
+        { text: '', thought: true, thoughtSignature: 'c2lnMQ==' },
+        { text: '', thought: true, thoughtSignature: 'c2lnMg==' },
+      ])
+    })
+
+    it('flushes a deferred text signature at message end, after an interleaved function call', async () => {
+      const { provider, messages } = setupStreamTest(async function* () {
+        yield {
+          candidates: [
+            {
+              content: {
+                parts: [
+                  { text: 'hi', thoughtSignature: 'UzE=' },
+                  { functionCall: { id: 'tool-1', name: 'testTool', args: {} } },
+                ],
+              },
+            },
+          ],
+        }
+        yield { candidates: [{ content: { parts: [{ text: 'after' }] }, finishReason: 'STOP' }] }
+      })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
+
+      const { result } = await collectGenerator(provider.streamAggregated(messages))
+
+      expect(result.message.content).toEqual([
+        new TextBlock('hi'),
+        new ToolUseBlock({ toolUseId: 'tool-1', name: 'testTool', input: {} }),
+        new TextBlock('after'),
+        new ReasoningBlock({ signature: 'UzE=', providerData }),
+      ])
+      expect(result.stopReason).toBe('toolUse')
+    })
+
+    it('opens a reasoning block for a candidate whose only part carries a signature', async () => {
+      const { provider, messages } = setupStreamTest(async function* () {
+        yield {
+          candidates: [{ content: { parts: [{ thought: true, thoughtSignature: 'YWJj' }] }, finishReason: 'STOP' }],
+        }
+      })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
+
+      const { items, result } = await collectGenerator(provider.streamAggregated(messages))
+
+      expect(items.filter((e) => e.type === 'modelContentBlockDeltaEvent')).toEqual([
+        {
+          type: 'modelContentBlockDeltaEvent',
+          delta: { type: 'reasoningContentDelta', signature: 'YWJj', providerData },
+        },
+      ])
+      expect(result.message.content).toEqual([new ReasoningBlock({ signature: 'YWJj', providerData })])
+      expect(formatMessages([result.message])[0]!.parts).toEqual([
+        { text: '', thought: true, thoughtSignature: 'YWJj' },
+      ])
     })
   })
 
@@ -1550,6 +1736,7 @@ describe('GoogleModel', () => {
         messageStarted: true,
         textContentBlockStarted: false,
         reasoningContentBlockStarted: false,
+        deferredSignatures: [],
         hasToolCalls: false,
         inputTokens: 0,
         outputTokens: 0,

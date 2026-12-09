@@ -410,6 +410,40 @@ class TestResolveConversationManager:
         assert any("ignoring co-provided conversation_manager" in str(w.message) for w in caught)
 
 
+class TestConversationManagerDeprecation:
+    """The conversation_manager parameter is deprecated in favor of context_manager (#4918)."""
+
+    def test_user_conversation_manager_warns(self):
+        from strands.agent.conversation_manager import SlidingWindowConversationManager
+
+        user_cm = SlidingWindowConversationManager(window_size=20)
+        with pytest.warns(DeprecationWarning, match="conversation_manager parameter is deprecated"):
+            ContextManager.resolve_conversation_manager(None, user_cm)
+
+    def test_default_resolution_does_not_warn(self):
+        """The internally constructed default must stay silent, or every agent warns."""
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            ContextManager.resolve_conversation_manager(None, None)
+        assert [w for w in caught if issubclass(w.category, DeprecationWarning)] == []
+
+    def test_manager_construction_does_not_warn(self):
+        """The markers on these two classes stay type-checker only: the SDK builds them itself."""
+        from strands.agent.conversation_manager import NullConversationManager, SlidingWindowConversationManager
+
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            SlidingWindowConversationManager()
+            NullConversationManager()
+        assert [w for w in caught if issubclass(w.category, DeprecationWarning)] == []
+
+    def test_context_manager_resolution_does_not_warn(self):
+        with warnings.catch_warnings(record=True) as caught:
+            warnings.simplefilter("always")
+            ContextManager.resolve_conversation_manager("auto", None)
+        assert [w for w in caught if issubclass(w.category, DeprecationWarning)] == []
+
+
 class TestContextManagerArchiveHook:
     """Tests for the archive MessageAddedEvent hook."""
 

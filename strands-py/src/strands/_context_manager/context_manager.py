@@ -14,7 +14,8 @@ from typing import TYPE_CHECKING, Any, Literal
 from typing_extensions import deprecated
 
 from ..agent.invocation_context import _create_auxiliary_invocation_context
-from ..hooks.events import AfterModelCallEvent, BeforeModelCallEvent, MessageAddedEvent
+from ..hooks.events import AfterModelCallEvent, BeforeInvocationEvent, BeforeModelCallEvent, MessageAddedEvent
+from ..hooks.registry import HookOrder
 from ..models._model_proxy import _count_request_tokens
 from ..plugins.plugin import Plugin
 from ..storage.in_memory_storage import InMemoryStorage
@@ -25,7 +26,7 @@ from .message_trimming import _index_of
 from .presets import _resolve_strategies
 from .retrieval_tool import _create_retrieval_tool, _retrieval_calls_before
 from .strategies.offload import Offload
-from .strategies.offload.base import EmergencyTruncateStrategy
+from .strategies.offload.base import EmergencyTruncateStrategy, mark_turn_opener
 from .types import ArchiveConfig, ContextManagerConfig, ContextState, ContextStrategy
 
 if TYPE_CHECKING:
@@ -252,6 +253,9 @@ class ContextManager(Plugin):
         When context_manager is set, the ContextManager owns all context reduction and the
         conversation manager is set to a no-op internally.
 
+        A user-provided conversation manager is deprecated, so this is where the notice is raised: the
+        parameter is the only place an explicit manager can be told apart from the internal default.
+
         Args:
             context_manager: The facade value.
             conversation_manager: User-provided conversation manager.
@@ -260,6 +264,16 @@ class ContextManager(Plugin):
             The resolved conversation manager.
         """
         from ..agent.conversation_manager import NullConversationManager, SlidingWindowConversationManager
+        from ..agent.conversation_manager.conversation_manager import _MIGRATION_GUIDE_URL
+
+        if conversation_manager is not None:
+            warnings.warn(
+                "The conversation_manager parameter is deprecated and will be removed in v2.0.0. "
+                "Use the context_manager parameter instead. "
+                f"See the migration guide: {_MIGRATION_GUIDE_URL}",
+                DeprecationWarning,
+                stacklevel=3,
+            )
 
         if context_manager is None:
             return conversation_manager if conversation_manager is not None else SlidingWindowConversationManager()
@@ -303,6 +317,14 @@ class ContextManager(Plugin):
             init = getattr(strategy, "init", None)
             if init is not None:
                 _init_strategy(init, agent, self._archive)
+
+        def _on_before_invocation(event: BeforeInvocationEvent) -> None:
+            # Mark the prompt before it joins the history, so the strategies can keep the request the turn works on.
+            if event.messages:
+                event.messages = mark_turn_opener(event.messages)
+
+        # Last, so a later hook that rebuilds the prompt does not drop the mark.
+        agent.hooks.add_callback(BeforeInvocationEvent, _on_before_invocation, order=HookOrder.SDK_LAST)
 
         async def _on_before_model_call(event: BeforeModelCallEvent) -> None:
             await self._run_strategies(
