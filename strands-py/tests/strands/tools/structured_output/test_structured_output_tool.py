@@ -5,8 +5,9 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel, Field
 
+from strands.tools.structured_output import structured_output_tool as deprecated_structured_output_tool
 from strands.tools.structured_output._structured_output_context import StructuredOutputContext
-from strands.tools.structured_output.structured_output_tool import _TOOL_SPEC_CACHE, StructuredOutputTool
+from strands.tools.structured_output._structured_output_tool import _TOOL_SPEC_CACHE, StructuredOutputTool
 from strands.types._events import ToolResultEvent
 
 
@@ -304,3 +305,19 @@ class TestStructuredOutputTool:
         assert "last and final tool" in spec["description"]
         assert "<description>" in spec["description"]
         assert "</description>" in spec["description"]
+
+
+@pytest.mark.parametrize(
+    ("name", "exp_value"),
+    [("StructuredOutputTool", StructuredOutputTool), ("_TOOL_SPEC_CACHE", _TOOL_SPEC_CACHE), ("BaseModel", BaseModel)],
+)
+def test_deprecated_module_path_warns(name, exp_value):
+    with pytest.warns(DeprecationWarning, match="structured_output_tool is internal"):
+        tru_value = getattr(deprecated_structured_output_tool, name)
+
+    assert tru_value is exp_value
+
+
+def test_deprecated_module_path_raises_for_unknown_name():
+    with pytest.raises(AttributeError, match="has no attribute 'missing'"):
+        _ = deprecated_structured_output_tool.missing

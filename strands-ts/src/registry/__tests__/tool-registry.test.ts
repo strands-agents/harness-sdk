@@ -1,10 +1,9 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach } from 'vitest'
 import { ToolRegistry } from '../tool-registry.js'
 import { ToolNotFoundError, ToolValidationError } from '../../errors.js'
 import type { Tool, ToolStreamGenerator } from '../../tools/tool.js'
 import { ToolStreamEvent } from '../../tools/tool.js'
 import { ToolResultBlock } from '../../types/messages.js'
-import { ToolProvider } from '../../tools/tool-provider.js'
 
 const createMockTool = (overrides: Partial<Tool> = {}): Tool => ({
   name: 'valid-tool',
@@ -144,6 +143,66 @@ describe('ToolRegistry', () => {
     })
   })
 
+  describe('swap', () => {
+    it('replaces the current tools in place and keeps every other tool', () => {
+      const [before, after] = [createMockTool({ name: 'before' }), createMockTool({ name: 'after' })]
+      const [oldA, oldB] = [createMockTool({ name: 'tool-a' }), createMockTool({ name: 'tool-b' })]
+      const [newB, newC] = [createMockTool({ name: 'tool-b' }), createMockTool({ name: 'tool-c' })]
+      registry.add([before, oldA, oldB, after])
+
+      expect(registry.swap([oldA, oldB], [newB, newC])).toEqual([])
+
+      expect(registry.list()).toEqual([before, newB, newC, after])
+    })
+
+    it('inserts new tools before an anchor when no current tools remain', () => {
+      const [before, after] = [createMockTool({ name: 'before' }), createMockTool({ name: 'after' })]
+      const next = createMockTool({ name: 'next' })
+      registry.add([before, after])
+
+      expect(registry.swap([], [next], after)).toEqual([])
+
+      expect(registry.list()).toEqual([before, next, after])
+    })
+
+    it.each([
+      ['takes the name of another tool', 'other', "Tool with name 'other' already registered"],
+      [
+        'differs from another tool only by - or _',
+        'other_tool',
+        "Tool name 'other_tool' already exists as 'other-tool'",
+      ],
+      ['has an invalid name', 'bad name!', 'Tool name must contain only alphanumeric characters'],
+    ])('skips a next tool that %s and registers the rest', (_case, name, reason) => {
+      const others = [createMockTool({ name: 'other' }), createMockTool({ name: 'other-tool' })]
+      const current = createMockTool({ name: 'tool-a' })
+      const [kept, rejected] = [createMockTool({ name: 'tool-b' }), createMockTool({ name })]
+      registry.add([...others, current])
+
+      const skipped = registry.swap([current], [rejected, kept])
+
+      expect(skipped).toEqual([{ tool: rejected, error: expect.any(ToolValidationError) }])
+      expect(skipped[0]!.error.message).toContain(reason)
+      expect(registry.list()).toEqual([...others, kept])
+    })
+
+    it('skips a next tool whose name an earlier next tool took', () => {
+      const [first, second] = [createMockTool({ name: 'tool-a' }), createMockTool({ name: 'tool-a' })]
+
+      expect(registry.swap([], [first, second])).toEqual([{ tool: second, error: expect.any(ToolValidationError) }])
+      expect(registry.list()).toEqual([first])
+    })
+
+    it('leaves a tool registered under a current name by another source', () => {
+      const other = createMockTool({ name: 'tool-a' })
+      registry.add(other)
+
+      registry.swap([createMockTool({ name: 'tool-a' })], [])
+
+      expect(registry.get('tool-a')).toBe(other)
+    })
+  })
+
   describe('get', () => {
     it('retrieves a tool by name', () => {
       const tool = createMockTool({ name: 'find-me' })
@@ -237,6 +296,21 @@ describe('ToolRegistry', () => {
     })
   })
 
+  describe('toolSpecs', () => {
+    it.each([
+      { options: undefined, expected: ['zeta', 'alpha', 'Mike'] },
+      { options: { sortToolSpecs: false }, expected: ['zeta', 'alpha', 'Mike'] },
+      { options: { sortToolSpecs: true }, expected: ['Mike', 'alpha', 'zeta'] },
+    ])('returns specs in order $expected for options $options (#5700)', ({ options, expected }) => {
+      const tools = ['zeta', 'alpha', 'Mike'].map((name) =>
+        createMockTool({ name, toolSpec: { name, description: 'd', inputSchema: { type: 'object', properties: {} } } })
+      )
+      registry = new ToolRegistry(tools, options)
+      expect(registry.toolSpecs().map((spec) => spec.name)).toStrictEqual(expected)
+      expect(registry.list()).toStrictEqual(tools)
+    })
+  })
+
   describe('clear', () => {
     it('should remove all registered tools', () => {
       registry.add([createMockTool({ name: 'tool-1' }), createMockTool({ name: 'tool-2' })])
@@ -255,138 +329,6 @@ describe('ToolRegistry', () => {
       const tool = createMockTool()
       const reg = new ToolRegistry([tool])
       expect(reg.list()).toStrictEqual([tool])
-    })
-  })
-
-  describe('tool providers', () => {
-    class MockToolProvider extends ToolProvider {
-      consumers = new Set<string>()
-      removeConsumerError: Error | undefined
-
-      async loadTools(): Promise<Tool[]> {
-        return []
-      }
-
-      addConsumer(consumerId: string): void {
-        this.consumers.add(consumerId)
-      }
-
-      removeConsumer(consumerId: string): void {
-        this.consumers.delete(consumerId)
-        if (this.removeConsumerError) {
-          throw this.removeConsumerError
-        }
-      }
-    }
-
-    it('addProvider registers the registry as a consumer and tracks the provider', () => {
-      const provider = new MockToolProvider()
-      registry.addProvider(provider)
-
-      expect(registry.toolProviders).toStrictEqual([provider])
-      expect(provider.consumers.size).toBe(1)
-    })
-
-    it('addProvider is idempotent for a provider already tracked', () => {
-      const provider = new MockToolProvider()
-      const addConsumer = vi.spyOn(provider, 'addConsumer')
-      registry.addProvider(provider)
-      registry.addProvider(provider)
-
-      expect(registry.toolProviders).toStrictEqual([provider])
-      expect(addConsumer).toHaveBeenCalledTimes(1)
-    })
-
-    it('uses the same registry id (consumer id) across every provider', () => {
-      const provider1 = new MockToolProvider()
-      const provider2 = new MockToolProvider()
-      registry.addProvider(provider1)
-      registry.addProvider(provider2)
-
-      const [consumerId1] = provider1.consumers
-      const [consumerId2] = provider2.consumers
-      expect(consumerId1).toBe(consumerId2)
-    })
-
-    it('cleanup removes this registry as a consumer from every provider', async () => {
-      const provider1 = new MockToolProvider()
-      const provider2 = new MockToolProvider()
-      registry.addProvider(provider1)
-      registry.addProvider(provider2)
-
-      await registry.cleanup()
-
-      expect(provider1.consumers.size).toBe(0)
-      expect(provider2.consumers.size).toBe(0)
-    })
-
-    it('cleanup is a no-op when there are no providers', async () => {
-      await expect(registry.cleanup()).resolves.toBeUndefined()
-    })
-
-    it('cleanup is idempotent — calling it twice does not throw', async () => {
-      const provider = new MockToolProvider()
-      registry.addProvider(provider)
-
-      await registry.cleanup()
-      await expect(registry.cleanup()).resolves.toBeUndefined()
-    })
-
-    it('cleanup attempts every provider even if one fails, then rethrows the first failure', async () => {
-      const failingProvider = new MockToolProvider()
-      failingProvider.removeConsumerError = new Error('boom')
-      const healthyProvider = new MockToolProvider()
-      const removeConsumerSpy = vi.spyOn(healthyProvider, 'removeConsumer')
-
-      registry.addProvider(failingProvider)
-      registry.addProvider(healthyProvider)
-
-      await expect(registry.cleanup()).rejects.toThrow('boom')
-      expect(removeConsumerSpy).toHaveBeenCalled()
-      expect(healthyProvider.consumers.size).toBe(0)
-    })
-
-    it('supports an async removeConsumer', async () => {
-      class AsyncToolProvider extends ToolProvider {
-        removed = false
-        async loadTools(): Promise<Tool[]> {
-          return []
-        }
-        addConsumer(): void {}
-        async removeConsumer(): Promise<void> {
-          await Promise.resolve()
-          this.removed = true
-        }
-      }
-      const provider = new AsyncToolProvider()
-      registry.addProvider(provider)
-
-      await registry.cleanup()
-
-      expect(provider.removed).toBe(true)
-    })
-
-    it('toolProviders returns a copy, not the live internal array', () => {
-      const provider = new MockToolProvider()
-      registry.addProvider(provider)
-
-      const snapshot = registry.toolProviders as ToolProvider[]
-      snapshot.push(new MockToolProvider())
-
-      expect(registry.toolProviders).toHaveLength(1)
-    })
-
-    it('cleanup clears tracked providers up front, so a second call only affects providers registered since', async () => {
-      const provider = new MockToolProvider()
-      registry.addProvider(provider)
-
-      await registry.cleanup()
-      expect(registry.toolProviders).toHaveLength(0)
-
-      const removeConsumerSpy = vi.spyOn(provider, 'removeConsumer')
-      await registry.cleanup()
-
-      expect(removeConsumerSpy).not.toHaveBeenCalled()
     })
   })
 })
