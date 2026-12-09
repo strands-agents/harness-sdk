@@ -1912,6 +1912,59 @@ describe('BedrockModel', () => {
       })
     })
 
+    // Guards against https://github.com/strands-agents/harness-sdk/issues/5027: Bedrock can report end_turn for a
+    // streamed response that contains tool use, and the tools must still run.
+    describe('when Bedrock streams tool use but reports end_turn', () => {
+      it('reports toolUse', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 'tooluse_a', name: 't1' } } } }
+          yield { contentBlockDelta: { delta: { toolUse: { input: '{}' } } } }
+          yield { contentBlockStop: {} }
+          yield { messageStop: { stopReason: 'end_turn' } }
+          yield { metadata: { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } } }
+        })
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+        const { result } = await collectGenerator(provider.streamAggregated(messages))
+
+        expect(result.stopReason).toBe('toolUse')
+        expect(result.message.content).toEqual([new ToolUseBlock({ toolUseId: 'tooluse_a', name: 't1', input: {} })])
+      })
+
+      it('keeps endTurn when the tool use block never stops', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 'tooluse_a', name: 't1' } } } }
+          yield { contentBlockDelta: { delta: { toolUse: { input: '{}' } } } }
+          yield { messageStop: { stopReason: 'end_turn' } }
+        })
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(events.at(-1)).toEqual({ type: 'modelMessageStopEvent', stopReason: 'endTurn' })
+      })
+
+      it('keeps maxTokens when the response with tool use is cut off', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 'tooluse_a', name: 't1' } } } }
+          yield { contentBlockDelta: { delta: { toolUse: { input: '{}' } } } }
+          yield { contentBlockStop: {} }
+          yield { messageStop: { stopReason: 'max_tokens' } }
+        })
+        const provider = new BedrockModel()
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(events.at(-1)).toEqual({ type: 'modelMessageStopEvent', stopReason: 'maxTokens' })
+      })
+    })
+
     // Guards against https://github.com/strands-agents/harness-sdk/issues/5498.
     describe('when Bedrock streams two signed reasoning blocks under one content block index', () => {
       it('sends both blocks with their own signatures on the next request', async () => {
