@@ -79,8 +79,9 @@ such as a JSON document `AnthropicModel` sends as text, gets the placeholder too
   SDK's policy, not a fact about any model, so they live apart from `models`.
 - `models`: one entry per model, keyed by the shortest id that names it (`claude-opus-5-5`, `gpt-5.4`,
   `amazon.nova-pro-v1:0`). A lookup tries the id as given, then without a trailing Bedrock version suffix (`-v1:0`),
-  then without a trailing date (`-20260401`, `@20251001`, `-2026-03-05`), then with leading dot-separated segments
-  removed one at a time. So `us.anthropic.claude-opus-5-5-20260401-v1:0`, an ARN and `claude-opus-5-5` all resolve to
+  then without a trailing date (`-20260401`, `@20251001`, `-2026-03-05`), then with leading `provider/` segments removed
+  one at a time, then with leading dot-separated segments removed one at a time. So
+  `us.anthropic.claude-opus-5-5-20260401-v1:0`, an ARN, `anthropic/claude-opus-5-5` and `claude-opus-5-5` all resolve to
   the one `claude-opus-5-5` entry. Add a separate entry only when the same model differs between providers
   (`openai.gpt-6.1-sol` on Bedrock). Fields: `limits.contextWindow` and `limits.maxOutputTokens` in tokens;
   `capabilities` as in `ModelInfo`. A model the file does not list is unknown: the SDK uses its defaults for it, so new
