@@ -1,12 +1,15 @@
 """Context management for structured output in the event loop."""
 
+import json
 import logging
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, Any
 
-from pydantic import BaseModel
+from pydantic import BaseModel, ValidationError
 
+from ...types.content import Message
+from ...types.exceptions import StructuredOutputException
 from ...types.tools import ToolChoice, ToolSpec, ToolUse
-from .structured_output_tool import StructuredOutputTool
+from ._structured_output_tool import StructuredOutputTool
 
 if TYPE_CHECKING:
     from ..registry import ToolRegistry
@@ -14,6 +17,29 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 DEFAULT_STRUCTURED_OUTPUT_PROMPT = "You must format the previous response as structured output."
+
+
+def json_object_from_message(message: Message) -> dict[str, Any] | None:
+    """Parse a message's text as one JSON object, the form native structured output returns.
+
+    Args:
+        message: The assistant message to parse.
+
+    Returns:
+        The parsed object, or None if the text is not exactly one JSON object.
+    """
+    text = "".join(block.get("text", "") for block in message.get("content", []))
+    try:
+        data = json.loads(text)
+    except json.JSONDecodeError:
+        return None
+    return data if isinstance(data, dict) else None
+
+
+_NO_STRUCTURED_OUTPUT_MESSAGE = (
+    "The model did not produce structured output: it neither called the structured output tool nor returned a JSON "
+    "object."
+)
 
 
 class StructuredOutputContext:
@@ -34,6 +60,7 @@ class StructuredOutputContext:
         self.results: dict[str, BaseModel] = {}
         self.structured_output_model: type[BaseModel] | None = structured_output_model
         self.structured_output_tool: StructuredOutputTool | None = None
+        self.structured_output_registered: bool = False
         self.forced_mode: bool = False
         self.force_attempted: bool = False
         self.tool_choice: ToolChoice | None = None
@@ -131,14 +158,44 @@ class StructuredOutputContext:
                     return result
         return None
 
+    def result_from_text(self, message: Message) -> BaseModel:
+        """Validate the final text of the forced retry as structured output.
+
+        A provider that cannot force the structured output tool may return the result as JSON text instead. The text
+        must be exactly one JSON object.
+
+        Args:
+            message: The assistant message that ended the forced retry with end_turn.
+
+        Returns:
+            The validated structured output.
+
+        Raises:
+            StructuredOutputException: If the text is not a JSON object or does not validate against the output model.
+        """
+        data = json_object_from_message(message)
+        if self.structured_output_model is None or data is None:
+            raise StructuredOutputException(_NO_STRUCTURED_OUTPUT_MESSAGE)
+
+        try:
+            return self.structured_output_model(**data)
+        except ValidationError as error:
+            raise StructuredOutputException(
+                f"Structured output failed validation for {self.structured_output_model.__name__}: {error}"
+            ) from error
+
     def register_tool(self, registry: "ToolRegistry") -> None:
         """Register the structured output tool with the registry.
 
         Args:
             registry: The tool registry to register the tool with.
+
+        Raises:
+            ValueError: If the registry already has a tool with the structured output tool's name.
         """
-        if self.structured_output_tool and self.structured_output_tool.tool_name not in registry.dynamic_tools:
+        if self.structured_output_tool and not self.structured_output_registered:
             registry.register_dynamic_tool(self.structured_output_tool)
+            self.structured_output_registered = True
             logger.debug("Registered structured output tool: %s", self.structured_output_tool.tool_name)
 
     def cleanup(self, registry: "ToolRegistry") -> None:
@@ -147,6 +204,7 @@ class StructuredOutputContext:
         Args:
             registry: The tool registry to clean up the tool from.
         """
-        if self.structured_output_tool and self.structured_output_tool.tool_name in registry.dynamic_tools:
-            del registry.dynamic_tools[self.structured_output_tool.tool_name]
+        if self.structured_output_tool and self.structured_output_registered:
+            registry.remove(self.structured_output_tool.tool_name)
+            self.structured_output_registered = False
             logger.debug("Cleaned up structured output tool: %s", self.structured_output_tool.tool_name)
