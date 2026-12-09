@@ -60,8 +60,8 @@ export class ContextWindowOverflowError extends ModelError {
 export class MaxTokensError extends ModelError {
   /**
    * The partial assistant message that was generated before hitting the token limit,
-   * as produced by the model. Tool uses are not sanitized: one cut off mid-input carries
-   * its raw, unparsed input string as `input`.
+   * as produced by the model. Tool uses are not sanitized: one whose input could not be
+   * parsed carries an empty `input`.
    */
   public readonly partialMessage: Message
 
