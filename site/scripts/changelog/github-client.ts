@@ -12,10 +12,22 @@ function splitRepo(full: string): { owner: string; repo: string } {
  * entries: the sync skips releases that already have a file, so a degraded
  * file would never be regenerated.
  */
+export class RateLimitError extends Error {}
+
 export function throwIfRateLimited(e: any, what: string): void {
-  if (e?.status === 403 || e?.status === 429) {
-    throw new Error(`rate limited ${what} -- re-run once the limit resets`)
-  }
+  if (e instanceof RateLimitError) throw e
+  if (isRateLimited(e)) throw new RateLimitError(`rate limited ${what} -- re-run once the limit resets`, { cause: e })
+}
+
+// GitHub also answers 403 for permission errors, which never clear on their
+// own; only the rate-limit headers or message mark a 403 as temporary.
+function isRateLimited(e: any): boolean {
+  if (e?.status === 429) return true
+  if (e?.status !== 403) return false
+  const headers = e.response?.headers ?? {}
+  return (
+    headers['x-ratelimit-remaining'] === '0' || headers['retry-after'] != null || /rate limit/i.test(e.message ?? '')
+  )
 }
 
 /** Build the injected Client from a token. `warn` receives best-effort,
@@ -58,16 +70,12 @@ export function makeClient(token: string, warn: (msg: string) => void = () => {}
           })
           out.files = files.map((f: any) => f.filename)
         } catch (e: any) {
-          // Rate limiting must fail the run rather than silently produce
-          // release notes with degraded gating/enrichment.
-          if (e.status === 403 || e.status === 429) throw e
+          throwIfRateLimited(e, `fetching files of PR ${repoFull}#${num}`)
           warn(`PR ${repoFull}#${num} files: ${e.status || e.message} -- gating skipped`)
         }
         return out
       } catch (e: any) {
-        if (e.status === 403 || e.status === 429) {
-          throw new Error(`rate limited fetching PR ${repoFull}#${num} -- re-run once the limit resets`)
-        }
+        throwIfRateLimited(e, `fetching PR ${repoFull}#${num}`)
         // 404: cross-repo or permission edge cases -- degrade to an
         // unenriched entry rather than failing the whole sync.
         if (e.status !== 404) warn(`PR ${repoFull}#${num}: ${e.status || e.message} -- skipping enrichment`)

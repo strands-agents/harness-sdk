@@ -15,9 +15,22 @@ const { makeClient, throwIfRateLimited } = await import('../../scripts/changelog
 const rateLimited = Object.assign(new Error('API rate limit exceeded'), { status: 403 })
 
 describe('throwIfRateLimited', () => {
-  it('throws on 403 and 429 and ignores other errors', () => {
-    expect(() => throwIfRateLimited({ status: 403 }, 'x')).toThrow(/rate limited x/)
+  it('throws on a 429 and on a 403 that GitHub marks as a rate limit', () => {
     expect(() => throwIfRateLimited({ status: 429 }, 'x')).toThrow(/rate limited x/)
+    expect(() => throwIfRateLimited(rateLimited, 'x')).toThrow(/rate limited x/)
+    const byHeader = { status: 403, message: 'Forbidden', response: { headers: { 'x-ratelimit-remaining': '0' } } }
+    expect(() => throwIfRateLimited(byHeader, 'x')).toThrow(/rate limited x/)
+    const secondary = { status: 403, message: 'Forbidden', response: { headers: { 'retry-after': '60' } } }
+    expect(() => throwIfRateLimited(secondary, 'x')).toThrow(/rate limited x/)
+  })
+
+  it('keeps the original error as the cause', () => {
+    expect(() => throwIfRateLimited(rateLimited, 'x')).toThrow(expect.objectContaining({ cause: rateLimited }))
+  })
+
+  it('ignores permission 403s and other errors, which do not clear on their own', () => {
+    const forbidden = { status: 403, message: 'Resource not accessible by integration', response: { headers: {} } }
+    expect(() => throwIfRateLimited(forbidden, 'x')).not.toThrow()
     expect(() => throwIfRateLimited({ status: 404 }, 'x')).not.toThrow()
     expect(() => throwIfRateLimited(new Error('network'), 'x')).not.toThrow()
   })
@@ -28,6 +41,14 @@ describe('makeClient rate limiting', () => {
     listPullRequestsAssociatedWithCommit.mockRejectedValueOnce(rateLimited)
     const client = makeClient('token')
     await expect(client.commitPulls('strands-agents/harness-sdk', 'abc')).rejects.toThrow(/rate limited/)
+  })
+
+  it('still skips a commit on a permission 403', async () => {
+    listPullRequestsAssociatedWithCommit.mockRejectedValueOnce(
+      Object.assign(new Error('Resource not accessible by integration'), { status: 403 })
+    )
+    const client = makeClient('token')
+    await expect(client.commitPulls('strands-agents/harness-sdk', 'abc')).resolves.toEqual([])
   })
 
   it('still skips a commit whose PRs are not found', async () => {
