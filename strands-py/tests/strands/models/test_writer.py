@@ -9,7 +9,7 @@ import writerai
 import strands
 from strands.models.model import CacheConfig
 from strands.models.writer import WriterModel
-from strands.types.exceptions import ContextWindowOverflowException
+from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 
 
 @pytest.fixture
@@ -366,7 +366,6 @@ def test_format_request_with_empty_content(model, model_id, stream_options):
     [
         ({"video": {}}, "video"),
         ({"document": {}}, "document"),
-        ({"reasoningContent": {}}, "reasoningContent"),
         ({"other": {}}, "other"),
     ],
 )
@@ -380,6 +379,22 @@ def test_format_request_with_unsupported_type(model, content, content_type):
 
     with pytest.raises(TypeError, match=f"content_type=<{content_type}> | unsupported type"):
         model.format_request(messages)
+
+
+def test_format_request_skips_reasoning_content(model):
+    """Test that reasoningContent blocks from other providers are silently skipped."""
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"text": "Hello"},
+                {"reasoningContent": {"reasoningText": {"text": "Let me think...", "signature": "sig"}}},
+            ],
+        },
+    ]
+
+    # Should not raise — reasoningContent is silently dropped
+    model.format_request(messages)
 
 
 class AsyncStreamWrapper:
@@ -467,6 +482,34 @@ async def test_stream_empty(writer_client, model, model_id):
         "stream_options": {"include_usage": True},
     }
     writer_client.chat.chat.assert_called_once_with(**expected_request)
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "stop_reason"),
+    [
+        ("stop", "end_turn"),
+        ("tool_calls", "tool_use"),
+        ("length", "max_tokens"),
+        ("content_filter", "content_filtered"),
+    ],
+)
+def test_format_chunk_message_stop(model, finish_reason, stop_reason):
+    chunk = model.format_chunk({"chunk_type": "message_stop", "data": finish_reason})
+
+    assert chunk == {"messageStop": {"stopReason": stop_reason}}
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter(writer_client, model, alist):
+    mock_delta = unittest.mock.Mock(content="partial", tool_calls=None)
+    mock_event_1 = unittest.mock.Mock(choices=[unittest.mock.Mock(finish_reason="content_filter", delta=mock_delta)])
+    mock_event_2 = unittest.mock.Mock(usage=unittest.mock.Mock(prompt_tokens=1, completion_tokens=1, total_tokens=2))
+
+    writer_client.chat.chat.return_value = mock_streaming_response([mock_event_1, mock_event_2])
+
+    events = await alist(model.stream([{"role": "user", "content": [{"text": "hi"}]}], None, None))
+
+    assert {"messageStop": {"stopReason": "content_filtered"}} in events
 
 
 @pytest.mark.asyncio
@@ -649,6 +692,18 @@ async def test_stream_non_overflow_bad_request_propagates(writer_client, model, 
     messages = [{"role": "user", "content": [{"text": "test"}]}]
     with pytest.raises(writerai.BadRequestError, match="invalid 'model' parameter"):
         await alist(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_stream_rate_limit_as_throttle(writer_client, model, alist):
+    error = writerai.RateLimitError("Rate limit exceeded", response=unittest.mock.Mock(), body=None)
+    writer_client.chat.chat = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException, match="Rate limit exceeded") as exc_info:
+        await alist(model.stream(messages))
+
+    assert exc_info.value.__cause__ == error
 
 
 @pytest.mark.asyncio

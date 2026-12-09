@@ -31,6 +31,8 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolSpec
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
+from ._native_output import with_schema_instructions
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
@@ -235,6 +237,15 @@ class LlamaCppModel(Model):
         validate_config_keys(model_config, self.LlamaCppConfig)
         self.config.update(model_config)
 
+    @property
+    @override
+    def model_info(self) -> ModelInfo:
+        """Reports server-side summary as off, which a ``model_info`` override still wins over.
+
+        The llama.cpp server has no server-side summary, including for Claude models served through it.
+        """
+        return ModelInfo.merge(super().model_info, SERVER_SIDE_SUMMARY_OFF, self.get_config().get("model_info"))
+
     @override
     def get_config(self) -> LlamaCppConfig:
         """Get the llama.cpp model configuration.
@@ -272,7 +283,7 @@ class LlamaCppModel(Model):
             image_data = base64.b64encode(content["image"]["source"]["bytes"]).decode("utf-8")
             return {
                 "image_url": {
-                    "detail": "auto",
+                    "detail": content["image"].get("detail") or "auto",
                     "format": mime_type,
                     "url": f"data:{mime_type};base64,{image_data}",
                 },
@@ -355,7 +366,7 @@ class LlamaCppModel(Model):
             # Filter out location sources and unsupported block types
             filtered_contents = []
             for content in contents:
-                if any(block_type in content for block_type in ["toolResult", "toolUse"]):
+                if any(block_type in content for block_type in ["toolResult", "toolUse", "reasoningContent"]):
                     continue
                 if _has_location_source(content):
                     skipped["Location sources are not supported by llama.cpp | skipping content block"] += 1
@@ -763,8 +774,11 @@ class LlamaCppModel(Model):
 
                 yield self._format_chunk({"chunk_type": "content_stop"})
 
-            # Send stop reason
-            if finish_reason == "tool_calls" or tool_calls:
+            # Send stop reason. A "length" finish wins over collected tool calls: the
+            # server hit max_tokens, so any tool call arguments may be cut off.
+            if finish_reason == "length":
+                stop_reason = "length"
+            elif finish_reason == "tool_calls" or tool_calls:
                 stop_reason = "tool_calls"  # Changed from "tool_use" to match format_chunk expectations
             else:
                 stop_reason = finish_reason or "end_turn"
@@ -861,7 +875,9 @@ class LlamaCppModel(Model):
 
             # Collect the response
             response_text = ""
-            async for event in self.stream(prompt, system_prompt=system_prompt, **kwargs):
+            async for event in self.stream(
+                prompt, system_prompt=with_schema_instructions(system_prompt, schema), **kwargs
+            ):
                 if "contentBlockDelta" in event:
                     delta = event["contentBlockDelta"]["delta"]
                     if "text" in delta:
