@@ -5,7 +5,8 @@
  */
 
 async function main() {
-  const { Agent, BedrockModel, tool, Tool } = await import('@strands-agents/sdk')
+  const { Agent, BedrockModel, ModelRouter, tool, Tool } = await import('@strands-agents/sdk')
+  const { ModelRouter: ModelRouterFromSubpath } = await import('@strands-agents/sdk/models/routing')
 
   const { notebook } = await import('@strands-agents/sdk/vended-tools/notebook')
   const { fileEditor } = await import('@strands-agents/sdk/vended-tools/file-editor')
@@ -28,6 +29,8 @@ async function main() {
   const { OpenAIModel } = await import('@strands-agents/sdk/models/openai')
   const { AnthropicModel } = await import('@strands-agents/sdk/models/anthropic')
   const { GoogleModel } = await import('@strands-agents/sdk/models/google')
+  const { SageMakerDecisionModel } = await import('@strands-agents/sdk/decisions/sagemaker')
+  const { HttpDecisionModel } = await import('@strands-agents/sdk/decisions/http')
 
   const { z } = await import('zod')
 
@@ -83,6 +86,9 @@ async function main() {
   if (BedrockFromSubpath !== BedrockModel) {
     throw new Error('BedrockModel from subpath should match main export')
   }
+  if (ModelRouterFromSubpath !== ModelRouter) {
+    throw new Error('ModelRouter from subpath should match main export')
+  }
   console.log('✓ Model subpath exports verified')
 
   // Verify barrel exports match individual subpath exports
@@ -117,6 +123,8 @@ async function main() {
   void OpenAIModel
   void AnthropicModel
   void GoogleModel
+  void SageMakerDecisionModel
+  void HttpDecisionModel
 }
 
 main().catch((error) => {

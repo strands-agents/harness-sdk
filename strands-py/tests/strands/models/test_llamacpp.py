@@ -7,9 +7,10 @@ from unittest.mock import AsyncMock, MagicMock, patch
 
 import httpx
 import pytest
-from pydantic import BaseModel
+from pydantic import BaseModel, Field
 
 from strands.models.llamacpp import LlamaCppModel
+from strands.models.model import CacheConfig
 from strands.types.exceptions import (
     ContextWindowOverflowException,
     ModelThrottledException,
@@ -287,6 +288,111 @@ def test_get_config() -> None:
     assert retrieved_config["params"]["temperature"] == 0.9
 
 
+def test_cache_config_enables_cache_prompt_when_params_absent(captured_warnings) -> None:
+    """A CacheConfig turns on server-side prompt caching even when no params are configured."""
+    model = LlamaCppModel(cache_config=CacheConfig())
+
+    request = model._format_request([{"role": "user", "content": [{"text": "Test"}]}])
+
+    assert request["cache_prompt"] is True
+    assert not any("have no effect" in str(warning.message) for warning in captured_warnings)
+
+
+def test_cache_config_enables_cache_prompt_alongside_other_params(captured_warnings) -> None:
+    """Enabling caching does not clobber other configured params."""
+    model = LlamaCppModel(params={"temperature": 0.7}, cache_config=CacheConfig())
+
+    request = model._format_request([{"role": "user", "content": [{"text": "Test"}]}])
+
+    assert request["cache_prompt"] is True
+    assert request["temperature"] == 0.7
+    assert not any("have no effect" in str(warning.message) for warning in captured_warnings)
+
+
+def test_cache_config_default_enables_without_warning(captured_warnings) -> None:
+    """A CacheConfig whose fields are all default (strategy="auto" is the default) warns about nothing."""
+    model = LlamaCppModel(cache_config=CacheConfig(strategy="auto"))
+
+    request = model._format_request([{"role": "user", "content": [{"text": "Test"}]}])
+
+    assert request["cache_prompt"] is True
+    assert not any("have no effect" in str(warning.message) for warning in captured_warnings)
+
+
+@pytest.mark.parametrize(
+    ("cache_config", "field"),
+    [
+        (CacheConfig(strategy="anthropic"), "strategy"),
+        (CacheConfig(system_prompt_ttl="1h"), "system_prompt_ttl"),
+        (CacheConfig(tools_ttl=True), "tools_ttl"),
+    ],
+)
+def test_cache_config_unsupported_field_warns_and_still_enables(cache_config, field) -> None:
+    """A non-default field llama.cpp cannot honor warns (naming the provider) and still enables caching."""
+    model = LlamaCppModel(cache_config=cache_config)
+
+    with pytest.warns(UserWarning, match=rf"fields \['{field}'\] have no effect on llama\.cpp"):
+        request = model._format_request([{"role": "user", "content": [{"text": "Test"}]}])
+
+    assert request["cache_prompt"] is True
+
+
+def test_explicit_cache_prompt_false_preserved() -> None:
+    """An explicit params["cache_prompt"] wins over the CacheConfig enable signal."""
+    model = LlamaCppModel(params={"cache_prompt": False}, cache_config=CacheConfig())
+
+    request = model._format_request([{"role": "user", "content": [{"text": "Test"}]}])
+
+    assert request["cache_prompt"] is False
+
+
+def test_cache_prompt_absent_without_cache_config() -> None:
+    """Without a CacheConfig, cache_prompt is left unset so the server default applies."""
+    model = LlamaCppModel()
+
+    request = model._format_request([{"role": "user", "content": [{"text": "Test"}]}])
+
+    assert "cache_prompt" not in request
+
+
+def test_cache_config_round_trips(captured_warnings) -> None:
+    """cache_config is a valid config field and survives get_config/update_config unchanged."""
+    cache_config = CacheConfig()
+    model = LlamaCppModel(cache_config=cache_config)
+
+    assert model.get_config()["cache_config"] is cache_config
+
+    updated = CacheConfig()
+    model.update_config(cache_config=updated)
+    assert model.get_config()["cache_config"] is updated
+
+    assert not any("Invalid configuration parameters" in str(warning.message) for warning in captured_warnings)
+
+
+def test_cache_config_unsupported_ttl_warns_and_still_enables() -> None:
+    """llama.cpp has no retention control: ttl is a no-op that warns, and caching is still enabled."""
+    model = LlamaCppModel(cache_config=CacheConfig(ttl="1h"))
+
+    with pytest.warns(UserWarning, match=r"fields \['ttl'\] have no effect on llama\.cpp"):
+        request = model._format_request([{"role": "user", "content": [{"text": "Test"}]}])
+
+    assert request["cache_prompt"] is True
+
+
+def test_cache_config_cache_key_warns_and_is_not_routed() -> None:
+    """llama.cpp has no key-based cache routing: cache_key warns and is never placed on the request."""
+    model = LlamaCppModel(cache_config=CacheConfig(cache_key="tenant-42"))
+
+    with pytest.warns(UserWarning, match=r"fields \['cache_key'\] have no effect on llama\.cpp"):
+        request = model._format_request([{"role": "user", "content": [{"text": "Test"}]}])
+
+    assert request["cache_prompt"] is True
+    assert "prompt_cache_key" not in request
+    assert "cache_key" not in request
+    assert "slot_id" not in request
+    assert "id_slot" not in request
+
+
 @pytest.mark.asyncio
 async def test_stream_basic() -> None:
     """Test basic streaming functionality."""
@@ -329,6 +435,132 @@ async def test_stream_basic() -> None:
         metadata_chunks = [c for c in chunks if "metadata" in c]
         assert len(metadata_chunks) == 1, f"Expected exactly one metadata chunk, got {len(metadata_chunks)}"
         assert "usage" in metadata_chunks[0]["metadata"]
+
+
+@pytest.mark.parametrize(
+    ("arguments", "finish_reason", "expected_stop_reason"),
+    [
+        ('{"path": "notes.md", "content": "Lorem ipsum dol', "length", "max_tokens"),
+        ('{"path": "notes.md"}', "tool_calls", "tool_use"),
+        ('{"path": "notes.md"}', "stop", "tool_use"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_tool_call_stop_reason(arguments, finish_reason, expected_stop_reason) -> None:
+    """A tool call cut off by max_tokens reports max_tokens, not tool_use."""
+    model = LlamaCppModel()
+
+    events = [
+        {
+            "choices": [
+                {
+                    "index": 0,
+                    "delta": {
+                        "tool_calls": [
+                            {
+                                "index": 0,
+                                "id": "call_1",
+                                "type": "function",
+                                "function": {"name": "write_file", "arguments": ""},
+                            }
+                        ]
+                    },
+                }
+            ]
+        },
+        {"choices": [{"index": 0, "delta": {"tool_calls": [{"index": 0, "function": {"arguments": arguments}}]}}]},
+        {"choices": [{"index": 0, "delta": {}, "finish_reason": finish_reason}]},
+    ]
+
+    async def mock_aiter_lines():
+        for event in events:
+            yield "data: " + json.dumps(event)
+        yield "data: [DONE]"
+
+    mock_response = AsyncMock()
+    mock_response.aiter_lines = mock_aiter_lines
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(model.client, "post", return_value=mock_response):
+        chunks = [chunk async for chunk in model.stream([{"role": "user", "content": [{"text": "save my notes"}]}])]
+
+    assert [c["messageStop"] for c in chunks if "messageStop" in c] == [{"stopReason": expected_stop_reason}]
+
+
+@pytest.mark.asyncio
+async def test_stream_surfaces_cache_read_tokens() -> None:
+    """A reused KV prefix is surfaced as cacheReadInputTokens, like the other cache-aware providers.
+
+    llama.cpp reports the reused prefix length in usage.prompt_tokens_details.cached_tokens.
+    """
+    model = LlamaCppModel()
+
+    mock_response_lines = [
+        'data: {"choices": [{"delta": {"content": "Hi"}, "finish_reason": "stop"}]}',
+        'data: {"usage": {"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105, '
+        '"prompt_tokens_details": {"cached_tokens": 91}}}',
+        "data: [DONE]",
+    ]
+
+    async def mock_aiter_lines():
+        for line in mock_response_lines:
+            yield line
+
+    mock_response = AsyncMock()
+    mock_response.aiter_lines = mock_aiter_lines
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(model.client, "post", return_value=mock_response):
+        chunks = []
+        async for chunk in model.stream([{"role": "user", "content": [{"text": "Hi"}]}]):
+            chunks.append(chunk)
+
+    usage = next(chunk["metadata"]["usage"] for chunk in chunks if "metadata" in chunk)
+    assert usage == {"inputTokens": 100, "outputTokens": 5, "totalTokens": 105, "cacheReadInputTokens": 91}
+
+
+_NO_REUSE_TOKENS = {"prompt_tokens": 100, "completion_tokens": 5, "total_tokens": 105}
+
+
+@pytest.mark.parametrize(
+    "usage_payload",
+    [
+        {**_NO_REUSE_TOKENS, "prompt_tokens_details": {"cached_tokens": 0}},
+        {**_NO_REUSE_TOKENS, "prompt_tokens_details": None},
+        _NO_REUSE_TOKENS,
+    ],
+    ids=["cached_zero", "details_null", "details_absent"],
+)
+@pytest.mark.asyncio
+async def test_stream_omits_cache_read_tokens_when_prefix_not_reused(usage_payload) -> None:
+    """No reuse — cached zero, a null details object, or the field absent — yields usage with no cache-read key.
+
+    The whole-dict assertion pins the ``or {}`` guard in stream() and the ``getattr(..., 0)`` default in
+    _format_usage: a fabricated non-zero default would add a phantom cacheReadInputTokens and fail here.
+    """
+    model = LlamaCppModel()
+
+    mock_response_lines = [
+        'data: {"choices": [{"delta": {"content": "Hi"}, "finish_reason": "stop"}]}',
+        "data: " + json.dumps({"usage": usage_payload}),
+        "data: [DONE]",
+    ]
+
+    async def mock_aiter_lines():
+        for line in mock_response_lines:
+            yield line
+
+    mock_response = AsyncMock()
+    mock_response.aiter_lines = mock_aiter_lines
+    mock_response.raise_for_status = MagicMock()
+
+    with patch.object(model.client, "post", return_value=mock_response):
+        chunks = []
+        async for chunk in model.stream([{"role": "user", "content": [{"text": "Hi"}]}]):
+            chunks.append(chunk)
+
+    usage = next(chunk["metadata"]["usage"] for chunk in chunks if "metadata" in chunk)
+    assert usage == {"inputTokens": 100, "outputTokens": 5, "totalTokens": 105}
 
 
 @pytest.mark.asyncio
@@ -512,6 +744,25 @@ async def test_structured_output_with_json_schema() -> None:
 
 
 @pytest.mark.asyncio
+async def test_structured_output_shows_the_schema_to_the_model() -> None:
+    class TestOutput(BaseModel):
+        answer: str = Field(description="ANSWER-MARKER")
+
+    model = LlamaCppModel()
+    system_prompts = []
+
+    async def mock_stream(*_args, system_prompt=None, **_kwargs):
+        system_prompts.append(system_prompt)
+        yield {"contentBlockDelta": {"delta": {"text": '{"answer": "yes"}'}}}
+
+    with patch.object(model, "stream", side_effect=mock_stream):
+        [event async for event in model.structured_output(TestOutput, [{"role": "user", "content": [{"text": "hi"}]}])]
+
+    schema = json.dumps(TestOutput.model_json_schema())
+    assert system_prompts == [f"Respond with JSON that matches this JSON schema:\n{schema}"]
+
+
+@pytest.mark.asyncio
 async def test_structured_output_invalid_json_error() -> None:
     """Test structured output raises error for invalid JSON."""
 
@@ -660,6 +911,30 @@ def test_format_messages_with_image() -> None:
     assert result[0]["content"][1]["image_url"]["url"].startswith("data:image/png;base64,")
 
 
+@pytest.mark.parametrize(
+    ("image", "exp_detail"),
+    [
+        ({"format": "png", "source": {"bytes": b"image"}}, "auto"),
+        ({"format": "png", "source": {"bytes": b"image"}, "detail": "low"}, "low"),
+        ({"format": "png", "source": {"bytes": b"image"}, "detail": None}, "auto"),
+    ],
+    ids=["detail_unset", "detail_set", "detail_null"],
+)
+def test_format_message_content_image_detail(image, exp_detail) -> None:
+    model = LlamaCppModel()
+
+    tru_content = model._format_message_content({"image": image})
+    exp_content = {
+        "image_url": {
+            "detail": exp_detail,
+            "format": "image/png",
+            "url": "data:image/png;base64,aW1hZ2U=",
+        },
+        "type": "image_url",
+    }
+    assert tru_content == exp_content
+
+
 def test_format_messages_with_mixed_content() -> None:
     """Test that _format_messages handles mixed audio and image content correctly."""
     model = LlamaCppModel()
@@ -697,6 +972,49 @@ def test_format_messages_with_mixed_content() -> None:
     assert result[0]["content"][2]["type"] == "image_url"
     assert "image_url" in result[0]["content"][2]
     assert result[0]["content"][2]["image_url"]["url"].startswith("data:image/jpeg;base64,")
+
+
+@pytest.mark.parametrize("text_position", [None, "before", "after"])
+def test_format_messages_orders_tool_results_before_injected_text(text_position) -> None:
+    """Test that tool results stay adjacent to the tool calls they answer."""
+    model = LlamaCppModel()
+
+    messages = [
+        {"role": "user", "content": [{"text": "What is 2+2?"}]},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "c1", "name": "calculator", "input": {"expression": "2+2"}}}],
+        },
+        {
+            "role": "user",
+            "content": [
+                *([{"text": "Injected context"}] if text_position == "before" else []),
+                {"toolResult": {"toolUseId": "c1", "status": "success", "content": [{"text": "4"}]}},
+                *([{"text": "Injected context"}] if text_position == "after" else []),
+            ],
+        },
+    ]
+
+    tru_messages = model._format_messages(messages)
+    exp_messages = [
+        {"role": "user", "content": [{"text": "What is 2+2?", "type": "text"}]},
+        {
+            "role": "assistant",
+            "content": [],
+            "tool_calls": [
+                {
+                    "function": {"arguments": '{"expression": "2+2"}', "name": "calculator"},
+                    "id": "c1",
+                    "type": "function",
+                }
+            ],
+        },
+        {"role": "tool", "content": [{"text": "4", "type": "text"}], "tool_call_id": "c1"},
+    ]
+    if text_position:
+        exp_messages.append({"role": "user", "content": [{"text": "Injected context", "type": "text"}]})
+
+    assert tru_messages == exp_messages
 
 
 def test_format_request_filters_s3_source_image(caplog) -> None:
@@ -884,3 +1202,40 @@ class TestCountTokens:
         model.client.post.assert_not_called()
         assert isinstance(result, int)
         assert result >= 0
+
+
+def test_format_request_logs_skipped_blocks_once_per_request(caplog):
+    caplog.set_level(logging.WARNING, logger="strands.models.llamacpp")
+    s3_image = {"image": {"format": "png", "source": {"location": {"type": "s3", "uri": "s3://bucket/key.png"}}}}
+    messages = []
+    for turn in range(3):
+        messages.append({"role": "user", "content": [{"text": "look"}, s3_image]})
+        messages.append({"role": "assistant", "content": [{"text": f"answer {turn}"}]})
+
+    LlamaCppModel()._format_request(messages)
+
+    messages_logged = [record.getMessage() for record in caplog.records]
+    assert len(messages_logged) == 1
+    assert "count=<3> | Location sources are not supported by llama.cpp" in messages_logged[0]
+
+
+def test_format_request_skips_reasoning_content() -> None:
+    """Test that reasoningContent blocks from other providers are silently skipped."""
+    model = LlamaCppModel()
+
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"text": "Hello"},
+                {"reasoningContent": {"reasoningText": {"text": "Let me think...", "signature": "sig"}}},
+            ],
+        },
+    ]
+
+    # Should not raise — reasoningContent is silently dropped
+    request = model._format_request(messages)
+    # Only the text block should appear in the formatted request
+    user_messages = [m for m in request["messages"] if m["role"] == "user"]
+    assert len(user_messages) == 1
+    assert user_messages[0]["content"] == [{"type": "text", "text": "Hello"}]

@@ -125,6 +125,10 @@ export type SlidingWindowConversationManagerConfig = {
  * - AfterInvocationEvent: Applies sliding window management after each invocation
  * - AfterModelCallEvent: Reduces context on overflow errors and requests retry (via super)
  * - BeforeModelCallEvent: Proactive compression when threshold is exceeded (via super)
+ *
+ * @deprecated Removed in v2.0.0. Pass `contextManager: { strategies: ['overflowProtection'] }` to the
+ * Agent, or a `ContextManager` built from `Offload.drop` strategies. See
+ * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
  */
 export class SlidingWindowConversationManager extends ConversationManager {
   private readonly _windowSize: number
@@ -215,10 +219,10 @@ export class SlidingWindowConversationManager extends ConversationManager {
    * @returns `true` if any reduction occurred, `false` otherwise.
    */
   private _reduceContext(messages: Message[], _error?: Error): boolean {
-    // Pin first N messages permanently (only on first reduction)
+    // Pin first N messages permanently; keep pinning on later reductions until the history holds N messages.
     if (this._pinFirst && !this._pinFirstApplied) {
       applyPinFirst(messages, this._pinFirst)
-      this._pinFirstApplied = true
+      this._pinFirstApplied = messages.length >= this._pinFirst
     }
 
     // Only truncate tool results when handling a context overflow error, not for window size enforcement

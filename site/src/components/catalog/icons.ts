@@ -1,7 +1,5 @@
-// Python/TypeScript marks shared with the changelog page.
+// Language marks shared with the changelog page.
 import { ICONS } from '../changelog/icons'
-
-export { ICONS as LANG_ICONS } from '../changelog/icons'
 
 /** Star glyph for the GitHub-stars stat (24x24, fill=currentColor). */
 export const STAR_ICON = 'M12 17.27 18.18 21l-1.64-7.03L22 9.24l-7.19-.61L12 2 9.19 8.63 2 9.24l5.46 4.73L5.82 21z'
@@ -25,6 +23,9 @@ export const PYPI_ICON: readonly string[] = ICONS.python
 export const NPM_ICON: readonly string[] = [
   'M1.763 0C.786 0 0 .786 0 1.763v20.474C0 23.214.786 24 1.763 24h20.474c.977 0 1.763-.786 1.763-1.763V1.763C24 .786 23.214 0 22.237 0zM5.13 5.323l13.837.019-.009 13.836h-3.464l.01-10.382h-3.456L12.04 19.17H5.113z',
 ]
+
+/** Rust mark used for crates.io registry links. */
+export const CRATES_IO_ICON: readonly string[] = ICONS.rust
 
 /** AWS smile mark (24x24, fill=currentColor) for aws-maintained entries. */
 export const AWS_ICON =

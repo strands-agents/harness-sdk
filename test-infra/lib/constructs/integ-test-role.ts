@@ -101,36 +101,12 @@ export class IntegTestRole extends Construct {
           'bedrock:ListAsyncInvokes',
           'bedrock:GetAsyncInvoke',
         ],
+        // Every model: this role exists to give the integ suites model access, and the model conformance tests
+        // run on new models as they launch.
         resources: [
-          'arn:aws:bedrock:*:*:foundation-model/anthropic.claude-3-sonnet-20240229-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/anthropic.claude-3-7-sonnet-20250219-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/amazon.nova-2-lite-v1:0',
-          'arn:aws:bedrock:*:*:inference-profile/us.anthropic.claude-3-7-sonnet-20250219-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/anthropic.claude-sonnet-4-20250514-v1:0',
-          'arn:aws:bedrock:*:*:inference-profile/us.anthropic.claude-sonnet-4-20250514-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/anthropic.claude-3-haiku-20240307-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/anthropic.claude-sonnet-4-5-20250929-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/anthropic.claude-haiku-4-5-20251001-v1:0',
-          'arn:aws:bedrock:*:*:inference-profile/us.anthropic.claude-sonnet-4-5-20250929-v1:0',
-          'arn:aws:bedrock:*:*:inference-profile/global.anthropic.claude-sonnet-4-5-20250929-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/meta.llama3-2-90b-instruct-v1:0',
-          'arn:aws:bedrock:*:*:inference-profile/us.meta.llama3-2-90b-instruct-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/mistral.voxtral-small-24b-2507',
-          'arn:aws:bedrock:*:*:foundation-model/amazon.nova-reel-v1:1',
-          'arn:aws:bedrock:*:*:foundation-model/amazon.nova-pro-v1:0',
-          'arn:aws:bedrock:*:*:inference-profile/us.amazon.nova-pro-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/amazon.nova-lite-v1:0',
-          'arn:aws:bedrock:*:*:inference-profile/us.amazon.nova-2-lite-v1:0',
-          'arn:aws:bedrock:*:*:inference-profile/us.amazon.nova-lite-v1:0',
-          'arn:aws:bedrock:*:*:foundation-model/stability.stable-image-core-v1:1',
-          'arn:aws:bedrock:*:*:foundation-model/stability.stable-image-ultra-v1:1',
-          'arn:aws:bedrock:*:*:foundation-model/stability.sd3-5-large-v1:0',
+          'arn:aws:bedrock:*::foundation-model/*',
+          'arn:aws:bedrock:*:*:inference-profile/*',
           'arn:aws:bedrock:*:*:async-invoke/*',
-          'arn:aws:bedrock:*:*:inference-profile/us.anthropic.claude-haiku-4-5-20251001-v1:0',
-          'arn:aws:bedrock:*:*:inference-profile/global.anthropic.claude-sonnet-4-6',
-          'arn:aws:bedrock:*::foundation-model/anthropic.claude-sonnet-4-6',
-          'arn:aws:bedrock:*::foundation-model/amazon.nova-sonic-v1:0',
-          'arn:aws:bedrock:*::foundation-model/amazon.nova-2-sonic-v1:0',
         ],
       }),
     );
@@ -140,6 +116,14 @@ export class IntegTestRole extends Construct {
       new iam.PolicyStatement({
         actions: ['polly:SynthesizeSpeech'],
         resources: ['*'],
+      }),
+    );
+
+    // The harness's web_search on Bedrock (AgentCore InvokeWebSearch); an AWS-owned tool resource.
+    this.role.addToPolicy(
+      new iam.PolicyStatement({
+        actions: ['bedrock-agentcore:InvokeWebSearch'],
+        resources: ['arn:aws:bedrock-agentcore:*:aws:tool/web-search.v1'],
       }),
     );
 
@@ -239,7 +223,8 @@ export class IntegTestRole extends Construct {
           's3:DeleteObject',
           's3:GetObject',
         ],
-        resources: bucketNames.map((name) => `arn:aws:s3:::${name}`),
+        // The S3VectorSearchStrategy integration tests' throwaway bucket.
+        resources: [...bucketNames, 'test-strands-s3v-*'].map((name) => `arn:aws:s3:::${name}`),
       }),
     );
 
@@ -253,6 +238,26 @@ export class IntegTestRole extends Construct {
           's3:DeleteObject',
         ],
         resources: persistentBucketNames.map((name) => `arn:aws:s3:::${name}`),
+      }),
+    );
+
+    // S3VectorSearchStrategy integration tests create and tear down their own vector bucket and
+    // index; their S3 bucket is covered by the bucket statement above.
+    this.role.addToPolicy(
+      new iam.PolicyStatement({
+        actions: [
+          's3vectors:CreateVectorBucket',
+          's3vectors:DeleteVectorBucket',
+          's3vectors:CreateIndex',
+          's3vectors:DeleteIndex',
+          's3vectors:PutVectors',
+          's3vectors:QueryVectors',
+          's3vectors:DeleteVectors',
+        ],
+        resources: [
+          'arn:aws:s3vectors:*:*:bucket/test-strands-s3v-*',
+          'arn:aws:s3vectors:*:*:bucket/test-strands-s3v-*/index/*',
+        ],
       }),
     );
 
