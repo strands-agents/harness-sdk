@@ -48,18 +48,16 @@ _SUMMARIZER_PROMPT = (
 )
 
 
-# Quoted values may hold "<" but never "<img", so an unclosed quote can't scan the rest of the page.
-_IMG_TAG = re.compile(r"""(?is)<img\b(?:[^<>"']|"[^"<]*(?:<(?!img\b)[^"<]*)*"|'[^'<]*(?:<(?!img\b)[^'<]*)*')*>""")
+# Quotes delimit only right after "=" (as in browsers); quoted values may hold "<" but not "<img",
+# so a stray or unclosed quote can't swallow the page.
+_QUOTED = r"""\s*(?:"[^"<]*(?:<(?!img\b)[^"<]*)*"|'[^'<]*(?:<(?!img\b)[^'<]*)*')"""
+_IMG_TAG = re.compile(rf"""(?is)<img(?=[\s/>])(?:[^<>=]|={_QUOTED}|=(?!\s*["']))*>""")
 # One attribute per match, quoted values consumed whole, so ``alt=`` inside another value never matches.
-_ATTR = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s"'>]+)))?""")
+_ATTR = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?""")
 
 
 def _image_alt(match: re.Match[str]) -> str:
-    """The ``alt`` of an ``<img>``, or a space when it has none.
-
-    Capability tables mark a cell with an image whose only meaning is in ``alt``
-    (``alt="supported"`` / ``alt="not-supported"``), so stripping the tag strips the answer.
-    """
+    """The ``<img>``'s alt text padded with spaces, or a single space (#6584)."""
     for attr in _ATTR.finditer(match.group(0), len("<img")):
         if attr.group(1).lower() == "alt":
             value = next((group for group in attr.groups()[1:] if group is not None), "")

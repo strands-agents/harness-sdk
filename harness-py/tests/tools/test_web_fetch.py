@@ -58,6 +58,10 @@ def test_html_to_text_unescapes_entities_in_alt_text():
         ('<p>a <img data-alt="ignored" src=x> b</p>', "a b"),
         ("<p><img src=x.png?alt=media ALT=logo /></p>", "logo"),
         ('<p><img alt="Supported" data-tip="<b>Yes</b>"> next</p>', "Supported next"),
+        ("<p>a <img src=x title=O'Reilly alt=logo> b</p><p>don't lose this</p>", "a logo b don't lose this"),
+        ("<p><img alt=Don't src=x> kept</p><p>it's here</p>", "Don't kept it's here"),
+        ('<p><img alt="5 ft" tall" src=x> body</p><p>a "quote"</p>', '5 ft body a "quote"'),
+        ('<p><img-slider alt="no"> y</p>', "y"),
     ],
 )
 def test_html_to_text_reads_only_the_alt_attribute(html, expected):
@@ -70,7 +74,7 @@ def test_html_to_text_keeps_text_after_a_literal_lt_in_alt():
     assert web_fetch_module._html_to_text(html) == "x < y keep this bold"
 
 
-@pytest.mark.parametrize("chunk", ['<img "', "<img alt='", '<img "x<', "<" * 6])
+@pytest.mark.parametrize("chunk", ['<img "', "<img alt='", '<img alt="', '<img a="x<', '<img a=" ', "<" * 6])
 def test_html_to_text_is_linear_on_unclosed_quotes(chunk):
     start = time.perf_counter()
     web_fetch_module._html_to_text(chunk * 80_000)
