@@ -8,7 +8,7 @@ import json
 import logging
 import os
 from collections.abc import Mapping
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from typing import TYPE_CHECKING, Any, cast
 
 import opentelemetry.context as context_api
@@ -278,7 +278,7 @@ class Tracer:
         span = self.tracer.start_span(name=span_name, context=context, kind=span_kind, links=links)
 
         # Set start time as a common attribute
-        span.set_attribute("gen_ai.event.start_time", datetime.now(timezone.utc).isoformat())
+        span.set_attribute("gen_ai.event.start_time", datetime.now(UTC).isoformat())
 
         # Add all provided attributes
         if attributes:
@@ -333,7 +333,7 @@ class Tracer:
 
         try:
             # Set end time as a common attribute
-            span.set_attribute("gen_ai.event.end_time", datetime.now(timezone.utc).isoformat())
+            span.set_attribute("gen_ai.event.end_time", datetime.now(UTC).isoformat())
 
             # Add any additional attributes
             if attributes:
@@ -382,7 +382,7 @@ class Tracer:
             return
 
         try:
-            span.set_attribute("gen_ai.event.end_time", datetime.now(timezone.utc).isoformat())
+            span.set_attribute("gen_ai.event.end_time", datetime.now(UTC).isoformat())
             span.set_attribute("strands.cancellation.type", type(cancellation).__name__)
         except Exception as exc:
             logger.warning("error=<%s> | error while ending cancelled span", exc, exc_info=True)

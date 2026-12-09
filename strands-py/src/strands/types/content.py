@@ -8,9 +8,9 @@ SDK. These types are modeled after the Bedrock API.
 
 import uuid
 from dataclasses import dataclass
-from typing import Any, Literal
+from typing import Any, Literal, NotRequired
 
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 from .citations import CitationsContentBlock, SearchResultBlock
 from .event_loop import Metrics, Usage

@@ -95,7 +95,7 @@ async def _stream_process(
                 # Idle timeout: bounds the wait for the *next* item, not the total runtime.
                 try:
                     item = await asyncio.wait_for(queue.get(), timeout=timeout)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     proc.kill()
                     raise TimeoutError(f"Execution timed out after {timeout} seconds") from None
             else:

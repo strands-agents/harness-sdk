@@ -8,7 +8,7 @@ name = "strands-agents"
 dynamic = ["version"]  # Version determined by git tags
 description = "A model-driven approach to building AI agents in just a few lines of code"
 readme = "README.md"
-requires-python = ">=3.10"
+requires-python = ">=3.11"
 license = {text = "Apache-2.0"}
 license-files = ["LICENSE", "NOTICE"]
 authors = [
@@ -20,7 +20,6 @@ classifiers = [
     "License :: OSI Approved :: Apache Software License",
     "Operating System :: OS Independent",
     "Programming Language :: Python :: 3",
-    "Programming Language :: Python :: 3.10",
     "Programming Language :: Python :: 3.11",
     "Programming Language :: Python :: 3.12",
     "Programming Language :: Python :: 3.13",
@@ -85,8 +84,7 @@ a2a = [
 
 cedar = ["cedarpy==4.12.2", "cedar-policy-mcp-schema-generator==0.8.0"]
 
-# genai-prices needs Python 3.11; on 3.10 the extra installs nothing and the plugin raises ImportError.
-cost-estimator = ["genai-prices>=0.2.4,<0.3; python_version>='3.11'"]
+cost-estimator = ["genai-prices>=0.2.4,<0.3"]
 
 dogwood = ["dogwood-aws>=1.2.0,<2.0.0"]
 
@@ -162,7 +160,7 @@ dependencies = [
   "strands-agents @ {root:uri}",
   "types-pyaudio>=0.2.16,<0.3.0",
 ]
-python = "3.10"
+python = "3.11"
 
 # Define static-analysis scripts so we can include mypy as part of the linting check
 [tool.hatch.envs.hatch-static-analysis.scripts]
@@ -196,7 +194,7 @@ dependencies = [
 ]
 
 [[tool.hatch.envs.hatch-test.matrix]]
-python = ["3.14", "3.13", "3.12", "3.11", "3.10"]
+python = ["3.14", "3.13", "3.12", "3.11"]
 
 # The dependency range spans both `mcp` majors and resolves to 2.x. Setting STRANDS_TEST_MCP_V1=1 caps the env at
 # 1.x so the 1.x-era MCP tests can run against the real package (the mcp-1x scope in python-integration-test.yml).
@@ -253,7 +251,7 @@ prepare = [
 ]
 
 [tool.mypy]
-python_version = "3.10"
+python_version = "3.11"
 # TODO: Remove the Live exclusion and import override when CI supports OpenAI 3.x.
 exclude = ['src/strands/bidi/models/openai/live\.py$']
 warn_return_any = true
@@ -312,6 +310,8 @@ select = [
   "LOG", # logging
   "UP"   # pyupgrade
 ]
+# StrEnum changes str() of a member from "Class.NAME" to its value, so (str, Enum) classes stay as they are.
+ignore = ["UP042"]
 
 [tool.ruff.lint.per-file-ignores]
 "!src/**/*.py" = ["D"]

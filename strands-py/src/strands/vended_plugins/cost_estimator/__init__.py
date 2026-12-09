@@ -3,8 +3,8 @@
 Estimates what a request cost in USD from its token usage per model and the list prices bundled in the
 third-party ``genai-prices`` package. The estimate is not a bill.
 
-Requires the optional ``cost-estimator`` extra (``pip install 'strands-agents[cost-estimator]'``) and
-Python 3.11+; importing this module without it raises :class:`ImportError`.
+Requires the optional ``cost-estimator`` extra (``pip install 'strands-agents[cost-estimator]'``);
+importing this module without it raises :class:`ImportError`.
 
 Example Usage:
     ```python

@@ -198,7 +198,7 @@ class ClassifierStrategy:
         profiles = _build_candidate_profiles(context.candidates, self._max_candidate_chars)
         try:
             answer = await asyncio.wait_for(self._decide(context, profiles), timeout=self._timeout)
-        except asyncio.TimeoutError as error:
+        except TimeoutError as error:
             self._warn_declined("classifier_timeout", error)
             return None
         except Exception as error:

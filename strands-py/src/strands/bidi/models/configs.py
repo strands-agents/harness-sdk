@@ -2,9 +2,9 @@
 
 import copy
 from collections.abc import Mapping
-from typing import Any, Literal
+from typing import Any, Literal, Required
 
-from typing_extensions import Required, TypedDict
+from typing_extensions import TypedDict
 
 from ...models._validation import validate_config_keys
 from ..types.events import AudioChannel, AudioFormat

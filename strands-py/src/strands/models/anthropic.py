@@ -12,12 +12,12 @@ import threading
 import warnings
 from collections import Counter
 from collections.abc import AsyncGenerator, Mapping
-from typing import TYPE_CHECKING, Any, TypeVar, cast
+from typing import TYPE_CHECKING, Any, Required, TypeVar, cast
 from urllib.parse import urlparse
 
 import anthropic
 from pydantic import BaseModel
-from typing_extensions import Required, Unpack, override
+from typing_extensions import Unpack, override
 
 from ..event_loop.streaming import process_stream
 from ..tools.structured_output._structured_output_context import json_object_from_message

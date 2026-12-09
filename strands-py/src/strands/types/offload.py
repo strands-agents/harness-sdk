@@ -1,8 +1,8 @@
 """Offload placeholder types, shared by message content and tool result content."""
 
-from typing import Literal
+from typing import Literal, NotRequired
 
-from typing_extensions import NotRequired, TypedDict
+from typing_extensions import TypedDict
 
 OffloadMethod = Literal["drop", "truncate", "summarize"]
 """Offload method that replaced content with a placeholder."""

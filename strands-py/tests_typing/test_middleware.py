@@ -1,6 +1,5 @@
 from collections.abc import AsyncGenerator
-
-from typing_extensions import assert_type
+from typing import assert_type
 
 from strands import Agent
 from strands.middleware import (

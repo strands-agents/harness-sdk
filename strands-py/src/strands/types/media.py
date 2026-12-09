@@ -6,9 +6,9 @@ These types are modeled after the Bedrock API.
 """
 
 from dataclasses import dataclass
-from typing import Literal, TypeAlias
+from typing import Literal, NotRequired, Required, TypeAlias
 
-from typing_extensions import NotRequired, Required, TypedDict
+from typing_extensions import TypedDict
 
 from .citations import CitationsConfig
 

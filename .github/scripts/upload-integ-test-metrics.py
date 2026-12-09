@@ -10,7 +10,7 @@ import xml.etree.ElementTree as ET
 from collections import Counter
 from collections.abc import Mapping
 from dataclasses import dataclass, field
-from datetime import datetime, timedelta, timezone
+from datetime import UTC, datetime, timedelta
 from typing import Any, Literal, TypedDict
 
 import boto3
@@ -65,7 +65,7 @@ class TestResult:
     classname: str
     duration: float
     outcome: Literal["failed", "skipped", "passed"]
-    timestamp: datetime = field(default_factory=lambda: datetime.now(timezone.utc))
+    timestamp: datetime = field(default_factory=lambda: datetime.now(UTC))
 
 
 def suite_timestamp(attr: str | None, now: datetime) -> datetime:
@@ -78,7 +78,7 @@ def suite_timestamp(attr: str | None, now: datetime) -> datetime:
     except ValueError:
         return now
     if parsed.tzinfo is None:
-        parsed = parsed.replace(tzinfo=timezone.utc)
+        parsed = parsed.replace(tzinfo=UTC)
     if parsed > now or now - parsed > MAX_TIMESTAMP_AGE:
         return now
     return parsed
@@ -134,7 +134,7 @@ def parse_junit_xml(xml_file_path: str) -> list[TestResult] | None:
         print(f"Warning: Failed to parse XML: {e}")
         return None
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
     root = tree.getroot()
     # pytest writes one <testsuite>; vitest writes one per file. Each suite's timestamp applies to its direct
     # <testcase> children. A report with no <testsuite> at all is stamped with the upload time.

@@ -3,9 +3,9 @@
 from __future__ import annotations
 
 import re
-from typing import Any, cast
+from typing import Any, Required, cast
 
-from typing_extensions import Required, TypedDict
+from typing_extensions import TypedDict
 
 DEFAULT_STUB = """
 namespace Agent {

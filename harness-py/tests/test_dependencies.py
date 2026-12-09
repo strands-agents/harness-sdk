@@ -1,12 +1,7 @@
 """Tests for declared runtime dependencies."""
 
-import sys
+import tomllib
 from pathlib import Path
-
-if sys.version_info >= (3, 11):
-    import tomllib
-else:
-    import tomli as tomllib
 
 _HARNESS = Path(__file__).resolve().parents[1] / "pyproject.toml"
 _SDK = Path(__file__).resolve().parents[2] / "strands-py" / "pyproject.toml"

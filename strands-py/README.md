@@ -69,7 +69,7 @@ agent("Tell me about the Strands harness features: https://strandsagents.com/doc
 
 ## Installation
 
-Ensure you have Python 3.10+ installed, then:
+Ensure you have Python 3.11+ installed, then:
 
 ```bash
 # Create and activate virtual environment

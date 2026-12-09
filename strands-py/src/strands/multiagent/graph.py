@@ -899,7 +899,7 @@ class Graph(MultiAgentBase):
                     # The 0.1s timeout allows us to periodically re-check task completion
                     # while still being responsive to incoming events.
                     event = await asyncio.wait_for(event_queue.get(), timeout=0.1)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # No event available, continue checking tasks
                     continue
 
@@ -950,7 +950,7 @@ class Graph(MultiAgentBase):
 
                 try:
                     await asyncio.wait_for(stream_node(), timeout=self.node_timeout)
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # Handle timeout and send exception through queue
                     timeout_exc = await self._handle_node_timeout(node, event_queue)
                     await event_queue.put(timeout_exc)

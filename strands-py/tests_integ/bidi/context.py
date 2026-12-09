@@ -171,7 +171,7 @@ class BidirectionalTestContext:
         """
         try:
             event = await asyncio.wait_for(self._response_completions.get(), timeout=timeout)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             raise TimeoutError(f"timeout={timeout} | response stop event not received") from None
         if isinstance(event, Exception):
             raise event
@@ -305,7 +305,7 @@ class BidirectionalTestContext:
                         )
                         logger.debug("data=<%s> | sent direct data", data_repr)
 
-                except asyncio.TimeoutError:
+                except TimeoutError:
                     # No input queued - send silence chunk to simulate continuous microphone input
                     if self.audio_generator:
                         silence = self._generate_silence_chunk()

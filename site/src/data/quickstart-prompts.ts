@@ -32,7 +32,7 @@ Help me build my first agent with the Strands Harness SDK in Python. Work throug
 steps in order, checking with me before anything that installs software or writes files.
 
 Step 1: Environment
-Confirm Python 3.10+ is available. Create and activate a virtual environment in the
+Confirm Python 3.11+ is available. Create and activate a virtual environment in the
 current directory, then install the Strands Harness SDK: pip install strands-agents
 
 Step 2: Pick a model provider and run a first agent
@@ -393,7 +393,7 @@ start a Rust project through Step 3.
 
 Step 3: Use Strands harness as a library
 Ask me whether I want Python, TypeScript, or the Rust developer preview.
-  - Python (3.10+): create and activate a virtual environment, then
+  - Python (3.11+): create and activate a virtual environment, then
       pip install strands-harness
   - TypeScript (Node.js 20+): in a new project directory run
       npm init -y
@@ -542,7 +542,7 @@ checking with me before anything that installs software or writes files.
 
 Step 1: Install the package
 Ask me which Python environment to use. If this project already has one (for example .venv),
-use it; otherwise create and activate one (Python 3.10+):
+use it; otherwise create and activate one (Python 3.11+):
   python -m venv .venv
   source .venv/bin/activate
 Then install the SDK with the optimization extra:

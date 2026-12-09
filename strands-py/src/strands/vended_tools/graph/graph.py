@@ -12,10 +12,10 @@ from __future__ import annotations
 import logging
 import weakref
 from collections.abc import AsyncGenerator, Mapping, Sequence
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Required
 from urllib.parse import quote
 
-from typing_extensions import Required, TypedDict
+from typing_extensions import TypedDict
 
 from ...multiagent._agent_tool_streamer import _AgentToolStreamer, _ChildMultiAgentAdapter
 from ...multiagent.graph import GraphBuilder, GraphResult

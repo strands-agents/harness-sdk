@@ -11,7 +11,7 @@ Prefer the harness for a general-purpose agent. Prefer the SDK for an applicatio
 
 ## Python
 
-Python requires 3.10 or newer.
+Python requires 3.11 or newer.
 
 ### Harness
 

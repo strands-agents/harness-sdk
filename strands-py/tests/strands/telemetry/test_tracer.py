@@ -2,7 +2,7 @@ import asyncio
 import json
 import logging
 import os
-from datetime import date, datetime, timezone
+from datetime import UTC, date, datetime
 from unittest import mock
 
 import pytest
@@ -1845,7 +1845,7 @@ def test_json_encoder_datetime():
     """Test encoding datetime and date objects."""
     encoder = JSONEncoder()
 
-    dt = datetime(2025, 1, 1, 12, 0, 0, tzinfo=timezone.utc)
+    dt = datetime(2025, 1, 1, 12, 0, 0, tzinfo=UTC)
     result = encoder.encode(dt)
     assert result == f'"{dt.isoformat()}"'
 
@@ -1876,7 +1876,7 @@ def test_json_encoder_dict():
 
     non_serializable = lambda x: x  # noqa: E731
 
-    now = datetime.now(timezone.utc)
+    now = datetime.now(UTC)
 
     data = {
         "metadata": {

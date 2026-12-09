@@ -65,7 +65,7 @@ SPECS = (
         sdk="python",
         name="StrandsPythonIntegTests",
         partitions=(("models", "models"), ("other", "NOT models")),
-        # The "all" leg (3.10) skips tests_integ/bidi and does not collect the mcp 1.x-only modules.
+        # The "all" leg (3.11) skips tests_integ/bidi and does not collect the mcp 1.x-only modules.
         nightly_partitions=(
             ("all leg, models", "all", "models"),
             ("all leg, other", "all", "NOT models"),

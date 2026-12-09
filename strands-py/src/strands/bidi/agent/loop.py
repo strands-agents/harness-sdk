@@ -387,7 +387,7 @@ class _AgentLoop:
             return
         try:
             await asyncio.wait_for(self._turn_complete.wait(), timeout=_MODEL_RESTART_TURN_TIMEOUT_S)
-        except asyncio.TimeoutError:
+        except TimeoutError:
             logger.debug(
                 "timeout_s=<%s> | no turn boundary, forcing restart",
                 _MODEL_RESTART_TURN_TIMEOUT_S,
