@@ -654,6 +654,7 @@ class MistralModel(Model):
 
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: When the model service is throttling requests.
             ValueError: If the response cannot be parsed into the output model.
         """
         tool_spec: ToolSpec = {
