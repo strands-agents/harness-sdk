@@ -503,6 +503,35 @@ def test_use_ProxyMeter_if_no_global_meter_provider():
     assert isinstance(metrics_client.meter, _ProxyMeter)
 
 
+@pytest.mark.parametrize("disable_var", ["OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"])
+def test_metrics_client_disabled_uses_noop_meter_over_global_provider(disable_var, monkeypatch):
+    """When disabled, MetricsClient creates instruments on a no-op meter provider even if a
+    real provider is registered globally — mirroring the Tracer NoOp so the reported metrics
+    leak (#1059) is closed, not just the span half. Reads the global meter unconditionally
+    otherwise, so gating only StrandsTelemetry setup would not silence it (#1059).
+    """
+    from opentelemetry.metrics import NoOpMeter
+
+    for name in ("OTEL_SDK_DISABLED", "STRANDS_OTEL_DISABLED"):
+        monkeypatch.delenv(name, raising=False)
+    strands.telemetry.metrics.MetricsClient._instance = None
+
+    # Host app owns OTel: a real meter provider is globally registered.
+    real_provider = MeterProvider()
+    with mock.patch(
+        "strands.telemetry.metrics.metrics_api.get_meter_provider", return_value=real_provider
+    ) as mock_get_meter_provider:
+        monkeypatch.setenv(disable_var, "true")
+        client = MetricsClient()
+
+    # No-op meter instead of the host's provider, and the global was never consulted.
+    assert isinstance(client.meter, NoOpMeter)
+    mock_get_meter_provider.assert_not_called()
+
+    # Reset so later tests build a fresh (enabled) singleton.
+    strands.telemetry.metrics.MetricsClient._instance = None
+
+
 def test_metrics_client_singleton_is_thread_safe():
     """Test that MetricsClient singleton is safe under concurrent access.
 
@@ -681,20 +710,17 @@ def test_latest_context_size_does_not_double_count_subset_cache_tokens(event_loo
     assert event_loop_metrics.latest_context_size == 12936
 
 
-def test_latest_context_size_undercounts_anthropic_direct_cache(event_loop_metrics, mock_get_meter_provider):
-    """Documents the #3546 known limitation: Anthropic-direct cache is not counted.
+def test_latest_context_size_counts_anthropic_direct_cache(event_loop_metrics, mock_get_meter_provider):
+    """Counts the cache read from an Anthropic-direct usage payload (#3546).
 
-    Anthropic-direct reports cache as a separate counter yet computes totalTokens as
-    inputTokens + outputTokens, so it is arithmetically indistinguishable from a subset provider and
-    the cache read is dropped -- an undercount that matches the prior baseline. Adapter-side
-    normalization to the disjoint convention (#3546) will make totalTokens include the cache and flip
-    this to the total prompt (5858); this test guards the boundary so that flip is intentional.
+    The Anthropic adapter reports inputTokens net of the cache and a totalTokens that includes it,
+    so the payload is disjoint and the cache read counts toward the prompt.
     """
     event_loop_metrics.reset_usage_metrics()
     event_loop_metrics.start_cycle(attributes={"event_loop_cycle_id": "c1"})
-    event_loop_metrics.update_usage(Usage(inputTokens=10, outputTokens=4, totalTokens=14, cacheReadInputTokens=5848))
+    event_loop_metrics.update_usage(Usage(inputTokens=10, outputTokens=4, totalTokens=5862, cacheReadInputTokens=5848))
 
-    assert event_loop_metrics.latest_context_size == 10
+    assert event_loop_metrics.latest_context_size == 5858
 
 
 @pytest.mark.parametrize(

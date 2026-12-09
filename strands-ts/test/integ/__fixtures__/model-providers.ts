@@ -188,8 +188,8 @@ export const gemini = {
   models: {
     default: {},
     reasoning: {
-      modelId: 'gemini-2.5-flash',
-      params: { thinkingConfig: { thinkingBudget: 1024, includeThoughts: true } },
+      modelId: 'gemini-3.8-flash',
+      params: { thinkingConfig: { thinkingLevel: 'high', includeThoughts: true } },
     },
     builtInTools: {
       builtInTools: [{ codeExecution: {} }],
@@ -205,6 +205,20 @@ export const gemini = {
       throw new Error('No Gemini apiKey provided')
     }
     return new GoogleModel({ ...config, apiKey })
+  },
+}
+
+/**
+ * OpenAI-compatible Bedrock Mantle endpoint. Authenticates with the ambient AWS credential
+ * chain (same gate as Bedrock), so it is node-only and not part of `allProviders`.
+ */
+export const mantle = {
+  name: 'OpenAIModel (Bedrock Mantle)',
+  get skip() {
+    return inject('provider-bedrock').shouldSkip
+  },
+  createModel: (config: Omit<OpenAIModelOptions, 'apiKey' | 'client' | 'bedrockMantleConfig'> = {}): OpenAIModel => {
+    return new OpenAIModel({ ...config, bedrockMantleConfig: { region: 'us-east-1' } })
   },
 }
 
