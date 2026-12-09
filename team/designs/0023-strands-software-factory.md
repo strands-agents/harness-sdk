@@ -55,9 +55,9 @@ The software factory does the work between our two gates, and we change code rev
 
 | What | Today | Proposed |
 |---|---|---|
-| New issues | Wait for a maintainer to read and reproduce them | Strandly pre-triages every issue: it reproduces the problem, checks validity, finds duplicates, and flags prompt injection. It notifies maintainers about high-priority issues. A human still triages |
+| New issues | Wait for a maintainer to read and reproduce them | Strandly pre-triages every issue: it reproduces the problem, checks validity, finds duplicates, and flags prompt injection. It notifies maintainers on Slack or Discord about high-priority issues. A human still triages |
 | Bugs and small fixes | Wait for someone to pick them up | Once triaged and labeled, an agent opens the fix with tests and proof it works |
-| Security reports | Handled by hand | A report becomes a private fix PR and a maintainer notification, never a public issue |
+| Security reports | Handled by hand | A report becomes a private fix PR and a Slack or Discord ping to maintainers, never a public issue |
 | Ports | Daily parity batch; slowest PRs to review (81 h median) | A merge in one SDK opens ports in the others, which merge through a fast lane |
 | Docs | A follow-up when someone remembers | A merge that changes public behavior opens the docs PR |
 | Stale external PRs | 189 open longer than 30 days | An agent summarizes each one and recommends land or close |
@@ -190,7 +190,7 @@ review-gate: port lane, 0 additional approvals required
 
 You skim it and merge.
 
-A new issue arrives overnight. By morning, Strandly has reproduced it, linked a likely duplicate, and flagged it to maintainers because it affects Bedrock streaming. You read its comment, ask one question, and label it for an agent. The fix PR follows.
+A new issue arrives overnight. By morning, Strandly has reproduced it, linked a likely duplicate, and pinged maintainers on Slack because it affects Bedrock streaming. You read its comment, ask one question, and label it for an agent. The fix PR follows.
 
 For an external contributor, little changes. They still get a human reviewer. They get a quieter first-pass review sooner, and if the PR goes stale, a summary that helps a maintainer land or close it.
 
