@@ -58,10 +58,10 @@ agent = Agent(
     context_manager={
         "strategies": [
             Offload.truncate("tool_results").when(
-                threshold=2000,
+                block_threshold=2000,
             ),
             Offload.summarize("*").when(
-                utilization=0.8,
+                context_utilization=0.8,
                 preserve_recent=4,
             ),
         ],
@@ -114,7 +114,7 @@ from strands.context_manager import Offload
 Offload.truncate(
     "tool_results",
     {"preview_tokens": 750},
-).when(threshold=1500)
+).when(block_threshold=1500)
 ```
 
 </Tab>
@@ -185,7 +185,7 @@ On models that preserve thinking, some summaries drop thinking blocks. See [Mode
 from strands.context_manager import Offload
 
 Offload.summarize("*").when(
-    utilization=0.85,
+    context_utilization=0.85,
     preserve_recent=4,
 )
 ```
@@ -234,7 +234,12 @@ Custom instructions replace the default guidance, but the client-side request al
 | Model                      | `model`        | `agent.model` |
 | Summarization instructions | `systemPrompt` | Built-in      |
 
-A batched summary resends the conversation with the agent's system prompt and tools, followed by the summarization instructions. When it runs on the agent's model, it can reuse the agent's prompt cache. If the summary leaves out messages it keeps, such as a pinned message or one under the `threshold`, it sends only the first message and the messages it replaces. Custom instructions replace the default guidance, but the client-side request always tells the model not to act on the conversation or call tools.
+A batched summary keeps the user message that opened the current turn, even when the messages it replaces surround that message. How it builds the summary request depends on which messages it replaces:
+
+- **One unbroken stretch** that starts right after the first message, or right after the message that opened the current turn: the request is the conversation as the agent sent it, up to the last message replaced, with the agent's system prompt and tools, followed by the summarization instructions. When the summary runs on the agent's model, it can reuse the agent's prompt cache.
+- **Anything else**, such as a stretch broken by a pinned message or by one under the `threshold`: the request holds only the first message and the messages it replaces.
+
+Custom instructions replace the default guidance, but the client-side request always tells the model not to act on the conversation or call tools.
 
 </Tab>
 <Tab label="Rust">
@@ -244,11 +249,22 @@ A batched summary resends the conversation with the agent's system prompt and to
 | Model                      | `model`         | `agent.model()` |
 | Summarization instructions | `system_prompt` | Built-in        |
 
-A batched summary resends the conversation with the agent's system prompt and
-tools, followed by the summarization instructions. When it runs on the agent's
-model, it can reuse the agent's prompt cache. Custom instructions replace the
-default guidance, but the client-side request always tells the model not to act
-on the conversation or call tools.
+A batched summary keeps the user message that opened the current turn, even
+when the messages it replaces surround that message. How it builds the summary
+request depends on which messages it replaces:
+
+- **One unbroken stretch** that starts right after the first message, or right
+  after the message that opened the current turn: the request is the
+  conversation as the agent sent it, up to the last message replaced, with the
+  agent's system prompt and tools, followed by the summarization instructions.
+  When the summary runs on the agent's model, it can reuse the agent's prompt
+  cache.
+- **Anything else**, such as a stretch broken by a pinned message or by one
+  under the `threshold`: the request holds only the first message and the
+  messages it replaces.
+
+Custom instructions replace the default guidance, but the client-side request
+always tells the model not to act on the conversation or call tools.
 
 </Tab>
 </Tabs>
@@ -351,7 +367,7 @@ Fire eagerly on individual blocks over 2,000 tokens:
 ```python
 from strands.context_manager import Offload
 
-Offload.truncate("tool_results").when(threshold=2000)
+Offload.truncate("tool_results").when(block_threshold=2000)
 ```
 
 </Tab>
@@ -384,7 +400,7 @@ Summarize oldest messages when the window reaches 85%:
 from strands.context_manager import Offload
 
 Offload.summarize("*").when(
-    utilization=0.85,
+    context_utilization=0.85,
     preserve_recent=4,
 )
 ```
@@ -419,8 +435,8 @@ Target tool results over 1,500 tokens, but only fire when the window reaches 90%
 from strands.context_manager import Offload
 
 Offload.truncate("tool_results").when(
-    threshold=1500,
-    utilization=0.9,
+    block_threshold=1500,
+    context_utilization=0.9,
 )
 ```
 

@@ -10,7 +10,7 @@ from mcp.shared.message import SessionMessage
 from typing_extensions import NotRequired, Protocol, TypedDict
 
 from ...types.tools import ToolResult
-from ._compat import GetSessionIdCallback
+from ._compat import GetSessionIdCallback, MCPReadStream, MCPWriteStream
 
 if TYPE_CHECKING:
     from .mcp_agent_tool import MCPAgentTool
@@ -46,11 +46,16 @@ class MCPClientCredentials(TypedDict):
             advertises its own scopes (via the `WWW-Authenticate` header or its
             protected-resource / authorization-server metadata), the server's list is used
             instead and this value is ignored.
+        issuer: The issuer URL of the authorization server the credentials belong to. When
+            set, the credentials are only sent to that authorization server; when omitted,
+            they go to whichever one the MCP server advertises. Requires `mcp` 1.30.0 or
+            later on the 1.x line, or 2.2.0 or later.
     """
 
     client_id: str
     client_secret: str
     scopes: NotRequired[list[str]]
+    issuer: NotRequired[str]
 
 
 """
@@ -86,7 +91,8 @@ async def my_transport_implementation():
 _MessageStreamWithGetSessionIdCallback = tuple[
     MemoryObjectReceiveStream[SessionMessage | Exception], MemoryObjectSendStream[SessionMessage], GetSessionIdCallback
 ]
-MCPTransport = AbstractAsyncContextManager[MessageStream | _MessageStreamWithGetSessionIdCallback]
+_MCPStreamPair = tuple[MCPReadStream[SessionMessage | Exception], MCPWriteStream[SessionMessage]]
+MCPTransport = AbstractAsyncContextManager[_MCPStreamPair | MessageStream | _MessageStreamWithGetSessionIdCallback]
 
 
 class MCPToolResult(ToolResult):

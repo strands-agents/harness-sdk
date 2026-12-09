@@ -283,7 +283,7 @@ class LlamaCppModel(Model):
             image_data = base64.b64encode(content["image"]["source"]["bytes"]).decode("utf-8")
             return {
                 "image_url": {
-                    "detail": "auto",
+                    "detail": content["image"].get("detail") or "auto",
                     "format": mime_type,
                     "url": f"data:{mime_type};base64,{image_data}",
                 },
@@ -366,7 +366,7 @@ class LlamaCppModel(Model):
             # Filter out location sources and unsupported block types
             filtered_contents = []
             for content in contents:
-                if any(block_type in content for block_type in ["toolResult", "toolUse"]):
+                if any(block_type in content for block_type in ["toolResult", "toolUse", "reasoningContent"]):
                     continue
                 if _has_location_source(content):
                     skipped["Location sources are not supported by llama.cpp | skipping content block"] += 1
@@ -774,8 +774,11 @@ class LlamaCppModel(Model):
 
                 yield self._format_chunk({"chunk_type": "content_stop"})
 
-            # Send stop reason
-            if finish_reason == "tool_calls" or tool_calls:
+            # Send stop reason. A "length" finish wins over collected tool calls: the
+            # server hit max_tokens, so any tool call arguments may be cut off.
+            if finish_reason == "length":
+                stop_reason = "length"
+            elif finish_reason == "tool_calls" or tool_calls:
                 stop_reason = "tool_calls"  # Changed from "tool_use" to match format_chunk expectations
             else:
                 stop_reason = finish_reason or "end_turn"

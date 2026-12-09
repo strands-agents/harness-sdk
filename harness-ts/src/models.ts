@@ -66,7 +66,7 @@ const CUSTOM_ENDPOINT_VARS: Record<string, string | undefined> = {
 
 const BEDROCK_REGION_PREFIXES = ['global.', 'apac.', 'us.', 'eu.', 'au.', 'jp.'] as const
 const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.gpt-6-', 'openai.gpt-6.'] as const
-const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-'] as const
+const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-', 'xai.grok-'] as const
 
 // Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
 // regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
@@ -89,18 +89,30 @@ const BEDROCK_GPT_NO_NONE_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 const BEDROCK_GPT_OSS_LEVELS = ['low', 'medium', 'high'] as const
 const BEDROCK_QWEN_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const BEDROCK_XAI_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+const BEDROCK_NOVA_LEVELS = ['low', 'medium', 'high'] as const
 const BEDROCK_ERGO_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const GOOGLE_LEVELS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
+const GOOGLE_XHIGH_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
 // Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 // Gemma 4 on Mantle only reasons at `high`.
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+// low/medium/high/xhigh/max; they reject none/minimal.
+const OPENAI_GPT6_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
   google: [
+    ['gemini-4-neon', GOOGLE_XHIGH_LEVELS],
+    ['gemini-4-hydrogen', GOOGLE_XHIGH_LEVELS],
     ['gemini-3.1-flash-lite-image', ['minimal', 'high']],
     ['gemini-3.6-flash', GOOGLE_MINIMAL_LEVELS],
     ['gemini-3.5-flash', GOOGLE_MINIMAL_LEVELS],
     ['gemini-3-flash-preview', GOOGLE_MINIMAL_LEVELS],
     ['gemini-robotics-er-2-preview', GOOGLE_MINIMAL_LEVELS],
+  ],
+  openai: [
+    ['gpt-6-astra', OPENAI_GPT6_LEVELS],
+    ['gpt-6.1-sol', OPENAI_GPT6_LEVELS],
+    ['gpt-6.2-', OPENAI_GPT6_LEVELS],
   ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }
@@ -176,6 +188,9 @@ function bedrockLevels(modelId: string): readonly string[] {
   if (family.startsWith('anthropic.')) {
     return claudeThinkingMode(family) !== null ? ANTHROPIC_LEVELS : NO_THINKING_LEVELS
   }
+  if (family.startsWith('amazon.nova-2')) {
+    return BEDROCK_NOVA_LEVELS
+  }
   if (family.startsWith('openai.gpt-5.4') || family.startsWith('openai.gpt-5.5')) {
     return BEDROCK_GPT_NO_MAX_LEVELS
   }
@@ -214,6 +229,9 @@ function bedrockThinking(modelId: string, effort: string | null): JSONValue | un
   const family = bedrockFamily(modelId)
   if (family.startsWith('anthropic.')) {
     return claudeThinkingBlock(family, effort, claudeOutputTokens(modelId)) as JSONValue
+  }
+  if (family.startsWith('amazon.nova-2')) {
+    return { reasoningConfig: { type: 'enabled', maxReasoningEffort: effort } }
   }
   if (isBedrockGpt(family)) {
     return { reasoning: { effort } }
@@ -560,7 +578,7 @@ export async function resolveModel(
 /**
  * Whether `model` accepts image and document blocks in a tool result.
  *
- * OpenAI-family models on Bedrock Converse reject both outright ("This model doesn't support the
+ * OpenAI and Grok models on Bedrock Converse reject media tool results ("This model doesn't support the
  * image field for user messages"), which fails the whole turn rather than degrading, so `read`
  * describes those files in text instead.
  *

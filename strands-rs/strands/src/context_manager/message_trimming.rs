@@ -10,7 +10,7 @@ use std::sync::Arc;
 use async_trait::async_trait;
 
 use super::archive::Archive;
-use super::placeholder::{carried_tokens, offload_placeholder};
+use super::placeholder::{SUMMARY_FOLLOWS_NEXT_USER_MESSAGE, carried_tokens, offload_placeholder};
 use crate::agent::LocalAgent;
 use crate::error::Result;
 use crate::models::{CountTokensOptions, Model};
@@ -35,7 +35,8 @@ pub(crate) struct Placeholder {
 }
 
 /// Writes the placeholder for messages about to be removed with their tool pairs. `None` keeps
-/// them, as summarize does when its model call fails.
+/// them, as summarize does when its model call fails. A run joined through a kept message
+/// includes it.
 #[async_trait]
 pub(crate) trait PlaceholderText: Send + Sync {
     async fn text_for(&self, agent: &LocalAgent, removed: &[Message]) -> Result<Option<Placeholder>>;
@@ -194,11 +195,31 @@ pub(crate) async fn remove_messages(
     method: OffloadMethod,
     archive: Option<&Archive>,
 ) -> Result<bool> {
+    remove_messages_keeping(agent, to_remove, text_for, method, archive, None).await
+}
+
+/// [`remove_messages`], with the message at `keep` between two runs joining them into one run,
+/// which keeps one stretch of the history together; `keep` stays in the history at the run's
+/// start, with the placeholder after it.
+///
+/// # Errors
+///
+/// The placeholder's error, such as a failed token count.
+pub(crate) async fn remove_messages_keeping(
+    agent: &mut LocalAgent,
+    to_remove: &[usize],
+    text_for: &dyn PlaceholderText,
+    method: OffloadMethod,
+    archive: Option<&Archive>,
+    keep: Option<usize>,
+) -> Result<bool> {
     let runs = split_into_runs(&with_pairs(agent.messages(), to_remove));
+    let runs = joined_through(runs, keep, agent.messages().len());
     let mut acted = false;
     // Last run first, so removing a run leaves the earlier runs' positions unchanged.
     for run in runs.into_iter().rev() {
-        if remove_run(agent, run, text_for, method, archive).await? {
+        let kept = keep.filter(|index| run.contains(index));
+        if remove_run(agent, run, text_for, method, archive, kept).await? {
             acted = true;
         }
     }
@@ -206,25 +227,67 @@ pub(crate) async fn remove_messages(
 }
 
 /// Replaces a contiguous run of messages with one placeholder.
+///
+/// A `keep` message inside the run stays in the history at the run's start, since it is not part
+/// of what the placeholder stands for. When a user message precedes the run, a marker pointing at
+/// the summary goes before `keep`, so restoring alternation does not merge it into a user message
+/// that holds an earlier request.
 async fn remove_run(
     agent: &mut LocalAgent,
     run: std::ops::Range<usize>,
     text_for: &dyn PlaceholderText,
     method: OffloadMethod,
     archive: Option<&Archive>,
+    keep: Option<usize>,
 ) -> Result<bool> {
-    let removed: Vec<Message> = agent.messages()[run.clone()].to_vec();
-    let Some(placeholder) = text_for.text_for(agent, &removed).await? else {
+    let in_run: Vec<Message> = agent.messages()[run.clone()].to_vec();
+    let Some(placeholder) = text_for.text_for(agent, &in_run).await? else {
         return Ok(false);
     };
-    let start = run.start;
+    let removed: Vec<Message> = run
+        .clone()
+        .zip(&in_run)
+        .filter(|(index, _)| Some(*index) != keep)
+        .map(|(_, message)| message.clone())
+        .collect();
+    let mut start = run.start;
     // Archived before the run is taken out, and the marker inserted with no await in between: a pass
     // dropped at an await would otherwise leave the run neither in the history nor retrievable.
     let archive_ref = archive_removed(archive, &removed, method).await;
-    agent.messages_mut().drain(run);
+    let messages = agent.messages_mut();
+    let mut taken: Vec<Message> = messages.drain(run.clone()).collect();
+    if let Some(keep) = keep {
+        messages.insert(start, taken.swap_remove(keep - run.start));
+        if start > 0 && messages[start - 1].role == Role::User {
+            let pointer = offload_placeholder(method, SUMMARY_FOLLOWS_NEXT_USER_MESSAGE, None, 0);
+            insert_marker(messages, start, pointer);
+            start += 1;
+        }
+        start += 1;
+    }
     let marker = offload_placeholder(method, &placeholder.text, archive_ref.as_deref(), placeholder.tokens);
-    insert_marker(agent.messages_mut(), start, marker);
+    insert_marker(messages, start, marker);
     Ok(true)
+}
+
+/// `runs` with the two runs either side of `keep` joined into one through it.
+fn joined_through(
+    mut runs: Vec<std::ops::Range<usize>>,
+    keep: Option<usize>,
+    length: usize,
+) -> Vec<std::ops::Range<usize>> {
+    let Some(keep) = keep.filter(|&keep| keep > 0 && keep + 1 < length) else {
+        return runs;
+    };
+    let Some(position) = runs
+        .windows(2)
+        .position(|pair| pair[0].end == keep && pair[1].start == keep + 1)
+    else {
+        return runs;
+    };
+    let after = runs.remove(position + 1);
+    runs[position].end = after.end;
+    runs
 }
 
 /// The reference a run of removed messages is retrievable under, or `None` when there is no archive

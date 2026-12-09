@@ -120,6 +120,12 @@ describe('shared model info data', () => {
     expect(lookupModelInfo('')).toEqual({})
   })
 
+  it('gives gemini-4-carbon the same MIME types as gemini-4-argon', () => {
+    const carbon = lookupModelInfo('gemini-4-carbon').capabilities?.acceptedMimeTypes
+    expect(carbon).toBeDefined()
+    expect(carbon).toEqual(lookupModelInfo('gemini-4-argon').capabilities?.acceptedMimeTypes)
+  })
+
   it.each([
     ['gpt-6-sol', 'reasoningOff'],
     ['us.openai.gpt-6-luna', 'reasoningOff'],
