@@ -62,6 +62,8 @@ itself doesn't:
 - **Commits**: Use [conventional commits](https://www.conventionalcommits.org/) — `feat:`, `fix:`, `refactor:`, `docs:`,
   etc.
 - **CI**: The `ci.yml` merge gate detects which paths changed and runs only relevant checks.
+- **Pre-commit hook**: Bias toward letting `.husky/pre-commit` run. Skip it with `--no-verify` only when the choice is
+  well understood.
 - **Markdown line length**: CI fails markdown lines over 250 characters (code blocks, tables, headings, and frontmatter
   exempt; `site/`, `.github/`, and `team/designs/` unchecked). Check with `npm run lint:md`; fix with
   `npm run format:md`, which rewraps each flagged file in full at 120 columns. Prettier can't wrap inline HTML, long
