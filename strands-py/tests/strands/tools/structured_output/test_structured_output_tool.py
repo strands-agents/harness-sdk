@@ -5,8 +5,9 @@ from unittest.mock import MagicMock
 import pytest
 from pydantic import BaseModel, Field
 
+from strands.tools.structured_output import structured_output_tool as deprecated_structured_output_tool
 from strands.tools.structured_output._structured_output_context import StructuredOutputContext
-from strands.tools.structured_output.structured_output_tool import _TOOL_SPEC_CACHE, StructuredOutputTool
+from strands.tools.structured_output._structured_output_tool import _TOOL_SPEC_CACHE, StructuredOutputTool
 from strands.types._events import ToolResultEvent
 
 
@@ -304,3 +305,10 @@ class TestStructuredOutputTool:
         assert "last and final tool" in spec["description"]
         assert "<description>" in spec["description"]
         assert "</description>" in spec["description"]
+
+
+def test_deprecated_module_path_warns():
+    with pytest.warns(DeprecationWarning, match="StructuredOutputTool is internal"):
+        tru_tool_class = deprecated_structured_output_tool.StructuredOutputTool
+
+    assert tru_tool_class is StructuredOutputTool
