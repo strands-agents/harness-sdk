@@ -1,9 +1,6 @@
 import type { CollectionEntry } from 'astro:content'
 import { SDK_LANGUAGES } from '../config/languages'
-import {
-  type SampleWorkshopLessonDefinition,
-  type SampleWorkshopLessonReference,
-} from '../config/samples'
+import { type SampleWorkshopLessonDefinition, type SampleWorkshopLessonReference } from '../config/samples'
 import { pathWithBase } from './links'
 import { languageLabel } from './source-links'
 

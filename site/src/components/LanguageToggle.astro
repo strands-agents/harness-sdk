@@ -262,9 +262,13 @@ const languageOptions = [
       });
     }
 
-    /** A page never overrides the reader's stored language preference. */
+    /** Language-specific routes are authoritative; other pages use the stored preference. */
     function effectiveLanguage(lang) {
-      return lang;
+      var pageLanguage = document.querySelector('language-toggle')?.dataset.pageLanguage;
+      if (!pageLanguage) return lang;
+      return LANGUAGE_LABELS.find(function (label) {
+        return label.toLowerCase() === pageLanguage;
+      }) || lang;
     }
 
     function updateToggle(lang) {

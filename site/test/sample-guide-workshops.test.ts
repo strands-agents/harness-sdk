@@ -16,6 +16,7 @@ const lessonDefinitions = [
     title: 'Create your first agent',
     description: 'Configure a minimal agent.',
     checkpoint: 'The agent responds using its system prompt.',
+    implementation: 'assembly' as const,
   },
   {
     id: 'add-a-tool',
@@ -23,6 +24,7 @@ const lessonDefinitions = [
     title: 'Add a tool',
     description: 'Give the agent one capability.',
     checkpoint: 'The agent returns the known order fixture.',
+    implementation: 'assembly' as const,
   },
   {
     id: 'test-agent',
@@ -30,6 +32,7 @@ const lessonDefinitions = [
     title: 'Test the agent',
     description: 'Verify deterministic behavior.',
     checkpoint: 'The offline checks pass.',
+    implementation: 'application' as const,
   },
 ] as const
 
@@ -87,6 +90,7 @@ const workshopMetadata = {
   description: 'Start with one agent and progressively turn it into an interactive application.',
   level: 'beginner' as const,
   durationMinutes: 60,
+  defaultImplementation: 'harness' as const,
   sections: workshopSections,
   lessons: lessonDefinitions.map((lesson) => ({ ...lesson, sources })),
   samples: {

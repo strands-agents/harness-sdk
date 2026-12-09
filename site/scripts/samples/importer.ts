@@ -984,6 +984,50 @@ function frontmatter(sample: ManifestSample, guide: GuideFrontmatter): string {
   ].join('\n')
 }
 
+function workshopImplementationMarkdown(lesson: ManifestWorkshopLesson): string[] {
+  const guidance = {
+    assembly: {
+      harness: "Harness assembles the agent from the lesson's model, prompt, tools, and safe workshop defaults.",
+      sdk: 'The direct Strands Harness SDK path assembles the same lesson inputs without Harness. The shared factory in the complete sample contains provider-specific constructor details.',
+      shared: 'Prompts, tools, schemas, and application contracts are shared by both paths.',
+    },
+    'sdk-extension': {
+      harness:
+        'Harness remains the recommended starting point when this lesson assembles an agent. The extension itself comes from the Harness SDK.',
+      sdk: 'The same Harness SDK extension API works on an agent assembled directly. Deterministic extension examples may not create an agent at all.',
+      shared: 'The hook, policy, integration, memory, or routing contract is shared after assembly.',
+    },
+    application: {
+      harness: 'Model-backed runs still use Harness by default.',
+      sdk: 'Set `STRANDS_IMPLEMENTATION=sdk` on a model-backed run to use direct Strands Harness SDK assembly.',
+      shared: 'This step belongs to the application or deployment boundary, so its implementation is shared.',
+    },
+  }[lesson.implementation]
+
+  return [
+    '## Strands Harness and Harness SDK',
+    '',
+    `**Harness (recommended):** ${guidance.harness}`,
+    '',
+    `**Strands Harness SDK:** ${guidance.sdk}`,
+    '',
+    `**Shared:** ${guidance.shared}`,
+  ]
+}
+
+function workshopRunMarkdown(lesson: ManifestWorkshopLesson, run: string): string[] {
+  if (lesson.implementation !== 'assembly') return [codeBlock(run, 'bash')]
+  return [
+    '**Harness (default)**',
+    '',
+    codeBlock(run, 'bash'),
+    '',
+    '**Strands Harness SDK**',
+    '',
+    codeBlock(`STRANDS_IMPLEMENTATION=sdk ${run}`, 'bash'),
+  ]
+}
+
 function workshopLessonMarkdown(
   lesson: ManifestWorkshopLesson,
   source: WorkshopLessonSource,
@@ -1008,6 +1052,8 @@ function workshopLessonMarkdown(
       '',
       ...lesson.concepts.map((concept) => `- ${concept}`),
       '',
+      ...workshopImplementationMarkdown(lesson),
+      '',
       '## Build it',
       '',
       lesson.walkthrough,
@@ -1016,7 +1062,7 @@ function workshopLessonMarkdown(
       '',
       '## Run and verify',
       '',
-      codeBlock(source.run, 'bash'),
+      ...workshopRunMarkdown(lesson, source.run),
       '',
       lesson.tryIt,
       '',
@@ -1029,9 +1075,11 @@ function workshopLessonMarkdown(
   return [
     lesson.description,
     '',
+    ...workshopImplementationMarkdown(lesson),
+    '',
     '## Run',
     '',
-    codeBlock(source.run, 'bash'),
+    ...workshopRunMarkdown(lesson, source.run),
     '',
     '## Source',
     '',

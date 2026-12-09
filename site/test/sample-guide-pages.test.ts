@@ -4,11 +4,7 @@ import { getCollection } from 'astro:content'
 import { parse } from 'node-html-parser'
 import { beforeAll, describe, expect, it } from 'vitest'
 import { SAMPLE_LANGUAGES, type SampleLanguage } from '../src/config/samples'
-import {
-  DEFAULT_LANGUAGE_LABEL,
-  LANGUAGE_STORAGE_KEY,
-  SAMPLE_LANGUAGE_STORAGE_KEY,
-} from '../src/util/language-preference'
+import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../src/util/language-preference'
 import { pathWithBase, previewVersionedHref } from '../src/util/links'
 import {
   buildSampleGuideSidebar,
@@ -86,6 +82,7 @@ const workshopLessons = [
     title: 'Create your first agent',
     description: 'Configure a minimal agent.',
     checkpoint: 'The agent responds using its system prompt.',
+    implementation: 'assembly',
     sources: {
       python: { path: '01_first_agent.py', run: 'python 01_first_agent.py' },
       typescript: { path: 'src/01_first_agent.ts', run: 'npm run lesson:1' },
@@ -98,6 +95,7 @@ const workshopLessons = [
     title: 'Add a tool',
     description: 'Give the agent one capability.',
     checkpoint: 'The agent returns the known order fixture.',
+    implementation: 'assembly',
     sources: {
       python: { path: '02_add_a_tool.py', run: 'python 02_add_a_tool.py' },
       typescript: { path: 'src/02_add_a_tool.ts', run: 'npm run lesson:2' },
@@ -114,6 +112,7 @@ const workshopMetadata = {
   description: 'Start with one agent and progressively turn it into an interactive application.',
   level: 'beginner',
   durationMinutes: 60,
+  defaultImplementation: 'harness',
   lessons: workshopLessons,
   samples: {
     python: 'python/agent-application',
@@ -226,8 +225,8 @@ function expectLanguageToggle(
   const toggle = page.querySelector('language-toggle')
   expect(toggle).not.toBeNull()
   expect(toggle?.querySelectorAll('[data-lang]').map((option) => option.getAttribute('data-lang'))).toEqual([
-    'Python',
     'TypeScript',
+    'Python',
     'Rust',
   ])
 
@@ -328,7 +327,6 @@ describe('generated sample guide pages', () => {
 
     expect(redirect).not.toBeNull()
     expect(redirect?.getAttribute('data-storage-key')).toBe(LANGUAGE_STORAGE_KEY)
-    expect(redirect?.getAttribute('data-sample-storage-key')).toBe(SAMPLE_LANGUAGE_STORAGE_KEY)
     expect(redirect?.getAttribute('data-default-language')).toBe(DEFAULT_LANGUAGE_LABEL)
     expect(redirect?.getAttribute('data-default-target')).toBe(defaultTarget)
     for (const language of SAMPLE_LANGUAGES) {

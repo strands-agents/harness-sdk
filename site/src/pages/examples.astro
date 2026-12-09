@@ -2,11 +2,7 @@
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import { getCollection } from 'astro:content'
 import { SAMPLE_LANGUAGES } from '../config/samples'
-import {
-  DEFAULT_LANGUAGE_LABEL,
-  LANGUAGE_STORAGE_KEY,
-  SAMPLE_LANGUAGE_STORAGE_KEY,
-} from '../util/language-preference'
+import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../util/language-preference'
 import { pathWithBase, previewVersionedHref } from '../util/links'
 import {
   groupSampleGuideWorkshops,
@@ -49,7 +45,6 @@ const defaultTarget =
         <div
           data-sample-guide-redirect
           data-storage-key={LANGUAGE_STORAGE_KEY}
-          data-sample-storage-key={SAMPLE_LANGUAGE_STORAGE_KEY}
           data-default-language={DEFAULT_LANGUAGE_LABEL}
           data-default-target={defaultTarget}
           data-target-python={targetByLanguage.python}
@@ -68,12 +63,8 @@ const defaultTarget =
 
             var language = redirect.getAttribute('data-default-language')
             try {
-              var sampleStorageKey = redirect.getAttribute('data-sample-storage-key')
               var storageKey = redirect.getAttribute('data-storage-key')
-              language =
-                (sampleStorageKey && localStorage.getItem(sampleStorageKey)) ||
-                (storageKey && localStorage.getItem(storageKey)) ||
-                language
+              language = (storageKey && localStorage.getItem(storageKey)) || language
             } catch {}
 
             var target =

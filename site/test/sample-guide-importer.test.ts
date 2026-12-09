@@ -28,6 +28,7 @@ interface ManifestFixture {
       description: string
       level: 'beginner' | 'intermediate' | 'advanced'
       durationMinutes: number
+      defaultImplementation: 'harness'
       sections?: Array<{
         id: string
         title: string
@@ -50,6 +51,7 @@ interface ManifestFixture {
         tryIt?: string
         checkpoint: string
         challenge?: string
+        implementation: 'assembly' | 'sdk-extension' | 'application'
         sources: Partial<Record<'python' | 'typescript' | 'rust', { path: string; run: string }>>
       }>
       samples: Partial<Record<'python' | 'typescript' | 'rust', string>>
@@ -124,12 +126,14 @@ function configureTypeScriptWorkshop(source?: { path: string; run: string }): vo
         description: 'Build a small tool-using agent.',
         level: 'beginner',
         durationMinutes: 15,
+        defaultImplementation: 'harness',
         lessons: [
           {
             id: 'first-agent',
             title: 'Create your first agent',
             description: 'Configure a minimal agent.',
             checkpoint: 'The agent responds.',
+            implementation: 'assembly',
             sources: source ? { typescript: source } : {},
           },
         ],
@@ -372,6 +376,7 @@ describe('buildSampleGuides', () => {
         tryIt: 'Run the lesson with the Riley support request and inspect the model response.',
         checkpoint: 'The agent responds to one support request.',
         challenge: 'Change the customer name while keeping the order request the same.',
+        implementation: 'assembly',
         sources: {
           python: { path: '01_first_agent.py', run: 'python 01_first_agent.py' },
           typescript: { path: 'src/01_first_agent.ts', run: 'npm run lesson:1' },
@@ -387,6 +392,7 @@ describe('buildSampleGuides', () => {
         title: 'Add a tool',
         description: 'Give the agent one capability.',
         checkpoint: 'The agent uses the order-status tool.',
+        implementation: 'assembly',
         sources: {
           python: { path: '02_add_a_tool.py', run: 'python 02_add_a_tool.py' },
           typescript: { path: 'src/02_add_a_tool.ts', run: 'npm run lesson:2' },
@@ -402,6 +408,7 @@ describe('buildSampleGuides', () => {
         title: 'Use structured output',
         description: 'Return typed results.',
         checkpoint: 'The result validates against the support schema.',
+        implementation: 'assembly',
         sources: {
           python: { path: '03_structured_output.py', run: 'python 03_structured_output.py' },
           typescript: { path: 'src/03_structured_output.ts', run: 'npm run lesson:3' },
@@ -417,6 +424,7 @@ describe('buildSampleGuides', () => {
         title: 'Stream responses',
         description: 'Render output as it arrives.',
         checkpoint: 'Text arrives before the full response completes.',
+        implementation: 'sdk-extension',
         sources: {
           python: { path: '04_stream_responses.py', run: 'python 04_stream_responses.py' },
           typescript: { path: 'src/04_stream_responses.ts', run: 'npm run lesson:4' },
@@ -432,6 +440,7 @@ describe('buildSampleGuides', () => {
         title: 'Test your agent',
         description: 'Verify the workflow.',
         checkpoint: 'The deterministic offline checks pass.',
+        implementation: 'application',
         sources: {
           python: { path: '05_test_your_agent.py', run: 'python 05_test_your_agent.py' },
           typescript: { path: 'src/05_test_your_agent.ts', run: 'npm run lesson:5' },
@@ -444,6 +453,7 @@ describe('buildSampleGuides', () => {
         title: 'Deploy the agent',
         description: 'Package and deploy the application.',
         checkpoint: 'The deployed endpoint responds to a health check.',
+        implementation: 'application',
         sources: {
           python: { path: '06_deploy_agent.py', run: 'python 06_deploy_agent.py' },
           typescript: { path: 'src/06_deploy_agent.ts', run: 'npm run lesson:6' },
@@ -478,6 +488,7 @@ describe('buildSampleGuides', () => {
           description: 'Build the same small tool-using agent in Python, TypeScript, or Rust.',
           level: 'beginner',
           durationMinutes: 60,
+          defaultImplementation: 'harness',
           sections,
           lessons: lessons.filter((lesson) => lesson.sectionId !== 'deployment'),
           samples: {
@@ -580,6 +591,13 @@ describe('buildSampleGuides', () => {
     await expect(rustLesson.body.trimStart()).toMatchFileSnapshot(
       './snapshots/sample-guide-importer/workshop-lesson.md'
     )
+
+    const rustSdkExtension = generatedGuide(
+      readFileSync(path.join(outputDir, 'rust/agent-fundamentals/stream-responses.md'), 'utf8')
+    )
+    expect(rustSdkExtension.body).toContain('The same Harness SDK extension API works')
+    expect(rustSdkExtension.body).not.toContain('STRANDS_IMPLEMENTATION=sdk')
+    expect(rustSdkExtension.body.split('cargo run --features bedrock --example stream_responses').length - 1).toBe(1)
   })
 
   it('rejects a workshop family that maps a language to the wrong sample', async () => {
@@ -592,12 +610,14 @@ describe('buildSampleGuides', () => {
           description: 'Build the same agent in every supported language.',
           level: 'beginner',
           durationMinutes: 60,
+          defaultImplementation: 'harness',
           lessons: [
             {
               id: 'first-agent',
               title: 'Create your first agent',
               description: 'Configure an agent.',
               checkpoint: 'The agent responds.',
+              implementation: 'assembly',
               sources: {
                 python: { path: '01_first_agent.py', run: 'python 01_first_agent.py' },
               },

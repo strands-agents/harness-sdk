@@ -9,10 +9,7 @@ import { pathToDocsSlug } from './util/links'
 import { TagSchema } from './config/tags'
 import { SDK_META, hasLanguageStreams, type Sdk } from './config/changelog'
 import { DEFAULT_DOC_LANGUAGES, SDK_LANGUAGES, normalizeSdkLanguage, normalizeSdkLanguages } from './config/languages'
-import {
-  sampleWorkshopFamilyMetadataSchema,
-  sampleWorkshopLessonReferenceSchema,
-} from './config/samples'
+import { sampleWorkshopFamilyMetadataSchema, sampleWorkshopLessonReferenceSchema } from './config/samples'
 
 export const ALL_SDK_LANGUAGES = SDK_LANGUAGES
 

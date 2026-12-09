@@ -73,6 +73,7 @@ export const sampleWorkshopLessonDefinitionSchema = z
     tryIt: sampleNonEmptyStringSchema.optional(),
     checkpoint: sampleNonEmptyStringSchema,
     challenge: sampleNonEmptyStringSchema.optional(),
+    implementation: z.enum(['assembly', 'sdk-extension', 'application']),
     sources: sampleWorkshopLessonSourcesSchema,
   })
   .strict()
@@ -96,6 +97,7 @@ export const sampleWorkshopFamilyDefinitionSchema = z
     description: sampleNonEmptyStringSchema,
     level: z.enum(['beginner', 'intermediate', 'advanced']),
     durationMinutes: z.number().int().positive(),
+    defaultImplementation: z.literal('harness'),
     sections: z.array(sampleWorkshopSectionSchema).min(1).optional(),
     lessons: z.array(sampleWorkshopLessonDefinitionSchema).min(1),
     samples: sampleWorkshopSamplesSchema,
