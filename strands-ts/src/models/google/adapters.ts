@@ -18,6 +18,7 @@ import type {
   ReasoningBlock,
   ToolUseBlock,
   ToolResultBlock,
+  ReasoningProviderData,
 } from '../../types/messages.js'
 import type { ModelStreamEvent } from '../streaming.js'
 import type { GoogleStreamState } from './types.js'
@@ -343,6 +344,16 @@ function formatToolResultBlock(block: ToolResultBlock, toolUseIdToName: Map<stri
 // =============================================================================
 
 /**
+ * Signature fields for a reasoning delta, bound to the vendor so any Gemini model takes it back.
+ */
+function signedReasoning(
+  signature: string,
+  streamState: GoogleStreamState
+): { signature: string; providerData: ReasoningProviderData } {
+  return { signature, providerData: { provider: 'google', modelId: streamState.modelId, data: {} } }
+}
+
+/**
  * Maps a Gemini response chunk to SDK streaming events.
  *
  * @param chunk - Gemini response chunk
@@ -461,11 +472,7 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
             delta: {
               type: 'reasoningContentDelta',
               text: part.text,
-              // Bound to the vendor, so any Gemini model takes it back.
-              ...(signature !== undefined && {
-                signature,
-                providerData: { provider: 'google', modelId: streamState.modelId, data: {} },
-              }),
+              ...(signature !== undefined && signedReasoning(signature, streamState)),
             },
           })
         } else {
@@ -505,7 +512,7 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
         }
         events.push({
           type: 'modelContentBlockDeltaEvent',
-          delta: { type: 'reasoningContentDelta', signature: part.thoughtSignature },
+          delta: { type: 'reasoningContentDelta', ...signedReasoning(part.thoughtSignature, streamState) },
         })
       }
     }
@@ -527,7 +534,7 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
       events.push({ type: 'modelContentBlockStartEvent' })
       events.push({
         type: 'modelContentBlockDeltaEvent',
-        delta: { type: 'reasoningContentDelta', signature },
+        delta: { type: 'reasoningContentDelta', ...signedReasoning(signature, streamState) },
       })
       events.push({ type: 'modelContentBlockStopEvent' })
     }

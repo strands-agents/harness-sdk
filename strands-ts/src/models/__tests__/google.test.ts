@@ -1058,10 +1058,13 @@ describe('GoogleModel', () => {
         }
         yield { candidates: [{ finishReason: 'STOP' }] }
       })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
 
       const { result } = await collectGenerator(provider.streamAggregated(messages))
 
-      expect(result.message.content).toEqual([new ReasoningBlock({ text: 'test reason', signature: 'YWJj' })])
+      expect(result.message.content).toEqual([
+        new ReasoningBlock({ text: 'test reason', signature: 'YWJj', providerData }),
+      ])
       expect(formatMessages([result.message])[0]!.parts).toEqual([
         { text: 'test reason', thought: true, thoughtSignature: 'YWJj' },
       ])
@@ -1074,10 +1077,14 @@ describe('GoogleModel', () => {
         }
         yield { candidates: [{ finishReason: 'STOP' }] }
       })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
 
       const { result } = await collectGenerator(provider.streamAggregated(messages))
 
-      expect(result.message.content).toEqual([new TextBlock('hello'), new ReasoningBlock({ signature: 'YWJj' })])
+      expect(result.message.content).toEqual([
+        new TextBlock('hello'),
+        new ReasoningBlock({ signature: 'YWJj', providerData }),
+      ])
       expect(formatMessages([result.message])[0]!.parts).toEqual([
         { text: 'hello' },
         { text: '', thought: true, thoughtSignature: 'YWJj' },
@@ -1089,12 +1096,13 @@ describe('GoogleModel', () => {
         yield { candidates: [{ content: { parts: [{ text: 'The time is 12:00', thoughtSignature: 'YWJj' }] } }] }
         yield { candidates: [{ content: { parts: [{ text: ' and it is sunny.' }] }, finishReason: 'STOP' }] }
       })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
 
       const { result } = await collectGenerator(provider.streamAggregated(messages))
 
       expect(result.message.content).toEqual([
         new TextBlock('The time is 12:00 and it is sunny.'),
-        new ReasoningBlock({ signature: 'YWJj' }),
+        new ReasoningBlock({ signature: 'YWJj', providerData }),
       ])
       expect(formatMessages([result.message])[0]!.parts).toEqual([
         { text: 'The time is 12:00 and it is sunny.' },
@@ -1114,13 +1122,14 @@ describe('GoogleModel', () => {
           ],
         }
       })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
 
       const { result } = await collectGenerator(provider.streamAggregated(messages))
 
       expect(result.message.content).toEqual([
         new TextBlock('The time is 12:00 and it is sunny.'),
-        new ReasoningBlock({ signature: 'c2lnMQ==' }),
-        new ReasoningBlock({ signature: 'c2lnMg==' }),
+        new ReasoningBlock({ signature: 'c2lnMQ==', providerData }),
+        new ReasoningBlock({ signature: 'c2lnMg==', providerData }),
       ])
       expect(formatMessages([result.message])[0]!.parts).toEqual([
         { text: 'The time is 12:00 and it is sunny.' },
@@ -1145,6 +1154,7 @@ describe('GoogleModel', () => {
         }
         yield { candidates: [{ content: { parts: [{ text: 'after' }] }, finishReason: 'STOP' }] }
       })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
 
       const { result } = await collectGenerator(provider.streamAggregated(messages))
 
@@ -1152,7 +1162,7 @@ describe('GoogleModel', () => {
         new TextBlock('hi'),
         new ToolUseBlock({ toolUseId: 'tool-1', name: 'testTool', input: {} }),
         new TextBlock('after'),
-        new ReasoningBlock({ signature: 'UzE=' }),
+        new ReasoningBlock({ signature: 'UzE=', providerData }),
       ])
       expect(result.stopReason).toBe('toolUse')
     })
@@ -1163,13 +1173,17 @@ describe('GoogleModel', () => {
           candidates: [{ content: { parts: [{ thought: true, thoughtSignature: 'YWJj' }] }, finishReason: 'STOP' }],
         }
       })
+      const providerData = { provider: 'google', modelId: provider.modelId, data: {} }
 
       const { items, result } = await collectGenerator(provider.streamAggregated(messages))
 
       expect(items.filter((e) => e.type === 'modelContentBlockDeltaEvent')).toEqual([
-        { type: 'modelContentBlockDeltaEvent', delta: { type: 'reasoningContentDelta', signature: 'YWJj' } },
+        {
+          type: 'modelContentBlockDeltaEvent',
+          delta: { type: 'reasoningContentDelta', signature: 'YWJj', providerData },
+        },
       ])
-      expect(result.message.content).toEqual([new ReasoningBlock({ signature: 'YWJj' })])
+      expect(result.message.content).toEqual([new ReasoningBlock({ signature: 'YWJj', providerData })])
       expect(formatMessages([result.message])[0]!.parts).toEqual([
         { text: '', thought: true, thoughtSignature: 'YWJj' },
       ])
