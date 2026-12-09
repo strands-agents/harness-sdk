@@ -93,9 +93,20 @@ function localSource(dir: string): Source {
   return { root, repository: root, revision }
 }
 
+/** True when a checkout exists and holds files `changelog:sync` wrote but nobody committed. */
+export function hasLocalChanges(checkout: string): boolean {
+  if (!fs.existsSync(path.join(checkout, '.git'))) return false
+  return git(['-C', checkout, 'status', '--porcelain']) !== ''
+}
+
 function resolveSource(env: NodeJS.ProcessEnv): Source {
   if (env.CHANGELOG_DATA_SOURCE) return localSource(env.CHANGELOG_DATA_SOURCE)
   const checkout = path.join(siteRoot, DATA_CHECKOUT_DIR)
+  // A fresh fetch would replace files a local `changelog:sync` just generated.
+  if (hasLocalChanges(checkout)) {
+    console.log(`changelog: ${DATA_CHECKOUT_DIR} has local changes; using it instead of fetching`)
+    return { ...localSource(checkout), repository: DATA_CHECKOUT_DIR }
+  }
   const errors: string[] = []
   for (const repository of candidateRepositories(env)) {
     try {

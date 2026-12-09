@@ -61,7 +61,7 @@ CHANGELOG_DATA_SOURCE=../changelog-data npm run dev
 
 If the fetch fails but an earlier `.build/changelog` exists, the build keeps it and warns.
 
-To generate files yourself, run the sync against the fetched checkout (it writes to `.build/changelog-data` unless `--data-dir` says otherwise):
+To generate files yourself, run the sync against the fetched checkout (it writes to `.build/changelog-data` unless `--data-dir` says otherwise). While that checkout has uncommitted changes, later builds use it as is instead of fetching, so the files you generated show up on the site; delete `.build/changelog-data` to fetch again.
 
 ```bash
 npm run changelog:fetch

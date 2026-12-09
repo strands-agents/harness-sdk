@@ -1,8 +1,9 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { buildContent, candidateRepositories, repositoryUrl } from '../../scripts/changelog/fetch'
+import { buildContent, candidateRepositories, hasLocalChanges, repositoryUrl } from '../../scripts/changelog/fetch'
 
 const generated = (version: string) =>
   [
@@ -91,5 +92,30 @@ describe('repositoryUrl', () => {
 
   it('rejects anything else, since the value is passed to git', () => {
     expect(() => repositoryUrl('--upload-pack=evil')).toThrow(/not an owner\/name repository/)
+  })
+})
+
+describe('hasLocalChanges', () => {
+  let tmp: string
+  const git = (...args: string[]) => execFileSync('git', ['-C', tmp, ...args], { stdio: 'pipe' })
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'changelog-checkout-'))
+  })
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
+
+  it('is false when there is no checkout yet', () => {
+    expect(hasLocalChanges(path.join(tmp, 'missing'))).toBe(false)
+  })
+
+  it('reports files a local sync wrote, so the next fetch keeps them', () => {
+    git('init', '-q')
+    fs.mkdirSync(path.join(tmp, 'changelog/box'), { recursive: true })
+    fs.writeFileSync(path.join(tmp, 'changelog/box/v0.1.0.md'), 'a')
+    git('add', '-A')
+    git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'seed')
+    expect(hasLocalChanges(tmp)).toBe(false)
+
+    fs.writeFileSync(path.join(tmp, 'changelog/box/v0.2.0.md'), 'b')
+    expect(hasLocalChanges(tmp)).toBe(true)
   })
 })
