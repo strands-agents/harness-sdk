@@ -28,8 +28,8 @@ import { logger } from '../../logging/logger.js'
 /**
  * Mapping of Gemini finish reasons to SDK stop reasons.
  * Only MAX_TOKENS needs explicit mapping; everything else defaults to endTurn.
- * Tool use stop reason is determined by the hasToolCalls flag in GoogleStreamState,
- * since Gemini does not have a tool use finish reason.
+ * Gemini has no tool use finish reason, so a function call (the hasToolCalls flag in
+ * GoogleStreamState) turns endTurn into toolUse; a truncated turn keeps maxTokens.
  *
  * @internal
  */
@@ -507,7 +507,8 @@ export function mapChunkToEvents(chunk: GenerateContentResponse, streamState: Go
       streamState.reasoningContentBlockStarted = false
     }
 
-    const stopReason = streamState.hasToolCalls ? 'toolUse' : FINISH_REASON_MAP[finishReason] || 'endTurn'
+    const mappedStopReason = FINISH_REASON_MAP[finishReason] || 'endTurn'
+    const stopReason = streamState.hasToolCalls && mappedStopReason === 'endTurn' ? 'toolUse' : mappedStopReason
 
     events.push({
       type: 'modelMessageStopEvent',

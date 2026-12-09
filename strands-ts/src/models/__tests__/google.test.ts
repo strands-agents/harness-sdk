@@ -496,6 +496,36 @@ describe('GoogleModel', () => {
       expect(stopEvent).toBeDefined()
       expect(stopEvent!.stopReason).toBe('maxTokens')
     })
+
+    it.each([
+      { finishReason: 'STOP', stopReason: 'toolUse' },
+      { finishReason: 'MAX_TOKENS', stopReason: 'maxTokens' },
+    ])(
+      'maps finish reason $finishReason to $stopReason when a tool call was emitted',
+      async ({ finishReason, stopReason }) => {
+        const { provider, messages } = setupStreamTest(async function* () {
+          yield {
+            candidates: [
+              {
+                content: { parts: [{ functionCall: { id: 'c1', name: 'calculator', args: { expression: '2+2' } } }] },
+              },
+            ],
+          }
+          yield { candidates: [{ finishReason }] }
+        })
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(events).toContainEqual({
+          type: 'modelContentBlockStartEvent',
+          start: { type: 'toolUseStart', name: 'calculator', toolUseId: 'c1' },
+        })
+        expect(events.find((e) => e.type === 'modelMessageStopEvent')).toEqual({
+          type: 'modelMessageStopEvent',
+          stopReason,
+        })
+      }
+    )
   })
 
   describe('error handling', () => {
