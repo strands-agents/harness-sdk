@@ -162,7 +162,9 @@ function searchEntries(
   return searchContent(
     text,
     { pattern: input.pattern, line_range: input.line_range, context_lines: input.context_lines ?? 5 },
-    maxChars
+    maxChars,
+    // A removed span joins many messages, so its last line says nothing about the whole reference.
+    !entries.some((entry) => Array.isArray(entry))
   )
 }
 

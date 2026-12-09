@@ -37,10 +37,10 @@ import {
   type AudioSource as BedrockAudioSource,
   type ImageSource as BedrockImageSource,
   type VideoSource as BedrockVideoSource,
+  type DocumentBlock as BedrockDocumentBlock,
   type DocumentSource as BedrockDocumentSource,
   type SystemContentBlock,
   AudioFormat,
-  DocumentFormat,
   ImageFormat,
   VideoFormat,
   type BedrockRuntimeClientResolvedConfig,
@@ -63,15 +63,29 @@ import {
   resolveMaxTokens,
   type ResolvedCacheSection,
 } from '../models/model.js'
-import { SERVER_SIDE_SUMMARY_OFF, ModelInfo } from './model-info.js'
-import { bedrockCacheModelInfo, bedrockLimitsCachePoints } from './bedrock-cache.js'
-import { THINKING_BINDING_BETA, isThinkingBindingError, thinkingWithDropBlock } from './thinking-binding.js'
+import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, acceptsMimeType } from './model-info.js'
+import { bedrockCacheModelInfo, bedrockLimitsCachePoints, bedrockTakesGptCachePoints } from './bedrock-cache.js'
+import {
+  THINKING_BINDING_BETA,
+  isThinkingBindingError,
+  recordStaleThinking,
+  replayedThinkingKeys,
+  thinkingWithDropBlock,
+} from './thinking-binding.js'
 import type { ContentBlock, Message, ReasoningBlock, StopReason, ToolUseBlock } from '../types/messages.js'
-import type { AudioSource, ImageSource, VideoSource, DocumentSource } from '../types/media.js'
+import type { AudioSource, ImageSource, VideoSource, DocumentBlock, DocumentSource } from '../types/media.js'
 import type { CitationsDelta, ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
 import type { Citation, CitationLocation, CitationsBlockData } from '../types/citations.js'
 import type { JSONSchema, JSONValue } from '../types/json.js'
-import { ContextWindowOverflowError, ModelThrottledError, ProviderTokenCountError, normalizeError } from '../errors.js'
+import {
+  ContextWindowOverflowError,
+  ModelError,
+  ModelNetworkError,
+  ModelThrottledError,
+  ProviderTokenCountError,
+  isFetchNetworkError,
+  normalizeError,
+} from '../errors.js'
 import { ensureDefined } from '../types/validation.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
@@ -141,10 +155,53 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
 ]
 
 /**
+ * AWS SDK error names that indicate Bedrock throttling.
+ */
+const BEDROCK_THROTTLING_ERROR_NAMES = new Set([
+  'ThrottlingException',
+  'throttlingException',
+  'TooManyRequestsException',
+])
+
+/**
+ * Error names that indicate a transport-level timeout or network failure.
+ */
+const BEDROCK_NETWORK_ERROR_NAMES = new Set(['TimeoutError', 'NetworkingError', 'FetchError'])
+
+/**
+ * Node.js and transport error codes that indicate a network connection failure.
+ * In Node the Bedrock Runtime client sends requests over HTTP/2 (`NodeHttp2Handler`),
+ * so a reset stream or dropped session surfaces as an `ERR_HTTP2_*` code, not `ECONNRESET`.
+ */
+const BEDROCK_NETWORK_ERROR_CODES = new Set([
+  'ERR_HTTP2_STREAM_ERROR',
+  'ERR_HTTP2_SESSION_ERROR',
+  'ERR_HTTP2_GOAWAY_SESSION',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+])
+
+/**
  * Cache of model IDs for which CountTokens API calls should be skipped.
  * Prevents repeated failing API calls that will never succeed for the lifetime of the process.
  */
 const SKIP_COUNT_TOKENS_MODELS = new Set<string>()
+
+/**
+ * The regions Converse refused cache points in, by OpenAI GPT model ID. Requests to a model in one of its regions go
+ * without cache points for the lifetime of the process.
+ */
+const CACHE_POINTS_REFUSED = new Map<string, Set<string>>()
+
+/** The `AccessDeniedException` message Converse refuses every cache point for a model with. */
+const CACHE_POINTS_REFUSED_MESSAGE = 'did not allow prompt caching'
 
 /**
  * Mapping of Bedrock stop reasons to SDK stop reasons.
@@ -315,7 +372,8 @@ export interface BedrockModelConfig extends BaseModelConfig {
   additionalResponseFieldPaths?: string[]
 
   /**
-   * Additional arguments to pass through to the Bedrock Converse API.
+   * Additional arguments to pass through to the Bedrock Converse API. Spread over the built request; an
+   * `inferenceConfig` here is merged per key over the one built from the typed options, so the caller's keys win.
    * @see https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/client/bedrock-runtime/command/ConverseStreamCommand/
    */
   additionalArgs?: JSONValue
@@ -489,6 +547,7 @@ function novaCachePointPositions(
  *
  * Implements the Model interface for AWS Bedrock using the Converse Stream API.
  * Supports streaming responses, tool use, prompt caching, and comprehensive error handling.
+ * JSON and XML document attachments are sent with the Bedrock `txt` format.
  *
  * @example
  * ```typescript
@@ -517,7 +576,9 @@ function novaCachePointPositions(
 export class BedrockModel extends Model<BedrockModelConfig> {
   private _config: BedrockModelConfig
   private _client: BedrockRuntimeClient
-  private _dropStaleThinkingModelId: string | undefined
+  private _staleThinking = new Set<string>()
+  /** The client's region, resolved before each request once Converse has refused cache points for this model ID. */
+  private _region: string | undefined
 
   /**
    * Clears the cache of model IDs for which CountTokens is skipped.
@@ -612,10 +673,22 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Strict mode needs each tool's full input schema, so it can't take a deferred tool as a stub.
    */
   override get modelInfo(): ModelInfo {
+    // Claude-signed reasoning is taken back on a Claude model ID, and on one that names no vendor (an application
+    // inference profile ARN); reasoning produced through the latter is not tagged, so it is not kept from other vendors.
+    const namesNoVendor = !(this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId).split('/').pop()!.includes('.')
+    const reasoning = this._namesAnthropic() || namesNoVendor ? { reasoningProvider: 'anthropic' } : {}
+    const info = super.modelInfo
+    const acceptedMimeTypes = info.capabilities?.acceptedMimeTypes
+    // The agent checks the input MIME type before the document is formatted for Converse.
+    const acceptedMimeTypesWithTextAliases =
+      acceptedMimeTypes && acceptsMimeType(info, 'text/plain')
+        ? [...new Set([...acceptedMimeTypes, 'application/json', 'application/xml'])]
+        : undefined
     return ModelInfo.merge(
-      super.modelInfo,
+      info,
       SERVER_SIDE_SUMMARY_OFF,
-      bedrockCacheModelInfo(this.modelId ?? ''),
+      this._takesGptCachePoints(info) ? undefined : bedrockCacheModelInfo(this.modelId ?? ''),
+      { capabilities: { ...reasoning, acceptedMimeTypes: acceptedMimeTypesWithTextAliases } },
       this._config.strictTools === true ? { capabilities: { deferredToolLoading: 'unsupported' } } : undefined,
       this._config.modelInfo
     )
@@ -677,10 +750,37 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Whether Converse limits where this model takes cache points (no tools cache point, no TTL, only directly after
    * text).
    *
-   * @returns True for a Nova model that takes cache points
+   * @returns True for a Nova or OpenAI GPT model that takes cache points
    */
   private _limitsCachePoints(): boolean {
-    return bedrockLimitsCachePoints(this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId)
+    return (
+      bedrockLimitsCachePoints(this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId) ||
+      this._takesGptCachePoints(super.modelInfo)
+    )
+  }
+
+  /**
+   * Whether this is an OpenAI GPT model that takes cache points, unless Converse has refused them for it in the
+   * client's region.
+   *
+   * The region is resolved before each request once the model ID has a refusal, so a read before this instance's first
+   * such request does not see a refusal in its region.
+   *
+   * @param info - The model info before the Converse caching override
+   * @returns True when cache points are placed for an OpenAI GPT model
+   */
+  private _takesGptCachePoints(info: ModelInfo): boolean {
+    return bedrockTakesGptCachePoints(this.modelId ?? '', info) && !this._cachePointsRefused()
+  }
+
+  /**
+   * Whether Converse has refused cache points for this model ID in the client's last resolved region.
+   *
+   * @returns True once a refusal is recorded for the model ID and region
+   */
+  private _cachePointsRefused(): boolean {
+    const regions = CACHE_POINTS_REFUSED.get(this.modelId ?? '')
+    return this._region !== undefined && regions?.has(this._region) === true
   }
 
   /**
@@ -904,6 +1004,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    *
    * @throws \{ContextWindowOverflowError\} When input exceeds the model's context window
    * @throws \{ModelThrottledError\} When Bedrock service throttles requests
+   * @throws \{ModelNetworkError\} When the network connection to Bedrock fails
    *
    * @example
    * ```typescript
@@ -985,25 +1086,13 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         }
       }
     } catch (unknownError) {
-      const error = normalizeError(unknownError)
-
-      // Check for context window overflow
-      if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
-        throw new ContextWindowOverflowError(error.message)
-      }
-
-      // Re-throw other errors as-is
-      throw error
+      throw translateBedrockError(unknownError)
     }
   }
 
   /**
    * Formats and sends the request, with the strongest structured output mechanism the model accepts when the call
    * must produce a schema.
-   *
-   * Mechanisms the model rejects are remembered for the process, so later requests start at the one that works.
-   * Rejections happen during request validation, before the model generates anything. AnthropicModel follows the
-   * same order but resends through stream(), since its rejection arrives inside the stream.
    *
    * @param messages - Conversation messages
    * @param options - Stream options
@@ -1015,12 +1104,39 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     options: StreamOptions | undefined,
     send: (input: ConverseStreamCommandInput) => Promise<T>
   ): Promise<T> {
+    // Resolved before formatting so placement sees a refusal in this region; other model IDs format without waiting.
+    if (CACHE_POINTS_REFUSED.has(this.modelId ?? '')) {
+      this._region = await this._client.config.region()
+    }
     const schema = options?.structuredOutputSchema
     const modelId = this._config.modelId
     if (!schema || !modelId) {
       return this._send(this._formatRequest(messages, options), send)
     }
+    return this._sendStructuredOutputRequest(messages, options, schema, modelId, send)
+  }
 
+  /**
+   * Formats and sends the request with the strongest structured output mechanism the model accepts.
+   *
+   * Mechanisms the model rejects are remembered for the process, so later requests start at the one that works.
+   * Rejections happen during request validation, before the model generates anything. AnthropicModel follows the
+   * same order but resends through stream(), since its rejection arrives inside the stream.
+   *
+   * @param messages - Conversation messages
+   * @param options - Stream options
+   * @param schema - The schema the response must produce
+   * @param modelId - The configured model ID
+   * @param send - Sends a request to the Converse or ConverseStream API
+   * @returns The API response
+   */
+  private async _sendStructuredOutputRequest<T>(
+    messages: Message[],
+    options: StreamOptions,
+    schema: z.ZodSchema,
+    modelId: string,
+    send: (input: ConverseStreamCommandInput) => Promise<T>
+  ): Promise<T> {
     const mechanisms = structuredOutputMechanisms('bedrock', modelId, options.toolChoice, schema, this.modelInfo)
     for (const mechanism of mechanisms.slice(0, -1)) {
       try {
@@ -1065,7 +1181,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   /**
    * Sends the request, retrying once with drop_block when an edit before replayed thinking made it stale.
    *
-   * The retry turns drop_block on for every later request to this model, since the stale blocks stay in history.
+   * The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
+   * blocks stay in history.
    *
    * @param request - Formatted Bedrock request
    * @param send - Sends a request to the Converse or ConverseStream API
@@ -1075,23 +1192,87 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     request: ConverseStreamCommandInput,
     send: (input: ConverseStreamCommandInput) => Promise<T>
   ): Promise<T> {
-    const sent = (this._dropStaleThinkingModelId === request.modelId && requestWithDropBlock(request)) || request
+    const stale =
+      this._staleThinking.size > 0 &&
+      replayedThinkingKeys(request.modelId, request.messages).some((key) => this._staleThinking.has(key))
+    const sent = (stale && requestWithDropBlock(request)) || request
     try {
-      return await send(sent)
+      return await this._sendWithCachePointFallback(sent, send)
     } catch (error) {
       const isBindingError =
         error instanceof Error && error.name === 'ValidationException' && isThinkingBindingError(error)
-      const retryRequest = isBindingError ? requestWithDropBlock(sent) : undefined
+      const replayed = isBindingError ? replayedThinkingKeys(request.modelId, request.messages) : []
+      // Without a replayed key nothing latches, so like AnthropicModel it throws rather than retry every turn.
+      const retryRequest = replayed.length > 0 ? requestWithDropBlock(sent) : undefined
       if (!retryRequest) throw error
 
       logger.warn(
         `model_id=<${request.modelId}> | history edit invalidated replayed thinking blocks, retrying with drop_block`
       )
-      const response = await send(retryRequest)
+      const response = await this._sendWithCachePointFallback(retryRequest, send)
       // Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-      this._dropStaleThinkingModelId = request.modelId
+      recordStaleThinking(this._staleThinking, replayed)
       return response
     }
+  }
+
+  /**
+   * Sends the request, resending it once without cache points when Converse refuses every cache point for an OpenAI
+   * GPT model this provider places them for.
+   *
+   * Converse takes cache points for some OpenAI GPT models and refuses them for others with an
+   * `AccessDeniedException`. Once the resend is accepted, every later request to this model ID in the client's region
+   * goes without cache points for the process, caller-placed ones included. Any other error, including a
+   * `ValidationException` for one misplaced cache point, and any error for another model, is rethrown.
+   *
+   * @param request - Formatted Bedrock request
+   * @param send - Sends a request to the Converse or ConverseStream API
+   * @returns The API response
+   */
+  private async _sendWithCachePointFallback<T>(
+    request: ConverseStreamCommandInput,
+    send: (input: ConverseStreamCommandInput) => Promise<T>
+  ): Promise<T> {
+    if (!this._fallsBackFromCachePoints()) {
+      return send(request)
+    }
+    if (this._cachePointsRefused()) {
+      return send(requestWithoutCachePoints(request) ?? request)
+    }
+    try {
+      return await send(request)
+    } catch (error) {
+      const retryRequest = isCachePointsRefusal(error) ? requestWithoutCachePoints(request) : undefined
+      if (!retryRequest) throw error
+
+      const response = await send(retryRequest)
+      await this._recordCachePointsRefusal()
+      return response
+    }
+  }
+
+  /**
+   * Whether a refusal of every cache point is resent without them: only for an OpenAI GPT model this provider places
+   * cache points for, whether or not Converse has refused them yet.
+   *
+   * @returns True when the cache point fallback applies
+   */
+  private _fallsBackFromCachePoints(): boolean {
+    return bedrockTakesGptCachePoints(this.modelId ?? '', super.modelInfo)
+  }
+
+  /**
+   * Records that Converse refused cache points for this model ID in the client's region, warning once per pair.
+   */
+  private async _recordCachePointsRefusal(): Promise<void> {
+    const modelId = this.modelId ?? ''
+    const region = await this._client.config.region()
+    this._region = region
+    CACHE_POINTS_REFUSED.set(modelId, (CACHE_POINTS_REFUSED.get(modelId) ?? new Set()).add(region))
+    warnOnce(
+      logger,
+      `model_id=<${modelId}>, region=<${region}> | converse rejected cache points for this model, sending none`
+    )
   }
 
   /**
@@ -1175,13 +1356,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     // Runs after toolConfig so the tools checkpoint ahead of the system one is known.
     this._applySystemCacheTTL(request)
 
-    // Add inference configuration
+    // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
+    const additionalArgs = this._config.additionalArgs as Record<string, JSONValue> | undefined
     const inferenceConfig: InferenceConfiguration = {}
     const maxTokens = this.getConfig().maxTokens
     if (maxTokens !== undefined) inferenceConfig.maxTokens = maxTokens
     if (this._config.temperature !== undefined) inferenceConfig.temperature = this._config.temperature
     if (this._config.topP !== undefined) inferenceConfig.topP = this._config.topP
     if (this._config.stopSequences !== undefined) inferenceConfig.stopSequences = this._config.stopSequences
+    Object.assign(inferenceConfig, additionalArgs?.inferenceConfig)
 
     if (Object.keys(inferenceConfig).length > 0) {
       request.inferenceConfig = inferenceConfig
@@ -1199,8 +1382,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     // Add additional args (spread them into the request for forward compatibility)
-    if (this._config.additionalArgs) {
-      Object.assign(request, this._config.additionalArgs)
+    if (additionalArgs) {
+      const { inferenceConfig: _merged, ...rest } = additionalArgs
+      Object.assign(request, rest)
     }
 
     // Add guardrail configuration
@@ -1296,6 +1480,19 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     return formattedMessages
   }
 
+  /** Whether the model ID names an Anthropic model. */
+  private _namesAnthropic(): boolean {
+    const modelId = (this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId).toLowerCase()
+    return modelId.includes('anthropic') || modelId.includes('claude')
+  }
+
+  /** Tags a Claude model's signed or redacted reasoning; a model ID that names no vendor stays untagged. */
+  private _tagReasoning(delta: ReasoningContentDelta): ReasoningContentDelta {
+    if (!this._namesAnthropic() || (!delta.signature && !delta.redactedContent)) return delta
+    const modelId = this._config.modelId ?? MODEL_DEFAULTS.bedrock.modelId
+    return { ...delta, providerData: { provider: 'anthropic', modelId, data: {} } }
+  }
+
   /**
    * Whether the configured model would reject this reasoning block if it were replayed.
    *
@@ -1335,8 +1532,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * @returns True when the point was kept, possibly relocated. False when nothing cacheable precedes
    *   it, or, on a model that takes a cache point only after text, no text precedes it, so the point was
    *   removed: Bedrock rejects a cache point with no content ahead of it ("There is nothing available
-   *   to cache"). The caller then retries automatic placement, which lands a point only if the
-   *   remaining content allows one - for a leading document it declines too.
+   *   to cache"). The caller then retries automatic placement, except after a leading document,
+   *   where the blocks after the point are per-call content and no position ahead of them is legal.
    */
   private _honorPlacedCachePoint(
     content: BedrockContentBlock[],
@@ -1383,7 +1580,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         return false
       }
       if (targetIdx === 0) {
-        // Nothing precedes the documents, so there is no prefix to cache.
+        // Nothing precedes the documents, so the point has nowhere legal to go ahead of the caller's boundary.
         logger.warn(`msg_idx=<${msgIdx}> | dropped cache point ahead of a leading document`)
         return false
       }
@@ -1504,6 +1701,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             logger.debug(`msg_idx=<${lastUserIdx}> | no content left to cache`)
             return
           }
+          if (placedIdx > 0 && !this._limitsCachePoints()) {
+            // Only leading documents preceded the point, and the blocks after it are per-call content.
+            logger.debug(`msg_idx=<${lastUserIdx}> | no position ahead of the caller's boundary`)
+            return
+          }
           // The point could not legally stay, so fall through to automatic placement below.
         }
 
@@ -1527,8 +1729,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             return
           }
           content.splice(boundaryIdx, 0, { cachePoint })
-          // A false here means a leading document left no prefix to cache; automatic placement declines
-          // for the same reason, so there is nothing to fall back to.
+          // A false here means a leading document left no legal position ahead of the per-call blocks.
           this._honorPlacedCachePoint(content, boundaryIdx, lastUserIdx, ttl)
           return
         }
@@ -1545,20 +1746,20 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
-   * Where automatic placement puts the conversation cache point in the last user message: before the first non-PDF
-   * document, since Bedrock rejects a cache point directly after one, else at the end.
+   * Where automatic placement puts the conversation cache point in the last user message: at the end, stepped back
+   * over any trailing non-PDF documents, since Bedrock rejects a cache point directly after one.
    *
    * @param content - Content blocks of the last user message
    * @param msgIdx - Index of the message, for logging
-   * @returns The insertion index, or undefined when a leading document leaves nothing to cache
+   * @returns The insertion index, or undefined when the message holds only non-PDF documents
    */
   private _autoCachePointIdx(content: BedrockContentBlock[], msgIdx: number): number | undefined {
-    const firstNonPdfDocIdx = content.findIndex((block) => 'document' in block && block.document?.format !== 'pdf')
-    if (firstNonPdfDocIdx === 0) {
-      logger.debug(`msg_idx=<${msgIdx}> | skipped cache point for leading non-PDF document`)
+    const insertIdx = stepBackOverDocuments(content, content.length)
+    if (insertIdx === 0) {
+      logger.debug(`msg_idx=<${msgIdx}> | skipped cache point, message holds only non-PDF documents`)
       return undefined
     }
-    return firstNonPdfDocIdx === -1 ? content.length : firstNonPdfDocIdx
+    return insertIdx
   }
 
   /**
@@ -1752,17 +1953,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
                 },
               ]
             case 'documentBlock':
-              return [
-                {
-                  document: {
-                    name: content.name,
-                    format: content.format as DocumentFormat,
-                    source: this._formatDocumentSource(content.source),
-                    ...(content.citations && { citations: content.citations }),
-                    ...(content.context && { context: content.context }),
-                  },
-                },
-              ]
+              return [{ document: this._formatDocument(content) }]
           }
         })
 
@@ -1830,15 +2021,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         }
 
       case 'documentBlock':
-        return {
-          document: {
-            name: block.name,
-            format: block.format as DocumentFormat,
-            source: this._formatDocumentSource(block.source),
-            ...(block.citations && { citations: block.citations }),
-            ...(block.context && { context: block.context }),
-          },
-        }
+        return { document: this._formatDocument(block) }
 
       case 'citationsBlock':
         return {
@@ -1931,6 +2114,16 @@ export class BedrockModel extends Model<BedrockModelConfig> {
 
       default:
         throw new Error('Invalid media source')
+    }
+  }
+
+  private _formatDocument(block: DocumentBlock): BedrockDocumentBlock {
+    return {
+      name: block.name,
+      format: block.format === 'json' || block.format === 'xml' ? 'txt' : block.format,
+      source: this._formatDocumentSource(block.source),
+      ...(block.citations && { citations: block.citations }),
+      ...(block.context && { context: block.context }),
     }
   }
 
@@ -2049,7 +2242,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         }
 
         if (Object.keys(delta).length > 1) {
-          events.push({ type: 'modelContentBlockDeltaEvent', delta })
+          events.push({ type: 'modelContentBlockDeltaEvent', delta: this._tagReasoning(delta) })
         }
 
         events.push({ type: 'modelContentBlockStopEvent' })
@@ -2200,7 +2393,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             if (reasoning.redactedContent) reasoningDelta.redactedContent = reasoning.redactedContent
 
             if (Object.keys(reasoningDelta).length > 1) {
-              events.push({ type: 'modelContentBlockDeltaEvent', delta: reasoningDelta })
+              events.push({ type: 'modelContentBlockDeltaEvent', delta: this._tagReasoning(reasoningDelta) })
             }
           },
           citation: (citation: BedrockCitationsDelta): void => {
@@ -2559,6 +2752,55 @@ function requestWithDropBlock(request: ConverseStreamCommandInput): ConverseStre
 }
 
 /**
+ * Whether Converse refused the request because the model takes no cache points at all.
+ *
+ * @param error - The error the request failed with
+ * @returns True for a refusal of every cache point
+ */
+function isCachePointsRefusal(error: unknown): boolean {
+  return (
+    error instanceof Error &&
+    error.name === 'AccessDeniedException' &&
+    error.message.includes(CACHE_POINTS_REFUSED_MESSAGE)
+  )
+}
+
+/**
+ * Return the request with every cache point removed from the system prompt, messages and tool definitions, or
+ * undefined if it carries none.
+ *
+ * @param request - The Bedrock request
+ * @returns The request without cache points, or undefined
+ */
+function requestWithoutCachePoints(request: ConverseStreamCommandInput): ConverseStreamCommandInput | undefined {
+  const { system, messages, toolConfig } = request
+  const blocks = [
+    ...(system ?? []),
+    ...(toolConfig?.tools ?? []),
+    ...(messages ?? []).flatMap((message) => message.content ?? []),
+  ]
+  if (!blocks.some(isCachePoint)) return undefined
+  const stripped = { ...request }
+  if (system) {
+    stripped.system = system.filter((block) => !isCachePoint(block))
+  }
+  if (messages) {
+    stripped.messages = messages.map((message) => ({
+      ...message,
+      content: message.content?.filter((block) => !isCachePoint(block)),
+    }))
+  }
+  if (toolConfig?.tools) {
+    stripped.toolConfig = { ...toolConfig, tools: toolConfig.tools.filter((tool) => !isCachePoint(tool)) }
+  }
+  return stripped
+}
+
+function isCachePoint(block: object): boolean {
+  return 'cachePoint' in block
+}
+
+/**
  * Return the strict-mode copy of a tool's input schema, warning once per tool when it still uses
  * keywords Bedrock's strict mode rejects.
  */
@@ -2697,4 +2939,77 @@ function applyDefaultRegion(config: BedrockRuntimeClientResolvedConfig): void {
       throw error
     }
   }
+}
+
+interface AwsSdkErrorShape {
+  name?: unknown
+  code?: unknown
+  cause?: unknown
+  $metadata?: { httpStatusCode?: unknown }
+  $retryable?: { throttling?: unknown }
+}
+
+/**
+ * Maps Bedrock client and stream errors into SDK error subclasses.
+ *
+ * @param unknownError - Error thrown while sending the request or reading the stream
+ * @returns The mapped SDK error, or the normalized original error
+ */
+function translateBedrockError(unknownError: unknown): Error {
+  if (unknownError instanceof ModelError) {
+    return unknownError
+  }
+
+  const error = normalizeError(unknownError)
+
+  if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
+    return new ContextWindowOverflowError(error.message)
+  }
+
+  if (isBedrockThrottlingError(unknownError)) {
+    const message = error.message || 'Request was throttled by the model provider'
+    logger.debug(`throttled | error_message=<${message}>`)
+    return new ModelThrottledError(message, { cause: unknownError })
+  }
+
+  if (isBedrockNetworkError(unknownError)) {
+    const message = error.message || 'Network connection to the model provider failed'
+    logger.debug(`network_error | error_message=<${message}>`)
+    return new ModelNetworkError(message, { cause: unknownError })
+  }
+
+  return error
+}
+
+/**
+ * Whether an AWS SDK error represents a Bedrock throttling response.
+ *
+ * @param error - The thrown error value
+ * @returns True when the error indicates throttling or HTTP 429
+ */
+function isBedrockThrottlingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { name, $metadata, $retryable } = error as AwsSdkErrorShape
+  return (
+    (typeof name === 'string' && BEDROCK_THROTTLING_ERROR_NAMES.has(name)) ||
+    $metadata?.httpStatusCode === 429 ||
+    $retryable?.throttling === true
+  )
+}
+
+/**
+ * Whether an error represents a transport-level timeout or network connection failure.
+ *
+ * @param error - The thrown error value
+ * @param depth - Recursion depth for inspecting nested `cause` chains
+ * @returns True when the error or its cause chain indicates a network failure
+ */
+function isBedrockNetworkError(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 5) return false
+  const { name, code, cause } = error as AwsSdkErrorShape
+  if (name === 'AbortError') return false
+  if (isFetchNetworkError(error)) return true
+  if (typeof name === 'string' && BEDROCK_NETWORK_ERROR_NAMES.has(name)) return true
+  if (typeof code === 'string' && (BEDROCK_NETWORK_ERROR_CODES.has(code) || code.startsWith('UND_ERR_'))) return true
+  return cause !== undefined && isBedrockNetworkError(cause, depth + 1)
 }
