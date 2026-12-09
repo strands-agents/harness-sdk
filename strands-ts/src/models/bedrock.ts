@@ -2377,8 +2377,6 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             toolUseId: ensureDefined(toolUse.toolUseId, 'toolUse.toolUseId'),
           }
           toolUseState.open = true
-        } else {
-          toolUseState.open = false
         }
 
         events.push(event)

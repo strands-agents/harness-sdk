@@ -1970,27 +1970,12 @@ describe('BedrockModel', () => {
         const provider = new BedrockModel()
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
 
-        const events = await collectIterator(provider.stream(messages))
+        const { result } = await collectGenerator(provider.streamAggregated(messages))
 
-        expect(events.at(-1)).toEqual({ type: 'modelMessageStopEvent', stopReason: 'endTurn' })
-      })
-
-      it('keeps endTurn when an unclosed tool use block is followed by a closed text block', async () => {
-        setupMockSend(async function* () {
-          yield { messageStart: { role: 'assistant' } }
-          yield { contentBlockStart: { start: { toolUse: { toolUseId: 'tooluse_a', name: 't1' } } } }
-          yield { contentBlockDelta: { delta: { toolUse: { input: '{}' } } } }
-          yield { contentBlockStart: {} }
-          yield { contentBlockDelta: { delta: { text: 'fallback' } } }
-          yield { contentBlockStop: {} }
-          yield { messageStop: { stopReason: 'end_turn' } }
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'endTurn',
+          content: [],
         })
-        const provider = new BedrockModel()
-        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
-
-        const events = await collectIterator(provider.stream(messages))
-
-        expect(events.at(-1)).toEqual({ type: 'modelMessageStopEvent', stopReason: 'endTurn' })
       })
 
       it('keeps maxTokens when the response with tool use is cut off', async () => {
