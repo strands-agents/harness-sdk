@@ -216,6 +216,18 @@ const STOP_REASON_MAP = {
 } as const
 
 /**
+ * Tool use blocks seen in one ConverseStream response. Bedrock sometimes reports end_turn for a
+ * response that contains tool use, so the stop reason is corrected from the streamed content.
+ * Only a closed block counts: an unclosed one yields no tool use block to execute.
+ */
+interface StreamedToolUseState {
+  /** Whether a tool use block has started and not yet stopped. */
+  open: boolean
+  /** Whether any tool use block has stopped. */
+  completed: boolean
+}
+
+/**
  * Default message for redacted input.
  */
 const DEFAULT_REDACT_INPUT_MESSAGE = '[User input redacted.]'
@@ -1039,8 +1051,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           let lastStopReason: string | undefined
           let redactionEmitted = false
           let sawGuardrailTrace = false
+          const toolUseState: StreamedToolUseState = { open: false, completed: false }
           for await (const chunk of response.stream) {
-            const result = this._mapStreamedBedrockEventToSDKEvent(chunk, lastStopReason)
+            const result = this._mapStreamedBedrockEventToSDKEvent(chunk, toolUseState, lastStopReason)
             lastStopReason = result.stopReason
             // The guardrail trace arrives with the metadata event and is authoritative for
             // BLOCKED vs ANONYMIZED (masking) — Bedrock reports guardrail_intervened for both
@@ -2278,7 +2291,10 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     const stopReasonRaw = ensureDefined(event.stopReason, 'event.stopReason') as string
     events.push({
       type: 'modelMessageStopEvent',
-      stopReason: this._transformStopReason(stopReasonRaw, event),
+      stopReason: this._transformStopReason(
+        stopReasonRaw,
+        content.some((block) => 'toolUse' in block)
+      ),
     })
 
     const usage = ensureDefined(event.usage, 'output.usage')
@@ -2320,11 +2336,13 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Maps a Bedrock event to SDK streaming events.
    *
    * @param chunk - Bedrock event chunk
+   * @param toolUseState - Tool use blocks seen so far in this response, updated in place
    * @param lastStopReason - Stop reason from previous messageStop event
    * @returns Object containing events array and optional stopReason
    */
   private _mapStreamedBedrockEventToSDKEvent(
     chunk: ConverseStreamOutput,
+    toolUseState: StreamedToolUseState,
     lastStopReason?: string
   ): { events: ModelStreamEvent[]; stopReason?: string } {
     const events: ModelStreamEvent[] = []
@@ -2362,6 +2380,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             name: ensureDefined(toolUse.name, 'toolUse.name'),
             toolUseId: ensureDefined(toolUse.toolUseId, 'toolUse.toolUseId'),
           }
+          toolUseState.open = true
         }
 
         events.push(event)
@@ -2431,6 +2450,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
 
       case 'contentBlockStop': {
+        toolUseState.completed ||= toolUseState.open
+        toolUseState.open = false
         events.push({
           type: 'modelContentBlockStopEvent',
         })
@@ -2444,7 +2465,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         stopReason = stopReasonRaw
         const event: ModelStreamEvent = {
           type: 'modelMessageStopEvent',
-          stopReason: this._transformStopReason(stopReasonRaw, data),
+          stopReason: this._transformStopReason(stopReasonRaw, toolUseState.completed),
         }
 
         if (data.additionalModelResponseFields) {
@@ -2503,13 +2524,10 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Transforms a Bedrock stop reason into the SDK's format.
    *
    * @param stopReasonRaw - The raw stop reason string from Bedrock.
-   * @param event - The full event output, used to check for tool_use adjustments.
+   * @param hasToolUse - Whether the response contains a complete tool use block.
    * @returns The transformed stop reason.
    */
-  private _transformStopReason(
-    stopReasonRaw: string,
-    event?: ConverseCommandOutput | BedrockMessageStopEvent
-  ): StopReason {
+  private _transformStopReason(stopReasonRaw: string, hasToolUse = false): StopReason {
     let mappedStopReason: StopReason
 
     if (stopReasonRaw in STOP_REASON_MAP) {
@@ -2523,12 +2541,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     // Adjust for tool_use, which is sometimes incorrectly reported as end_turn
-    if (
-      mappedStopReason === 'endTurn' &&
-      event &&
-      'output' in event &&
-      event.output?.message?.content?.some((block) => 'toolUse' in block)
-    ) {
+    if (mappedStopReason === 'endTurn' && hasToolUse) {
       mappedStopReason = 'toolUse'
       logger.warn('stop_reason=<end_turn> | adjusting to tool_use due to tool use in content blocks')
     }
