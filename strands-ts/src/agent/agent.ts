@@ -1933,10 +1933,12 @@ export class Agent implements LocalAgent, InvokableAgent {
     const agentSpan = this._tracer.startAgentSpan(agentSpanOptions)
 
     let caughtError: Error | undefined
+    let structuredOutputRegistered = false
     try {
       // Register structured output tool if schema provided
       if (structuredOutputTool) {
         this._toolRegistry.add(structuredOutputTool)
+        structuredOutputRegistered = true
       }
 
       // Main agent loop - continues until model stops without requesting tools
@@ -2316,7 +2318,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       })
 
       // Cleanup structured output tool
-      if (structuredOutputTool) {
+      if (structuredOutputRegistered) {
         this._toolRegistry.remove(STRUCTURED_OUTPUT_TOOL_NAME)
       }
     }
