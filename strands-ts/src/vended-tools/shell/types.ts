@@ -19,7 +19,7 @@ export const SANDBOX_SHELL_STDIO_DESCRIPTION =
   'state such as variables and the working directory does not persist across calls.'
 
 /** Key names for the shell tool's result: `{ output, error, exit_code }` or `{ stdout, stderr, exit_code }`. */
-export type ShellResultKeys = 'output_error' | 'stdout_stderr'
+export type ShellResultKeys = 'outputError' | 'stdoutStderr'
 
 /**
  * Error thrown when a sandbox-routed shell command exceeds its timeout.
@@ -36,7 +36,7 @@ export class ShellTimeoutError extends BashTimeoutError {
 
   /**
    * The captured output under the keys `{ stdout, stderr, exit_code }`. Set instead of `partial` when the tool
-   * was made with `resultKeys: 'stdout_stderr'`.
+   * was made with `resultKeys: 'stdoutStderr'`.
    */
   readonly partialStdio?: ShellStdioOutput
 
@@ -89,7 +89,7 @@ export interface ShellOutput {
 }
 
 /**
- * Output format for shell command execution with `resultKeys: 'stdout_stderr'`. Mirrors the
+ * Output format for shell command execution with `resultKeys: 'stdoutStderr'`. Mirrors the
  * Python SDK's `ShellStdioOutput`.
  */
 export interface ShellStdioOutput {

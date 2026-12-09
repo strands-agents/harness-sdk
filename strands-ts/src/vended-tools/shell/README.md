@@ -36,13 +36,13 @@ Without a bound sandbox, the tool reads `context.agent.sandbox` at call time.
 
 ### `makeShell(options?)` / `makeShell(sandbox, options?)`
 
-| Option           | Type                                | Default          | Description                                                                          |
-| ---------------- | ----------------------------------- | ---------------- | ------------------------------------------------------------------------------------ |
-| `name`           | `string`                            | `shell`          | Tool name.                                                                           |
-| `description`    | `string`                            | (built-in)       | Description shown to the model.                                                      |
-| `inputSchema`    | `z.ZodType`                         | (built-in)       | Override the input schema.                                                           |
-| `defaultTimeout` | `number`                            | `120`            | Timeout in seconds when the model omits `timeout`; an explicit `timeout` still wins. |
-| `resultKeys`     | `'output_error' \| 'stdout_stderr'` | `'output_error'` | Result key names (see below).                                                        |
+| Option           | Type                              | Default         | Description                                                                          |
+| ---------------- | --------------------------------- | --------------- | ------------------------------------------------------------------------------------ |
+| `name`           | `string`                          | `shell`         | Tool name.                                                                           |
+| `description`    | `string`                          | (built-in)      | Description shown to the model.                                                      |
+| `inputSchema`    | `z.ZodType`                       | (built-in)      | Override the input schema.                                                           |
+| `defaultTimeout` | `number`                          | `120`           | Timeout in seconds when the model omits `timeout`; an explicit `timeout` still wins. |
+| `resultKeys`     | `'outputError' \| 'stdoutStderr'` | `'outputError'` | Result key names (see below).                                                        |
 
 ### Input
 
@@ -63,14 +63,15 @@ interface ShellOutput {
 }
 ```
 
-With `resultKeys: 'stdout_stderr'` the result is `ShellStdioOutput` — `{ stdout, stderr, exit_code }` — and the default
-description names those keys instead.
+With `resultKeys: 'stdoutStderr'` the result is `ShellStdioOutput` — `{ stdout, stderr, exit_code }` — and the default
+description names those keys instead. `stderr` is often progress or warnings, so check `exit_code` for failure. The
+default stays `'outputError'`. The Python SDK spells the same values `"output_error"` and `"stdout_stderr"`.
 
 ### Error Handling
 
 - **`ShellTimeoutError`**: thrown when a command exceeds its timeout. The output captured before the kill is on
   `error.partial` (`{ output, error, exit_code: 124 }`) and appended to the message as JSON, so the model still sees it
-  on the failed tool result. With `resultKeys: 'stdout_stderr'` it is on `error.partialStdio`
+  on the failed tool result. With `resultKeys: 'stdoutStderr'` it is on `error.partialStdio`
   (`{ stdout, stderr, exit_code: 124 }`) instead, and the message carries those keys
 - **`ShellExecutionError`**: thrown when the sandbox fails to execute the command
 - **`SandboxAbortError`**: thrown when the agent cancels the call (`context.cancelSignal`); the sandbox is told to stop
