@@ -307,10 +307,10 @@ class FileSessionManager(RepositorySessionManager, SessionRepository):
         message_index_files: list[tuple[int, str]] = []
         for filename in os.listdir(messages_dir):
             match = MESSAGE_FILENAME_PATTERN.fullmatch(filename)
-            if match is None:
+            if match:
+                message_index_files.append((int(match.group(1)), filename))
+            else:
                 logger.warning("filename=<%s> | skipping malformed message file", filename)
-                continue
-            message_index_files.append((int(match.group(1)), filename))
 
         # Sort by index and extract just the filenames
         message_files = [f for _, f in sorted(message_index_files)]
