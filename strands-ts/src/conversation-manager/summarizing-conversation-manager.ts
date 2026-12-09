@@ -6,6 +6,7 @@
  * than simply discarding it.
  */
 
+import type { InvocationContext } from '../agent/invocation-context.js'
 import type { LocalAgent } from '../types/agent.js'
 import {
   ConversationManager,
@@ -72,6 +73,10 @@ export type SummarizingConversationManagerConfig = {
  * When a {@link ContextWindowOverflowError} occurs, this manager summarizes
  * the oldest messages using a model call and replaces them with a single
  * summary message, preserving context that would otherwise be lost.
+ *
+ * @deprecated Removed in v2.0.0. Pass `contextManager: 'auto'` to the Agent, or a `ContextManager`
+ * built from `Offload.summarize` strategies. See
+ * {@link https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api | the migration guide}.
  */
 export class SummarizingConversationManager extends ConversationManager {
   readonly name = 'strands:summarizing-conversation-manager'
@@ -108,9 +113,10 @@ export class SummarizingConversationManager extends ConversationManager {
    * @param options - The reduction options
    * @returns `true` if the history was reduced, `false` otherwise
    */
-  async reduce({ agent, error }: ConversationManagerReduceOptions): Promise<boolean> {
+  async reduce(options: ConversationManagerReduceOptions): Promise<boolean> {
+    const { agent, error } = options
     try {
-      return await this._summarizeOldest(agent, this._model ?? agent.auxModel)
+      return await this._summarizeOldest(agent, this._model ?? agent.auxModel, options.invocationContext)
     } catch (summarizationError) {
       if (error) {
         // Reactive: rethrow so the ContextWindowOverflowError propagates
@@ -130,9 +136,14 @@ export class SummarizingConversationManager extends ConversationManager {
    *
    * @param agent - The agent instance
    * @param model - The model to use for summarization
+   * @param invocationContext - The request the summary call's usage adds to
    * @returns `true` if the history was reduced, `false` otherwise
    */
-  private async _summarizeOldest(agent: LocalAgent, model: Model): Promise<boolean> {
+  private async _summarizeOldest(
+    agent: LocalAgent,
+    model: Model,
+    invocationContext?: InvocationContext
+  ): Promise<boolean> {
     const messages = agent.messages
 
     // Calculate how many messages to summarize
@@ -151,10 +162,10 @@ export class SummarizingConversationManager extends ConversationManager {
     // Adjust split point to avoid breaking tool use/result pairs
     messagesToSummarizeCount = adjustSplitPointForToolPairs(messages, messagesToSummarizeCount)
 
-    // Pin first N messages permanently (only on first reduction)
+    // Pin first N messages permanently; keep pinning on later reductions until the history holds N messages.
     if (this._pinFirst && !this._pinFirstApplied) {
       applyPinFirst(messages, this._pinFirst)
-      this._pinFirstApplied = true
+      this._pinFirstApplied = messages.length >= this._pinFirst
     }
 
     // Partition [0, messagesToSummarizeCount) into pinned (preserve) and non-pinned (summarize)
@@ -166,7 +177,7 @@ export class SummarizingConversationManager extends ConversationManager {
     }
 
     // Generate summary via model call
-    const summaryMessage = await generateSummary(toSummarize, model, this._summarizationSystemPrompt)
+    const summaryMessage = await generateSummary(toSummarize, model, this._summarizationSystemPrompt, invocationContext)
 
     // Replace summarized range with protected messages + summary
     messages.splice(0, messagesToSummarizeCount, ...protectedToPreserve, summaryMessage)
