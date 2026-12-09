@@ -29,7 +29,7 @@ def _make_graph(
     graph.nodes = nodes
     graph.edges = edges if edges is not None else set()
     graph._node_positions = {node_id: i for i, node_id in enumerate(nodes)}
-    graph._sorted_edges = sorted(graph.edges, key=graph._edge_position)
+    graph._sorted_edges = list(graph.edges)
     graph.state = state or GraphState()
     graph._current_invocation_state = invocation_state or {}
     graph._interrupt_state = interrupt_state or _InterruptState()

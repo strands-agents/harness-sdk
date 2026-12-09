@@ -547,7 +547,9 @@ class Graph(MultiAgentBase):
         self.entry_points = entry_points
         # nodes and edges are fixed after init, so their order is computed once here
         self._node_positions = {node_id: i for i, node_id in enumerate(nodes)}
-        self._sorted_edges = sorted(edges, key=self._edge_position)
+        self._sorted_edges = sorted(
+            edges, key=lambda edge: (self._node_position(edge.from_node), self._node_position(edge.to_node))
+        )
         self.max_node_executions = max_node_executions
         self.execution_timeout = execution_timeout
         self.node_timeout = node_timeout
@@ -1002,10 +1004,6 @@ class Graph(MultiAgentBase):
     def _node_position(self, node: GraphNode) -> int:
         """Return the node's position in nodes, so set iteration order can't leak into execution."""
         return self._node_positions.get(node.node_id, len(self._node_positions))
-
-    def _edge_position(self, edge: GraphEdge) -> tuple[int, int]:
-        """Return the edge's sort key: source node position, then target node position."""
-        return self._node_position(edge.from_node), self._node_position(edge.to_node)
 
     def _sorted_node_ids(self, nodes: set[GraphNode]) -> list[str]:
         """Return the ids of the given nodes in node position order."""
