@@ -442,6 +442,31 @@ def test_extract_task_state_from_artifact_update_returns_none():
     assert state is None
 
 
+@pytest.mark.parametrize(
+    ("task_state", "exp_stop_reason", "exp_state"),
+    [
+        (TaskState.TASK_STATE_INPUT_REQUIRED, "interrupt", "input-required"),
+        (TaskState.TASK_STATE_FAILED, "end_turn", "failed"),
+    ],
+)
+def test_convert_response_task_without_update_event_uses_task_state(task_state, exp_stop_reason, exp_state):
+    """A bare task response, as returned for non-streaming agents, takes its state from the task."""
+    task = Task(
+        id="t1",
+        context_id="c1",
+        status=TaskStatus(
+            state=task_state,
+            message=A2AMessage(role=Role.ROLE_AGENT, parts=[Part(text="status detail")], message_id="m1"),
+        ),
+    )
+
+    tru_result = convert_responses_to_agent_result([StreamResponse(task=task)])
+
+    assert tru_result.stop_reason == exp_stop_reason
+    assert tru_result.state == {"a2a_task_state": exp_state}
+    assert tru_result.message["content"] == [{"text": "status detail"}]
+
+
 def test_task_with_no_artifacts_falls_back_to_status_message():
     """A Task whose answer lives in task.status.message (no artifacts) still produces content.
 

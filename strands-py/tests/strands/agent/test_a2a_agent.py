@@ -648,3 +648,36 @@ async def test_stream_async_accumulates_task_lifecycle_events(a2a_agent, mock_ag
             assert result.stop_reason == "end_turn"
             assert result.message["content"] == [{"text": "final answer"}]
             assert result.state.get("a2a_task_state") == "completed"
+
+
+def _input_required_events(streaming: bool) -> list[StreamResponse]:
+    """Build the client events for a remote task that pauses for input."""
+    status = TaskStatus(
+        state=TaskState.TASK_STATE_INPUT_REQUIRED,
+        message=A2AMessage(message_id="m1", role=Role.ROLE_AGENT, parts=[Part(text="need approval")]),
+    )
+    if not streaming:
+        return [StreamResponse(task=Task(id="t1", context_id="c1", status=status))]
+
+    working_task = Task(id="t1", context_id="c1", status=TaskStatus(state=TaskState.TASK_STATE_WORKING))
+    update_event = TaskStatusUpdateEvent(task_id="t1", context_id="c1", status=status)
+    return [StreamResponse(task=working_task), StreamResponse(status_update=update_event)]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("streaming", [True, False])
+async def test_invoke_async_input_required_maps_to_interrupt(a2a_agent, mock_agent_card, streaming):
+    """Streaming and non-streaming remote agents report a paused task the same way."""
+    events = _input_required_events(streaming)
+
+    async def mock_send_message(*args, **kwargs):
+        for event in events:
+            yield event
+
+    with patch.object(a2a_agent, "get_agent_card", return_value=mock_agent_card):
+        async with mock_a2a_client_context(mock_send_message):
+            tru_result = await a2a_agent.invoke_async("Hello")
+
+    assert tru_result.stop_reason == "interrupt"
+    assert tru_result.state == {"a2a_task_state": "input-required"}
+    assert tru_result.message == {"role": "assistant", "content": [{"text": "need approval"}]}
