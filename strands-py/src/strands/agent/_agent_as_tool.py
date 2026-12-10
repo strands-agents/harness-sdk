@@ -177,7 +177,7 @@ class _AgentAsTool(AgentTool):
             sub-agent is interrupted, or ToolResultEvent with the final response.
         """
         # Imported here: strands.multiagent imports strands.agent, which imports this module.
-        from ..multiagent._agent_tool_streamer import _AgentToolStreamer, _ChildAgentAdapter
+        from ..multiagent._agent_tool_streamer import _AgentToolStreamer, _ChildAgentAdapter, _strip_parent_loop_keys
 
         tool_input = tool_use["input"]
         if isinstance(tool_input, dict):
@@ -248,8 +248,12 @@ class _AgentAsTool(AgentTool):
             )
             # Join the request of the tool call so the sub-agent shares its limits and usage.
             invocation_context = tool_context.invocation_context if tool_context is not None else None
+            # Forward a copy of the caller's keys only; the sub-agent's loop sets its own SDK keys.
             source = self._agent.stream_async(
-                prompt, cancel_signal=cancel_signal, invocation_context=invocation_context
+                prompt,
+                invocation_state=_strip_parent_loop_keys(invocation_state),
+                cancel_signal=cancel_signal,
+                invocation_context=invocation_context,
             )
             async for event in tool_streamer.stream(adapter, self._agent, source):
                 yield AgentAsToolStreamEvent(tool_use, event, self)
