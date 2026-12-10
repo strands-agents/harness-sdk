@@ -67,20 +67,46 @@ async def _summarize_with_stream(
     The request is sent as given, the way the agent sends its own, so it can share the agent's prompt cache. A reply
     that ends for a reason other than ``end_turn``, ``max_tokens`` or ``stop_sequence``, such as a tool call, a
     cancellation or a guardrail, or that holds no text, gives an empty result.
+
+    A reply that calls a tool holds no summary either, but the request offered the tools, so the caller
+    offered them to have the request match the agent's own. The reply is asked for again without them, so a
+    model that answers with a tool call still gives the summary it was asked for, and the tool call is never
+    run.
     """
-    stop_reason = None
-    reply: Message | None = None
-    usage: Usage | None = None
-    async for event in ModelProxy(model).stream(
-        _with_instructions(messages, f"{_SUMMARIZE_GUARD}\n\n{instructions or DEFAULT_SUMMARIZE_INSTRUCTIONS}"),
+    request = _with_instructions(messages, f"{_SUMMARIZE_GUARD}\n\n{instructions or DEFAULT_SUMMARIZE_INSTRUCTIONS}")
+    stop_reason, reply, usage = await _stream_summary(
+        model,
+        request,
         tool_specs or [],
         system_prompt,
         system_prompt_content=system_prompt_content,
         cancel_signal=cancel_signal,
         agent_metadata=agent_metadata,
-    ):
-        if "stop" in event:
-            stop_reason, reply, usage, _ = event["stop"]
+    )
+
+    if stop_reason == "tool_use" and tool_specs:
+        logger.warning(
+            "model=<%s> | summary reply called a tool | asking again without the tool specs",
+            type(model).__name__,
+        )
+        try:
+            stop_reason, reply, retry_usage = await _stream_summary(
+                model,
+                request,
+                [],
+                system_prompt,
+                system_prompt_content=system_prompt_content,
+                cancel_signal=cancel_signal,
+                agent_metadata=agent_metadata,
+            )
+        except Exception as error:
+            logger.warning(
+                "model=<%s>, error=<%s> | summary retry failed | keeping the first reply",
+                type(model).__name__,
+                error,
+            )
+        else:
+            usage = _add_usage(usage, retry_usage)
 
     if stop_reason not in _SUMMARY_STOP_REASONS:
         logger.warning(
@@ -93,6 +119,51 @@ async def _summarize_with_stream(
     if not text:
         return SummarizeResult(usage=usage)
     return SummarizeResult(content=[ContentBlock(summary=SummaryBlock(provider=None, text=text))], usage=usage)
+
+
+async def _stream_summary(
+    model: "Model",
+    request: Messages,
+    tool_specs: list[ToolSpec],
+    system_prompt: str | None,
+    *,
+    system_prompt_content: list[SystemContentBlock] | None = None,
+    cancel_signal: threading.Event | None = None,
+    agent_metadata: "AgentMetadata | None" = None,
+) -> tuple[str | None, Message | None, Usage | None]:
+    """Return the stop reason, the reply and the usage of one summary request."""
+    stop_reason = None
+    reply: Message | None = None
+    usage: Usage | None = None
+    async for event in ModelProxy(model).stream(
+        request,
+        tool_specs,
+        system_prompt,
+        system_prompt_content=system_prompt_content,
+        cancel_signal=cancel_signal,
+        agent_metadata=agent_metadata,
+    ):
+        if "stop" in event:
+            stop_reason, reply, usage, _ = event["stop"]
+    return stop_reason, reply, usage
+
+
+def _add_usage(first: Usage | None, second: Usage | None) -> Usage | None:
+    """Return the two usages added together, or whichever one there is."""
+    if first is None:
+        return second
+    if second is None:
+        return first
+    total: Usage = {
+        "inputTokens": first.get("inputTokens", 0) + second.get("inputTokens", 0),
+        "outputTokens": first.get("outputTokens", 0) + second.get("outputTokens", 0),
+        "totalTokens": first.get("totalTokens", 0) + second.get("totalTokens", 0),
+    }
+    if "cacheReadInputTokens" in first or "cacheReadInputTokens" in second:
+        total["cacheReadInputTokens"] = first.get("cacheReadInputTokens", 0) + second.get("cacheReadInputTokens", 0)
+    if "cacheWriteInputTokens" in first or "cacheWriteInputTokens" in second:
+        total["cacheWriteInputTokens"] = first.get("cacheWriteInputTokens", 0) + second.get("cacheWriteInputTokens", 0)
+    return total
 
 
 def _with_instructions(messages: Messages, instructions: str) -> Messages:
