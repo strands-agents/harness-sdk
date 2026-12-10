@@ -251,10 +251,11 @@ fn text_part(text: &str) -> JsonValue {
 
 fn image_part(image: &ImageBlock) -> Option<JsonValue> {
     let url = image_data_url(image)?;
-    Some(object([
-        ("type", "image_url".into()),
-        ("image_url", json!({"url": url})),
-    ]))
+    let mut image_url = json!({"url": url});
+    if let Some(detail) = image.detail {
+        image_url["detail"] = json!(detail);
+    }
+    Some(object([("type", "image_url".into()), ("image_url", image_url)]))
 }
 
 fn format_user_block(block: &ContentBlock) -> Vec<JsonValue> {

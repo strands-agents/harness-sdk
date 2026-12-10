@@ -2,14 +2,26 @@
 
 from typing import TYPE_CHECKING, Any
 
+from typing_extensions import deprecated
+
 if TYPE_CHECKING:
     from ...agent.agent import Agent
 
-from .conversation_manager import ConversationManager
+from .conversation_manager import ConversationManager, _deprecation_message
 
 
+@deprecated(
+    _deprecation_message("NullConversationManager", "Pass context_manager=False to the Agent instead."),
+    # Constructed internally whenever context management is turned off; see ConversationManager.
+    category=None,
+)
 class NullConversationManager(ConversationManager):
     """A no-op conversation manager that does not modify the conversation history.
+
+    Deprecated: This class will be removed in v2.0.0. Pass ``context_manager=False`` to the Agent
+    instead. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+    for migration steps.
 
     Useful for:
 

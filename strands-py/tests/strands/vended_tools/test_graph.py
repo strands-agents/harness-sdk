@@ -248,9 +248,9 @@ async def test_graph_tool_streams_events_and_returns_result():
             request_state={},
         )
 
-    # The parent's request_state is not forwarded to children.
+    # The parent's loop keys are not forwarded to children.
     graph_builder.build.return_value.stream_async.assert_called_once_with(
-        "go", invocation_state={"agent": parent, "user_key": "v"}, invocation_context=None
+        "go", invocation_state={"user_key": "v"}, invocation_context=None
     )
     assert [c.kwargs["node_id"] for c in graph_builder.add_node.call_args_list] == ["a", "b"]
     graph_builder.add_edge.assert_called_once_with("a", "b")

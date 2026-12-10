@@ -74,6 +74,50 @@ def test_update_config(model, model_id):
     assert tru_model_id == exp_model_id
 
 
+def test_context_window_limit_resolves_from_num_ctx(host, model_id):
+    """The context window limit is the num_ctx Ollama allocates, not the 200k default (#4620)."""
+    model = OllamaModel(host, model_id=model_id, options={"num_ctx": 32768})
+
+    assert model.context_window_limit == 32768
+    assert model.estimate_utilization(16384) == 0.5
+
+
+def test_context_window_limit_explicit_value_takes_precedence(host, model_id):
+    model = OllamaModel(host, model_id=model_id, options={"num_ctx": 32768}, context_window_limit=8192)
+
+    assert model.context_window_limit == 8192
+
+
+def test_context_window_limit_unset_without_num_ctx(host, model_id):
+    model = OllamaModel(host, model_id=model_id, options={"top_k": 40})
+
+    assert model.context_window_limit is None
+
+
+@pytest.mark.parametrize("num_ctx", [0, -1, True, "4096", 4096.0, None])
+def test_context_window_limit_ignores_invalid_num_ctx(host, model_id, num_ctx):
+    model = OllamaModel(host, model_id=model_id, options={"num_ctx": num_ctx})
+
+    assert model.context_window_limit is None
+
+
+def test_context_window_limit_follows_num_ctx_updates(host, model_id):
+    model = OllamaModel(host, model_id=model_id, options={"num_ctx": 4096})
+
+    model.update_config(options={"num_ctx": 16384})
+
+    assert model.context_window_limit == 16384
+
+
+def test_context_window_limit_not_sent_to_ollama(host, model_id, messages):
+    model = OllamaModel(host, model_id=model_id, options={"num_ctx": 4096})
+
+    request = model.format_request(messages)
+
+    assert "context_window_limit" not in request
+    assert request["options"]["num_ctx"] == 4096
+
+
 def test_format_request_default(model, messages, model_id):
     tru_request = model.format_request(messages)
     exp_request = {
@@ -444,6 +488,43 @@ def test_format_chunk_metadata(model):
             },
             "metrics": {
                 "latencyMs": 1,
+            },
+        },
+    }
+
+    assert tru_chunk == exp_chunk
+
+
+@pytest.mark.parametrize(
+    ("eval_count", "prompt_eval_count", "total_duration", "input_tokens", "output_tokens", "latency_ms"),
+    [
+        (None, None, None, 0, 0, 0),
+        (100, None, 1000000, 0, 100, 1),
+        (None, 50, 1000000, 50, 0, 1),
+        (100, 50, None, 50, 100, 0),
+    ],
+    ids=["all-missing", "prompt-count-missing", "eval-count-missing", "duration-missing"],
+)
+def test_format_chunk_metadata_missing_counts(
+    model, eval_count, prompt_eval_count, total_duration, input_tokens, output_tokens, latency_ms
+):
+    event = {
+        "chunk_type": "metadata",
+        "data": unittest.mock.Mock(
+            eval_count=eval_count, prompt_eval_count=prompt_eval_count, total_duration=total_duration
+        ),
+    }
+
+    tru_chunk = model.format_chunk(event)
+    exp_chunk = {
+        "metadata": {
+            "usage": {
+                "inputTokens": input_tokens,
+                "outputTokens": output_tokens,
+                "totalTokens": input_tokens + output_tokens,
+            },
+            "metrics": {
+                "latencyMs": latency_ms,
             },
         },
     }

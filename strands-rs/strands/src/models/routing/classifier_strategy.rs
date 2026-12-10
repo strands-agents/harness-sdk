@@ -116,6 +116,24 @@ fn character_limit(name: &str, value: Option<usize>) -> Result<usize> {
 enum Classification {
     Timeout,
     Failed(Error),
+    Rejected(AnswerRejection),
+}
+
+#[derive(Debug)]
+enum AnswerRejection {
+    NoStructuredAnswers,
+    InvalidAnswerShape,
+    InvalidAnswerValue,
+}
+
+impl AnswerRejection {
+    fn reason(&self) -> &'static str {
+        match self {
+            Self::NoStructuredAnswers => "no_structured_answers",
+            Self::InvalidAnswerShape => "invalid_answer_shape",
+            Self::InvalidAnswerValue => "invalid_answer_value",
+        }
+    }
 }
 
 impl ClassifierStrategy {
@@ -208,7 +226,7 @@ impl ClassifierStrategy {
                 return Err(Classification::Timeout);
             }
         };
-        let answer = parse_answer(&result, keys).map_err(Classification::Failed)?;
+        let answer = parse_answer(&result, keys).map_err(Classification::Rejected)?;
         // A decision's usage is recorded once it is answered, without the cache counts.
         if let Some(usage) = result.metadata.as_ref().and_then(|metadata| metadata.usage.as_ref())
             && let Some(invocation_context) = &context.invocation_context
@@ -232,13 +250,17 @@ impl RoutingStrategy for ClassifierStrategy {
         let keys: Vec<String> = (0..context.candidates.len()).map(candidate_key).collect();
         let answer = match self.decide(context, &profiles, &keys).await {
             Ok(answer) => answer,
-            // Logs only the error type: decision failures may carry request or candidate evidence.
             Err(Classification::Timeout) => {
                 self.warn_declined("classifier_timeout", Some("TimeoutError"));
                 return Ok(None);
             }
             Err(Classification::Failed(error)) => {
+                // Provider errors may carry request or candidate evidence.
                 self.warn_declined("classifier_error", Some(error.name()));
+                return Ok(None);
+            }
+            Err(Classification::Rejected(rejection)) => {
+                self.warn_declined(rejection.reason(), None);
                 return Ok(None);
             }
         };
@@ -265,15 +287,16 @@ fn answer_tool_spec(question: &str, keys: &[String]) -> ToolSpec {
                 "type": "object",
                 "properties": {"answer": {"type": "string", "enum": keys}},
                 "required": ["answer"],
-                "additionalProperties": false,
-                "description": question
+                "additionalProperties": false
             }
         },
         "required": [QUESTION_ID],
         "additionalProperties": false,
         "description": ANSWER_SET_DESCRIPTION
     });
-    let description = format!("{STRUCTURED_OUTPUT_INSTRUCTION}\n<description>{ANSWER_SET_DESCRIPTION}</description>");
+    let description = format!(
+        "{STRUCTURED_OUTPUT_INSTRUCTION}\n<description>{ANSWER_SET_DESCRIPTION}\n\n{QUESTION_ID}: {question}</description>"
+    );
     ToolSpec::new(STRUCTURED_OUTPUT_TOOL_NAME, description).with_input_schema(schema)
 }
 
@@ -289,7 +312,7 @@ async fn ask_model(model: Arc<dyn Model>, request: ModelRequest) -> Result<Strea
 }
 
 /// The answer of the routing question, which must be one of the keys.
-fn parse_answer(result: &StreamAggregatedResult, keys: &[String]) -> Result<String> {
+fn parse_answer(result: &StreamAggregatedResult, keys: &[String]) -> Result<String, AnswerRejection> {
     let tool_use = (result.stop_reason == StopReason::ToolUse)
         .then(|| {
             result.message.content.iter().find_map(|block| match block {
@@ -298,13 +321,15 @@ fn parse_answer(result: &StreamAggregatedResult, keys: &[String]) -> Result<Stri
             })
         })
         .flatten()
-        .ok_or_else(|| Error::other("decision model returned no structured answers"))?;
+        .ok_or(AnswerRejection::NoStructuredAnswers)?;
     let answer = tool_use
         .input
         .pointer(&format!("/{QUESTION_ID}/answer"))
         .and_then(JsonValue::as_str)
-        .filter(|answer| keys.iter().any(|key| key == answer))
-        .ok_or_else(|| Error::other("decision model returned an invalid answer set"))?;
+        .ok_or(AnswerRejection::InvalidAnswerShape)?;
+    if !keys.iter().any(|key| key == answer) {
+        return Err(AnswerRejection::InvalidAnswerValue);
+    }
     Ok(answer.to_owned())
 }
 
