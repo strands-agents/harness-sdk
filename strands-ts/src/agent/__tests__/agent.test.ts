@@ -3662,6 +3662,22 @@ describe('normalizeToolUseNames', () => {
       expect(provider.consumers.size).toBe(2)
     })
 
+    it('takes a consumer id UUID only when the agent has a provider', async () => {
+      using randomUUID = vi.spyOn(globalThis.crypto, 'randomUUID')
+      const uuidsFor = async (tools: ToolList): Promise<number> => {
+        randomUUID.mockClear()
+        const agent = new Agent({ model: new MockMessageModel(), tools })
+        await agent.initialize()
+        await agent.shutdown()
+        return randomUUID.mock.calls.length
+      }
+
+      const withoutProvider = await uuidsFor([])
+      const withProvider = await uuidsFor([new TestProvider([])])
+
+      expect(withProvider - withoutProvider).toBe(1)
+    })
+
     it('flushes the memory manager and rethrows when removeConsumer rejects', async () => {
       const memoryManager = new MemoryManager({
         stores: [{ name: 'notes', writable: false, search: vi.fn().mockResolvedValue([]) }],

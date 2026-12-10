@@ -582,7 +582,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _toolRegistry: ToolRegistry
   private _mcpClients: McpClient[]
   private readonly _toolProviders: ToolProvider[]
-  private readonly _consumerId = globalThis.crypto.randomUUID()
+  private _consumerId?: string
   private readonly _consumedProviders = new Set<ToolProvider>()
   private _initialized: boolean
   private _isInvoking: boolean = false
@@ -959,7 +959,7 @@ export class Agent implements LocalAgent, InvokableAgent {
 
     for (const provider of this._toolProviders) {
       this._consumedProviders.add(provider)
-      await provider.addConsumer(this._consumerId)
+      await provider.addConsumer(this.consumerId)
       this._toolRegistry.add(await provider.loadTools())
     }
 
@@ -1049,6 +1049,11 @@ export class Agent implements LocalAgent, InvokableAgent {
       )
     }
     this._isInvoking = true
+  }
+
+  /** Id this agent registers with tool providers. Generated on first use so agents without providers take no UUID. */
+  private get consumerId(): string {
+    return (this._consumerId ??= globalThis.crypto.randomUUID())
   }
 
   /**
@@ -1319,7 +1324,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     this._consumedProviders.clear()
     const removals = providers.map(async (provider) => {
       try {
-        await provider.removeConsumer(this._consumerId)
+        await provider.removeConsumer(this.consumerId)
       } catch (error) {
         logger.warn(
           `provider=<${provider.constructor.name}>, error=<${error}> | failed to remove tool provider consumer`
