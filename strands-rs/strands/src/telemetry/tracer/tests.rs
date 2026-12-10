@@ -293,7 +293,10 @@ mod otel {
         tracer()
             .start_agent_span(agent_options(&hi(), "agent"))
             .end(EndAgentSpanOptions {
-                error: Some(SpanError::new("Error", "agent failed")),
+                error: Some(SpanError {
+                    name: "Error",
+                    message: "agent failed".into(),
+                }),
                 ..EndAgentSpanOptions::default()
             });
         let span = capture.span("invoke_agent agent");
@@ -735,7 +738,10 @@ mod otel {
         end_chat(
             &tracer(),
             EndModelSpanOptions {
-                error: Some(SpanError::new(ModelThrottledError::NAME, "model timeout")),
+                error: Some(SpanError {
+                    name: ModelThrottledError::NAME,
+                    message: "model timeout".into(),
+                }),
                 ..EndModelSpanOptions::default()
             },
         );
@@ -901,7 +907,10 @@ mod otel {
             .start_tool_call_span(&tool_use("calc", "call-1", json!({})))
             .end(EndToolCallSpanOptions {
                 tool_result: None,
-                error: Some(SpanError::new("Error", "tool crashed")),
+                error: Some(SpanError {
+                    name: "Error",
+                    message: "tool crashed".into(),
+                }),
             });
         let span = capture.span("execute_tool calc");
         assert!(is_error(&span, "tool crashed"));
@@ -950,9 +959,10 @@ mod otel {
     #[test]
     fn records_error_on_loop_failure() {
         let capture = capture_spans();
-        tracer()
-            .start_agent_loop_span("cycle-1", &hi())
-            .end(Some(SpanError::new("Error", "loop failed")));
+        tracer().start_agent_loop_span("cycle-1", &hi()).end(Some(SpanError {
+            name: "Error",
+            message: "loop failed".into(),
+        }));
         let span = capture.span("execute_agent_loop_cycle");
         assert!(is_error(&span, "loop failed"));
         assert_eq!(exceptions(&span), vec!["loop failed".to_owned()]);
@@ -1336,12 +1346,16 @@ mod otel {
         tracer
             .start_agent_span(agent_options(&hi(), "agent"))
             .end(EndAgentSpanOptions {
-                error: Some(SpanError::new("Error", "test")),
+                error: Some(SpanError {
+                    name: "Error",
+                    message: "test".into(),
+                }),
                 ..EndAgentSpanOptions::default()
             });
-        tracer
-            .start_agent_loop_span("c", &hi())
-            .end(Some(SpanError::new("Error", "test")));
+        tracer.start_agent_loop_span("c", &hi()).end(Some(SpanError {
+            name: "Error",
+            message: "test".into(),
+        }));
         assert_eq!(tracer.local_traces().len(), 1);
     }
 }

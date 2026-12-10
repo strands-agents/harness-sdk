@@ -143,7 +143,10 @@ mod otel {
         tracer.end_memory_search_span(
             span,
             EndMemorySearchSpanOptions {
-                error: Some(SpanError::new("Error", "store missing")),
+                error: Some(SpanError {
+                    name: "Error",
+                    message: "store missing".into(),
+                }),
                 ..EndMemorySearchSpanOptions::default()
             },
         );
@@ -194,7 +197,10 @@ mod otel {
             span,
             EndMemoryAddSpanOptions {
                 store_failure_count: 2,
-                error: Some(SpanError::new("Error", "write failed")),
+                error: Some(SpanError {
+                    name: "Error",
+                    message: "write failed".into(),
+                }),
             },
         );
 
@@ -359,7 +365,10 @@ mod otel {
             span,
             EndMemoryExtractSpanOptions {
                 entry_count: None,
-                error: Some(SpanError::new("Error", "save failed")),
+                error: Some(SpanError {
+                    name: "Error",
+                    message: "save failed".into(),
+                }),
             },
         );
 

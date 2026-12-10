@@ -184,7 +184,7 @@ pub(crate) struct StartAgentSpanOptions<'a> {
 #[derive(Debug, Default)]
 pub(crate) struct EndAgentSpanOptions<'a> {
     pub(crate) response: Option<&'a Message>,
-    pub(crate) error: Option<SpanError<'a>>,
+    pub(crate) error: Option<SpanError>,
     pub(crate) accumulated_usage: Option<Usage>,
     pub(crate) stop_reason: Option<&'a str>,
 }
@@ -198,20 +198,20 @@ pub(crate) struct StartModelInvokeSpanOptions<'a> {
 }
 
 /// Options for [`ModelSpan::end`] (`EndModelSpanOptions`).
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct EndModelSpanOptions<'a> {
     pub(crate) usage: Option<&'a Usage>,
     pub(crate) metrics: Option<&'a Metrics>,
-    pub(crate) error: Option<SpanError<'a>>,
+    pub(crate) error: Option<SpanError>,
     pub(crate) output: Option<&'a Message>,
     pub(crate) stop_reason: Option<&'a str>,
 }
 
 /// Options for [`ToolSpan::end`] (`EndToolCallSpanOptions`).
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct EndToolCallSpanOptions<'a> {
     pub(crate) tool_result: Option<&'a ToolResultBlock>,
-    pub(crate) error: Option<SpanError<'a>>,
+    pub(crate) error: Option<SpanError>,
 }
 
 macro_rules! gen_ai_span {
@@ -638,7 +638,7 @@ impl Tracer {
         }
     }
 
-    fn end_agent_span(&self, span: &Span, options: &EndAgentSpanOptions<'_>) {
+    fn end_agent_span(&self, span: &Span, options: EndAgentSpanOptions<'_>) {
         {
             let mut state = self.lock();
             state.agent_span = None;
@@ -686,7 +686,7 @@ impl Tracer {
         );
     }
 
-    fn end_loop_span(&self, span: &Span, generation: u64, cycle: usize, error: Option<SpanError<'_>>) {
+    fn end_loop_span(&self, span: &Span, generation: u64, cycle: usize, error: Option<SpanError>) {
         {
             let mut state = self.lock();
             if state.generation == generation {
@@ -852,7 +852,7 @@ impl AgentSpan {
                 .accumulated_usage;
             options.accumulated_usage = Some(usage);
         }
-        self.tracer.end_agent_span(&span, &options);
+        self.tracer.end_agent_span(&span, options);
     }
 }
 
@@ -872,11 +872,11 @@ pub(crate) struct LoopSpan {
 
 impl LoopSpan {
     /// Ends the span, with an error when the cycle failed.
-    pub(crate) fn end(mut self, error: Option<SpanError<'_>>) {
+    pub(crate) fn end(mut self, error: Option<SpanError>) {
         self.finish(error);
     }
 
-    fn finish(&mut self, error: Option<SpanError<'_>>) {
+    fn finish(&mut self, error: Option<SpanError>) {
         let Some(span) = self.span.take() else {
             return;
         };

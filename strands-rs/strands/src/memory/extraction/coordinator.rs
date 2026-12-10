@@ -253,7 +253,7 @@ impl ExtractionCoordinator {
             .unwrap_or_else(|payload| Err(Error::other(format!("panicked: {}", panic_message(payload.as_ref())))))
             .map(Some)
         };
-        let error = outcome.as_ref().err().map(|error| (error.name(), error.to_string()));
+        let error = outcome.as_ref().err().map(SpanError::from);
         {
             let mut state = self.state();
             match &outcome {
@@ -271,13 +271,9 @@ impl ExtractionCoordinator {
             Ok(written) => Some(written.unwrap_or(0)),
             Err(_) => None,
         };
-        self.inner.tracer.end_memory_extract_span(
-            span,
-            EndMemoryExtractSpanOptions {
-                entry_count,
-                error: error.as_ref().map(|(name, message)| SpanError::new(name, message)),
-            },
-        );
+        self.inner
+            .tracer
+            .end_memory_extract_span(span, EndMemoryExtractSpanOptions { entry_count, error });
     }
 
     /// Writes the batch (`_write`): through the extractor and `add`, or as raw messages through

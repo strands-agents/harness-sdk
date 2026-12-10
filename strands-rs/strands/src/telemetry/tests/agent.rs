@@ -1067,6 +1067,24 @@ async fn exports_the_ts_attribute_keys_and_events_of_every_span() {
     assert_eq!(sorted(&shapes), sorted(expected));
     let traces: Vec<_> = result.traces().unwrap().iter().map(trace_shape).collect();
     assert_eq!(json!(traces), reference["traces"]);
+
+    let mut chats = capture.named("chat");
+    chats.sort_by_key(|span| span.start_time);
+    let (throttled, finished) = chats.split_first().unwrap();
+    assert_eq!(
+        attr_str(throttled, "error.type").as_deref(),
+        Some("ModelThrottledError")
+    );
+    let finish_reasons: Vec<_> = finished
+        .iter()
+        .map(|span| attr(span, "gen_ai.response.finish_reasons"))
+        .collect();
+    let one = |reason: &'static str| {
+        Some(opentelemetry::Value::Array(opentelemetry::Array::String(vec![
+            reason.into(),
+        ])))
+    };
+    assert_eq!(finish_reasons, vec![one("toolUse"), one("endTurn"), one("endTurn")]);
 }
 
 /// The span half of "records span and metric telemetry when a tool interrupts": the tool span ends

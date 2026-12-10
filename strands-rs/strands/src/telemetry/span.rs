@@ -20,7 +20,9 @@ use tracing::Span;
 use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::types::AttributeValue;
+use crate::Error;
 use crate::clock::iso_timestamp;
+use crate::memory::AggregateError;
 
 /// Span attributes in insertion order; a later insert of the same key replaces the value in
 /// place.
@@ -100,32 +102,63 @@ pub(crate) fn start_span(span: &Span, mut attributes: Attributes) {
 }
 
 /// The error a span ends with: its type name (TS `error.name`) and message.
-#[derive(Debug, Clone, Copy)]
-pub(crate) struct SpanError<'a> {
-    pub(crate) name: &'a str,
-    pub(crate) message: &'a str,
+#[derive(Debug, Clone)]
+pub(crate) struct SpanError {
+    pub(crate) name: &'static str,
+    pub(crate) message: String,
 }
 
-impl<'a> SpanError<'a> {
-    pub(crate) fn new(name: &'a str, message: &'a str) -> Self {
-        Self { name, message }
+/// A boxed error's target, as a tool result or [`Error::Other`] holds it.
+type DynError = dyn std::error::Error + Send + Sync + 'static;
+
+impl From<&DynError> for SpanError {
+    fn from(error: &DynError) -> Self {
+        Self {
+            name: error_name(error),
+            message: error.to_string(),
+        }
+    }
+}
+
+impl From<&Error> for SpanError {
+    fn from(error: &Error) -> Self {
+        Self::from(error as &DynError)
+    }
+}
+
+impl From<&AggregateError> for SpanError {
+    fn from(error: &AggregateError) -> Self {
+        Self::from(error as &DynError)
+    }
+}
+
+/// [`Error::name`], looking inside [`Error::Other`]: an [`AggregateError`] is `"AggregateError"`
+/// as in TS, anything else `"Error"`.
+fn error_name(error: &DynError) -> &'static str {
+    match error.downcast_ref::<Error>() {
+        Some(Error::Other(other)) => error_name(other.as_ref()),
+        Some(error) => error.name(),
+        None if error.is::<AggregateError>() => "AggregateError",
+        None => "Error",
     }
 }
 
 /// Records the end attributes, the status, `error.type` and an exception for `error`.
-pub(crate) fn end_span(span: &Span, attributes: Attributes, error: Option<SpanError<'_>>) {
+pub(crate) fn end_span(span: &Span, attributes: Attributes, error: Option<SpanError>) {
     let mut end = Attributes::new();
     end.set("gen_ai.event.end_time", iso_timestamp());
     end.0.extend(attributes.0);
+    if let Some(error) = &error {
+        end.set("error.type", error.name);
+    }
     record_attributes(span, end);
-    let Some(SpanError { name, message }) = error else {
+    let Some(SpanError { message, .. }) = error else {
         span.record("otel.status_code", "ok");
         return;
     };
-    record_attribute(span, "error.type", AttributeValue::from(name));
     span.record("otel.status_code", "error");
-    span.record("otel.status_description", message);
-    add_otel_event(span, "exception", vec![("exception.message", message.to_owned())]);
+    span.record("otel.status_description", message.as_str());
+    add_otel_event(span, "exception", vec![("exception.message", message)]);
 }
 
 /// Adds an event, or records its attributes on the span instead when `to_span_attributes` is set.

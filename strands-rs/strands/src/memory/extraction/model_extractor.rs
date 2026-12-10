@@ -118,9 +118,8 @@ impl Extractor for ModelExtractor {
             Ok(result) => result,
             Err(error) => {
                 if let Some(span) = span {
-                    let message = error.to_string();
                     span.end(EndModelSpanOptions {
-                        error: Some(SpanError::new(error.name(), &message)),
+                        error: Some(SpanError::from(&error)),
                         ..EndModelSpanOptions::default()
                     });
                 }

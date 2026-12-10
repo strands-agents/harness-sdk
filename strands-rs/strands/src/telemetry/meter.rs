@@ -567,7 +567,7 @@ impl Cycle {
     }
 
     /// Closes the cycle, with the error that ended it; closing it again does nothing.
-    pub(crate) fn close(&mut self, error: Option<SpanError<'_>>) {
+    pub(crate) fn close(&mut self, error: Option<SpanError>) {
         let Some(span) = self.span.take() else {
             return;
         };

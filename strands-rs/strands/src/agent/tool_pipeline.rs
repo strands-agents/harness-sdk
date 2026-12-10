@@ -413,7 +413,7 @@ impl ToolCallPipeline {
                     match span.in_scope(|| std::panic::catch_unwind(AssertUnwindSafe(|| tool.stream(tool_context)))) {
                         Err(payload) => {
                             let result = tool_panicked(&tool_use, payload.as_ref());
-                            metric.error = Some(("Error", first_text(&result)));
+                            metric.error = Some(SpanError { name: "Error", message: first_text(&result) });
                             outcome = Some(Ok(ExecuteToolResult::new(result)));
                         }
                         Ok(stream) => {
@@ -424,7 +424,7 @@ impl ToolCallPipeline {
                                 Ok(None) => break,
                                 Err(payload) => {
                                     let result = tool_panicked(&tool_use, payload.as_ref());
-                                    metric.error = Some(("Error", first_text(&result)));
+                                    metric.error = Some(SpanError { name: "Error", message: first_text(&result) });
                                     outcome = Some(Ok(ExecuteToolResult::new(result)));
                                     break;
                                 }
@@ -455,7 +455,7 @@ impl ToolCallPipeline {
             metric.success = matches!(&outcome, Ok(result) if result.result.status == ToolResultStatus::Success);
             if let Ok(result) = &outcome {
                 if metric.error.is_none() {
-                    metric.error = result.result.error.as_ref().map(|error| (error_name(error.as_ref()), error.to_string()));
+                    metric.error = result.result.error.as_deref().map(SpanError::from);
                 }
                 metric.end_span(Some(&result.result));
             }
@@ -473,7 +473,7 @@ struct ToolCallMetric {
     tool_name: String,
     started: Instant,
     success: bool,
-    error: Option<(&'static str, String)>,
+    error: Option<SpanError>,
 }
 
 impl ToolCallMetric {
@@ -493,16 +493,10 @@ impl ToolCallMetric {
         if let Some(span) = self.span.take() {
             span.end(EndToolCallSpanOptions {
                 tool_result: result,
-                error: self.error.as_ref().map(|(name, message)| SpanError::new(name, message)),
+                error: self.error.take(),
             });
         }
     }
-}
-
-/// The TS `error.name` of a tool result's error: [`Error::name`] for an SDK error, `"Error"`
-/// otherwise.
-fn error_name(error: &(dyn std::error::Error + 'static)) -> &'static str {
-    error.downcast_ref::<Error>().map_or("Error", Error::name)
 }
 
 /// The text of an error result, the message of the panic it reports.

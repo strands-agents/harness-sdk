@@ -87,11 +87,11 @@ pub(crate) struct StartMemorySearchSpanOptions<'a> {
 }
 
 /// Options for [`Tracer::end_memory_search_span`] (`EndMemorySearchSpanOptions`).
-#[derive(Debug, Default, Clone, Copy)]
+#[derive(Debug, Default, Clone)]
 pub(crate) struct EndMemorySearchSpanOptions<'a> {
     pub(crate) entries: &'a [MemoryEntry],
     pub(crate) store_failure_count: usize,
-    pub(crate) error: Option<SpanError<'a>>,
+    pub(crate) error: Option<SpanError>,
 }
 
 /// Options for [`Tracer::start_memory_add_span`] (`StartMemoryAddSpanOptions`).
@@ -103,10 +103,10 @@ pub(crate) struct StartMemoryAddSpanOptions<'a> {
 }
 
 /// Options for [`Tracer::end_memory_add_span`] (`EndMemoryAddSpanOptions`).
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct EndMemoryAddSpanOptions<'a> {
+#[derive(Debug, Default, Clone)]
+pub(crate) struct EndMemoryAddSpanOptions {
     pub(crate) store_failure_count: usize,
-    pub(crate) error: Option<SpanError<'a>>,
+    pub(crate) error: Option<SpanError>,
 }
 
 /// Options for [`Tracer::start_memory_inject_span`] (`StartMemoryInjectSpanOptions`).
@@ -134,10 +134,10 @@ pub(crate) struct StartMemoryExtractSpanOptions<'a> {
 }
 
 /// Options for [`Tracer::end_memory_extract_span`] (`EndMemoryExtractSpanOptions`).
-#[derive(Debug, Default, Clone, Copy)]
-pub(crate) struct EndMemoryExtractSpanOptions<'a> {
+#[derive(Debug, Default, Clone)]
+pub(crate) struct EndMemoryExtractSpanOptions {
     pub(crate) entry_count: Option<usize>,
-    pub(crate) error: Option<SpanError<'a>>,
+    pub(crate) error: Option<SpanError>,
 }
 
 fn count(value: usize) -> AttributeValue {
@@ -203,7 +203,7 @@ impl Tracer {
     }
 
     /// Ends a `memory.add` span with the count of failed store writes.
-    pub(crate) fn end_memory_add_span(&self, span: MemorySpan, options: EndMemoryAddSpanOptions<'_>) {
+    pub(crate) fn end_memory_add_span(&self, span: MemorySpan, options: EndMemoryAddSpanOptions) {
         let Some(span) = span.span.filter(|span| !span.is_disabled()) else {
             return;
         };
@@ -278,7 +278,7 @@ impl Tracer {
     }
 
     /// Ends a `memory.extract` span with the count of entries written.
-    pub(crate) fn end_memory_extract_span(&self, span: MemorySpan, options: EndMemoryExtractSpanOptions<'_>) {
+    pub(crate) fn end_memory_extract_span(&self, span: MemorySpan, options: EndMemoryExtractSpanOptions) {
         let Some(span) = span.span.filter(|span| !span.is_disabled()) else {
             return;
         };
