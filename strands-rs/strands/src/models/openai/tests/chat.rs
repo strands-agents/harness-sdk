@@ -563,7 +563,9 @@ mod tool_calling {
         use super::*;
 
         fn tool_calls(calls: JsonValue, finish_reason: Option<&str>) -> JsonValue {
-            json!({"choices": [{"delta": {"tool_calls": calls}, "finish_reason": finish_reason, "index": 0}]})
+            let mut chunk = json!({"choices": [{"delta": {}, "finish_reason": finish_reason, "index": 0}]});
+            chunk["choices"][0]["delta"]["tool_calls"] = calls;
+            chunk
         }
 
         /// The id and input of each tool use, joined as aggregation joins them: a delta belongs to
