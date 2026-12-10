@@ -329,6 +329,27 @@ function snakeToCamel(str: string): string {
 }
 
 /**
+ * Drops blank or whitespace-only object keys at any depth, which Bedrock Converse rejects
+ * in toolUse input and tool-result json.
+ *
+ * @param value - JSON value to clean
+ * @returns A copy of the value without blank keys
+ */
+function stripBlankJsonKeys(value: JSONValue): JSONValue {
+  if (Array.isArray(value)) {
+    return value.map(stripBlankJsonKeys)
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => key.trim() !== '')
+        .map(([key, child]) => [key, stripBlankJsonKeys(child)])
+    )
+  }
+  return value
+}
+
+/**
  * Configuration interface for AWS Bedrock model provider.
  *
  * Extends BaseModelConfig with Bedrock-specific configuration options
@@ -1936,7 +1957,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           toolUse: {
             toolUseId: block.toolUseId,
             name: block.name,
-            input: block.input,
+            input: stripBlankJsonKeys(block.input),
           },
         }
 
@@ -1952,7 +1973,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             case 'textBlock':
               return [{ text: content.text }]
             case 'jsonBlock':
-              return [this._shouldConvertJsonToText() ? { text: JSON.stringify(content.json) } : { json: content.json }]
+              return [
+                this._shouldConvertJsonToText()
+                  ? { text: JSON.stringify(content.json) }
+                  : { json: stripBlankJsonKeys(content.json) },
+              ]
             case 'imageBlock':
               return [
                 {
