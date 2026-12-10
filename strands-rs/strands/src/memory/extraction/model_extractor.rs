@@ -107,6 +107,7 @@ impl Extractor for ModelExtractor {
                 messages: &prompt,
                 model_id: model_id.as_deref(),
                 system_prompt: Some(&system_prompt),
+                ..StartModelInvokeSpanOptions::default()
             })
         });
         let request = ModelRequest {

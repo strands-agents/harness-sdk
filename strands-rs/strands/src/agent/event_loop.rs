@@ -1395,6 +1395,7 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
             messages: &context.messages,
             model_id: model_id.as_deref(),
             system_prompt: context.system_prompt.as_ref(),
+            tool_specs: &context.tool_specs,
         });
         let request = ModelRequest {
             messages: fill_empty_assistant_messages(normalize_tool_use_names(context.messages)),

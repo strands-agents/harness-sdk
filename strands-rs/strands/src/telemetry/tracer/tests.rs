@@ -387,7 +387,7 @@ mod otel {
         drop(tracer().start_model_invoke_span(StartModelInvokeSpanOptions {
             messages: &[text_message(Role::User, "Hello")],
             model_id: Some("claude-3"),
-            system_prompt: None,
+            ..StartModelInvokeSpanOptions::default()
         }));
         let span = capture.span("chat");
         assert_eq!(attr_str(&span, "gen_ai.operation.name").as_deref(), Some("chat"));
@@ -417,11 +417,51 @@ mod otel {
         drop(tracer.start_model_invoke_span(StartModelInvokeSpanOptions {
             messages: &[text_message(Role::User, "Hello")],
             model_id: Some("claude-3"),
-            system_prompt: None,
+            ..StartModelInvokeSpanOptions::default()
         }));
         let span = capture.span("chat");
         assert_eq!(attr_str(&span, "session.id").as_deref(), Some("sess-1"));
         assert_eq!(attr_str(&span, "gen_ai.request.model").as_deref(), Some("override"));
+    }
+
+    fn chat_tool_definitions(opt_in: &str, tool_specs: &[ToolSpec]) -> Option<String> {
+        let capture = capture_spans();
+        let tracer = tracer_with(&[("OTEL_SEMCONV_STABILITY_OPT_IN", opt_in)], &[]);
+        drop(tracer.start_model_invoke_span(StartModelInvokeSpanOptions {
+            messages: &[text_message(Role::User, "Hello")],
+            tool_specs,
+            ..StartModelInvokeSpanOptions::default()
+        }));
+        attr_str(&capture.span("chat"), "gen_ai.tool.definitions")
+    }
+
+    #[test]
+    fn records_tool_definitions_in_the_semconv_shape_when_gen_ai_tool_definitions_opt_in_is_set() {
+        let tool_specs = [
+            ToolSpec::new("calc", "Calculator")
+                .with_input_schema(input_schema())
+                .with_output_schema(output_schema()),
+            ToolSpec::new("clock", "Current time"),
+        ];
+        let definitions = chat_tool_definitions("gen_ai_tool_definitions", &tool_specs).unwrap();
+        assert_eq!(
+            serde_json::from_str::<JsonValue>(&definitions).unwrap(),
+            json!([
+                {"type": "function", "name": "calc", "description": "Calculator", "parameters": input_schema()},
+                {"type": "function", "name": "clock", "description": "Current time"},
+            ])
+        );
+    }
+
+    #[test]
+    fn omits_tool_definitions_when_no_tools_are_sent() {
+        assert_eq!(chat_tool_definitions("gen_ai_tool_definitions", &[]), None);
+    }
+
+    #[test]
+    fn omits_tool_definitions_when_the_opt_in_is_not_set() {
+        let tool_specs = [ToolSpec::new("calc", "Calculator")];
+        assert_eq!(chat_tool_definitions("gen_ai_latest_experimental", &tool_specs), None);
     }
 
     fn end_chat(tracer: &Arc<Tracer>, options: EndModelSpanOptions<'_>) {
@@ -1082,6 +1122,7 @@ mod otel {
             messages: &[text_message(Role::User, "Hello")],
             model_id: Some("test-model"),
             system_prompt: prompt,
+            ..StartModelInvokeSpanOptions::default()
         }));
         capture.span("chat")
     }

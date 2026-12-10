@@ -29,7 +29,9 @@ use super::span::{Attributes, add_event, end_span, exports, record_attributes, s
 use super::types::AttributeValue;
 use super::utils::{TracerSettings, now_ms};
 use crate::models::streaming::{Metrics, Usage};
-use crate::types::{JsonObject, JsonValue, Message, SystemPrompt, ToolResultBlock, ToolResultStatus, ToolUse};
+use crate::types::{
+    JsonObject, JsonValue, Message, SystemPrompt, ToolResultBlock, ToolResultStatus, ToolSpec, ToolUse,
+};
 
 const TARGET: &str = "strands::telemetry";
 const OPERATION_DETAILS: &str = "gen_ai.client.inference.operation.details";
@@ -195,6 +197,8 @@ pub(crate) struct StartModelInvokeSpanOptions<'a> {
     pub(crate) messages: &'a [Message],
     pub(crate) model_id: Option<&'a str>,
     pub(crate) system_prompt: Option<&'a SystemPrompt>,
+    /// The tool specs sent to the model for this invocation.
+    pub(crate) tool_specs: &'a [ToolSpec],
 }
 
 /// Options for [`ModelSpan::end`] (`EndModelSpanOptions`).
@@ -263,6 +267,22 @@ fn tool_definitions(tools_config: &JsonObject) -> Vec<JsonValue> {
         .collect()
 }
 
+/// The `gen_ai.tool.definitions` entries of a `chat` span: each tool sent to the model as
+/// `{type: "function", name, description, parameters}`, without `parameters` for a tool that
+/// declares no input schema.
+fn chat_tool_definitions(tool_specs: &[ToolSpec]) -> Vec<JsonValue> {
+    tool_specs
+        .iter()
+        .map(|spec| {
+            let mut definition = json!({"type": "function", "name": spec.name, "description": spec.description});
+            if let Some(input_schema) = &spec.input_schema {
+                definition["parameters"] = input_schema.clone();
+            }
+            definition
+        })
+        .collect()
+}
+
 impl Tracer {
     /// A tracer with the conventions the environment selects (`OTEL_SEMCONV_STABILITY_OPT_IN`,
     /// the Langfuse endpoints and `OTEL_SERVICE_NAME`).
@@ -307,7 +327,7 @@ impl Tracer {
         &self.baggage_attributes
     }
 
-    /// Whether agent spans record tool definitions (`gen_ai_tool_definitions`).
+    /// Whether agent and `chat` spans record tool definitions (`gen_ai_tool_definitions`).
     pub(crate) fn includes_tool_definitions(&self) -> bool {
         self.settings.include_tool_definitions
     }
@@ -444,6 +464,12 @@ impl Tracer {
             let mut attributes = self.common_attributes("chat");
             if let Some(model_id) = options.model_id.filter(|id| !id.is_empty()) {
                 attributes.set("gen_ai.request.model", model_id);
+            }
+            if self.settings.include_tool_definitions && !options.tool_specs.is_empty() && exports(&span) {
+                attributes.set(
+                    "gen_ai.tool.definitions",
+                    to_json(&chat_tool_definitions(options.tool_specs)),
+                );
             }
             attributes.extend(&self.trace_attributes);
             start_span(&span, attributes);
