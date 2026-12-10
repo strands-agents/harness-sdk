@@ -3560,3 +3560,35 @@ async def test_stream_captures_reasoning_from_an_incomplete_response_and_skips_e
     message, _ = await _stream_message(model, [incomplete], agenerator, alist)
 
     assert message["content"] == [_reasoning_block("rs_1", encrypted_content="enc")]
+
+
+def test_format_request_with_params_none():
+    model = OpenAIResponsesModel(model_id="gpt-4o", params=None)
+    messages = [{"role": "user", "content": [{"text": "hello"}]}]
+
+    request = model._format_request(messages, system_prompt="be helpful")
+
+    assert request["model"] == "gpt-4o"
+    assert request["instructions"] == "be helpful"
+    assert request["stream"] is True
+
+
+def test_format_request_after_update_config_params_none():
+    model = OpenAIResponsesModel(model_id="gpt-4o", params={"temperature": 0.5})
+    model.update_config(params=None)
+    messages = [{"role": "user", "content": [{"text": "hello"}]}]
+
+    request = model._format_request(messages)
+
+    assert request["model"] == "gpt-4o"
+    assert "temperature" not in request
+
+
+def test_format_request_with_params_none_and_cache_points():
+    model = OpenAIResponsesModel(model_id="gpt-6-sol", params=None, cache_config=CacheConfig())
+    messages = [{"role": "user", "content": [{"text": "hello"}]}]
+
+    request = model._format_request(messages, system_prompt="be helpful")
+
+    assert request["model"] == "gpt-6-sol"
+    assert request["stream"] is True
