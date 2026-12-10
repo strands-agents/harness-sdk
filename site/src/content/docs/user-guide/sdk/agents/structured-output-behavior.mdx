@@ -87,6 +87,9 @@ JSON Schema.
 Strands adds an instruction to the tool description telling the model to call the tool
 last, after any other tools it needs.
 
+If the agent already has a tool with that name, the call fails with an error before the
+model runs.
+
 ## Agent and call schemas
 
 A schema set when you create the agent applies to every call. A schema passed to a call

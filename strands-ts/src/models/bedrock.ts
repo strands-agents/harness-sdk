@@ -54,11 +54,12 @@ import { FetchHttpHandler, type FetchHttpHandlerOptions } from '@smithy/fetch-ht
 import {
   type BaseModelConfig,
   type CacheConfig,
+  type CacheSection,
   type CacheTTL,
   type CountTokensOptions,
   Model,
   type StreamOptions,
-  resolveCacheSection,
+  resolveCacheSections,
   resolveConfigMetadata,
   resolveMaxTokens,
   type ResolvedCacheSection,
@@ -119,6 +120,12 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 const MODELS_INCLUDE_STATUS = ['amazon.nova', 'anthropic.claude']
 
 /**
+ * Models that hallucinate when a tool result contains `json` content blocks; their JSON is sent as text instead.
+ * @see https://github.com/strands-agents/harness-sdk/issues/1095
+ */
+const MODELS_CONVERT_JSON_TO_TEXT = ['amazon.nova']
+
+/**
  * Models that reject any reasoning text block replayed in history
  * ("User messages cannot contain reasoning content").
  */
@@ -152,6 +159,9 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
   'prompt is too long',
   "This model's maximum context length is",
   'Input Tokens Exceeded',
+  'Too much media',
+  'too many images and documents',
+  'image inputs but this model supports at most',
 ]
 
 /**
@@ -216,6 +226,18 @@ const STOP_REASON_MAP = {
 } as const
 
 /**
+ * Tool use blocks seen in one ConverseStream response. Bedrock sometimes reports end_turn for a
+ * response that contains tool use, so the stop reason is corrected from the streamed content.
+ * Only a closed block counts: an unclosed one yields no tool use block to execute.
+ */
+interface StreamedToolUseState {
+  /** Whether a tool use block has started and not yet stopped. */
+  open: boolean
+  /** Whether any tool use block has stopped. */
+  completed: boolean
+}
+
+/**
  * Default message for redacted input.
  */
 const DEFAULT_REDACT_INPUT_MESSAGE = '[User input redacted.]'
@@ -232,8 +254,8 @@ const DEFAULT_REDACT_OUTPUT_MESSAGE = '[Assistant output redacted.]'
  * unsupported values with `ValidationException`.
  *
  * Bedrock also requires checkpoint TTLs to be **non-increasing** across
- * `toolConfig` → system → messages — setting a longer TTL on a later checkpoint than an
- * earlier one will be rejected by the service.
+ * `toolConfig` → system → messages. See {@link CacheConfig.ttl} for how the cache sections
+ * are kept in that order.
  *
  * @see https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CachePointBlock.html
  */
@@ -307,6 +329,27 @@ export interface BedrockGuardrailConfig {
  */
 function snakeToCamel(str: string): string {
   return str.replace(/_([a-z])/g, (_, letter) => letter.toUpperCase())
+}
+
+/**
+ * Drops blank or whitespace-only object keys at any depth, which Bedrock Converse rejects
+ * in toolUse input and tool-result json.
+ *
+ * @param value - JSON value to clean
+ * @returns A copy of the value without blank keys
+ */
+function stripBlankJsonKeys(value: JSONValue): JSONValue {
+  if (Array.isArray(value)) {
+    return value.map(stripBlankJsonKeys)
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => key.trim() !== '')
+        .map(([key, child]) => [key, stripBlankJsonKeys(child)])
+    )
+  }
+  return value
 }
 
 /**
@@ -630,6 +673,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       modelId: MODEL_DEFAULTS.bedrock.modelId,
       ...modelConfig,
     }
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     if (modelConfig.modelId === undefined) {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.bedrock.modelId))
@@ -784,14 +828,14 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
-   * Resolves a cache section against `cacheConfig.ttl`, dropping the TTL with a one-time warning when the model
-   * rejects one.
+   * Resolves a cache section against the whole `cacheConfig`, dropping the TTL with a one-time warning when the
+   * model rejects one.
    *
-   * @param section - The section's own setting
+   * @param section - The section to resolve
    * @returns The resolved section
    */
-  private _cacheSection(section: boolean | CacheTTL | undefined): ResolvedCacheSection {
-    const resolved = resolveCacheSection(section, this._config.cacheConfig?.ttl)
+  private _cacheSection(section: CacheSection): ResolvedCacheSection {
+    const resolved = resolveCacheSections(this._config.cacheConfig ?? {})[section]
     if (!resolved.ttl || !this._limitsCachePoints()) {
       return resolved
     }
@@ -821,7 +865,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
       return { enabled: false }
     }
-    return this._cacheSection(toolsTTL)
+    return this._cacheSection('toolsTTL')
   }
 
   /**
@@ -874,16 +918,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       return
     }
     this._dropUnsupportedSystemTTLs(system)
-    const cacheConfig = this._config.cacheConfig
-    const systemSection = this._cacheSection(cacheConfig?.systemPromptTTL)
-    let ttl = systemSection.ttl
-
-    if (ttl && typeof cacheConfig?.systemPromptTTL !== 'string') {
-      const toolsPoint = request.toolConfig?.tools?.find((tool) => 'cachePoint' in tool)
-      if (toolsPoint && 'cachePoint' in toolsPoint && toolsPoint.cachePoint?.ttl !== ttl) {
-        ttl = undefined
-      }
-    }
+    const ttl = this._cacheSection('systemPromptTTL').ttl
 
     for (const block of system) {
       if ('cachePoint' in block && block.cachePoint && !block.cachePoint.ttl) {
@@ -911,6 +946,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * ```
    */
   updateConfig(modelConfig: BedrockModelConfig): void {
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
     this._config = { ...this._config, ...modelConfig }
   }
 
@@ -1039,8 +1075,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           let lastStopReason: string | undefined
           let redactionEmitted = false
           let sawGuardrailTrace = false
+          const toolUseState: StreamedToolUseState = { open: false, completed: false }
           for await (const chunk of response.stream) {
-            const result = this._mapStreamedBedrockEventToSDKEvent(chunk, lastStopReason)
+            const result = this._mapStreamedBedrockEventToSDKEvent(chunk, toolUseState, lastStopReason)
             lastStopReason = result.stopReason
             // The guardrail trace arrives with the metadata event and is authoritative for
             // BLOCKED vs ANONYMIZED (masking) — Bedrock reports guardrail_intervened for both
@@ -1353,7 +1390,6 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       request.toolConfig = toolConfig
     }
 
-    // Runs after toolConfig so the tools checkpoint ahead of the system one is known.
     this._applySystemCacheTTL(request)
 
     // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
@@ -1470,9 +1506,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       )
     }
 
-    const messagesCache = this._shouldEnableCaching()
-      ? this._cacheSection(this._config.cacheConfig?.messagesTTL)
-      : { enabled: false }
+    const messagesCache = this._shouldEnableCaching() ? this._cacheSection('messagesTTL') : { enabled: false }
     if (messagesCache.enabled) {
       this._injectCachePoint(formattedMessages, messagesCache.ttl, dynamicTrailingBlocks, systemCachePoints)
     }
@@ -1902,6 +1936,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
+   * Determines whether `json` tool-result blocks should be sent as text.
+   *
+   * @returns True if the model id matches a model that hallucinates on `json` blocks
+   */
+  private _shouldConvertJsonToText(): boolean {
+    return MODELS_CONVERT_JSON_TO_TEXT.some((pattern) => this._config.modelId?.includes(pattern))
+  }
+
+  /**
    * Formats a content block for Bedrock API.
    *
    * @param block - SDK content block
@@ -1917,7 +1960,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           toolUse: {
             toolUseId: block.toolUseId,
             name: block.name,
-            input: block.input,
+            input: stripBlankJsonKeys(block.input),
           },
         }
 
@@ -1933,7 +1976,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             case 'textBlock':
               return [{ text: content.text }]
             case 'jsonBlock':
-              return [{ json: content.json }]
+              return [
+                this._shouldConvertJsonToText()
+                  ? { text: JSON.stringify(content.json) }
+                  : { json: stripBlankJsonKeys(content.json) },
+              ]
             case 'imageBlock':
               return [
                 {
@@ -2278,7 +2325,10 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     const stopReasonRaw = ensureDefined(event.stopReason, 'event.stopReason') as string
     events.push({
       type: 'modelMessageStopEvent',
-      stopReason: this._transformStopReason(stopReasonRaw, event),
+      stopReason: this._transformStopReason(
+        stopReasonRaw,
+        content.some((block) => 'toolUse' in block)
+      ),
     })
 
     const usage = ensureDefined(event.usage, 'output.usage')
@@ -2320,11 +2370,13 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Maps a Bedrock event to SDK streaming events.
    *
    * @param chunk - Bedrock event chunk
+   * @param toolUseState - Tool use blocks seen so far in this response, updated in place
    * @param lastStopReason - Stop reason from previous messageStop event
    * @returns Object containing events array and optional stopReason
    */
   private _mapStreamedBedrockEventToSDKEvent(
     chunk: ConverseStreamOutput,
+    toolUseState: StreamedToolUseState,
     lastStopReason?: string
   ): { events: ModelStreamEvent[]; stopReason?: string } {
     const events: ModelStreamEvent[] = []
@@ -2362,6 +2414,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             name: ensureDefined(toolUse.name, 'toolUse.name'),
             toolUseId: ensureDefined(toolUse.toolUseId, 'toolUse.toolUseId'),
           }
+          toolUseState.open = true
         }
 
         events.push(event)
@@ -2431,6 +2484,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
 
       case 'contentBlockStop': {
+        toolUseState.completed ||= toolUseState.open
+        toolUseState.open = false
         events.push({
           type: 'modelContentBlockStopEvent',
         })
@@ -2444,7 +2499,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         stopReason = stopReasonRaw
         const event: ModelStreamEvent = {
           type: 'modelMessageStopEvent',
-          stopReason: this._transformStopReason(stopReasonRaw, data),
+          stopReason: this._transformStopReason(stopReasonRaw, toolUseState.completed),
         }
 
         if (data.additionalModelResponseFields) {
@@ -2503,13 +2558,10 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Transforms a Bedrock stop reason into the SDK's format.
    *
    * @param stopReasonRaw - The raw stop reason string from Bedrock.
-   * @param event - The full event output, used to check for tool_use adjustments.
+   * @param hasToolUse - Whether the response contains a complete tool use block.
    * @returns The transformed stop reason.
    */
-  private _transformStopReason(
-    stopReasonRaw: string,
-    event?: ConverseCommandOutput | BedrockMessageStopEvent
-  ): StopReason {
+  private _transformStopReason(stopReasonRaw: string, hasToolUse = false): StopReason {
     let mappedStopReason: StopReason
 
     if (stopReasonRaw in STOP_REASON_MAP) {
@@ -2523,12 +2575,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     // Adjust for tool_use, which is sometimes incorrectly reported as end_turn
-    if (
-      mappedStopReason === 'endTurn' &&
-      event &&
-      'output' in event &&
-      event.output?.message?.content?.some((block) => 'toolUse' in block)
-    ) {
+    if (mappedStopReason === 'endTurn' && hasToolUse) {
       mappedStopReason = 'toolUse'
       logger.warn('stop_reason=<end_turn> | adjusting to tool_use due to tool use in content blocks')
     }
@@ -2963,7 +3010,7 @@ function translateBedrockError(unknownError: unknown): Error {
   const error = normalizeError(unknownError)
 
   if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
-    return new ContextWindowOverflowError(error.message)
+    return new ContextWindowOverflowError(error.message, { cause: unknownError })
   }
 
   if (isBedrockThrottlingError(unknownError)) {

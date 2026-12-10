@@ -370,7 +370,7 @@ async function runInnerCall(
       cancelSignal: signal,
       ...(parent.invocationContext && { invocationContext: parent.invocationContext }),
       interrupt: <T>(params: InterruptParams): T => {
-        if (params.response !== undefined) {
+        if (Object.hasOwn(params, 'response') && params.response !== undefined) {
           return params.response as T
         }
         throw new Error(

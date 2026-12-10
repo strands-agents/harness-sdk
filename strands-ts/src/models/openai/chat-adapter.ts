@@ -330,18 +330,24 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
       const userMessagesWithMedia: OpenAI.Chat.Completions.ChatCompletionMessageParam[] = []
 
       for (const toolResult of toolResults) {
-        const [textContent, imageParts] = splitToolResultMedia(toolResult)
+        const [textContent, mediaParts] = splitToolResultMedia(toolResult)
+        const hasImage = mediaParts.some((p) => p.type === 'image_url')
+        const hasDocument = mediaParts.some((p) => p.type === 'file')
 
-        if (imageParts.length > 0) {
+        if (mediaParts.length > 0) {
+          const kinds = [hasDocument && 'documents', hasImage && 'images'].filter(Boolean).join(' and ')
           logger.warn(
-            `tool_call_id=<${toolResult.toolUseId}> | moving images from tool result to separate user message for openai compatibility`
+            `tool_call_id=<${toolResult.toolUseId}> | moving ${kinds} from tool result to separate user message for openai compatibility`
           )
         }
 
+        const placeholders = [
+          hasImage && 'Tool successfully returned an image. The image is being provided in the following user message.',
+          hasDocument &&
+            'Tool successfully returned a document. The document is being provided in the following user message.',
+        ].filter(Boolean)
         const effectiveTextContent =
-          textContent.trim().length === 0 && imageParts.length > 0
-            ? 'Tool successfully returned an image. The image is being provided in the following user message.'
-            : textContent
+          textContent.trim().length === 0 && mediaParts.length > 0 ? placeholders.join('\n') : textContent
 
         if (!effectiveTextContent || effectiveTextContent.trim().length === 0) {
           throw new Error(
@@ -358,8 +364,8 @@ function formatChatMessages(messages: Message[]): OpenAI.Chat.Completions.ChatCo
           content: finalContent,
         })
 
-        if (imageParts.length > 0) {
-          userMessagesWithMedia.push({ role: 'user', content: imageParts })
+        if (mediaParts.length > 0) {
+          userMessagesWithMedia.push({ role: 'user', content: mediaParts })
         }
       }
 
@@ -437,7 +443,7 @@ function splitToolResultMedia(
   toolResult: ToolResultBlock
 ): [string, OpenAI.Chat.Completions.ChatCompletionContentPart[]] {
   const textParts: string[] = []
-  const imageParts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = []
+  const mediaParts: OpenAI.Chat.Completions.ChatCompletionContentPart[] = []
 
   for (const c of toolResult.content) {
     if (c.type === 'textBlock') {
@@ -456,15 +462,26 @@ function splitToolResultMedia(
       }
     } else if (c.type === 'imageBlock') {
       const formatted = formatImageContentPart(c as ImageBlock)
-      if (formatted) imageParts.push(formatted)
+      if (formatted) mediaParts.push(formatted)
+    } else if (c.type === 'documentBlock' && c.format === 'pdf' && c.source.type === 'documentSourceBytes') {
+      // Only PDF is accepted as a `file` part in the user role
+      mediaParts.push({
+        type: 'file',
+        file: {
+          file_data: `data:application/pdf;base64,${encodeBase64(c.source.bytes)}`,
+          filename: formatDocumentFilename(c as DocumentBlock),
+        },
+      })
     } else if (c.type === 'documentBlock') {
-      logger.warn('block_type=<documentBlock> | documents not supported in openai tool results, skipping')
+      logger.warn(
+        `block_type=<documentBlock>, format=<${c.format}>, source_type=<${c.source.type}> | only pdf byte documents are supported in openai tool results, skipping`
+      )
     } else if (c.type === 'videoBlock') {
       logger.warn('block_type=<videoBlock> | videos not supported in openai tool results, skipping')
     }
   }
 
-  return [textParts.join('\n'), imageParts]
+  return [textParts.join('\n'), mediaParts]
 }
 
 /**

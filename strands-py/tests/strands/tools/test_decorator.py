@@ -6,6 +6,7 @@ import dataclasses
 import warnings
 from asyncio import Queue
 from collections.abc import AsyncGenerator
+from functools import wraps
 from typing import Annotated, Any
 from unittest.mock import MagicMock
 
@@ -40,6 +41,18 @@ def identity_invoke_async():
 @pytest.fixture
 def identity_tool(request):
     return request.getfixturevalue(request.param)
+
+
+@pytest.fixture(scope="module")
+def identity_invoke_wrapped_async():
+    async def identity(a: int):
+        return a
+
+    @wraps(identity)
+    def wrapper(*args, **kwargs):
+        return identity(*args, **kwargs)
+
+    return strands.tool(wrapper)
 
 
 def test__init__invalid_name():
@@ -92,6 +105,22 @@ def test_tool_spec(identity_tool):
     assert tru_spec == exp_spec
 
 
+def test_tool_spec_excludes_var_args_and_kwargs():
+    # GH#6096: *args and **kwargs are not tool inputs and must be excluded from the schema.
+    @strands.tool
+    def lookup(query: str, *args, **kwargs):
+        """Look something up.
+
+        Args:
+            query: What to look up.
+        """
+        return query
+
+    schema = lookup.tool_spec["inputSchema"]["json"]
+    assert set(schema["properties"]) == {"query"}
+    assert schema["required"] == ["query"]
+
+
 @pytest.mark.parametrize("identity_tool", ["identity_invoke", "identity_invoke_async"], indirect=True)
 def test_tool_type(identity_tool):
     tru_type = identity_tool.tool_type
@@ -117,7 +146,9 @@ def test_get_display_properties(identity_tool):
     assert tru_properties == exp_properties
 
 
-@pytest.mark.parametrize("identity_tool", ["identity_invoke", "identity_invoke_async"], indirect=True)
+@pytest.mark.parametrize(
+    "identity_tool", ["identity_invoke", "identity_invoke_async", "identity_invoke_wrapped_async"], indirect=True
+)
 @pytest.mark.asyncio
 async def test_stream(identity_tool, alist):
     stream = identity_tool.stream({"toolUseId": "t1", "input": {"a": 2}}, {})
@@ -1732,6 +1763,70 @@ async def test_tool_async_generator():
     ]
 
     assert act_results == exp_results
+
+
+@pytest.mark.asyncio
+async def test_tool_async_function_behind_sync_decorator_is_awaited():
+    """Regression test for #4410: a sync wrapper around an async tool returns a coroutine that must be awaited."""
+    calls: list[str] = []
+
+    def sync_decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    @strands.tool
+    @sync_decorator
+    async def lookup_customer(name: str) -> str:
+        """Look up a customer.
+
+        Args:
+            name: Customer name.
+        """
+        calls.append(name)
+        return f"found {name}"
+
+    tool_use: ToolUse = {"toolUseId": "t1", "name": "lookup_customer", "input": {"name": "Acme"}}
+    with warnings.catch_warnings():
+        warnings.simplefilter("error", RuntimeWarning)
+        events = [event async for event in lookup_customer.stream(tool_use, {})]
+
+    assert calls == ["Acme"]
+    assert events == [ToolResultEvent({"toolUseId": "t1", "status": "success", "content": [{"text": "found Acme"}]})]
+
+
+@pytest.mark.asyncio
+async def test_tool_async_generator_behind_sync_decorator_is_streamed():
+    """A sync wrapper around an async generator tool returns an async generator that must be streamed."""
+
+    def sync_decorator(func):
+        @wraps(func)
+        def wrapper(*args, **kwargs):
+            return func(*args, **kwargs)
+
+        return wrapper
+
+    @strands.tool
+    @sync_decorator
+    async def stream_customer(name: str):
+        """Stream a customer lookup.
+
+        Args:
+            name: Customer name.
+        """
+        yield "working"
+        yield f"found {name}"
+
+    tool_use: ToolUse = {"toolUseId": "t1", "name": "stream_customer", "input": {"name": "Acme"}}
+    events = [event async for event in stream_customer.stream(tool_use, {})]
+
+    assert events == [
+        ToolStreamEvent(tool_use, "working"),
+        ToolStreamEvent(tool_use, "found Acme"),
+        ToolResultEvent({"toolUseId": "t1", "status": "success", "content": [{"text": "found Acme"}]}),
+    ]
 
 
 @pytest.mark.asyncio

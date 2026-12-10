@@ -219,10 +219,10 @@ export class SlidingWindowConversationManager extends ConversationManager {
    * @returns `true` if any reduction occurred, `false` otherwise.
    */
   private _reduceContext(messages: Message[], _error?: Error): boolean {
-    // Pin first N messages permanently (only on first reduction)
+    // Pin first N messages permanently; keep pinning on later reductions until the history holds N messages.
     if (this._pinFirst && !this._pinFirstApplied) {
       applyPinFirst(messages, this._pinFirst)
-      this._pinFirstApplied = true
+      this._pinFirstApplied = messages.length >= this._pinFirst
     }
 
     // Only truncate tool results when handling a context overflow error, not for window size enforcement

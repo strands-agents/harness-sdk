@@ -213,7 +213,8 @@ const loadName = async (root: string): Promise<string> => {
   return result.stdout.trim()
 }
 
-describe('workspace harness loading', () => {
+// Each test starts one or two tsx subprocesses that take 2-5 s each on a busy runner, so the 5 s default is too tight.
+describe('workspace harness loading', { timeout: 30_000 }, () => {
   it('shouldExecuteTheLocalFactoryWhenTheWorkspaceDeclaresItsLibrary', async () => {
     const root = await createFixture()
 

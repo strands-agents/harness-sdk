@@ -1,10 +1,14 @@
 # Read Tool
 
-A sandbox-routed tool that reads a file. Text files return `cat -n` style numbered lines so the model can cite `path:line`, with `offset`/`limit` paging for large files. Images (png/jpg/jpeg/gif/webp) and binary documents (pdf/doc/docx/xls/xlsx) return as media content blocks the model can view directly.
+A sandbox-routed tool that reads a file. Text files return `cat -n` style numbered lines so the model can cite
+`path:line`, with `offset`/`limit` paging for large files. Images (png/jpg/jpeg/gif/webp) and binary documents
+(pdf/doc/docx/xls/xlsx) return as media content blocks the model can view directly.
 
-The tool reads through a [Sandbox](../../sandbox/base.ts), so behaviour is identical on the host and in Docker/SSH containers. Paths must be absolute and must not contain `..` segments.
+The tool reads through a [Sandbox](../../sandbox/base.ts), so behaviour is identical on the host and in Docker/SSH
+containers. Paths must be absolute and must not contain `..` segments.
 
-Supersedes the [`fileEditor`](../file-editor/README.md) `view` command. Pairs with the companion `edit` and `write` vended tools.
+Supersedes the [`fileEditor`](../file-editor/README.md) `view` command. Pairs with the companion `edit` and `write`
+vended tools.
 
 ## Usage
 
@@ -26,7 +30,8 @@ const sandbox = new DockerSandbox({ container: 'my-container' })
 const readTool = makeRead(sandbox)
 ```
 
-Without a bound sandbox, the tool reads `context.agent.sandbox` at call time. The built-in sandboxes do not vend `read` automatically; register it yourself.
+Without a bound sandbox, the tool reads `context.agent.sandbox` at call time. The built-in sandboxes do not vend `read`
+automatically; register it yourself.
 
 For a model that rejects image and document blocks:
 
@@ -62,12 +67,17 @@ The default tool, produced by `makeRead()`.
 
 ### Return Value
 
-- **Text files**: numbered lines, `     1\tfirst line` style (`cat -n`). When the window does not cover the whole file, a trailing `[Showing lines A-B of N. Use offset/limit to read more.]` line is appended. An `offset` past the end returns `[File has N lines; offset X is past the end.]`.
+- **Text files**: numbered lines, `     1\tfirst line` style (`cat -n`). When the window does not cover the whole file,
+  a trailing `[Showing lines A-B of N. Use offset/limit to read more.]` line is appended. An `offset` past the end
+  returns `[File has N lines; offset X is past the end.]`.
 - **Images** (`media: true`): an `ImageBlock`. The format comes from the file's magic bytes, not its extension.
-- **Documents** (`media: true`): a `DocumentBlock` whose `name` is the filename sanitized to Bedrock's allowed characters.
-- **Images and documents** (`media: false`): `[Image file: <path> (<format>, <N> bytes). ...]` / `[Document file: ...]` placeholders.
+- **Documents** (`media: true`): a `DocumentBlock` whose `name` is the filename sanitized to Bedrock's allowed
+  characters.
+- **Images and documents** (`media: false`): `[Image file: <path> (<format>, <N> bytes). ...]` / `[Document file: ...]`
+  placeholders.
 
-Which path a file takes is chosen by extension. Text-representable formats (csv, html, txt, md, json, ...) stay on the numbered-lines path.
+Which path a file takes is chosen by extension. Text-representable formats (csv, html, txt, md, json, ...) stay on the
+numbered-lines path.
 
 ### Error Handling
 
@@ -75,10 +85,14 @@ The tool throws when:
 
 - `path` is not absolute (POSIX `/`, a Windows drive letter, or a UNC share) or contains a `..` segment.
 - `offset` or `limit` is not a positive integer.
-- A file with an image extension does not start with a png/jpeg/gif/webp signature, or a file with a document extension does not match its format's magic bytes (`%PDF-`, OLE2, ZIP). This guard runs even when `media` is `false`, so a mislabeled file never reaches history as a success media block.
-- The requested text window exceeds `maxBytes`, or an image/document exceeds `maxMediaBytes` (with `media: true`; with `media: false` the placeholder is returned instead).
+- A file with an image extension does not start with a png/jpeg/gif/webp signature, or a file with a document extension
+  does not match its format's magic bytes (`%PDF-`, OLE2, ZIP). This guard runs even when `media` is `false`, so a
+  mislabeled file never reaches history as a success media block.
+- The requested text window exceeds `maxBytes`, or an image/document exceeds `maxMediaBytes` (with `media: true`; with
+  `media: false` the placeholder is returned instead).
 - A text file is not valid UTF-8. A leading byte-order mark is kept as `\uFEFF` in line 1 rather than stripped.
 
 ## Security
 
-This tool reads files at arbitrary absolute paths with the full permissions of the process. Only use with trusted input and consider running in a sandboxed environment for production.
+This tool reads files at arbitrary absolute paths with the full permissions of the process. Only use with trusted input
+and consider running in a sandboxed environment for production.
