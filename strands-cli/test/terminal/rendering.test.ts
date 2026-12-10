@@ -119,6 +119,16 @@ describe('terminal output cursor', () => {
     }
   })
 
+  it('moves right away when Ink draws by clearing the screen, as it does for full frames on Windows', () => {
+    const output = ttyOutput(20, 5)
+    const write = vi.spyOn(output, 'write')
+    const { stdout } = createInkOutputs(output, output, true)
+    stdout.write('\x1b[2J\x1b[3J\x1b[Hprompt')
+    setInputCursor({ x: 4, y: 2 }, stdout)
+    expect(write).toHaveBeenLastCalledWith('\x1b[3;5H')
+    output.destroy()
+  })
+
   it('moves only while Ink has the terminal, and returns to the caret after an editor closes', async () => {
     const output = ttyOutput(20, 5)
     const write = vi.spyOn(output, 'write')

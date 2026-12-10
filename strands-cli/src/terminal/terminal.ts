@@ -18,6 +18,7 @@ const RESTORE_CURSOR = '\u001b8'
 const CURSOR_HOME = '\u001b[H'
 const HIDE_CURSOR = '\u001b[?25l'
 const SHOW_CURSOR = '\u001b[?25h'
+const ERASE_SCREEN = '\u001b[2J'
 
 export interface TerminalOutput {
   isTTY?: boolean
@@ -155,18 +156,21 @@ export function createInkOutputs(
         if (property === 'write') {
           return (chunk: unknown, ...args: unknown[]): unknown => {
             if (typeof chunk === 'string') {
+              let text = chunk
               if (stripSynchronization) {
-                chunk = chunk.replaceAll(SYNCHRONIZED_OUTPUT_START, '').replaceAll(SYNCHRONIZED_OUTPUT_END, '')
+                text = text.replaceAll(SYNCHRONIZED_OUTPUT_START, '').replaceAll(SYNCHRONIZED_OUTPUT_END, '')
               }
-              if (parkCursor && chunk && chunk !== SYNCHRONIZED_OUTPUT_START && chunk !== SYNCHRONIZED_OUTPUT_END) {
-                // Ink hides the cursor to draw, and shows it before another program such as an editor takes over.
-                drawing = chunk === HIDE_CURSOR || (drawing && chunk !== SHOW_CURSOR)
+              if (parkCursor && text && text !== SYNCHRONIZED_OUTPUT_START && text !== SYNCHRONIZED_OUTPUT_END) {
+                // Ink hides the cursor to draw, or on Windows clears the screen for each full frame,
+                // and shows the cursor before another program such as an editor takes over.
+                drawing = text === HIDE_CURSOR || text.startsWith(ERASE_SCREEN) || (drawing && text !== SHOW_CURSOR)
                 // The cursor rests on the prompt caret, where terminals draw unfinished input method text.
                 // Near the bottom row, a height shrink can briefly scroll the screen before the next repaint.
                 // Both streams must resume from the last write to their shared terminal.
-                chunk = `${cursorSaved ? RESTORE_CURSOR : ''}${chunk}${SAVE_CURSOR}${restingPosition}`
+                text = `${cursorSaved ? RESTORE_CURSOR : ''}${text}${SAVE_CURSOR}${restingPosition}`
                 cursorSaved = true
               }
+              chunk = text
             }
             return Reflect.apply(target.write, target, [chunk, ...args])
           }
