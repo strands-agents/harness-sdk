@@ -1,5 +1,6 @@
 import { describe, it, expect, beforeEach, afterEach } from 'vitest'
 import { FileStorage } from '../storage.js'
+import { StorageError } from '../../../errors.js'
 import * as fs from 'node:fs/promises'
 import * as path from 'node:path'
 import * as os from 'node:os'
@@ -162,4 +163,33 @@ describe('FileStorage', () => {
     const result = await storage2.retrieve(ref)
     expect(result.contentType).toBe('application/json')
   })
+
+  it.skipIf(process.platform === 'win32')(
+    'refuses to read or write .metadata.json through a symbolic link',
+    async () => {
+      const target = path.join(tmpDir, 'target.json')
+      await fs.writeFile(target, '{"secret":"x"}')
+      const artifactDir = path.join(tmpDir, 'artifacts')
+      await fs.mkdir(artifactDir)
+      const metadataPath = path.join(artifactDir, '.metadata.json')
+      await fs.symlink(target, metadataPath)
+
+      // First use loads (reads) the sidecar.
+      await expect(new FileStorage(artifactDir).retrieve('missing')).rejects.toThrow(StorageError)
+
+      // A link that appears after the sidecar was loaded is refused on write.
+      await fs.unlink(metadataPath)
+      const storage = new FileStorage(artifactDir)
+      await storage.store('key1', new TextEncoder().encode('a'), 'text/plain')
+      await fs.rm(metadataPath)
+      await fs.symlink(target, metadataPath)
+      await expect(storage.store('key2', new TextEncoder().encode('b'), 'text/plain')).rejects.toThrow(/symbolic link/)
+      expect(await fs.readFile(target, 'utf-8')).toBe('{"secret":"x"}')
+
+      // The instance recovers once the link is gone, and the refused entry is not persisted.
+      await fs.unlink(metadataPath)
+      await storage.store('key3', new TextEncoder().encode('c'), 'text/plain')
+      expect(await fs.readFile(metadataPath, 'utf-8')).not.toContain('key2')
+    }
+  )
 })
