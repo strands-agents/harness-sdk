@@ -228,41 +228,18 @@ export class A2AExecutor implements AgentExecutor {
    * Executes the agent in response to an A2A message.
    *
    * A message refused while its task waits in `input-required` leaves the task waiting, with the
-   * reason for the refusal, instead of rejecting.
+   * reason for the refusal, instead of rejecting. A message refused after the task stopped waiting is
+   * answered with a message, so the task keeps its result.
    *
    * @param context - The A2A request context containing the user message
    * @param eventBus - The event bus for publishing A2A artifact and status events
    */
   async execute(context: RequestContext, eventBus: ExecutionEventBus): Promise<void> {
-    try {
-      await this._executeMessage(context, eventBus)
-    } catch (error) {
-      // The request handler would turn a rejection into a terminal failed task.
-      const { task } = context
-      if (!(error instanceof A2AError) || task?.status.state !== 'input-required') {
-        throw error
-      }
-      this._publishRefusal(task, error.message, eventBus)
-    }
-  }
+    const prompt = this._readPrompt(context)
 
-  /**
-   * Converts the inbound message to a prompt and runs the agent serving its context.
-   *
-   * @param context - The A2A request context containing the user message
-   * @param eventBus - The event bus for publishing A2A artifact and status events
-   */
-  private async _executeMessage(context: RequestContext, eventBus: ExecutionEventBus): Promise<void> {
-    const { taskId, contextId, task, userMessage } = context
-
-    // The generic conversion would flatten interrupt responses into text.
-    const prompt: AgentPrompt = extractInterruptResponses(userMessage.parts) ?? partsToContentBlocks(userMessage.parts)
-    if (prompt.length === 0) {
-      throw A2AError.invalidRequest('No content blocks available')
-    }
-
-    if (task === undefined) {
+    if (context.task === undefined) {
       // Register the task with the ResultManager; without this, later events are ignored as "unknown task".
+      const { taskId, contextId } = context
       eventBus.publish({ kind: 'task', id: taskId, contextId, status: { state: 'working' } })
     }
 
@@ -273,10 +250,37 @@ export class A2AExecutor implements AgentExecutor {
     }
   }
 
+  /**
+   * Converts the inbound message to the prompt the agent is invoked with.
+   *
+   * For a message sent to an existing task, a conversion failure is returned instead of thrown: only
+   * the agent, under its lock, can say whether that task still waits.
+   *
+   * @param context - The A2A request context containing the user message
+   * @returns The prompt, or the error that refuses the message
+   * @throws A2AError when the message has no task and cannot be converted
+   */
+  private _readPrompt(context: RequestContext): AgentPrompt | A2AError {
+    try {
+      const { parts } = context.userMessage
+      // The generic conversion would flatten interrupt responses into text.
+      const prompt: AgentPrompt = extractInterruptResponses(parts) ?? partsToContentBlocks(parts)
+      if (prompt.length === 0) {
+        throw A2AError.invalidRequest('No content blocks available')
+      }
+      return prompt
+    } catch (error) {
+      if (!(error instanceof A2AError) || context.task === undefined) {
+        throw error
+      }
+      return error
+    }
+  }
+
   /** Factory mode: run against this context's dedicated agent, serialized only per context. */
   private async _runWithContextAgent(
     context: RequestContext,
-    prompt: AgentPrompt,
+    prompt: AgentPrompt | A2AError,
     eventBus: ExecutionEventBus
   ): Promise<void> {
     const { agent, lock } = this._acquireContextAgent(context.contextId)
@@ -285,20 +289,20 @@ export class A2AExecutor implements AgentExecutor {
     if (hasSessionManager(agent)) {
       await (agent as { initialize?: () => Promise<void> }).initialize?.()
     }
-    await this._streamAgent(agent, context, prompt, eventBus)
+    await this._serveMessage(agent, context, prompt, eventBus)
   }
 
   /** Single-agent mode: swap this context's snapshot on/off the shared agent under a lock. */
   private async _runWithSharedAgent(
     context: RequestContext,
-    prompt: AgentPrompt,
+    prompt: AgentPrompt | A2AError,
     eventBus: ExecutionEventBus
   ): Promise<void> {
     const agent = this._agent!
     using _release = await this._sharedAgentLock.acquire()
     this._restoreState(agent, this._snapshots.get(context.contextId) ?? this._templateSnapshot!)
     try {
-      await this._streamAgent(agent, context, prompt, eventBus)
+      await this._serveMessage(agent, context, prompt, eventBus)
     } finally {
       // Persist updated history (even on error), evict, then reset the agent for the next caller.
       this._snapshots.delete(context.contextId)
@@ -306,6 +310,35 @@ export class A2AExecutor implements AgentExecutor {
       this._evictExcessContexts()
       this._restoreState(agent, this._templateSnapshot!)
     }
+  }
+
+  /**
+   * Serves a message on an agent whose lock is held and whose state is loaded.
+   *
+   * The agent's interrupt state, read here, decides whether a refused message finds its task still
+   * waiting. The task the request handler loaded can be stale by now.
+   *
+   * @param agent - The agent serving this context
+   * @param context - The A2A request context containing the user message
+   * @param prompt - The prompt the message converts to, or the error that refuses it
+   * @param eventBus - The event bus for publishing A2A artifact and status events
+   */
+  private async _serveMessage(
+    agent: InvokableAgent,
+    context: RequestContext,
+    prompt: AgentPrompt | A2AError,
+    eventBus: ExecutionEventBus
+  ): Promise<void> {
+    try {
+      if (prompt instanceof A2AError) {
+        throw prompt
+      }
+      this._validatePrompt(agent, prompt)
+    } catch (error) {
+      this._refuse(error, agent, context, eventBus)
+      return
+    }
+    await this._streamAgent(agent, context, prompt, eventBus)
   }
 
   /** Streams one agent invocation and translates its events to A2A artifact updates. */
@@ -319,7 +352,6 @@ export class A2AExecutor implements AgentExecutor {
     const artifactId = globalThis.crypto.randomUUID()
     let isFirstChunk = true
 
-    this._validatePrompt(agent, prompt)
     this._publishWorking(context, eventBus)
 
     try {
@@ -513,6 +545,40 @@ export class A2AExecutor implements AgentExecutor {
     }
 
     this._parkTask(parts, taskId, contextId, eventBus)
+  }
+
+  /**
+   * Answers a refused message, or rethrows when it was not sent to a waiting task.
+   *
+   * The request handler would turn a rejection into a terminal failed task, so a waiting task is kept
+   * waiting instead.
+   *
+   * A task that stopped waiting while the message queued, because an earlier answer resumed it, is
+   * not published to: a status event would replace the result it holds.
+   *
+   * @param error - Why the message was refused
+   * @param agent - The agent serving this context, with its lock held
+   * @param context - The A2A request context holding the task the message was sent to
+   * @param eventBus - The event bus for publishing events
+   * @throws The error, when it is not an A2AError or the message was not sent to a waiting task
+   */
+  private _refuse(error: unknown, agent: InvokableAgent, context: RequestContext, eventBus: ExecutionEventBus): void {
+    const { task, taskId, contextId } = context
+    if (!(error instanceof A2AError) || task?.status.state !== 'input-required') {
+      throw error
+    }
+    if (interruptStateOf(agent)?.activated === true) {
+      this._publishRefusal(task, error.message, eventBus)
+      return
+    }
+    eventBus.publish({
+      kind: 'message',
+      role: 'agent',
+      messageId: globalThis.crypto.randomUUID(),
+      taskId,
+      contextId,
+      parts: [{ kind: 'text', text: `Message refused: ${error.message}` }],
+    })
   }
 
   /**

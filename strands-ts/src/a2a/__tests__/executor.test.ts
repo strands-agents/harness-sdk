@@ -1,6 +1,6 @@
 import { beforeEach, describe, expect, it, onTestFinished, vi } from 'vitest'
 import { A2AExecutor } from '../executor.js'
-import { DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server'
+import { A2AError, DefaultRequestHandler, InMemoryTaskStore } from '@a2a-js/sdk/server'
 import type { AgentExecutionEvent, ExecutionEventBus, RequestContext } from '@a2a-js/sdk/server'
 import type {
   AgentCard,
@@ -693,6 +693,33 @@ describe('A2AExecutor context isolation', () => {
       ])
     })
 
+    it('refuses a second answer sent while the first resumes the task, without parking the task again', async () => {
+      const executor = new A2AExecutor({ agentFactory: () => campaignAgent() })
+      const interruptId = await parkAndReadId(executor)
+      // The request handler loaded the task for both answers while it still waited.
+      const task: Task = { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'input-required' } }
+      const firstBus = createMockEventBus()
+      const secondBus = createMockEventBus()
+
+      await Promise.all([
+        executor.execute({ ...resumeContext(interruptId, { approved: true }), task }, firstBus),
+        executor.execute({ ...resumeContext(interruptId, { approved: false }), task }, secondBus),
+      ])
+
+      expect(firstBus.events.at(-1)).toMatchObject({ kind: 'status-update', status: { state: 'completed' } })
+      expect(secondBus.events).toStrictEqual([
+        {
+          kind: 'message',
+          role: 'agent',
+          messageId: expect.any(String),
+          taskId: 'task-1',
+          contextId: 'ctx-1',
+          parts: [{ kind: 'text', text: 'Message refused: Received interrupt responses but no interrupt is pending' }],
+        },
+      ])
+      expect(resumedWith).toStrictEqual([{ approved: true }])
+    })
+
     it('rethrows a failed run even when the task was waiting for input', async () => {
       const model = new MockMessageModel().addTurn(new Error('Agent failed'))
       const executor = new A2AExecutor({ agentFactory: () => new Agent({ model, printer: false }) })
@@ -701,6 +728,29 @@ describe('A2AExecutor context isolation', () => {
       await expect(executor.execute({ ...createRequestContext('Hello'), task }, createMockEventBus())).rejects.toThrow(
         'Agent failed'
       )
+    })
+
+    it('rethrows an A2AError raised by the run instead of refusing the message', async () => {
+      const agent: InvokableAgent = {
+        id: 'failing-agent',
+        name: 'Failing Agent',
+        invoke: vi.fn(),
+        // eslint-disable-next-line require-yield
+        async *stream() {
+          throw A2AError.invalidParams('Bad tool input')
+        },
+      }
+      const executor = new A2AExecutor({ agentFactory: () => agent })
+      const task: Task = { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'input-required' } }
+      const eventBus = createMockEventBus()
+
+      await expect(executor.execute({ ...createRequestContext('Hello'), task }, eventBus)).rejects.toThrow(
+        'Bad tool input'
+      )
+
+      expect(eventBus.events).toStrictEqual([
+        { kind: 'status-update', taskId: 'task-1', contextId: 'ctx-1', status: { state: 'working' }, final: false },
+      ])
     })
 
     it('refuses a null response', async () => {
@@ -891,9 +941,13 @@ describe('A2AExecutor context isolation', () => {
         )
         const parked = await park(handler)
 
-        await handler.sendMessage({
+        const stream = handler.sendMessageStream({
           message: userMessage('msg-2', [answer(advertisedId(parked), { approved: true })], parked.id),
         })
+        expect((await stream.next()).value).toMatchObject({ kind: 'status-update', status: { state: 'working' } })
+        for await (const _event of stream) {
+          // Drain the stream so the run has finished when the store is read.
+        }
 
         const stored = await taskStore.load(parked.id)
         expect(stored?.status).toStrictEqual({ state: 'completed' })
