@@ -9,20 +9,21 @@ use crate::testing::{MockModel, MockTurn};
 use crate::tools::Tool;
 use crate::types::ReasoningBlock;
 use crate::vended_tools::test_support::{
-    RecordedRequest, Reply, TestServer, agent, direct_client, error_text, ok_text, run_with_signal, text,
+    RecordedRequest, Reply, TestServer, agent, error_text, ok_text, run_with_signal, text,
 };
+
+/// The client configuration of `make_web_fetch`, without proxy settings, so test requests reach
+/// the local server.
+fn direct() -> reqwest::ClientBuilder {
+    client_builder().no_proxy()
+}
 
 fn markdown_tool(options: MakeWebFetchOptions) -> FunctionTool {
     let options = MakeWebFetchOptions {
         mode: Some(WebFetchMode::Markdown),
         ..options
     };
-    make_web_fetch_with(
-        options,
-        LazyClient::with(direct_client()),
-        address_guard::system_lookup(),
-    )
-    .unwrap()
+    make_web_fetch_with(options, direct, address_guard::system_lookup()).unwrap()
 }
 
 fn agentic_tool(model: Option<MockModel>, options: MakeWebFetchOptions) -> FunctionTool {
@@ -30,12 +31,7 @@ fn agentic_tool(model: Option<MockModel>, options: MakeWebFetchOptions) -> Funct
         model: model.map(|model| Arc::new(model) as Arc<dyn Model>),
         ..options
     };
-    make_web_fetch_with(
-        options,
-        LazyClient::with(direct_client()),
-        address_guard::system_lookup(),
-    )
-    .unwrap()
+    make_web_fetch_with(options, direct, address_guard::system_lookup()).unwrap()
 }
 
 type Hosts = &'static [(&'static str, &'static [&'static str])];
@@ -44,23 +40,24 @@ const PUBLIC: &[&str] = &["93.184.216.34"];
 const INTERNAL: &[&str] = &["10.0.0.5"];
 
 /// A markdown tool that refuses private addresses. `hosts` is what the check resolves; the
-/// client connects each of those hosts to `server`, and returns redirects as `make_web_fetch`'s
-/// client does.
+/// client connects each of those hosts to `server`. Its configuration follows redirects, as
+/// `make_web_fetch`'s does.
 fn guarded_tool(server: &TestServer, hosts: Hosts) -> FunctionTool {
     guarded_tool_with(server, hosts, address_guard::table(hosts))
 }
 
 fn guarded_tool_with(server: &TestServer, hosts: Hosts, lookup: Lookup) -> FunctionTool {
     let address: std::net::SocketAddr = server.url.trim_start_matches("http://").parse().unwrap();
-    let mut client = crate::vended_tools::http_request::manual_redirect_client_builder().no_proxy();
-    for (host, _) in hosts {
-        client = client.resolve(host, address);
-    }
+    let client = move || {
+        hosts
+            .iter()
+            .fold(direct(), |client, (host, _)| client.resolve(host, address))
+    };
     let options = MakeWebFetchOptions::builder()
         .mode(WebFetchMode::Markdown)
         .allow_private_addresses(false)
         .build();
-    make_web_fetch_with(options, LazyClient::with(client.build().unwrap()), lookup).unwrap()
+    make_web_fetch_with(options, client, lookup).unwrap()
 }
 
 /// `url` of `server` with `host` in place of the loopback address.
@@ -637,6 +634,214 @@ async fn stops_after_too_many_redirects() {
     assert_eq!(server.requests().len(), 21);
 }
 
+/// Hosts of the tests whose redirect names a URL with the credentials `alice:hunter2`.
+const HOP_HOSTS: Hosts = &[("public.example", PUBLIC), ("internal.example", INTERNAL)];
+
+/// The error of a guarded fetch of `/start` on `public.example`, and the URL fetched. `/start`
+/// redirects to `location`, in which `{port}` stands for the port of the server; `then` answers
+/// every other request.
+async fn error_after_redirect_to(location: &'static str, then: fn(&RecordedRequest) -> Reply) -> (String, String) {
+    let server = TestServer::start(move |request| {
+        let host = request.header("host").unwrap_or_default();
+        let port = host.rsplit(':').next().unwrap_or_default();
+        match request.path.as_str() {
+            "/start" => redirect("302 Found", location.replace("{port}", port)),
+            _ => then(request),
+        }
+    })
+    .await;
+    let tool = guarded_tool(&server, HOP_HOSTS);
+    let url = url_at(&server, "public.example", "/start");
+    let message = error_text(&tool, json!({"url": url}), &agent()).await;
+    assert!(!message.contains("alice") && !message.contains("hunter2"), "{message}");
+    (
+        message.replace(port(&server), "{port}"),
+        url.replace(port(&server), "{port}"),
+    )
+}
+
+fn page(_: &RecordedRequest) -> Reply {
+    Reply::ok("text/plain", "page")
+}
+
+#[tokio::test]
+async fn leaves_the_credentials_of_a_redirect_out_of_the_refusal_message() {
+    let (message, _) = error_after_redirect_to("http://alice:hunter2@internal.example:{port}/next", page).await;
+    assert!(
+        message.starts_with("url=<http://internal.example:{port}/next> | fetch refused: "),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn leaves_the_credentials_of_a_redirect_out_of_the_message_for_a_host_that_cannot_be_resolved() {
+    let (message, _) = error_after_redirect_to("http://alice:hunter2@unknown.example:{port}/next", page).await;
+    assert_eq!(
+        message,
+        "url=<http://unknown.example:{port}/next> | fetch failed: could not check the host address \
+         (allowPrivateAddresses: false): no such host"
+    );
+}
+
+#[tokio::test]
+async fn leaves_the_credentials_of_a_redirect_out_of_the_message_for_a_non_http_scheme() {
+    let (message, _) = error_after_redirect_to("ftp://alice:hunter2@public.example/file", page).await;
+    assert_eq!(
+        message,
+        "url=<ftp://public.example/file> | fetch failed: only http and https URLs are supported"
+    );
+}
+
+#[tokio::test]
+async fn leaves_the_credentials_of_a_redirect_out_of_the_message_for_a_request_that_fails() {
+    // Nothing listens on port 1 of the address the client connects `public.example` to.
+    let (message, _) = error_after_redirect_to("http://alice:hunter2@public.example:1/next", page).await;
+    assert!(
+        message.starts_with("url=<http://public.example:1/next> | fetch failed: "),
+        "{message}"
+    );
+}
+
+#[tokio::test]
+async fn leaves_the_credentials_of_a_redirect_out_of_the_message_for_an_invalid_location() {
+    let (message, _) = error_after_redirect_to("http://alice:hunter2@public.example:{port}/next", |_| {
+        redirect("302 Found", "http://[")
+    })
+    .await;
+    assert_eq!(
+        message,
+        "url=<http://public.example:{port}/next> | fetch failed: invalid redirect location"
+    );
+}
+
+#[tokio::test]
+async fn leaves_the_credentials_of_a_redirect_out_of_the_message_for_an_error_status() {
+    let (message, url) = error_after_redirect_to("http://alice:hunter2@public.example:{port}/next", |_| {
+        Reply::status("404 Not Found", "text/plain", "missing")
+    })
+    .await;
+    assert_eq!(message, format!("HTTP 404 Not Found: GET {url}"));
+}
+
+#[tokio::test]
+async fn leaves_the_credentials_of_a_redirect_out_of_the_message_for_too_many_redirects() {
+    let (message, url) = error_after_redirect_to("http://alice:hunter2@public.example:{port}/again", |_| {
+        redirect("302 Found", "/again")
+    })
+    .await;
+    assert_eq!(message, format!("url=<{url}> | fetch failed: too many redirects"));
+}
+
+/// The `authorization` header of each request of a fetch of `url` that `/start` answers with a
+/// redirect to `location`, in which `{port}` stands for the port of the server.
+async fn authorization_of_each_request(
+    allow_private_addresses: bool,
+    url: &'static str,
+    location: &'static str,
+) -> Vec<(String, Option<String>)> {
+    let server = TestServer::start(move |request| {
+        let host = request.header("host").unwrap_or_default();
+        let port = host.rsplit(':').next().unwrap_or_default();
+        match request.path.as_str() {
+            "/start" => redirect("302 Found", location.replace("{port}", port)),
+            _ => Reply::ok("text/plain", "page"),
+        }
+    })
+    .await;
+    let address: std::net::SocketAddr = server.url.trim_start_matches("http://").parse().unwrap();
+    let hosts: Hosts = &[("public.example", PUBLIC), ("other.example", PUBLIC)];
+    let client = move || {
+        hosts
+            .iter()
+            .fold(direct(), |client, (host, _)| client.resolve(host, address))
+    };
+    let options = MakeWebFetchOptions::builder()
+        .mode(WebFetchMode::Markdown)
+        .allow_private_addresses(allow_private_addresses)
+        .build();
+    let tool = make_web_fetch_with(options, client, address_guard::table(hosts)).unwrap();
+    let url = url.replace("{port}", port(&server));
+    assert_eq!(ok_text(&tool, json!({"url": url}), &agent()).await, "page");
+    server
+        .requests()
+        .into_iter()
+        .map(|request| {
+            let authorization = request.header("authorization").map(str::to_owned);
+            (request.path, authorization)
+        })
+        .collect()
+}
+
+#[tokio::test]
+async fn sends_the_credentials_the_client_would_send_when_it_follows_redirects_itself() {
+    let basic = |credentials: &str| {
+        use base64::Engine as _;
+        let encoded = base64::engine::general_purpose::STANDARD.encode(credentials);
+        Some(format!("Basic {encoded}"))
+    };
+    let cases = [
+        // A `Location` supplies no credentials.
+        (
+            "http://public.example:{port}/start",
+            "http://alice:hunter2@public.example:{port}/next",
+            [None, None],
+        ),
+        // Those of the URL stay with its origin.
+        (
+            "http://bob:pw@public.example:{port}/start",
+            "/next",
+            [basic("bob:pw"), basic("bob:pw")],
+        ),
+        (
+            "http://bob:pw@public.example:{port}/start",
+            "http://other.example:{port}/next",
+            [basic("bob:pw"), None],
+        ),
+    ];
+    for (url, location, [start, next]) in cases {
+        let expected = [("/start".to_owned(), start), ("/next".to_owned(), next)];
+        for allow_private_addresses in [true, false] {
+            let sent = authorization_of_each_request(allow_private_addresses, url, location).await;
+            assert_eq!(sent, expected, "{url} -> {location}, {allow_private_addresses}");
+        }
+    }
+}
+
+#[tokio::test]
+async fn checks_each_redirect_when_the_client_configuration_follows_redirects() {
+    let server = TestServer::start(|request| {
+        let host = request.header("host").unwrap_or_default();
+        let port = host.rsplit(':').next().unwrap_or_default();
+        match request.path.as_str() {
+            "/redirect" => redirect("302 Found", format!("http://127.0.0.1:{port}/secret")),
+            _ => Reply::ok("text/plain", "secret"),
+        }
+    })
+    .await;
+    let address: std::net::SocketAddr = server.url.trim_start_matches("http://").parse().unwrap();
+    let following = move || {
+        direct()
+            .redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
+            .resolve("public.example", address)
+    };
+    let options = MakeWebFetchOptions::builder()
+        .mode(WebFetchMode::Markdown)
+        .allow_private_addresses(false)
+        .build();
+    let tool = make_web_fetch_with(options, following, address_guard::table(&[("public.example", PUBLIC)])).unwrap();
+    let message = error_text(
+        &tool,
+        json!({"url": url_at(&server, "public.example", "/redirect")}),
+        &agent(),
+    )
+    .await;
+    assert!(
+        message.starts_with(&format!("url=<{}/secret> | fetch refused: ", server.url)),
+        "{message}"
+    );
+    assert_eq!(paths(&server), ["/redirect"]);
+}
+
 #[tokio::test]
 async fn cancels_while_the_host_is_still_being_checked() {
     let server = serve("text/plain", b"page").await;
@@ -672,7 +877,7 @@ async fn skips_the_check_and_follows_redirects_when_private_addresses_are_allowe
             ..MakeWebFetchOptions::default()
         };
         // A check would fail: the lookup knows no host.
-        let tool = make_web_fetch_with(options, LazyClient::with(direct_client()), address_guard::table(&[])).unwrap();
+        let tool = make_web_fetch_with(options, direct, address_guard::table(&[])).unwrap();
         let url = format!("{}/redirect", server.url.replace("127.0.0.1", "localhost"));
         let result = ok_text(&tool, json!({"url": url}), &agent()).await;
         assert_eq!(result, "secret", "{allow:?}");

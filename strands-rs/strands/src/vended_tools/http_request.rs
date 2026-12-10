@@ -54,33 +54,24 @@ pub(crate) fn client_builder() -> reqwest::ClientBuilder {
     reqwest::Client::builder().redirect(reqwest::redirect::Policy::limited(MAX_REDIRECTS))
 }
 
-/// The client configuration for a caller that follows redirects itself: [`client_builder`] with
-/// every redirect response returned.
-pub(crate) fn manual_redirect_client_builder() -> reqwest::ClientBuilder {
-    client_builder().redirect(reqwest::redirect::Policy::none())
-}
-
 /// A lazily built HTTP client; the tool fails at call time when it cannot be built.
 pub(crate) struct LazyClient {
     client: OnceLock<reqwest::Client>,
-    builder: fn() -> reqwest::ClientBuilder,
+    builder: Box<dyn Fn() -> reqwest::ClientBuilder + Send + Sync>,
 }
 
 impl Default for LazyClient {
     fn default() -> Self {
-        Self {
-            client: OnceLock::new(),
-            builder: client_builder,
-        }
+        Self::new(client_builder)
     }
 }
 
 impl LazyClient {
-    /// A client built from [`manual_redirect_client_builder`].
-    pub(crate) fn manual_redirects() -> Self {
+    /// A client built from `builder` on first use.
+    pub(crate) fn new(builder: impl Fn() -> reqwest::ClientBuilder + Send + Sync + 'static) -> Self {
         Self {
             client: OnceLock::new(),
-            builder: manual_redirect_client_builder,
+            builder: Box::new(builder),
         }
     }
 
@@ -88,7 +79,7 @@ impl LazyClient {
     pub(crate) fn with(client: reqwest::Client) -> Self {
         Self {
             client: OnceLock::from(client),
-            builder: client_builder,
+            builder: Box::new(client_builder),
         }
     }
 

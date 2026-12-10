@@ -10,7 +10,7 @@ use regex::Regex;
 use serde_json::json;
 
 use self::address_guard::Lookup;
-use super::http_request::{LazyClient, MAX_REDIRECTS};
+use super::http_request::{LazyClient, MAX_REDIRECTS, client_builder};
 use super::input::InputReader;
 use crate::agent::{Agent, InvocationContext, InvokeOptions};
 use crate::cancel::CancelSignal;
@@ -179,19 +179,14 @@ pub fn web_fetch() -> FunctionTool {
 ///
 /// When `max_bytes` or `max_content_chars` is 0.
 pub fn make_web_fetch(options: MakeWebFetchOptions) -> Result<FunctionTool> {
-    // The check follows redirects itself, one checked hop at a time.
-    let client = if options.allow_private_addresses.unwrap_or(true) {
-        LazyClient::default()
-    } else {
-        LazyClient::manual_redirects()
-    };
-    make_web_fetch_with(options, client, address_guard::system_lookup())
+    make_web_fetch_with(options, client_builder, address_guard::system_lookup())
 }
 
-/// `client` must not follow redirects when `options` refuses private addresses.
+/// [`make_web_fetch`] with the configuration of its HTTP client and the resolver of the address
+/// check.
 pub(crate) fn make_web_fetch_with(
     options: MakeWebFetchOptions,
-    client: LazyClient,
+    client: impl Fn() -> reqwest::ClientBuilder + Send + Sync + 'static,
     lookup: Lookup,
 ) -> Result<FunctionTool> {
     let mode = options.mode.unwrap_or_default();
@@ -211,13 +206,21 @@ pub(crate) fn make_web_fetch_with(
         .to_owned()
     });
     let name = options.name.unwrap_or_else(|| "web_fetch".to_owned());
+    let guard = (!options.allow_private_addresses.unwrap_or(true)).then_some(lookup);
+    let client = if guard.is_some() {
+        // The check follows redirects itself, one checked hop at a time, so whatever `client`
+        // configures, the client returns every redirect response.
+        LazyClient::new(move || client().redirect(reqwest::redirect::Policy::none()))
+    } else {
+        LazyClient::new(client)
+    };
     let settings = Settings {
         mode,
         max_bytes,
         max_content_chars,
         model: options.model,
         client,
-        guard: (!options.allow_private_addresses.unwrap_or(true)).then_some(lookup),
+        guard,
     };
     Ok(build(name, description, settings))
 }
@@ -354,20 +357,24 @@ async fn send(settings: &Settings, url: &str) -> std::result::Result<reqwest::Re
     let Some(lookup) = &settings.guard else {
         return get(&settings.client, target, url).await;
     };
-    let mut shown = url.to_owned();
     for _ in 0..=MAX_REDIRECTS {
-        check_public(&target, lookup).await?;
+        // Every message of a hop names its URL through `redacted`.
+        let shown = redacted(&target);
+        check_public(&target, &shown, lookup).await?;
         let response = get(&settings.client, target.clone(), &shown).await?;
         let Some(location) = redirect_location(&response) else {
             return Ok(response);
         };
-        let Ok(next) = target.join(&location) else {
+        let Ok(mut next) = target.join(&location) else {
             return Err(ToolError::msg(format!(
                 "url=<{shown}> | fetch failed: invalid redirect location"
             )));
         };
-        shown = next.to_string();
-        target = parse_http_url(&shown)?;
+        if !is_http(&next) {
+            return Err(unsupported_scheme(&redacted(&next)));
+        }
+        carry_credentials(&target, &mut next);
+        target = next;
     }
     Err(ToolError::msg(format!(
         "url=<{url}> | fetch failed: too many redirects"
@@ -378,12 +385,44 @@ fn parse_http_url(url: &str) -> std::result::Result<reqwest::Url, ToolError> {
     let Ok(parsed) = reqwest::Url::parse(url) else {
         return Err(ToolError::msg(format!("url=<{url}> | fetch failed: invalid URL")));
     };
-    if !matches!(parsed.scheme(), "http" | "https") {
-        return Err(ToolError::msg(format!(
-            "url=<{url}> | fetch failed: only http and https URLs are supported"
-        )));
+    if !is_http(&parsed) {
+        return Err(unsupported_scheme(url));
     }
     Ok(parsed)
+}
+
+fn is_http(url: &reqwest::Url) -> bool {
+    matches!(url.scheme(), "http" | "https")
+}
+
+fn unsupported_scheme(url: &str) -> ToolError {
+    ToolError::msg(format!(
+        "url=<{url}> | fetch failed: only http and https URLs are supported"
+    ))
+}
+
+/// Gives `next`, the target of a redirect from `from`, the credentials of `from` when both have
+/// the same origin, and none otherwise. As when the client follows redirects itself, a `Location`
+/// supplies no credentials, and those of the caller's URL stay with its origin.
+fn carry_credentials(from: &reqwest::Url, next: &mut reqwest::Url) {
+    let (username, password) = if next.origin() == from.origin() {
+        (from.username(), from.password())
+    } else {
+        ("", None)
+    };
+    // Neither fails for an http or https URL.
+    next.set_username(username).ok();
+    next.set_password(password).ok();
+}
+
+/// `url` without its user name and password, for error messages. The `Location` of a redirect
+/// can carry credentials, and an error message reaches the model.
+fn redacted(url: &reqwest::Url) -> String {
+    let mut shown = url.clone();
+    // Both fail only for a URL that cannot hold credentials.
+    shown.set_username("").ok();
+    shown.set_password(None).ok();
+    shown.into()
 }
 
 async fn get(
@@ -410,12 +449,9 @@ fn redirect_location(response: &reqwest::Response) -> Option<String> {
     Some(String::from_utf8_lossy(location.as_bytes()).into_owned())
 }
 
-/// Fails unless the host of `url` resolves to public addresses only.
-async fn check_public(url: &reqwest::Url, lookup: &Lookup) -> std::result::Result<(), ToolError> {
-    // Credentials in the URL, such as those of a redirect location, stay out of error messages.
-    let mut shown = url.clone();
-    shown.set_username("").ok();
-    shown.set_password(None).ok();
+/// Fails unless the host of `url` resolves to public addresses only. `shown` names `url` in the
+/// error.
+async fn check_public(url: &reqwest::Url, shown: &str, lookup: &Lookup) -> std::result::Result<(), ToolError> {
     match address_guard::is_public_host(url.host_str().unwrap_or_default(), lookup).await {
         Ok(true) => Ok(()),
         Ok(false) => Err(ToolError::msg(format!(
