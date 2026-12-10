@@ -24,8 +24,8 @@ export interface SystemOneRequestConfig {
 /** @internal */
 export interface SystemOneProviderConfig extends SystemOneRequestConfig {
   endpoint: string
-  apiKey: string
-  modelId: string
+  /** Sent as a bearer token. Omit when the injected `fetch` authenticates the request. */
+  apiKey?: string
   fetch: typeof globalThis.fetch
 }
 
@@ -70,7 +70,8 @@ export function resolveSystemOneProviderConfig(
     )
   }
 
-  const modelId = options.modelId?.trim() || defaults.modelId
+  const modelId = (options.modelId ?? defaults.modelId).trim()
+  if (!modelId) throw new Error(`${defaults.className} modelId must be a non-empty string`)
   const defaultMinConfidence = resolveDefaultMinConfidence(
     options.defaultMinConfidence ?? defaults.defaultMinConfidence,
     defaults.className
@@ -230,7 +231,7 @@ async function sendHttp(config: SystemOneProviderConfig, body: string, cancelSig
     response = await config.fetch(config.endpoint, {
       method: 'POST',
       headers: {
-        Authorization: `Bearer ${config.apiKey}`,
+        ...(config.apiKey !== undefined && { Authorization: `Bearer ${config.apiKey}` }),
         'Content-Type': 'application/json',
       },
       body,
@@ -272,7 +273,7 @@ function translateHttpError(providerName: string, status: number, body: unknown)
 function errorDetail(body: unknown): string | undefined {
   if (typeof body === 'string') return body
   if (!isRecord(body)) return undefined
-  for (const field of ['error', 'message', 'detail']) {
+  for (const field of ['error', 'message', 'Message', 'detail']) {
     const value = body[field]
     if (typeof value === 'string') return value
     if (isRecord(value)) {

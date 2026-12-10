@@ -4,6 +4,7 @@
 import { tagToMeta, getPackageUrl, isMonorepoTag, streamKey } from './tag-meta'
 import { parseNewContributors } from './parse-release-body'
 import { renderMarkdown, mergePreserving } from './render-markdown'
+import { DATA_SUBDIR } from './paths'
 import type { Release, Enrichment, ParsedEntry, RenderedEntry, ReleaseFile } from './types'
 
 export interface BuildDeps {
@@ -17,10 +18,14 @@ function fileNameFor(sdk: string, language: string | undefined, version: string)
   return language ? `${sdk}/${language}-v${version}.md` : `${sdk}/v${version}.md`
 }
 
-/** Repo-relative path of a release's changelog file, or null if the tag is out of scope. */
+/**
+ * Path of a release's changelog file relative to a changelog root
+ * (`site/src/content` on main, or a `data/changelog` checkout), or null if the
+ * tag is out of scope.
+ */
 export function releaseFilePath(repo: string, tag: string): string | null {
   const meta = tagToMeta(repo, tag)
-  return meta ? `site/src/content/changelog/${fileNameFor(meta.sdk, meta.language, meta.version)}` : null
+  return meta ? `${DATA_SUBDIR}/${fileNameFor(meta.sdk, meta.language, meta.version)}` : null
 }
 
 export async function buildReleaseFile(

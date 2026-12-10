@@ -3,12 +3,17 @@ import { defineConfig } from 'astro/config'
 import { unified } from '@astrojs/markdown-remark'
 import starlight from '@astrojs/starlight'
 import path from 'node:path'
+import starlightImageZoom from 'starlight-image-zoom'
 import remarkMkdocsSnippets from './src/plugins/remark-mkdocs-snippets.ts'
 import sdkSetupPlugin from './src/plugins/vite-plugin-sdk-setup.ts'
 import remarkReadingTime from './src/plugins/remark-reading-time.ts'
 import watchNavigationPlugin from './src/plugins/vite-plugin-watch-navigation.ts'
 import legacyRedirectPages from './src/plugins/legacy-redirect-pages.ts'
+import previewIndexing from './src/plugins/preview-indexing.ts'
 import legacyRoutes from './src/config/legacy-routes.json'
+import { CODE_THEMES } from './src/config/code-themes.ts'
+import { isPrPreviewBase, PRODUCTION_ORIGIN } from './src/config/deployment.ts'
+import { DOGWOOD_GRAMMAR } from './src/config/dogwood-grammar.ts'
 
 import { loadSidebarFromConfig } from "./src/sidebar.ts"
 import { buildPublishedRedirects } from "./src/util/redirect.static.ts"
@@ -26,8 +31,7 @@ const sidebar = loadSidebarFromConfig(
 )
 
 const base = process.env.ASTRO_BASE_PATH || '/'
-// Absolute URLs (canonical, og:image) use this origin, so a preview build points them at its own host.
-const site = (process.env.SITE_DOMAIN || 'https://strandsagents.com').replace(/\/$/, '')
+const site = (process.env.SITE_DOMAIN || PRODUCTION_ORIGIN).replace(/\/$/, '')
 
 // Register published legacy URLs as static routes, then replace internal
 // redirect stubs with the target page HTML after the build.
@@ -55,7 +59,8 @@ export default defineConfig({
     // so Starlight detects it and skips its own sitemap integration
     sitemapWithLastmod({ contentDir: 'src/content', sourceRoot: 'src' }),
     astroExpressiveCode({
-      themes: ['github-light', 'github-dark'],
+      themes: Object.values(CODE_THEMES),
+      shiki: { langs: [DOGWOOD_GRAMMAR] },
       // Follow Starlight's data-theme attribute instead of the browser's prefers-color-scheme
       themeCssSelector: (theme) => `[data-theme='${theme.type}']`,
       styleOverrides: {
@@ -67,6 +72,9 @@ export default defineConfig({
     }),
     mdx(),
     starlight({
+      // Click-to-zoom for Markdown images. The site overrides MarkdownContent, so
+      // overrides/MarkdownContent.astro renders the plugin's <ImageZoom /> itself.
+      plugins: [starlightImageZoom()],
       social: [],
       head: [
         { tag: 'meta', attrs: { property: 'og:image', content: `${site}/og-image.png` } },
@@ -74,8 +82,8 @@ export default defineConfig({
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
         { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Strands Agents — the open source toolkit for production agents' } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: `${site}/og-image.png` } },
-        // Keep preview hosts out of search, since their canonical URLs point at themselves.
-        ...(site === 'https://strandsagents.com'
+        // Keep non-production hosts out of search.
+        ...(site === PRODUCTION_ORIGIN
           ? []
           : [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex, nofollow' } }]),
       ],
@@ -109,6 +117,7 @@ export default defineConfig({
         baseUrl: 'https://github.com/strands-agents/harness-sdk/edit/main/site/',
       },
       components: {
+        EditLink: './src/components/overrides/EditLink.astro',
         Footer: './src/components/overrides/Footer.astro',
         Head: './src/components/overrides/Head.astro',
         Header: './src/components/Header.astro',
@@ -125,6 +134,9 @@ export default defineConfig({
       cacheExternalLinks: false,      // Optional: cache verified external links to disk (default: true)
       throwError: true,               // Optional: fail the build if broken links are found (default: false)
       linkCheckerDir: '.link-checker', // Optional: directory for cache and log files (default: '.link-checker')
+      // rustdoc owns and validates links within its generated HTML. Site-authored
+      // links into this tree are checked by scripts/rust-api-links.ts.
+      exclude: ['docs/api/rust/reference/**/*.html'],
     }),
    AutoImport({
       imports: [
@@ -152,5 +164,7 @@ export default defineConfig({
       }
     }),
     legacyRedirectPages(redirects, base),
+    // Include the final legacy redirects and raw HTML copied from public/.
+    ...(isPrPreviewBase(base) ? [previewIndexing(base, site)] : []),
   ],
 })

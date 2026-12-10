@@ -852,7 +852,7 @@ class TestServerSideSummary:
             Message(role="assistant", content=[summary]),
             Message(role="user", content=[ContentBlock(text="recent")]),
         ]
-        # A stash ref is keyed by tracking id, so without one the summary's blocks take another message's refs.
+        # An archive ref is keyed by tracking id, so without one the summary's blocks take another message's refs.
         assert messages[1]["tracking_id"] not in (None, "", messages[0].get("tracking_id"))
 
     @pytest.mark.asyncio
@@ -1338,7 +1338,9 @@ class TestSummarizingMessageRuns:
 
         texts = _texts(messages)
         assert texts[:5] == [["task"], ["a1"], ["u2"], ["a3"], ["u4"]]
-        assert format_summarized(REMOVED_MESSAGES, 2, "late run") in texts[5]
+        # u6 opens the current turn, so the late run is a5 alone.
+        assert format_summarized(REMOVED_MESSAGES, 1, "late run") in texts[5]
+        assert texts[6:] == [["u6"], ["a7"]]
 
 
 class TestABlockThresholdOnTheMessageTarget:

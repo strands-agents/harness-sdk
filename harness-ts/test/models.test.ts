@@ -226,6 +226,25 @@ describe('resolveModel', () => {
     )
   })
 
+  it('uses the Nova 2 Bedrock reasoning config', async () => {
+    // https://github.com/strands-agents/harness-sdk/issues/4852
+    const model = await resolve('bedrock/global.amazon.nova-2-lite-v1:0', 'medium')
+    expect(model.getConfig().additionalRequestFields).toEqual({
+      reasoningConfig: { type: 'enabled', maxReasoningEffort: 'medium' },
+    })
+    expect(supportsThinking('bedrock/amazon.nova-2-lite-v1:0')).toBe(true)
+    const off = await resolve('bedrock/amazon.nova-2-lite-v1:0', 'off')
+    expect(off.getConfig().additionalRequestFields).toBeUndefined()
+    await expect(resolve('bedrock/amazon.nova-2-lite-v1:0', 'max')).rejects.toThrow(
+      'not supported by Bedrock model amazon.nova-2-lite-v1:0'
+    )
+  })
+
+  it('keeps Nova 1 on Bedrock without thinking levels', async () => {
+    expect(supportsThinking('bedrock/amazon.nova-pro-v1:0')).toBe(false)
+    await expect(resolve('bedrock/amazon.nova-pro-v1:0', 'high')).rejects.toThrow('not supported by Bedrock model')
+  })
+
   it.each(['openai.gpt-6-astra', 'global.openai.gpt-6-astra', 'us.openai.gpt-6-astra', 'us.openai.gpt-6.1-sol'])(
     'resolves Astra and 6.1 Sol effort without none for %s',
     async (modelId) => {
@@ -313,6 +332,28 @@ describe('resolveModel', () => {
     )
   })
 
+  it.each(['low', 'medium', 'high', 'xhigh', 'max'] as const)(
+    'sends Ergo effort %s as reasoning.effort on Bedrock',
+    async (level) => {
+      const model = await resolve('bedrock/us.amazon.ergo-1.0', level)
+      expect(model.getConfig().additionalRequestFields).toEqual({ reasoning: { effort: level } })
+    }
+  )
+
+  it.each(['amazon.ergo-1.0', 'us.amazon.ergo-1.0', 'global.amazon.ergo-1.0'])(
+    'runs %s at medium by default and sends no reasoning field when off',
+    async (modelId) => {
+      expect(supportsThinking(`bedrock/${modelId}`)).toBe(true)
+      expect((await resolve(`bedrock/${modelId}`)).getConfig().additionalRequestFields).toEqual({
+        reasoning: { effort: 'medium' },
+      })
+      expect((await resolve(`bedrock/${modelId}`, 'off')).getConfig().additionalRequestFields).toBeUndefined()
+      await expect(resolve(`bedrock/${modelId}`, 'minimal')).rejects.toThrow(
+        `not supported by Bedrock model ${modelId}`
+      )
+    }
+  )
+
   it('does not attach Claude thinking fields to an unknown Bedrock family', async () => {
     const model = await resolve('bedrock/amazon.nova-pro-v1:0')
     expect(model.getConfig().additionalRequestFields).toBeUndefined()
@@ -350,6 +391,11 @@ describe('resolveModel', () => {
 
   it.each([
     ['google/gemini-4-argon', 'minimal', 'Supported levels: low, medium, high'],
+    ['google/gemini-4-argon', 'xhigh', 'Supported levels: low, medium, high'],
+    ['google/gemini-4-neon', 'xhigh', 'xhigh'],
+    ['google/gemini-4-neon', 'minimal', 'Supported levels: low, medium, high, xhigh'],
+    ['google/gemini-4-hydrogen', 'xhigh', 'xhigh'],
+    ['google/gemini-4-hydrogen', 'minimal', 'Supported levels: low, medium, high, xhigh'],
     ['google/gemini-3.6-flash', 'minimal', 'minimal'],
     ['google/gemini-3.1-flash-lite-image', 'minimal', 'minimal'],
     ['google/gemini-3.1-flash-lite-image', 'low', 'Supported levels: minimal, high'],
@@ -378,6 +424,38 @@ describe('resolveModel', () => {
     expect(model).toBeInstanceOf(Model)
     const params = model.getConfig().params as { reasoning: { effort: string } }
     expect(params.reasoning.effort).toBe('high')
+  })
+
+  // https://github.com/strands-agents/harness-sdk/issues/6557
+  it.each(['gpt-6.2-sol-healthcare', 'gpt-6.2-sol', 'gpt-6.1-sol-healthcare', 'gpt-6-astra-healthcare'])(
+    'resolves GPT-6 effort without none or minimal on OpenAI for %s',
+    async (modelId) => {
+      for (const [thinking, effort] of [
+        ['low', 'low'],
+        ['max', 'max'],
+      ] as const) {
+        const model = await resolve(`openai/${modelId}`, thinking)
+        const params = model.getConfig().params as { reasoning: { effort: string } }
+        expect(params.reasoning.effort).toBe(effort)
+      }
+      const offParams = (await resolve(`openai/${modelId}`, 'off')).getConfig().params as
+        { reasoning?: { effort: string } } | undefined
+      expect(offParams?.reasoning).toBeUndefined()
+      await expect(resolve(`openai/${modelId}`, 'minimal')).rejects.toThrow(
+        "Supported levels: low, medium, high, xhigh, max (or 'auto', 'off')."
+      )
+    }
+  )
+
+  it('keeps none and minimal for default OpenAI models', async () => {
+    const offParams = (await resolve('openai/gpt-5.6-sol', 'off')).getConfig().params as {
+      reasoning: { effort: string }
+    }
+    expect(offParams.reasoning.effort).toBe('none')
+    const minimalParams = (await resolve('openai/gpt-5.6-sol', 'minimal')).getConfig().params as {
+      reasoning: { effort: string }
+    }
+    expect(minimalParams.reasoning.effort).toBe('minimal')
   })
 
   it('maps anthropic to thinking and max tokens', async () => {
@@ -754,6 +832,7 @@ describe('default effort', () => {
     ['bedrock/openai.gpt-oss-120b-1:0', BEDROCK_REASONING_EFFORT, 'medium'],
     ['bedrock/qwen.qwen3-32b-v1:0', BEDROCK_REASONING_EFFORT, 'high'],
     ['bedrock/us.xai.grok-4', BEDROCK_REASONING_EFFORT, 'high'],
+    ['bedrock/us.amazon.ergo-1.0', BEDROCK_GPT, 'medium'],
     ['anthropic/claude-opus-5', ['params', 'output_config', 'effort'], 'high'],
     ['anthropic/claude-opus-5-5', ['params', 'output_config', 'effort'], 'medium'],
     ['anthropic/claude-haiku-5-5-20260601', ['params', 'output_config', 'effort'], 'medium'],
@@ -980,12 +1059,22 @@ describe('resolveWebFetchModel', () => {
     expect(model.getConfig().modelId).toBe('global.anthropic.claude-haiku-4-5-20251001-v1:0')
   })
 
+  it.each([
+    ['bedrock/amazon.nova-2-lite-v1:0', 'amazon.nova-lite-v1:0'],
+    ['bedrock/us.amazon.nova-pro-v1:0', 'amazon.nova-lite-v1:0'],
+    ['bedrock/mistral.mistral-large-2407-v1:0', 'mistral.mistral-small-2402-v1:0'],
+  ])('maps %s to the small regional summarizer %s', async (main, small) => {
+    const model = await resolveWebFetchModel(main, undefined)
+    expect(model).toBeInstanceOf(BedrockModel)
+    expect(model.getConfig().modelId).toBe(small)
+  })
+
   it('reuses the main model and warns for a bedrock family with no mapped summarizer', async () => {
     const warn = vi.fn()
     configureLogging({ debug: () => {}, info: () => {}, warn, error: () => {} })
-    const model = await resolveWebFetchModel('bedrock/amazon.nova-pro-v1:0', undefined)
+    const model = await resolveWebFetchModel('bedrock/meta.llama3-3-70b-instruct-v1:0', undefined)
     expect(model).toBeInstanceOf(BedrockModel)
-    expect(model.getConfig().modelId).toBe('amazon.nova-pro-v1:0')
+    expect(model.getConfig().modelId).toBe('meta.llama3-3-70b-instruct-v1:0')
     expect(warn).toHaveBeenCalledWith(expect.stringContaining('no small web_fetch summarizer is mapped'))
   })
 
@@ -1038,6 +1127,30 @@ describe('supportsMedia', () => {
   it('is false for OpenAI-family models on Bedrock Converse', async () => {
     expect(await supportsMedia('bedrock/us.openai.gpt-6-astra')).toBe(false)
     expect(await supportsMedia('bedrock/openai.gpt-5.6-sol')).toBe(false)
+  })
+
+  it.each(['bedrock/amazon.ergo-1.0', 'bedrock/us.amazon.ergo-1.0', 'global.amazon.ergo-1.0'])(
+    'is false for Ergo on Bedrock Converse as %s',
+    async (model) => {
+      expect(await supportsMedia(model)).toBe(false)
+    }
+  )
+
+  it('is false for an Ergo Bedrock instance', async () => {
+    expect(await supportsMedia(new BedrockModel({ modelId: 'us.amazon.ergo-1.0' }))).toBe(false)
+  })
+
+  // https://github.com/strands-agents/harness-sdk/issues/5556
+  it('disables tool-result media for Grok on Bedrock Converse', async () => {
+    expect(await supportsMedia('xai.grok-4.7')).toBe(false)
+    expect(await supportsMedia('bedrock/global.xai.grok-4.7')).toBe(false)
+    expect(await supportsMedia('bedrock/us.xai.grok-4.6')).toBe(false)
+    expect(await supportsMedia('bedrock-mantle/xai.grok-4.3')).toBe(true)
+
+    const grok = new BedrockModel({ modelId: 'us.xai.grok-4.7' })
+    const claude = new BedrockModel({ modelId: 'global.anthropic.claude-opus-4-8' })
+    expect(await supportsMedia(grok)).toBe(false)
+    expect(await supportsMedia(new ModelRouter([claude, grok]))).toBe(false)
   })
 
   it('is true elsewhere', async () => {

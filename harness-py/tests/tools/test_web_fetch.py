@@ -24,6 +24,70 @@ def test_html_to_text_strips_tags_and_scripts():
     assert web_fetch_module._html_to_text(html) == "Hello world"
 
 
+def test_html_to_text_keeps_image_alt_text():
+    # Capability tables put the answer in an image's alt text: a cell is
+    # "supported" or "not-supported" and the tag is the only thing carrying it.
+    html = (
+        "<table><tr><th>Capability</th><th>bedrock-runtime</th><th>bedrock-mantle</th></tr>"
+        '<tr><td>Cross-region inference</td><td><img alt="supported" src="yes.png"></td>'
+        '<td><img alt="not-supported" src="no.png"></td></tr></table>'
+    )
+
+    assert web_fetch_module._html_to_text(html) == (
+        "Capability bedrock-runtime bedrock-mantle Cross-region inference supported not-supported"
+    )
+
+
+def test_html_to_text_reads_quoted_and_unquoted_alt_text():
+    html = "<p><img alt='yes'> <img alt=maybe> <img src='x.png'></p>"
+
+    assert web_fetch_module._html_to_text(html) == "yes maybe"
+
+
+def test_html_to_text_unescapes_entities_in_alt_text():
+    html = '<p><img alt="a &amp; b"></p>'
+
+    assert web_fetch_module._html_to_text(html) == "a & b"
+
+
+@pytest.mark.parametrize(
+    "html, expected",
+    [
+        ('<p>a <img src="https://example.com/o/a.png?alt=media&token=abc"> b</p>', "a b"),
+        ('<p><img src="x.png?alt=media" alt="logo"></p>', "logo"),
+        ('<p>a <img data-alt="ignored" src=x> b</p>', "a b"),
+        ("<p><img src=x.png?alt=media ALT=logo /></p>", "logo"),
+        ('<p><img alt="Supported" data-tip="<b>Yes</b>"> next</p>', "Supported next"),
+        ("<p>a <img src=x title=O'Reilly alt=logo> b</p><p>don't lose this</p>", "a logo b don't lose this"),
+        ("<p><img alt=Don't src=x> kept</p><p>it's here</p>", "Don't kept it's here"),
+        ('<p><img alt="5 ft" tall" src=x> body</p><p>a "quote"</p>', '5 ft body a "quote"'),
+        ('<p><img-slider alt="no"> y</p>', "y"),
+    ],
+)
+def test_html_to_text_reads_only_the_alt_attribute(html, expected):
+    assert web_fetch_module._html_to_text(html) == expected
+
+
+def test_html_to_text_keeps_text_after_a_literal_lt_in_alt():
+    html = '<p><img alt="x < y"> keep this <b>bold</b></p>'
+
+    assert web_fetch_module._html_to_text(html) == "x < y keep this bold"
+
+
+@pytest.mark.parametrize("chunk", ['<img "', "<img alt='", '<img alt="', '<img a="x<', '<img a=" ', "<" * 6])
+def test_html_to_text_is_linear_on_unclosed_quotes(chunk):
+    start = time.perf_counter()
+    web_fetch_module._html_to_text(chunk * 80_000)
+
+    assert time.perf_counter() - start < 2
+
+
+def test_html_to_text_decodes_body_entities_and_collapses_nbsp():
+    html = "<p>a&nbsp;&nbsp;b &amp; c\u2009\u2009d</p>"
+
+    assert web_fetch_module._html_to_text(html) == "a b & c d"
+
+
 class _Sandbox:
     """Fake sandbox: curl "writes" ``body`` to the requested file and reports ``content_type``/``url``."""
 
