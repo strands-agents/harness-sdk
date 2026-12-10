@@ -9,9 +9,11 @@ import inspect
 import logging
 import sys
 import warnings
+import weakref
+from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Literal
 
-from typing_extensions import deprecated
+from typing_extensions import deprecated, override
 
 from ..agent.invocation_context import _create_auxiliary_invocation_context
 from ..hooks.events import AfterModelCallEvent, BeforeInvocationEvent, BeforeModelCallEvent, MessageAddedEvent
@@ -36,6 +38,8 @@ if TYPE_CHECKING:
     from ..agent.conversation_manager import ConversationManager
     from ..agent.invocation_context import InvocationContext
     from ..storage.storage import Storage
+    from ..types.agent import LocalAgent
+    from ..types.tools import AgentTool
 
 logger = logging.getLogger(__name__)
 
@@ -51,6 +55,21 @@ _ARCHIVE_KEYWORDS = ("archive", "stash")
 
 _RENAMED_ATTRIBUTES = {"stash": "archive", "stash_is_durable": "archive_is_durable"}
 """Pre-rename attribute names, served from ``ContextManager.__getattr__``. Removed in v1.68.0."""
+
+
+@dataclass
+class _AgentContextState:
+    """One agent's archive and the tools bound to it.
+
+    Held per agent rather than on the manager so that a single manager shared by several agents
+    never reads or writes another agent's context.
+    """
+
+    archive: Archive | None
+    archive_is_durable: bool
+    tools: list[AgentTool] = field(default_factory=list)
+    backfill_done: bool = False
+
 
 ContextManagerStrategy = Literal["auto", "agentic"]
 """Supported preset strings for the ``context_manager`` parameter.
@@ -123,16 +142,21 @@ class ContextManager(Plugin):
             archive_obj.get("retrieval_tool", True) if archive_obj else True
         )
 
-        self._archive: Archive | None = None
-        self._archive_is_durable: bool = False
-        self._backfill_done: bool = False
+        self._agent_state: weakref.WeakKeyDictionary[LocalAgent, _AgentContextState] = weakref.WeakKeyDictionary()
+        self._last_state: _AgentContextState | None = None
+        self._initialized_agents = 0
 
         super().__init__()
 
     @property
     def archive(self) -> Archive | None:
-        """The L1 archive instance, if archive is enabled and the agent has been initialized."""
-        return self._archive
+        """The L1 archive instance, if archive is enabled and the agent has been initialized.
+
+        Each agent initialized with this manager gets its own archive; this returns the most recently
+        initialized agent's.
+        """
+        self._warn_if_ambiguous("archive")
+        return self._last_state.archive if self._last_state else None
 
     @property
     def archive_is_durable(self) -> bool:
@@ -140,7 +164,35 @@ class ContextManager(Plugin):
 
         When True, archive data does not need to be embedded in session snapshots.
         """
-        return self._archive_is_durable
+        self._warn_if_ambiguous("archive_is_durable")
+        return self._last_state.archive_is_durable if self._last_state else False
+
+    def _warn_if_ambiguous(self, attribute: str) -> None:
+        """Warn that a manager-level archive attribute names just one of several agents' archives."""
+        if self._initialized_agents < 2:
+            return
+        warnings.warn(
+            f"ContextManager.{attribute} returns the most recently initialized agent's value because this "
+            f"manager is shared by {self._initialized_agents} agents. Give each agent its own ContextManager, "
+            "or pass archive={'storage': storage.namespace('shared')} to put several agents on one archive.",
+            stacklevel=3,
+        )
+
+    def _archive_for(self, agent: LocalAgent) -> Archive | None:
+        """The archive holding ``agent``'s context, or None if the archive is off or the agent is uninitialized."""
+        state = self._agent_state.get(agent)
+        return state.archive if state else None
+
+    def _archive_is_durable_for(self, agent: LocalAgent) -> bool:
+        """Whether ``agent``'s archive is backed by durable storage that survives process restarts."""
+        state = self._agent_state.get(agent)
+        return state.archive_is_durable if state else False
+
+    @override
+    def _tools_for(self, agent: Agent) -> list[AgentTool]:
+        """The discovered tools, plus the retrieval tool bound to ``agent``'s own archive."""
+        state = self._agent_state.get(agent)
+        return [*self.tools, *(state.tools if state else [])]
 
     if TYPE_CHECKING:
         # Declared for type checkers, served at runtime from __getattr__ below. As real properties they
@@ -288,19 +340,9 @@ class ContextManager(Plugin):
 
     def init_agent(self, agent: Agent) -> None:
         """Register strategy hooks for proactive compression and overflow recovery."""
-        if not self._archive_disabled:
-            storage = self._archive_explicit_storage or getattr(agent, "storage", None) or InMemoryStorage()
-            self._archive_is_durable = getattr(storage, "_ephemeral", None) is not _EPHEMERAL
-            # Only explicit archive storage may be a shared root; agent.storage is shared with other subsystems.
-            self._archive = Archive(
-                storage,
-                agent.session_id,
-                agent.agent_id,
-                custom_archive_namespace=self._archive_explicit_storage is not None,
-            )
+        archive = self._init_agent_state(agent).archive
 
-        if self._archive is not None:
-            archive = self._archive
+        if archive is not None:
 
             async def _on_message_added(event: MessageAddedEvent) -> None:
                 messages = event.agent.messages
@@ -309,14 +351,10 @@ class ContextManager(Plugin):
 
             agent.hooks.add_callback(MessageAddedEvent, _on_message_added)
 
-        if self._archive is not None and self._enable_retrieval_tool:
-            retrieval_tool = _create_retrieval_tool(self._archive)
-            self._tools.append(retrieval_tool)  # type: ignore[arg-type]
-
         for strategy in self._strategies:
             init = getattr(strategy, "init", None)
             if init is not None:
-                _init_strategy(init, agent, self._archive)
+                _init_strategy(init, agent, archive)
 
         def _on_before_invocation(event: BeforeInvocationEvent) -> None:
             # Mark the prompt before it joins the history, so the strategies can keep the request the turn works on.
@@ -357,6 +395,38 @@ class ContextManager(Plugin):
 
         agent.hooks.add_callback(AfterModelCallEvent, _on_after_model_call)
 
+    def _init_agent_state(self, agent: Agent) -> _AgentContextState:
+        """Build the agent's archive and retrieval tool, and record them against the agent.
+
+        Args:
+            agent: The agent being initialized.
+
+        Returns:
+            The state recorded for the agent.
+        """
+        archive: Archive | None = None
+        archive_is_durable = False
+        if not self._archive_disabled:
+            storage = self._archive_explicit_storage or getattr(agent, "storage", None) or InMemoryStorage()
+            archive_is_durable = getattr(storage, "_ephemeral", None) is not _EPHEMERAL
+            # Only explicit archive storage may be a shared root; agent.storage is shared with other subsystems.
+            archive = Archive(
+                storage,
+                agent.session_id,
+                agent.agent_id,
+                custom_archive_namespace=self._archive_explicit_storage is not None,
+            )
+
+        tools: list[AgentTool] = []
+        if archive is not None and self._enable_retrieval_tool:
+            tools.append(_create_retrieval_tool(archive))
+
+        state = _AgentContextState(archive=archive, archive_is_durable=archive_is_durable, tools=tools)
+        self._agent_state[agent] = state
+        self._last_state = state
+        self._initialized_agents += 1
+        return state
+
     async def _backfill_archive(self, agent: Agent) -> None:
         """Archive any messages already on the agent that were not seen by the hook.
 
@@ -364,14 +434,14 @@ class ContextManager(Plugin):
         Existing entries are kept: after a restore the archive holds the originals, while the
         matching messages on the agent may already be offloaded previews.
         """
-        if self._backfill_done or self._archive is None:
+        state = self._agent_state.get(agent)
+        if state is None or state.backfill_done or state.archive is None:
             return
-        self._backfill_done = True
+        archive = state.archive
+        state.backfill_done = True
         for index, message in enumerate(agent.messages):
             try:
-                await self._archive.store_message(
-                    message, _retrieval_calls_before(agent.messages, index), keep_existing=True
-                )
+                await archive.store_message(message, _retrieval_calls_before(agent.messages, index), keep_existing=True)
             except Exception:
                 logger.warning("agent_id=<%s> | failed to backfill archive", agent.agent_id, exc_info=True)
 
@@ -400,7 +470,7 @@ class ContextManager(Plugin):
             agent=agent,
             utilization=agent.model.estimate_utilization(input_tokens),
             overflow=overflow,
-            archive=self._archive,
+            archive=self._archive_for(agent),
             invocation_context=_create_auxiliary_invocation_context(invocation_context),
         )
 
