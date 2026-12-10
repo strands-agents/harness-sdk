@@ -386,6 +386,8 @@ class StrandsA2AExecutor(AgentExecutor):
             await self._execute_streaming(context, updater)
         except (InvalidParamsError, InternalError, UnsupportedOperationError):
             # Re-raise server-side setup failures (missing input, bad params, unsupported op).
+            # Not every ``A2AError``: the errors of an A2A client are ``A2AError`` subclasses too,
+            # so an agent whose call to a remote peer fails must end as a failed task below.
             raise
         except asyncio.CancelledError:
             # asyncio.CancelledError is a BaseException (not Exception) — raised when
