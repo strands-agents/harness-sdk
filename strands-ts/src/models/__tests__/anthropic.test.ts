@@ -724,6 +724,29 @@ describe('AnthropicModel', () => {
       await expect(collectIterator(provider.stream(messages))).rejects.toThrow('Rate limit exceeded')
     })
 
+    it.each([
+      { name: 'an HTTP 529', error: new Anthropic.InternalServerError(529, undefined, 'Overloaded', new Headers()) },
+      {
+        name: 'a mid-stream overloaded_error event',
+        error: new Anthropic.APIError(
+          undefined,
+          { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } },
+          undefined,
+          new Headers(),
+          'overloaded_error'
+        ),
+      },
+    ])('maps $name to ModelThrottledError', async ({ error }) => {
+      const mockClient = createMockClient(async function* () {
+        yield { type: 'ping' }
+        throw error
+      })
+      const provider = new AnthropicModel({ client: mockClient })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+      await expect(collectIterator(provider.stream(messages))).rejects.toThrow(ModelThrottledError)
+    })
+
     it.each(['throttlingException', 'serviceUnavailableException'])(
       'maps a mid-stream Bedrock %s to ModelThrottledError',
       async (type) => {

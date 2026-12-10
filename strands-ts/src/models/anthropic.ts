@@ -117,6 +117,8 @@ const REMOVED_SAMPLING_PARAMS = ['temperature', 'top_p', 'top_k']
 // An `anthropic_version` set in `params` wins.
 const BEDROCK_INVOKE_MODEL_API_VERSION = 'bedrock-2023-05-31'
 const BEDROCK_THROTTLING_EVENTS = ['throttlingException', 'serviceUnavailableException']
+const THROTTLING_STATUSES = [429, 529]
+const THROTTLING_ERROR_TYPES = [...BEDROCK_THROTTLING_EVENTS, 'overloaded_error']
 
 // An `AnthropicBedrock` client (bedrock-runtime InvokeModel), found without importing the optional
 // `@anthropic-ai/bedrock-sdk`: by class name, or by its bedrock-runtime base URL when a bundler renamed the class.
@@ -798,8 +800,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
 
     const err = unknownError as Error & { status?: number; type?: string }
-    // Bedrock sends a throttle that arrives mid-stream as an exception frame, which has no status.
-    if (err.status === 429 || BEDROCK_THROTTLING_EVENTS.includes(err.type ?? '')) {
+    // A throttle that arrives mid-stream has no status: Bedrock sends an exception frame, Anthropic an error event.
+    if (THROTTLING_STATUSES.includes(err.status ?? 0) || THROTTLING_ERROR_TYPES.includes(err.type ?? '')) {
       const message = error.message ?? 'Request was throttled by the model provider'
       logger.debug(`throttled | error_message=<${message}>`)
       return new ModelThrottledError(message, { cause: err })

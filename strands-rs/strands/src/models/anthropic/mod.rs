@@ -641,13 +641,24 @@ impl AttemptError {
 /// Exception frames Bedrock sends for a throttle that arrives mid-stream, which have no status.
 const BEDROCK_THROTTLING_EVENTS: [&str; 2] = ["throttlingException", "serviceUnavailableException"];
 
+/// HTTP 429 is a rate limit and 529 an overloaded API.
+const THROTTLING_STATUSES: [u16; 2] = [429, 529];
+
+/// The error type of an Anthropic error event that reports an overloaded API mid-stream.
+const OVERLOADED_ERROR: &str = "overloaded_error";
+
 fn is_throttle(error: &HttpError) -> bool {
-    error.status_code() == Some(429)
-        || error
-            .body()
-            .and_then(|body| body.get("type"))
-            .and_then(JsonValue::as_str)
-            .is_some_and(|kind| BEDROCK_THROTTLING_EVENTS.contains(&kind))
+    let body = error.body();
+    let event = body.and_then(|body| body.get("type")).and_then(JsonValue::as_str);
+    let error_type = body
+        .and_then(|body| body.get("error"))
+        .and_then(|error| error.get("type"))
+        .and_then(JsonValue::as_str);
+    error
+        .status_code()
+        .is_some_and(|status| THROTTLING_STATUSES.contains(&status))
+        || event.is_some_and(|event| BEDROCK_THROTTLING_EVENTS.contains(&event))
+        || error_type == Some(OVERLOADED_ERROR)
 }
 
 /// Maps a context overflow, a throttle and a transport failure to the SDK's error types.
