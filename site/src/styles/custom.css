@@ -167,7 +167,9 @@ main:has(.sample-guide__workshop-header) [data-language-page-content] {
    classic scrollbar, which overstates the room by half its width; the P gutters absorb that.
    Centring: translateX(min(0px, 50cqw - 50%)) is 0 for an element no wider than the column
    (cqw is the text column, % the element), and moves a wider one left by half its overhang.
-   Only direct children widen: inside an aside or a <TabItem> they would leave its box behind.
+   Only top-level blocks widen: direct children of .sl-markdown-content, or of the
+   [data-language-page-content] wrapper that overrides/MarkdownContent.astro puts the page body in.
+   Inside an aside or a <TabItem> they would leave its box behind.
    A component can opt in from its own styles: width: calc(100cqw + 2 * var(--wide-grow)) and
    transform: translateX(calc(-1 * var(--wide-grow))) take the full wide width (see
    FoundationComparison.astro). */
@@ -189,7 +191,7 @@ main:has(.sample-guide__workshop-header) [data-language-page-content] {
 	}
 	/* Starlight makes tables display: block with their own scroll; max-content lets one grow only
 	   as far as its unwrapped cells need, and a table too wide even at the cap still scrolls. */
-	:root[data-has-sidebar] .sl-markdown-content > table:not(:where(.not-content *)) {
+	:root[data-has-sidebar] :where(.sl-markdown-content, .sl-markdown-content > [data-language-page-content]) > table:not(:where(.not-content *)) {
 		width: max-content;
 		min-width: 100%;
 		max-width: calc(100cqw + 2 * var(--wide-grow));
@@ -207,14 +209,16 @@ main:has(.sample-guide__workshop-header) [data-language-page-content] {
 		transform: none;
 	}
 	/* Markdown images sit in a <p>, inside the zoom control when image zoom wraps them. */
-	:root[data-has-sidebar] .sl-markdown-content > p > :is(img, starlight-image-zoom-zoomable > img) {
+	:root[data-has-sidebar] :where(.sl-markdown-content, .sl-markdown-content > [data-language-page-content]) > p > :is(img, starlight-image-zoom-zoomable > img) {
 		max-width: calc(100cqw + 2 * var(--wide-grow));
 		transform: translateX(min(0px, 50cqw - 50%));
 	}
 	/* The container makes .sl-markdown-content its own formatting context, so its first child's
 	   top margin no longer collapses through it (the learning pages' course notice moved 24px
 	   down). Drop that margin to match the layout without the container. */
-	:root[data-has-sidebar] .sl-markdown-content > :first-child {
+	:root[data-has-sidebar]
+		:where(.sl-markdown-content, .sl-markdown-content > [data-language-page-content]:first-child)
+		> :first-child {
 		margin-block-start: 0;
 	}
 }
