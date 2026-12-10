@@ -114,7 +114,10 @@ def test_served_agent_card_keeps_the_fields_a_v0_3_client_reads(mock_strands_age
     tru_card = response.json()
     assert tru_card["url"] == "http://127.0.0.1:9000/"
     assert tru_card["protocolVersion"] == "0.3"
-    assert tru_card["supportedInterfaces"][0]["protocolVersion"] == "1.0"
+    assert tru_card["supportedInterfaces"] == [
+        {"url": "http://127.0.0.1:9000/", "protocolBinding": "JSONRPC", "protocolVersion": "1.0"},
+        {"url": "http://127.0.0.1:9000/", "protocolBinding": "JSONRPC", "protocolVersion": "0.3"},
+    ]
 
 
 def test_public_agent_card(mock_strands_agent):
