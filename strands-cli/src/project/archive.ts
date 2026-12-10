@@ -22,6 +22,7 @@ import { Unzip, UnzipInflate, unzipSync } from 'fflate'
 import { userDirectory } from '../config/store.js'
 import { containsPath } from '../paths.js'
 import { npmInvocation } from '../terminal/npm.js'
+import { errorMessage } from '../terminal/text.js'
 import type { AgentProjectLanguage } from './import.js'
 import { assertPortablePathComponent, MAX_PROJECT_BYTES, MAX_PROJECT_ENTRIES } from './packaging.js'
 import { ignoreStateFolder } from './state-folder.js'
@@ -432,8 +433,14 @@ async function installDependencies(root: string, language: AgentProjectLanguage,
           ]
         : []),
     ].join(', then ')
+    // The CLI prints only the top-level message, so it carries the failed command and the tail of its stderr.
+    const [command = '', ...output] = errorMessage(error).trim().split(/\r?\n/u)
+    const lines = output.slice(-20)
+    // Cap the tail at whole lines, cutting into a line only when the last one alone exceeds the cap.
+    while (lines.length > 1 && lines.join('\n').length > 2_000) lines.shift()
+    const detail = `${command}\n${lines.join('\n').slice(-2_000)}`.trimEnd()
     throw new Error(
-      `Could not install the agent's dependencies. In ${root}, run ${setup}, then launch Strands again.`,
+      `Could not install the agent's dependencies. In ${root}, run ${setup}, then launch Strands again.\n${detail}`,
       {
         cause: error,
       }
