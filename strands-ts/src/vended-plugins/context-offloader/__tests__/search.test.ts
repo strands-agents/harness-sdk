@@ -18,6 +18,11 @@ describe('isSearchableContent', () => {
   })
 })
 
+/** The formatted lines of a result, after its header. */
+function bodyOf(result: string): string {
+  return result.slice(result.indexOf('\n\n') + 2)
+}
+
 describe('searchContent', () => {
   const maxChars = 10_000
 
@@ -183,8 +188,79 @@ describe('searchContent', () => {
     it('preserves body for single-long-line content in pattern search', () => {
       const longJson = '{"key":"' + 'x'.repeat(5000) + '"}'
       const result = searchContent(longJson, { pattern: 'key', context_lines: 0 }, 500)
-      expect(result).toContain('output truncated')
-      expect(result).toContain('{"key":"')
+      expect(result).toContain('[1 match for /key/]')
+      expect(result).toContain('> 1| {"key":"xxxx')
+      expect(result.endsWith('…')).toBe(true)
+    })
+
+    it('keeps a long matched line after context (#5597)', () => {
+      const text = ['ctx 1', 'ctx 2', 'needle ' + 'x'.repeat(5000), 'ctx 3'].join('\n')
+      const result = searchContent(text, { pattern: 'needle', context_lines: 2 }, 500)
+      expect(result).toContain('[1 match for /needle/]')
+      expect(result).toContain('> 3| needle xxxx')
+      expect(result).toContain('…\n  4| ctx 3')
+    })
+
+    it('cuts at a line boundary when context alone exhausts the budget', () => {
+      const text = ['c'.repeat(300), 'c'.repeat(300), 'needle', 'c'.repeat(300)].join('\n')
+      const result = searchContent(text, { pattern: 'needle', context_lines: 2 }, 500)
+      expect(bodyOf(result)).not.toContain('needle')
+      expect(result.split('\n\n[output truncated')[0]!.endsWith('c'.repeat(300))).toBe(true)
+    })
+
+    it('keeps a clipped match visible when preceding context fills the budget (#5597)', () => {
+      const text = ['c'.repeat(200), 'c'.repeat(200), 'needle ' + 'x'.repeat(5000)].join('\n')
+      const result = searchContent(text, { pattern: 'needle', context_lines: 2 }, 500)
+      expect(result).toContain('> 3| needle xxx')
+      expect(result).toContain('output truncated, narrow your search')
+    })
+
+    it('does not treat a carriage return as the start of a matched line', () => {
+      const text = ['c'.repeat(300), 'c\r>' + 'c'.repeat(300), 'needle'].join('\n')
+      const result = searchContent(text, { pattern: 'needle', context_lines: 2 }, 500)
+      expect(result).toBe(`[1 match for /needle/]\n\n  1| ${'c'.repeat(300)}\n\n[output truncated, narrow your search]`)
+    })
+
+    it('clips a long matched line around the match (#5688)', () => {
+      const longLine = 'a'.repeat(15_000) + 'NEEDLE=deadbeef' + 'b'.repeat(5000)
+      const text = [...Array(149).fill('ctx'), longLine, ...Array(150).fill('ctx')].join('\n')
+      const result = searchContent(text, { pattern: 'NEEDLE=', context_lines: 0 }, 6000)
+      expect(result).toContain('[1 match for /NEEDLE=/]')
+      expect(result).toContain('NEEDLE=deadbeef')
+      expect(result).toContain('> 150| …a')
+      // The window is half the budget, centered on the match, so the whole window fits without a second cut.
+      const body = bodyOf(result)
+      expect(body.endsWith('…')).toBe(true)
+      expect(result).not.toContain('output truncated')
+      expect(body.indexOf('NEEDLE=')).toBeGreaterThan(1400)
+      expect(body.indexOf('NEEDLE=')).toBeLessThan(1600)
+    })
+
+    it('clamps the clip of a long matched line to the line edges (#5688)', () => {
+      const atStart = 'NEEDLE ' + 'x'.repeat(2000)
+      const startResult = searchContent(atStart, { pattern: 'NEEDLE', context_lines: 0 }, 500)
+      expect(startResult).toContain('> 1| NEEDLE xxx')
+      expect(bodyOf(startResult).slice(0, 10)).not.toContain('…')
+
+      const atEnd = 'x'.repeat(2000) + ' NEEDLE'
+      const endResult = searchContent(atEnd, { pattern: 'NEEDLE', context_lines: 0 }, 500)
+      expect(endResult).toContain('> 1| …')
+      expect(endResult.endsWith(' NEEDLE')).toBe(true)
+    })
+
+    it('shows the head and tail of a match wider than the window (#5688)', () => {
+      const line = 'a'.repeat(3000) + 'NEEDLE' + 'b'.repeat(3000) + 'TAIL' + 'c'.repeat(3000)
+      const body = bodyOf(searchContent(line, { pattern: 'NEEDLE.*TAIL', context_lines: 0 }, 1000))
+      expect(body.startsWith('> 1| …NEEDLE')).toBe(true)
+      expect(body.endsWith('TAIL…')).toBe(true)
+      expect(body.split('…')).toHaveLength(4)
+    })
+
+    it('does not clip a matched line within the budget (#5688)', () => {
+      const line = 'x'.repeat(400) + 'NEEDLE' + 'y'.repeat(90)
+      const result = searchContent(line, { pattern: 'NEEDLE', context_lines: 0 }, 1000)
+      expect(result).not.toContain('…')
+      expect(result).toContain(line)
     })
 
     it('preserves body for single-long-line content in line range', () => {

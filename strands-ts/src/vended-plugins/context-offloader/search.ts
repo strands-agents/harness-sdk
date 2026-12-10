@@ -10,14 +10,48 @@ const WINDOW_NOTICE = /^\[([^[\]]*[0-9]+-[0-9]+ of [0-9]+[^[\]]*)\]$/
 /** Real notices run ~60-100 chars; a longer last line is data, not a notice, and is never echoed back. */
 const MAX_WINDOW_NOTICE_LENGTH = 200
 
-/** Cuts output at the last newline before {@link maxChars} and appends a truncation message. */
+/** Returns the index of the first matched line (`>` prefix) in formatted output, or -1. */
+function firstMatchLine(output: string): number {
+  if (output.startsWith('>')) return 0
+  const newline = output.indexOf('\n>')
+  return newline === -1 ? -1 : newline + 1
+}
+
+/**
+ * Cuts output at the last newline before {@link maxChars} and appends a truncation message.
+ *
+ * When the first matched line (`>` prefix) within the budget begins after that newline, cuts at
+ * {@link maxChars} instead so the matched line stays visible.
+ */
 function truncate(output: string, maxChars: number, message: string): string {
   if (output.length <= maxChars) return output
 
   const cut = output.lastIndexOf('\n', maxChars)
-  const sliceEnd = cut > 0 ? cut : maxChars
+  const firstMatch = firstMatchLine(output)
+  const dropsFirstMatch = firstMatch !== -1 && firstMatch < maxChars && firstMatch > cut
+  const sliceEnd = cut > 0 && !dropsFirstMatch ? cut : maxChars
 
   return output.slice(0, sliceEnd) + `\n\n[${message}]`
+}
+
+/**
+ * Clips a line to a {@link width}-char window centered on {@link match}, marking cut ends with `…`.
+ *
+ * A match wider than the window (e.g. `ERROR.*`) shows its head and tail rather than its middle.
+ */
+function clipToMatch(line: string, match: RegExpExecArray, width: number): string {
+  const matchStart = match.index
+  const matchEnd = matchStart + match[0].length
+  if (matchEnd - matchStart > width) {
+    const half = Math.floor(width / 2)
+    const head = line.slice(matchStart, matchStart + half)
+    const tail = line.slice(matchEnd - half, matchEnd)
+    return (matchStart > 0 ? '…' : '') + head + '…' + tail + (matchEnd < line.length ? '…' : '')
+  }
+  const center = Math.floor((matchStart + matchEnd) / 2)
+  const start = Math.min(Math.max(0, center - Math.floor(width / 2)), line.length - width)
+  const end = start + width
+  return (start > 0 ? '…' : '') + line.slice(start, end) + (end < line.length ? '…' : '')
 }
 
 /** Formats line indices with line numbers, `>` prefixes for matches, and `---` separators for gaps. */
@@ -58,15 +92,17 @@ function searchByPattern(
     regex = new RegExp(truncated.replace(/[.*+?^${}()|[\]\\]/g, '\\$&'))
   }
 
-  const matchedSet = new Set<number>()
+  const matches = new Map<number, RegExpExecArray>()
   for (let i = scopeStart; i <= scopeEnd; i++) {
-    if (regex.test(lines[i]!)) matchedSet.add(i)
+    const match = regex.exec(lines[i]!)
+    if (match) matches.set(i, match)
   }
 
-  if (matchedSet.size === 0) {
+  if (matches.size === 0) {
     return `No matches found for pattern '${pattern}'${scopeLabel} (searched ${scopeEnd - scopeStart + 1} lines).`
   }
 
+  const matchedSet = new Set(matches.keys())
   const visible = new Set<number>()
   for (const idx of matchedSet) {
     for (let i = Math.max(scopeStart, idx - contextLines); i <= Math.min(scopeEnd, idx + contextLines); i++) {
@@ -76,8 +112,14 @@ function searchByPattern(
 
   const safePattern = pattern.replace(/[\n\r/\]]/g, ' ').slice(0, 50)
   const header = `[${matchedSet.size} match${matchedSet.size > 1 ? 'es' : ''} for /${safePattern}/${scopeLabel}]`
+  // Clip long matched lines so truncate cannot cut the match away. Half the budget leaves room for the line prefix and
+  // preceding context lines.
+  const display = [...lines]
+  for (const [idx, match] of matches) {
+    if (lines[idx]!.length > maxChars) display[idx] = clipToMatch(lines[idx]!, match, Math.floor(maxChars / 2))
+  }
   const body = formatLines(
-    lines,
+    display,
     [...visible].sort((a, b) => a - b),
     matchedSet
   )
