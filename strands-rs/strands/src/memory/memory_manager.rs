@@ -7,6 +7,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use async_trait::async_trait;
 use futures::future::join_all;
 use serde_json::json;
+use tokio::sync::watch;
 use tracing::Instrument;
 
 use super::extraction::coordinator::{ExtractionBinding, ExtractionCoordinator};
@@ -71,6 +72,9 @@ struct Inner {
     extraction: Vec<ExtractionBinding>,
     injection: Option<MemoryInjectionConfig>,
     coordinator: Mutex<Option<ExtractionCoordinator>>,
+    /// The number of in-flight fire-and-forget `add_memory` writes; [`MemoryManager::flush`] waits
+    /// for it to reach zero.
+    background_writes: watch::Sender<usize>,
     /// The memory spans' tracer, shared with the extraction coordinator. Each manager has its own;
     /// spans still parent through the current span.
     tracer: Arc<Tracer>,
@@ -234,6 +238,7 @@ impl MemoryManager {
                 extraction,
                 injection,
                 coordinator: Mutex::new(None),
+                background_writes: watch::Sender::new(0),
                 tracer: Arc::new(Tracer::default()),
             }),
         })
@@ -284,10 +289,12 @@ impl MemoryManager {
         Ok(self.inner.add(content, options, false).await?)
     }
 
-    /// Saves every store's remaining messages and waits for the saves (`flush`); does nothing
-    /// without extraction. Extraction runs in the background, so the latest turn may not be saved
-    /// when the agent answers; [`Agent::shutdown`](crate::Agent::shutdown) calls this. Calling it
-    /// after every turn forces a save each time and defeats the triggers' schedule.
+    /// Saves every store's remaining messages and waits for all writes to finish (`flush`): the
+    /// automatic extraction and the `add_memory` fire-and-forget writes, including writes started
+    /// while waiting. Does nothing when nothing is pending. Extraction runs in the background, so
+    /// the latest turn may not be saved when the agent answers;
+    /// [`Agent::shutdown`](crate::Agent::shutdown) calls this. Calling it after every turn forces
+    /// a save each time and defeats the triggers' schedule.
     pub async fn flush(&self) {
         let coordinator = self
             .inner
@@ -298,6 +305,13 @@ impl MemoryManager {
         if let Some(coordinator) = coordinator {
             coordinator.flush().await;
         }
+        // The sender lives in `inner`, so the wait ends only when no write is in flight.
+        let _ = self
+            .inner
+            .background_writes
+            .subscribe()
+            .wait_for(|in_flight| *in_flight == 0)
+            .await;
     }
 
     #[cfg(test)]
@@ -865,22 +879,44 @@ async fn store_entries(
 }
 
 /// Dispatches the writes without waiting, so a slow backend never blocks the loop; `add` logs
-/// failures.
+/// failures. Each write counts as in flight until it ends, so `flush` can wait for it.
 fn dispatch_entries(inner: &Arc<Inner>, entries: &[String], stores: &[String]) -> JsonValue {
     if let Ok(runtime) = tokio::runtime::Handle::try_current() {
         for content in entries {
-            let inner = inner.clone();
-            let content = content.clone();
+            let write = BackgroundWrite::start(inner.clone());
             let options = MemoryAddOptions {
                 metadata: None,
                 stores: Some(stores.to_vec()),
             };
-            runtime.spawn(async move {
-                let _ = inner.add(&content, options, true).await;
-            });
+            runtime.spawn(write.run(content.clone(), options));
         }
     }
     json!({"accepted": entries.len()})
+}
+
+/// One in-flight fire-and-forget write. It leaves the count when dropped, so a write that fails,
+/// panics or is cancelled with its runtime never keeps `flush` waiting.
+struct BackgroundWrite {
+    inner: Arc<Inner>,
+}
+
+impl BackgroundWrite {
+    fn start(inner: Arc<Inner>) -> Self {
+        inner.background_writes.send_modify(|in_flight| *in_flight += 1);
+        Self { inner }
+    }
+
+    async fn run(self, content: String, options: MemoryAddOptions) {
+        let _ = self.inner.add(&content, options, true).await;
+    }
+}
+
+impl Drop for BackgroundWrite {
+    fn drop(&mut self) {
+        self.inner
+            .background_writes
+            .send_modify(|in_flight| *in_flight = in_flight.saturating_sub(1));
+    }
 }
 
 #[async_trait]
