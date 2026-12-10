@@ -1274,6 +1274,9 @@ async def test_stream_rate_limit_error(anthropic_client, model, alist):
         "...input is too long...",
         "...input length exceeds context window...",
         "...input and output tokens exceed your context limit...",
+        # Media-limit wording (#6402)
+        "Too much media: 0 document pages + 101 images > 100",
+        "too many images and documents: 601 + 0 > 600",
     ],
 )
 @pytest.mark.asyncio
@@ -2293,6 +2296,44 @@ class TestPromptCaching:
             ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
         ]
 
+    def test_messages_ttl_raises_the_inherited_tools_and_system_ttls(self, model, messages, tool_specs):
+        """A longer messages_ttl lifts the earlier checkpoints: the API rejects a longer TTL after a shorter one."""
+        model.update_config(cache_config=CacheConfig(tools_ttl=True, messages_ttl="1h"))
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt="static"))
+
+        assert breakpoints == [
+            ("tools", "t2", {"type": "ephemeral", "ttl": "1h"}),
+            ("system", "text", {"type": "ephemeral", "ttl": "1h"}),
+            ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
+        ]
+
+    def test_empty_tools_ttl_inherits_the_shared_ttl(self, model, messages, tool_specs):
+        """An empty tools_ttl is no TTL of its own, matching the TypeScript SDK."""
+        model.update_config(cache_config=CacheConfig(ttl="1h", tools_ttl=""))
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt="static"))
+
+        assert [cache_control.get("ttl") for _, _, cache_control in breakpoints] == ["1h", "1h", "1h"]
+
+    def test_init_rejects_a_cache_tools_ttl_shorter_than_messages_ttl(self):
+        """CacheConfig cannot see the model-level cache_tools, so the model checks the order when it is configured."""
+        with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+            AnthropicModel(
+                model_id="claude-sonnet-4-6",
+                max_tokens=64,
+                cache_config=CacheConfig(messages_ttl="1h"),
+                cache_tools=CacheToolsConfig(ttl="5m"),
+            )
+
+    def test_update_config_rejects_a_cache_tools_ttl_shorter_than_messages_ttl(self, model):
+        model.update_config(cache_config=CacheConfig(messages_ttl="1h"))
+
+        with pytest.raises(ValueError, match="cache_tools=<5m> is shorter than cache_config.messages_ttl=<1h>"):
+            model.update_config(cache_tools=CacheToolsConfig(ttl="5m"))
+
+        assert "cache_tools" not in model.get_config()
+
     def test_tools_ttl_string_sets_the_section_duration(self, model, messages, tool_specs):
         """A tools_ttl string sets the tools section's own duration rather than deriving from the shared ttl."""
         model.update_config(cache_config=CacheConfig(strategy="auto", ttl="1h", tools_ttl="5m"))
@@ -2301,7 +2342,7 @@ class TestPromptCaching:
 
         assert breakpoints == [
             ("tools", "t2", {"type": "ephemeral", "ttl": "5m"}),
-            ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
+            ("messages", 0, {"type": "ephemeral", "ttl": "5m"}),
         ]
 
     def test_tools_ttl_true_without_shared_ttl_stays_untimed(self, model, messages, tool_specs):
@@ -2343,7 +2384,7 @@ class TestPromptCaching:
 
         assert breakpoints == [
             ("tools", "t2", {"type": "ephemeral", "ttl": "5m"}),
-            ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
+            ("messages", 0, {"type": "ephemeral", "ttl": "5m"}),
         ]
 
     def test_tools_ttl_false_overrides_deprecated_cache_tools(self, model, messages, tool_specs):
@@ -4001,6 +4042,7 @@ def _turn_scoped(*texts):
         ("claude-opus-5-5", True),
         ("claude-opus-5-5-20260401", True),
         ("claude-haiku-5-5", False),  # the API takes them, the model rarely uses their text (#6227)
+        ("claude-fable-5-1", False),  # the API takes them, the model often ignores their text (#6227)
         ("claude-sonnet-5", False),
         ("claude-sonnet-4-6", False),
     ],

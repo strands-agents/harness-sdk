@@ -57,13 +57,16 @@ pub use aws_credential_types::provider::SharedCredentialsProvider;
 
 /// Error messages that indicate the input exceeded the model's context window
 /// (`BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES`).
-const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES: [&str; 6] = [
+const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES: [&str; 9] = [
     "Input is too long for requested model",
     "input length and `max_tokens` exceed context limit",
     "too many total text bytes",
     "prompt is too long",
     "This model's maximum context length is",
     "Input Tokens Exceeded",
+    "Too much media",
+    "too many images and documents",
+    "image inputs but this model supports at most",
 ];
 
 /// Default per-attempt and stream inactivity timeout (`DEFAULT_REQUEST_TIMEOUT_MS`). The AWS SDK

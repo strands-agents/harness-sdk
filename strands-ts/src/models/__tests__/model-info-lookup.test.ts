@@ -53,6 +53,15 @@ describe('shared model info data', () => {
     expect(lookupModel('gpt-4o-mini-2024-07-18')).toBe(lookupModel('gpt-4o-mini'))
   })
 
+  // Regression test for https://github.com/strands-agents/harness-sdk/issues/6347.
+  it('drops a leading provider segment', () => {
+    expect(lookupModel('openai/gpt-5.6')).toBe(lookupModel('gpt-5.6'))
+    expect(lookupModel('openai/gpt-5.6-2026-04-23')).toBe(lookupModel('gpt-5.6'))
+    expect(lookupModel('anthropic/claude-3-7-sonnet-20250219')).toBe(lookupModel('claude-3-7-sonnet-20250219'))
+    expect(lookupModel('openrouter/openai/gpt-4o')).toBe(lookupModel('gpt-4o'))
+    expect(lookupModel('bedrock/openai.gpt-6.1-sol')).toBe(lookupModel('openai.gpt-6.1-sol'))
+  })
+
   it('does not read inherited object keys', () => {
     expect(lookupModel('toString')).toBeUndefined()
     expect(lookupModel('x.constructor')).toBeUndefined()

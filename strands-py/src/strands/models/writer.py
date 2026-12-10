@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
+_SDK_ONLY_CONFIG_KEYS: frozenset[str] = frozenset(BaseModelConfig.__annotations__) | {"cache_config"}
+
 
 class WriterModel(Model):
     """Writer API model provider implementation."""
@@ -318,8 +320,9 @@ class WriterModel(Model):
         Returns:
             The formatted request.
         """
+        # Every BaseModelConfig field is SDK-side, so it is excluded by annotation rather than by name.
         request = {
-            **{k: v for k, v in self.config.items() if k != "cache_config"},
+            **{k: v for k, v in self.config.items() if k not in _SDK_ONLY_CONFIG_KEYS},
             "messages": self._format_request_messages(messages, system_prompt),
             "stream": True,
         }
@@ -516,6 +519,7 @@ class WriterModel(Model):
 
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: If the request is throttled by Writer (rate limits).
         """
         formatted_request = self.format_request(messages=prompt, tool_specs=None, system_prompt=system_prompt)
         formatted_request["response_format"] = {
@@ -528,6 +532,8 @@ class WriterModel(Model):
         try:
             async with self._get_client() as client:
                 response = await client.chat.chat(**formatted_request)
+        except writerai.RateLimitError as e:
+            raise ModelThrottledException(str(e)) from e
         except writerai.BadRequestError as e:
             if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(e)) from e

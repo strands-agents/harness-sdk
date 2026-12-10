@@ -36,7 +36,7 @@ import { logger } from '../../logging/logger.js'
  * Builds the Strands error for each recognized Google error type.
  */
 const GOOGLE_ERROR_FACTORIES: Record<GoogleErrorType, (error: Error) => Error> = {
-  contextOverflow: (error) => new ContextWindowOverflowError(error.message),
+  contextOverflow: (error) => new ContextWindowOverflowError(error.message, { cause: error }),
   throttling: (error) => new ModelThrottledError(error.message, { cause: error }),
   network: (error) => new ModelNetworkError(error.message, { cause: error }),
 }
@@ -365,6 +365,14 @@ export class GoogleModel extends Model<GoogleModelConfig> {
     // Spread params object for forward compatibility
     if (this._config.params) {
       Object.assign(config, this._config.params)
+    }
+
+    // Abort the in-flight HTTP request when the caller cancels the stream. Runs after the params spread
+    // so an abortSignal configured in params is combined with the caller's signal, not replacing it.
+    if (options?.cancelSignal) {
+      config.abortSignal = config.abortSignal
+        ? AbortSignal.any([config.abortSignal, options.cancelSignal])
+        : options.cancelSignal
     }
 
     // Gemini Developer API requires this flag when mixing function declarations with built-in tools.
