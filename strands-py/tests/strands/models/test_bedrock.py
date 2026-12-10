@@ -3191,7 +3191,7 @@ async def test_stream_context_window_overflow(overflow_message, bedrock_client, 
 async def test_agent_recovers_from_media_limit_error(bedrock_client):
     """Replace old tool result images and retry when Bedrock rejects the request for too much media (#6402)."""
     image = {"image": {"format": "png", "source": {"bytes": b"png"}}}
-    messages = [
+    history = [
         {"role": "user", "content": [{"text": "Take a screenshot."}]},
         {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "screenshot", "input": {}}}]},
         {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [image]}}]},
@@ -3224,14 +3224,21 @@ async def test_agent_recovers_from_media_limit_error(bedrock_client):
         return {"stream": iter(outcome)}
 
     bedrock_client.converse_stream.side_effect = converse_stream
-    agent = strands.Agent(model=BedrockModel(model_id="m1"), messages=messages, callback_handler=None)
+    agent = strands.Agent(model=BedrockModel(model_id="m1"), messages=copy.deepcopy(history), callback_handler=None)
 
     result = await agent.invoke_async("How many screenshots did you take?")
 
     assert result.stop_reason == "end_turn"
     assert len(requests) == 2
-    assert requests[0]["messages"][2]["content"][0]["toolResult"]["content"] == [image]
-    assert requests[1]["messages"][2]["content"][0]["toolResult"]["content"] == [{"text": "[image: png, 3 bytes]"}]
+    prompt = {"role": "user", "content": [{"text": "How many screenshots did you take?"}]}
+
+    def sent(tool_result_content):
+        # The request omits the tool result status for this model.
+        tool_result = {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "content": tool_result_content}}]}
+        return [history[0], history[1], tool_result, history[3], prompt]
+
+    assert requests[0]["messages"] == sent([image])
+    assert requests[1]["messages"] == sent([{"text": "[image: png, 3 bytes]"}])
 
 
 @pytest.mark.asyncio

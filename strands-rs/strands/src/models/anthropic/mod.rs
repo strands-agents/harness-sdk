@@ -84,13 +84,15 @@ use crate::logging::warn_once;
 use crate::types::{ContentBlock, JsonObject, JsonValue, Message, StopReason, SummaryBlock, ToolChoice};
 
 /// Phrases of Anthropic context overflow errors, matched case-insensitively.
-const CONTEXT_WINDOW_OVERFLOW_ERRORS: [&str; 6] = [
+const CONTEXT_WINDOW_OVERFLOW_ERRORS: [&str; 8] = [
     "prompt is too long",
     "max_tokens exceeded",
     "input too long",
     "input is too long",
     "input length exceeds context window",
     "input and output tokens exceed your context limit",
+    "too much media",
+    "too many images and documents",
 ];
 
 /// How many times a paused server-side tool turn is resumed within one `stream` call.
