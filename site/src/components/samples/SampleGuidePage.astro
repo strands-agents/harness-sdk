@@ -10,6 +10,7 @@ import {
   sampleGuideWorkshopForGuide,
   sampleGuideWorkshopLesson,
   sampleGuideWorkshopSection,
+  sampleGuideWorkshopSummary,
   sampleWorkshopGuideSequence,
   type SampleGuideEntry,
 } from '../../util/sample-guides'
@@ -34,25 +35,8 @@ const previousGuide = workshopIndex > 0 ? workshopSequence[workshopIndex - 1] : 
 const nextGuide =
   workshopIndex >= 0 && workshopIndex < workshopSequence.length - 1 ? workshopSequence[workshopIndex + 1] : undefined
 const lessonSection = workshop && lesson ? sampleGuideWorkshopSection(workshop, lesson) : undefined
-const workshopLessonCount = workshop?.lessonGuides.filter((entry) => entry.data.language === guide.data.language).length
-const workshopLessonLabel =
-  workshopLessonCount === undefined
-    ? undefined
-    : `${workshopLessonCount} ${workshopLessonCount === 1 ? 'lesson' : 'lessons'}`
-const formatLevel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1)
-const levelOrder = ['beginner', 'intermediate', 'advanced'] as const
-const workshopLevels =
-  workshop?.metadata.sections?.filter((section) => section.status === 'available').map((section) => section.level) ?? []
-const workshopLevelIndexes = workshopLevels.map((level) => levelOrder.indexOf(level))
-const firstWorkshopLevel =
-  workshopLevelIndexes.length > 0 ? levelOrder[Math.min(...workshopLevelIndexes)] : workshop?.metadata.level
-const lastWorkshopLevel =
-  workshopLevelIndexes.length > 0 ? levelOrder[Math.max(...workshopLevelIndexes)] : workshop?.metadata.level
-const workshopLevelLabel = workshop
-  ? firstWorkshopLevel !== lastWorkshopLevel
-    ? `${formatLevel(firstWorkshopLevel!)} → ${formatLevel(lastWorkshopLevel!)}`
-    : formatLevel(firstWorkshopLevel!)
-  : undefined
+const workshopSummary = workshop ? sampleGuideWorkshopSummary(workshop, guide.data.language) : undefined
+const workshopLessonCount = workshopSummary?.lessonCount
 const formatDuration = (minutes: number) => {
   if (minutes < 60) return `${minutes} minutes`
   if (minutes % 60 === 0) {
@@ -140,11 +124,11 @@ Astro.locals.structuredData = [
               </>
             ) : (
               <>
-                <span>{workshopLessonLabel}</span>
+                <span>{workshopSummary?.lessonLabel}</span>
                 <span aria-hidden="true">·</span>
                 <span>{formatDuration(workshop.metadata.durationMinutes)}</span>
                 <span aria-hidden="true">·</span>
-                <span>{workshopLevelLabel}</span>
+                <span>{workshopSummary?.levelLabel}</span>
               </>
             )}
           </div>

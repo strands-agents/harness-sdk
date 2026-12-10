@@ -33,6 +33,36 @@ export interface SampleGuideWorkshop {
 
 export type WorkshopSectionGuide = NonNullable<SampleGuideWorkshop['metadata']['sections']>[number]
 
+const WORKSHOP_LEVEL_ORDER = ['beginner', 'intermediate', 'advanced'] as const
+
+export interface SampleGuideWorkshopSummary {
+  lessonCount: number
+  lessonLabel: string
+  levelLabel: string
+}
+
+export function sampleGuideWorkshopSummary(
+  workshop: SampleGuideWorkshop,
+  language: SampleGuideEntry['data']['language']
+): SampleGuideWorkshopSummary {
+  const lessonCount = workshop.lessonGuides.filter((guide) => guide.data.language === language).length
+  const availableLevels = new Set(
+    workshop.metadata.sections?.filter((section) => section.status === 'available').map((section) => section.level) ??
+      []
+  )
+  const orderedLevels = WORKSHOP_LEVEL_ORDER.filter((level) => availableLevels.has(level))
+  const firstLevel = orderedLevels[0] ?? workshop.metadata.level
+  const lastLevel = orderedLevels.at(-1) ?? firstLevel
+  const formatLevel = (level: string) => level.charAt(0).toUpperCase() + level.slice(1)
+
+  return {
+    lessonCount,
+    lessonLabel: `${lessonCount} ${lessonCount === 1 ? 'lesson' : 'lessons'}`,
+    levelLabel:
+      firstLevel === lastLevel ? formatLevel(firstLevel) : `${formatLevel(firstLevel)} → ${formatLevel(lastLevel)}`,
+  }
+}
+
 export function sampleGuideKind(guide: SampleGuideEntry): SampleGuideKind {
   return guide.data.guideKind
 }

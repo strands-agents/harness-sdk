@@ -18,6 +18,7 @@ import {
   sampleGuideSwitchPath,
   sampleGuideWorkshopForGuide,
   sampleGuideWorkshopLesson,
+  sampleGuideWorkshopSummary,
   sampleWorkshopGuideSequence,
   sortSampleGuides,
   standaloneSampleGuides,
@@ -384,10 +385,9 @@ describe('generated sample guide pages', () => {
         expect(sourceLinks).toHaveLength(1)
         expect(page.querySelector('.sample-guide__source code')).toBeNull()
         if (workshop) {
-          const languageLessonCount = workshop.lessonGuides.filter(
-            (entry) => entry.data.language === guide.data.language
-          ).length
-          expect(normalizeText(workshopContext?.textContent)).toContain(`${languageLessonCount} lessons`)
+          const summary = sampleGuideWorkshopSummary(workshop, guide.data.language)
+          expect(normalizeText(workshopContext?.textContent)).toContain(summary.lessonLabel)
+          expect(normalizeText(workshopContext?.textContent)).toContain(summary.levelLabel)
           expect(page.querySelectorAll('.sample-guide__workshop-doc')).toHaveLength(guide.data.docs.length)
           expect(page.querySelector('.sample-guide__source')).toBeNull()
           expect(page.querySelector('.sample-guide__docs')).toBeNull()
@@ -634,6 +634,58 @@ describe('groupSampleGuideWorkshops', () => {
       'rust/add-a-tool',
     ])
     expect(standaloneSampleGuides(entries)).toEqual([])
+  })
+
+  it('summarizes published levels and singular lesson counts for workshop headers', () => {
+    const workshop = groupSampleGuideWorkshops(workshopFixtures())[0]!
+    const pythonLesson = workshop.lessonGuides.find(
+      (guide) => guide.data.language === 'python' && guide.data.workshopLesson?.order === 0
+    )!
+    const summary = sampleGuideWorkshopSummary(
+      {
+        ...workshop,
+        metadata: {
+          ...workshop.metadata,
+          sections: [
+            {
+              id: 'integrate',
+              title: 'Integrate',
+              description: 'Connect the application to external systems.',
+              outcome: 'The application uses an integration.',
+              level: 'intermediate',
+              durationMinutes: 30,
+              status: 'available',
+            },
+            {
+              id: 'extend',
+              title: 'Extend',
+              description: 'Explore advanced application patterns.',
+              outcome: 'The application supports an advanced pattern.',
+              level: 'advanced',
+              durationMinutes: 30,
+              status: 'planned',
+            },
+            {
+              id: 'learn',
+              title: 'Learn',
+              description: 'Build the application fundamentals.',
+              outcome: 'The application handles a support request.',
+              level: 'beginner',
+              durationMinutes: 30,
+              status: 'available',
+            },
+          ],
+        },
+        lessonGuides: [pythonLesson],
+      },
+      'python'
+    )
+
+    expect(summary).toEqual({
+      lessonCount: 1,
+      lessonLabel: '1 lesson',
+      levelLabel: 'Beginner → Intermediate',
+    })
   })
 })
 
