@@ -109,6 +109,10 @@ class _ToolCaller:
                         "Set record_direct_tool_call=False to allow direct tool calls during an active session."
                     )
 
+            # Counted as an active invocation so agent.cancel() reaches the tool through its cancel_signal.
+            if isinstance(agent, Agent):
+                agent._enter_invocation()
+
             try:
                 normalized_name = self._find_normalized_tool_name(name)
 
@@ -145,6 +149,8 @@ class _ToolCaller:
                 return tool_result
 
             finally:
+                if isinstance(agent, Agent):
+                    agent._exit_invocation()
                 if acquired_lock and isinstance(agent, Agent):
                     agent._concurrency.release_lock()
 
