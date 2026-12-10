@@ -1,0 +1,16 @@
+---
+sdk: sdk
+language: python
+version: "1.0.1"
+tag: python/v1.0.1
+date: 2025-07-18
+releaseUrl: https://github.com/strands-agents/harness-sdk/releases/tag/python/v1.0.1
+packageUrl: https://pypi.org/project/strands-agents/1.0.1/
+entries:
+  - { type: other, breaking: false, scope: pyproject, areas: [], title: "update development status classifier", pr: 480, prUrl: "https://github.com/strands-agents/harness-sdk/pull/480", commit: "6638fb0", commitUrl: "https://github.com/strands-agents/harness-sdk/commit/6638fb0", author: arronbailiss }
+  - { type: fix, breaking: false, scope: null, areas: [], title: "enable parallel execution in graph workflow", pr: 485, prUrl: "https://github.com/strands-agents/harness-sdk/pull/485", commit: "2b607b5", commitUrl: "https://github.com/strands-agents/harness-sdk/commit/2b607b5", author: ahmetatalay }
+  - { type: fix, breaking: false, scope: agent, areas: [], title: "prevent JSON serialization errors with non-serializable direct tool parameters", pr: 498, prUrl: "https://github.com/strands-agents/harness-sdk/pull/498", commit: "9faadbf", commitUrl: "https://github.com/strands-agents/harness-sdk/commit/9faadbf", author: cagataycali }
+  - { type: fix, breaking: false, scope: telemetry, areas: [], title: "group traces when using agent as tool in an agent", pr: 493, prUrl: "https://github.com/strands-agents/harness-sdk/pull/493", commit: "2c067b4", commitUrl: "https://github.com/strands-agents/harness-sdk/commit/2c067b4", author: poshinchen }
+newContributors:
+  - { login: ahmetatalay, pr: 485 }
+---

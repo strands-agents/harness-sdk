@@ -1,0 +1,10 @@
+---
+sdk: harness
+language: python
+version: "0.1.0"
+tag: harness-python/v0.1.0
+date: 2026-09-21
+releaseUrl: https://github.com/strands-agents/harness-sdk/releases/tag/harness-python/v0.1.0
+packageUrl: https://pypi.org/project/strands-harness/0.1.0/
+entries: []
+---
