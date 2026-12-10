@@ -3,6 +3,7 @@ Tests for the function-based tool decorator pattern.
 """
 
 import dataclasses
+import inspect
 import warnings
 from asyncio import Queue
 from collections.abc import AsyncGenerator
@@ -2577,5 +2578,6 @@ def test_tool_concurrency_group_survives_method_binding():
 
 
 def test_tool_concurrency_group_is_keyword_only():
-    with pytest.raises(TypeError):
-        strands.tool(None, "A grouped tool.", None, "grouped_tool", False, "filesystem")
+    tru_kind = inspect.signature(strands.tool).parameters["concurrency_group"].kind
+    exp_kind = inspect.Parameter.KEYWORD_ONLY
+    assert tru_kind == exp_kind
