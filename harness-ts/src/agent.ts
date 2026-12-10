@@ -4,7 +4,8 @@
 
 import { randomUUID } from 'node:crypto'
 import { statSync } from 'node:fs'
-import { join } from 'node:path'
+import { lstat, mkdir } from 'node:fs/promises'
+import { dirname, join, resolve } from 'node:path'
 import {
   Agent,
   type AgentConfig,
@@ -99,8 +100,7 @@ export interface HarnessAgentOptions extends Omit<
    * (built-in tools, `tools`, plugins); a collision throws at construction. To replace a built-in,
    * drop it first via `builtinTools` so the name is free. Consumer tools also join the `subagent`
    * tool's narrowable set, so a delegate can be granted them too; a connected `McpClient` passed here
-   * is offered on its `mcp_servers` axis under its `clientName` (set `applicationName`), like the
-   * servers loaded from `mcpServers`; an unnamed or same-named client is warned about and left off it.
+   * is always handed to delegates (shared, not reconnected), like the servers loaded from `mcpServers`.
    */
   tools?: ToolList
   /**
@@ -124,8 +124,9 @@ export interface HarnessAgentOptions extends Omit<
    * mapping edits the defaults (`DEFAULT_BUILTIN_TOOLS`): `'*'` (default `true`) is the baseline,
    * `false` drops a tool, `true` adds one, and a config object enables and configures one
    * (`ToolConfig`; the keys per tool are `BUILTIN_TOOL_CONFIG_KEYS`). `web_search` turns on the
-   * provider's native web search (OpenAI, Anthropic, Google, GPT-5, GPT-6, and Daybreak models on bedrock-mantle);
-   * elsewhere it is off, and naming it there throws. `{ web_search: 'exa' }` instead gives the model a
+   * provider's native web search (OpenAI, Anthropic, Google, GPT-5, GPT-6, and Daybreak models on bedrock-mantle),
+   * or a tool backed by Amazon Bedrock AgentCore web search on other Bedrock models; elsewhere it is
+   * off, and naming it there throws. `{ web_search: 'exa' }` instead gives the model a
    * `web_search` tool backed by Exa's hosted search on any model, a third party that receives the
    * queries (keyless; `EXA_API_KEY` lifts its rate limit). A `subagent` child inherits this agent's
    * configuration, bounded by a delegation-depth guard.
@@ -293,6 +294,30 @@ function checkNameCollisions(sources: ReadonlyArray<readonly [string, boolean, T
   }
 }
 
+/**
+ * Creates the session directory private before the stores can write. The stash keeps only
+ * its own folder private and can write first: for initial messages, while the context manager initializes.
+ */
+function sessionDirectoryPlugin(dir: string, sessionId: string): Plugin {
+  return {
+    name: 'strands:session-directory',
+    initAgent: async (): Promise<void> => {
+      // mkdir failures are left for the stores to report when they write.
+      await mkdir(dirname(resolve(dir)), { recursive: true }).catch(() => {})
+      await mkdir(dir, { recursive: true, mode: 0o700 }).catch(() => {})
+      // The stash is rooted at the session folder, and a store's root may be a link, so refuse one here.
+      const sessionFolder = join(dir, sessionId)
+      const linked = await lstat(sessionFolder).then(
+        (stats) => stats.isSymbolicLink(),
+        () => false
+      )
+      if (linked) {
+        throw new Error(`Refusing to use session folder ${sessionFolder}: it is a symbolic link.`)
+      }
+    },
+  }
+}
+
 /** The tools each plugin vends (e.g. the todos plugin's `todo_write`), via the SDK's `getTools()`. */
 function pluginTools(plugins: readonly Plugin[]): ToolList {
   return plugins.flatMap((plugin) => plugin.getTools?.() ?? [])
@@ -326,6 +351,7 @@ function resolveBackgroundTasks(
 
   return {
     ...policy,
+    manageToolName: policy.manageToolName ?? 'manage_background_task',
     ...(policy.agentic !== undefined ? { agentic: omitForced(policy.agentic) } : {}),
     ...(always.length > 0 || policy.always !== undefined ? { always } : {}),
     ...(policy.never !== undefined ? { never: omitForced(policy.never) } : {}),
@@ -427,8 +453,8 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
   }
 
   const builtin = selectBuiltinTools(
-    enabledBuiltinTools({ ...resolvedBuiltins, web_search: webSearch === 'exa' }),
-    await buildBuiltinTools(createHarness, parentConfig, resolvedBuiltins)
+    enabledBuiltinTools({ ...resolvedBuiltins, web_search: webSearch === 'exa' || webSearch === 'agentcore' }),
+    await buildBuiltinTools(createHarness, parentConfig, resolvedBuiltins, webSearch)
   )
 
   // Assemble plugins before the collision check so plugin-vended tools are checked too; consumer
@@ -438,6 +464,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
 
   let sessionManager = agentConfig.sessionManager
   let storage = agentConfig.storage
+  let sessionDirectory: Plugin | undefined
   if (session && sessionManager === undefined) {
     if (session instanceof SessionManager) {
       sessionManager = session
@@ -453,9 +480,10 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
         storage: { snapshot: new SessionFileStorage(sessionDir) },
         saveLatestOn: 'message',
       })
-      // The context manager's stash goes to files, not into the snapshot rewritten on every message. It
+      // The context manager's archive goes to files, not into the snapshot rewritten on every message. It
       // lives in the session's own folder because each folder under the session dir is read as a session.
       storage ??= new LocalFileStorage(join(sessionDir, sessionId))
+      sessionDirectory = sessionDirectoryPlugin(sessionDir, sessionId)
     }
   }
 
@@ -513,7 +541,7 @@ export async function createHarness(options: HarnessAgentOptions = {}): Promise<
     ...agentConfig,
     model: resolvedModel,
     tools: agentTools,
-    plugins,
+    plugins: sessionDirectory ? [sessionDirectory, ...plugins] : plugins,
     backgroundTasks: resolvedBackgroundTasks,
     contextManager,
     ...(sessionManager !== undefined && { sessionManager }),

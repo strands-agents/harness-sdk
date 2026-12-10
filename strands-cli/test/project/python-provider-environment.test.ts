@@ -41,7 +41,8 @@ describe.skipIf(!existsSync(pythonExecutable))('Python worker provider resolutio
     await Promise.all(backends.splice(0).map((backend) => backend.dispose()))
     applyProviderEnvironmentValues({})
     vi.unstubAllEnvs()
-    await rm(root, { recursive: true, force: true })
+    // Windows holds the directory briefly after a worker exits.
+    await rm(root, { recursive: true, force: true, maxRetries: 5, retryDelay: 200 })
   })
 
   async function openAgent(
@@ -60,7 +61,12 @@ agent = create_harness(
     model=${model}, effort="off", caching=False, builtin_tools=[], builtin_plugins=[],
     session=False, memory=False, skills=False, context_manager=False,
 )
-agent.name = agent.model.client.meta.region_name if isinstance(agent.model, BedrockModel) else type(agent.model).__name__
+client = getattr(agent.model, "client", None)
+if isinstance(agent.model, BedrockModel):
+    agent.name = client.meta.region_name
+else:
+    # Claude on Bedrock runs on Anthropic's Bedrock client, which holds the region as aws_region.
+    agent.name = getattr(client, "aws_region", type(agent.model).__name__)
 `
     )
     const backend = await PythonBackend.open(
@@ -86,8 +92,11 @@ agent.name = agent.model.client.meta.region_name if isinstance(agent.model, Bedr
     15_000
   )
 
-  it('applies model and effort overrides to direct generated source', async () => {
+  it('applies a model override over an authored model in direct generated source', async () => {
     expect((await openAgent('"openai/gpt-5"', { model: bedrockModel, session: false })).info().model).toBe(bedrockModel)
+  })
+
+  it('applies model and effort overrides to direct generated source', async () => {
     const backend = await openAgent(undefined, { model: 'openai/gpt-5' })
     expect(backend.info().model).toBe('openai/gpt-5')
     await expect(backend.setEffort('none')).resolves.toBe('Off')

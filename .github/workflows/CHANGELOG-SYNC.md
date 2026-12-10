@@ -12,6 +12,16 @@ this workflow with their `GITHUB_TOKEN`. Their releases are picked up on the
 next sync run. To sync immediately, manually dispatch `Changelog: Sync`
 without a tag; otherwise, wait for the 2-hourly cron or a harness-sdk release.
 
+## The `data/changelog` branch
+
+Each run also publishes the same release files to the `data/changelog` branch, as `changelog/<product>/<release>.md`. The `generate-data` job builds them with a read-only token, and the `push-data` job, which installs nothing, pushes them directly with `GITHUB_TOKEN`, so a release reaches the branch within one sync run, with no PR to merge. Nothing builds from the branch yet: the site still reads `site/src/content/changelog/` on main, and the rolling PR above keeps running until the site switches over.
+
+- The "data/** — bot commits only" ruleset allows only `github-actions[bot]` commits on `data/**`; repository admins can bypass it.
+- The branch is seeded with main's release files. The job only adds releases the branch is missing, so if the branch is deleted, re-create it from main's files before the next run, or the job regenerates every release (thousands of API calls).
+- If someone else pushes to the branch while `push-data` runs, its push fails as non-fast-forward. The next run checks out the new tip and pushes whatever is still missing.
+- To read it, fetch one branch: `git fetch --depth=1 https://github.com/strands-agents/harness-sdk data/changelog`. That needs no token and no API calls.
+- Curated `highlights:` edited on the rolling PR land on main only.
+
 ## Release process
 
 1. Run the release workflow.
