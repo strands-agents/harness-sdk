@@ -139,6 +139,9 @@ class A2AServer:
             queue_manager=queue_manager,
             push_config_store=push_config_store,
             push_sender=push_sender,
+            # The handler keeps this copy of the card: a later change through the
+            # ``agent_card_url`` or ``agent_skills`` setter, or of ``capabilities``, reaches the
+            # served card and not the handler, which reads only capabilities and input modes.
             agent_card=self.public_agent_card,
         )
         logger.info("Strands' integration with A2A is experimental. Be aware of frequent breaking changes.")
