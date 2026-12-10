@@ -9,6 +9,7 @@ The event loop allows agents to:
 """
 
 import asyncio
+import contextlib
 import copy
 import logging
 import uuid
@@ -295,17 +296,21 @@ async def event_loop_cycle(
                 )
                 # Always bound: _handle_model_execution raises when the chain yields no ModelStopReason.
                 stop_event: ModelStopReason
-                async for model_event in model_events:
-                    if isinstance(model_event, ModelStopReason):
-                        stop_event = model_event
-                    else:
-                        yield model_event
+                async with contextlib.aclosing(model_events):
+                    async for model_event in model_events:
+                        if isinstance(model_event, ModelStopReason):
+                            stop_event = model_event
+                        else:
+                            yield model_event
 
                 stop_reason, message = stop_event.stop_reason, stop_event.message
                 _record_forced_tool_use_failure(structured_output_context, stop_reason, message, invocation_context)
                 yield ModelMessageEvent(message=message)
         except Exception as e:
             tracer.end_span_with_error(cycle_span, str(e), e)
+            raise
+        except BaseException as cancellation:
+            tracer.end_span_with_cancellation(cycle_span, cancellation)
             raise
 
         try:
@@ -356,8 +361,9 @@ async def event_loop_cycle(
                     structured_output_context=structured_output_context,
                     invocation_context=invocation_context,
                 )
-                async for tool_event in tool_events:
-                    yield tool_event
+                async with contextlib.aclosing(tool_events):
+                    async for tool_event in tool_events:
+                        yield tool_event
 
                 return
 
@@ -374,8 +380,9 @@ async def event_loop_cycle(
                     structured_output_context,
                     invocation_context,
                 )
-                async for typed_event in structured_output_events:
-                    yield typed_event
+                async with contextlib.aclosing(structured_output_events):
+                    async for typed_event in structured_output_events:
+                        yield typed_event
                 return
 
             tracer.end_event_loop_cycle_span(cycle_span, message)
@@ -397,6 +404,9 @@ async def event_loop_cycle(
             logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
             logger.debug("event loop cycle failed", exc_info=True)
             raise EventLoopException(e, invocation_state["request_state"]) from e
+        except BaseException as cancellation:
+            tracer.end_span_with_cancellation(cycle_span, cancellation)
+            raise
 
 
 async def _end_structured_output_turn(
@@ -449,8 +459,9 @@ async def _end_structured_output_turn(
         structured_output_context=structured_output_context,
         invocation_context=invocation_context,
     )
-    async for typed_event in events:
-        yield typed_event
+    async with contextlib.aclosing(events):
+        async for typed_event in events:
+            yield typed_event
 
 
 def _structured_output_from_forced_text(
@@ -579,8 +590,9 @@ async def recurse_event_loop(
         limits=limits,
         invocation_context=invocation_context,
     )
-    async for event in events:
-        yield event
+    async with contextlib.aclosing(events):
+        async for event in events:
+            yield event
 
     recursive_trace.end()
 
@@ -765,16 +777,19 @@ async def _handle_model_execution(
             # Run through the middleware chain. The ModelStopReason is the stage result; middleware
             # may yield other events around it, so it is selected by type and the last one wins.
             stop_event: ModelStopReason | None = None
-            async for event in agent._middleware_registry.invoke(
-                InvokeModelStage,
-                middleware_context,
-                _make_invoke_model_terminal(
-                    agent, cycle_span, tracer, model_state_snapshot, invocation_context, finished_call
-                ),
-            ):
-                if isinstance(event, ModelStopReason):
-                    stop_event = event
-                yield event
+            async with contextlib.aclosing(
+                agent._middleware_registry.invoke(
+                    InvokeModelStage,
+                    middleware_context,
+                    _make_invoke_model_terminal(
+                        agent, cycle_span, tracer, model_state_snapshot, invocation_context, finished_call
+                    ),
+                )
+            ) as model_events:
+                async for event in model_events:
+                    if isinstance(event, ModelStopReason):
+                        stop_event = event
+                    yield event
 
             if stop_event is None:
                 raise RuntimeError(
@@ -995,31 +1010,37 @@ def _make_invoke_model_terminal(
         streamed_metadata: MetadataEvent | None = None
         with trace_api.use_span(model_invoke_span, end_on_exit=False):
             try:
-                async for event in ModelProxy(ctx.model, agent).stream(
-                    ctx.messages,
-                    tool_specs,
-                    system_prompt_str,
-                    system_prompt_content=system_prompt_content,
-                    tool_choice=ctx.tool_choice,
-                    invocation_state=ctx.invocation_state,
-                    model_state=model_state,
-                    dynamic_trailing_blocks=ctx.dynamic_trailing_blocks,
-                    cancel_signal=agent._cancel_signal,
-                    agent_metadata=agent._metadata,
-                    structured_output_model=structured_output_model,
-                    invocation_context=invocation_context,
-                ):
-                    if isinstance(event, ModelStreamChunkEvent) and "metadata" in event.chunk:
-                        streamed_metadata = event.chunk["metadata"]
-                    elif isinstance(event, ModelStopReason):
-                        streamed_metadata = None
-                        finished_call.stop_event = event
-                    yield event
+                async with contextlib.aclosing(
+                    ModelProxy(ctx.model, agent).stream(
+                        ctx.messages,
+                        tool_specs,
+                        system_prompt_str,
+                        system_prompt_content=system_prompt_content,
+                        tool_choice=ctx.tool_choice,
+                        invocation_state=ctx.invocation_state,
+                        model_state=model_state,
+                        dynamic_trailing_blocks=ctx.dynamic_trailing_blocks,
+                        cancel_signal=agent._cancel_signal,
+                        agent_metadata=agent._metadata,
+                        structured_output_model=structured_output_model,
+                        invocation_context=invocation_context,
+                    )
+                ) as model_stream:
+                    async for event in model_stream:
+                        if isinstance(event, ModelStreamChunkEvent) and "metadata" in event.chunk:
+                            streamed_metadata = event.chunk["metadata"]
+                        elif isinstance(event, ModelStopReason):
+                            streamed_metadata = None
+                            finished_call.stop_event = event
+                        yield event
 
                 stop_reason, message, usage, metrics = event["stop"]
                 tracer.end_model_invoke_span(model_invoke_span, message, usage, metrics, stop_reason)
             except Exception as e:
                 tracer.end_span_with_error(model_invoke_span, str(e), e)
+                raise
+            except BaseException as cancellation:
+                tracer.end_span_with_cancellation(model_invoke_span, cancellation)
                 raise
             finally:
                 # Set only for a call that reported usage and did not finish: the provider already spent it.
@@ -1070,8 +1091,9 @@ async def _close_batch_on_cancel(
 ) -> AsyncGenerator[TypedEvent, None]:
     """Forward the events of a tool batch, recording its tool results if the batch is cancelled."""
     try:
-        async for tool_event in tool_events:
-            yield tool_event
+        async with contextlib.aclosing(tool_events):
+            async for tool_event in tool_events:
+                yield tool_event
     except asyncio.CancelledError:
         await _append_cancelled_tool_results(agent, message, tool_results, invocation_context)
         raise
@@ -1170,18 +1192,21 @@ async def _handle_tool_execution(
     before_tools_event, interrupts = await agent.hooks.invoke_callbacks_async(before_tools_event)
 
     if interrupts:
-        async for interrupt_event in _stop_for_interrupts(
-            agent,
-            message,
-            tool_results,
-            interrupts,
-            cycle_start_time,
-            cycle_trace,
-            cycle_span,
-            invocation_state,
-            tracer,
-        ):
-            yield interrupt_event
+        async with contextlib.aclosing(
+            _stop_for_interrupts(
+                agent,
+                message,
+                tool_results,
+                interrupts,
+                cycle_start_time,
+                cycle_trace,
+                cycle_span,
+                invocation_state,
+                tracer,
+            )
+        ) as interrupt_events:
+            async for interrupt_event in interrupt_events:
+                yield interrupt_event
         return
 
     cancel_message = None
@@ -1227,13 +1252,14 @@ async def _handle_tool_execution(
                 structured_output_context,
                 **_invocation_context_kwargs(agent.tool_executor._execute, invocation_context),
             )
-            async for tool_event in _close_batch_on_cancel(
-                agent, message, tool_results, tool_events, invocation_context
-            ):
-                if isinstance(tool_event, ToolInterruptEvent):
-                    interrupts.extend(tool_event["tool_interrupt_event"]["interrupts"])
+            async with contextlib.aclosing(
+                _close_batch_on_cancel(agent, message, tool_results, tool_events, invocation_context)
+            ) as batch_events:
+                async for tool_event in batch_events:
+                    if isinstance(tool_event, ToolInterruptEvent):
+                        interrupts.extend(tool_event["tool_interrupt_event"]["interrupts"])
 
-                yield tool_event
+                    yield tool_event
 
             if structured_output_context.is_enabled:
                 if structured_output_result := structured_output_context.extract_result(tool_uses):
@@ -1266,19 +1292,22 @@ async def _handle_tool_execution(
     invocation_state["event_loop_parent_cycle_id"] = invocation_state["event_loop_cycle_id"]
 
     if interrupts:
-        async for interrupt_event in _stop_for_interrupts(
-            agent,
-            message,
-            tool_results,
-            interrupts,
-            cycle_start_time,
-            cycle_trace,
-            cycle_span,
-            invocation_state,
-            tracer,
-            structured_output_result,
-        ):
-            yield interrupt_event
+        async with contextlib.aclosing(
+            _stop_for_interrupts(
+                agent,
+                message,
+                tool_results,
+                interrupts,
+                cycle_start_time,
+                cycle_trace,
+                cycle_span,
+                invocation_state,
+                tracer,
+                structured_output_result,
+            )
+        ) as interrupt_events:
+            async for interrupt_event in interrupt_events:
+                yield interrupt_event
         return
 
     # Reset interrupt state if tools ran so the next cycle starts clean.
@@ -1391,5 +1420,6 @@ async def _handle_tool_execution(
         structured_output_context=structured_output_context,
         invocation_context=invocation_context,
     )
-    async for event in events:
-        yield event
+    async with contextlib.aclosing(events):
+        async for event in events:
+            yield event

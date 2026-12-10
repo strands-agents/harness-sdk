@@ -33,6 +33,7 @@ from strands.models.bedrock import DEFAULT_BEDROCK_MODEL_ID, BedrockModel
 from strands.models.routing import ModelRouter
 from strands.session.repository_session_manager import RepositorySessionManager
 from strands.telemetry.tracer import Tracer, serialize
+from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecutor
 from strands.types._events import EventLoopStopEvent, ModelStreamEvent
 from strands.types.agent import ConcurrentInvocationMode
 from strands.types.content import ContentBlock, Messages
@@ -4255,8 +4256,16 @@ async def test_agent_span_ends_on_generator_exit():
 
 
 @pytest.mark.asyncio
-async def test_stream_async_early_aclose_closes_nested_generators_and_cycle_span(caplog):
-    """Closing stream_async early closes all nested generators synchronously and ends the cycle span."""
+@pytest.mark.parametrize(
+    ("should_break", "open_span"),
+    [
+        (lambda event: "message" in event and event["message"]["role"] == "user", "execute_event_loop_cycle"),
+        (lambda event: "contentBlockDelta" in event.get("event", {}), "chat"),
+    ],
+    ids=["after_tool_result", "mid_model_stream"],
+)
+async def test_stream_async_early_aclose_closes_nested_generators_and_cycle_span(caplog, should_break, open_span):
+    """Closing stream_async early closes all nested generators synchronously and ends the open spans."""
     import gc
     import logging
     import sys
@@ -4303,7 +4312,7 @@ async def test_stream_async_early_aclose_closes_nested_generators_and_cycle_span
             agent = Agent(model=model, tools=[add_numbers], callback_handler=None)
             stream = agent.stream_async("hi")
             async for event in stream:
-                if "message" in event and event["message"]["role"] == "user":
+                if should_break(event):
                     break
             await stream.aclose()
 
@@ -4323,6 +4332,89 @@ async def test_stream_async_early_aclose_closes_nested_generators_and_cycle_span
     assert len(cycle_spans) == 1
     assert cycle_spans[0].status.status_code == StatusCode.UNSET
     assert cycle_spans[0].attributes["strands.cancellation.type"] == "GeneratorExit"
+    assert open_span in [s.name for s in spans if s.attributes.get("strands.cancellation.type") == "GeneratorExit"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("executor", [ConcurrentToolExecutor, SequentialToolExecutor])
+@pytest.mark.parametrize("cleanup_raises", [False, True])
+async def test_stream_async_early_aclose_runs_streaming_tool_cleanup(caplog, executor, cleanup_raises):
+    """Closing stream_async mid tool closes the tool's generator right away; a failing cleanup is only logged."""
+    cleanup_ran = False
+
+    @strands.tool
+    async def slow_tool(text: str):
+        """Stream progress, then finish."""
+        nonlocal cleanup_ran
+        try:
+            yield "progress"
+            await asyncio.sleep(10)
+            yield text
+        finally:
+            cleanup_ran = True
+            if cleanup_raises:
+                raise RuntimeError("cleanup failed")
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": "slow_tool", "input": {"text": "x"}}}],
+            },
+            {"role": "assistant", "content": [{"text": "done"}]},
+        ]
+    )
+    agent = Agent(model=model, tools=[slow_tool], tool_executor=executor(), callback_handler=None)
+
+    stream = agent.stream_async("hi")
+    async for event in stream:
+        if "tool_stream_event" in event:
+            break
+    await stream.aclose()
+
+    assert cleanup_ran
+    assert ("error closing tool generator" in caplog.text) == cleanup_raises
+
+
+@pytest.mark.asyncio
+async def test_stream_async_early_aclose_releases_sub_agent(caplog):
+    """Closing the parent's stream mid sub-agent closes the sub-agent's stream, so it can be invoked again."""
+    import logging
+
+    inner = Agent(
+        name="inner",
+        model=MockedModelProvider(
+            [
+                {"role": "assistant", "content": [{"text": "first"}]},
+                {"role": "assistant", "content": [{"text": "second"}]},
+            ]
+        ),
+        callback_handler=None,
+    )
+    outer = Agent(
+        model=MockedModelProvider(
+            [
+                {
+                    "role": "assistant",
+                    "content": [{"toolUse": {"toolUseId": "t1", "name": "inner", "input": {"input": "go"}}}],
+                },
+                {"role": "assistant", "content": [{"text": "done"}]},
+            ]
+        ),
+        tools=[inner.as_tool()],
+        callback_handler=None,
+    )
+
+    with caplog.at_level(logging.ERROR, logger="opentelemetry.context"):
+        stream = outer.stream_async("hi")
+        async for event in stream:
+            if "tool_stream_event" in event:
+                break
+        await stream.aclose()
+
+    assert not any("Failed to detach context" in record.getMessage() for record in caplog.records)
+    result = await inner.invoke_async("again")
+    assert result.stop_reason == "end_turn"
 
 
 def test_baggage_attributes_default_empty():

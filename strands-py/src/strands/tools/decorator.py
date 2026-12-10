@@ -684,8 +684,17 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
 
             # Async generators stream events; the last event is the result
             if inspect.isasyncgen(result):
-                async for sub_event in result:
-                    yield ToolStreamEvent(tool_use, sub_event)
+                try:
+                    async for sub_event in result:
+                        yield ToolStreamEvent(tool_use, sub_event)
+                except GeneratorExit:
+                    # Closed while suspended: close the tool's generator now, in this context. A failure in its
+                    # cleanup is logged, since yielding an error result while closing is not allowed.
+                    try:
+                        await result.aclose()
+                    except Exception:
+                        logger.exception("tool_name=<%s> | error closing tool generator", self.tool_name)
+                    raise
                 result = sub_event
 
             yield self._wrap_tool_result(tool_use_id, result)

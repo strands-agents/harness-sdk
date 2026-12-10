@@ -5,6 +5,7 @@ thread pools, etc.).
 """
 
 import abc
+import contextlib
 import inspect
 import logging
 import threading
@@ -480,19 +481,22 @@ class ToolExecutor(abc.ABC):
         Yields:
             Tool events with the last being the tool result.
         """
-        async for event in ToolExecutor._stream(
-            agent,
-            tool_use,
-            tool_results,
-            invocation_state,
-            structured_output_context,
-            tracer=get_tracer(),
-            cycle_span=cycle_span,
-            cycle_trace=cycle_trace,
-            observe_agent_cancel=True,
-            **kwargs,
-        ):
-            yield event
+        async with contextlib.aclosing(
+            ToolExecutor._stream(
+                agent,
+                tool_use,
+                tool_results,
+                invocation_state,
+                structured_output_context,
+                tracer=get_tracer(),
+                cycle_span=cycle_span,
+                cycle_trace=cycle_trace,
+                observe_agent_cancel=True,
+                **kwargs,
+            )
+        ) as stream_events:
+            async for event in stream_events:
+                yield event
 
     @abc.abstractmethod
     # pragma: no cover
@@ -608,8 +612,9 @@ def _make_execute_tool_terminal(
             yield ToolResultEvent(preset_result, exception=ValueError(preset_result["content"][0]["text"]))
             return
         if tracer is None:
-            async for event in _run_tool(ctx, extra_kwargs, tool_context):
-                yield event
+            async with contextlib.aclosing(_run_tool(ctx, extra_kwargs, tool_context)) as tool_events:
+                async for event in tool_events:
+                    yield event
             return
 
         span, tool_trace = _start_tool_telemetry(ctx, tracer, cycle_span, cycle_trace)
@@ -617,10 +622,11 @@ def _make_execute_tool_terminal(
         result_event: ToolResultEvent | None = None
         try:
             with trace_api.use_span(span, end_on_exit=False):
-                async for event in _run_tool(ctx, extra_kwargs, tool_context):
-                    if isinstance(event, ToolResultEvent):
-                        result_event = event
-                    yield event
+                async with contextlib.aclosing(_run_tool(ctx, extra_kwargs, tool_context)) as tool_events:
+                    async for event in tool_events:
+                        if isinstance(event, ToolResultEvent):
+                            result_event = event
+                        yield event
         finally:
             _end_tool_telemetry(ctx, tracer, span, tool_trace, cycle_trace, time.monotonic() - started_at, result_event)
 
@@ -723,8 +729,10 @@ async def _run_tool(
             invocation_context=ctx.invocation_context,
         )
     stream_kwargs = {**extra_kwargs, "_tool_context": tool_context} if tool_context is not None else extra_kwargs
+    tool_stream: Any = None
     try:
-        async for event in ctx.tool.stream(tool_use, ctx.invocation_state, **stream_kwargs):
+        tool_stream = ctx.tool.stream(tool_use, ctx.invocation_state, **stream_kwargs)
+        async for event in tool_stream:
             if isinstance(event, ToolInterruptEvent):
                 yield event
                 return
@@ -758,6 +766,14 @@ async def _run_tool(
             exception=error,
         )
         return
+    finally:
+        # Close the tool here, in this context, when it stops early or this generator is closed. A failure in the
+        # tool's own cleanup is logged: raising it would replace the tool's result or the caller's close.
+        if (aclose := getattr(tool_stream, "aclose", None)) is not None:
+            try:
+                await aclose()
+            except Exception:
+                logger.exception("tool_name=<%s> | error closing tool stream", tool_use["name"])
 
     # Non-SDK tool: no ToolResultEvent was emitted, so the last raw value is the result.
     # A tool that streamed nothing at all has no result — surface an error result rather
