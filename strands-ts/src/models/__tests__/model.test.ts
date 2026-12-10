@@ -532,7 +532,10 @@ describe('Model', () => {
         } catch (error) {
           expect(error).toBeInstanceOf(MaxTokensError)
           expect(yieldedBlocks).toEqual([new TextBlock('after')])
-          expect((error as MaxTokensError).partialMessage.content).toEqual([new TextBlock('after')])
+          expect((error as MaxTokensError).partialMessage.content).toEqual([
+            new ToolUseBlock({ name: 'calculator', toolUseId: 'tool-1', input: {} }),
+            new TextBlock('after'),
+          ])
         }
       })
 
@@ -623,7 +626,10 @@ describe('Model', () => {
         } catch (error) {
           expect(error).toBeInstanceOf(MaxTokensError)
           expect(yieldedBlocks).toEqual([expectedToolUse])
-          expect((error as MaxTokensError).partialMessage.content).toEqual([expectedToolUse])
+          expect((error as MaxTokensError).partialMessage.content).toEqual([
+            new ToolUseBlock({ name: 'calculator', toolUseId: 'tool-1', input: {}, reasoningSignature: 'sig-1' }),
+            expectedToolUse,
+          ])
           expect((yieldedBlocks[0] as ToolUseBlock).reasoningSignature).toBeUndefined()
         }
       })
