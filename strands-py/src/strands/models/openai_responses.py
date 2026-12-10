@@ -67,6 +67,7 @@ from ..types.content import (  # noqa: E402
 )
 from ..types.event_loop import Usage  # noqa: E402
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException  # noqa: E402
+from ..types.media import ImageContent  # noqa: E402
 from ..types.streaming import StreamEvent  # noqa: E402
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse  # noqa: E402
 from ._defaults import resolve_config_metadata  # noqa: E402
@@ -81,6 +82,7 @@ from ._openai_cache import CACHE_LIFETIMES, apply_cache_config  # noqa: E402
 from ._openai_errors import classify_openai_error  # noqa: E402
 from ._validation import _has_location_source, _log_skipped_blocks, validate_config_keys  # noqa: E402
 from .model import BaseModelConfig, CacheConfig, Model  # noqa: E402
+from .openai import _format_document_filename  # noqa: E402
 
 logger = logging.getLogger(__name__)
 
@@ -107,6 +109,17 @@ class _OpenAIResponsesStreamError(RuntimeError):
         self.code = code
 
 
+async def _close_response_stream(response: Any) -> None:
+    """Release the Responses stream after iteration stops.
+
+    ``AsyncStream`` closes the socket in ``close()``. A bare async iterator only has ``aclose()``.
+    """
+    close = getattr(response, "close", None)
+    if close is None:
+        close = response.aclose
+    await close()
+
+
 def _encode_media_to_data_url(data: bytes, format_ext: str, media_type: str = "image") -> str:
     """Encode media bytes to a base64 data URL with size validation.
 
@@ -129,6 +142,27 @@ def _encode_media_to_data_url(data: bytes, format_ext: str, media_type: str = "i
     mime_type = mimetypes.types_map.get(f".{format_ext}", _DEFAULT_MIME_TYPE)
     encoded_data = base64.b64encode(data).decode("utf-8")
     return f"data:{mime_type};base64,{encoded_data}"
+
+
+def _format_input_image(image: ImageContent) -> dict[str, Any]:
+    """Format an image block as a Responses API input_image part.
+
+    Args:
+        image: Image content block.
+
+    Returns:
+        Responses API input_image part.
+
+    Raises:
+        ValueError: If the image size exceeds the maximum allowed size.
+    """
+    input_image: dict[str, Any] = {
+        "type": "input_image",
+        "image_url": _encode_media_to_data_url(image["source"]["bytes"], image["format"], "image"),
+    }
+    if image.get("detail") is not None:
+        input_image["detail"] = image["detail"]
+    return input_image
 
 
 class _ToolCallInfo(TypedDict):
@@ -417,155 +451,158 @@ class OpenAIResponsesModel(Model):
                     }
                     response = await client.responses.create(**request)
 
-                logger.debug("streaming response from OpenAI Responses API model")
+                try:
+                    logger.debug("streaming response from OpenAI Responses API model")
 
-                yield self._format_chunk({"chunk_type": "message_start"})
+                    yield self._format_chunk({"chunk_type": "message_start"})
 
-                tool_calls: dict[str, _ToolCallInfo] = {}
-                # Stateless only: a stored conversation keeps its reasoning server-side.
-                capture_reasoning = not request["store"]
-                # Ids of the reasoning items already captured, so the terminal output only adds the rest.
-                captured: set[str] = set()
-                final_usage = None
-                data_type: str | None = None
-                stop_reason: str | None = None
+                    tool_calls: dict[str, _ToolCallInfo] = {}
+                    # Stateless only: a stored conversation keeps its reasoning server-side.
+                    capture_reasoning = not request["store"]
+                    # Ids of the reasoning items already captured, so the terminal output only adds the rest.
+                    captured: set[str] = set()
+                    final_usage = None
+                    data_type: str | None = None
+                    stop_reason: str | None = None
 
-                async for event in response:
-                    if hasattr(event, "type"):
-                        if event.type == "response.created":
-                            # Capture response id for server-side conversation chaining
-                            if hasattr(event, "response"):
-                                response_id = getattr(event.response, "id", None)
-                                if model_state is not None and response_id:
-                                    model_state["response_id"] = response_id
+                    async for event in response:
+                        if hasattr(event, "type"):
+                            if event.type == "response.created":
+                                # Capture response id for server-side conversation chaining
+                                if hasattr(event, "response"):
+                                    response_id = getattr(event.response, "id", None)
+                                    if model_state is not None and response_id:
+                                        model_state["response_id"] = response_id
 
-                        elif event.type in (
-                            "response.reasoning_text.delta",
-                            "response.reasoning_summary_text.delta",
-                            "response.reasoning.delta",
-                        ):
-                            # Reasoning content streaming:
-                            # - reasoning_text: full chain-of-thought (gpt-oss models)
-                            # - reasoning_summary_text: condensed summary (o-series models)
-                            # - reasoning: the reasoning_text variant some OpenAI-compatible servers stream
-                            chunks, data_type = self._stream_switch_content("reasoning_content", data_type)
-                            for chunk in chunks:
-                                yield chunk
-                            if hasattr(event, "delta") and isinstance(event.delta, str):
-                                yield self._format_chunk(
-                                    {
-                                        "chunk_type": "content_delta",
-                                        "data_type": "reasoning_content",
-                                        "data": event.delta,
-                                    }
-                                )
-
-                        elif event.type == "response.output_text.delta":
-                            # Text content streaming
-                            chunks, data_type = self._stream_switch_content("text", data_type)
-                            for chunk in chunks:
-                                yield chunk
-                            if hasattr(event, "delta") and isinstance(event.delta, str):
-                                yield self._format_chunk(
-                                    {"chunk_type": "content_delta", "data_type": "text", "data": event.delta}
-                                )
-
-                        elif event.type == "response.output_text.annotation.added":
-                            if hasattr(event, "annotation"):
-                                if event.annotation.get("type") == "url_citation":
+                            elif event.type in (
+                                "response.reasoning_text.delta",
+                                "response.reasoning_summary_text.delta",
+                                "response.reasoning.delta",
+                            ):
+                                # Reasoning content streaming:
+                                # - reasoning_text: full chain-of-thought (gpt-oss models)
+                                # - reasoning_summary_text: condensed summary (o-series models)
+                                # - reasoning: the reasoning_text variant some OpenAI-compatible servers stream
+                                chunks, data_type = self._stream_switch_content("reasoning_content", data_type)
+                                for chunk in chunks:
+                                    yield chunk
+                                if hasattr(event, "delta") and isinstance(event.delta, str):
                                     yield self._format_chunk(
                                         {
                                             "chunk_type": "content_delta",
-                                            "data_type": "citation",
-                                            "data": event.annotation,
+                                            "data_type": "reasoning_content",
+                                            "data": event.delta,
                                         }
                                     )
-                                else:
-                                    logger.warning(
-                                        "annotation_type=<%s> | unsupported annotation type",
-                                        event.annotation.get("type"),
-                                    )
 
-                        elif event.type == "response.output_item.done":
-                            if capture_reasoning:
-                                chunks, data_type = self._capture_reasoning([event.item], captured, data_type)
+                            elif event.type == "response.output_text.delta":
+                                # Text content streaming
+                                chunks, data_type = self._stream_switch_content("text", data_type)
                                 for chunk in chunks:
                                     yield chunk
+                                if hasattr(event, "delta") and isinstance(event.delta, str):
+                                    yield self._format_chunk(
+                                        {"chunk_type": "content_delta", "data_type": "text", "data": event.delta}
+                                    )
 
-                        elif event.type == "response.output_item.added":
-                            # Tool call started
-                            if (
-                                hasattr(event, "item")
-                                and hasattr(event.item, "type")
-                                and event.item.type == "function_call"
-                            ):
-                                call_id = getattr(event.item, "call_id", "unknown")
-                                tool_calls[call_id] = {
-                                    "name": getattr(event.item, "name", ""),
-                                    "arguments": "",
-                                    "call_id": call_id,
-                                    "item_id": getattr(event.item, "id", ""),
-                                }
+                            elif event.type == "response.output_text.annotation.added":
+                                if hasattr(event, "annotation"):
+                                    if event.annotation.get("type") == "url_citation":
+                                        yield self._format_chunk(
+                                            {
+                                                "chunk_type": "content_delta",
+                                                "data_type": "citation",
+                                                "data": event.annotation,
+                                            }
+                                        )
+                                    else:
+                                        logger.warning(
+                                            "annotation_type=<%s> | unsupported annotation type",
+                                            event.annotation.get("type"),
+                                        )
 
-                        elif event.type == "response.function_call_arguments.delta":
-                            # Tool arguments streaming - accumulate deltas by item_id
-                            if hasattr(event, "delta") and hasattr(event, "item_id"):
-                                for _call_id, call_info in tool_calls.items():
-                                    if call_info["item_id"] == event.item_id:
-                                        call_info["arguments"] += event.delta
-                                        break
-
-                        elif event.type == "response.function_call_arguments.done":
-                            # Tool arguments complete - use final arguments as source of truth
-                            if hasattr(event, "arguments") and hasattr(event, "item_id"):
-                                for _call_id, call_info in tool_calls.items():
-                                    if call_info["item_id"] == event.item_id:
-                                        call_info["arguments"] = event.arguments
-                                        break
-
-                        elif event.type == "response.failed":
-                            error = getattr(event.response, "error", None)
-                            raise _OpenAIResponsesStreamError(
-                                getattr(error, "message", None), getattr(error, "code", None)
-                            )
-
-                        elif event.type == "error":
-                            raise _OpenAIResponsesStreamError(
-                                getattr(event, "message", None), getattr(event, "code", None)
-                            )
-
-                        elif event.type == "response.incomplete":
-                            # Response stopped early (e.g., max tokens reached)
-                            if hasattr(event, "response"):
-                                if hasattr(event.response, "usage"):
-                                    final_usage = event.response.usage
-                                # Check if stopped due to max_output_tokens or a content filter
-                                incomplete_reason = (
-                                    getattr(event.response.incomplete_details, "reason", None)
-                                    if getattr(event.response, "incomplete_details", None)
-                                    else None
-                                )
-                                if incomplete_reason == "max_output_tokens":
-                                    stop_reason = "length"
-                                elif incomplete_reason == "content_filter":
-                                    stop_reason = "content_filter"
+                            elif event.type == "response.output_item.done":
                                 if capture_reasoning:
+                                    chunks, data_type = self._capture_reasoning([event.item], captured, data_type)
+                                    for chunk in chunks:
+                                        yield chunk
+
+                            elif event.type == "response.output_item.added":
+                                # Tool call started
+                                if (
+                                    hasattr(event, "item")
+                                    and hasattr(event.item, "type")
+                                    and event.item.type == "function_call"
+                                ):
+                                    call_id = getattr(event.item, "call_id", "unknown")
+                                    tool_calls[call_id] = {
+                                        "name": getattr(event.item, "name", ""),
+                                        "arguments": "",
+                                        "call_id": call_id,
+                                        "item_id": getattr(event.item, "id", ""),
+                                    }
+
+                            elif event.type == "response.function_call_arguments.delta":
+                                # Tool arguments streaming - accumulate deltas by item_id
+                                if hasattr(event, "delta") and hasattr(event, "item_id"):
+                                    for _call_id, call_info in tool_calls.items():
+                                        if call_info["item_id"] == event.item_id:
+                                            call_info["arguments"] += event.delta
+                                            break
+
+                            elif event.type == "response.function_call_arguments.done":
+                                # Tool arguments complete - use final arguments as source of truth
+                                if hasattr(event, "arguments") and hasattr(event, "item_id"):
+                                    for _call_id, call_info in tool_calls.items():
+                                        if call_info["item_id"] == event.item_id:
+                                            call_info["arguments"] = event.arguments
+                                            break
+
+                            elif event.type == "response.failed":
+                                error = getattr(event.response, "error", None)
+                                raise _OpenAIResponsesStreamError(
+                                    getattr(error, "message", None), getattr(error, "code", None)
+                                )
+
+                            elif event.type == "error":
+                                raise _OpenAIResponsesStreamError(
+                                    getattr(event, "message", None), getattr(event, "code", None)
+                                )
+
+                            elif event.type == "response.incomplete":
+                                # Response stopped early (e.g., max tokens reached)
+                                if hasattr(event, "response"):
+                                    if hasattr(event.response, "usage"):
+                                        final_usage = event.response.usage
+                                    # Check if stopped due to max_output_tokens or a content filter
+                                    incomplete_reason = (
+                                        getattr(event.response.incomplete_details, "reason", None)
+                                        if getattr(event.response, "incomplete_details", None)
+                                        else None
+                                    )
+                                    if incomplete_reason == "max_output_tokens":
+                                        stop_reason = "length"
+                                    elif incomplete_reason == "content_filter":
+                                        stop_reason = "content_filter"
+                                    if capture_reasoning:
+                                        output = getattr(event.response, "output", None)
+                                        chunks, data_type = self._capture_reasoning(output, captured, data_type)
+                                        for chunk in chunks:
+                                            yield chunk
+                                break
+
+                            elif event.type == "response.completed":
+                                # Response complete
+                                if hasattr(event, "response") and hasattr(event.response, "usage"):
+                                    final_usage = event.response.usage
+                                if capture_reasoning and hasattr(event, "response"):
                                     output = getattr(event.response, "output", None)
                                     chunks, data_type = self._capture_reasoning(output, captured, data_type)
                                     for chunk in chunks:
                                         yield chunk
-                            break
-
-                        elif event.type == "response.completed":
-                            # Response complete
-                            if hasattr(event, "response") and hasattr(event.response, "usage"):
-                                final_usage = event.response.usage
-                            if capture_reasoning and hasattr(event, "response"):
-                                output = getattr(event.response, "output", None)
-                                chunks, data_type = self._capture_reasoning(output, captured, data_type)
-                                for chunk in chunks:
-                                    yield chunk
-                            break
+                                break
+                finally:
+                    await _close_response_stream(response)
             except (openai.APIError, _OpenAIResponsesStreamError) as error:
                 error_kind = classify_openai_error(error)
                 if error_kind == "throttling":
@@ -688,7 +725,7 @@ class OpenAIResponsesModel(Model):
             and cache_config is not None
             and cache_config.messages_ttl is not False
             # A native input override stays under the caller's control.
-            and "input" not in cast(dict[str, Any], self.config.get("params", {}))
+            and "input" not in cast(dict[str, Any], self.config.get("params") or {})
         )
         stateful = self.stateful
         # A stored conversation already has its reasoning, so only a stateless request replays it.
@@ -708,7 +745,7 @@ class OpenAIResponsesModel(Model):
             "model": self.config["model_id"],
             "input": input_items,
             "stream": True,
-            **cast(dict[str, Any], self.config.get("params", {})),
+            **cast(dict[str, Any], self.config.get("params") or {}),
             "store": stateful,
         }
 
@@ -769,7 +806,7 @@ class OpenAIResponsesModel(Model):
         """
         if (
             self.stateful
-            or "input" in cast(dict[str, Any], self.config.get("params", {}))
+            or "input" in cast(dict[str, Any], self.config.get("params") or {})
             or lookup_system_prompt_placement(request["model"]) != "message"
         ):
             return {"instructions": system_prompt}
@@ -956,7 +993,7 @@ class OpenAIResponsesModel(Model):
             ]
 
             formatted_tool_messages = [
-                cls._format_request_tool_message(content["toolResult"])
+                cls._format_request_tool_message(content["toolResult"], skipped_blocks=skipped)
                 for content in contents
                 if "toolResult" in content
             ]
@@ -1048,15 +1085,11 @@ class OpenAIResponsesModel(Model):
         if "document" in content:
             doc = content["document"]
             data_url = _encode_media_to_data_url(doc["source"]["bytes"], doc["format"], "document")
-            name = doc.get("name", "document")
-            suffix = f".{doc['format']}"
-            filename = name if name.endswith(suffix) else f"{name}{suffix}"
+            filename = _format_document_filename(doc.get("name", "document"), doc["format"])
             return {"type": "input_file", "filename": filename, "file_data": data_url}
 
         if "image" in content:
-            img = content["image"]
-            data_url = _encode_media_to_data_url(img["source"]["bytes"], img["format"], "image")
-            return {"type": "input_image", "image_url": data_url}
+            return _format_input_image(content["image"])
 
         if "text" in content:
             text_type = "output_text" if role == "assistant" else "input_text"
@@ -1087,11 +1120,15 @@ class OpenAIResponsesModel(Model):
         }
 
     @classmethod
-    def _format_request_tool_message(cls, tool_result: ToolResult) -> dict[str, Any]:
+    def _format_request_tool_message(
+        cls, tool_result: ToolResult, skipped_blocks: Counter[str] | None = None
+    ) -> dict[str, Any]:
         """Format an OpenAI compatible tool message.
 
         Args:
             tool_result: Tool result collected from a tool execution.
+            skipped_blocks: Caller-owned counter for unsupported blocks. When given, the caller logs
+                the counts; otherwise they are logged before returning.
 
         Returns:
             OpenAI compatible tool message.
@@ -1104,26 +1141,26 @@ class OpenAIResponsesModel(Model):
             or an array of content objects when returning images/files.
             See: https://platform.openai.com/docs/guides/function-calling
         """
+        skipped: Counter[str] = Counter() if skipped_blocks is None else skipped_blocks
         output_parts: list[dict[str, Any]] = []
         has_media = False
 
         for content in tool_result["content"]:
+            if _has_location_source(cast(ContentBlock, content)):
+                skipped["Location sources are not supported by OpenAI Responses | skipping content block"] += 1
+                continue
             if "json" in content:
                 output_parts.append({"type": "input_text", "text": json.dumps(content["json"], ensure_ascii=False)})
             elif "text" in content:
                 output_parts.append({"type": "input_text", "text": content["text"]})
             elif "image" in content:
                 has_media = True
-                img = content["image"]
-                data_url = _encode_media_to_data_url(img["source"]["bytes"], img["format"], "image")
-                output_parts.append({"type": "input_image", "image_url": data_url})
+                output_parts.append(_format_input_image(content["image"]))
             elif "document" in content:
                 has_media = True
                 doc = content["document"]
                 data_url = _encode_media_to_data_url(doc["source"]["bytes"], doc["format"], "document")
-                name = doc.get("name", "document")
-                suffix = f".{doc['format']}"
-                filename = name if name.endswith(suffix) else f"{name}{suffix}"
+                filename = _format_document_filename(doc.get("name", "document"), doc["format"])
                 output_parts.append({"type": "input_file", "filename": filename, "file_data": data_url})
 
         # Return array if has media content, otherwise join as string for simpler text-only cases
@@ -1132,6 +1169,9 @@ class OpenAIResponsesModel(Model):
             output = output_parts
         else:
             output = "\n".join(part.get("text", "") for part in output_parts) if output_parts else ""
+
+        if skipped_blocks is None:
+            _log_skipped_blocks(logger, skipped)
 
         return {
             "type": "function_call_output",

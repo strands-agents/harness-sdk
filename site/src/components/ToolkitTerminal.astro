@@ -10,7 +10,7 @@ interface CodeRow {
 }
 
 interface CodeSample {
-  language: 'policy' | 'shell' | 'toml';
+  language: 'json' | 'policy' | 'python' | 'shell' | 'toml';
   rows: CodeRow[];
 }
 
@@ -31,6 +31,7 @@ const panels = [
 ];
 const initialLanguage = code?.language ?? (codeTs ? 'typescript' : codePy ? 'python' : 'rust');
 const languageNames = {
+  json: 'JSON',
   policy: 'Policy',
   shell: 'Shell',
   toml: 'TOML',
@@ -40,7 +41,7 @@ const languageNames = {
 };
 ---
 
-<div class="toolkit__card-terminal" data-toolkit-terminal>
+<div class="toolkit__card-terminal" data-toolkit-terminal data-fixed-code={code ? '' : undefined}>
   <header class="toolkit__card-terminal-header">
     <div class="toolkit__card-terminal-dots" aria-hidden="true">
       <span class="toolkit__card-terminal-dot toolkit__card-terminal-dot--red"></span>
@@ -122,6 +123,7 @@ const languageNames = {
     width: 100%;
     min-width: 0;
     overflow: hidden;
+    color-scheme: var(--terminal-color-scheme);
     background: var(--terminal-bg);
     border: 0.5px solid var(--strands-charcoal-1);
     border-radius: 8px;
@@ -222,6 +224,11 @@ const languageNames = {
     line-height: 1.5;
   }
 
+  .toolkit__card-terminal-code,
+  .toolkit__card-terminal-code code {
+    font-family: inherit;
+  }
+
   .toolkit__card-terminal-row {
     display: flex;
     gap: 12px;
@@ -293,11 +300,10 @@ const languageNames = {
       const label = terminal.querySelector<HTMLElement>('[data-toolkit-terminal-language]')
       const unavailable = terminal.querySelector<HTMLElement>('[data-toolkit-terminal-unavailable]')
       const copyButton = terminal.querySelector<HTMLButtonElement>('[data-toolkit-terminal-copy]')
-      const generic = terminal.querySelector<HTMLElement>(
-        '[data-lang-code="policy"], [data-lang-code="shell"], [data-lang-code="toml"]'
-      )
-      const activePanel =
-        generic ?? terminal.querySelector<HTMLElement>(`[data-lang-code="${activeLanguage}"]`)
+      const selector = terminal.hasAttribute('data-fixed-code')
+        ? '[data-lang-code]'
+        : `[data-lang-code="${activeLanguage}"]`
+      const activePanel = terminal.querySelector<HTMLElement>(selector)
       terminal.querySelectorAll<HTMLElement>('[data-lang-code]').forEach((panel) => {
         panel.hidden = panel !== activePanel
       })

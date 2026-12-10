@@ -1,10 +1,14 @@
 # Python REPL Tool
 
-Runs model-generated Python through a [Sandbox](../../sandbox/base.ts) by calling `sandbox.executeCode(code, 'python3')`.
+Runs model-generated Python through a [Sandbox](../../sandbox/base.ts) by calling
+`sandbox.executeCode(code, 'python3')`.
 
-Each call runs in a fresh interpreter, so variables, imports, and definitions do not persist across calls. Files written to the sandbox filesystem persist for as long as the sandbox does, so the model can checkpoint intermediate results to disk and load them in a later call. stdin is not available, so `input()` fails.
+Each call runs in a fresh interpreter, so variables, imports, and definitions do not persist across calls. Files written
+to the sandbox filesystem persist for as long as the sandbox does, so the model can checkpoint intermediate results to
+disk and load them in a later call. stdin is not available, so `input()` fails.
 
-> **Security warning**: this tool executes arbitrary Python code. Without an isolating sandbox (the default `NotASandboxLocalEnvironment`), code runs with the full permissions of the process.
+> **Security warning**: this tool executes arbitrary Python code. Without an isolating sandbox (the default
+> `NotASandboxLocalEnvironment`), code runs with the full permissions of the process.
 
 ## Usage
 
@@ -59,6 +63,10 @@ interface PythonReplOutput {
 ### Error Handling
 
 - Errors in the Python code itself are reported through `error` and a non-zero `exit_code`, not thrown.
-- `SandboxTimeoutError`: execution exceeded `timeout`. The message carries the partial output as JSON with the success field names and `exit_code: 124`.
-- `SandboxAbortError`: the agent cancelled the call (`context.cancelSignal`); the sandbox is told to stop the interpreter and the error propagates unwrapped. The message carries the partial output the same way, with `exit_code: 130`.
-- `PythonReplError`: the sandbox failed to run the code (for example, an unreachable container). The original error is available as `cause`.
+- `SandboxTimeoutError`: execution exceeded `timeout`. The message carries the partial output as JSON with the success
+  field names and `exit_code: 124`.
+- `SandboxAbortError`: the agent cancelled the call (`context.cancelSignal`); the sandbox is told to stop the
+  interpreter and the error propagates unwrapped. The message carries the partial output the same way, with
+  `exit_code: 130`.
+- `PythonReplError`: the sandbox failed to run the code (for example, an unreachable container). The original error is
+  available as `cause`.

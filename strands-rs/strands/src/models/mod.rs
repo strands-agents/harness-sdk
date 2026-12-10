@@ -19,7 +19,7 @@ pub mod openai;
 pub mod routing;
 pub mod streaming;
 pub(crate) mod strict_schema;
-mod summarize;
+pub(crate) mod summarize;
 pub(crate) mod thinking_binding;
 pub(crate) mod tool_references;
 

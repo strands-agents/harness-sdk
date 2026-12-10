@@ -10,6 +10,11 @@ const AFTER_RECEIVING: &str = "removed from context after it was received";
 /// What a message-level marker stands for (`REMOVED_MESSAGES`).
 pub(crate) const REMOVED_MESSAGES: &str = "earlier messages";
 
+/// Marker standing before a kept request for the summary that follows it
+/// (`SUMMARY_FOLLOWS_NEXT_USER_MESSAGE`).
+pub(crate) const SUMMARY_FOLLOWS_NEXT_USER_MESSAGE: &str =
+    "[Summarized: earlier messages, the summary follows the next user message]";
+
 /// The block that stands in for offloaded content: the preview, followed by the archive reference
 /// when the original is retrievable (`offloadPlaceholder`).
 pub(crate) fn offload_placeholder(

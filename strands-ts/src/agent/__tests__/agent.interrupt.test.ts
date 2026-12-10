@@ -1,4 +1,4 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Agent } from '../agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
@@ -20,6 +20,11 @@ import { SNAPSHOT_SCHEMA_VERSION } from '../../types/snapshot.js'
 import type { Snapshot } from '../../types/snapshot.js'
 import type { JSONValue } from '../../types/json.js'
 import type { Tool } from '../../tools/tool.js'
+
+// A regressed #6903 test would otherwise leak Object.prototype.response into every later test.
+afterEach(() => {
+  delete (Object.prototype as { response?: unknown }).response
+})
 
 /** Access the agent's internal interrupt state for test assertions. */
 function getPendingToolExecution(agent: Agent): PendingToolExecution | undefined {
@@ -51,6 +56,29 @@ describe('Agent interrupt system', () => {
         stopReason: 'interrupt',
         interrupts: [{ name: 'confirm', reason: 'Please confirm' }],
       })
+    })
+
+    // guards against a built-in property name being accepted as an interrupt id on resume (#6903)
+    it('rejects a resume response for a built-in property name and still pauses on later interrupts', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-2', input: {} })
+      const tool = new FunctionTool({
+        name: 'confirmTool',
+        description: 'Needs confirmation',
+        inputSchema: { type: 'object', properties: {} },
+        callback: (_input, context) => context.interrupt({ name: 'confirm' }),
+      })
+      const agent = new Agent({ model, tools: [tool], printer: false })
+      expect((await agent.invoke('Go')).stopReason).toBe('interrupt')
+
+      await expect(
+        agent.invoke([new InterruptResponseContent({ interruptId: '__proto__', response: 'approved' })])
+      ).rejects.toThrow('interrupt_id=<__proto__> | no interrupt found')
+      expect(Object.prototype).not.toHaveProperty('response')
+
+      const other = new Agent({ model, tools: [tool], printer: false })
+      expect((await other.invoke('Go')).stopReason).toBe('interrupt')
     })
   })
 
@@ -203,6 +231,38 @@ describe('Agent interrupt system', () => {
       expect(finalResult.stopReason).toBe('endTurn')
       expect(executionLog).toEqual(['A', 'B', 'C'])
       expect(model.callCount).toBe(2)
+    })
+
+    // guards against a completed result under a built-in toolUseId being lost from the pending execution (#6903)
+    it('keeps a completed tool result whose toolUseId is a built-in property name', async () => {
+      const model = new MockMessageModel()
+        .addTurn([
+          { type: 'toolUseBlock', name: 'toolA', toolUseId: '__proto__', input: {} },
+          { type: 'toolUseBlock', name: 'toolB', toolUseId: 'tool-b', input: {} },
+        ])
+        .addTurn({ type: 'textBlock', text: 'All done' })
+      const executionLog: string[] = []
+      const toolA = createMockTool('toolA', () => {
+        executionLog.push('A')
+        return 'A result'
+      })
+      const toolB = createMockTool('toolB', () => {
+        executionLog.push('B')
+        return 'B result'
+      })
+      const agent = new Agent({ model, tools: [toolA, toolB], toolExecutor: 'sequential', printer: false })
+      agent.addHook(BeforeToolCallEvent, (event) => {
+        if (event.toolUse.name === 'toolB') event.interrupt({ name: 'approve_b' })
+      })
+
+      const interruptResult = await agent.invoke('Run all')
+      expect(Object.keys(getPendingToolExecution(agent)!.completedToolResults)).toEqual(['__proto__'])
+
+      const finalResult = await agent.invoke([
+        new InterruptResponseContent({ interruptId: interruptResult.interrupts![0]!.id, response: 'approved' }),
+      ])
+      expect(finalResult.stopReason).toBe('endTurn')
+      expect(executionLog).toEqual(['A', 'B'])
     })
   })
 

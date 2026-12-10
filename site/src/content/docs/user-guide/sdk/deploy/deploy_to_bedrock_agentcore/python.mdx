@@ -213,7 +213,7 @@ client = boto3.client('bedrock-agentcore-control', region_name="us-east-1")
 
 # Call the CreateAgentRuntime operation
 response = client.create_agent_runtime(
-    agentRuntimeName='hello-strands',
+    agentRuntimeName='hello_strands',
     agentRuntimeArtifact={
         'containerConfiguration': {
             # Your ECR image Uri
