@@ -288,9 +288,8 @@ describe('AgentModelRuntime thinking controls', () => {
     'openai/gpt-5.4',
     'openai/gpt-5.4-pro',
     'openai/gpt-5.2-codex',
-    'openai/gpt-6-astra',
-    'openai/gpt-6.1-sol',
-    'openai/gpt-6.2-sol',
+    // TODO: add openai/gpt-6-astra, openai/gpt-6.1-sol and openai/gpt-6.2-sol once the
+    // @strands-agents/harness floor has #6696: 0.7.0 still rejects `max` on them.
     'openai/o3',
     'openai/gpt-5.6-sol',
   ])('offers only levels the library accepts for %s', async (modelId) => {
@@ -400,10 +399,10 @@ describe('AgentModelRuntime thinking controls', () => {
     ['openai/gpt-5.4-pro', ['medium', 'high', 'xhigh']],
     ['openai/gpt-5.5', ['none', 'low', 'medium', 'high', 'xhigh']],
     ['openai/gpt-5.5-pro', ['medium', 'high', 'xhigh']],
-    ['openai/gpt-6-astra', ['low', 'medium', 'high', 'xhigh']],
-    ['openai/gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh']],
-    ['openai/gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh']],
-    ['openai/gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh']],
+    ['openai/gpt-6-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.1-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.2-astra', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
     ['openai/gpt-4.10', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']],
     ['openai/gpt-5.10', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']],
   ])('offers the OpenAI effort levels accepted by %s', (modelId, expected) => {

@@ -1194,10 +1194,26 @@ def test_openai_non_reasoning_model_preserves_web_search_without_reasoning():
             [("auto", "high"), ("medium", "medium"), ("xhigh", "xhigh"), ("off", None)],
             ["minimal", "low", "max"],
         ),
-        ("gpt-6-astra", [("auto", "low"), ("low", "low"), ("xhigh", "xhigh"), ("off", None)], ["minimal", "max"]),
-        ("gpt-6.1-sol", [("auto", "low"), ("low", "low"), ("xhigh", "xhigh"), ("off", None)], ["minimal", "max"]),
-        ("gpt-6.2-astra", [("auto", "low"), ("low", "low"), ("xhigh", "xhigh"), ("off", None)], ["minimal", "max"]),
-        ("gpt-6.2-sol", [("auto", "low"), ("low", "low"), ("xhigh", "xhigh"), ("off", None)], ["minimal", "max"]),
+        (
+            "gpt-6-astra",
+            [("auto", "low"), ("low", "low"), ("xhigh", "xhigh"), ("max", "max"), ("off", None)],
+            ["minimal"],
+        ),
+        (
+            "gpt-6.1-sol",
+            [("auto", "low"), ("low", "low"), ("xhigh", "xhigh"), ("max", "max"), ("off", None)],
+            ["minimal"],
+        ),
+        (
+            "gpt-6.2-astra",
+            [("auto", "low"), ("low", "low"), ("xhigh", "xhigh"), ("max", "max"), ("off", None)],
+            ["minimal"],
+        ),
+        (
+            "gpt-6.2-sol",
+            [("auto", "low"), ("low", "low"), ("xhigh", "xhigh"), ("max", "max"), ("off", None)],
+            ["minimal"],
+        ),
         # Token-boundary checks: gpt-4.10/gpt-5.10 must not match gpt-4.1/gpt-5.1 prefixes.
         ("gpt-4.10", [("auto", "high"), ("minimal", "minimal"), ("xhigh", "xhigh"), ("off", "none")], ["max"]),
         ("gpt-5.10", [("auto", "high"), ("minimal", "minimal"), ("xhigh", "xhigh"), ("off", "none")], ["max"]),

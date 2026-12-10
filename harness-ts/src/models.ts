@@ -89,6 +89,9 @@ const OPENAI_HIGH_ONLY_LEVELS = ['high'] as const
 const OPENAI_GPT5_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 const OPENAI_GPT5_1_LEVELS = ['none', 'low', 'medium', 'high'] as const
 const OPENAI_REASONING_BASIC_LEVELS = ['low', 'medium', 'high'] as const
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+// low/medium/high/xhigh/max; they reject none/minimal.
+const OPENAI_GPT6_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const OPENAI_NON_REASONING_PREFIXES = [
   'gpt-4o',
   'gpt-4.1',
@@ -103,18 +106,8 @@ const OPENAI_NON_REASONING_PREFIXES = [
 const OPENAI_LEVEL_RULES: readonly [readonly string[], readonly string[]][] = [
   [['gpt-5-pro'], OPENAI_HIGH_ONLY_LEVELS],
   [['gpt-5.2-pro', 'gpt-5.4-pro', 'gpt-5.5-pro'], OPENAI_MEDIUM_TO_XHIGH_LEVELS],
-  [
-    [
-      'gpt-5.1-codex-max',
-      'gpt-5.2-codex',
-      'gpt-5.3-codex',
-      'gpt-6-astra',
-      'gpt-6.1-sol',
-      'gpt-6.2-astra',
-      'gpt-6.2-sol',
-    ],
-    OPENAI_LOW_TO_XHIGH_LEVELS,
-  ],
+  [['gpt-5.1-codex-max', 'gpt-5.2-codex', 'gpt-5.3-codex'], OPENAI_LOW_TO_XHIGH_LEVELS],
+  [['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2'], OPENAI_GPT6_LEVELS],
   [['gpt-5-codex', 'gpt-5.1-codex', 'o1', 'o3', 'o4', 'codex-mini', 'gpt-oss'], OPENAI_REASONING_BASIC_LEVELS],
   [['gpt-5.2', 'gpt-5.4', 'gpt-5.5'], OPENAI_NO_MINIMAL_LEVELS],
   [['gpt-5.1'], OPENAI_GPT5_1_LEVELS],
@@ -133,10 +126,7 @@ const GOOGLE_LEVELS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 const GOOGLE_XHIGH_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
 // Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
-// Gemma 4 on Mantle only reasons at `high`.
-// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
-// low/medium/high/xhigh/max; they reject none/minimal.
-const OPENAI_GPT6_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+// Gemma 4 on Mantle only reasons at `high`. OpenAI models are in OPENAI_LEVEL_RULES.
 const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
   google: [
     ['gemini-4-neon', GOOGLE_XHIGH_LEVELS],
@@ -146,11 +136,6 @@ const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
     ['gemini-3.5-flash', GOOGLE_MINIMAL_LEVELS],
     ['gemini-3-flash-preview', GOOGLE_MINIMAL_LEVELS],
     ['gemini-robotics-er-2-preview', GOOGLE_MINIMAL_LEVELS],
-  ],
-  openai: [
-    ['gpt-6-astra', OPENAI_GPT6_LEVELS],
-    ['gpt-6.1-sol', OPENAI_GPT6_LEVELS],
-    ['gpt-6.2-', OPENAI_GPT6_LEVELS],
   ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }
