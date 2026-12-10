@@ -1615,13 +1615,6 @@ class Agent(AgentBase, LocalAgent):
         cancel_watcher: asyncio.Task[None] | None = None
 
         try:
-            # Clear deferred-cancel state left by an earlier invocation. Keep _cancel_message when
-            # the signal is set: in UNSAFE_REENTRANT mode it belongs to a cancel of the invocations
-            # already running, which this one joins.
-            self._deferred_cancel = False
-            if not self._cancel_signal.is_set():
-                self._cancel_message = None
-
             self._external_cancel_signal = cancel_signal
             cancel_watcher = self._start_cancel_watcher(cancel_signal)
 

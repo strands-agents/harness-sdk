@@ -381,6 +381,36 @@ async def test_cancel_during_concurrent_reentrant_invocations(message):
 
 
 @pytest.mark.asyncio
+async def test_reentrant_invocation_start_keeps_pending_deferred_cancel():
+    """A reentrant invocation starting after cancel(after_current_tools=True) leaves that cancel to the running one."""
+    in_tool = asyncio.Event()
+    release_tool = asyncio.Event()
+
+    @tool
+    async def slow() -> str:
+        """Block until released."""
+        in_tool.set()
+        await release_tool.wait()
+        return "ok"
+
+    agent = Agent(
+        model=MockedModelProvider([_tool_use_message(("t1", "slow", {})), DEFAULT_RESPONSE, DEFAULT_RESPONSE]),
+        tools=[slow],
+        concurrent_invocation_mode=ConcurrentInvocationMode.UNSAFE_REENTRANT,
+    )
+
+    first = asyncio.create_task(agent.invoke_async("First"))
+    await in_tool.wait()
+    agent.cancel(message="stopped", after_current_tools=True)
+    await agent.invoke_async("Second")
+    release_tool.set()
+
+    first_result = await first
+    assert first_result.stop_reason == "cancelled"
+    assert first_result.message["content"] == [{"text": "stopped"}]
+
+
+@pytest.mark.asyncio
 async def test_cancel_during_tool_interrupt_resume_preserves_interrupt_state():
     """Cancelling a resumed tool interrupt preserves the pending interrupt state for a later resume."""
 
