@@ -6,7 +6,7 @@ import logging
 import tempfile
 import uuid
 from functools import partial
-from unittest.mock import AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock
 
 import pytest
 
@@ -29,6 +29,7 @@ from strands.hooks.events import (
     BeforeMultiAgentInvocationEvent,
     MultiAgentInitializedEvent,
 )
+from strands.hooks.registry import HookOrder
 from strands.interrupt import Interrupt
 from strands.multiagent import GraphBuilder, Swarm
 from strands.multiagent.base import Status
@@ -46,6 +47,7 @@ from strands.storage.in_memory_storage import InMemoryStorage
 from strands.types._snapshot import Snapshot
 from strands.types.content import ContentBlock
 from strands.types.exceptions import ContextWindowOverflowException, SnapshotException
+from strands.vended_plugins.context_injector import ContextInjector
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
@@ -84,6 +86,78 @@ def _tool_result_text(agent, tool_use_id: str) -> str:
 def _texts(agent) -> list[str]:
     """Flatten an agent's message text content, for asserting which turns are present."""
     return [content["text"] for message in agent.messages for content in message["content"] if "text" in content]
+
+
+class _GatedFirstSnapshotStorage(InMemoryStorage):
+    """Record snapshot generations while gating the first commit."""
+
+    def __init__(self) -> None:
+        super().__init__()
+        self.committed_generations: list[int] = []
+        self.first_write_started = asyncio.Event()
+        self.release_first_write = asyncio.Event()
+        self._write_count = 0
+
+    async def write(self, key: str, data: bytes) -> None:
+        self._write_count += 1
+        if self._write_count == 1:
+            self.first_write_started.set()
+            await asyncio.wait_for(self.release_first_write.wait(), timeout=1)
+
+        await super().write(key, data)
+        snapshot = _deserialize_snapshot(data)
+        self.committed_generations.append(len(snapshot.data["state"]["completed_nodes"]))
+
+
+@pytest.mark.asyncio
+async def test_parallel_node_snapshot_commits_never_regress() -> None:
+    """Parallel node snapshots advance the persisted frontier monotonically.
+
+    Guards https://github.com/strands-agents/harness-sdk/issues/4397.
+    """
+    storage = _GatedFirstSnapshotStorage()
+    agent_left = Agent(model=_model("left done"), agent_id="left")
+    agent_right = Agent(model=_model("right done"), agent_id="right")
+
+    async def gated_right_stream(*args, **kwargs):
+        await asyncio.wait_for(storage.first_write_started.wait(), timeout=1)
+        yield {"agent_start": True}
+        yield {
+            "result": AgentResult(
+                message={"role": "assistant", "content": [{"text": "right done"}]},
+                stop_reason="end_turn",
+                state={},
+                metrics=None,
+            )
+        }
+
+    def schedule_first_write_release(event: AfterNodeCallEvent) -> None:
+        if event.node_id == "right":
+            asyncio.get_running_loop().call_soon(storage.release_first_write.set)
+
+    agent_right.stream_async = Mock(side_effect=gated_right_stream)
+
+    builder = GraphBuilder()
+    builder.add_node(agent_left, "left")
+    builder.add_node(agent_right, "right")
+    builder.set_entry_point("left")
+    builder.set_entry_point("right")
+    builder.set_graph_id("parallel-snapshot-graph")
+    builder.set_session_manager(SnapshotSessionManager("parallel-snapshot-session", storage=storage))
+    graph = builder.build()
+    graph.add_hook(
+        schedule_first_write_release,
+        AfterNodeCallEvent,
+        # Release before the manager's default-order callback waits on the first save.
+        order=HookOrder.SDK_FIRST,
+    )
+
+    result = await graph.invoke_async("run both nodes")
+
+    tru_generations = storage.committed_generations
+    exp_generations = [1, 2, 2]
+    assert result.status == Status.COMPLETED
+    assert tru_generations == exp_generations
 
 
 def test_new_session_starts_empty(storage):
@@ -155,6 +229,60 @@ def test_swarm_snapshot_is_persisted_after_run(storage):
     assert _deserialize_snapshot(raw).data["state"]["type"] == "swarm"
 
 
+@pytest.mark.asyncio
+async def test_multi_agent_save_locks_rebind_per_orchestrator() -> None:
+    """One orchestrator's loop rebind does not replace another's active save lock.
+
+    Guards https://github.com/strands-agents/harness-sdk/issues/4397.
+    """
+
+    class _GatedOrchestratorStorage(InMemoryStorage):
+        def __init__(self) -> None:
+            super().__init__()
+            self.committed_generations: list[int] = []
+            self.first_write_started = asyncio.Event()
+            self.release_first_write = asyncio.Event()
+            self._target_write_count = 0
+
+        async def write(self, key: str, data: bytes) -> None:
+            if "/graph-a/" not in key:
+                await super().write(key, data)
+                return
+
+            self._target_write_count += 1
+            if self._target_write_count == 1:
+                self.first_write_started.set()
+                await asyncio.wait_for(self.release_first_write.wait(), timeout=1)
+
+            await super().write(key, data)
+            snapshot = _deserialize_snapshot(data)
+            self.committed_generations.append(snapshot.data["state"]["generation"])
+
+    storage = _GatedOrchestratorStorage()
+    manager = SnapshotSessionManager("mm", storage=storage)
+    orchestrator_a = Mock()
+    orchestrator_a.id = "graph-a"
+    orchestrator_a.serialize_state.side_effect = [{"generation": 1}, {"generation": 2}]
+    orchestrator_b = Mock()
+    orchestrator_b.id = "graph-b"
+    orchestrator_b.serialize_state.return_value = {"generation": 1}
+
+    first_save = asyncio.create_task(manager._save_multi_agent_latest(orchestrator_a))
+    await asyncio.wait_for(storage.first_write_started.wait(), timeout=1)
+
+    def save_other_orchestrator() -> None:
+        asyncio.run(manager._save_multi_agent_latest(orchestrator_b))
+
+    await asyncio.to_thread(save_other_orchestrator)
+    second_save = asyncio.create_task(manager._save_multi_agent_latest(orchestrator_a))
+    asyncio.get_running_loop().call_soon(storage.release_first_write.set)
+    await asyncio.gather(first_save, second_save)
+
+    tru_generations = storage.committed_generations
+    exp_generations = [1, 2]
+    assert tru_generations == exp_generations
+
+
 def test_interrupted_graph_restores_before_applying_response(storage, agenerator):
     """A fresh Graph applies an interrupt response after restoring the persisted interrupt state."""
     interrupt = Interrupt(id="approval", name="approval", reason="approval required")
@@ -209,7 +337,7 @@ def test_interrupted_graph_restores_before_applying_response(storage, agenerator
     result = asyncio.run(resumed.invoke_async(responses))
 
     assert result.status == Status.COMPLETED
-    resumed_agent.stream_async.assert_called_once_with(responses, invocation_state={})
+    resumed_agent.stream_async.assert_called_once_with(responses, invocation_state={}, invocation_context=ANY)
 
 
 def test_interrupted_swarm_restores_before_applying_response(storage, agenerator):
@@ -267,7 +395,7 @@ def test_interrupted_swarm_restores_before_applying_response(storage, agenerator
     result = asyncio.run(resumed.invoke_async(responses))
 
     assert result.status == Status.COMPLETED
-    resumed_agent.stream_async.assert_called_once_with(responses, invocation_state={})
+    resumed_agent.stream_async.assert_called_once_with(responses, invocation_state={}, invocation_context=ANY)
 
 
 def test_load_snapshot_restores_mid_run_state(storage):
@@ -1048,7 +1176,7 @@ def test_redaction_flushes_even_under_trigger_strategy(temp_dir):
     AfterModelCall hook that it does not register under ``saveLatestOn: 'trigger'``, so TS does not
     flush redactions under that strategy. Python has no redaction signal on AfterModelCallEvent;
     redaction arrives through the Agent's direct ``redact_latest_message`` call, which always
-    persists so pre-redaction content never sits at rest. We assert the safer always-flush here.
+    persists the redacted message. We assert the safer always-flush here.
     """
     storage = LocalFileStorage(temp_dir)
     manager = SnapshotSessionManager("s1", storage=storage, save_latest_on="trigger")
@@ -1064,6 +1192,39 @@ def test_redaction_flushes_even_under_trigger_strategy(temp_dir):
     tru_texts = [content["text"] for message in agent_2.messages for content in message["content"] if "text" in content]
     assert "sensitive prompt" not in tru_texts
     assert "REDACTED" in tru_texts
+
+
+def test_redaction_leaves_immutable_snapshots_as_written(storage):
+    """A redaction rewrites ``snapshot_latest`` only; an earlier checkpoint keeps what it held (#6246).
+
+    The first invocation stops on a tool result no model call has seen, so its trigger checkpoint holds it.
+    """
+
+    @tool
+    def lookup() -> str:
+        """Return the record."""
+        return "sensitive record"
+
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "lookup", "input": {}}}]},
+            {"redactedUserContent": "REDACTED", "redactedAssistantContent": "I can't help with that."},
+        ]
+    )
+    manager = SnapshotSessionManager("s1", storage=storage, snapshot_trigger=lambda *, agent_data, **_: True)
+    agent = Agent(model=model, tools=[lookup], session_manager=manager, agent_id="a1")
+    agent("look up my record", limits={"turns": 1})
+    [checkpoint_id] = asyncio.run(manager.list_snapshot_ids(agent))
+    checkpoint_key = f"session/{_snapshot_key('s1', 'a1', snapshot_id=checkpoint_id)}"
+    exp_checkpoint = asyncio.run(storage.read(checkpoint_key))
+    assert b"sensitive record" in exp_checkpoint
+
+    agent()
+
+    assert asyncio.run(storage.read(checkpoint_key)) == exp_checkpoint
+    tru_latest = asyncio.run(storage.read(_on_disk_key("s1", "a1")))
+    assert b"sensitive record" not in tru_latest
+    assert b"REDACTED" in tru_latest
 
 
 def test_snapshot_trigger_returning_false_appends_nothing(storage):
@@ -1235,57 +1396,57 @@ async def test_wrong_shape_snapshot_raises_typed_error_on_restore(temp_dir, blob
 
 
 # ---------------------------------------------------------------------------
-# Stash integration
+# Archive integration
 # ---------------------------------------------------------------------------
 
 
-class TestSnapshotStashIntegration:
-    """Tests for context-manager stash persistence through snapshots."""
+class TestSnapshotArchiveIntegration:
+    """Tests for context-manager archive persistence through snapshots."""
 
     @pytest.mark.asyncio
-    async def test_save_includes_inline_stash_for_ephemeral_storage(self, storage):
-        """Agent with InMemoryStorage-backed stash → stash entries are inlined in the snapshot."""
-        context_manager = ContextManager(stash={"storage": InMemoryStorage()})
+    async def test_save_includes_inline_archive_for_ephemeral_storage(self, storage):
+        """Agent with InMemoryStorage-backed archive → archive entries are inlined in the snapshot."""
+        context_manager = ContextManager(archive={"storage": InMemoryStorage()})
         manager = SnapshotSessionManager("s1", storage=storage)
         agent = Agent(model=_model("hi"), session_manager=manager, context_manager=context_manager, agent_id="a1")
         agent("go")
 
-        await context_manager.stash.load_snapshot({"ref-1": {"text": "stashed content"}})
+        await context_manager.archive.load_snapshot({"ref-1": {"text": "archived content"}})
         manager.sync_agent(agent)
 
-        # Restore into a new agent and verify stash round-trips
-        restored_context_manager = ContextManager(stash={"storage": InMemoryStorage()})
+        # Restore into a new agent and verify archive round-trips
+        restored_context_manager = ContextManager(archive={"storage": InMemoryStorage()})
         manager2 = SnapshotSessionManager("s1", storage=storage)
         Agent(model=_model("x"), session_manager=manager2, context_manager=restored_context_manager, agent_id="a1")
 
-        result = await restored_context_manager.stash.retrieve("ref-1")
-        assert result == {"text": "stashed content"}
+        result = await restored_context_manager.archive.retrieve("ref-1")
+        assert result == {"text": "archived content"}
 
     @pytest.mark.asyncio
     async def test_save_writes_external_ref_for_durable_storage(self, temp_dir):
-        """Agent with durable stash storage → snapshot carries an external reference, not inline data."""
-        stash_storage = LocalFileStorage(f"{temp_dir}/stash")
-        context_manager = ContextManager(stash={"storage": stash_storage})
+        """Agent with durable archive storage → snapshot carries an external reference, not inline data."""
+        archive_storage = LocalFileStorage(f"{temp_dir}/archive")
+        context_manager = ContextManager(archive={"storage": archive_storage})
         session_storage = LocalFileStorage(f"{temp_dir}/session")
         manager = SnapshotSessionManager("s1", storage=session_storage)
         agent = Agent(model=_model("hi"), session_manager=manager, context_manager=context_manager, agent_id="a1")
         agent("go")
 
-        await context_manager.stash.load_snapshot({"ref-1": {"text": "durable"}})
+        await context_manager.archive.load_snapshot({"ref-1": {"text": "durable"}})
         manager.sync_agent(agent)
 
         # Read the raw snapshot and verify it has an external ref
         key = _on_disk_key("s1", "a1")
         raw = await session_storage.read(key)
         snapshot_data = json.loads(raw)
-        stash_data = snapshot_data["data"].get("stash")
-        assert stash_data is not None
-        assert stash_data["location"] == "external"
-        assert stash_data["storage_type"] == "LocalFileStorage"
+        archive_data = snapshot_data["data"].get("archive")
+        assert archive_data is not None
+        assert archive_data["location"] == "external"
+        assert archive_data["storage_type"] == "LocalFileStorage"
 
     @pytest.mark.asyncio
-    async def test_save_omits_stash_when_no_context_manager(self, storage):
-        """Agent without ContextManager → snapshot has no stash key."""
+    async def test_save_omits_archive_when_no_context_manager(self, storage):
+        """Agent without ContextManager → snapshot has no archive key."""
         manager = SnapshotSessionManager("s1", storage=storage)
         agent = Agent(model=_model("hi"), session_manager=manager, agent_id="a1")
         agent("go")
@@ -1293,23 +1454,44 @@ class TestSnapshotStashIntegration:
         key = _on_disk_key("s1", "a1")
         raw = await storage.read(key)
         snapshot_data = json.loads(raw)
-        assert "stash" not in snapshot_data["data"]
+        assert "archive" not in snapshot_data["data"]
 
     @pytest.mark.asyncio
-    async def test_save_omits_stash_when_empty(self, storage):
-        """Agent with stash but no stored entries → no stash key in snapshot."""
-        context_manager = ContextManager(stash={"storage": InMemoryStorage()})
+    async def test_save_omits_archive_when_empty(self, storage):
+        """Agent with archive but no stored entries → no archive key in snapshot."""
+        context_manager = ContextManager(archive={"storage": InMemoryStorage()})
         manager = SnapshotSessionManager("s1", storage=storage)
         agent = Agent(model=_model("hi"), session_manager=manager, context_manager=context_manager, agent_id="a1")
         agent("go")
 
-        await context_manager.stash.clear()
+        await context_manager.archive.clear()
         manager.sync_agent(agent)
 
         key = _on_disk_key("s1", "a1")
         raw = await storage.read(key)
         snapshot_data = json.loads(raw)
-        assert "stash" not in snapshot_data["data"]
+        assert "archive" not in snapshot_data["data"]
+
+    @pytest.mark.asyncio
+    async def test_restore_reads_inline_entries_from_the_pre_rename_key(self, storage):
+        """A snapshot written under ``stash`` holds the only copy of its offloaded originals."""
+        snapshot = Snapshot(
+            scope="agent",
+            schema_version="1.0",
+            data={
+                "messages": [],
+                "state": {},
+                "stash": {"location": "inline", "entries": {"ref-1": {"text": "archived content"}}},
+            },
+            app_data={},
+        )
+        await storage.write(_on_disk_key("s1", "a1"), _serialize_snapshot(snapshot))
+
+        context_manager = ContextManager(archive={"storage": InMemoryStorage()})
+        manager = SnapshotSessionManager("s1", storage=storage)
+        Agent(model=_model("x"), session_manager=manager, context_manager=context_manager, agent_id="a1")
+
+        assert await context_manager.archive.retrieve("ref-1") == {"text": "archived content"}
 
     def test_restore_warns_on_storage_type_mismatch(self, storage, caplog):
         """Restoring an external-ref snapshot with a different storage type logs a warning."""
@@ -1319,53 +1501,88 @@ class TestSnapshotStashIntegration:
             data={
                 "messages": [],
                 "state": {},
-                "stash": {"location": "external", "storage_type": "S3Storage"},
+                "archive": {"location": "external", "storage_type": "S3Storage"},
             },
             app_data={},
         )
         key = _on_disk_key("s1", "a1")
         asyncio.run(storage.write(key, _serialize_snapshot(snapshot)))
 
-        context_manager = ContextManager(stash={"storage": InMemoryStorage()})
+        context_manager = ContextManager(archive={"storage": InMemoryStorage()})
         manager = SnapshotSessionManager("s1", storage=storage)
         with caplog.at_level(logging.WARNING, logger="strands.session.snapshot_session_manager"):
             Agent(model=_model("x"), session_manager=manager, context_manager=context_manager, agent_id="a1")
 
-        assert any("stash storage type changed" in record.message for record in caplog.records)
+        assert any("archive storage type changed" in record.message for record in caplog.records)
 
     @pytest.mark.asyncio
-    async def test_delete_session_clears_stash(self, temp_dir):
-        """delete_session removes stash data in addition to snapshots."""
+    async def test_delete_session_clears_archive(self, temp_dir):
+        """delete_session removes archive data in addition to snapshots."""
         session_storage = LocalFileStorage(f"{temp_dir}/session")
-        stash_mem = InMemoryStorage()
-        context_manager = ContextManager(stash={"storage": stash_mem})
+        archive_mem = InMemoryStorage()
+        context_manager = ContextManager(archive={"storage": archive_mem})
         manager = SnapshotSessionManager("s1", storage=session_storage)
         agent = Agent(model=_model("hi"), session_manager=manager, context_manager=context_manager, agent_id="a1")
         agent("go")
 
-        await context_manager.stash.load_snapshot({"ref-1": {"text": "data"}})
-        assert await context_manager.stash.list() != []
+        await context_manager.archive.load_snapshot({"ref-1": {"text": "data"}})
+        assert await context_manager.archive.list() != []
 
         await manager.delete_session()
 
-        assert await context_manager.stash.list() == []
+        assert await context_manager.archive.list() == []
 
     @pytest.mark.asyncio
-    async def test_delete_session_without_initialize_clears_stash(self, temp_dir):
-        """delete_session on an uninitialized manager still clears stash data via storage fallback."""
+    async def test_delete_session_without_initialize_clears_archive(self, temp_dir):
+        """delete_session on an uninitialized manager still clears archive data via storage fallback."""
         shared_storage = LocalFileStorage(f"{temp_dir}/shared")
-        context_manager = ContextManager(stash={"storage": shared_storage})
+        context_manager = ContextManager(archive={"storage": shared_storage})
         manager = SnapshotSessionManager("s1", storage=shared_storage)
         agent = Agent(model=_model("hi"), session_manager=manager, context_manager=context_manager, agent_id="a1")
         agent("go")
 
-        await context_manager.stash.load_snapshot({"ref-1": {"text": "orphan"}})
+        await context_manager.archive.load_snapshot({"ref-1": {"text": "orphan"}})
         assert await shared_storage.list("context/s1/") != []
 
         bare_manager = SnapshotSessionManager("s1", storage=shared_storage)
         await bare_manager.delete_session()
 
         assert await shared_storage.list("context/s1/") == []
+
+    @pytest.mark.asyncio
+    async def test_delete_session_keeps_shared_archive(self, temp_dir):
+        """delete_session leaves an archive rooted at an explicitly configured scoped view in place."""
+        team = InMemoryStorage().namespace("team")
+        context_manager = ContextManager(archive={"storage": team})
+        manager = SnapshotSessionManager("s1", storage=LocalFileStorage(f"{temp_dir}/session"))
+        agent = Agent(model=_model("hi"), session_manager=manager, context_manager=context_manager, agent_id="a1")
+        agent("go")
+        await team.write("from-another-session_0", b'{"text": "keep"}')
+
+        await manager.delete_session()
+
+        assert "from-another-session_0" in await team.list("")
+
+    @pytest.mark.asyncio
+    async def test_delete_session_with_scoped_agent_storage_keeps_other_data(self, temp_dir):
+        """A scoped agent.storage is shared with other subsystems, so delete_session removes only this session."""
+        root = LocalFileStorage(temp_dir)
+        tenant = root.namespace("tenant")
+        await tenant.write("memory/prefs.json", b"{}")
+        manager = SnapshotSessionManager("s1")
+        agent = Agent(
+            model=_model("hi"),
+            storage=tenant,
+            session_manager=manager,
+            context_manager=ContextManager(),
+            agent_id="a1",
+        )
+        agent("go")
+        assert await tenant.list("context/s1/scopes/agent/a1/") != []
+
+        await manager.delete_session()
+
+        assert await root.list("") == ["tenant/memory/prefs.json"]
 
     def test_no_context_manager_save_restore_works(self, storage):
         """Save/restore works normally when no ContextManager is present."""
@@ -1377,20 +1594,20 @@ class TestSnapshotStashIntegration:
         agent2 = Agent(model=_model("x"), session_manager=manager2, agent_id="a1")
         assert _texts(agent2) == _texts(agent)
 
-    def test_restore_succeeds_when_stash_load_fails(self, storage):
-        """A stash storage error during restore logs a warning but the agent is still restored."""
-        context_manager = ContextManager(stash={"storage": InMemoryStorage()})
+    def test_restore_succeeds_when_archive_load_fails(self, storage):
+        """An archive storage error during restore logs a warning but the agent is still restored."""
+        context_manager = ContextManager(archive={"storage": InMemoryStorage()})
         manager = SnapshotSessionManager("s1", storage=storage)
         agent = Agent(model=_model("hi"), session_manager=manager, context_manager=context_manager, agent_id="a1")
         agent("go")
 
-        asyncio.run(context_manager.stash.load_snapshot({"ref-1": {"text": "data"}}))
+        asyncio.run(context_manager.archive.load_snapshot({"ref-1": {"text": "data"}}))
         manager.sync_agent(agent)
 
-        restored_context_manager = ContextManager(stash={"storage": InMemoryStorage()})
-        restored_context_manager._stash = Mock()
-        restored_context_manager._stash.load_snapshot = AsyncMock(side_effect=RuntimeError("corrupted"))
-        restored_context_manager._stash.storage_type_name = "InMemoryStorage"
+        restored_context_manager = ContextManager(archive={"storage": InMemoryStorage()})
+        restored_context_manager._archive = Mock()
+        restored_context_manager._archive.load_snapshot = AsyncMock(side_effect=RuntimeError("corrupted"))
+        restored_context_manager._archive.storage_type_name = "InMemoryStorage"
 
         manager2 = SnapshotSessionManager("s1", storage=storage)
         agent2 = Agent(
@@ -1399,14 +1616,14 @@ class TestSnapshotStashIntegration:
         assert _texts(agent2) == _texts(agent)
 
     @pytest.mark.asyncio
-    async def test_immutable_snapshot_includes_stash(self, temp_dir):
-        """A snapshot_trigger produces an immutable checkpoint with inline stash data."""
+    async def test_immutable_snapshot_includes_archive(self, temp_dir):
+        """A snapshot_trigger produces an immutable checkpoint with inline archive data."""
         session_storage = LocalFileStorage(f"{temp_dir}/session")
-        context_manager = ContextManager(stash={"storage": InMemoryStorage()})
+        context_manager = ContextManager(archive={"storage": InMemoryStorage()})
         manager = SnapshotSessionManager("s1", storage=session_storage, snapshot_trigger=lambda **_: True)
         agent = Agent(model=_model("hi"), session_manager=manager, context_manager=context_manager, agent_id="a1")
 
-        await context_manager.stash.load_snapshot({"ref-1": {"text": "immutable data"}})
+        await context_manager.archive.load_snapshot({"ref-1": {"text": "immutable data"}})
         agent("go")
 
         immutable_prefix = f"session/{_session_prefix('s1')}scopes/agent/a1/snapshots/immutable_history/"
@@ -1415,8 +1632,8 @@ class TestSnapshotStashIntegration:
 
         raw = await session_storage.read(keys[0])
         snapshot_data = json.loads(raw)
-        assert snapshot_data["data"]["stash"]["location"] == "inline"
-        assert "ref-1" in snapshot_data["data"]["stash"]["entries"]
+        assert snapshot_data["data"]["archive"]["location"] == "inline"
+        assert "ref-1" in snapshot_data["data"]["archive"]["entries"]
 
     @pytest.mark.asyncio
     async def test_ephemeral_detection_survives_namespacing(self, storage):
@@ -1424,21 +1641,21 @@ class TestSnapshotStashIntegration:
         from strands.storage.storage import _NamespacedStorage
 
         namespaced = _NamespacedStorage(InMemoryStorage(), "tenant")
-        context_manager = ContextManager(stash={"storage": namespaced})
+        context_manager = ContextManager(archive={"storage": namespaced})
         manager = SnapshotSessionManager("s1", storage=storage)
         agent = Agent(model=_model("hi"), session_manager=manager, context_manager=context_manager, agent_id="a1")
         agent("go")
 
-        await context_manager.stash.load_snapshot({"ref-1": {"text": "wrapped ephemeral"}})
+        await context_manager.archive.load_snapshot({"ref-1": {"text": "wrapped ephemeral"}})
         manager.sync_agent(agent)
 
         key = _on_disk_key("s1", "a1")
         raw = await storage.read(key)
         snapshot_data = json.loads(raw)
-        assert snapshot_data["data"]["stash"]["location"] == "inline"
+        assert snapshot_data["data"]["archive"]["location"] == "inline"
 
-    @pytest.mark.parametrize("stash_mode", ["inline", "durable"])
-    def test_resume_keeps_original_of_truncated_tool_result_retrievable(self, storage, stash_mode):
+    @pytest.mark.parametrize("archive_mode", ["inline", "durable"])
+    def test_resume_keeps_original_of_truncated_tool_result_retrievable(self, storage, archive_mode):
         """After a resume, retrieve_context returns the full original of a tool result truncated before the restart."""
         full_result = "full tool result " * 2_000
 
@@ -1448,7 +1665,7 @@ class TestSnapshotStashIntegration:
             return full_result
 
         def build_agent(model):
-            storage_options = {"storage": storage} if stash_mode == "durable" else {}
+            storage_options = {"storage": storage} if archive_mode == "durable" else {}
             return Agent(
                 model=model,
                 tools=[fetch_result],
@@ -1494,8 +1711,8 @@ class TestSnapshotStashIntegration:
         )
         resumed_agent("read it in full")
 
-        assert json.loads(_tool_result_text(resumed_agent, "tu-2")) == {"text": full_result}
-        assert asyncio.run(resumed_agent.context_manager.stash.retrieve("tu-1_0")) == {"text": full_result}
+        assert _tool_result_text(resumed_agent, "tu-2") == full_result
+        assert asyncio.run(resumed_agent.context_manager.archive.retrieve("tu-1_0")) == {"text": full_result}
 
 
 # ---------------------------------------------------------------------------
@@ -1912,3 +2129,34 @@ async def test_bidi_agent_delete_session_removes_snapshots(storage):
 
     assert await storage.list(f"session/{_session_prefix('s1')}") == []
     assert _texts(_bidi_agent(SnapshotSessionManager("s1", storage=storage))) == []
+
+
+@pytest.mark.asyncio
+async def test_message_mode_saves_injected_text_with_the_next_added_message(storage):
+    saved: list[list[dict]] = []
+    original = storage.write
+
+    async def _spy(key, data, **kwargs):
+        saved.append(json.loads(data)["data"]["messages"])
+        await original(key, data, **kwargs)
+
+    storage.write = _spy  # type: ignore[method-assign]
+    agent = Agent(
+        model=_model("ok"),
+        session_manager=SnapshotSessionManager("s1", storage=storage, save_latest_on="message"),
+        agent_id="a1",
+        callback_handler=None,
+        plugins=[ContextInjector(lambda context: "cwd: /repo")],
+    )
+    saved.clear()
+
+    await agent.invoke_async("ask")
+
+    injected = {"injected": {"text": "cwd: /repo", "source": "strands:context-injector"}}
+    # Saved once when the user message was added, before the write.
+    assert [message["content"] for message in saved[0]] == [[{"text": "ask"}]]
+    # Every save from the reply on holds the text.
+    with_reply = [messages for messages in saved if len(messages) == 2]
+    assert with_reply
+    for messages in with_reply:
+        assert messages[0]["content"] == [{"text": "ask"}, injected]

@@ -2,6 +2,7 @@
 title: BidiAgent
 description: "Create and manage live conversations with BidiAgent. Send input, receive output events, control the lifecycle, and preserve history across connection restarts."
 languages: [python]
+unsupportedLanguages: [TypeScript, Rust]
 tags: [bidi-streaming]
 sourceLinks:
   - path: strands-py/src/strands/bidi/agent/agent.py
@@ -29,7 +30,15 @@ agent = BidiAgent(
 )
 ```
 
-By default, `BidiAgent` uses [Amazon Nova Sonic](models/bedrock.mdx). Pass a model instance through `model` to customize its configuration or choose [Google Gemini Live](models/google.mdx) or [OpenAI Realtime](models/openai.mdx). See the [`BidiAgent` API reference](@api/python/strands.bidi.agent#strands.bidi.agent.BidiAgent.__init__) for constructor options.
+By default, `BidiAgent` uses [Amazon Nova Sonic](models/bedrock.mdx). Pass a model
+instance through `model` to customize its configuration or choose
+[Google Gemini Live](models/google.mdx),
+[OpenAI Realtime](models/openai/realtime.mdx), or experimental
+[OpenAI Live](models/openai/live.mdx). See the
+[`BidiAgent` API reference][bidi-agent-api] for constructor options.
+
+[bidi-agent-api]:
+  @api/python/strands.bidi.agent#strands.bidi.agent.BidiAgent.__init__
 
 `BidiAgent` and `Agent` share the [`LocalAgent`](@api/python/strands.types.agent#strands.types.agent.LocalAgent) interface for common capabilities such as `messages` and registered tools. Tools and hooks can use this interface to work with either agent type. See [Hooks](hooks.mdx) for callback annotations.
 
@@ -37,7 +46,9 @@ By default, `BidiAgent` uses [Amazon Nova Sonic](models/bedrock.mdx). Pass a mod
 
 Creating the agent configures it; entering `async with` opens the model connection. Inside the block, `send()` submits input without waiting for a model response, and `receive()` yields output events as they arrive.
 
-This example sends a text prompt and prints the completed response, then ends the conversation. Follow the [OpenAI Realtime setup](models/openai.mdx) before running it:
+This example sends a text prompt and prints the completed response, then ends the
+conversation. Follow the [OpenAI Realtime setup](models/openai/realtime.mdx) before
+running it:
 
 ```python
 import asyncio
@@ -125,7 +136,7 @@ To customize the restart timing, set `restart_after_s` on the model. This exampl
 from strands.bidi.models import BedrockNovaSonicModel
 
 model = BedrockNovaSonicModel(
-    model_id="amazon.nova-2-sonic-v1:0",
+    model_id="amazon.nova-2-5-sonic",
     connection={"restart_after_s": 360},
 )
 ```

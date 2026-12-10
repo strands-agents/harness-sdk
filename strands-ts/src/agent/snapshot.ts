@@ -7,7 +7,7 @@
  * `agent.takeSnapshot()` / `agent.loadSnapshot()` — prefer calling those directly.
  */
 
-import type { JSONValue } from '../types/json.js'
+import { deepCopy, type JSONValue } from '../types/json.js'
 import type { MessageData, SystemPromptData } from '../types/messages.js'
 import { Message, systemPromptFromData, systemPromptToData } from '../types/messages.js'
 import { loadStateSerializable, serializeStateSerializable } from '../types/serializable.js'
@@ -105,7 +105,7 @@ export function takeSnapshot(agent: LocalAgent, options: TakeSnapshotOptions): S
 
   if (fields.has('interrupts')) {
     const interruptState = (agent as unknown as { _interruptState?: InterruptState })._interruptState
-    data.interrupts = interruptState ? (interruptState.toJSON() as unknown as JSONValue) : null
+    data.interrupts = interruptState ? deepCopy(interruptState.toJSON()) : null
   }
 
   return {
@@ -165,7 +165,9 @@ export function loadSnapshot(agent: LocalAgent, snapshot: Snapshot): void {
     const interruptStateData = snapshot.data.interrupts
     if (interruptStateData !== null) {
       const agentRecord = agent as unknown as { _interruptState: InterruptState }
-      agentRecord._interruptState = InterruptState.fromJSON(interruptStateData as unknown as InterruptStateData)
+      agentRecord._interruptState = InterruptState.fromJSON(
+        deepCopy(interruptStateData) as unknown as InterruptStateData
+      )
     }
   }
 }

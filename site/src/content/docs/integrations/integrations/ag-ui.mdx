@@ -4,6 +4,7 @@ community: true
 description: 'Build streaming chat interfaces for Strands agents with the AG-UI protocol and CopilotKit front-end components.'
 integrationType: integration
 languages: Python
+unsupportedLanguages: [TypeScript, Rust]
 sidebar:
   label: "AG-UI"
 ---
@@ -192,6 +193,14 @@ AG-UI agents aren't limited to web clients: the same endpoint can also be
 connected to messaging platforms like Slack. See the
 [CopilotKit Channels guide for Strands](https://docs.copilotkit.ai/slack/strands)
 for the full setup.
+
+## Agent workspaces
+
+The same AG-UI endpoint can also run your agent as an AI coworker in
+[OpenBot](https://open.bot), an open source, self-hostable agent workspace.
+Create a Bot in OpenBot, choose to bring your own agent, and enter the
+endpoint's address. See the
+[OpenBot repository](https://github.com/CopilotKit/OpenBot) for setup.
 
 ## Resources
 
