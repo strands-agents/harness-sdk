@@ -845,6 +845,8 @@ mod stream_event_handling {
             "input and output tokens exceed your context limit",
             "max_tokens exceeded",
             "input too long",
+            "Too much media: 0 document pages + 101 images > 100",
+            "too many images and documents: 601 + 0 > 600",
         ] {
             let client = MockClient::new(move |_| vec![Err(api_error(400, phrase))]);
             let error = collect(&model(&client, AnthropicModelConfig::default()), hi())
