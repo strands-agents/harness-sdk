@@ -344,7 +344,7 @@ for every configured product, as above, to start the development server offline.
 
 ### 9. Docs Layout (`src/styles/custom.css`)
 
-**What it does:** Sets the docs text column to `--sl-content-width: 55rem` and, at 72rem and up on every page with both sidebars, gives the TOC a fixed column of `--sl-sidebar-width` (300px), matching the left sidebar, with the text centred between the two (`.right-sidebar-container` and `.main-pane` rules).
+**What it does:** Sets the docs text column to `--sl-content-width: 55rem` (via `--docs-content-width`, which blog posts also use, because Starlight raises `--sl-content-width` to 67.5rem on splash pages) and, at 72rem and up on every page with both sidebars, gives the TOC a fixed column of `--sl-sidebar-width` (300px), matching the left sidebar, with the text centred between the two (`.right-sidebar-container` and `.main-pane` rules).
 
 **Why:** Starlight gives the TOC a column of the TOC width plus half the spare width and pushes the text against it, so on wide screens the text sits off centre with the spare space on its left. Centring the text balances the page, and gives wide tables and images equal room on both sides.
 
@@ -362,6 +362,7 @@ for every configured product, as above, to start the development server offline.
 - **Images** get the cap as `max-width`, so only an image wider than the column grows.
 - **Centring:** `.sl-markdown-content` is an inline-size container (which stops its first child's top margin collapsing through it, so that margin is set to 0), and each element is moved by `translateX(min(0px, 50cqw - 50%))`. That is 0 for an element no wider than the column and half its overhang for a wider one.
 - Only direct children of `.sl-markdown-content` widen. Inside an aside or a `<TabItem>` they stay at the width of their box. The block stops one 1.5rem panel padding short of the TOC, the sidebar or the window edge, which also absorbs the up to ~8px a classic scrollbar adds to `100vw`.
+- **Blog posts** (`BlogPostLayout.astro`) use the docs text column and body text (`--docs-content-width`, 16px, 1.75 line height), and widen top-level code blocks as well as tables the same way, from 50rem up. With no sidebars, each side has `(100vw - column) / 2 - 1.5rem` of room, so the 72rem cap is reached on any screen about 1200px or wider. Code inside language tabs keeps the column width. Images don't widen.
 
 ## Configuration (`astro.config.mjs`)
 
