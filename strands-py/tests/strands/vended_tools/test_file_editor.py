@@ -281,6 +281,31 @@ class TestStrReplace:
         assert tru_result == exp_result
 
     @pytest.mark.asyncio
+    @pytest.mark.parametrize("new_str", ["NEW LINE", "NEW LINE 1\nNEW LINE 2\nNEW LINE 3", ""])
+    async def test_multiline_snippet_window(self, editor, ctx, tmp_path, new_str):
+        # More context than the snippet window on both sides, so both edges of the preview are pinned.
+        before = [f"Before {number}" for number in range(1, 7)]
+        after = [f"After {number}" for number in range(1, 7)]
+        old_str = "\n".join(f"OLD LINE {number}" for number in range(1, 11))
+        file_path = _write(tmp_path / "test.txt", "\n".join([*before, old_str, *after]))
+        tru_result = await editor(
+            command="str_replace",
+            path=file_path,
+            tool_context=ctx,
+            old_str=old_str,
+            new_str=new_str,
+        )
+
+        exp_window = [*before[2:], *new_str.split("\n"), *after[:4]]
+        exp_lines = "\n".join(f"{number:>6}  {line}" for number, line in enumerate(exp_window, start=3))
+        exp_result = (
+            f"The file {file_path} has been edited. "
+            f"Here's the result of running `cat -n` on a snippet of {file_path}:\n{exp_lines}\n"
+            "Review the changes and make sure they are as expected. Edit the file again if necessary."
+        )
+        assert tru_result == exp_result
+
+    @pytest.mark.asyncio
     async def test_preserves_dollar_patterns_literally(self, editor, ctx, tmp_path):
         # Python's str.replace is literal, so $&/$1/$$ must survive verbatim
         file_path = _write(tmp_path / "test.txt", "const value = getPrice()")
