@@ -170,7 +170,9 @@ async def test_stream_passes_input_to_agent(tool, mock_agent, tool_use, agent_re
     async for _ in tool.stream(tool_use, {}):
         pass
 
-    mock_agent.stream_async.assert_called_once_with("hello", cancel_signal=None, invocation_context=None)
+    mock_agent.stream_async.assert_called_once_with(
+        "hello", invocation_state={}, cancel_signal=None, invocation_context=None
+    )
 
 
 @pytest.mark.asyncio
@@ -185,7 +187,9 @@ async def test_stream_empty_input(tool, mock_agent, agent_result):
     async for _ in tool.stream(empty_tool_use, {}):
         pass
 
-    mock_agent.stream_async.assert_called_once_with("", cancel_signal=None, invocation_context=None)
+    mock_agent.stream_async.assert_called_once_with(
+        "", invocation_state={}, cancel_signal=None, invocation_context=None
+    )
 
 
 @pytest.mark.asyncio
@@ -200,7 +204,9 @@ async def test_stream_string_input(tool, mock_agent, agent_result):
     async for _ in tool.stream(tool_use, {}):
         pass
 
-    mock_agent.stream_async.assert_called_once_with("direct string", cancel_signal=None, invocation_context=None)
+    mock_agent.stream_async.assert_called_once_with(
+        "direct string", invocation_state={}, cancel_signal=None, invocation_context=None
+    )
 
 
 @pytest.mark.asyncio
@@ -296,6 +302,30 @@ async def test_stream_structured_output(tool, mock_agent, tool_use):
     result_events = [e for e in events if isinstance(e, ToolResultEvent)]
     assert result_events[0]["tool_result"]["status"] == "success"
     assert result_events[0]["tool_result"]["content"][0]["json"] == {"answer": "42"}
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_reason", ["content_filtered", "refusal"])
+async def test_stream_reports_a_child_that_produced_no_answer_as_an_error(fake_agent, stop_reason):
+    fake_agent.stream_async = lambda prompt, **kw: _mock_stream_async(
+        AgentResult(
+            stop_reason=stop_reason,
+            message={"role": "assistant", "content": [{"text": "partial"}]},
+            metrics=EventLoopMetrics(),
+            state={},
+        )
+    )
+    tool = _AgentAsTool(fake_agent, name="fake_agent", description="desc")
+    tool_use = {"toolUseId": "tool-123", "name": "fake_agent", "input": {"input": "hello"}}
+
+    events = [event async for event in tool.stream(tool_use, {})]
+
+    message = f"Agent 'fake_agent' stopped before finishing (stop_reason={stop_reason}).\n\nPartial output:\npartial"
+    assert events[-1]["tool_result"] == {
+        "toolUseId": "tool-123",
+        "status": "error",
+        "content": [{"text": message}],
+    }
 
 
 # --- preserve_context ---
@@ -767,6 +797,61 @@ async def test_stream_forwards_parent_cancel_signal_to_sub_agent(tool, mock_agen
         pass
 
     assert mock_agent.stream_async.call_args.kwargs["cancel_signal"] is parent.cancel_signal
+
+
+def test_sub_agent_sees_caller_invocation_state_without_changing_the_parents():
+    from strands import tool
+    from strands.hooks import BeforeInvocationEvent
+
+    @tool(context=True)
+    def stopper(tool_context) -> str:
+        """Stop the sub-agent's loop and write a key."""
+        tool_context.invocation_state["request_state"]["stop_event_loop"] = True
+        tool_context.invocation_state["child_written"] = True
+        return "ok"
+
+    @tool
+    def noop() -> str:
+        """Do nothing."""
+        return "ok"
+
+    def tool_use_message(name, tool_input):
+        return {"role": "assistant", "content": [{"toolUse": {"toolUseId": name, "name": name, "input": tool_input}}]}
+
+    child = Agent(
+        name="child",
+        description="child",
+        model=MockedModelProvider([tool_use_message("stopper", {})]),
+        tools=[stopper],
+        callback_handler=None,
+    )
+    seen = {}
+    child.hooks.add_callback(BeforeInvocationEvent, lambda e: seen.update(start=dict(e.invocation_state)))
+    child.hooks.add_callback(
+        BeforeToolCallEvent, lambda e: seen.update(tool=(e.invocation_state["auth"], e.invocation_state["agent"]))
+    )
+    # The child runs in the parent's second cycle, after the parent sets event_loop_parent_cycle_id.
+    parent = Agent(
+        name="parent",
+        model=MockedModelProvider(
+            [
+                tool_use_message("noop", {}),
+                tool_use_message("child", {"input": "hi"}),
+                {"role": "assistant", "content": [{"text": "parent done"}]},
+            ]
+        ),
+        tools=[noop, child],
+        callback_handler=None,
+    )
+    # A caller "result" key must not be taken for the sub-agent's final result event.
+    state = {"auth": "tok", "result": "caller"}
+
+    result = parent("go", invocation_state=state)
+
+    assert seen == {"start": {"auth": "tok", "result": "caller"}, "tool": ("tok", child)}
+    assert result.message["content"] == [{"text": "parent done"}]
+    assert state["agent"] is parent
+    assert "child_written" not in state
 
 
 @pytest.mark.asyncio

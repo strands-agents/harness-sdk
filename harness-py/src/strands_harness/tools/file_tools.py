@@ -175,6 +175,8 @@ async def edit(path: str, old_str: str, new_str: str, tool_context: ToolContext)
         tool_context: Injected by the framework. Not user-facing.
     """
     _validate_path(path)
+    if old_str == "":
+        raise ValueError("old_str must not be empty.")
     sandbox = tool_context.agent.sandbox
     content = await sandbox.read_text(path)
 

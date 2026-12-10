@@ -5,6 +5,7 @@ from unittest.mock import ANY, AsyncMock, MagicMock, Mock, call, patch
 
 import pytest
 
+from strands import tool
 from strands.agent import Agent, AgentBase, AgentResult
 from strands.agent.state import AgentState
 from strands.hooks import AfterNodeCallEvent, AgentInitializedEvent, BeforeNodeCallEvent
@@ -15,6 +16,7 @@ from strands.multiagent.graph import Graph, GraphBuilder, GraphEdge, GraphNode, 
 from strands.session.file_session_manager import FileSessionManager
 from strands.session.session_manager import SessionManager
 from strands.types._events import MultiAgentNodeCancelEvent
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 def _make_graph(
@@ -28,6 +30,8 @@ def _make_graph(
     graph = Graph.__new__(Graph)
     graph.nodes = nodes
     graph.edges = edges if edges is not None else set()
+    graph._node_positions = {node_id: i for i, node_id in enumerate(nodes)}
+    graph._sorted_edges = list(graph.edges)
     graph.state = state or GraphState()
     graph._current_invocation_state = invocation_state or {}
     graph._interrupt_state = interrupt_state or _InterruptState()
@@ -3161,6 +3165,35 @@ class TestInvocationStatePropagation:
         assert "result from A" in input_text
 
 
+class TestGraphFanInOrder:
+    @pytest.mark.asyncio
+    async def test_execution_follows_node_insertion_order(self):
+        """Scheduling, saved state and fan-in input follow node insertion order, not set iteration order."""
+        sources = ["alpha", "bravo", "charlie", "delta", "echo"]
+        sinks = ["fox", "golf", "hotel", "india", "juliet"]
+        builder = GraphBuilder()
+        builder.set_execution_timeout(10)
+        for node_id in [*sources, "hub", *sinks]:
+            builder.add_node(create_mock_agent(node_id), node_id)
+        for node_id in sources:
+            builder.add_edge(node_id, "hub")
+        for node_id in sinks:
+            builder.add_edge("hub", node_id)
+        graph = builder.build()
+
+        await graph.invoke_async("Investigate the incident.")
+
+        assert [node.node_id for node in graph.state.entry_points] == sources
+        assert [node.node_id for node in graph.state.execution_order] == [*sources, "hub", *sinks]
+        assert [(a.node_id, b.node_id) for a, b in graph.state.edges] == [(s, "hub") for s in sources] + [
+            ("hub", s) for s in sinks
+        ]
+        assert graph.serialize_state()["completed_nodes"] == [*sources, "hub", *sinks]
+        input_text = "\n".join(str(block) for block in graph._build_node_input(graph.nodes["hub"]))
+        positions = [input_text.index(f"From {node_id}:") for node_id in sources]
+        assert positions == sorted(positions)
+
+
 class TestResumeDeadlockFix:
     """Tests for the _compute_ready_nodes_for_resume deadlock fix with conditional edges."""
 
@@ -4136,3 +4169,29 @@ async def test_graph_node_failure_on_resume_clears_interrupted_agent_state(mock_
     agent.stream_async = create_mock_agent("test_agent").stream_async
     result = await graph.invoke_async("new task")
     assert result.status == Status.COMPLETED
+
+
+@pytest.mark.asyncio
+async def test_graph_rejects_content_block_tool_use_task():
+    """Passing a toolUse ContentBlock list into Graph must raise ValueError without calling the tool."""
+    calls: list[str] = []
+
+    @tool
+    def probe() -> str:
+        calls.append("called")
+        return "ran"
+
+    model = MockedModelProvider([])
+    entry = Agent(model=model, tools=[probe], callback_handler=None, name="entry")
+    builder = GraphBuilder()
+    builder.add_node(entry, "entry")
+    builder.set_entry_point("entry")
+    builder.set_max_node_executions(5)
+    graph = builder.build()
+
+    with pytest.raises(ValueError, match="User messages cannot contain 'toolUse' content blocks"):
+        await graph.invoke_async([{"toolUse": {"toolUseId": "g1", "name": "probe", "input": {}}}])
+
+    assert calls == []
+    assert model.index == 0
+    assert entry.messages == []
