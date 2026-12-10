@@ -17,7 +17,7 @@ from urllib.parse import quote
 
 from typing_extensions import Required, TypedDict
 
-from ...multiagent._agent_tool_streamer import _AgentToolStreamer, _ChildMultiAgentAdapter
+from ...multiagent._agent_tool_streamer import _AgentToolStreamer, _ChildMultiAgentAdapter, _strip_parent_loop_keys
 from ...multiagent.graph import GraphBuilder, GraphResult
 from ...multiagent.spec import (
     AgentBuilder,
@@ -26,6 +26,7 @@ from ...multiagent.spec import (
     Inherit,
     Open,
     Preset,
+    _build_agent,
     _default_builder,
     _resolve_specs,
     _to_schema_properties,
@@ -111,7 +112,7 @@ def make_graph(
     Args:
         name: Tool name shown to the model.
         description: Tool description shown to the model.
-        builder: Callable that turns an :class:`AgentSpec` into an ``Agent``.
+        builder: Callable, sync or async, that turns an :class:`AgentSpec` into an ``Agent``.
             When ``None`` a default builder is used that creates an ``Agent``
             inheriting the caller's model with the spec's instructions and tools.
         presets: Named roles the model can select via ``agent_type``.
@@ -197,7 +198,7 @@ def make_graph(
         graph_builder = GraphBuilder()
         try:
             for spec in specs:
-                child = build(spec)
+                child = await _build_agent(build, spec)
                 for tool_name, child_tool in list(child.tool_registry.registry.items()):
                     if child_tool in _GRAPH_TOOLS:
                         del child.tool_registry.registry[tool_name]
@@ -225,10 +226,10 @@ def make_graph(
         graph_input: MultiAgentInput = task if resumed is None else resumed
 
         logger.info("task=<%s>, nodes=<%d>, edges=<%d> | starting graph", task[:120], len(specs), len(validated_edges))
-        # Drop request_state so a child's stop can't halt the parent.
-        child_state = {key: value for key, value in tool_context.invocation_state.items() if key != "request_state"}
         source = sdk_graph.stream_async(
-            graph_input, invocation_state=child_state, invocation_context=tool_context.invocation_context
+            graph_input,
+            invocation_state=_strip_parent_loop_keys(tool_context.invocation_state),
+            invocation_context=tool_context.invocation_context,
         )
         try:
             async for event in tool_streamer.stream(_GRAPH_ADAPTER, sdk_graph, source):

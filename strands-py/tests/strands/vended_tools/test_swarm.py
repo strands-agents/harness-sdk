@@ -164,9 +164,9 @@ class TestSwarmToolExecution:
         invocation_state = {"agent": parent, "user_key": "v", "request_state": {}}
         with _patch(events=events) as cls:
             out = [e async for e in swarm.stream(tool_use, invocation_state)]
-        # The parent's request_state is not forwarded to children.
+        # The parent's loop keys are not forwarded to children.
         cls.return_value.stream_async.assert_called_once_with(
-            "go", invocation_state={"agent": parent, "user_key": "v"}, invocation_context=None
+            "go", invocation_state={"user_key": "v"}, invocation_context=None
         )
         # The decorator also streams the final yield before wrapping it as the result.
         streamed = [e["tool_stream_event"]["data"] for e in out if isinstance(e, ToolStreamEvent)]
@@ -322,6 +322,22 @@ class TestEndToEnd:
 
 
 class TestChildren:
+    @pytest.mark.asyncio
+    async def test_awaits_async_builder(self):
+        children = []
+
+        async def builder(spec):
+            child = Mock(name=spec.name)
+            child.state = AgentState()
+            child.tool_registry = ToolRegistry()
+            children.append(child)
+            return child
+
+        with _patch() as cls:
+            await _run(make_swarm(builder=builder), task="t", agents=[_spec("a"), _spec("b")], tool_context=_ctx())
+
+        assert cls.call_args[1]["nodes"] == children
+
     @pytest.mark.asyncio
     @pytest.mark.parametrize("entry_point", [None, "b"])
     async def test_builds_children(self, entry_point):
