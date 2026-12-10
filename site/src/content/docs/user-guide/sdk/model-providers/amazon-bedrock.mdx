@@ -311,7 +311,7 @@ Common configuration parameters include:
 - `cache_prompt` - Cache point type for the system prompt (deprecated, use `cache_config`)
 - `cache_config` - Configuration for prompt caching (e.g., `CacheConfig(strategy="auto")`)
 - `cache_tools` - Enable tool caching (deprecated, use `cache_config` with `CacheConfig(tools_ttl=...)`)
-- `strict_tools` - Enforce structured output on tool definitions. Bedrock's strict mode restricts which JSON Schema features tool input schemas may use (for example, `oneOf` is unsupported), so a schema that uses an unsupported feature fails at request time. See the [Bedrock structured output documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html)
+- `strict_tools` - Enforce structured output on tool definitions. Bedrock's strict mode rejects numeric, length and array size bounds (such as `minimum`, `maxLength` and `maxItems`), so the SDK moves them into each field's description. A tool defined with `@tool` still enforces them when it validates its input. Strict mode also restricts which other JSON Schema features tool input schemas may use (for example, `oneOf` and tuples are unsupported), so a schema that uses an unsupported feature fails at request time. See the [Bedrock structured output documentation](https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html)
 - `boto_session` - Custom boto3 session for AWS credentials
 - `api_key` - Amazon Bedrock API key for bearer token authentication; requests use the key instead of SigV4 signing
 - `additional_request_fields` - Additional model-specific parameters
