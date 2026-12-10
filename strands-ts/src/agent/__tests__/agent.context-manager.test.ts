@@ -7,8 +7,10 @@ import { NullConversationManager } from '../../conversation-manager/null-convers
 import { ContextManager } from '../../context-manager/context-manager.js'
 import { Offload } from '../../context-manager/strategies/offload/index.js'
 import { createRetrievalTool } from '../../context-manager/retrieval-tool.js'
+import { LOAD_TOOLS_TOOL_NAME } from '../../tools/load-tools.js'
 import { tool } from '../../tools/tool-factory.js'
 import { OffloadedBlock, TextBlock, ToolResultBlock } from '../../types/messages.js'
+import { ImageBlock } from '../../types/media.js'
 import type { ConversationManager } from '../../conversation-manager/conversation-manager.js'
 
 function internals(agent: Agent): any {
@@ -124,6 +126,40 @@ describe('Agent contextManager', () => {
       const plugins = internals(agent)._pluginRegistry._plugins
       expect(plugins.get('strands:context-manager')).toBeInstanceOf(ContextManager)
     })
+
+    it('registers the loader of an Offload.defer strategy as a context manager tool', async () => {
+      const agent = new Agent({
+        model: new MockMessageModel(),
+        contextManager: { strategies: [Offload.defer('toolSpecs')] },
+      })
+
+      await agent.initialize()
+
+      const retrieval = agent.toolRegistry.get('retrieve_context')
+      const loader = agent.toolRegistry.get(LOAD_TOOLS_TOOL_NAME)
+      expect(retrieval).toBeDefined()
+      expect(loader).toBeDefined()
+      expect(agent.contextManager?.getTools()).toEqual([retrieval, loader])
+    })
+
+    it('rejects an agent tool named load_tools when it defers tools', async () => {
+      const loadTools = tool({
+        name: 'load_tools',
+        description: 'Load data.',
+        inputSchema: z.object({}),
+        callback: () => 'done',
+      })
+      const agent = new Agent({
+        model: new MockMessageModel(),
+        tools: [loadTools],
+        contextManager: { strategies: ['deferredToolLoading'] },
+      })
+
+      await expect(agent.initialize()).rejects.toThrow(
+        "contextManager adds a tool named 'load_tools' for Offload.defer and the 'deferredToolLoading' preset, and " +
+          "the agent already has one; rename the agent's tool"
+      )
+    })
   })
 
   describe('when ContextManager instance', () => {
@@ -146,6 +182,37 @@ describe('Agent contextManager', () => {
   })
 
   describe('offloaded tool results', () => {
+    // A size-only threshold keeps unmeasured media until the model receives it (#6195).
+    it.each([
+      { name: 'all tools', target: 'toolResults' as const },
+      { name: 'a named tool', target: ['tool::readFile'] },
+    ])('sends the model a new tool image when targeting $name', async ({ target }) => {
+      const image = new ImageBlock({ format: 'png', source: { bytes: new Uint8Array(4000) } })
+      const readFile = tool({
+        name: 'readFile',
+        description: 'reads an image',
+        inputSchema: z.object({}),
+        callback: () => image,
+      })
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'readFile', toolUseId: 'image-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'done' })
+      const sent = vi.spyOn(model, 'streamAggregated')
+      const agent = new Agent({
+        model,
+        tools: [readFile],
+        printer: false,
+        contextManager: { stash: false, strategies: [Offload.drop(target).when({ blockThreshold: 500 })] },
+      })
+
+      await agent.invoke('describe the image')
+
+      expect(sent).toHaveBeenCalledTimes(2)
+      expect(sent.mock.calls[1]![0][2]!.content).toEqual([
+        new ToolResultBlock({ toolUseId: 'image-1', status: 'success', content: [image] }),
+      ])
+    })
+
     it('stores an sends the model its text, and resolves the toolUseId to the original', async () => {
       const rows = tool({
         name: 'rows',
@@ -177,7 +244,7 @@ describe('Agent contextManager', () => {
       expect(received).toBeInstanceOf(TextBlock)
       expect((received as TextBlock).text).toBe(stored.text)
 
-      const retrieve = createRetrievalTool(agent.contextManager!.stash!) as unknown as {
+      const retrieve = createRetrievalTool(agent.contextManager!.archive!) as unknown as {
         invoke(input: unknown): Promise<unknown>
       }
       expect(await retrieve.invoke({ reference: 'tu-1', pattern: 'row-4321' })).toContain('row-4321')

@@ -1,18 +1,20 @@
-import { describe, it, expect } from 'vitest'
+import { describe, it, expect, vi } from 'vitest'
 import { makeBash, makeShell, ShellTimeoutError, ShellExecutionError, type ShellOutput } from '../index.js'
 import { BashTimeoutError, BashSessionError } from '../../bash/types.js'
-import type { ToolContext } from '../../../index.js'
+import { Agent, TextBlock, ToolResultBlock, type ToolContext } from '../../../index.js'
 import { createMockAgent } from '../../../__fixtures__/agent-helpers.js'
+import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
 import { TestSandbox } from '../../../__fixtures__/test-sandbox.node.js'
 import type { ExecuteOptions } from '../../../sandbox/base.js'
 import type { ExecutionResult } from '../../../sandbox/types.js'
+import { SandboxAbortError } from '../../../sandbox/errors.js'
 import { mkdtempSync } from 'fs'
 import { tmpdir } from 'os'
 import { join } from 'path'
 
 describe.skipIf(process.platform === 'win32')('makeShell', () => {
-  const createContext = (): ToolContext => {
-    const agent = createMockAgent()
+  const createContext = (sandbox?: TestSandbox): ToolContext => {
+    const agent = createMockAgent(sandbox ? { extra: { sandbox } } : undefined)
     return {
       toolUse: { name: 'shell', toolUseId: 'test-id', input: {} },
       agent,
@@ -24,9 +26,13 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
     }
   }
 
-  const createSandboxShell = (): { sandboxShell: ReturnType<typeof makeShell>; context: ToolContext } => {
-    const workDir = mkdtempSync(join(tmpdir(), 'shell-sandbox-test-'))
-    return { sandboxShell: makeShell(new TestSandbox(workDir)), context: createContext() }
+  const createSandboxShell = (): {
+    sandboxShell: ReturnType<typeof makeShell>
+    context: ToolContext
+    sandbox: TestSandbox
+  } => {
+    const sandbox = new TestSandbox(mkdtempSync(join(tmpdir(), 'shell-sandbox-test-')))
+    return { sandboxShell: makeShell(sandbox), context: createContext(sandbox), sandbox }
   }
 
   it('executes command via sandbox', async () => {
@@ -66,6 +72,62 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
     await expect(sandboxShell.invoke({ command: 'sleep 10', timeout: 0.1 }, context)).rejects.toThrow()
   })
 
+  describe('cancellation', () => {
+    it.each([
+      ['bound', undefined],
+      ['bound', 7],
+      ['agent', undefined],
+      ['agent', 7],
+    ] as const)('forwards the execution-scoped signal to the %s sandbox with timeout %s', async (binding, timeout) => {
+      const { sandboxShell, context, sandbox } = createSandboxShell()
+      const shell = binding === 'bound' ? sandboxShell : makeShell()
+      const controller = new AbortController()
+      const execute = vi.spyOn(sandbox, 'execute').mockResolvedValue({
+        type: 'executionResult',
+        stdout: 'done',
+        stderr: '',
+        exitCode: 0,
+        outputFiles: [],
+      })
+      const result = await shell.invoke(
+        { command: 'test-command', timeout },
+        {
+          ...context,
+          cancelSignal: controller.signal,
+        }
+      )
+
+      expect(controller.signal).not.toBe(context.agent.cancelSignal)
+      expect(execute).toHaveBeenCalledExactlyOnceWith('test-command', {
+        timeout: timeout ?? 120,
+        signal: controller.signal,
+      })
+      expect(result).toEqual({ output: 'done', error: '', exit_code: 0 })
+    })
+
+    it('rejects pre-aborted work without executing a command', async () => {
+      const { sandboxShell, context, sandbox } = createSandboxShell()
+      const controller = new AbortController()
+      controller.abort(new Error('caller cancellation'))
+      const execute = vi.spyOn(sandbox, 'execute').mockResolvedValue({
+        type: 'executionResult',
+        stdout: '',
+        stderr: '',
+        exitCode: 0,
+        outputFiles: [],
+      })
+
+      const error = await sandboxShell
+        .invoke({ command: 'must-not-run' }, { ...context, cancelSignal: controller.signal })
+        .catch((e) => e)
+      expect(error).toBeInstanceOf(SandboxAbortError)
+      // Same shape as a call aborted mid-run, so the model sees one result format for cancellation.
+      const partial = { output: '', error: '', exit_code: 130 }
+      expect(error.message).toBe(`Execution aborted\n${JSON.stringify(partial)}`)
+      expect(execute).not.toHaveBeenCalled()
+    })
+  })
+
   it('throws ShellTimeoutError on timeout', async () => {
     const { sandboxShell, context } = createSandboxShell()
     await expect(sandboxShell.invoke({ command: 'sleep 10', timeout: 0.1 }, context)).rejects.toThrow(ShellTimeoutError)
@@ -97,6 +159,41 @@ describe.skipIf(process.platform === 'win32')('makeShell', () => {
     const text = (result.content[0] as { text: string }).text
     expect(text).toMatch(/^Error: Execution timed out after 0.3 seconds\n/)
     expect(JSON.parse(text.split('\n')[1]!)).toStrictEqual({ output: 'partial\n', error: '', exit_code: 124 })
+  })
+
+  it('stops the command when the tool call is cancelled', async () => {
+    const { sandboxShell, context } = createSandboxShell()
+    const controller = new AbortController()
+    setTimeout(() => controller.abort(), 300)
+
+    const error = await sandboxShell
+      .invoke({ command: 'echo partial; echo warn >&2; sleep 60' }, { ...context, cancelSignal: controller.signal })
+      .catch((e) => e)
+
+    // SandboxAbortError, not ShellExecutionError: cancellation is not a shell failure.
+    expect(error).toBeInstanceOf(SandboxAbortError)
+    const partial = { output: 'partial\n', error: 'warn\n', exit_code: 130 }
+    expect(error.message).toBe(`Execution aborted\n${JSON.stringify(partial)}`)
+  })
+
+  it('agent.cancel() stops a running command', async () => {
+    const { sandboxShell } = createSandboxShell()
+    const toolUse = { type: 'toolUseBlock' as const, name: 'shell', toolUseId: 't1', input: { command: 'sleep 60' } }
+    const agent = new Agent({ model: new MockMessageModel().addTurn(toolUse), tools: [sandboxShell], printer: false })
+    setTimeout(() => agent.cancel(), 300)
+
+    const result = await agent.invoke('go')
+
+    expect(result.stopReason).toBe('cancelled')
+    const partial = JSON.stringify({ output: '', error: '', exit_code: 130 })
+    expect(agent.messages[2]!.content).toEqual([
+      new ToolResultBlock({
+        toolUseId: 't1',
+        status: 'error',
+        content: [new TextBlock(`Error: Execution aborted\n${partial}`)],
+        error: expect.any(SandboxAbortError),
+      }),
+    ])
   })
 
   it('timeout error still matches the pre-rename BashTimeoutError', async () => {

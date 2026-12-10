@@ -8,11 +8,18 @@ import {
   type SummarizeOptions,
   resolveConfigMetadata,
   resolveMaxTokens,
-  resolveCacheSection,
+  resolveCacheSections,
   type CacheConfig,
+  type CacheSection,
   type ResolvedCacheSection,
 } from '../models/model.js'
-import { THINKING_BINDING_BETA, isThinkingBindingError, thinkingWithDropBlock } from './thinking-binding.js'
+import {
+  THINKING_BINDING_BETA,
+  isThinkingBindingError,
+  recordStaleThinking,
+  replayedThinkingKeys,
+  thinkingWithDropBlock,
+} from './thinking-binding.js'
 import {
   handleRejectedMechanism,
   structuredOutputMechanisms,
@@ -20,10 +27,13 @@ import {
   type StructuredOutputMechanism,
 } from './native-output.js'
 import { zodSchemaToJsonSchema } from '../tools/zod-utils.js'
-import { lookupModelInfo, ModelInfo } from './model-info.js'
+import { LOAD_TOOLS_TOOL_NAME } from '../tools/load-tools.js'
+import type { ToolSpec } from '../tools/types.js'
+import { acceptsMimeType, lookupModelInfo, ModelInfo } from './model-info.js'
+import { withToolReferenceText } from './tool-references.js'
 import { Message, SummaryBlock } from '../types/messages.js'
-import type { ContentBlock, SystemPrompt } from '../types/messages.js'
-import type { ModelStreamEvent, Usage } from '../models/streaming.js'
+import type { ContentBlock, SystemPrompt, ToolResultContent } from '../types/messages.js'
+import type { ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
 import { accumulateUsage, createEmptyUsage } from '../models/streaming.js'
 import type { SummarizeResult } from './summarize.js'
 import { ContextWindowOverflowError, ModelError, ModelThrottledError, normalizeError } from '../errors.js'
@@ -85,6 +95,18 @@ interface TurnScopedSystemMessage {
   content: Anthropic.TextBlockParam[]
   clear_at: 'next_user_message'
 }
+// The media types this provider's formatter sends; it raises on any other media block.
+const SENDABLE_MIME_TYPES = [
+  'image/png',
+  'image/jpeg',
+  'image/gif',
+  'image/webp',
+  'application/pdf',
+  'text/csv',
+  'text/html',
+  'text/markdown',
+  'text/plain',
+]
 const TEXT_FILE_FORMATS = ['txt', 'md', 'markdown', 'csv', 'json', 'xml', 'html', 'yml', 'yaml', 'js', 'ts', 'py']
 
 // API version 2026-10-21 removed the sampling params and rejects document blocks in assistant messages.
@@ -108,6 +130,17 @@ function isBedrockRuntimeClient(client: unknown): boolean {
 }
 
 /**
+ * The `max_tokens` set through `params`, which counts as configured because it overrides `maxTokens` on the wire.
+ *
+ * @param config - The model config
+ * @returns `params.max_tokens`, or undefined when it is not a number
+ */
+function paramsMaxTokens(config: AnthropicModelConfig): number | undefined {
+  const maxTokens = config.params?.max_tokens
+  return typeof maxTokens === 'number' ? maxTokens : undefined
+}
+
+/**
  * Validates that `anthropicTools` does not contain function tool definitions.
  *
  * @param anthropicTools - The configured server-side tools
@@ -123,6 +156,23 @@ function validateAnthropicTools(anthropicTools: Anthropic.ToolUnion[]): void {
       )
     }
   }
+}
+
+/**
+ * Formats tool specs as function tools. Each deferred tool goes with `defer_loading`, and `load_tools` lists
+ * the deferred tools, since the API hides them until they are loaded.
+ */
+function formatFunctionTools(toolSpecs: ToolSpec[], deferredTools: ReadonlySet<string>): Anthropic.Tool[] {
+  const loadable = toolSpecs
+    .filter((tool) => deferredTools.has(tool.name))
+    .map((tool) => `- ${tool.name}: ${tool.description}`)
+  const listing = loadable.length > 0 ? `\n\nTools you can load:\n${loadable.join('\n')}` : ''
+  return toolSpecs.map((tool) => ({
+    name: tool.name,
+    description: tool.name === LOAD_TOOLS_TOOL_NAME ? `${tool.description}${listing}` : tool.description,
+    input_schema: tool.inputSchema as Anthropic.Tool.InputSchema,
+    ...(deferredTools.has(tool.name) && { defer_loading: true }),
+  }))
 }
 
 /** A server tool's `name`, or its `type` for a toolset, which has none. */
@@ -340,6 +390,7 @@ export interface AnthropicModelOptions extends AnthropicModelConfig {
   /**
    * Pre-built client for any Anthropic Messages API endpoint, such as `Anthropic`, or
    * `AnthropicBedrock` / `AnthropicBedrockMantle` from `@anthropic-ai/bedrock-sdk`.
+   * Cannot be combined with `apiKey` or `clientConfig`.
    */
   client?: AnthropicMessagesClient
   clientConfig?: ClientOptions
@@ -348,7 +399,7 @@ export interface AnthropicModelOptions extends AnthropicModelConfig {
 export class AnthropicModel extends Model<AnthropicModelConfig> {
   private _config: AnthropicModelConfig
   private _client: AnthropicMessagesClient
-  private _dropStaleThinkingModelId: string | undefined
+  private _staleThinking = new Set<string>()
   private _clientBetas: string[]
   // Unknown for an injected client, which may not be this SDK's `Anthropic` (e.g. a Bedrock or Vertex client).
   private _apiVersion: string | undefined
@@ -357,6 +408,9 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   constructor(options?: AnthropicModelOptions) {
     super()
     const { apiKey, client, clientConfig, ...modelConfig } = options || {}
+    if (client && (apiKey !== undefined || Object.keys(clientConfig ?? {}).length > 0)) {
+      throw new Error("'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'.")
+    }
     this._clientBetas = headerBetas(clientConfig?.defaultHeaders)
 
     this._config = {
@@ -365,12 +419,17 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
 
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     if (modelConfig.modelId === undefined) {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.anthropic.modelId))
     }
 
-    if (modelConfig.maxTokens === undefined && modelConfig.modelInfo?.limits?.maxOutputTokens === undefined) {
+    if (
+      modelConfig.maxTokens === undefined &&
+      paramsMaxTokens(modelConfig) === undefined &&
+      modelConfig.modelInfo?.limits?.maxOutputTokens === undefined
+    ) {
       warnOnce(logger, defaultMaxTokensWarningMessage(this._resolvedMaxTokens()))
     }
 
@@ -394,14 +453,34 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
   }
 
-  /** Turns temporary messages back on for the models the shared model info lists. */
+  /**
+   * Turns temporary messages and native deferred tools back on for the models the shared model info lists, and narrows
+   * the accepted media types to those this provider sends.
+   */
   override get modelInfo(): ModelInfo {
-    const { temporaryMessages } = lookupModelInfo(this.modelId ?? '').capabilities ?? {}
-    return ModelInfo.merge(super.modelInfo, { capabilities: { temporaryMessages } }, this._config.modelInfo)
+    const shared = lookupModelInfo(this.modelId ?? '')
+    const capabilities = shared.capabilities ?? {}
+    // JSON and XML documents go out as text, so a model that reads text reads them.
+    const asText = acceptsMimeType(shared, 'text/plain') ? ['application/json', 'application/xml'] : []
+    const acceptedMimeTypes = [...SENDABLE_MIME_TYPES.filter((type) => acceptsMimeType(shared, type)), ...asText]
+    return ModelInfo.merge(
+      super.modelInfo,
+      {
+        capabilities: {
+          temporaryMessages: capabilities.temporaryMessages,
+          deferredToolLoading: capabilities.deferredToolLoading,
+          acceptedMimeTypes,
+          // Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
+          reasoningProvider: 'anthropic',
+        },
+      },
+      this._config.modelInfo
+    )
   }
 
   updateConfig(modelConfig: AnthropicModelConfig): void {
     if (modelConfig.anthropicTools) validateAnthropicTools(modelConfig.anthropicTools)
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     this._config = { ...this._config, ...modelConfig }
   }
@@ -409,14 +488,17 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   getConfig(): AnthropicModelConfig {
     const modelId = this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId
     const config = resolveConfigMetadata(this._config, modelId)
-    return config.maxTokens === undefined ? { ...config, maxTokens: this._resolvedMaxTokens() } : config
+    return { ...config, maxTokens: this._resolvedMaxTokens() }
   }
 
   /**
-   * The `maxTokens` to send: the user's value, else the model's output ceiling (see
-   * `resolveMaxTokens`), else the fixed default. Resolved on each read so it follows `updateConfig({ modelId })`.
+   * The `maxTokens` to send: `params.max_tokens` (spread into the request last, so it is what goes on the wire), else
+   * the user's value, else the model's output ceiling (see `resolveMaxTokens`), else the fixed default. Resolved on
+   * each read so it follows `updateConfig({ modelId })`.
    */
   private _resolvedMaxTokens(): number {
+    const fromParams = paramsMaxTokens(this._config)
+    if (fromParams !== undefined) return fromParams
     const modelId = this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId
     return resolveMaxTokens(this._config, modelId) ?? MODEL_DEFAULTS.anthropic.maxTokens
   }
@@ -461,6 +543,13 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     }
   }
 
+  /** Tags signed or redacted Claude reasoning; the signature is bound to the vendor, so any Claude model takes it. */
+  private _tagReasoning(delta: ReasoningContentDelta): ReasoningContentDelta {
+    if (!delta.signature && !delta.redactedContent) return delta
+    const modelId = this._config.modelId ?? MODEL_DEFAULTS.anthropic.modelId
+    return { ...delta, providerData: { provider: 'anthropic', modelId, data: {} } }
+  }
+
   /**
    * Streams a conversation with the Anthropic model.
    *
@@ -473,6 +562,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
    */
   async *stream(messages: Message[], options?: StreamOptions): AsyncIterable<ModelStreamEvent> {
     let thinking: Anthropic.ThinkingConfigParam | undefined
+    let requestMessages: Anthropic.MessageParam[] = []
     let toolForced = false
     let continuations = 0
     const mechanism = this._structuredOutputMechanism(options)
@@ -483,8 +573,9 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         options
       )
       thinking = request.thinking
+      requestMessages = request.messages
       toolForced = isToolForced(request)
-      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages))
+      const requestOptions = this._buildRequestOptions(request, this._compactionBetas(messages), options?.cancelSignal)
       const usage = createEmptyUsage()
 
       while (true) {
@@ -533,21 +624,21 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
                 if (event.content_block.thinking) {
                   yield {
                     type: 'modelContentBlockDeltaEvent',
-                    delta: {
+                    delta: this._tagReasoning({
                       type: 'reasoningContentDelta',
                       text: event.content_block.thinking,
                       signature: event.content_block.signature,
-                    },
+                    }),
                   }
                 }
               } else if (event.content_block.type === 'redacted_thinking') {
                 yield { type: 'modelContentBlockStartEvent' }
                 yield {
                   type: 'modelContentBlockDeltaEvent',
-                  delta: {
+                  delta: this._tagReasoning({
                     type: 'reasoningContentDelta',
                     redactedContent: decodeBase64(event.content_block.data),
-                  },
+                  }),
                 }
               } else {
                 yield { type: 'modelContentBlockStartEvent' }
@@ -589,7 +680,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
               } else if (event.delta.type === 'signature_delta') {
                 yield {
                   type: 'modelContentBlockDeltaEvent',
-                  delta: { type: 'reasoningContentDelta', signature: event.delta.signature },
+                  delta: this._tagReasoning({ type: 'reasoningContentDelta', signature: event.delta.signature }),
                 }
               }
               break
@@ -659,18 +750,19 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         return
       }
     } catch (unknownError) {
-      if (
+      const newStaleThinking =
         continuations === 0 &&
         (unknownError as { status?: number }).status === 400 &&
         isThinkingBindingError(unknownError) &&
         thinkingWithDropBlock(thinking, toolForced)
-      ) {
-        // Stale blocks stay in history, so drop_block stays on for every later request to this model.
+          ? replayedThinkingKeys(this._config.modelId, requestMessages).filter((key) => !this._staleThinking.has(key))
+          : []
+      if (newStaleThinking.length > 0) {
+        // Stale blocks stay in history, so drop_block stays on for every later request that replays them.
         logger.warn(
           `model_id=<${this._config.modelId}> | history edit invalidated replayed thinking blocks, retrying with drop_block`
         )
-        const previous = this._dropStaleThinkingModelId
-        this._dropStaleThinkingModelId = this._config.modelId
+        recordStaleThinking(this._staleThinking, newStaleThinking)
         let yielded = false
         try {
           for await (const event of this.stream(messages, options)) {
@@ -679,7 +771,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
           }
         } catch (error) {
           // A rejected retry must not leave drop_block on for later requests.
-          if (!yielded) this._dropStaleThinkingModelId = previous
+          if (!yielded) for (const key of newStaleThinking) this._staleThinking.delete(key)
           throw error
         }
         return
@@ -702,7 +794,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
     const lowered = error.message.toLowerCase()
     if (CONTEXT_WINDOW_OVERFLOW_ERRORS.some((msg) => lowered.includes(msg))) {
-      return new ContextWindowOverflowError(error.message)
+      return new ContextWindowOverflowError(error.message, { cause: error })
     }
 
     const err = unknownError as Error & { status?: number; type?: string }
@@ -747,6 +839,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     const request = this._formatRequest(messages, {
       ...(options?.systemPrompt !== undefined && { systemPrompt: options.systemPrompt }),
       ...(options?.toolSpecs !== undefined && { toolSpecs: options.toolSpecs }),
+      ...(options?.deferredTools !== undefined && { deferredTools: options.deferredTools }),
     })
     // The API rejects these on a compaction request.
     const {
@@ -758,7 +851,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       ...rest,
       compaction: { type: 'summarize', ...(options?.instructions && { instructions: options.instructions }) },
     } as unknown as Anthropic.Beta.Messages.MessageCreateParamsStreaming
-    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA])
+    const requestOptions = this._buildRequestOptions(request, [COMPACTION_BETA], options?.cancelSignal)
 
     // On-demand compaction is only on the beta endpoint, which a narrower injected client may not have.
     const beta = (this._client as Partial<Pick<Anthropic, 'beta'>>).beta
@@ -771,6 +864,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       response = await beta.messages.stream(params, requestOptions).finalMessage()
     } catch (error) {
       if (!(error instanceof Anthropic.APIError)) throw this._translateError(error)
+      // A cancel aborts the request; the base implementation then sends nothing, so this is no failure.
+      if (options?.cancelSignal?.aborted) return { content: [] }
       logger.warn(
         `model_id=<${this._config.modelId}>, error=<${error.message}> | compaction request failed | summarizing client-side`
       )
@@ -821,19 +916,23 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
   private _buildRequestOptions(
     request: Anthropic.MessageStreamParams,
-    extra: string[] = []
+    extra: string[] = [],
+    cancelSignal?: AbortSignal
   ): Anthropic.RequestOptions | undefined {
     const required = [
       ...extra,
-      ...(this._dropsStaleThinking() ? [THINKING_BINDING_BETA] : []),
+      ...(this._dropsStaleThinking(request) ? [THINKING_BINDING_BETA] : []),
       ...(request.messages.some((message) => 'clear_at' in message) ? [TURN_SCOPED_SYSTEM_BETA] : []),
     ]
     let betas = this._config.betas ?? []
     // Request headers replace client headers of the same name, so betas set on the client are carried over.
     if (required.length > 0 && betas.length === 0) betas = this._clientBetas
     betas = [...new Set([...betas, ...required])]
-    if (betas.length === 0) return undefined
-    return { headers: { 'anthropic-beta': betas.join(',') } }
+    if (betas.length === 0 && !cancelSignal) return undefined
+    return {
+      ...(betas.length > 0 && { headers: { 'anthropic-beta': betas.join(',') } }),
+      ...(cancelSignal && { signal: cancelSignal }),
+    }
   }
 
   /** The compaction beta when `messages` carry a compaction block this model sends as one. */
@@ -856,9 +955,12 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     } as unknown as Anthropic.ContentBlockParam
   }
 
-  /** Whether a binding error already turned drop_block on for the configured model. */
-  private _dropsStaleThinking(): boolean {
-    return this._dropStaleThinkingModelId === this._config.modelId
+  /** Whether `request` replays a thinking block a binding error showed to be stale for the configured model. */
+  private _dropsStaleThinking(request: Anthropic.MessageStreamParams): boolean {
+    return (
+      this._staleThinking.size > 0 &&
+      replayedThinkingKeys(this._config.modelId, request.messages).some((key) => this._staleThinking.has(key))
+    )
   }
 
   /** Resolves the `anthropic-version` the built client sends, and where it comes from for error messages. */
@@ -897,7 +999,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   }
 
   /** Resolves a cache section, disabled when `cacheConfig` is unset or its strategy is unknown. */
-  private _cacheSection(section: 'toolsTTL' | 'messagesTTL' | 'systemPromptTTL'): ResolvedCacheSection {
+  private _cacheSection(section: CacheSection): ResolvedCacheSection {
     const cacheConfig = this._config.cacheConfig
     if (!cacheConfig) {
       return { enabled: false }
@@ -916,7 +1018,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       return { enabled: false }
     }
 
-    return resolveCacheSection(cacheConfig[section], cacheConfig.ttl)
+    return resolveCacheSections(cacheConfig)[section]
   }
 
   /** Builds an Anthropic `cache_control` value. A falsy `ttl` leaves the API default. */
@@ -999,6 +1101,11 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   private _formatRequest(messages: Message[], options?: StreamOptions): Anthropic.MessageStreamParams {
     if (!this._config.modelId) throw new Error('Model ID is required')
     if (this._serverSideSummary()) messages = fromLastCompaction(messages)
+    const defersTools = this.modelInfo.capabilities?.deferredToolLoading === 'native'
+    const deferredTools: ReadonlySet<string> = (defersTools && options?.deferredTools) || new Set()
+    const toolSpecs = options?.toolSpecs ?? []
+    // Requests that skip ModelProxy, such as server-side summaries and native token counts, can carry references too.
+    messages = withToolReferenceText(messages, toolSpecs, deferredTools)
 
     const messagesCache = this._cacheSection('messagesTTL')
     // The cache point goes on the last user message with content, not counting cache point blocks.
@@ -1024,11 +1131,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       if (system !== undefined) request.system = system
     }
 
-    const tools: Anthropic.ToolUnion[] = (options?.toolSpecs ?? []).map((tool) => ({
-      name: tool.name,
-      description: tool.description,
-      input_schema: tool.inputSchema as Anthropic.Tool.InputSchema,
-    }))
+    const tools: Anthropic.ToolUnion[] = formatFunctionTools(toolSpecs, deferredTools)
     const serverTools = [
       ...(this._config.anthropicTools ?? []),
       ...((this._config.params?.tools as Anthropic.ToolUnion[] | undefined) ?? []),
@@ -1043,9 +1146,10 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       )
     }
 
-    // A cache_control on the last tool caches all of them, so one cache point suffices.
+    // A cache_control on the last tool caches all of them, so one cache point suffices. Deferred tools
+    // are left out of the cached prefix and the API rejects cache_control on them.
     const toolsCache = this._cacheSection('toolsTTL')
-    const lastTool = tools[tools.length - 1]
+    const lastTool = tools.filter((tool) => !('defer_loading' in tool && tool.defer_loading)).pop()
     if (toolsCache.enabled && lastTool) {
       lastTool.cache_control = this._formatCacheControl(toolsCache.ttl)
     }
@@ -1070,7 +1174,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       body.anthropic_version ??= BEDROCK_INVOKE_MODEL_API_VERSION
     }
     this._rejectRemovedSamplingParams(request)
-    const dropBlockThinking = this._dropsStaleThinking()
+    const dropBlockThinking = this._dropsStaleThinking(request)
       ? thinkingWithDropBlock(request.thinking, isToolForced(request))
       : undefined
     if (dropBlockThinking) request.thinking = dropBlockThinking
@@ -1288,17 +1392,10 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
       case 'toolResultBlock': {
         const innerContent = block.content
-          .map((c) => {
-            if (c.type === 'textBlock') return { type: 'text' as const, text: c.text }
-            if (c.type === 'jsonBlock') return { type: 'text' as const, text: JSON.stringify(c.json) }
-
-            // Recursively format any other content block (image, document, video, etc.)
-            const formatted = this._formatContentBlock(c as unknown as ContentBlock)
-            return formatted
-          })
+          .map((content) => this._formatToolResultContent(content))
           .filter((c): c is NonNullable<typeof c> => !!c)
 
-        let contentVal: string | Anthropic.ContentBlockParam[]
+        let contentVal: string | (Anthropic.ContentBlockParam | Anthropic.ToolReferenceBlockParam)[]
 
         const firstItem = innerContent[0]
         if (innerContent.length === 1 && firstItem && firstItem.type === 'text') {
@@ -1341,6 +1438,17 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
       default:
         return undefined
     }
+  }
+
+  /** Formats one item of a tool result's content. */
+  private _formatToolResultContent(
+    content: ToolResultContent
+  ): Anthropic.ContentBlockParam | Anthropic.ToolReferenceBlockParam | undefined {
+    if (content.type === 'textBlock') return { type: 'text', text: content.text }
+    if (content.type === 'jsonBlock') return { type: 'text', text: JSON.stringify(content.json) }
+    if (content.type === 'toolReferenceBlock') return { type: 'tool_reference', tool_name: content.name }
+    // Recursively format any other content block (image, document, video, etc.)
+    return this._formatContentBlock(content as unknown as ContentBlock)
   }
 
   /**

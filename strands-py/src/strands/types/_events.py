@@ -214,7 +214,7 @@ class StructuredOutputEvent(TypedEvent):
 class EventLoopThrottleEvent(TypedEvent):
     """Event emitted when the event loop is throttled due to rate limiting."""
 
-    def __init__(self, delay: int) -> None:
+    def __init__(self, delay: float) -> None:
         """Initialize with the throttle delay duration.
 
         Args:
@@ -271,7 +271,10 @@ class AgentAsToolStreamEvent(ToolStreamEvent):
 
 
 class ToolCancelEvent(TypedEvent):
-    """Event emitted when a user cancels a tool call from their BeforeToolCallEvent hook."""
+    """Event emitted when a tool call is cancelled before it starts.
+
+    Either a BeforeToolCallEvent hook cancelled it, or the agent was cancelled while those hooks ran.
+    """
 
     def __init__(self, tool_use: ToolUse, message: str) -> None:
         """Initialize with tool streaming data.

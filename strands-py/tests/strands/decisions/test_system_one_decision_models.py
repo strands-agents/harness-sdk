@@ -12,6 +12,7 @@ from typing import Any
 import httpx
 import pytest
 
+from strands.agent.invocation_context import _create_invocation_context
 from strands.decisions import DecisionModel, DecisionsAPIDecisionModel, TypeSafeDecisionModel, Uncertain
 from strands.types.exceptions import (
     ContextWindowOverflowException,
@@ -327,9 +328,40 @@ class TestAsk:
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
         # The body is sent without a client-side size check; only the server's 413 maps it.
-        with pytest.raises(ContextWindowOverflowException, match="HTTP 413: request too large"):
+        with pytest.raises(ContextWindowOverflowException, match="HTTP 413: request too large") as caught:
             await decision.ask("x" * (64 * 1024), {"q": {"question": "ok?", "choices": "boolean"}})
         assert len(captured) == 1
+        assert isinstance(caught.value.__cause__, httpx.HTTPStatusError)
+        assert caught.value.__cause__.response.status_code == 413
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("status", "error_type", "exp_error_by_provider"),
+        [
+            (
+                400,
+                "max_tokens_exceeded",
+                {"typesafe": ContextWindowOverflowException, "decisions_api": httpx.HTTPStatusError},
+            ),
+            (400, "invalid_request", {"typesafe": httpx.HTTPStatusError, "decisions_api": httpx.HTTPStatusError}),
+            (500, "max_tokens_exceeded", {"typesafe": httpx.HTTPStatusError, "decisions_api": httpx.HTTPStatusError}),
+        ],
+    )
+    async def test_maps_only_typesafe_context_overflow(
+        self, provider: _ProviderCase, status: int, error_type: str, exp_error_by_provider: dict[str, type[Exception]]
+    ):
+        body = {"detail": {"error_type": error_type}}
+        client = _fake_client(body, status=status)
+        decision = provider.model_cls(api_key="test-key", http_client=client)
+        exp_error = exp_error_by_provider[provider.provider_name]
+
+        with pytest.raises(exp_error, match=f"HTTP {status}: {error_type}") as caught:
+            await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+        cause = caught.value if exp_error is httpx.HTTPStatusError else caught.value.__cause__
+        assert isinstance(cause, httpx.HTTPStatusError)
+        assert cause.response.status_code == status
+        assert cause.response.json() == body
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -378,6 +410,16 @@ class TestAsk:
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
     @pytest.mark.asyncio
+    async def test_reads_the_error_detail_from_an_error_body_with_a_utf8_bom(self, provider: _ProviderCase):
+        client = _fake_text_client('\ufeff{"detail": "bad request"}', status=400)
+        decision = provider.model_cls(api_key="test-key", http_client=client)
+
+        with pytest.raises(httpx.HTTPStatusError) as caught:
+            await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+        assert str(caught.value) == f"{provider.provider_name} decision request failed with HTTP 400: bad request"
+
+    @pytest.mark.asyncio
     async def test_propagates_transport_failures(self, provider: _ProviderCase):
         def handler(request: httpx.Request) -> httpx.Response:
             raise httpx.ConnectError("offline")
@@ -397,6 +439,15 @@ class TestAsk:
             await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
         assert isinstance(caught.value.__cause__, json.JSONDecodeError)
+
+    @pytest.mark.asyncio
+    async def test_accepts_a_response_body_with_a_utf8_bom(self, provider: _ProviderCase):
+        body = "\ufeff" + json.dumps(_response_body({"q": {"type": "noul", "noul": 1}}))
+        decision = provider.model_cls(api_key="test-key", http_client=_fake_text_client(body))
+
+        result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+        assert result.answers == {"q": True}
 
     @pytest.mark.asyncio
     async def test_rejects_an_empty_success_response(self, provider: _ProviderCase):
@@ -443,6 +494,56 @@ class TestAsk:
         result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
         assert result.usage is None
+
+    # guards against reporting usage whose token counts are not non-negative safe integers (#6408)
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        "usage",
+        [
+            '{"input_tokens":1e999,"output_tokens":3}',
+            '{"input_tokens":12,"output_tokens":1e999}',
+            '{"input_tokens":-1e999,"output_tokens":3}',
+            '{"input_tokens":1e308,"output_tokens":1e308}',
+            '{"input_tokens":12.5,"output_tokens":3}',
+            '{"input_tokens":9007199254740992,"output_tokens":3}',
+        ],
+    )
+    async def test_omits_non_integer_usage_without_changing_invocation_counters(
+        self, provider: _ProviderCase, usage: str
+    ):
+        raw = f'{{"model":"resolved-model","answers":{{"q":{{"type":"noul","noul":1}}}},"usage":{usage}}}'
+        decision = provider.model_cls(api_key="test-key", http_client=_fake_text_client(raw))
+        invocation_context = _create_invocation_context()
+        invocation_context._record_usage({"inputTokens": 5, "outputTokens": 2, "totalTokens": 7})
+        original_usage = dict(invocation_context.usage)
+
+        result = await decision.ask(
+            "state", {"q": {"question": "ok?", "choices": "boolean"}}, invocation_context=invocation_context
+        )
+
+        assert result.answers == {"q": True}
+        assert result.usage is None
+        assert invocation_context.usage == original_usage
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("input_tokens", "expected"),
+        [("12.0", 12), ("9007199254740991", 2**53 - 1), ("9007199254740991.0", 2**53 - 1)],
+        ids=["integral-float", "max-safe-integer", "max-safe-integral-float"],
+    )
+    async def test_reports_integral_token_counters_as_integers(
+        self, provider: _ProviderCase, input_tokens: str, expected: int
+    ):
+        raw = (
+            '{"model":"resolved-model","answers":{"q":{"type":"noul","noul":1}},'
+            f'"usage":{{"input_tokens":{input_tokens},"output_tokens":3}}}}'
+        )
+        decision = provider.model_cls(api_key="test-key", http_client=_fake_text_client(raw))
+
+        result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+        assert result.usage == {"inputTokens": expected, "outputTokens": 3, "totalTokens": expected + 3}
+        assert all(type(count) is int for count in result.usage.values())
 
     @pytest.mark.asyncio
     @pytest.mark.parametrize(
@@ -537,6 +638,14 @@ class TestAsk:
     @pytest.mark.asyncio
     async def test_rejects_an_invalid_response_model_id(self, provider: _ProviderCase):
         client = _fake_client({"model": "", "answers": {"q": {"type": "noul", "noul": 1}}})
+        decision = provider.model_cls(api_key="test-key", http_client=client)
+
+        with pytest.raises(StructuredOutputException, match="model must be a non-empty string"):
+            await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+    @pytest.mark.asyncio
+    async def test_rejects_a_flat_response_that_omits_the_model(self, provider: _ProviderCase):
+        client = _fake_client({"answers": {"q": {"type": "noul", "noul": 1}}})
         decision = provider.model_cls(api_key="test-key", http_client=client)
 
         with pytest.raises(StructuredOutputException, match="model must be a non-empty string"):
@@ -767,6 +876,121 @@ async def test_decisions_api_enforces_the_question_count_limit_before_sending():
     with pytest.raises(ValueError, match="at most 8 questions"):
         await decision.ask("state", questions)
     assert captured == []
+
+
+@pytest.mark.asyncio
+async def test_decisions_api_reads_the_enveloped_response_and_reports_the_requested_model():
+    payload = {
+        "code": 0,
+        "message": "ok",
+        "data": {
+            "result": {
+                "answers": {"q": {"type": "noul", "noul": 0.99}},
+                "usage": {"input_tokens": 281, "output_tokens": 23},
+                "elapsedMs": 1879,
+            },
+            "creditsUsed": 1,
+        },
+    }
+    decision = DecisionsAPIDecisionModel(api_key="test-key", http_client=_fake_client(payload))
+
+    result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+    assert result.answers == {"q": True}
+    assert result.usage == {"inputTokens": 281, "outputTokens": 23, "totalTokens": 304}
+    assert result.metadata.provider_name == "decisions_api"
+    assert result.metadata.model_id == "~typesafe/jev-latest"
+    assert result.metadata.probabilities == {"q": pytest.approx({"true": 0.99, "false": 0.01})}
+    assert result.metadata.confidence == {"q": pytest.approx(0.98)}
+
+
+def _envelope(result: Any) -> dict[str, Any]:
+    return {"code": 0, "message": "ok", "data": {"result": result, "creditsUsed": 1}}
+
+
+@pytest.mark.asyncio
+async def test_decisions_api_reports_a_non_default_requested_model_for_an_enveloped_response():
+    payload = _envelope({"answers": {"q": {"type": "noul", "noul": 0.99}}})
+    decision = DecisionsAPIDecisionModel(api_key="test-key", model_id="pinned-model", http_client=_fake_client(payload))
+
+    result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+    assert result.metadata.model_id == "pinned-model"
+
+
+@pytest.mark.asyncio
+async def test_decisions_api_reports_the_model_named_by_an_enveloped_result():
+    payload = _envelope({"model": "served-model", "answers": {"q": {"type": "noul", "noul": 0.99}}})
+    decision = DecisionsAPIDecisionModel(api_key="test-key", model_id="pinned-model", http_client=_fake_client(payload))
+
+    result = await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+    assert result.metadata.model_id == "served-model"
+
+
+@pytest.mark.asyncio
+async def test_typesafe_rejects_the_decisions_api_envelope():
+    payload = _envelope({"answers": {"q": {"type": "noul", "noul": 0.99}}})
+    decision = TypeSafeDecisionModel(api_key="test-key", http_client=_fake_client(payload))
+
+    with pytest.raises(StructuredOutputException, match="model must be a non-empty string"):
+        await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("code", [-1, False], ids=["negative", "bool"])
+async def test_decisions_api_rejects_an_enveloped_error_body_sent_with_http_200(code: Any):
+    payload = {"code": code, "message": "request rejected"}
+    decision = DecisionsAPIDecisionModel(api_key="test-key", http_client=_fake_client(payload))
+
+    with pytest.raises(StructuredOutputException, match=rf"error code {code}: request rejected"):
+        await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("payload", "message"),
+    [
+        ({"code": 0}, "data must be an object"),
+        ({"code": 0, "data": {"result": []}}, "result must be an object"),
+    ],
+    ids=["missing-data", "non-object-result"],
+)
+async def test_decisions_api_rejects_a_malformed_envelope(payload: dict[str, Any], message: str):
+    decision = DecisionsAPIDecisionModel(api_key="test-key", http_client=_fake_client(payload))
+
+    with pytest.raises(StructuredOutputException, match=message):
+        await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+
+@pytest.mark.asyncio
+async def test_decisions_api_maps_an_enveloped_http_401_to_http_status_error():
+    payload = {"code": -1, "message": "Invalid API key."}
+    decision = DecisionsAPIDecisionModel(api_key="test-key", http_client=_fake_client(payload, status=401))
+
+    with pytest.raises(httpx.HTTPStatusError, match=r"HTTP 401: Invalid API key\.") as caught:
+        await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+    assert caught.value.response.status_code == 401
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("status", [429, 503, 529])
+async def test_decisions_api_maps_an_enveloped_throttling_status_to_model_throttled(status: int):
+    payload = {"code": -1, "message": "retry later"}
+    decision = DecisionsAPIDecisionModel(api_key="test-key", http_client=_fake_client(payload, status=status))
+
+    with pytest.raises(ModelThrottledException):
+        await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
+
+
+@pytest.mark.asyncio
+async def test_decisions_api_maps_an_enveloped_http_413_to_context_window_overflow():
+    payload = {"code": -1, "message": "request too large"}
+    decision = DecisionsAPIDecisionModel(api_key="test-key", http_client=_fake_client(payload, status=413))
+
+    with pytest.raises(ContextWindowOverflowException, match="HTTP 413: request too large"):
+        await decision.ask("state", {"q": {"question": "ok?", "choices": "boolean"}})
 
 
 def test_importing_strands_does_not_import_httpx():
