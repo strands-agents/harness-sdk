@@ -38,6 +38,8 @@ class BashSession {
 
     try {
       this._process = spawn('bash', [], {
+        // Own process group on POSIX, so timeout and cleanup reach the command's children, not only bash.
+        detached: process.platform !== 'win32',
         cwd: process.cwd(),
         env: { ...process.env, PS1: '', PS2: '' },
       })
@@ -64,7 +66,7 @@ class BashSession {
    */
   stop(): void {
     if (this._process) {
-      this._process.kill()
+      signalProcessGroup(this._process)
       this._process = null
       this._started = false
     }
@@ -172,6 +174,21 @@ class BashSession {
         reject(new BashSessionError(`Failed to write command: ${(err as Error).message}`))
       }
     })
+  }
+}
+
+/** Signal the bash process group on POSIX; Windows has no process groups, so only bash itself. */
+function signalProcessGroup(proc: ChildProcess): void {
+  // No pid means the spawn failed. `proc.kill` could then signal this process's own group.
+  if (proc.pid === undefined) return
+  if (process.platform === 'win32') {
+    proc.kill()
+    return
+  }
+  try {
+    process.kill(-proc.pid, 'SIGTERM')
+  } catch {
+    // The group has already exited.
   }
 }
 
