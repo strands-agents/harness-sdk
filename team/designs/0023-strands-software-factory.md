@@ -11,15 +11,15 @@
 3. Triaged bugs, small fixes, docs follow-ups, cross-SDK ports, and security reports start agent work automatically.
 4. Required human approvals follow the risk of a change and who wrote it: zero or one, plus API bar raising for public API changes.
 5. An agent's approval never counts as a human's.
-6. A maintainer's ordinary PR, or an agent PR a maintainer started, merges without a second reviewer when the review agent is green.
+6. A tenured maintainer's ordinary PR, or an agent PR one started, merges without a second reviewer when the review agent is green. Newer maintainers keep one required review.
 7. One required check enforces the approval rules and replaces the blanket CODEOWNER approval, once our security reviewers agree.
 8. A circuit breaker adds an approval back to any tier whose follow-up-fix rate rises.
-9. Ports merge with no extra approval when their API and tests map one-to-one onto the source PR.
+9. Ports merge with no extra approval when they match the source PR apart from existing divergences and language idioms, and the shared conformance tests pass. Divergences that users would notice go to maintainers.
 10. PRs stay small, and unrelated work becomes a new issue instead of a bigger PR.
 11. Review loops run up to 20 rounds, and agents escalate only hard-to-undo choices.
 12. The review agent improves against a benchmark built from our own PRs, which gates every change to it, including changes it proposes for itself.
-13. We harden tests and CI before enforcing the approval rules.
-14. Release automation, specs, conformance tests, v2 on a TypeScript reference, and Lean run alongside the software factory work and don't block it.
+13. The build work runs in parallel, and we open less-reviewed merging at three checkpoints: docs and dependencies, then ports, then bug fixes and ordinary changes.
+14. Release automation, specs, v2 on a TypeScript reference, and Lean run alongside. Only conformance tests gate a checkpoint, the one for ports.
 
 ## Overview
 
@@ -69,7 +69,7 @@ Below, Triggers covers how the automated work starts, and Code Review covers how
 
 ### Triggers
 
-Every row in the table above is an event that starts Strandly on Strands Factory: an issue opening, a label, a merge, a security report, a schedule. Each trigger runs with a spend cap per run and per day, and each repository caps how many agent PRs can be open at once. Issue and PR content is untrusted input, so it never widens what the agent may do. An auto-triggered PR has no human requester, so review treats it more strictly than work a maintainer started.
+Every row in the table above is an event that starts Strandly on Strands Factory: an issue opening, a label, a merge, a security report, a schedule. Each trigger runs with a spend cap per run and per day, and each repository caps how many agent PRs can be open at once. Issue and PR content is untrusted input, so it never widens what the agent may do. When pre-triage finds something worth sharing, it posts one short comment a human can read, with the agent's full findings collapsed in `<details>`. Even when it posts nothing, the maintainer who picks up the issue gets its context. An auto-triggered PR has no human requester, so review treats it more strictly than work a maintainer started.
 
 The new-work triggers are 32% of the merged PRs humans authored in harness-sdk this quarter, but only 3.4% of the lines they changed. What we get back is fewer context switches, not authoring time.
 
@@ -90,20 +90,22 @@ The tier and the author together set how many human approvals a PR needs. The au
 | Author | T0 | T1 | T2 |
 |---|---|---|---|
 | External contributor | 1 | 1 | 1 |
-| Maintainer | 0 | 0 | 1 |
-| Agent, started by a maintainer | 0 | 0 (the requester merges) | 1, not the requester |
+| Tenured maintainer | 0 | 0 | 1 |
+| Newer maintainer | 0 | 1 | 1 |
+| Agent, started by a tenured maintainer | 0 | 0 (the requester merges) | 1, not the requester |
+| Agent, started by a newer maintainer | 0 | 1 | 1, not the requester |
 | Agent, auto-triggered | 0 | 1 | 1 |
 | Dependabot | 0 with a `safe` dependabot-review verdict | 1 | 1 |
 
-Public API changes also need API bar raising. If the approver is an API bar raiser, that one approval covers both. CI and release changes always need a human other than the author. One required check enforces the table, counting only human approvals on the current commit. With it in place, the ruleset's own approval count drops to zero and the two gates that never blocked go away. A human still decides every merge, which keeps us inside the AI Usage Policy.
+A tenured maintainer is one who has maintained long enough to be aligned with how the team works. Newer maintainers keep one required review on T1 until they get there. Public API changes also need API bar raising. If the approver is an API bar raiser, that one approval covers both. CI and release changes always need a human other than the author. One required check enforces the table, counting only human approvals on the current commit. With it in place, the ruleset's own approval count drops to zero and the two gates that never blocked go away. A human still decides every merge, which keeps us inside the AI Usage Policy.
 
 A circuit breaker watches how often each tier needs a follow-up fix: today 0.4% for T0 and about 2.3% for T1. If a tier drifts above its baseline, it needs one more approval until we understand why. A maintainer audits a sample of zero-approval merges each week.
 
 #### Ports get a fast lane
 
-The source PR already settled the API and developer experience, so a port shouldn't be reviewed as new design. Path rules put 20 of 50 ports in T2 only because adding the same API in another language touches export files and makes a big diff. A port merges with zero extra approvals when the source PR is merged and reviewed, the public API maps one-to-one with nothing new, the tests map one-to-one and pass, and (once they exist) the shared conformance tests pass. Anything else falls back to the normal table.
+The source PR already settled the API and developer experience, so a port shouldn't be reviewed as new design. Path rules put 20 of 50 ports in T2 only because adding the same API in another language touches export files and makes a big diff. A port is rarely a straight copy. The SDKs already diverge in places, and each language has its own idioms, so the agent accounts for those as it ports. A port merges with zero extra approvals when the source PR is merged and reviewed, the port matches it apart from those existing differences, its tests pass, and the shared conformance tests pass. When a port has to keep, close, or add a divergence that changes behavior users would notice, the agent notifies maintainers, and the port gets normal review. Anything else that doesn't fit the lane falls back to the normal table too.
 
-Until the conformance tests exist, there's a gap. The agent ports both the code and the tests, so it can port both the same wrong way. Spotify ranks that as the worst failure of its background agents: a PR that passes CI and is functionally wrong. Until then, the review agent compares test assertions between source and target.
+The port lane depends on the conformance tests, so it opens at the ports checkpoint, once they exist. Without them, the agent ports both the code and the tests, so it can port both the same wrong way. Spotify ranks that as the worst failure of its background agents: a PR that passes CI and is functionally wrong.
 
 #### PRs stay small, and loops stay bounded
 
@@ -141,7 +143,7 @@ The benchmark runs on Harbor or Strands Evals, whichever fits. Harbor fits runni
 
 - Maintainer T1 PRs merge without a second human. We're betting the review agent plus the circuit breaker catches what a second human would. Follow-up fixes are rare enough (about 2.3% in T1) that it takes a while to know whether the bet is paying off.
 - The approval check becomes a single point of failure for merge policy, so changes to it are T2.
-- The port lane leans on the review agent comparing tests until the conformance tests exist.
+- The port lane waits for the conformance tests, so ports keep normal review until the ports checkpoint.
 - Agent spend goes up. Caps bound it, but they don't remove it.
 
 ## Repository Updates
@@ -158,7 +160,7 @@ Each area gets one short spec page, mostly tables of states, transitions, and in
 
 ### Conformance tests shared across SDKs
 
-One set of scenarios, written once and run against every SDK with a scripted fake model. Each checks the behavior that drifts today: hook and event order, what gets sent to the model, retries and interrupts, and final state. An SDK can lag on a known list without breaking CI. Tests written separately in each language can't catch divergence. `strands-rs/conformance` only checks data shapes, and Python isn't in it. Once these tests exist, the port lane requires them.
+One set of scenarios, written once and run against every SDK with a scripted fake model. Each checks the behavior that drifts today: hook and event order, what gets sent to the model, retries and interrupts, and final state. An SDK can lag on a known list without breaking CI. Tests written separately in each language can't catch divergence. `strands-rs/conformance` only checks data shapes, and Python isn't in it. The port lane requires them, so they have to exist before the ports checkpoint.
 
 ### v2 on one TypeScript reference
 
@@ -194,26 +196,27 @@ A new issue arrives overnight. By morning, Strandly has reproduced it, linked a 
 
 For an external contributor, little changes. They still get a human reviewer. They get a quieter first-pass review sooner, and if the PR goes stale, a summary that helps a maintainer land or close it.
 
-## Work Plan
+## Rollout
 
-| Workstream | What it covers | Starts after |
+The build work runs in parallel. What we sequence is how much merges with less review. We open that one kind of change at a time, at three checkpoints, so the team isn't absorbing everything at once. Until a checkpoint opens a kind of change, it keeps today's review: one human approval.
+
+**Tasks, all in parallel:**
+
+- Test and CI hardening, and PR babysitting
+- The approval check
+- The review agent, with its prompts benchmarked against our past PRs
+- Triggers: issue pre-triage, docs follow-ups, ports on merge, agent bug fixes, and private security fixes
+- Conformance tests, and TypeScript catch-up toward v2
+- Release automation
+- Lean, once specs and v2's reference tests exist
+
+**Checkpoints:**
+
+| Checkpoint | What starts merging with less review | Opens when |
 |---|---|---|
-| Triggers | Issue pre-triage, agent fixes for labeled issues, docs follow-ups, ports on merge, private security fixes, stale PR summaries | Ports on merge wait for the port lane |
-| Smaller improvements | Test and CI hardening, PR babysitting | |
-| Approvals | The approval check in shadow mode, then enforced with the circuit breaker, then the port lane | Test and CI hardening, before enforcing |
-| Review agent | Quieter reviews, PR size and loop limits, the same agent on devtools and evals | |
-| Review benchmark | Cases from our past PRs, a held-out set, and a gate on every review agent change, on Harbor or Strands Evals | |
-| Release automation | One-run releases, downstream PRs, tag locks and pins | |
-| Specs and conformance tests | Spec pages and shared scenarios for every SDK | |
-| v2 | TypeScript catch-up, then Python v2 against recorded TypeScript behavior | Conformance tests for the recording step |
-| Lean | Model and proofs for the loop core | Specs and v2 reference tests |
-
-Test and CI hardening comes first in practice. Fewer human approvals only pays off if a green run means something, so approvals stay in shadow mode until the flake rate is low enough that nobody re-runs CI by hand. Everything except Lean starts in parallel. Inside each workstream, the work fans out across agents: triggers are independent of each other, and TypeScript catch-up splits into one item per missing feature. Catch-up is the longest path, so it starts on day one.
-
-## Open Questions
-
-1. **Can a maintainer's T1 PR merge with no second human when the review agent is green?** We propose yes. The same goes for an agent PR the maintainer started: the maintainer who merges it is its only human. This is the main thing to discuss.
-2. **Who signs off on changing branch protection?** Today the `main` ruleset requires one CODEOWNER approval on every PR, and an author can't approve their own PR. The zero-approval cells above only work if we remove that rule and let our own required check enforce the approval table instead. That's a change to repository security settings, so we align with our security reviewers before enforcing it.
+| 1. Docs and dependencies | Docs-only and test-only PRs, dependency patch and minor bumps, and bot changelogs (T0) | CI is green without manual re-runs, the approval check is in place, security has signed off, and the review agent scores well enough on the benchmark |
+| 2. Ports | Cross-SDK ports through the port lane | Conformance tests exist, and T0 merges have caused no follow-up fixes |
+| 3. Bug fixes and ordinary changes | Agent fixes for triaged bugs, and T1 PRs from tenured maintainers and agents they started | Ports need follow-up fixes no more often than today. From here, the circuit breaker decides |
 
 ## Additional Details
 
