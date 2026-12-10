@@ -115,6 +115,32 @@ a[aria-current="page"]:hover {
 	--wide-max: 72rem;
 }
 
+/* Workshop pages use a compact title and details row. Reduce the default
+   padding between Starlight's separate title and content panels without
+   changing the spacing on regular documentation and standalone samples. */
+main:has(.sample-guide__workshop-header) > .content-panel {
+	padding-block: 1rem;
+}
+
+main:has(.sample-guide__workshop-header) .title-row {
+	align-items: center;
+}
+
+main:has(.sample-guide__workshop-header) .title-row h1 {
+	margin-block: 0;
+	font-size: clamp(2rem, 3.5vw, 2.375rem);
+	line-height: 1.08;
+	letter-spacing: -0.025em;
+}
+
+/* Starlight's image-zoom element and hidden language notices precede the
+   article wrapper, so generic sibling spacing adds 2.5rem before the first
+   visible workshop row. Neither element needs visual space here. */
+main:has(.sample-guide__workshop-header) .sl-markdown-content,
+main:has(.sample-guide__workshop-header) [data-language-page-content] {
+	margin-block-start: 0;
+}
+
 /* Docs layout at 72rem and up, on pages with both sidebars. Starlight sizes the TOC column to
    the TOC width plus half the spare width and pushes the text against it, so the text sits off
    centre, next to the TOC. Instead, give the TOC a fixed column that matches the left sidebar
@@ -168,6 +194,17 @@ a[aria-current="page"]:hover {
 		min-width: 100%;
 		max-width: calc(100cqw + 2 * var(--wide-grow));
 		transform: translateX(min(0px, 50cqw - 50%));
+	}
+	/* Workshop overviews use compact roadmap tables that belong with the surrounding prose.
+	   Keep them inside the reading column instead of applying the general wide-table treatment. */
+	:root[data-has-sidebar]
+		.sl-markdown-content
+		[data-language-page-content]
+		> .sample-guide__workshop-header--overview
+		~ table:not(:where(.not-content *)) {
+		width: 100%;
+		max-width: 100%;
+		transform: none;
 	}
 	/* Markdown images sit in a <p>, inside the zoom control when image zoom wraps them. */
 	:root[data-has-sidebar] .sl-markdown-content > p > :is(img, starlight-image-zoom-zoomable > img) {
