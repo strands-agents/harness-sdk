@@ -542,7 +542,7 @@ impl<'a> Formatter<'a> {
             .iter()
             .filter_map(|content| match content {
                 ToolResultContent::Text(text) => Some(json!({"text": text.text})),
-                ToolResultContent::Json(json) => Some(json!({"json": json.json})),
+                ToolResultContent::Json(json) => Some(json!({"json": format_tool_result_json(&json.json)})),
                 ToolResultContent::Image(image) => Some(format_image(image)),
                 ToolResultContent::Video(video) => Some(format_video(video)),
                 ToolResultContent::Document(document) => Some(format_document(document)),
@@ -691,6 +691,15 @@ fn format_video_source(source: &VideoSource) -> Option<JsonValue> {
         VideoSource::Bytes(data) => Some(json!({"bytes": bytes(data)})),
         VideoSource::Location(location) => Some(s3_location(location)),
     }
+}
+
+/// Converse takes only an object as a tool result's `json`, so any other value goes under `$value`,
+/// the key `FunctionTool` gives array results.
+fn format_tool_result_json(json: &JsonValue) -> JsonValue {
+    if json.is_object() {
+        return json.clone();
+    }
+    json!({"$value": json})
 }
 
 fn format_image(image: &crate::types::ImageBlock) -> JsonValue {
