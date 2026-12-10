@@ -27,7 +27,7 @@
 <main class="jp-Notebook jp-mod-commandMode nb2page-notebook">
 
 <main>
-<div class="jp-Cell jp-mod-active jp-mod-selected jp-MarkdownCell jp-Notebook-cell" id="cell-id=d7eff790">
+<div class="jp-Cell jp-mod-active jp-mod-selected jp-MarkdownCell jp-Notebook-cell" id="cell-id=0f364298">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -39,14 +39,14 @@
 <p>Ground rules:</p>
 <ul>
 <li><strong>The data is simulated.</strong> Our "agent" is a coin whose <strong>true</strong> pass rate we set (it lives in <code>coin_agent.py</code>, about 40 lines), so we can always check how wrong an estimate is.</li>
-<li>Every chart is drawn by the code right above it. Cells mark which lines are the <code>logic</code> and which only draw the <code>chart</code>.</li>
+<li>Every chart is one line, like <code>charts.grids(...)</code>. The plotting code lives in <code>charts.py</code>, next to the notebook. It only draws: all the math stays in the cells.</li>
 <li>Every equation comes with a <strong>"where"</strong> list, and everything is seeded.</li>
 </ul>
 </div>
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=3ff3477b">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=073639d6">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -57,7 +57,7 @@
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=63fc0875">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=6d9fcee2">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -73,6 +73,7 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization</span><span class="w"> </span><span class="kn">import</span> <span class="n">Maximize</span><span class="p">,</span> <span class="n">OneOf</span><span class="p">,</span> <span class="n">Optimizer</span><span class="p">,</span> <span class="n">tunable</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">EvaluationOutput</span>
 
+<span class="kn">import</span><span class="w"> </span><span class="nn">charts</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">coin_agent</span><span class="w"> </span><span class="kn">import</span> <span class="n">FACTORS</span><span class="p">,</span> <span class="n">baseline</span><span class="p">,</span> <span class="n">bonus</span><span class="p">,</span> <span class="n">cells</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">p_true</span><span class="p">,</span> <span class="n">run_agent</span><span class="p">,</span> <span class="n">tasks</span><span class="p">,</span> <span class="n">true_rate</span>
 
 <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"strands_evals"</span><span class="p">)</span><span class="o">.</span><span class="n">setLevel</span><span class="p">(</span><span class="n">logging</span><span class="o">.</span><span class="n">ERROR</span><span class="p">)</span>
@@ -138,7 +139,7 @@ the truth, which only we know: baseline 0.495, picked 0.603
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=d38cf2e2">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=09bbadc6">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -148,7 +149,7 @@ the truth, which only we know: baseline 0.495, picked 0.603
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=ac88b674">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a2c39fce">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -159,26 +160,7 @@ the truth, which only we know: baseline 0.495, picked 0.603
 <div class="highlight hl-python"><pre><span></span><span class="nb">print</span><span class="p">(</span><span class="s2">"This is the flow that the Strands Evals optimize API (Optimizer.run) goes through"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="s2">"for harness optimization. In this blog we go over a major part of it: BayesBench, the orange box."</span><span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">graphviz</span>
-
-<span class="n">box</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"shape"</span><span class="p">:</span> <span class="s2">"box"</span><span class="p">,</span> <span class="s2">"style"</span><span class="p">:</span> <span class="s2">"rounded,filled"</span><span class="p">,</span> <span class="s2">"fillcolor"</span><span class="p">:</span> <span class="s2">"#f0efec"</span><span class="p">,</span> <span class="s2">"color"</span><span class="p">:</span> <span class="s2">"#c3c2b7"</span><span class="p">}</span>
-<span class="n">flow</span> <span class="o">=</span> <span class="n">graphviz</span><span class="o">.</span><span class="n">Digraph</span><span class="p">(</span>
-    <span class="n">graph_attr</span><span class="o">=</span><span class="p">{</span><span class="s2">"rankdir"</span><span class="p">:</span> <span class="s2">"TB"</span><span class="p">,</span> <span class="s2">"nodesep"</span><span class="p">:</span> <span class="s2">"0.3"</span><span class="p">,</span> <span class="s2">"ranksep"</span><span class="p">:</span> <span class="s2">"0.3"</span><span class="p">},</span>
-    <span class="n">node_attr</span><span class="o">=</span><span class="p">{</span><span class="o">**</span><span class="n">box</span><span class="p">,</span> <span class="s2">"fontname"</span><span class="p">:</span> <span class="s2">"Helvetica"</span><span class="p">,</span> <span class="s2">"fontsize"</span><span class="p">:</span> <span class="s2">"11"</span><span class="p">},</span>
-    <span class="n">edge_attr</span><span class="o">=</span><span class="p">{</span><span class="s2">"fontname"</span><span class="p">:</span> <span class="s2">"Helvetica"</span><span class="p">,</span> <span class="s2">"fontsize"</span><span class="p">:</span> <span class="s2">"9"</span><span class="p">,</span> <span class="s2">"color"</span><span class="p">:</span> <span class="s2">"#898781"</span><span class="p">},</span>
-<span class="p">)</span>
-<span class="n">flow</span><span class="o">.</span><span class="n">node</span><span class="p">(</span><span class="s2">"propose"</span><span class="p">,</span> <span class="s2">"propose a few new candidates"</span><span class="p">)</span>
-<span class="n">flow</span><span class="o">.</span><span class="n">node</span><span class="p">(</span><span class="s2">"run"</span><span class="p">,</span> <span class="s2">"run each one on the training tasks</span><span class="se">\n</span><span class="s2">(every run is a noisy pass or fail)"</span><span class="p">)</span>
-<span class="n">flow</span><span class="o">.</span><span class="n">node</span><span class="p">(</span><span class="s2">"fit"</span><span class="p">,</span> <span class="s2">"fit BayesBench to every result so far"</span><span class="p">,</span> <span class="n">fillcolor</span><span class="o">=</span><span class="s2">"#fbe0d5"</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="s2">"#e66a36"</span><span class="p">)</span>
-<span class="n">flow</span><span class="o">.</span><span class="n">node</span><span class="p">(</span><span class="s2">"rank"</span><span class="p">,</span> <span class="s2">"rank the candidates by BayesBench's estimates,</span><span class="se">\n</span><span class="s2">not by their raw scores"</span><span class="p">)</span>
-<span class="n">flow</span><span class="o">.</span><span class="n">node</span><span class="p">(</span>
-    <span class="s2">"end"</span><span class="p">,</span> <span class="s2">"rerun the top few on validation tasks,</span><span class="se">\n</span><span class="s2">pick one, and test it against the baseline"</span>
-<span class="p">)</span>
-<span class="n">flow</span><span class="o">.</span><span class="n">edges</span><span class="p">([(</span><span class="s2">"propose"</span><span class="p">,</span> <span class="s2">"run"</span><span class="p">),</span> <span class="p">(</span><span class="s2">"run"</span><span class="p">,</span> <span class="s2">"fit"</span><span class="p">),</span> <span class="p">(</span><span class="s2">"fit"</span><span class="p">,</span> <span class="s2">"rank"</span><span class="p">)])</span>
-<span class="n">flow</span><span class="o">.</span><span class="n">edge</span><span class="p">(</span><span class="s2">"rank"</span><span class="p">,</span> <span class="s2">"propose"</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="s2">"  next step"</span><span class="p">,</span> <span class="n">constraint</span><span class="o">=</span><span class="s2">"false"</span><span class="p">)</span>
-<span class="n">flow</span><span class="o">.</span><span class="n">edge</span><span class="p">(</span><span class="s2">"rank"</span><span class="p">,</span> <span class="s2">"end"</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="s2">"  budget spent"</span><span class="p">)</span>
-<span class="n">flow</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">flow</span><span class="p">()</span>
 </pre></div>
 </div>
 </div>
@@ -205,7 +187,7 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=135063b3">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=f4d974b6">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -217,7 +199,7 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=dc1b2b4d">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=e00f0031">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -225,8 +207,7 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 <div class="jp-InputPrompt jp-InputArea-prompt">[3]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">itertools</span>
+<div class="highlight hl-python"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">itertools</span>
 <span class="kn">import</span><span class="w"> </span><span class="nn">json</span>
 
 <span class="kn">import</span><span class="w"> </span><span class="nn">numpy</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">np</span>
@@ -257,34 +238,9 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 <span class="k">for</span> <span class="n">cell</span> <span class="ow">in</span> <span class="nb">sorted</span><span class="p">(</span><span class="n">tried</span><span class="p">,</span> <span class="n">key</span><span class="o">=</span><span class="n">raw</span><span class="o">.</span><span class="n">get</span><span class="p">,</span> <span class="n">reverse</span><span class="o">=</span><span class="kc">True</span><span class="p">)[:</span><span class="mi">3</span><span class="p">]</span> <span class="o">+</span> <span class="p">[</span><span class="n">baseline</span><span class="p">]:</span>
     <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"  </span><span class="si">{</span><span class="n">name</span><span class="p">(</span><span class="n">cell</span><span class="p">)</span><span class="si">:</span><span class="s2">22</span><span class="si">}</span><span class="s2"> raw score </span><span class="si">{</span><span class="n">raw</span><span class="p">[</span><span class="n">cell</span><span class="p">]</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">   truth </span><span class="si">{</span><span class="n">truth</span><span class="p">[</span><span class="n">cell</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="kn">import</span><span class="w"> </span><span class="nn">matplotlib.pyplot</span><span class="w"> </span><span class="k">as</span><span class="w"> </span><span class="nn">plt</span>
-
-<span class="n">BLUE</span><span class="p">,</span> <span class="n">ORANGE</span><span class="p">,</span> <span class="n">GREEN</span><span class="p">,</span> <span class="n">GRAY</span> <span class="o">=</span> <span class="s2">"#2a78d6"</span><span class="p">,</span> <span class="s2">"#e66a36"</span><span class="p">,</span> <span class="s2">"#159447"</span><span class="p">,</span> <span class="s2">"#898781"</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">rcParams</span><span class="o">.</span><span class="n">update</span><span class="p">({</span><span class="s2">"figure.dpi"</span><span class="p">:</span> <span class="mi">110</span><span class="p">,</span> <span class="s2">"font.size"</span><span class="p">:</span> <span class="mi">10</span><span class="p">,</span> <span class="s2">"legend.frameon"</span><span class="p">:</span> <span class="kc">False</span><span class="p">})</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">rcParams</span><span class="o">.</span><span class="n">update</span><span class="p">({</span><span class="s2">"axes.spines.top"</span><span class="p">:</span> <span class="kc">False</span><span class="p">,</span> <span class="s2">"axes.spines.right"</span><span class="p">:</span> <span class="kc">False</span><span class="p">})</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">rcParams</span><span class="o">.</span><span class="n">update</span><span class="p">({</span><span class="s2">"axes.titleweight"</span><span class="p">:</span> <span class="s2">"bold"</span><span class="p">,</span> <span class="s2">"axes.titlelocation"</span><span class="p">:</span> <span class="s2">"left"</span><span class="p">})</span>
-<span class="n">ROWS</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">itertools</span><span class="o">.</span><span class="n">product</span><span class="p">([</span><span class="s2">"off"</span><span class="p">,</span> <span class="s2">"on"</span><span class="p">],</span> <span class="p">[</span><span class="s2">"off"</span><span class="p">,</span> <span class="s2">"on"</span><span class="p">]))</span>
-<span class="n">COLS</span> <span class="o">=</span> <span class="nb">list</span><span class="p">(</span><span class="n">itertools</span><span class="o">.</span><span class="n">product</span><span class="p">([</span><span class="s2">"low"</span><span class="p">,</span> <span class="s2">"medium"</span><span class="p">,</span> <span class="s2">"high"</span><span class="p">],</span> <span class="p">[</span><span class="s2">"auto"</span><span class="p">,</span> <span class="s2">"agentic"</span><span class="p">]))</span>
-
-
-<span class="k">def</span><span class="w"> </span><span class="nf">show_grid</span><span class="p">(</span><span class="n">ax</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">title</span><span class="p">,</span> <span class="n">cmap</span><span class="o">=</span><span class="s2">"Blues"</span><span class="p">,</span> <span class="n">lo</span><span class="o">=</span><span class="mf">0.3</span><span class="p">,</span> <span class="n">hi</span><span class="o">=</span><span class="mf">0.85</span><span class="p">,</span> <span class="n">fmt</span><span class="o">=</span><span class="s2">"</span><span class="si">{:.2f}</span><span class="s2">"</span><span class="p">):</span>
-    <span class="n">grid</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([[</span><span class="n">values</span><span class="o">.</span><span class="n">get</span><span class="p">((</span><span class="n">e</span><span class="p">,</span> <span class="n">c</span><span class="p">,</span> <span class="n">p</span><span class="p">,</span> <span class="n">m</span><span class="p">),</span> <span class="n">np</span><span class="o">.</span><span class="n">nan</span><span class="p">)</span> <span class="k">for</span> <span class="n">e</span><span class="p">,</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">COLS</span><span class="p">]</span> <span class="k">for</span> <span class="n">p</span><span class="p">,</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">ROWS</span><span class="p">])</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">imshow</span><span class="p">(</span><span class="n">grid</span><span class="p">,</span> <span class="n">cmap</span><span class="o">=</span><span class="n">cmap</span><span class="p">,</span> <span class="n">vmin</span><span class="o">=</span><span class="n">lo</span><span class="p">,</span> <span class="n">vmax</span><span class="o">=</span><span class="n">hi</span><span class="p">)</span>
-    <span class="k">for</span> <span class="p">(</span><span class="n">r</span><span class="p">,</span> <span class="n">c</span><span class="p">),</span> <span class="n">value</span> <span class="ow">in</span> <span class="n">np</span><span class="o">.</span><span class="n">ndenumerate</span><span class="p">(</span><span class="n">grid</span><span class="p">):</span>
-        <span class="k">if</span> <span class="ow">not</span> <span class="n">np</span><span class="o">.</span><span class="n">isnan</span><span class="p">(</span><span class="n">value</span><span class="p">):</span>
-            <span class="n">ink</span> <span class="o">=</span> <span class="s2">"white"</span> <span class="k">if</span> <span class="n">value</span> <span class="o">&gt;</span> <span class="p">(</span><span class="n">lo</span> <span class="o">+</span> <span class="n">hi</span><span class="p">)</span> <span class="o">/</span> <span class="mi">2</span> <span class="k">else</span> <span class="s2">"black"</span>
-            <span class="n">ax</span><span class="o">.</span><span class="n">text</span><span class="p">(</span><span class="n">c</span><span class="p">,</span> <span class="n">r</span><span class="p">,</span> <span class="n">fmt</span><span class="o">.</span><span class="n">format</span><span class="p">(</span><span class="n">value</span><span class="p">),</span> <span class="n">ha</span><span class="o">=</span><span class="s2">"center"</span><span class="p">,</span> <span class="n">va</span><span class="o">=</span><span class="s2">"center"</span><span class="p">,</span> <span class="n">fontsize</span><span class="o">=</span><span class="mi">9</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">ink</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_xticks</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">COLS</span><span class="p">)),</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">e</span><span class="si">}</span><span class="se">\n</span><span class="si">{</span><span class="n">c</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">e</span><span class="p">,</span> <span class="n">c</span> <span class="ow">in</span> <span class="n">COLS</span><span class="p">],</span> <span class="n">fontsize</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_yticks</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">ROWS</span><span class="p">)),</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"planner </span><span class="si">{</span><span class="n">p</span><span class="si">}</span><span class="se">\n</span><span class="s2">memory </span><span class="si">{</span><span class="n">m</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">p</span><span class="p">,</span> <span class="n">m</span> <span class="ow">in</span> <span class="n">ROWS</span><span class="p">],</span> <span class="n">fontsize</span><span class="o">=</span><span class="mi">8</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="n">title</span><span class="p">)</span>
-
-
-<span class="n">fig</span><span class="p">,</span> <span class="n">axes</span> <span class="o">=</span> <span class="n">plt</span><span class="o">.</span><span class="n">subplots</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">11</span><span class="p">,</span> <span class="mf">3.1</span><span class="p">))</span>
-<span class="n">show_grid</span><span class="p">(</span><span class="n">axes</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">truth</span><span class="p">,</span> <span class="s2">"The truth (the optimizer never sees this)"</span><span class="p">)</span>
-<span class="n">show_grid</span><span class="p">(</span><span class="n">axes</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">raw</span><span class="p">,</span> <span class="s2">"The leaderboard: raw scores"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">tight_layout</span><span class="p">()</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">grids</span><span class="p">(</span>
+    <span class="p">{</span><span class="s2">"The truth (the optimizer never sees this)"</span><span class="p">:</span> <span class="n">truth</span><span class="p">,</span> <span class="s2">"The leaderboard: raw scores"</span><span class="p">:</span> <span class="n">raw</span><span class="p">}</span>
+<span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -314,7 +270,7 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=27406240">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0f92a50d">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -331,7 +287,7 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=df6058db">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=67e14fa3">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -339,8 +295,7 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 <div class="jp-InputPrompt jp-InputArea-prompt">[4]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="n">one_agent</span> <span class="o">=</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">random</span><span class="p">((</span><span class="mi">10_000</span><span class="p">,</span> <span class="mi">20</span><span class="p">))</span> <span class="o">&lt;</span> <span class="mf">0.55</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
+<div class="highlight hl-python"><pre><span></span><span class="n">one_agent</span> <span class="o">=</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">random</span><span class="p">((</span><span class="mi">10_000</span><span class="p">,</span> <span class="mi">20</span><span class="p">))</span> <span class="o">&lt;</span> <span class="mf">0.55</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
 <span class="n">sd_formula</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mf">0.55</span> <span class="o">*</span> <span class="mf">0.45</span> <span class="o">/</span> <span class="mi">20</span><span class="p">)</span>
 <span class="n">winners</span> <span class="o">=</span> <span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">1</span><span class="p">)</span><span class="o">.</span><span class="n">random</span><span class="p">((</span><span class="mi">10_000</span><span class="p">,</span> <span class="mi">19</span><span class="p">,</span> <span class="mi">20</span><span class="p">))</span> <span class="o">&lt;</span> <span class="mf">0.55</span><span class="p">)</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span><span class="o">.</span><span class="n">max</span><span class="p">(</span><span class="n">axis</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span>
@@ -353,18 +308,7 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"how often that winner scores 0.80 or more: </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">winners</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mf">0.80</span><span class="p">)</span><span class="si">:</span><span class="s2">.0%</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">fig</span><span class="p">,</span> <span class="p">(</span><span class="n">left</span><span class="p">,</span> <span class="n">right</span><span class="p">)</span> <span class="o">=</span> <span class="n">plt</span><span class="o">.</span><span class="n">subplots</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">11</span><span class="p">,</span> <span class="mf">2.8</span><span class="p">),</span> <span class="n">sharex</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="n">left</span><span class="o">.</span><span class="n">hist</span><span class="p">(</span><span class="n">one_agent</span><span class="p">,</span> <span class="n">bins</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mf">0.025</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.05</span><span class="p">),</span> <span class="n">color</span><span class="o">=</span><span class="n">BLUE</span><span class="p">,</span> <span class="n">rwidth</span><span class="o">=</span><span class="mf">0.9</span><span class="p">)</span>
-<span class="n">left</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="s2">"One agent, scored 10,000 times"</span><span class="p">)</span>
-<span class="n">right</span><span class="o">.</span><span class="n">hist</span><span class="p">(</span><span class="n">winners</span><span class="p">,</span> <span class="n">bins</span><span class="o">=</span><span class="n">np</span><span class="o">.</span><span class="n">arange</span><span class="p">(</span><span class="mf">0.025</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.05</span><span class="p">),</span> <span class="n">color</span><span class="o">=</span><span class="n">ORANGE</span><span class="p">,</span> <span class="n">rwidth</span><span class="o">=</span><span class="mf">0.9</span><span class="p">)</span>
-<span class="n">right</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="s2">"The winner among 19 identical agents"</span><span class="p">)</span>
-<span class="k">for</span> <span class="n">ax</span> <span class="ow">in</span> <span class="p">(</span><span class="n">left</span><span class="p">,</span> <span class="n">right</span><span class="p">):</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">axvline</span><span class="p">(</span><span class="mf">0.55</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="s2">"black"</span><span class="p">,</span> <span class="n">linewidth</span><span class="o">=</span><span class="mf">1.5</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_xlabel</span><span class="p">(</span><span class="s2">"score: fraction of 20 tasks passed (black line: the true pass rate)"</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_yticks</span><span class="p">([])</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">tight_layout</span><span class="p">()</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">score_histograms</span><span class="p">(</span><span class="n">one_agent</span><span class="p">,</span> <span class="n">winners</span><span class="p">,</span> <span class="n">true_rate</span><span class="o">=</span><span class="mf">0.55</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -392,7 +336,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=90760915">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=921e3c1b">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -415,7 +359,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4b758631">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=c20f754d">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -427,7 +371,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=62f6e8a5">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=3d7c2cd0">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -435,8 +379,7 @@ how often that winner scores 0.80 or more: 30%
 <div class="jp-InputPrompt jp-InputArea-prompt">[5]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="n">m0</span><span class="p">,</span> <span class="n">s0</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="n">raw</span><span class="o">.</span><span class="n">values</span><span class="p">()))),</span> <span class="mf">0.07</span>
+<div class="highlight hl-python"><pre><span></span><span class="n">m0</span><span class="p">,</span> <span class="n">s0</span> <span class="o">=</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="nb">list</span><span class="p">(</span><span class="n">raw</span><span class="o">.</span><span class="n">values</span><span class="p">()))),</span> <span class="mf">0.07</span>
 <span class="n">y_w</span><span class="p">,</span> <span class="n">s_y</span> <span class="o">=</span> <span class="n">raw</span><span class="p">[</span><span class="n">winner</span><span class="p">],</span> <span class="nb">float</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">m0</span> <span class="o">*</span> <span class="p">(</span><span class="mi">1</span> <span class="o">-</span> <span class="n">m0</span><span class="p">)</span> <span class="o">/</span> <span class="nb">len</span><span class="p">(</span><span class="n">train</span><span class="p">)))</span>
 
 <span class="n">precision</span> <span class="o">=</span> <span class="mi">1</span> <span class="o">/</span> <span class="n">s0</span><span class="o">**</span><span class="mi">2</span> <span class="o">+</span> <span class="mi">1</span> <span class="o">/</span> <span class="n">s_y</span><span class="o">**</span><span class="mi">2</span>
@@ -453,23 +396,9 @@ how often that winner scores 0.80 or more: 30%
         <span class="sa">f</span><span class="s2">"on the score </span><span class="si">{</span><span class="n">w</span><span class="si">:</span><span class="s2">.2f</span><span class="si">}</span><span class="s2">, estimate </span><span class="si">{</span><span class="n">m0</span><span class="w"> </span><span class="o">+</span><span class="w"> </span><span class="n">w</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="p">(</span><span class="n">y_w</span><span class="w"> </span><span class="o">-</span><span class="w"> </span><span class="n">m0</span><span class="p">)</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span>
     <span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">x</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">linspace</span><span class="p">(</span><span class="mf">0.3</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">,</span> <span class="mi">500</span><span class="p">)</span>
-<span class="n">bell</span> <span class="o">=</span> <span class="k">lambda</span> <span class="n">m</span><span class="p">,</span> <span class="n">s</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">exp</span><span class="p">(</span><span class="o">-</span><span class="mf">0.5</span> <span class="o">*</span> <span class="p">((</span><span class="n">x</span> <span class="o">-</span> <span class="n">m</span><span class="p">)</span> <span class="o">/</span> <span class="n">s</span><span class="p">)</span> <span class="o">**</span> <span class="mi">2</span><span class="p">)</span> <span class="o">/</span> <span class="p">(</span><span class="n">s</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="mi">2</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">pi</span><span class="p">))</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">figure</span><span class="p">(</span><span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">8</span><span class="p">,</span> <span class="mf">2.8</span><span class="p">))</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span><span class="n">x</span><span class="p">,</span> <span class="n">bell</span><span class="p">(</span><span class="n">m0</span><span class="p">,</span> <span class="n">s0</span><span class="p">),</span> <span class="n">color</span><span class="o">=</span><span class="n">GRAY</span><span class="p">,</span> <span class="n">linewidth</span><span class="o">=</span><span class="mi">2</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="sa">f</span><span class="s2">"before (prior): </span><span class="si">{</span><span class="n">m0</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> ± </span><span class="si">{</span><span class="n">s0</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span>
-    <span class="n">x</span><span class="p">,</span> <span class="n">bell</span><span class="p">(</span><span class="n">y_w</span><span class="p">,</span> <span class="n">s_y</span><span class="p">),</span> <span class="n">color</span><span class="o">=</span><span class="n">BLUE</span><span class="p">,</span> <span class="n">linestyle</span><span class="o">=</span><span class="s2">"--"</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="sa">f</span><span class="s2">"what 20 tasks say: </span><span class="si">{</span><span class="n">y_w</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> ± </span><span class="si">{</span><span class="n">s_y</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">belief_update</span><span class="p">(</span>
+    <span class="n">prior</span><span class="o">=</span><span class="p">(</span><span class="n">m0</span><span class="p">,</span> <span class="n">s0</span><span class="p">),</span> <span class="n">score</span><span class="o">=</span><span class="p">(</span><span class="n">y_w</span><span class="p">,</span> <span class="n">s_y</span><span class="p">),</span> <span class="n">posterior</span><span class="o">=</span><span class="p">(</span><span class="n">m1</span><span class="p">,</span> <span class="n">s1</span><span class="p">),</span> <span class="n">truth</span><span class="o">=</span><span class="n">truth</span><span class="p">[</span><span class="n">winner</span><span class="p">],</span> <span class="n">label</span><span class="o">=</span><span class="n">name</span><span class="p">(</span><span class="n">winner</span><span class="p">)</span>
 <span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span>
-    <span class="n">x</span><span class="p">,</span> <span class="n">bell</span><span class="p">(</span><span class="n">m1</span><span class="p">,</span> <span class="n">s1</span><span class="p">),</span> <span class="n">color</span><span class="o">=</span><span class="n">ORANGE</span><span class="p">,</span> <span class="n">linewidth</span><span class="o">=</span><span class="mf">2.5</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="sa">f</span><span class="s2">"after (posterior): </span><span class="si">{</span><span class="n">m1</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2"> ± </span><span class="si">{</span><span class="n">s1</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span>
-<span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">axvline</span><span class="p">(</span><span class="n">truth</span><span class="p">[</span><span class="n">winner</span><span class="p">],</span> <span class="n">color</span><span class="o">=</span><span class="s2">"black"</span><span class="p">,</span> <span class="n">linewidth</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">yticks</span><span class="p">([])</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">xlabel</span><span class="p">(</span><span class="sa">f</span><span class="s2">"pass rate of </span><span class="si">{</span><span class="n">name</span><span class="p">(</span><span class="n">winner</span><span class="p">)</span><span class="si">}</span><span class="s2"> (black line: the truth)"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">legend</span><span class="p">(</span><span class="n">loc</span><span class="o">=</span><span class="s2">"upper right"</span><span class="p">,</span> <span class="n">fontsize</span><span class="o">=</span><span class="mf">8.5</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">title</span><span class="p">(</span><span class="s2">"A belief update is two bell curves multiplied: the narrower one wins"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
 </pre></div>
 </div>
 </div>
@@ -499,7 +428,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=985d409d">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=6e1112dc">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -526,7 +455,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=2b1eab15">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=e989cac1">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -534,8 +463,7 @@ how often that winner scores 0.80 or more: 30%
 <div class="jp-InputPrompt jp-InputArea-prompt">[6]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="n">other</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"high"</span><span class="p">,</span> <span class="s2">"auto"</span><span class="p">,</span> <span class="s2">"off"</span><span class="p">,</span> <span class="s2">"off"</span><span class="p">)</span>
+<div class="highlight hl-python"><pre><span></span><span class="n">other</span> <span class="o">=</span> <span class="p">(</span><span class="s2">"high"</span><span class="p">,</span> <span class="s2">"auto"</span><span class="p">,</span> <span class="s2">"off"</span><span class="p">,</span> <span class="s2">"off"</span><span class="p">)</span>
 <span class="n">rows</span> <span class="o">=</span> <span class="p">{</span><span class="n">baseline</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">0.0</span><span class="p">]),</span> <span class="n">other</span><span class="p">:</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">([</span><span class="mf">1.0</span><span class="p">,</span> <span class="mf">1.0</span><span class="p">])}</span>
 
 
@@ -569,17 +497,7 @@ how often that winner scores 0.80 or more: 30%
     <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">with_tilt</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">   (ignoring the tilt: ± </span><span class="si">{</span><span class="n">without_tilt</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">)"</span>
 <span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">fig</span><span class="p">,</span> <span class="n">axes</span> <span class="o">=</span> <span class="n">plt</span><span class="o">.</span><span class="n">subplots</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">3</span><span class="p">,</span> <span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">11</span><span class="p">,</span> <span class="mf">3.5</span><span class="p">),</span> <span class="n">sharex</span><span class="o">=</span><span class="kc">True</span><span class="p">,</span> <span class="n">sharey</span><span class="o">=</span><span class="kc">True</span><span class="p">)</span>
-<span class="k">for</span> <span class="n">ax</span><span class="p">,</span> <span class="p">(</span><span class="n">mean</span><span class="p">,</span> <span class="n">cov</span><span class="p">),</span> <span class="n">title</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">axes</span><span class="p">,</span> <span class="n">beliefs</span><span class="p">,</span> <span class="n">titles</span><span class="p">):</span>
-    <span class="n">cloud</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">multivariate_normal</span><span class="p">(</span><span class="n">mean</span><span class="p">,</span> <span class="n">cov</span><span class="p">,</span> <span class="mi">1500</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">scatter</span><span class="p">(</span><span class="n">cloud</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">cloud</span><span class="p">[:,</span> <span class="mi">1</span><span class="p">],</span> <span class="n">s</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">ORANGE</span><span class="p">,</span> <span class="n">alpha</span><span class="o">=</span><span class="mf">0.3</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span><span class="n">truth</span><span class="p">[</span><span class="n">baseline</span><span class="p">],</span> <span class="n">truth</span><span class="p">[</span><span class="n">other</span><span class="p">]</span> <span class="o">-</span> <span class="n">truth</span><span class="p">[</span><span class="n">baseline</span><span class="p">],</span> <span class="s2">"k+"</span><span class="p">,</span> <span class="n">markersize</span><span class="o">=</span><span class="mi">14</span><span class="p">,</span> <span class="n">markeredgewidth</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="n">title</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_xlabel</span><span class="p">(</span><span class="s2">"base: the baseline's pass rate"</span><span class="p">)</span>
-<span class="n">axes</span><span class="p">[</span><span class="mi">0</span><span class="p">]</span><span class="o">.</span><span class="n">set_ylabel</span><span class="p">(</span><span class="s2">"high: what high effort adds"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">tight_layout</span><span class="p">()</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">clouds</span><span class="p">(</span><span class="n">beliefs</span><span class="p">,</span> <span class="n">titles</span><span class="p">,</span> <span class="n">truth</span><span class="o">=</span><span class="p">(</span><span class="n">truth</span><span class="p">[</span><span class="n">baseline</span><span class="p">],</span> <span class="n">truth</span><span class="p">[</span><span class="n">other</span><span class="p">]</span> <span class="o">-</span> <span class="n">truth</span><span class="p">[</span><span class="n">baseline</span><span class="p">]))</span>
 </pre></div>
 </div>
 </div>
@@ -609,7 +527,7 @@ high/auto/off/off = base + high = 0.637 ± 0.094   (ignoring the tilt: ± 0.138)
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4e003cb9">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=9ac60791">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -628,7 +546,7 @@ high/auto/off/off = base + high = 0.637 ± 0.094   (ignoring the tilt: ± 0.138)
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=f002e966">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a8006cde">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -681,7 +599,7 @@ identical to BayesBench's Encoder on all 24 harnesses: True
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0c5dd9cb">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=91510c32">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -704,7 +622,7 @@ identical to BayesBench's Encoder on all 24 harnesses: True
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=25de9c6e">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=f06811e7">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -712,8 +630,7 @@ identical to BayesBench's Encoder on all 24 harnesses: True
 <div class="jp-InputPrompt jp-InputArea-prompt">[8]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization.bayesbench</span><span class="w"> </span><span class="kn">import</span> <span class="n">Posterior</span>
+<div class="highlight hl-python"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization.bayesbench</span><span class="w"> </span><span class="kn">import</span> <span class="n">Posterior</span>
 
 <span class="n">PIECE_SD</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="mf">0.25</span><span class="p">,</span> <span class="p">[</span><span class="mf">0.15</span><span class="p">]</span> <span class="o">*</span> <span class="mi">5</span><span class="p">,</span> <span class="p">[</span><span class="mf">0.03</span><span class="p">]</span> <span class="o">*</span> <span class="mi">9</span><span class="p">]</span>
 <span class="n">mu0</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">r_</span><span class="p">[</span><span class="n">m0</span><span class="p">,</span> <span class="n">np</span><span class="o">.</span><span class="n">zeros</span><span class="p">(</span><span class="mi">14</span><span class="p">)]</span>
@@ -740,12 +657,7 @@ identical to BayesBench's Encoder on all 24 harnesses: True
     <span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">estimate</span><span class="p">[</span><span class="n">winner</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">, truth </span><span class="si">{</span><span class="n">truth</span><span class="p">[</span><span class="n">winner</span><span class="p">]</span><span class="si">:</span><span class="s2">.3f</span><span class="si">}</span><span class="s2">"</span>
 <span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">fig</span><span class="p">,</span> <span class="n">axes</span> <span class="o">=</span> <span class="n">plt</span><span class="o">.</span><span class="n">subplots</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">11</span><span class="p">,</span> <span class="mf">3.1</span><span class="p">))</span>
-<span class="n">show_grid</span><span class="p">(</span><span class="n">axes</span><span class="p">[</span><span class="mi">0</span><span class="p">],</span> <span class="n">truth</span><span class="p">,</span> <span class="s2">"The truth"</span><span class="p">)</span>
-<span class="n">show_grid</span><span class="p">(</span><span class="n">axes</span><span class="p">[</span><span class="mi">1</span><span class="p">],</span> <span class="n">estimate</span><span class="p">,</span> <span class="s2">"The pieces model's estimates, from 19 scores"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">tight_layout</span><span class="p">()</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">grids</span><span class="p">({</span><span class="s2">"The truth"</span><span class="p">:</span> <span class="n">truth</span><span class="p">,</span> <span class="s2">"The pieces model's estimates, from 19 scores"</span><span class="p">:</span> <span class="n">estimate</span><span class="p">})</span>
 </pre></div>
 </div>
 </div>
@@ -774,7 +686,7 @@ high/auto/on/off: raw score 0.80, estimate 0.712, truth 0.636
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=d59b4201">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=c66f56a8">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -790,7 +702,7 @@ high/auto/on/off: raw score 0.80, estimate 0.712, truth 0.636
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=15a59044">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a6479791">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -798,8 +710,7 @@ high/auto/on/off: raw score 0.80, estimate 0.712, truth 0.636
 <div class="jp-InputPrompt jp-InputArea-prompt">[9]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="n">sd_pieces</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">diag</span><span class="p">(</span><span class="n">Sn</span><span class="p">))</span>
+<div class="highlight hl-python"><pre><span></span><span class="n">sd_pieces</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">sqrt</span><span class="p">(</span><span class="n">np</span><span class="o">.</span><span class="n">diag</span><span class="p">(</span><span class="n">Sn</span><span class="p">))</span>
 <span class="n">correlation</span> <span class="o">=</span> <span class="n">Sn</span> <span class="o">/</span> <span class="n">np</span><span class="o">.</span><span class="n">outer</span><span class="p">(</span><span class="n">sd_pieces</span><span class="p">,</span> <span class="n">sd_pieces</span><span class="p">)</span>
 <span class="n">high_piece</span> <span class="o">=</span> <span class="n">piece_names</span><span class="o">.</span><span class="n">index</span><span class="p">(</span><span class="s2">"effort=high"</span><span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span>
@@ -808,20 +719,7 @@ high/auto/on/off: raw score 0.80, estimate 0.712, truth 0.636
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"tilt between them: </span><span class="si">{</span><span class="n">correlation</span><span class="p">[</span><span class="mi">0</span><span class="p">,</span><span class="w"> </span><span class="n">high_piece</span><span class="p">]</span><span class="si">:</span><span class="s2">+.2f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">cloud</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="mi">0</span><span class="p">)</span><span class="o">.</span><span class="n">multivariate_normal</span><span class="p">(</span><span class="n">mun</span><span class="p">,</span> <span class="n">Sn</span><span class="p">,</span> <span class="mi">1500</span><span class="p">)</span>
-<span class="n">fig</span><span class="p">,</span> <span class="p">(</span><span class="n">left</span><span class="p">,</span> <span class="n">right</span><span class="p">)</span> <span class="o">=</span> <span class="n">plt</span><span class="o">.</span><span class="n">subplots</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">11</span><span class="p">,</span> <span class="mf">4.8</span><span class="p">),</span> <span class="n">gridspec_kw</span><span class="o">=</span><span class="p">{</span><span class="s2">"width_ratios"</span><span class="p">:</span> <span class="p">[</span><span class="mi">1</span><span class="p">,</span> <span class="mf">1.3</span><span class="p">]})</span>
-<span class="n">left</span><span class="o">.</span><span class="n">scatter</span><span class="p">(</span><span class="n">cloud</span><span class="p">[:,</span> <span class="mi">0</span><span class="p">],</span> <span class="n">cloud</span><span class="p">[:,</span> <span class="n">high_piece</span><span class="p">],</span> <span class="n">s</span><span class="o">=</span><span class="mi">3</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">ORANGE</span><span class="p">,</span> <span class="n">alpha</span><span class="o">=</span><span class="mf">0.3</span><span class="p">)</span>
-<span class="n">left</span><span class="o">.</span><span class="n">set_xlabel</span><span class="p">(</span><span class="s2">"base"</span><span class="p">)</span>
-<span class="n">left</span><span class="o">.</span><span class="n">set_ylabel</span><span class="p">(</span><span class="s2">"effort=high"</span><span class="p">)</span>
-<span class="n">left</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="s2">"Two of the 15 pieces, after all 19 scores"</span><span class="p">)</span>
-<span class="n">image</span> <span class="o">=</span> <span class="n">right</span><span class="o">.</span><span class="n">imshow</span><span class="p">(</span><span class="n">correlation</span><span class="p">,</span> <span class="n">cmap</span><span class="o">=</span><span class="s2">"RdBu"</span><span class="p">,</span> <span class="n">vmin</span><span class="o">=-</span><span class="mi">1</span><span class="p">,</span> <span class="n">vmax</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-<span class="n">right</span><span class="o">.</span><span class="n">set_xticks</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">piece_names</span><span class="p">)),</span> <span class="n">piece_names</span><span class="p">,</span> <span class="n">rotation</span><span class="o">=</span><span class="mi">90</span><span class="p">,</span> <span class="n">fontsize</span><span class="o">=</span><span class="mi">7</span><span class="p">)</span>
-<span class="n">right</span><span class="o">.</span><span class="n">set_yticks</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">piece_names</span><span class="p">)),</span> <span class="n">piece_names</span><span class="p">,</span> <span class="n">fontsize</span><span class="o">=</span><span class="mi">7</span><span class="p">)</span>
-<span class="n">right</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="s2">"How every pair of pieces trades off"</span><span class="p">)</span>
-<span class="n">fig</span><span class="o">.</span><span class="n">colorbar</span><span class="p">(</span><span class="n">image</span><span class="p">,</span> <span class="n">ax</span><span class="o">=</span><span class="n">right</span><span class="p">,</span> <span class="n">shrink</span><span class="o">=</span><span class="mf">0.8</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">tight_layout</span><span class="p">()</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">pieces_belief</span><span class="p">(</span><span class="n">mun</span><span class="p">,</span> <span class="n">Sn</span><span class="p">,</span> <span class="n">piece_names</span><span class="p">,</span> <span class="s2">"effort=high"</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -848,7 +746,7 @@ tilt between them: -0.52
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=c978d5bd">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4e103273">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -863,7 +761,7 @@ tilt between them: -0.52
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0562e913">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=8f7a71c8">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -876,7 +774,7 @@ tilt between them: -0.52
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=823bda5d">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=15e4038f">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -964,7 +862,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=edbf57db">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4df07420">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -992,7 +890,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=c72027bd">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=104e2097">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1000,8 +898,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 <div class="jp-InputPrompt jp-InputArea-prompt">[11]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization.bayesbench</span><span class="w"> </span><span class="kn">import</span> <span class="n">log_evidence</span>
+<div class="highlight hl-python"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization.bayesbench</span><span class="w"> </span><span class="kn">import</span> <span class="n">log_evidence</span>
 
 
 <span class="k">def</span><span class="w"> </span><span class="nf">my_log_evidence</span><span class="p">(</span><span class="n">prior</span><span class="p">,</span> <span class="n">X</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">noise_var</span><span class="p">):</span>
@@ -1025,7 +922,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 <span class="n">y_more</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
     <span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">mean</span><span class="p">(</span><span class="n">rng_more</span><span class="o">.</span><span class="n">random</span><span class="p">(</span><span class="mi">20</span><span class="p">)</span> <span class="o">&lt;</span> <span class="n">p_true</span><span class="p">(</span><span class="n">cell</span><span class="p">,</span> <span class="n">task</span><span class="p">))</span> <span class="k">for</span> <span class="n">cell</span> <span class="ow">in</span> <span class="n">tried</span> <span class="k">for</span> <span class="n">task</span> <span class="ow">in</span> <span class="n">train</span><span class="p">]</span>
 <span class="p">)</span>
-<span class="n">datasets</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"1 run per task"</span><span class="p">:</span> <span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">noise</span><span class="p">,</span> <span class="n">BLUE</span><span class="p">),</span> <span class="s2">"20 runs per task"</span><span class="p">:</span> <span class="p">(</span><span class="n">y_more</span><span class="p">,</span> <span class="n">noise</span> <span class="o">/</span> <span class="mi">20</span><span class="p">,</span> <span class="n">GREEN</span><span class="p">)}</span>
+<span class="n">datasets</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"1 run per task"</span><span class="p">:</span> <span class="p">(</span><span class="n">y</span><span class="p">,</span> <span class="n">noise</span><span class="p">),</span> <span class="s2">"20 runs per task"</span><span class="p">:</span> <span class="p">(</span><span class="n">y_more</span><span class="p">,</span> <span class="n">noise</span> <span class="o">/</span> <span class="mi">20</span><span class="p">)}</span>
 
 <span class="nb">print</span><span class="p">(</span>
     <span class="s2">"log evidence at the default leash: by hand"</span><span class="p">,</span>
@@ -1034,7 +931,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
     <span class="nb">round</span><span class="p">(</span><span class="n">log_evidence</span><span class="p">(</span><span class="n">X</span><span class="p">,</span> <span class="n">y</span><span class="p">,</span> <span class="n">noise</span><span class="p">,</span> <span class="o">*</span><span class="n">my_prior</span><span class="p">()),</span> <span class="mi">6</span><span class="p">),</span>
 <span class="p">)</span>
 <span class="n">curves</span> <span class="o">=</span> <span class="p">{}</span>
-<span class="k">for</span> <span class="n">label</span><span class="p">,</span> <span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">noise_var</span><span class="p">,</span> <span class="n">_</span><span class="p">)</span> <span class="ow">in</span> <span class="n">datasets</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
+<span class="k">for</span> <span class="n">label</span><span class="p">,</span> <span class="p">(</span><span class="n">values</span><span class="p">,</span> <span class="n">noise_var</span><span class="p">)</span> <span class="ow">in</span> <span class="n">datasets</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
     <span class="n">errors</span> <span class="o">=</span> <span class="p">[</span><span class="n">error_under</span><span class="p">(</span><span class="n">my_prior</span><span class="p">(</span><span class="n">own</span><span class="o">=</span><span class="n">leash</span><span class="p">),</span> <span class="n">values</span><span class="p">,</span> <span class="n">noise_var</span><span class="p">)</span> <span class="k">for</span> <span class="n">leash</span> <span class="ow">in</span> <span class="n">LEASHES</span><span class="p">]</span>
     <span class="n">evidence</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span>
         <span class="p">[</span><span class="n">my_log_evidence</span><span class="p">(</span><span class="n">my_prior</span><span class="p">(</span><span class="n">own</span><span class="o">=</span><span class="n">leash</span><span class="p">),</span> <span class="n">X</span><span class="p">,</span> <span class="n">values</span><span class="p">,</span> <span class="n">noise_var</span><span class="p">)</span> <span class="k">for</span> <span class="n">leash</span> <span class="ow">in</span> <span class="n">LEASHES</span><span class="p">]</span>
@@ -1045,25 +942,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
         <span class="sa">f</span><span class="s2">"most evidence at leash </span><span class="si">{</span><span class="n">LEASHES</span><span class="p">[</span><span class="n">np</span><span class="o">.</span><span class="n">argmax</span><span class="p">(</span><span class="n">evidence</span><span class="p">)]</span><span class="si">}</span><span class="s2">"</span>
     <span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">fig</span><span class="p">,</span> <span class="p">(</span><span class="n">left</span><span class="p">,</span> <span class="n">right</span><span class="p">)</span> <span class="o">=</span> <span class="n">plt</span><span class="o">.</span><span class="n">subplots</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">11</span><span class="p">,</span> <span class="mf">3.2</span><span class="p">))</span>
-<span class="k">for</span> <span class="n">label</span><span class="p">,</span> <span class="p">(</span><span class="n">errors</span><span class="p">,</span> <span class="n">evidence</span><span class="p">)</span> <span class="ow">in</span> <span class="n">curves</span><span class="o">.</span><span class="n">items</span><span class="p">():</span>
-    <span class="n">left</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span><span class="n">LEASHES</span><span class="p">,</span> <span class="n">errors</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">datasets</span><span class="p">[</span><span class="n">label</span><span class="p">][</span><span class="mi">2</span><span class="p">],</span> <span class="n">marker</span><span class="o">=</span><span class="s2">"o"</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">label</span><span class="p">)</span>
-    <span class="n">right</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span><span class="n">LEASHES</span><span class="p">,</span> <span class="n">evidence</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">datasets</span><span class="p">[</span><span class="n">label</span><span class="p">][</span><span class="mi">2</span><span class="p">],</span> <span class="n">marker</span><span class="o">=</span><span class="s2">"o"</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">label</span><span class="p">)</span>
-<span class="k">for</span> <span class="n">ax</span> <span class="ow">in</span> <span class="p">(</span><span class="n">left</span><span class="p">,</span> <span class="n">right</span><span class="p">):</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">axvline</span><span class="p">(</span><span class="mf">0.04</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">GRAY</span><span class="p">,</span> <span class="n">linestyle</span><span class="o">=</span><span class="s2">":"</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_xscale</span><span class="p">(</span><span class="s2">"log"</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_xticks</span><span class="p">([</span><span class="mf">0.0025</span><span class="p">,</span> <span class="mf">0.01</span><span class="p">,</span> <span class="mf">0.04</span><span class="p">,</span> <span class="mf">0.15</span><span class="p">],</span> <span class="p">[</span><span class="s2">"0.0025"</span><span class="p">,</span> <span class="s2">"0.01"</span><span class="p">,</span> <span class="s2">"0.04"</span><span class="p">,</span> <span class="s2">"0.15"</span><span class="p">])</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_xlabel</span><span class="p">(</span><span class="s2">"leash (dotted line: the true size of the quirks)"</span><span class="p">)</span>
-<span class="n">left</span><span class="o">.</span><span class="n">set_ylim</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="kc">None</span><span class="p">)</span>
-<span class="n">left</span><span class="o">.</span><span class="n">set_ylabel</span><span class="p">(</span><span class="s2">"error against the truth"</span><span class="p">)</span>
-<span class="n">left</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="s2">"What we want: the leash with the least error"</span><span class="p">)</span>
-<span class="n">left</span><span class="o">.</span><span class="n">legend</span><span class="p">()</span>
-<span class="n">right</span><span class="o">.</span><span class="n">set_ylim</span><span class="p">(</span><span class="o">-</span><span class="mi">30</span><span class="p">,</span> <span class="mi">2</span><span class="p">)</span>
-<span class="n">right</span><span class="o">.</span><span class="n">set_ylabel</span><span class="p">(</span><span class="s2">"log evidence, relative to its best"</span><span class="p">)</span>
-<span class="n">right</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="s2">"What we can compute: the evidence"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">tight_layout</span><span class="p">()</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">leash_curves</span><span class="p">(</span><span class="n">LEASHES</span><span class="p">,</span> <span class="n">curves</span><span class="p">,</span> <span class="n">quirk_size</span><span class="o">=</span><span class="mf">0.04</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -1091,7 +970,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=c3ea8af7">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=dcc90012">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1115,7 +994,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=4e99cb67">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a96b438c">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1179,7 +1058,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=e3ed52b5">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=5ee28648">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1191,7 +1070,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=8b1565a3">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=239cf5b8">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1286,7 +1165,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=115e9807">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0e731d06">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1297,7 +1176,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=7f506617">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=8a389431">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1305,8 +1184,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 <div class="jp-InputPrompt jp-InputArea-prompt">[14]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization</span><span class="w"> </span><span class="kn">import</span> <span class="n">BayesBenchModel</span>
+<div class="highlight hl-python"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization</span><span class="w"> </span><span class="kn">import</span> <span class="n">BayesBenchModel</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization.score_model.protocols</span><span class="w"> </span><span class="kn">import</span> <span class="n">FitData</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.types.optimization</span><span class="w"> </span><span class="kn">import</span> <span class="n">CandidateScores</span>
 
@@ -1355,30 +1233,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 <span class="p">)</span>
 <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"truth inside the 90% interval: </span><span class="si">{</span><span class="n">inside</span><span class="si">:</span><span class="s2">.0%</span><span class="si">}</span><span class="s2"> of the 24 harnesses"</span><span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">figure</span><span class="p">(</span><span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mf">6.6</span><span class="p">,</span> <span class="mf">5.2</span><span class="p">))</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">plot</span><span class="p">([</span><span class="mf">0.35</span><span class="p">,</span> <span class="mf">0.85</span><span class="p">],</span> <span class="p">[</span><span class="mf">0.35</span><span class="p">,</span> <span class="mf">0.85</span><span class="p">],</span> <span class="n">color</span><span class="o">=</span><span class="n">GRAY</span><span class="p">,</span> <span class="n">linestyle</span><span class="o">=</span><span class="s2">"--"</span><span class="p">,</span> <span class="n">linewidth</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">scatter</span><span class="p">(</span>
-    <span class="p">[</span><span class="n">truth</span><span class="p">[</span><span class="n">cell</span><span class="p">]</span> <span class="k">for</span> <span class="n">cell</span> <span class="ow">in</span> <span class="n">tried</span><span class="p">],</span>
-    <span class="p">[</span><span class="n">raw</span><span class="p">[</span><span class="n">cell</span><span class="p">]</span> <span class="k">for</span> <span class="n">cell</span> <span class="ow">in</span> <span class="n">tried</span><span class="p">],</span>
-    <span class="n">color</span><span class="o">=</span><span class="n">BLUE</span><span class="p">,</span>
-    <span class="n">s</span><span class="o">=</span><span class="mi">28</span><span class="p">,</span>
-    <span class="n">label</span><span class="o">=</span><span class="s2">"raw score"</span><span class="p">,</span>
-<span class="p">)</span>
-<span class="n">groups</span> <span class="o">=</span> <span class="p">(</span>
-    <span class="p">(</span><span class="n">tried</span><span class="p">,</span> <span class="n">ORANGE</span><span class="p">,</span> <span class="s2">"BayesBench estimate, 90</span><span class="si">% i</span><span class="s2">nterval"</span><span class="p">),</span>
-    <span class="p">(</span><span class="n">untried</span><span class="p">,</span> <span class="s2">"white"</span><span class="p">,</span> <span class="s2">"never run: predicted from its pieces"</span><span class="p">),</span>
-<span class="p">)</span>
-<span class="k">for</span> <span class="n">group</span><span class="p">,</span> <span class="n">face</span><span class="p">,</span> <span class="n">label</span> <span class="ow">in</span> <span class="n">groups</span><span class="p">:</span>
-    <span class="n">means</span><span class="p">,</span> <span class="n">sds</span> <span class="o">=</span> <span class="nb">zip</span><span class="p">(</span><span class="o">*</span><span class="p">[</span><span class="n">model</span><span class="p">[</span><span class="s2">"estimate"</span><span class="p">](</span><span class="n">cell</span><span class="p">)</span> <span class="k">for</span> <span class="n">cell</span> <span class="ow">in</span> <span class="n">group</span><span class="p">])</span>
-    <span class="n">x_true</span><span class="p">,</span> <span class="n">bars</span> <span class="o">=</span> <span class="p">[</span><span class="n">truth</span><span class="p">[</span><span class="n">cell</span><span class="p">]</span> <span class="k">for</span> <span class="n">cell</span> <span class="ow">in</span> <span class="n">group</span><span class="p">],</span> <span class="mf">1.645</span> <span class="o">*</span> <span class="n">np</span><span class="o">.</span><span class="n">array</span><span class="p">(</span><span class="n">sds</span><span class="p">)</span>
-    <span class="n">style</span> <span class="o">=</span> <span class="p">{</span><span class="s2">"fmt"</span><span class="p">:</span> <span class="s2">"o"</span><span class="p">,</span> <span class="s2">"color"</span><span class="p">:</span> <span class="n">ORANGE</span><span class="p">,</span> <span class="s2">"markerfacecolor"</span><span class="p">:</span> <span class="n">face</span><span class="p">,</span> <span class="s2">"elinewidth"</span><span class="p">:</span> <span class="mi">1</span><span class="p">}</span>
-    <span class="n">plt</span><span class="o">.</span><span class="n">errorbar</span><span class="p">(</span><span class="n">x_true</span><span class="p">,</span> <span class="n">means</span><span class="p">,</span> <span class="n">yerr</span><span class="o">=</span><span class="n">bars</span><span class="p">,</span> <span class="n">label</span><span class="o">=</span><span class="n">label</span><span class="p">,</span> <span class="o">**</span><span class="n">style</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">xlabel</span><span class="p">(</span><span class="s2">"true pass rate"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">ylabel</span><span class="p">(</span><span class="s2">"score or estimate"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">legend</span><span class="p">(</span><span class="n">loc</span><span class="o">=</span><span class="s2">"upper left"</span><span class="p">,</span> <span class="n">fontsize</span><span class="o">=</span><span class="mf">8.5</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">title</span><span class="p">(</span><span class="s2">"Everything BayesBench believes, against the truth (dashed: perfect)"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">estimates_vs_truth</span><span class="p">(</span><span class="n">truth</span><span class="p">,</span> <span class="n">raw</span><span class="p">,</span> <span class="p">{</span><span class="n">cell</span><span class="p">:</span> <span class="n">model</span><span class="p">[</span><span class="s2">"estimate"</span><span class="p">](</span><span class="n">cell</span><span class="p">)</span> <span class="k">for</span> <span class="n">cell</span> <span class="ow">in</span> <span class="n">cells</span><span class="p">},</span> <span class="n">tried</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -1407,7 +1262,7 @@ truth inside the 90% interval: 92% of the 24 harnesses
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=b3213076">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0a10cdb5">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1425,7 +1280,7 @@ truth inside the 90% interval: 92% of the 24 harnesses
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=f61995e5">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=f8b4ea6f">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1449,7 +1304,7 @@ truth inside the 90% interval: 92% of the 24 harnesses
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=f7f54321">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=b749d008">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1457,8 +1312,7 @@ truth inside the 90% interval: 92% of the 24 harnesses
 <div class="jp-InputPrompt jp-InputArea-prompt">[15]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">statistics</span><span class="w"> </span><span class="kn">import</span> <span class="n">NormalDist</span>
+<div class="highlight hl-python"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">statistics</span><span class="w"> </span><span class="kn">import</span> <span class="n">NormalDist</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization</span><span class="w"> </span><span class="kn">import</span> <span class="n">AtLeast</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization.score_model.ranking</span><span class="w"> </span><span class="kn">import</span> <span class="n">p_met</span>
@@ -1510,18 +1364,7 @@ truth inside the 90% interval: 92% of the 24 harnesses
         <span class="sa">f</span><span class="s2">"   met: </span><span class="si">{</span><span class="n">package</span><span class="w"> </span><span class="o">&gt;=</span><span class="w"> </span><span class="mf">0.9</span><span class="si">}</span><span class="s2">"</span>
     <span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">figure</span><span class="p">(</span><span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">8</span><span class="p">,</span> <span class="mf">2.6</span><span class="p">))</span>
-<span class="k">for</span> <span class="n">i</span><span class="p">,</span> <span class="p">(</span><span class="n">piece</span><span class="p">,</span> <span class="n">mean</span><span class="p">,</span> <span class="n">low</span><span class="p">,</span> <span class="n">high</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">enumerate</span><span class="p">(</span><span class="n">answers</span><span class="p">):</span>
-    <span class="n">plt</span><span class="o">.</span><span class="n">plot</span><span class="p">([</span><span class="n">low</span><span class="p">,</span> <span class="n">high</span><span class="p">],</span> <span class="p">[</span><span class="n">i</span><span class="p">,</span> <span class="n">i</span><span class="p">],</span> <span class="n">color</span><span class="o">=</span><span class="n">ORANGE</span><span class="p">,</span> <span class="n">linewidth</span><span class="o">=</span><span class="mi">3</span><span class="p">)</span>
-    <span class="n">plt</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span><span class="n">mean</span><span class="p">,</span> <span class="n">i</span><span class="p">,</span> <span class="s2">"o"</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">ORANGE</span><span class="p">)</span>
-    <span class="n">plt</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span><span class="n">TRUE_EFFECT</span><span class="p">[</span><span class="n">piece</span><span class="p">],</span> <span class="n">i</span><span class="p">,</span> <span class="s2">"|"</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="s2">"black"</span><span class="p">,</span> <span class="n">markersize</span><span class="o">=</span><span class="mi">16</span><span class="p">,</span> <span class="n">markeredgewidth</span><span class="o">=</span><span class="mi">2</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">axvline</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">GRAY</span><span class="p">,</span> <span class="n">linewidth</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">yticks</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="nb">len</span><span class="p">(</span><span class="n">answers</span><span class="p">)),</span> <span class="p">[</span><span class="n">piece</span> <span class="k">for</span> <span class="n">piece</span><span class="p">,</span> <span class="o">*</span><span class="n">_</span> <span class="ow">in</span> <span class="n">answers</span><span class="p">])</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">gca</span><span class="p">()</span><span class="o">.</span><span class="n">invert_yaxis</span><span class="p">()</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">xlabel</span><span class="p">(</span><span class="s2">"change in pass rate (orange: estimate and 90</span><span class="si">% i</span><span class="s2">nterval, black tick: the truth)"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">title</span><span class="p">(</span><span class="s2">"What is each setting worth?"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">setting_effects</span><span class="p">(</span><span class="n">answers</span><span class="p">,</span> <span class="n">TRUE_EFFECT</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -1555,7 +1398,7 @@ high/agentic/on/off (0.700 ± 0.050): P(pass rate &gt;= 0.65) by hand 0.843, p_m
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=d874071f">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=2bb8506d">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1582,7 +1425,7 @@ high/agentic/on/off (0.700 ± 0.050): P(pass rate &gt;= 0.65) by hand 0.843, p_m
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=887aaf2c">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=b5500d98">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1590,8 +1433,7 @@ high/agentic/on/off (0.700 ± 0.050): P(pass rate &gt;= 0.65) by hand 0.843, p_m
 <div class="jp-InputPrompt jp-InputArea-prompt">[16]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="kn">from</span><span class="w"> </span><span class="nn">scipy.stats</span><span class="w"> </span><span class="kn">import</span> <span class="n">chi2</span><span class="p">,</span> <span class="n">norm</span>
+<div class="highlight hl-python"><pre><span></span><span class="kn">from</span><span class="w"> </span><span class="nn">scipy.stats</span><span class="w"> </span><span class="kn">import</span> <span class="n">chi2</span><span class="p">,</span> <span class="n">norm</span>
 
 <span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization.bayesbench</span><span class="w"> </span><span class="kn">import</span> <span class="n">diagnostics</span>
 
@@ -1628,15 +1470,7 @@ high/agentic/on/off (0.700 ± 0.050): P(pass rate &gt;= 0.65) by hand 0.843, p_m
     <span class="sa">f</span><span class="s2">"doubles: sum of z squared </span><span class="si">{</span><span class="n">np</span><span class="o">.</span><span class="n">sum</span><span class="p">((</span><span class="mi">2</span><span class="w"> </span><span class="o">*</span><span class="w"> </span><span class="n">z</span><span class="p">)</span><span class="w"> </span><span class="o">**</span><span class="w"> </span><span class="mi">2</span><span class="p">)</span><span class="si">:</span><span class="s2">.1f</span><span class="si">}</span><span class="s2">"</span>
 <span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">figure</span><span class="p">(</span><span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">8</span><span class="p">,</span> <span class="mf">2.6</span><span class="p">))</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">axhspan</span><span class="p">(</span><span class="o">-</span><span class="mi">2</span><span class="p">,</span> <span class="mi">2</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="s2">"#f0efec"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">axhline</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">GRAY</span><span class="p">,</span> <span class="n">linewidth</span><span class="o">=</span><span class="mi">1</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">plot</span><span class="p">(</span><span class="nb">range</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">z</span><span class="p">)</span> <span class="o">+</span> <span class="mi">1</span><span class="p">),</span> <span class="n">z</span><span class="p">,</span> <span class="s2">"o"</span><span class="p">,</span> <span class="n">color</span><span class="o">=</span><span class="n">BLUE</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">xlabel</span><span class="p">(</span><span class="s2">"candidate, in the order the optimizer tried it (the first 5 came before the first fit)"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">ylabel</span><span class="p">(</span><span class="s2">"surprise z"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">title</span><span class="p">(</span><span class="s2">"Predict before you look: how surprised was each fit by the next candidates?"</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">surprises</span><span class="p">(</span><span class="n">z</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -1665,7 +1499,7 @@ if the error bars were half as wide, every z doubles: sum of z squared 54.4
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=753d0ddf">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=20c455a5">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1681,7 +1515,7 @@ if the error bars were half as wide, every z doubles: sum of z squared 54.4
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=c77a4acd">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=0ca42d5e">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1689,8 +1523,7 @@ if the error bars were half as wide, every z doubles: sum of z squared 54.4
 <div class="jp-InputPrompt jp-InputArea-prompt">[17]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="c1"># ----- logic -----</span>
-<span class="k">def</span><span class="w"> </span><span class="nf">one_world</span><span class="p">(</span><span class="n">seed</span><span class="p">):</span>
+<div class="highlight hl-python"><pre><span></span><span class="k">def</span><span class="w"> </span><span class="nf">one_world</span><span class="p">(</span><span class="n">seed</span><span class="p">):</span>
     <span class="n">rng</span> <span class="o">=</span> <span class="n">np</span><span class="o">.</span><span class="n">random</span><span class="o">.</span><span class="n">default_rng</span><span class="p">(</span><span class="n">seed</span><span class="p">)</span>
     <span class="n">tasks_w</span> <span class="o">=</span> <span class="p">[</span><span class="sa">f</span><span class="s2">"task</span><span class="si">{</span><span class="n">k</span><span class="si">:</span><span class="s2">02d</span><span class="si">}</span><span class="s2">"</span> <span class="k">for</span> <span class="n">k</span> <span class="ow">in</span> <span class="nb">range</span><span class="p">(</span><span class="mi">20</span><span class="p">)]</span>
     <span class="n">hard_w</span> <span class="o">=</span> <span class="n">rng</span><span class="o">.</span><span class="n">normal</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="mf">0.15</span><span class="p">,</span> <span class="nb">len</span><span class="p">(</span><span class="n">tasks_w</span><span class="p">))</span>
@@ -1730,19 +1563,7 @@ if the error bars were half as wide, every z doubles: sum of z squared 54.4
 <span class="k">for</span> <span class="n">label</span><span class="p">,</span> <span class="p">(</span><span class="n">raw_value</span><span class="p">,</span> <span class="n">model_value</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">labels</span><span class="p">,</span> <span class="n">results</span><span class="o">.</span><span class="n">T</span><span class="p">):</span>
     <span class="nb">print</span><span class="p">(</span><span class="sa">f</span><span class="s2">"</span><span class="si">{</span><span class="n">label</span><span class="o">.</span><span class="n">replace</span><span class="p">(</span><span class="nb">chr</span><span class="p">(</span><span class="mi">10</span><span class="p">),</span><span class="w"> </span><span class="s1">' '</span><span class="p">)</span><span class="si">:</span><span class="s2">48</span><span class="si">}</span><span class="s2"> </span><span class="si">{</span><span class="n">raw_value</span><span class="si">:</span><span class="s2">10.3f</span><span class="si">}</span><span class="s2">   </span><span class="si">{</span><span class="n">model_value</span><span class="si">:</span><span class="s2">10.3f</span><span class="si">}</span><span class="s2">"</span><span class="p">)</span>
 
-<span class="c1"># ----- chart -----</span>
-<span class="n">fig</span><span class="p">,</span> <span class="n">axes</span> <span class="o">=</span> <span class="n">plt</span><span class="o">.</span><span class="n">subplots</span><span class="p">(</span><span class="mi">1</span><span class="p">,</span> <span class="mi">4</span><span class="p">,</span> <span class="n">figsize</span><span class="o">=</span><span class="p">(</span><span class="mi">11</span><span class="p">,</span> <span class="mf">2.9</span><span class="p">))</span>
-<span class="k">for</span> <span class="n">ax</span><span class="p">,</span> <span class="n">label</span><span class="p">,</span> <span class="p">(</span><span class="n">raw_value</span><span class="p">,</span> <span class="n">model_value</span><span class="p">)</span> <span class="ow">in</span> <span class="nb">zip</span><span class="p">(</span><span class="n">axes</span><span class="p">,</span> <span class="n">labels</span><span class="p">,</span> <span class="n">results</span><span class="o">.</span><span class="n">T</span><span class="p">):</span>
-    <span class="n">bars</span> <span class="o">=</span> <span class="n">ax</span><span class="o">.</span><span class="n">bar</span><span class="p">(</span>
-        <span class="p">[</span><span class="s2">"raw scores"</span><span class="p">,</span> <span class="s2">"BayesBench"</span><span class="p">],</span> <span class="p">[</span><span class="n">raw_value</span><span class="p">,</span> <span class="n">model_value</span><span class="p">],</span> <span class="n">color</span><span class="o">=</span><span class="p">[</span><span class="n">BLUE</span><span class="p">,</span> <span class="n">ORANGE</span><span class="p">],</span> <span class="n">width</span><span class="o">=</span><span class="mf">0.6</span>
-    <span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">bar_label</span><span class="p">(</span><span class="n">bars</span><span class="p">,</span> <span class="n">fmt</span><span class="o">=</span><span class="s2">"</span><span class="si">%.3f</span><span class="s2">"</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_title</span><span class="p">(</span><span class="n">label</span><span class="p">,</span> <span class="n">fontsize</span><span class="o">=</span><span class="mf">9.5</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_ylim</span><span class="p">(</span><span class="mi">0</span><span class="p">,</span> <span class="nb">max</span><span class="p">(</span><span class="n">raw_value</span><span class="p">,</span> <span class="n">model_value</span><span class="p">)</span> <span class="o">*</span> <span class="mf">1.18</span><span class="p">)</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">set_yticks</span><span class="p">([])</span>
-    <span class="n">ax</span><span class="o">.</span><span class="n">spines</span><span class="p">[</span><span class="s2">"left"</span><span class="p">]</span><span class="o">.</span><span class="n">set_visible</span><span class="p">(</span><span class="kc">False</span><span class="p">)</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">tight_layout</span><span class="p">()</span>
-<span class="n">plt</span><span class="o">.</span><span class="n">show</span><span class="p">()</span>
+<span class="n">charts</span><span class="o">.</span><span class="n">scoreboard</span><span class="p">(</span><span class="n">labels</span><span class="p">,</span> <span class="n">results</span><span class="p">)</span>
 </pre></div>
 </div>
 </div>
@@ -1772,7 +1593,7 @@ pass rate given up vs. the true best                  0.064        0.045
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=ffcfab21">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=60d8719b">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1804,10 +1625,10 @@ pass rate given up vs. the true best                  0.064        0.045
 <li><strong>The smallest example that still has the idea.</strong> One coin before 19 candidates. One bell curve, then a cloud of two unknowns, before 52 pieces.</li>
 <li><strong>Predict, then run, and break it on purpose.</strong> The 19 identical agents and the long leash come from this rule.</li>
 <li><strong>Simulated data says so, and keeps the truth,</strong> so every estimate is plotted against what it was estimating.</li>
-<li><strong>No magic.</strong> Every chart is drawn by the code above it, every equation gets a "where" list, and no cell ships unexecuted: a script runs the whole notebook in a copy and refuses to write if a new cell fails or warns.</li>
+<li><strong>No magic.</strong> Every number is computed in a cell you can read (only the plotting code is tucked away, in <code>charts.py</code>), every equation gets a "where" list, and no cell ships unexecuted: a script runs the whole notebook in a copy and refuses to write if a new cell fails or warns.</li>
 </ul>
 <p>One more script in the skill turns the executed notebook into a static page that looks like JupyterLab. That's the page you're reading. Nothing runs in your browser.</p>
-<h2 id="Try-it">Try it<a class="anchor-link" href="#Try-it">¶</a></h2><p>To run this notebook yourself, download <a href="bayesbench_from_scratch.ipynb" download>bayesbench_from_scratch.ipynb</a> and <a href="coin_agent.py" download>coin_agent.py</a> into one folder, then:</p>
+<h2 id="Try-it">Try it<a class="anchor-link" href="#Try-it">¶</a></h2><p>To run this notebook yourself, download <a href="bayesbench_from_scratch.ipynb" download>bayesbench_from_scratch.ipynb</a>, <a href="coin_agent.py" download>coin_agent.py</a> and <a href="charts.py" download>charts.py</a> into one folder, then:</p>
 <div class="highlight"><pre><span></span>pip<span class="w"> </span>install<span class="w"> </span><span class="s1">'strands-agents-evals[optimization]'</span><span class="w"> </span>matplotlib<span class="w"> </span>graphviz<span class="w"> </span>jupyterlab
 </pre></div>
 <p>(The diagram in section 1 also needs the Graphviz <code>dot</code> program. We ran this notebook with <code>strands-agents-evals</code> 1.13.2.)</p>
