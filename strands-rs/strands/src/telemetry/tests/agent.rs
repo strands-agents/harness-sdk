@@ -511,6 +511,33 @@ async fn model_span_records_post_middleware_context_when_invoke_model_stage_midd
 }
 
 #[tokio::test]
+async fn model_span_receives_the_tool_specs_the_model_is_called_with_after_middleware() {
+    let capture = capture_spans();
+    let model = MockModel::new().with_turn("Hello");
+    let kept = ok_tool("kept", "");
+    let mut agent = tool_agent(model.clone(), vec![kept.clone().into(), ok_tool("dropped", "").into()]);
+    record_tool_definitions(&mut agent);
+    agent.add_middleware(InvokeModelStage::input(|mut context| async move {
+        context.tool_specs.retain(|spec| spec.name == "kept");
+        Ok(context)
+    }));
+    agent.invoke("Hi").await.unwrap();
+    let sent = model.requests()[0].tool_specs.clone();
+    assert_eq!(sent, [kept.tool_spec()]);
+    let definitions: serde_json::Value =
+        serde_json::from_str(&attr_str(&capture.span("chat"), "gen_ai.tool.definitions").unwrap()).unwrap();
+    assert_eq!(
+        definitions,
+        json!([{
+            "type": "function",
+            "name": "kept",
+            "description": sent[0].description,
+            "parameters": sent[0].input_schema,
+        }])
+    );
+}
+
+#[tokio::test]
 async fn starts_and_ends_tool_span_for_each_tool_execution() {
     let capture = capture_spans();
     let mut agent = tool_agent(tool_then_done(), vec![ok_tool("testTool", "Result").into()]);
