@@ -52,7 +52,7 @@ Both parts are optional. Only `highlights` is allowed in the frontmatter, becaus
 
 ## Local development
 
-`npm run dev` and `npm run build` fetch the data branch for you. To work offline, or against a local checkout of the data branch:
+`npm run dev` and `npm run build` fetch the data branch for you. To build against a local checkout of the data branch instead:
 
 ```bash
 git worktree add ../changelog-data origin/data/changelog

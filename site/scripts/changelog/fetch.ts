@@ -6,6 +6,8 @@
 //
 // Where the data comes from, first match wins:
 //   CHANGELOG_DATA_SOURCE=<dir>        a local checkout of the data branch (no network)
+//   .build/changelog-data with uncommitted changes
+//                                      kept as is, so files a local `changelog:sync` wrote show up
 //   CHANGELOG_DATA_REPOSITORY=<owner/name or git URL>
 //                                      that repository's data branch, and nothing else
 //   otherwise                          $GITHUB_REPOSITORY's data branch when it has one
@@ -14,13 +16,13 @@
 // The fetch is a shallow `git fetch` of one branch: it does not use the GitHub
 // API, so it needs no token and does not count against API rate limits. If
 // every fetch fails but an earlier .build/changelog exists, that copy is kept
-// with a warning, so an offline dev server still starts.
+// with a warning.
 
 import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { applyCuration } from './curate'
+import { applyCuration, parseCuratedFile } from './curate'
 import {
   CONTENT_DIR,
   CURATED_DIR,
@@ -33,7 +35,7 @@ import {
 
 const siteRoot = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '../..')
 
-interface Source {
+export interface Source {
   /** Directory that holds `changelog/<sdk>/<file>.md`. */
   root: string
   repository: string
@@ -69,7 +71,8 @@ function fetchBranch(repository: string, checkout: string): Source {
     fs.mkdirSync(next, { recursive: true })
     git(['init', '-q', next])
     git(['-C', next, 'fetch', '-q', '--depth=1', url, `refs/heads/${DATA_BRANCH}`])
-    git(['-C', next, 'checkout', '-q', '--detach', 'FETCH_HEAD'])
+    // Pin LF: main gets it from .gitattributes, which this checkout doesn't have.
+    git(['-C', next, '-c', 'core.autocrlf=false', '-c', 'core.eol=lf', 'checkout', '-q', '--detach', 'FETCH_HEAD'])
   } catch (e) {
     fs.rmSync(next, { recursive: true, force: true })
     throw e
@@ -99,9 +102,8 @@ export function hasLocalChanges(checkout: string): boolean {
   return git(['-C', checkout, 'status', '--porcelain']) !== ''
 }
 
-function resolveSource(env: NodeJS.ProcessEnv): Source {
+export function resolveSource(env: NodeJS.ProcessEnv, checkout = path.join(siteRoot, DATA_CHECKOUT_DIR)): Source {
   if (env.CHANGELOG_DATA_SOURCE) return localSource(env.CHANGELOG_DATA_SOURCE)
-  const checkout = path.join(siteRoot, DATA_CHECKOUT_DIR)
   // A fresh fetch would replace files a local `changelog:sync` just generated.
   if (hasLocalChanges(checkout)) {
     console.log(`changelog: ${DATA_CHECKOUT_DIR} has local changes; using it instead of fetching`)
@@ -144,11 +146,20 @@ export function buildContent(
   const warnings: string[] = []
   let applied = 0
 
+  // Check every curated file before touching the output, so a bad one fails
+  // the PR that adds it, not the build that first meets its release.
+  const curatedText = new Map<string, string>()
+  for (const rel of curated) {
+    const text = fs.readFileSync(path.join(curatedDir, rel), 'utf8')
+    parseCuratedFile(text, `${CURATED_DIR}/${rel}`)
+    curatedText.set(rel, text)
+  }
+
   fs.rmSync(outDir, { recursive: true, force: true })
   for (const rel of releases) {
     let contents = fs.readFileSync(path.join(dataDir, rel), 'utf8')
     if (curated.delete(rel)) {
-      contents = applyCuration(contents, fs.readFileSync(path.join(curatedDir, rel), 'utf8'), rel)
+      contents = applyCuration(contents, curatedText.get(rel)!, rel)
       applied++
     }
     const out = path.join(outDir, rel)

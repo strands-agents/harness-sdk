@@ -3,7 +3,13 @@ import { execFileSync } from 'node:child_process'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
-import { buildContent, candidateRepositories, hasLocalChanges, repositoryUrl } from '../../scripts/changelog/fetch'
+import {
+  buildContent,
+  candidateRepositories,
+  hasLocalChanges,
+  repositoryUrl,
+  resolveSource,
+} from '../../scripts/changelog/fetch'
 
 const generated = (version: string) =>
   [
@@ -117,5 +123,89 @@ describe('hasLocalChanges', () => {
 
     fs.writeFileSync(path.join(tmp, 'changelog/box/v0.2.0.md'), 'b')
     expect(hasLocalChanges(tmp)).toBe(true)
+  })
+})
+
+describe('buildContent curated-file checks', () => {
+  let tmp: string
+  const write = (rel: string, text: string) => {
+    fs.mkdirSync(path.dirname(path.join(tmp, rel)), { recursive: true })
+    fs.writeFileSync(path.join(tmp, rel), text)
+  }
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'changelog-curated-'))
+    write('data/changelog/box/v0.1.0.md', generated('0.1.0'))
+    write('out/box/v0.1.0.md', 'previous output')
+  })
+  afterEach(() => fs.rmSync(tmp, { recursive: true, force: true }))
+
+  it('rejects invalid YAML in curation for a release that has not synced yet, naming the file', () => {
+    write('curated/box/v9.9.9.md', '---\nhighlights: Adds X: now faster\n---\n')
+
+    expect(() => buildContent(path.join(tmp, 'data'), path.join(tmp, 'curated'), path.join(tmp, 'out'))).toThrow(
+      /changelog-curated\/box\/v9\.9\.9\.md: invalid YAML frontmatter/
+    )
+    // The earlier output is left alone.
+    expect(fs.readFileSync(path.join(tmp, 'out/box/v0.1.0.md'), 'utf8')).toBe('previous output')
+  })
+
+  it('rejects a frontmatter fence that is never closed', () => {
+    write('curated/box/v0.1.0.md', '---\nhighlights: First release.\n')
+
+    expect(() => buildContent(path.join(tmp, 'data'), path.join(tmp, 'curated'), path.join(tmp, 'out'))).toThrow(
+      /frontmatter is not closed/
+    )
+  })
+
+  it('reads curation saved with CRLF line endings', () => {
+    write('curated/box/v0.1.0.md', '---\r\nhighlights: First release.\r\n---\r\n')
+
+    buildContent(path.join(tmp, 'data'), path.join(tmp, 'curated'), path.join(tmp, 'out'))
+
+    expect(fs.readFileSync(path.join(tmp, 'out/box/v0.1.0.md'), 'utf8')).toContain('highlights: |\n  First release.\n')
+  })
+})
+
+describe('resolveSource', () => {
+  let tmp: string
+  let savedConfig: string | undefined
+  const git = (cwd: string, ...args: string[]) => execFileSync('git', ['-C', cwd, ...args], { stdio: 'pipe' })
+  beforeEach(() => {
+    tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'changelog-source-'))
+    savedConfig = process.env.GIT_CONFIG_GLOBAL
+    const seed = path.join(tmp, 'seed')
+    fs.mkdirSync(path.join(seed, 'changelog/box'), { recursive: true })
+    fs.writeFileSync(path.join(seed, 'changelog/box/v0.1.0.md'), generated('0.1.0'))
+    git(tmp, 'init', '-q', seed)
+    git(seed, 'add', '-A')
+    git(seed, '-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'seed')
+    git(seed, 'branch', '-q', '-M', 'data/changelog')
+  })
+  afterEach(() => {
+    if (savedConfig === undefined) delete process.env.GIT_CONFIG_GLOBAL
+    else process.env.GIT_CONFIG_GLOBAL = savedConfig
+    fs.rmSync(tmp, { recursive: true, force: true })
+  })
+
+  it('checks the branch out with LF line endings even when git is set to convert them', () => {
+    fs.writeFileSync(path.join(tmp, 'gitconfig'), '[core]\n\tautocrlf = true\n')
+    process.env.GIT_CONFIG_GLOBAL = path.join(tmp, 'gitconfig')
+    const checkout = path.join(tmp, 'checkout')
+
+    resolveSource({ CHANGELOG_DATA_REPOSITORY: `file://${path.join(tmp, 'seed')}` }, checkout)
+
+    expect(fs.readFileSync(path.join(checkout, 'changelog/box/v0.1.0.md'), 'utf8')).not.toContain('\r')
+    expect(hasLocalChanges(checkout)).toBe(false)
+  })
+
+  it('keeps a checkout with files a local sync wrote instead of fetching over it', () => {
+    const checkout = path.join(tmp, 'checkout')
+    const env = { CHANGELOG_DATA_REPOSITORY: `file://${path.join(tmp, 'seed')}` }
+    resolveSource(env, checkout)
+    fs.writeFileSync(path.join(checkout, 'changelog/box/v0.2.0.md'), generated('0.2.0'))
+
+    resolveSource(env, checkout)
+
+    expect(fs.existsSync(path.join(checkout, 'changelog/box/v0.2.0.md'))).toBe(true)
   })
 })

@@ -24,9 +24,14 @@ export interface ReleaseFileParts {
 
 const FRONTMATTER = /^---\n([\s\S]*?)\n---\n?([\s\S]*)$/
 
+/** LF line endings and no byte-order mark, so files edited on Windows parse the same. */
+function normalize(text: string): string {
+  return text.replace(/^\uFEFF/, '').replace(/\r\n/g, '\n')
+}
+
 /** Split a generated release file into frontmatter, highlights and body. */
 export function parseReleaseFile(text: string, name = 'release file'): ReleaseFileParts {
-  const m = text.match(FRONTMATTER)
+  const m = normalize(text).match(FRONTMATTER)
   if (!m) throw new Error(`${name}: missing YAML frontmatter`)
   const frontmatter: string[] = []
   const highlightLines: string[] = []
@@ -50,9 +55,18 @@ export function parseReleaseFile(text: string, name = 'release file'): ReleaseFi
 
 /** Read a curated file. Only `highlights` is allowed in its frontmatter. */
 export function parseCuratedFile(text: string, name = 'curated file'): { highlights: string | null; body: string } {
-  const m = text.match(FRONTMATTER)
-  if (!m) return { highlights: null, body: text.trim() }
-  const data = (yaml.load(m[1]) ?? {}) as Record<string, unknown>
+  const normalized = normalize(text)
+  const m = normalized.match(FRONTMATTER)
+  // A file that opens a frontmatter fence but never closes it would otherwise
+  // publish its YAML as page text.
+  if (!m && normalized.trimStart().startsWith('---')) throw new Error(`${name}: frontmatter is not closed with ---`)
+  if (!m) return { highlights: null, body: normalized.trim() }
+  let data: Record<string, unknown>
+  try {
+    data = (yaml.load(m[1]) ?? {}) as Record<string, unknown>
+  } catch (e) {
+    throw new Error(`${name}: invalid YAML frontmatter: ${e instanceof Error ? e.message : e}`)
+  }
   if (typeof data !== 'object' || Array.isArray(data)) throw new Error(`${name}: frontmatter must be a mapping`)
   const unknown = Object.keys(data).filter((k) => k !== 'highlights')
   if (unknown.length) {
