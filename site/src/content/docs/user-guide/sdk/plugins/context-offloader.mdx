@@ -330,7 +330,7 @@ The retrieval tool supports targeted retrieval through optional parameters, so t
 - **Head**: Provide only `context_lines` without a `pattern` or `line_range` to return the first N lines of the content
 - **Full retrieval**: Omit all optional parameters to retrieve everything (discouraged for large content)
 
-Results include line numbers to enable follow-up queries. Large result sets are truncated with guidance to narrow the search. Binary content cannot be searched: pattern and line range parameters return an error for binary references.
+Results include line numbers to enable follow-up queries. Large result sets are truncated with guidance to narrow the search. A matched line longer than the result budget is shown as a window around the match, with `…` marking each cut end. Binary content cannot be searched: pattern and line range parameters return an error for binary references.
 
 ### Retrieval examples
 
