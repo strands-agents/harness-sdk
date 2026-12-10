@@ -496,6 +496,25 @@ describe('A2AExecutor context isolation', () => {
     it.each([
       { desc: 'a BigInt reason as a string', reason: 10n, wire: '10', text: 'Agent requires input:\n- approve: "10"' },
       { desc: 'a function reason as null', reason: () => 'x', wire: null, text: 'Agent requires input:\n- approve' },
+      { desc: 'NaN as a string', reason: NaN, wire: 'NaN', text: 'Agent requires input:\n- approve: "NaN"' },
+      {
+        desc: 'Infinity as a string',
+        reason: Infinity,
+        wire: 'Infinity',
+        text: 'Agent requires input:\n- approve: "Infinity"',
+      },
+      {
+        desc: '-Infinity as a string',
+        reason: -Infinity,
+        wire: '-Infinity',
+        text: 'Agent requires input:\n- approve: "-Infinity"',
+      },
+      {
+        desc: 'a structured reason with its shape intact',
+        reason: { limit: Infinity, note: 'cap' },
+        wire: { limit: Infinity, note: 'cap' },
+        text: 'Agent requires input:\n- approve: {"limit":null,"note":"cap"}',
+      },
     ])('advertises $desc', async ({ reason, wire, text }) => {
       const statuses = await runInterrupting([
         new Interrupt({ id: 'int-1', name: 'approve', reason: reason as unknown as JSONValue, source: 'tool' }),

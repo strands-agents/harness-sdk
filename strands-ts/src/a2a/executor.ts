@@ -66,11 +66,15 @@ function interruptStateOf(agent: InvokableAgent): InterruptState | undefined {
 
 /**
  * Returns a value unchanged when it can cross the JSON-RPC boundary, `null` for a value JSON drops
- * (a function or a symbol), else its string form.
+ * (a function or a symbol), else its string form (a BigInt, a circular object or a non-finite number).
  *
  * An interrupt reason is user data, typed as JSON only at compile time.
  */
 function jsonable(value: JSONValue): JSONValue {
+  // JSON.stringify turns a non-finite number into null without throwing.
+  if (typeof value === 'number' && !Number.isFinite(value)) {
+    return String(value)
+  }
   try {
     return JSON.stringify(value) === undefined ? null : value
   } catch {

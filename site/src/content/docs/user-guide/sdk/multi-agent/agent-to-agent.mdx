@@ -416,11 +416,7 @@ Each interrupt has a server-generated id, and an answer is bound to the id of th
 }
 ```
 
-The `reason` is whatever the tool passed to `interrupt()`. A reason that is not
-JSON-encodable — a custom object, or a non-finite number like `NaN` — arrives as its
-string form instead.
-
-Treat `interruptId` as opaque: send it back exactly as you received it and never parse or build it, because its format differs between SDKs. `reason` is the value the interrupt was raised with, or `null` when it has none.
+Treat `interruptId` as opaque: send it back exactly as you received it and never parse or build it, because its format differs between SDKs. `reason` is whatever the tool passed to `interrupt()`, or `null` when it has none. A reason that is not JSON-encodable arrives as its string form instead: a non-finite number like `NaN`, a custom object in Python, or a `BigInt` in TypeScript.
 
 To answer, send a new message with the task's `taskId` and `contextId`, containing a `DataPart` that echoes the `interruptId` back with the response:
 
