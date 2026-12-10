@@ -740,6 +740,20 @@ describe('optimization session', () => {
     expect(flagValue(args, '--objective')).toBe('minimize:cost')
   })
 
+  it('shouldNameTheProblemAgainWhenTheDerivedFlagIsTakenBack', async () => {
+    const { sessions } = await plannedSessions({}, { evaluators: ['Contains'] })
+
+    sessions.optimize.setPassed(['--derived', 'hooks.py:DERIVED'])
+    sessions.optimize.setObjective({ expression: 'Minimize(cost)', constraints: 'Contains >= 0.8' })
+    sessions.optimize.setPassed([])
+
+    expect(sessions.optimize.snapshot()).toMatchObject({
+      plan: { objectiveProblem: expect.stringContaining('cost is not an evaluator') },
+    })
+    expect(sessions.optimize.snapshot()).not.toHaveProperty('plan.passed')
+    expect(sessions.optimize.start()).toBeUndefined()
+  })
+
   it('shouldNameTheProblemAndNotStartWhenTheObjectiveDoesNotFitTheExperiment', async () => {
     const optimizing = optimizingProcess()
     const { sessions } = await plannedSessions({ spawnOptimizer: optimizing }, { evaluators: ['Contains', 'Equals'] })

@@ -959,6 +959,18 @@ describe('background strands-evals runs', () => {
     expect(sessions.optimize.setPassed).toHaveBeenCalledWith(['--derived', 'hooks.py:DERIVED'])
   })
 
+  it('shouldRefuseDerivedMetricsThatNoGoalOfTheSkillNames', async () => {
+    const { tool, sessions, experiments } = setup()
+    await saveExperimentFile(experiments, ['Helpfulness'])
+
+    await expect(
+      tool('strands_dev_run_background').run(
+        optimizeRun(['--derived', 'hooks.py:DERIVED', '--objective', 'minimize:tokens'])
+      )
+    ).rejects.toThrow('--derived is passed, but no goal or constraint names a derived metric.')
+    expect(sessions.optimize.start).not.toHaveBeenCalled()
+  })
+
   it('shouldRefuseAnObjectiveThatIsNotAnEvaluatorOfTheExperiment', async () => {
     const { tool, sessions, experiments } = setup()
     await saveExperimentFile(experiments, ['OutputEvaluator'])

@@ -554,7 +554,8 @@ const planTool = (sessions: Sessions): DevChatTool => ({
           usageMetrics: EVALS_USAGE_METRICS,
           notation:
             'Maximize(X), Minimize(X), WeightedSum(Maximize(X), Minimize(Y, scale=1000)), or ' +
-            'Pareto(Maximize(X), Minimize(Y, scale=1000)). X is an evaluator of the experiment or a usage metric. ' +
+            'Pareto(Maximize(X), Minimize(Y, scale=1000)). X is an evaluator of the experiment, a usage metric, ' +
+            'or, when the run passes --derived, the name of one of its Derived metrics. ' +
             'An empty objective maximizes the mean of every evaluator.',
         }),
         cases: { split: plan.split, choices: plan.splitChoices, testShare: plan.testShare },
@@ -651,7 +652,10 @@ const startOptimization = async (
   if (settings.split !== undefined) optimize.setSplit(settings.split)
   optimize.setPassed(settings.passed)
   const ready = optimize.snapshot()
-  const problem = ready.step === 'setup' ? (ready.plan.splitProblem ?? ready.plan.budgetProblem) : undefined
+  const problem =
+    ready.step === 'setup'
+      ? (ready.plan.objectiveProblem ?? ready.plan.splitProblem ?? ready.plan.budgetProblem)
+      : undefined
   if (problem) throw new Error(problem)
   const started = optimize.start({ fromAutoOptimize })
   if (started === undefined) throw new Error('The optimization did not start.')
@@ -690,7 +694,7 @@ const backgroundTool = (sessions: Sessions): DevChatTool => ({
     '(--tune, --no-tune-instructions, --objective, --pareto, --constraint, --max-rollouts, --max-iterations, ' +
     '--proposals-per-iteration, --runs-per-candidate, --n-finalists, --max-workers, --feasibility-threshold, ' +
     '--agent-failure-score, --split as TRAIN,VALIDATION,TEST shares, --seed, --rerun-passes, ' +
-    '--reflection-model, --derived FILE.py:ATTR naming Derived metrics that --objective and --constraint can use), ' +
+    '--reflection-model, --derived MODULE:ATTR or FILE.py:ATTR naming Derived metrics that --objective and --constraint can use), ' +
     'and generate takes --task-description, --context, and --num-cases of ' +
     'strands-evals generate and saves experiments/<experiment>/<experiment>.json. strands dev runs it in its ' +
     'prepared evals environment with ' +

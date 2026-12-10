@@ -36,7 +36,16 @@ describe('optimize objective', () => {
     expect(checkEvalsObjective(objective, EVALUATORS).problem).toContain('cost is not an evaluator')
     expect(
       checkEvalsObjective({ expression: 'Minimize("unit-cost")', constraints: '' }, EVALUATORS, true).problem
-    ).toContain('not a plain name a --derived metric can have')
+    ).toContain('strands dev takes only a plain name for a derived metric')
+  })
+
+  it.each([
+    ['NoObjective', '', ''],
+    ['OnlyEvaluatorAndUsageGoals', 'Minimize(tokens)', 'Contains >= 0.8'],
+  ])('shouldRefuseDerivedMetricsThatNoGoalNamesWhenThereIs%s', (_case, expression, constraints) => {
+    expect(checkEvalsObjective({ expression, constraints }, EVALUATORS, true).problem).toBe(
+      '--derived is passed, but no goal or constraint names a derived metric.'
+    )
   })
 
   it.each([

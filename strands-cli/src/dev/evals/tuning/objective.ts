@@ -198,7 +198,7 @@ const resolve = (metric: string, evaluators: readonly string[], derived: boolean
   if (evaluators.includes(`${metric}${SHORT_SUFFIX}`)) return `${metric}${SHORT_SUFFIX}`
   if (derived && PLAIN_NAME.test(metric)) return metric
   throw new ObjectiveProblem(
-    `${metric} is not an evaluator of this experiment or a usage number${derived ? ', and not a plain name a --derived metric can have' : ''}. Use one of: ${[...evaluators, ...EVALS_USAGE_METRICS].join(', ')}.`
+    `${metric} is not an evaluator of this experiment or a usage number${derived ? ', and strands dev takes only a plain name for a derived metric' : ''}. Use one of: ${[...evaluators, ...EVALS_USAGE_METRICS].join(', ')}.`
   )
 }
 
@@ -245,7 +245,9 @@ export const checkEvalsObjective = (
   try {
     const goals = expression.trim() ? checkGoals(readGoals(expression), evaluators, derived) : []
     const bounds = readConstraints(constraints)
-    bounds.forEach(({ metric }) => resolve(metric, evaluators, derived))
+    const named = [...goals, ...bounds.map(({ metric }) => resolve(metric, evaluators, derived))]
+    if (derived && named.every((metric) => evaluators.includes(metric) || EVALS_USAGE_METRICS.includes(metric)))
+      return { problem: '--derived is passed, but no goal or constraint names a derived metric.' }
     if (goals.length === 0 && evaluators.length === 0)
       return {
         problem: 'The experiment has no evaluator, so give the objective a usage goal, such as Minimize(tokens).',
