@@ -53,7 +53,7 @@ def mock_sleep():
     async def wait_for_retry_delay(delay, _cancel_signal):
         await mock(delay)
 
-    with patch.object(strands.event_loop._retry, "_wait_for_retry_delay", wait_for_retry_delay):
+    with patch.object(strands.retry.model_retry_strategy, "_wait_for_retry_delay", wait_for_retry_delay):
         yield mock
 
 
@@ -1234,19 +1234,25 @@ async def test_event_loop_cycle_exception_model_hooks(mock_sleep, agent, model, 
 
     # 1st call - throttled
     assert next(events) == BeforeModelCallEvent(agent=agent, invocation_state=ANY)
-    expected_after = AfterModelCallEvent(agent=agent, invocation_state=ANY, stop_response=None, exception=exception)
+    expected_after = AfterModelCallEvent(
+        agent=agent, invocation_state=ANY, stop_response=None, exception=exception, attempt_count=1
+    )
     expected_after.retry = True
     assert next(events) == expected_after
 
     # 2nd call - throttled
     assert next(events) == BeforeModelCallEvent(agent=agent, invocation_state=ANY)
-    expected_after = AfterModelCallEvent(agent=agent, invocation_state=ANY, stop_response=None, exception=exception)
+    expected_after = AfterModelCallEvent(
+        agent=agent, invocation_state=ANY, stop_response=None, exception=exception, attempt_count=2
+    )
     expected_after.retry = True
     assert next(events) == expected_after
 
     # 3rd call - throttled
     assert next(events) == BeforeModelCallEvent(agent=agent, invocation_state=ANY)
-    expected_after = AfterModelCallEvent(agent=agent, invocation_state=ANY, stop_response=None, exception=exception)
+    expected_after = AfterModelCallEvent(
+        agent=agent, invocation_state=ANY, stop_response=None, exception=exception, attempt_count=3
+    )
     expected_after.retry = True
     assert next(events) == expected_after
 
@@ -1255,6 +1261,7 @@ async def test_event_loop_cycle_exception_model_hooks(mock_sleep, agent, model, 
     assert next(events) == AfterModelCallEvent(
         agent=agent,
         invocation_state=ANY,
+        attempt_count=4,
         stop_response=AfterModelCallEvent.ModelStopResponse(
             message={"content": [{"text": "test text"}], "role": "assistant", "metadata": ANY, "tracking_id": ANY},
             stop_reason="end_turn",
@@ -1307,6 +1314,7 @@ async def test_event_loop_cycle_raises_when_tool_use_names_no_tool_every_attempt
     _, events = hook_provider.get_events()
     after_events = [event for event in events if isinstance(event, AfterModelCallEvent)]
     assert [event.stop_response.stop_reason for event in after_events] == ["tool_use"] * attempts
+    assert [event.attempt_count for event in after_events] == [1, 2, 3]
 
 
 @pytest.mark.asyncio
