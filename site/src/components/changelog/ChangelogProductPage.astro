@@ -9,7 +9,7 @@ import ChangelogFilters from './ChangelogFilters.astro'
 import ChangelogVersion from './ChangelogVersion.astro'
 import { changelogStreamPath, streamLabel, type Language, type Sdk } from '../../config/changelog'
 import { changelogMenu, changelogSidebar } from '../../util/changelog-nav'
-import { getReleases, getAreaCounts } from '../../util/changelog'
+import { getReleases, getAreaReleaseCounts } from '../../util/changelog'
 import { pathWithBase } from '../../util/links'
 import '../../styles/changelog.css'
 
@@ -22,7 +22,7 @@ const label = streamLabel(sdk, language)
 const here = changelogStreamPath(sdk, language)
 
 const releases = (await getReleases()).filter((r) => r.data.sdk === sdk && (!language || r.data.language === language))
-const areaCounts = getAreaCounts(releases.flatMap((r) => r.data.entries))
+const areaCounts = getAreaReleaseCounts(releases)
 
 const title = `${label} changelog`
 const description = `Every ${label} release of Strands Agents, with its features and fixes.`

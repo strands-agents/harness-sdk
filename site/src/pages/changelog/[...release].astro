@@ -5,7 +5,7 @@ import ChangelogVersion from '../../components/changelog/ChangelogVersion.astro'
 import { getReleasePaths, formatChangelogDate, releaseSlug } from '../../util/changelog'
 import { changelogSidebar } from '../../util/changelog-nav'
 import { pathWithBase } from '../../util/links'
-import { packageRegistryLabel, PRODUCT_RELEASE_STREAM, streamLabel } from '../../config/changelog'
+import { changelogStreamPath, packageRegistryLabel, PRODUCT_RELEASE_STREAM, streamLabel } from '../../config/changelog'
 import { products } from '../../config/navbar'
 import { productSchema, releaseSchema } from '../../util/structured-data'
 import '../../styles/changelog.css'
@@ -71,6 +71,10 @@ Astro.locals.structuredData = [
 
 <StarlightPage frontmatter={{ title, description, tableOfContents: false, head }} sidebar={changelogSidebar()}>
   <div class="cl-page cl-detail">
+    {/* The sidebar is hidden below 50rem; this link stands in for it there. */}
+    <a class="cl-back not-content" data-pagefind-ignore href={pathWithBase(changelogStreamPath(d.sdk, d.language))}>
+      <span aria-hidden="true">←</span> All {label} releases
+    </a>
     <p class="cl-subtitle">Released {formatChangelogDate(d.date)}</p>
     <ol class="cl-feed-list" role="list">
       <li class="cl-version-item"><ChangelogVersion release={release} detail /></li>

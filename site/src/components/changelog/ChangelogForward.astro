@@ -19,7 +19,6 @@ const fallback = pathWithBase(changelogStreamPath(sdk, SDK_META[sdk].languages[0
     <meta charset="utf-8" />
     <title>{streamLabel(sdk)} changelog | Strands Agents</title>
     <meta name="robots" content="noindex" />
-    <link rel="canonical" href={new URL(fallback, Astro.site).href} />
     <noscript><meta http-equiv="refresh" content={`0;url=${fallback}`} /></noscript>
   </head>
   <body data-cl-forward={sdk}>

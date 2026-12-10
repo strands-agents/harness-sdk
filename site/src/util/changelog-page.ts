@@ -63,6 +63,7 @@ export function initChangelogPage(win: PageWindow, navigate: Navigate = (url) =>
   const areaPanel = doc.querySelector<HTMLElement>('[data-cl-area-panel]')
   const areaPills = doc.querySelector<HTMLElement>('[data-cl-area-pills]')
   const areaBtns = Array.from(doc.querySelectorAll<HTMLElement>('[data-cl-area]'))
+  const pageMenu = doc.querySelector<HTMLDetailsElement>('[data-cl-page-menu]')
   // The left sidebar's search input, plus the mobile filter bar's stand-in.
   const searchInputs = Array.from(doc.querySelectorAll<HTMLInputElement>('[data-sidebar-search], [data-cl-search]'))
   const emptyEl = doc.querySelector<HTMLElement>('[data-cl-empty]')
@@ -231,6 +232,10 @@ export function initChangelogPage(win: PageWindow, navigate: Navigate = (url) =>
       syncExpanders(v, hasEntryFilter)
       syncGroups(v)
       v.hidden = unsupported || (hasEntryFilter && !anyEntryVisible)
+      // "Latest" marks the stream's newest release (versions are newest first) whatever the
+      // filters, so filtering can't make an older release look like the latest.
+      const latestBadge = v.querySelector<HTMLElement>('[data-cl-latest]')
+      if (latestBadge) latestBadge.hidden = v.hidden || v !== versions[0]
       if (!v.hidden) visible++
     }
     if (emptyEl) emptyEl.hidden = unsupported || visible > 0
@@ -285,9 +290,14 @@ export function initChangelogPage(win: PageWindow, navigate: Navigate = (url) =>
   doc.addEventListener('click', (e) => {
     const target = e.target as Node
     if (areaPanel && !areaPanel.hidden && (target === areaFilter || !areaFilter?.contains(target))) setPanel(false)
+    if (pageMenu?.open && !pageMenu.contains(target)) pageMenu.open = false
   })
   doc.addEventListener('keydown', (e) => {
     if (e.key === 'Escape' && areaPanel && !areaPanel.hidden) setPanel(false)
+    if (e.key === 'Escape' && pageMenu?.open) {
+      pageMenu.open = false
+      pageMenu.querySelector('summary')?.focus()
+    }
     trapFocus(e)
   })
   areaBtns.forEach((btn) => {

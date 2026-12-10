@@ -103,6 +103,33 @@ describe('changelog stream page', () => {
     )
   })
 
+  it('shows "Latest" on the newest release only, whatever the filters', () => {
+    const { doc, shown, click } = openPage('changelog/sdk/python/')
+    const badges = () => [...doc.querySelectorAll<HTMLElement>('[data-cl-latest]')].filter((b) => !b.hidden)
+
+    expect(badges()).toHaveLength(1)
+    expect(badges()[0]!.closest('.cl-version')).toBe(shown()[0])
+    click('[data-cl-area="mcp"]')
+    expect(badges().every((b) => b.closest('.cl-version') === doc.querySelector('.cl-version'))).toBe(true)
+  })
+
+  it('counts releases, not entries, on each area option', () => {
+    const { doc, shown, click } = openPage('changelog/sdk/python/')
+    const option = doc.querySelector<HTMLElement>('[data-cl-area="model"]')!
+
+    click('[data-cl-area="model"]')
+    expect(option.querySelector('.cl-count')?.textContent).toBe(String(shown().length))
+  })
+
+  it('closes the phone page menu on Escape', () => {
+    const { win, doc } = openPage('changelog/sdk/python/')
+    const menu = doc.querySelector<HTMLDetailsElement>('[data-cl-page-menu]')!
+
+    menu.open = true
+    doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: 'Escape', bubbles: true }))
+    expect(menu.open).toBe(false)
+  })
+
   it('sends a release anchor in another language to that language page', () => {
     const { replaced } = openPage('changelog/sdk/python/', { hash: '#sdk-typescript-v1.28.0' })
 
@@ -253,5 +280,7 @@ describe('changelog release page', () => {
     expect(doc.querySelector('.sidebar-content a[aria-current="page"]')?.getAttribute('href')).toBe(
       '/changelog/sdk/rust/'
     )
+    expect(doc.querySelector('.cl-back')?.getAttribute('href')).toBe('/changelog/sdk/rust/')
+    expect(doc.querySelector('.cl-back')?.textContent?.trim()).toMatch(/All SDK Rust releases$/)
   })
 })

@@ -8,7 +8,7 @@ export const LANGUAGE_META: Record<Language, { label: string; short: string }> =
   rust: { label: 'Rust', short: 'Rs' },
 }
 
-// Key order is the order of the product toggle; the first is the default.
+// Key order is the order of the changelog sidebar and the Overview.
 // An empty `languages` marks a product with no language streams (one stream).
 export const SDK_META: Record<Sdk, { label: string; languages: Language[] }> = {
   sdk: { label: 'SDK', languages: ['python', 'typescript', 'rust'] },

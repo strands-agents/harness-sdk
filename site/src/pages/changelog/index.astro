@@ -89,4 +89,5 @@ Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', ty
   import { followChangelogRedirect } from '../../util/changelog-page'
 
   followChangelogRedirect(window, null)
+  window.addEventListener('hashchange', () => followChangelogRedirect(window, null))
 </script>
