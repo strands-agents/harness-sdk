@@ -438,12 +438,13 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     if (client) {
       this._client = client
     } else {
-      const hasEnvKey =
-        typeof process !== 'undefined' && typeof process.env !== 'undefined' && process.env.ANTHROPIC_API_KEY
+      const env = typeof process !== 'undefined' && typeof process.env !== 'undefined' ? process.env : {}
+      const hasCredential =
+        apiKey || clientConfig?.apiKey || clientConfig?.authToken || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN
 
-      if (!apiKey && !hasEnvKey) {
+      if (!hasCredential) {
         throw new Error(
-          "Anthropic API key is required. Provide it via the 'apiKey' option or set the ANTHROPIC_API_KEY environment variable."
+          "Anthropic credential is required. Provide 'apiKey' or 'clientConfig.authToken', or set the ANTHROPIC_API_KEY or ANTHROPIC_AUTH_TOKEN environment variable."
         )
       }
 
