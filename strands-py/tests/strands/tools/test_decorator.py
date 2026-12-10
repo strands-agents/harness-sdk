@@ -2538,7 +2538,7 @@ def test_typed_input_is_keyword_only():
 
 
 @pytest.mark.asyncio
-async def test_shared_tool_result_dict_is_not_mutated():
+async def test_shared_tool_result_dict_is_not_mutated(alist):
     """Returning the same ToolResult dict across calls keeps each call's toolUseId (#6950)."""
     shared_result = {"status": "error", "content": [{"text": "not found"}]}
 
@@ -2551,16 +2551,16 @@ async def test_shared_tool_result_dict_is_not_mutated():
         """
         return shared_result
 
-    first_events = [
-        event async for event in lookup.stream({"toolUseId": "call-1", "name": "lookup", "input": {"key": "k1"}}, {})
-    ]
-    second_events = [
-        event async for event in lookup.stream({"toolUseId": "call-2", "name": "lookup", "input": {"key": "k2"}}, {})
-    ]
+    first_events = await alist(lookup.stream({"toolUseId": "call-1", "name": "lookup", "input": {"key": "k1"}}, {}))
+    second_events = await alist(lookup.stream({"toolUseId": "call-2", "name": "lookup", "input": {"key": "k2"}}, {}))
 
-    first_result = first_events[-1]["tool_result"]
-    second_result = second_events[-1]["tool_result"]
+    tru_results = [first_events[-1]["tool_result"], second_events[-1]["tool_result"]]
+    exp_results = [
+        {"toolUseId": "call-1", "status": "error", "content": [{"text": "not found"}]},
+        {"toolUseId": "call-2", "status": "error", "content": [{"text": "not found"}]},
+    ]
+    assert tru_results == exp_results
 
-    assert first_result["toolUseId"] == "call-1"
-    assert second_result["toolUseId"] == "call-2"
-    assert "toolUseId" not in shared_result
+    tru_shared_result = shared_result
+    exp_shared_result = {"status": "error", "content": [{"text": "not found"}]}
+    assert tru_shared_result == exp_shared_result
