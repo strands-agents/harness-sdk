@@ -18,6 +18,7 @@ from strands import Agent, LocalAgent
 from strands.interrupt import Interrupt, _InterruptState
 from strands.types._events import ToolInterruptEvent, ToolResultEvent, ToolStreamEvent
 from strands.types.tools import AgentTool, ToolContext, ToolUse
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 @pytest.fixture(scope="module")
@@ -1588,12 +1589,8 @@ async def test_tool_context_cancel_signal_is_agent_signal(alist):
 
 
 @pytest.mark.asyncio
-async def test_tool_context_cancel_signal_set_after_cancel(alist):
-    """A tool that cancels its running agent reads the cancellation back off its own context.
-
-    cancel() only takes effect while an invocation is running, so the direct tool stream is
-    wrapped in a started invocation.
-    """
+async def test_tool_context_cancel_signal_set_after_cancel():
+    """A tool that cancels its running agent reads the cancellation back off its own context."""
     signal_states = []
 
     @strands.tool(context=True)
@@ -1603,19 +1600,13 @@ async def test_tool_context_cancel_signal_set_after_cancel(alist):
         signal_states.append(tool_context.cancel_signal.is_set())
         return "done"
 
-    agent = Agent(name="test_agent")
-    agent._concurrency.mark_started()
-    try:
-        await alist(
-            cancelling_tool.stream(
-                tool_use={"toolUseId": "test-id", "name": "cancelling_tool", "input": {}},
-                invocation_state={"agent": agent},
-            )
-        )
-    finally:
-        agent._concurrency.mark_finished()
+    tool_use = {"toolUse": {"toolUseId": "t1", "name": "cancelling_tool", "input": {}}}
+    agent = Agent(model=MockedModelProvider([{"role": "assistant", "content": [tool_use]}]), tools=[cancelling_tool])
+
+    result = await agent.invoke_async("go")
 
     assert signal_states == [True]
+    assert result.stop_reason == "cancelled"
 
 
 @pytest.mark.asyncio

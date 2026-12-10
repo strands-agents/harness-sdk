@@ -322,12 +322,13 @@ async def test_agent_cancel_continue_after():
 
 
 @pytest.mark.asyncio
-async def test_cancel_during_concurrent_reentrant_invocations():
+@pytest.mark.parametrize("message", [None, "stopped"])
+async def test_cancel_during_concurrent_reentrant_invocations(message):
     """Cancelling during concurrent reentrant invocations cancels all of them, and only
-    the last teardown clears the shared cancel signal.
+    the last teardown clears the shared cancel state.
 
-    In UNSAFE_REENTRANT mode invocations share the cancel signal: an invocation finishing
-    while another is still running must not discard the pending cancellation.
+    In UNSAFE_REENTRANT mode invocations share the cancel state: an invocation finishing
+    while another is still running must not discard the pending cancellation or its message.
     """
 
     first_started = asyncio.Event()
@@ -361,14 +362,17 @@ async def test_cancel_during_concurrent_reentrant_invocations():
     second = asyncio.create_task(agent.invoke_async("Second"))
     await second_started.wait()
 
-    agent.cancel()
+    agent.cancel(message=message)
     release_second.set()
     assert (await second).stop_reason == "cancelled"
 
     # The first invocation must still observe the cancellation even though the second
     # invocation finished after it was requested.
     release_first.set()
-    assert (await first).stop_reason == "cancelled"
+    first_result = await first
+    assert first_result.stop_reason == "cancelled"
+    if message is not None:
+        assert first_result.message["content"] == [{"text": message}]
 
     # The last teardown clears the signal, so the agent stays reusable.
     assert not agent.cancel_signal.is_set()
