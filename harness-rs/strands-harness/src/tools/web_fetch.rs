@@ -6,6 +6,9 @@
 //! use), so a sandbox with network isolation or egress rules covers `web_fetch` too;
 //! [`WebFetchTransport::Direct`] fetches from the harness process instead. Fetched pages are
 //! cached per tool for 15 minutes.
+//!
+//! Redirects are reported, never followed: the only URL read is the one the call named, which is
+//! the one a tool-call hook or permission rule saw.
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
@@ -33,6 +36,8 @@ pub(crate) const MAX_BYTES: usize = 5 * 1024 * 1024;
 /// The most characters of page text kept.
 pub(crate) const MAX_CHARS: usize = 50_000;
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+/// The longest redirect target the tool names in its result.
+const MAX_REDIRECT_CHARS: usize = 8192;
 
 const SUMMARIZER_PROMPT: &str = concat!(
     "You answer a request about a single fetched web page. Use only the provided content; if it ",
@@ -46,7 +51,8 @@ pub(crate) const WEB_FETCH_DESCRIPTION: &str = concat!(
     "response to text, and asks a small fast model to answer the prompt using only that content, ",
     "returning the answer rather than the raw page so large pages do not flood the conversation. ",
     "Fetched content is cached for 15 minutes, so repeated fetches of the same URL are fast while ",
-    "each prompt is answered fresh."
+    "each prompt is answered fresh. Redirects are not followed: the result names the URL the page ",
+    "redirects to, which you can fetch with another call."
 );
 
 /// How `web_fetch` makes its request (`WebFetchTransport`).
@@ -89,16 +95,9 @@ fn input_schema() -> JsonSchema {
     })
 }
 
-/// A fetched page: the final URL after redirects and the page text.
-#[derive(Debug, Clone)]
-struct Fetched {
-    resolved_url: String,
-    text: String,
-}
-
 struct Cached {
     expires: Instant,
-    page: Fetched,
+    text: String,
 }
 
 struct Inner {
@@ -172,29 +171,69 @@ impl Patterns {
         encoding.decode_with_bom_removal(data).0.into_owned()
     }
 
-    fn to_text(&self, data: &[u8], content_type: &str, resolved_url: &str, url: &str) -> Fetched {
+    fn to_text(&self, data: &[u8], content_type: &str) -> String {
         let raw = self.decode(data, content_type);
         let text = if content_type.to_lowercase().contains("html") {
             self.html_to_text(&raw)
         } else {
             raw
         };
-        let resolved_url = resolved_url.trim();
-        Fetched {
-            resolved_url: if resolved_url.is_empty() { url } else { resolved_url }.to_owned(),
-            text: text.chars().take(MAX_CHARS).collect(),
+        text.chars().take(MAX_CHARS).collect()
+    }
+
+    /// The error for a redirect of `url` to `location`, naming the target only when it is a URL
+    /// `web_fetch` accepts.
+    fn redirected(&self, location: &str, url: &str) -> String {
+        let target = reqwest::Url::parse(url)
+            .and_then(|base| base.join(location))
+            .ok()
+            .and_then(|target| self.validate_url(&encode_unserialized(target.as_str())).ok())
+            .filter(|target| target.len() <= MAX_REDIRECT_CHARS);
+        match target {
+            Some(target) => format!(
+                "it redirects to {target}, and web_fetch does not follow redirects. Call web_fetch with that URL to read it."
+            ),
+            None => "it redirects to a location web_fetch cannot fetch.".to_owned(),
         }
     }
 }
 
-/// The sandbox pipeline for an `sh` sandbox. `-g` keeps `{}`/`[]` in the URL literal;
-/// `--proto`/`--proto-redir` keep the request and any redirect on http(s); `--fail` turns HTTP
-/// errors into a non-zero exit. The body is spooled to a `mktemp` file (so the path only has to
-/// make sense inside the sandbox), truncated there and returned as base64, which survives chunked
-/// stdout decoding; stdout is the final hop's content type and URL, then the body.
+/// Percent-encodes the characters the URL serializer leaves raw in a query, so a redirect target
+/// that has them passes [`Patterns::validate_url`].
+fn encode_unserialized(url: &str) -> String {
+    let mut encoded = String::with_capacity(url.len());
+    for c in url.chars() {
+        match c {
+            '\\' | '^' | '`' | '{' | '|' | '}' => encoded.push_str(&format!("%{:02X}", u32::from(c))),
+            _ => encoded.push(c),
+        }
+    }
+    encoded
+}
+
+/// A `Location` header as text: the bytes above ASCII are percent-encoded, which keeps them as
+/// the server sent them.
+fn location_text(value: &reqwest::header::HeaderValue) -> String {
+    let mut text = String::with_capacity(value.len());
+    for &byte in value.as_bytes() {
+        if byte.is_ascii() {
+            text.push(char::from(byte));
+        } else {
+            text.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    text
+}
+
+/// The sandbox pipeline for an `sh` sandbox. `-g` keeps `{}`/`[]` in the URL literal; `--proto`
+/// keeps the request on http(s); `--no-location` stops at a redirect even when a curl config file
+/// turns following on; `--fail` turns HTTP errors into a non-zero exit. The body is spooled to a
+/// `mktemp` file (so the path only has to make sense inside the sandbox), truncated there and
+/// returned as base64, which survives chunked stdout decoding; stdout is the content type and the
+/// redirect target (empty unless the response is a redirect), then the body.
 fn curl_command(url: &str) -> String {
     format!(
-        "f=$(mktemp -t strands-web-fetch.XXXXXX) && curl -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time {TIMEOUT_SECONDS} -A {} -o \"$f\" -w '%{{content_type}}\\n%{{url_effective}}\\n' -- {} && head -c {MAX_BYTES} \"$f\" | base64; s=$?; rm -f \"$f\"; exit $s",
+        "f=$(mktemp -t strands-web-fetch.XXXXXX) && curl -sS -g --fail --no-location --proto '=http,https' --max-time {TIMEOUT_SECONDS} -A {} -o \"$f\" -w '%{{content_type}}\\n%{{redirect_url}}\\n' -- {} && head -c {MAX_BYTES} \"$f\" | base64; s=$?; rm -f \"$f\"; exit $s",
         shell_quote(USER_AGENT),
         shell_quote(url)
     )
@@ -210,7 +249,7 @@ fn powershell_curl_command(url: &str) -> String {
         "$s = 127".to_owned(),
         "try {".to_owned(),
         format!(
-            "  curl.exe -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time {TIMEOUT_SECONDS} -A '{USER_AGENT}' -o $f --stderr \"$f.err\" -w '%{{content_type}}\\n%{{url_effective}}\\n' {quoted}"
+            "  curl.exe -sS -g --fail --no-location --proto '=http,https' --max-time {TIMEOUT_SECONDS} -A '{USER_AGENT}' -o $f --stderr \"$f.err\" -w '%{{content_type}}\\n%{{redirect_url}}\\n' {quoted}"
         ),
         "  $s = $LASTEXITCODE".to_owned(),
         "  if ($s -eq 0) {".to_owned(),
@@ -229,7 +268,9 @@ fn powershell_curl_command(url: &str) -> String {
 }
 
 impl Inner {
-    async fn fetch_curl(&self, sandbox: &Arc<dyn Sandbox>, url: &str) -> Result<Fetched, String> {
+    /// Fetches a validated `url` with `curl` inside `sandbox`; the error when curl fails or the
+    /// URL redirects.
+    async fn fetch_curl(&self, sandbox: &Arc<dyn Sandbox>, url: &str) -> Result<String, String> {
         let shell = shell_of(sandbox).await.map_err(|error| error.to_string())?;
         let command = match shell {
             SandboxShell::PowerShell => powershell_curl_command(url),
@@ -253,15 +294,19 @@ impl Inner {
         }
         let mut lines = result.stdout.split('\n');
         let content_type = lines.next().unwrap_or_default().trim().to_owned();
-        let resolved_url = lines.next().unwrap_or_default().trim().to_owned();
+        let redirect_url = lines.next().unwrap_or_default().trim();
+        if !redirect_url.is_empty() {
+            return Err(self.patterns.redirected(redirect_url, url));
+        }
         let body: String = lines.flat_map(str::chars).filter(|c| !c.is_whitespace()).collect();
         let data = base64::engine::general_purpose::STANDARD
             .decode(body)
             .map_err(|error| error.to_string())?;
-        Ok(self.patterns.to_text(&data, &content_type, &resolved_url, url))
+        Ok(self.patterns.to_text(&data, &content_type))
     }
 
-    async fn fetch_direct(&self, url: &str) -> Result<Fetched, String> {
+    /// Fetches a validated `url` from the harness process (bypasses the sandbox).
+    async fn fetch_direct(&self, url: &str) -> Result<String, String> {
         let response = self
             .client
             .get(url)
@@ -277,6 +322,16 @@ impl Inner {
                 }
             })?;
         let status = response.status();
+        if status.is_redirection() {
+            let location = response
+                .headers()
+                .get(reqwest::header::LOCATION)
+                .map(location_text)
+                .unwrap_or_default();
+            if !location.is_empty() {
+                return Err(self.patterns.redirected(&location, url));
+            }
+        }
         if !status.is_success() {
             return Err(format!(
                 "HTTP {} {}",
@@ -290,12 +345,11 @@ impl Inner {
             .and_then(|value| value.to_str().ok())
             .unwrap_or_default()
             .to_owned();
-        let resolved_url = response.url().to_string();
         let data = read_capped(response).await?;
-        Ok(self.patterns.to_text(&data, &content_type, &resolved_url, url))
+        Ok(self.patterns.to_text(&data, &content_type))
     }
 
-    async fn fetch_text(&self, sandbox: &Arc<dyn Sandbox>, url: &str) -> Result<Fetched, String> {
+    async fn fetch_text(&self, sandbox: &Arc<dyn Sandbox>, url: &str) -> Result<String, String> {
         let url = self.patterns.validate_url(url)?;
         match self.transport {
             WebFetchTransport::Direct => self.fetch_direct(&url).await,
@@ -303,22 +357,22 @@ impl Inner {
         }
     }
 
-    fn cached(&self, url: &str) -> Option<Fetched> {
+    fn cached(&self, url: &str) -> Option<String> {
         let cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache
             .get(url)
             .filter(|entry| entry.expires > Instant::now())
-            .map(|entry| entry.page.clone())
+            .map(|entry| entry.text.clone())
     }
 
-    fn store(&self, url: &str, page: Fetched) {
+    fn store(&self, url: &str, text: String) {
         let mut cache = self.cache.lock().unwrap_or_else(PoisonError::into_inner);
         cache.retain(|_, entry| entry.expires > Instant::now());
         cache.insert(
             url.to_owned(),
             Cached {
                 expires: Instant::now() + CACHE_TTL,
-                page,
+                text,
             },
         );
     }
@@ -329,18 +383,18 @@ impl Inner {
             .and_then(JsonValue::as_str)
             .ok_or_else(|| ToolError::msg("Invalid input: expected string at \"url\"."))?;
         let prompt = input.get("prompt").and_then(JsonValue::as_str).unwrap_or_default();
-        let page = match self.cached(url) {
-            Some(page) => page,
+        let text = match self.cached(url) {
+            Some(text) => text,
             None => match self.fetch_text(context.agent().sandbox(), url).await {
-                Ok(page) => {
-                    self.store(url, page.clone());
-                    page
+                Ok(text) => {
+                    self.store(url, text.clone());
+                    text
                 }
                 Err(error) => return Ok(format!("Failed to fetch {url}: {error}").into()),
             },
         };
         if prompt.trim().is_empty() {
-            return Ok(page.text.into());
+            return Ok(text.into());
         }
         let model = self
             .summarizer
@@ -353,8 +407,7 @@ impl Inner {
             .build()?;
         let result = summarizer
             .invoke(format!(
-                "Fetched URL: {}\n\nRequest: {prompt}\n\n--- Content ---\n{}",
-                page.resolved_url, page.text
+                "Fetched URL: {url}\n\nRequest: {prompt}\n\n--- Content ---\n{text}"
             ))
             .await?;
         Ok(result.to_string().into())
@@ -404,7 +457,10 @@ pub fn web_fetch_tool(config: WebFetchConfig, summarizer: Option<Arc<dyn Model>>
         _ => None,
     });
     let patterns = Patterns::new().map_err(strands::Error::other)?;
-    let client = reqwest::Client::builder().build().map_err(strands::Error::other)?;
+    let client = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .build()
+        .map_err(strands::Error::other)?;
     let inner = Arc::new(Inner {
         summarizer,
         transport: config.transport.unwrap_or_default(),
