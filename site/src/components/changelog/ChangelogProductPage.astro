@@ -46,17 +46,23 @@ Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', ty
     </div>
 
     {/* The sidebar (stream links + search) is hidden below 50rem; this bar stands in for it. */}
-    <div class="cl-mobile-filters" data-pagefind-ignore>
+    <div class="cl-mobile-filters not-content" data-pagefind-ignore>
       <input type="search" class="cl-mobile-search" data-cl-search placeholder="Search…" aria-label="Search changelog" />
-      <select class="cl-mobile-product" data-cl-product-select aria-label="Changelog page">
-        {
-          changelogMenu().map(({ label: optionLabel, path }) => (
-            <option value={pathWithBase(path)} selected={path === here}>
-              {optionLabel}
-            </option>
-          ))
-        }
-      </select>
+      {/* Links, not a <select>: a select that navigates on change moves on the first arrow key. */}
+      <details class="cl-mobile-product" data-cl-page-menu>
+        <summary>{label}</summary>
+        <ul>
+          {
+            changelogMenu().map(({ label: optionLabel, path }) => (
+              <li>
+                <a href={pathWithBase(path)} aria-current={path === here ? 'page' : undefined}>
+                  {optionLabel}
+                </a>
+              </li>
+            ))
+          }
+        </ul>
+      </details>
     </div>
 
     <ChangelogFilters areas={areaCounts} />

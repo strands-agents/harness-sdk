@@ -182,6 +182,17 @@ describe('changelog stream page', () => {
     expect(shown().length).toBeGreaterThan(0)
   })
 
+  it('offers every page as a link in the phone menu, with the current one marked', () => {
+    const doc = builtPage('changelog/harness/rust/')
+    const links = [...doc.querySelectorAll<HTMLAnchorElement>('[data-cl-page-menu] a')]
+
+    expect(doc.querySelector('[data-cl-page-menu] select')).toBeNull()
+    expect(links.map((a) => a.textContent?.trim())).toContain('SDK TypeScript')
+    expect(links.find((a) => a.getAttribute('aria-current') === 'page')?.getAttribute('href')).toBe(
+      '/changelog/harness/rust/'
+    )
+  })
+
   it('makes the header language toggle move to the same product in another language', () => {
     const doc = builtPage('changelog/harness/python/')
     const toggle = doc.querySelector<HTMLElement>('language-toggle')!

@@ -105,12 +105,25 @@
     margin: 0 calc(-1 * var(--sl-content-pad-x)) 0.9rem; padding: 0.6rem var(--sl-content-pad-x);
     background: var(--sl-color-bg); border-bottom: 1px solid var(--sl-color-gray-5); }
 }
-.cl-mobile-search, .cl-mobile-product { min-width: 0; height: 2.75rem; padding: 0 0.75rem; border: 1px solid var(--sl-color-gray-5);
+.cl-mobile-search, .cl-mobile-product > summary { min-width: 0; height: 2.75rem; padding: 0 0.75rem; border: 1px solid var(--sl-color-gray-5);
   border-radius: var(--cl-radius-control); background: var(--sl-color-bg); color: var(--sl-color-white); font: inherit;
   /* Below 16px iOS zooms the page on focus. */
-  font-size: 1rem; }
+  font-size: 1rem; box-sizing: border-box; }
 .cl-mobile-search { flex: 1 1 auto; }
-.cl-mobile-product { flex: 0 1 9.5rem; }
+/* Page menu: a disclosure styled like the search box, opening a list of links. */
+.cl-mobile-product { position: relative; flex: 0 1 11rem; min-width: 0; }
+.cl-mobile-product > summary { display: flex; align-items: center; gap: 0.4rem; cursor: pointer; list-style: none;
+  white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.cl-mobile-product > summary::-webkit-details-marker { display: none; }
+.cl-mobile-product > summary::after { content: '▾'; margin-left: auto; color: var(--sl-color-gray-3); }
+.cl-mobile-product > ul { position: absolute; right: 0; top: calc(100% + 0.35rem); z-index: 20; min-width: 12rem; margin: 0;
+  padding: 0.35rem; list-style: none; background: var(--sl-color-bg); border: 1px solid var(--sl-color-gray-5);
+  border-radius: 10px; box-shadow: 0 8px 24px rgb(0 0 0 / 0.18); }
+.cl-mobile-product li { margin: 0; }
+.cl-mobile-product a { display: block; padding: 0.6rem 0.75rem; border-radius: var(--cl-radius-control);
+  color: var(--sl-color-gray-2); text-decoration: none; font-size: 1rem; }
+.cl-mobile-product a:hover { background: var(--docs-hover-bg); color: var(--sl-color-white); }
+.cl-mobile-product a[aria-current='page'] { color: var(--cl-accent-text); font-weight: 600; }
 
 /* On phones the Area panel becomes a sheet along the bottom of the screen. */
 @media (max-width: 40rem) {

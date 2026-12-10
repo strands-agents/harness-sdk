@@ -65,7 +65,6 @@ export function initChangelogPage(win: PageWindow, navigate: Navigate = (url) =>
   const areaBtns = Array.from(doc.querySelectorAll<HTMLElement>('[data-cl-area]'))
   // The left sidebar's search input, plus the mobile filter bar's stand-in.
   const searchInputs = Array.from(doc.querySelectorAll<HTMLInputElement>('[data-sidebar-search], [data-cl-search]'))
-  const productSelect = doc.querySelector<HTMLSelectElement>('[data-cl-product-select]')
   const emptyEl = doc.querySelector<HTMLElement>('[data-cl-empty]')
   const unsupportedEl = doc.querySelector<HTMLElement>('[data-cl-unsupported-lang]')
   const unsupportedLabelEl = doc.querySelector<HTMLElement>('[data-cl-unsupported-label]')
@@ -309,10 +308,6 @@ export function initChangelogPage(win: PageWindow, navigate: Navigate = (url) =>
       apply()
     })
   }
-
-  productSelect?.addEventListener('change', () => {
-    win.location.href = productSelect.value
-  })
 
   // Only the Evals panel depends on the stored language; follow changes to it.
   if (unsupportedEl) {
