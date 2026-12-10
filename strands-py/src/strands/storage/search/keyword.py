@@ -163,10 +163,59 @@ def tokenize(text: str) -> set[str]:
     return {token for token in re.split(r"\W+", text.lower()) if token}
 
 
-def token_overlap_score(query_tokens: set[str], content: str) -> int:
-    """Lexical relevance score: distinct query tokens present in the content.
+_SIBILANT_PLURALS = ("sses", "shes", "tches", "rches", "nches", "xes", "zes")
 
-    A higher count means more of the query's words are present.
+
+def stem(token: str) -> str:
+    """Reduce a lowercased ASCII word to a light inflectional stem.
+
+    Common English word forms (plurals, third-person singular, ``-ed``, ``-ing``) map to the same stem.
+    Non-ASCII tokens, identifiers containing digits or underscores, and short words are returned unchanged.
+
+    Args:
+        token: A lowercased token.
+
+    Returns:
+        The stem of the token.
+    """
+    if len(token) < 4 or not (token.isascii() and token.isalpha()):
+        return token
+
+    for suffix in ("ies", "ied"):
+        if token.endswith(suffix) and len(token) - 3 >= 2:
+            return token[:-3] + "y"
+
+    if len(token) >= 5 and token.endswith(_SIBILANT_PLURALS):
+        return token[:-2]
+
+    if token.endswith("s") and not token.endswith(("ss", "us", "is", "as")):
+        return token[:-1]
+
+    base = token[:-3]
+    if token.endswith("ing") and len(base) >= 3 and _has_vowel(base):
+        return _dedup_trailing_consonant(base)
+
+    base = token[:-2]
+    if token.endswith("ed") and len(base) >= 3 and not base.endswith("e") and _has_vowel(base):
+        return _dedup_trailing_consonant(base)
+
+    return token
+
+
+def _has_vowel(text: str) -> bool:
+    return any(char in "aeiouy" for char in text)
+
+
+def _dedup_trailing_consonant(text: str) -> str:
+    if len(text) >= 4 and text[-1] == text[-2] and text[-1] in "bdgmnprt":
+        return text[:-1]
+    return text
+
+
+def token_overlap_score(query_tokens: set[str], content: str) -> int:
+    """Lexical relevance score: distinct stemmed query tokens present in the content.
+
+    Query and content tokens are compared by ``stem()``, so ``models`` matches ``model``.
     Returns 0 when there is no overlap.
 
     Args:
@@ -174,17 +223,22 @@ def token_overlap_score(query_tokens: set[str], content: str) -> int:
         content: The content string to score against.
 
     Returns:
-        Number of distinct query tokens found in the content.
+        Number of distinct stemmed query tokens found in the content.
     """
-    return len(query_tokens & tokenize(content))
+    return _stemmed_overlap_score({stem(token) for token in query_tokens}, content)
+
+
+def _stemmed_overlap_score(stemmed_query: set[str], content: str) -> int:
+    return len(stemmed_query & {stem(token) for token in tokenize(content)})
 
 
 class KeywordSearchStrategy:
     """Keyword search strategy using token-overlap scoring.
 
     Tokenizes the query and each stored entry (key without its file extension + content),
-    then scores by the number of distinct query tokens that appear. Stop words in the
-    query (``the``, ``is``, ``what``, ...) are ignored. Works on any storage backend with
+    then scores by the number of distinct query tokens that appear, comparing light English
+    stems so ``models`` matches ``model``. Stop words in the query (``the``, ``is``, ``what``,
+    ...) are ignored. Works on any storage backend with
     ``list()`` and ``read()`` -- no index or embedding model required. Entries are read
     in small concurrent batches, and each result carries the bytes read during the scan.
     Entries whose ``read()`` raises ``StorageError`` are skipped.
@@ -216,7 +270,7 @@ class KeywordSearchStrategy:
         Returns:
             Matched keys with relevance scores, ranked best-first.
         """
-        query_tokens = tokenize(query) - STOP_WORDS
+        query_tokens = {stem(token) for token in tokenize(query) - STOP_WORDS}
         if not query_tokens:
             return []
 
@@ -230,7 +284,7 @@ class KeywordSearchStrategy:
                     continue
                 content = data.decode("utf-8", errors="replace")
                 # Score the key without its extension so e.g. ``md`` does not match every ``.md`` entry.
-                score = token_overlap_score(query_tokens, f"{_EXTENSION.sub('', key)} {content}")
+                score = _stemmed_overlap_score(query_tokens, f"{_EXTENSION.sub('', key)} {content}")
                 if score > 0:
                     scored.append(StorageSearchResult(key=key, score=score, data=data))
 
