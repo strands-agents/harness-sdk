@@ -257,6 +257,8 @@ class AnthropicModel(Model):
         "input is too long",
         "input length exceeds context window",
         "input and output tokens exceed your context limit",
+        "too much media",
+        "too many images and documents",
     }
 
     class AnthropicConfig(BaseModelConfig, total=False):

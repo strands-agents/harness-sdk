@@ -1274,6 +1274,9 @@ async def test_stream_rate_limit_error(anthropic_client, model, alist):
         "...input is too long...",
         "...input length exceeds context window...",
         "...input and output tokens exceed your context limit...",
+        # Media-limit wording (#6402)
+        "Too much media: 0 document pages + 101 images > 100",
+        "too many images and documents: 601 + 0 > 600",
     ],
 )
 @pytest.mark.asyncio
@@ -4039,6 +4042,7 @@ def _turn_scoped(*texts):
         ("claude-opus-5-5", True),
         ("claude-opus-5-5-20260401", True),
         ("claude-haiku-5-5", False),  # the API takes them, the model rarely uses their text (#6227)
+        ("claude-fable-5-1", False),  # the API takes them, the model often ignores their text (#6227)
         ("claude-sonnet-5", False),
         ("claude-sonnet-4-6", False),
     ],

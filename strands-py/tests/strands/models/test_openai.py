@@ -417,6 +417,49 @@ def test_format_request_tool_message_document_mixed():
     assert content[2] == {"type": "text", "text": "Footer"}
 
 
+def test_format_request_moves_tool_document_into_user_message(model):
+    """A PDF a tool returns travels in a user message; the tool message stays text-only."""
+    messages = [
+        {"role": "user", "content": [{"text": "read the report"}]},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"input": {}, "name": "read_pdf", "toolUseId": "c1"}}],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "c1",
+                        "status": "success",
+                        "content": [
+                            {"text": "Summary"},
+                            {"document": {"format": "pdf", "name": "report.pdf", "source": {"bytes": b"%PDF-1.4"}}},
+                        ],
+                    }
+                }
+            ],
+        },
+    ]
+
+    request = model.format_request(messages)
+
+    tool_messages = [m for m in request["messages"] if m["role"] == "tool"]
+    assert len(tool_messages) == 1
+    assert all(part.get("type") == "text" for part in tool_messages[0]["content"])
+
+    file_parts = [
+        part
+        for message in request["messages"]
+        if message["role"] == "user" and isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict) and part.get("type") == "file"
+    ]
+    assert len(file_parts) == 1
+    assert file_parts[0]["file"]["filename"] == "report.pdf"
+    assert file_parts[0]["file"]["file_data"].startswith("data:application/pdf;base64,")
+
+
 def test_format_request_tool_message_empty_content():
     """Test tool message with empty content list returns empty string."""
     tool_result = {
@@ -431,7 +474,7 @@ def test_format_request_tool_message_empty_content():
     assert tru_result["tool_call_id"] == "c1"
 
 
-def test_split_tool_message_images_with_image():
+def test_split_tool_message_media_with_image():
     """Test that images are extracted from tool messages."""
     tool_message = {
         "role": "tool",
@@ -445,7 +488,7 @@ def test_split_tool_message_images_with_image():
         ],
     }
 
-    tool_clean, user_with_image = OpenAIModel._split_tool_message_images(tool_message)
+    tool_clean, user_with_image = OpenAIModel._split_tool_message_media(tool_message)
 
     # Tool message should now have the original text plus the appended informational text
     assert tool_clean["role"] == "tool"
@@ -462,17 +505,61 @@ def test_split_tool_message_images_with_image():
     assert user_with_image["content"][0]["type"] == "image_url"
 
 
-def test_split_tool_message_images_without_image():
+def test_split_tool_message_media_with_document():
+    """Test that documents are extracted from tool messages like images."""
+    file_part = {"type": "file", "file": {"file_data": "data:application/pdf;base64,UERG", "filename": "report.pdf"}}
+    tool_message = {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": [{"type": "text", "text": "Result"}, dict(file_part)],
+    }
+
+    tool_clean, user_with_media = OpenAIModel._split_tool_message_media(tool_message)
+
+    # The tool message keeps its text and gains only an explanatory text part
+    assert tool_clean["role"] == "tool"
+    assert tool_clean["content"][0] == {"type": "text", "text": "Result"}
+    assert len(tool_clean["content"]) == 2
+    assert "Tool successfully returned a document" in tool_clean["content"][1]["text"]
+    assert all(item["type"] != "file" for item in tool_clean["content"])
+
+    # The document travels in a user message
+    assert user_with_media is not None
+    assert user_with_media["role"] == "user"
+    assert user_with_media["content"] == [file_part]
+
+
+def test_split_tool_message_media_keeps_a_non_pdf_document():
+    """A non-PDF document stays in the tool message: only PDF is valid in a user message.
+
+    LiteLLM turns a ``file`` part inside a tool message into a native tool-result document,
+    so moving a text or CSV document out of the tool message breaks that path without
+    making the OpenAI request any more valid.
+    """
+    txt_part = {"type": "file", "file": {"file_data": "data:text/plain;base64,aGk=", "filename": "notes.txt"}}
+    tool_message = {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": [{"type": "text", "text": "Result"}, dict(txt_part)],
+    }
+
+    tool_clean, user_with_media = OpenAIModel._split_tool_message_media(tool_message)
+
+    assert tool_clean is tool_message
+    assert user_with_media is None
+
+
+def test_split_tool_message_media_without_image():
     """Test that tool messages without images are unchanged."""
     tool_message = {"role": "tool", "tool_call_id": "c1", "content": [{"type": "text", "text": "Result"}]}
 
-    tool_clean, user_with_image = OpenAIModel._split_tool_message_images(tool_message)
+    tool_clean, user_with_image = OpenAIModel._split_tool_message_media(tool_message)
 
     assert tool_clean == tool_message
     assert user_with_image is None
 
 
-def test_split_tool_message_images_only_image():
+def test_split_tool_message_media_only_image():
     """Test tool message with only image content."""
     tool_message = {
         "role": "tool",
@@ -480,7 +567,7 @@ def test_split_tool_message_images_only_image():
         "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}],
     }
 
-    tool_clean, user_with_image = OpenAIModel._split_tool_message_images(tool_message)
+    tool_clean, user_with_image = OpenAIModel._split_tool_message_media(tool_message)
 
     # Tool message should have default text
     assert tool_clean["role"] == "tool"
@@ -493,18 +580,18 @@ def test_split_tool_message_images_only_image():
     assert len(user_with_image["content"]) == 1
 
 
-def test_split_tool_message_images_non_tool_role():
+def test_split_tool_message_media_non_tool_role():
     """Test that messages with roles other than 'tool' are ignored."""
     user_msg = {"role": "user", "content": [{"type": "text", "text": "hello"}]}
-    clean, extra = OpenAIModel._split_tool_message_images(user_msg)
+    clean, extra = OpenAIModel._split_tool_message_media(user_msg)
     assert clean == user_msg
     assert extra is None
 
 
-def test_split_tool_message_images_invalid_content_type():
+def test_split_tool_message_media_invalid_content_type():
     """Test that messages with non-list content are ignored."""
     invalid_msg = {"role": "tool", "content": "not a list"}
-    clean, extra = OpenAIModel._split_tool_message_images(invalid_msg)
+    clean, extra = OpenAIModel._split_tool_message_media(invalid_msg)
     assert clean == invalid_msg
     assert extra is None
 
@@ -1254,8 +1341,7 @@ async def test_stream(openai_client, model_id, model, agenerator, alist):
         {"contentBlockStop": {}},  # reasoning_content ends
         {"contentBlockStart": {"start": {}}},  # text starts
         {"contentBlockDelta": {"delta": {"text": "I'll calculate"}}},
-        {"contentBlockDelta": {"delta": {"text": "that for you"}}},
-        {"contentBlockStop": {}},  # text ends
+        {"contentBlockStop": {}},  # text ends, the first tool call takes over the stream
         {
             "contentBlockStart": {
                 "start": {
@@ -1265,6 +1351,9 @@ async def test_stream(openai_client, model_id, model, agenerator, alist):
         },
         {"contentBlockDelta": {"delta": {"toolUse": {"input": mock_tool_call_1_part_1.function.arguments}}}},
         {"contentBlockDelta": {"delta": {"toolUse": {"input": mock_tool_call_1_part_2.function.arguments}}}},
+        {"contentBlockStop": {}},
+        {"contentBlockStart": {"start": {}}},  # text held back while the tool block was open
+        {"contentBlockDelta": {"delta": {"text": "that for you"}}},
         {"contentBlockStop": {}},
         {
             "contentBlockStart": {
@@ -1300,6 +1389,163 @@ async def test_stream(openai_client, model_id, model, agenerator, alist):
         "tools": [],
     }
     openai_client.chat.completions.create.assert_called_once_with(**expected_request)
+
+
+def _tool_call_fragment(index, arguments, tool_use_id=None, tool_name=None):
+    """Build a streamed tool call fragment; only the opening fragment of an index carries id and name."""
+    function = unittest.mock.Mock(arguments=arguments)
+    function.name = tool_name
+    return unittest.mock.Mock(index=index, id=tool_use_id, function=function)
+
+
+def _tool_call_event(fragments, finish_reason=None):
+    delta = unittest.mock.Mock(content=None, reasoning_content=None, tool_calls=fragments)
+    return unittest.mock.Mock(choices=[unittest.mock.Mock(finish_reason=finish_reason, delta=delta)])
+
+
+def _assemble_tool_uses(events):
+    """Assemble streamed events into (toolUseId, input) pairs the way the event loop accumulates them."""
+    tool_uses = []
+    for event in events:
+        if tool_use := event.get("contentBlockStart", {}).get("start", {}).get("toolUse"):
+            tool_uses.append([tool_use["toolUseId"], ""])
+        elif tool_use_delta := event.get("contentBlockDelta", {}).get("delta", {}).get("toolUse"):
+            tool_uses[-1][1] += tool_use_delta["input"]
+
+    return [tuple(tool_use) for tool_use in tool_uses]
+
+
+@pytest.mark.asyncio
+async def test_stream_yields_tool_input_deltas_while_the_turn_is_in_flight(openai_client, model, messages):
+    """Guards against tool argument fragments only becoming observable after finish_reason (#3946)."""
+    events = [
+        _tool_call_event([_tool_call_fragment(0, '{"expression"', tool_use_id="c1", tool_name="calculator")]),
+        _tool_call_event([_tool_call_fragment(0, ': "2+2"}')]),
+        _tool_call_event([], finish_reason="tool_calls"),
+        unittest.mock.Mock(usage=None),
+    ]
+
+    consumed = 0
+
+    async def source():
+        nonlocal consumed
+        for event in events:
+            consumed += 1
+            yield event
+
+    openai_client.chat.completions.create = unittest.mock.AsyncMock(return_value=source())
+
+    consumed_at_first_input_delta = None
+    streamed_events = []
+    async for chunk in model.stream(messages):
+        streamed_events.append(chunk)
+        if consumed_at_first_input_delta is None and "toolUse" in chunk.get("contentBlockDelta", {}).get("delta", {}):
+            consumed_at_first_input_delta = consumed
+
+    tru_consumed_at_first_input_delta = consumed_at_first_input_delta
+    exp_consumed_at_first_input_delta = 1
+    assert tru_consumed_at_first_input_delta == exp_consumed_at_first_input_delta
+
+    tru_tool_uses = _assemble_tool_uses(streamed_events)
+    exp_tool_uses = [("c1", '{"expression": "2+2"}')]
+    assert tru_tool_uses == exp_tool_uses
+
+
+@pytest.mark.asyncio
+async def test_stream_groups_tool_fragments_when_the_opening_fragment_has_no_identity(openai_client, model, messages):
+    """Guards against starting a tool block from a fragment that carries no tool id or name (#3946)."""
+    events = [
+        _tool_call_fragment(0, '{"expression"'),
+        _tool_call_fragment(0, ': "2+2"}', tool_use_id="c1", tool_name="calculator"),
+    ]
+    events = [_tool_call_event([events[0]]), _tool_call_event([events[1]]), _tool_call_event([], "tool_calls")]
+
+    consumed = 0
+
+    async def source():
+        nonlocal consumed
+        for event in events:
+            consumed += 1
+            yield event
+
+    openai_client.chat.completions.create = unittest.mock.AsyncMock(return_value=source())
+
+    consumed_at_first_input_delta = None
+    streamed_events = []
+    async for chunk in model.stream(messages):
+        streamed_events.append(chunk)
+        if consumed_at_first_input_delta is None and "toolUse" in chunk.get("contentBlockDelta", {}).get("delta", {}):
+            consumed_at_first_input_delta = consumed
+
+    tru_consumed_at_first_input_delta = consumed_at_first_input_delta
+    exp_consumed_at_first_input_delta = len(events)
+    assert tru_consumed_at_first_input_delta == exp_consumed_at_first_input_delta
+
+    tru_inputs = [
+        chunk["contentBlockDelta"]["delta"]["toolUse"]["input"]
+        for chunk in streamed_events
+        if "toolUse" in chunk.get("contentBlockDelta", {}).get("delta", {})
+    ]
+    exp_inputs = ['{"expression"', ': "2+2"}']
+    assert tru_inputs == exp_inputs
+
+
+@pytest.mark.asyncio
+async def test_stream_closes_tool_block_when_the_stream_ends_without_finish_reason(
+    openai_client, model, messages, alist
+):
+    """Guards against an inline tool block being left open when no finish_reason arrives (#3946)."""
+    events = [
+        _tool_call_event([_tool_call_fragment(0, '{"expression"', tool_use_id="c1", tool_name="calculator")]),
+        _tool_call_event([_tool_call_fragment(0, ': "2+2"}')]),
+    ]
+
+    async def source():
+        for event in events:
+            yield event
+
+    openai_client.chat.completions.create = unittest.mock.AsyncMock(return_value=source())
+
+    streamed_events = await alist(model.stream(messages))
+
+    tru_block_counts = (
+        len([chunk for chunk in streamed_events if "contentBlockStart" in chunk]),
+        len([chunk for chunk in streamed_events if "contentBlockStop" in chunk]),
+    )
+    exp_block_counts = (1, 1)
+    assert tru_block_counts == exp_block_counts
+
+    tru_tool_uses = _assemble_tool_uses(streamed_events)
+    exp_tool_uses = [("c1", '{"expression": "2+2"}')]
+    assert tru_tool_uses == exp_tool_uses
+
+
+@pytest.mark.asyncio
+async def test_stream_parallel_tool_calls_keep_inputs_separate(openai_client, model, messages, alist):
+    """Guards against interleaved parallel tool call fragments merging into one input (#3946)."""
+    events = [
+        _tool_call_event(
+            [
+                _tool_call_fragment(0, '{"expression"', tool_use_id="c1", tool_name="calculator"),
+                _tool_call_fragment(1, '{"city"', tool_use_id="c2", tool_name="weather"),
+            ]
+        ),
+        _tool_call_event([_tool_call_fragment(0, ': "2+2"}'), _tool_call_fragment(1, ': "Paris"}')]),
+        _tool_call_event([], finish_reason="tool_calls"),
+        unittest.mock.Mock(usage=None),
+    ]
+
+    async def source():
+        for event in events:
+            yield event
+
+    openai_client.chat.completions.create = unittest.mock.AsyncMock(return_value=source())
+
+    streamed_events = await alist(model.stream(messages))
+
+    tru_tool_uses = _assemble_tool_uses(streamed_events)
+    exp_tool_uses = [("c1", '{"expression": "2+2"}'), ("c2", '{"city": "Paris"}')]
+    assert tru_tool_uses == exp_tool_uses
 
 
 @pytest.mark.asyncio

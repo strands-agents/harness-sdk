@@ -54,6 +54,8 @@ const CONTEXT_WINDOW_OVERFLOW_ERRORS = [
   'input is too long',
   'input length exceeds context window',
   'input and output tokens exceed your context limit',
+  'too much media',
+  'too many images and documents',
 ]
 // Content blocks for tools Anthropic executes server side. They have no toolUse/toolResult equivalent
 // (the agent never runs them), so they are not streamed.
@@ -390,6 +392,7 @@ export interface AnthropicModelOptions extends AnthropicModelConfig {
   /**
    * Pre-built client for any Anthropic Messages API endpoint, such as `Anthropic`, or
    * `AnthropicBedrock` / `AnthropicBedrockMantle` from `@anthropic-ai/bedrock-sdk`.
+   * Cannot be combined with `apiKey` or `clientConfig`.
    */
   client?: AnthropicMessagesClient
   clientConfig?: ClientOptions
@@ -407,6 +410,9 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
   constructor(options?: AnthropicModelOptions) {
     super()
     const { apiKey, client, clientConfig, ...modelConfig } = options || {}
+    if (client && (apiKey !== undefined || Object.keys(clientConfig ?? {}).length > 0)) {
+      throw new Error("'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'.")
+    }
     this._clientBetas = headerBetas(clientConfig?.defaultHeaders)
 
     this._config = {
@@ -790,7 +796,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
     const lowered = error.message.toLowerCase()
     if (CONTEXT_WINDOW_OVERFLOW_ERRORS.some((msg) => lowered.includes(msg))) {
-      return new ContextWindowOverflowError(error.message)
+      return new ContextWindowOverflowError(error.message, { cause: error })
     }
 
     const err = unknownError as Error & { status?: number; type?: string }

@@ -704,6 +704,38 @@ async def test_agent_stop_hook(agent, agenerator, cleanup_fails):
 
 
 @pytest.mark.asyncio
+async def test_agent_stop_cancelled(agent):
+    # guards against stop() swallowing its cancellation or skipping the model stop (#6980)
+    hooks = MockHookProvider([BidiAgentStopEvent])
+    agent.hooks.add_hook(hooks)
+    event = asyncio.Event()
+    unwinding = asyncio.Event()
+
+    async def receive():
+        try:
+            await event.wait()
+        except asyncio.CancelledError:
+            unwinding.set()
+            await event.wait()  # still unwinding when stop() is cancelled
+        yield
+
+    agent.model.receive = receive
+
+    await agent.start()
+    stop_task = asyncio.create_task(agent.stop())
+    await unwinding.wait()
+    stop_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await stop_task
+
+    agent.model.stop.assert_awaited_once()
+    tru_events = hooks.events_received
+    exp_events = [BidiAgentStopEvent(agent=agent)]
+    assert tru_events == exp_events
+
+
+@pytest.mark.asyncio
 async def test_bidi_agent_loop_receive_restart_connection(loop, agent, agenerator):
     timeout_error = ConnectionTimeoutError("test timeout", test_restart_config=1)
     close_event = BidiConnectionStopEvent(connection_id="test", reason="user_request")
