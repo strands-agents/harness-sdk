@@ -1,4 +1,5 @@
 import asyncio
+import unittest.mock
 
 import pytest
 
@@ -279,13 +280,24 @@ async def test_concurrent_executor_cancellation_cancels_running_tools(
         agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
     )
 
+    create_task = asyncio.create_task
+    tool_tasks = []
+
+    def record_task(coro, **kwargs):
+        task = create_task(coro, **kwargs)
+        tool_tasks.append(task)
+        return task
+
     consumer = asyncio.create_task(alist(stream))
-    await asyncio.sleep(0.05)
+    with unittest.mock.patch.object(asyncio, "create_task", side_effect=record_task):
+        await asyncio.sleep(0.05)
     consumer.cancel()
 
     with pytest.raises(asyncio.CancelledError):
         await asyncio.wait_for(consumer, timeout=1)
 
+    assert len(tool_tasks) == 2
+    assert all(task.cancelled() for task in tool_tasks)
     assert tool_results == []
 
 
