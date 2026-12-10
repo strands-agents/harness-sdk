@@ -1,3 +1,4 @@
+import contextlib
 import gc
 import threading
 import unittest.mock
@@ -552,3 +553,67 @@ async def test_cancel_during_overlapping_direct_tool_call_does_not_reach_next_in
 
     assert tru_first.stop_reason == "cancelled"
     assert tru_next.stop_reason == "end_turn"
+
+
+@pytest.mark.parametrize(
+    "cancel_during_direct_call",
+    [
+        pytest.param(lambda agent: agent.cancel(), id="plain"),
+        pytest.param(lambda agent: agent.cancel(message="m", after_current_tools=True), id="deferred"),
+        pytest.param(lambda agent: agent.cancel(cancel_background_tasks=True), id="background_tasks"),
+        pytest.param(lambda agent: agent.tool.stop(message="bye", record_direct_tool_call=False), id="stop_tool"),
+    ],
+)
+def test_cancel_during_direct_tool_call_does_not_reach_an_invocation_started_later(cancel_during_direct_call):
+    """Regression test for issue #2156: a cancel issued while only a direct tool call runs is
+    dropped when an agent invocation starts, so that invocation runs to completion."""
+    from strands.vended_tools import stop as stop_tool
+    from tests.fixtures.mocked_model_provider import MockedModelProvider
+
+    started = threading.Event()
+    release = threading.Event()
+
+    @tool
+    def slow() -> str:
+        """Block until released."""
+        started.set()
+        release.wait(5)
+        return "ok"
+
+    @tool
+    def work() -> str:
+        """Return immediately."""
+        return "ok"
+
+    tool_use = {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "work", "input": {}}}]}
+    response = {"role": "assistant", "content": [{"text": "done"}]}
+    agent = Agent(model=MockedModelProvider([tool_use, response]), tools=[slow, work, stop_tool], callback_handler=None)
+    direct_call = threading.Thread(target=lambda: agent.tool.slow(record_direct_tool_call=False))
+    direct_call.start()
+    started.wait(5)
+
+    try:
+        cancel_during_direct_call(agent)
+        tru_result = agent("next")
+    finally:
+        release.set()
+        direct_call.join()
+
+    assert tru_result.stop_reason == "end_turn"
+
+
+@pytest.mark.parametrize("tool_name", ["failing", "missing"])
+def test_direct_tool_call_that_fails_leaves_the_agent_idle(tool_name):
+    @tool
+    def failing() -> str:
+        """Raise."""
+        raise RuntimeError("boom")
+
+    agent = Agent(tools=[failing])
+
+    with pytest.raises(AttributeError) if tool_name == "missing" else contextlib.nullcontext():
+        getattr(agent.tool, tool_name)(record_direct_tool_call=False)
+
+    assert (agent._invoking_depth, agent._direct_tool_calls) == (0, 0)
+    agent.cancel()
+    assert not agent.cancel_signal.is_set()

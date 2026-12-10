@@ -789,12 +789,17 @@ class Agent(AgentBase, LocalAgent):
             self._background_tasks.cancel_all()
 
     def _enter_invocation(self, *, direct_tool_call: bool = False) -> None:
-        """Count a running invocation or direct tool call, so cancel() reaches it."""
+        """Count a running invocation or direct tool call, so cancel() reaches it.
+
+        The first agent invocation in clears cancel state left by a cancel aimed at a direct tool call.
+        """
         with self._cancel_lock:
             if direct_tool_call:
                 self._direct_tool_calls += 1
-            else:
-                self._invoking_depth += 1
+                return
+            self._invoking_depth += 1
+            if self._invoking_depth == 1:
+                self._reset_cancel_state()
 
     def _exit_invocation(self, *, direct_tool_call: bool = False) -> None:
         """Uncount it, and clear the cancel state so it never reaches the next invocation.
@@ -808,9 +813,13 @@ class Agent(AgentBase, LocalAgent):
             else:
                 self._invoking_depth -= 1
             if self._invoking_depth == 0 and (not direct_tool_call or self._direct_tool_calls == 0):
-                self._cancel_signal.clear()
-                self._deferred_cancel = False
-                self._cancel_message = None
+                self._reset_cancel_state()
+
+    def _reset_cancel_state(self) -> None:
+        """Clear the cancel signal, deferred cancel and message; callers hold the cancel lock."""
+        self._cancel_signal.clear()
+        self._deferred_cancel = False
+        self._cancel_message = None
 
     @property
     def cancel_signal(self) -> threading.Event:

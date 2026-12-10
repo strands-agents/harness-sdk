@@ -430,6 +430,45 @@ async def test_reentrant_invocation_start_keeps_pending_deferred_cancel():
 
 
 @pytest.mark.asyncio
+async def test_invocation_that_raises_or_is_cancelled_leaves_the_agent_idle():
+    """An invocation that ends with an error or a task cancellation uncounts itself, so a later
+    idle cancel() is a no-op and the agent stays reusable."""
+    model_started = asyncio.Event()
+
+    class FailingThenBlockingProvider(MockedModelProvider):
+        def __init__(self, responses):
+            super().__init__(responses)
+            self._calls = 0
+
+        async def stream(self, *args, **kwargs):
+            self._calls += 1
+            if self._calls == 1:
+                raise RuntimeError("model failed")
+            if self._calls == 2:
+                model_started.set()
+                await asyncio.Event().wait()
+            async for event in super().stream(*args, **kwargs):
+                yield event
+
+    agent = Agent(model=FailingThenBlockingProvider([DEFAULT_RESPONSE]))
+
+    with pytest.raises(RuntimeError, match="model failed"):
+        await agent.invoke_async("fails")
+    assert agent._invoking_depth == 0
+
+    task = asyncio.create_task(agent.invoke_async("cancelled"))
+    await model_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert agent._invoking_depth == 0
+
+    agent.cancel()
+    assert not agent.cancel_signal.is_set()
+    assert (await agent.invoke_async("works")).stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
 async def test_cancel_during_tool_interrupt_resume_preserves_interrupt_state():
     """Cancelling a resumed tool interrupt preserves the pending interrupt state for a later resume."""
 
