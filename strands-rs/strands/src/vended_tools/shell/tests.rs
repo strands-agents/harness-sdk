@@ -299,3 +299,124 @@ async fn agent_cancel_stops_a_running_command() {
     assert_eq!(tool_result.status, ToolResultStatus::Error);
     assert_eq!(text(tool_result), format!("Error: Execution aborted\n{partial}"));
 }
+
+fn keyed_shell(result_keys: Option<ShellResultKeys>) -> (FunctionTool, tempfile::TempDir) {
+    let dir = tempfile::tempdir().unwrap();
+    let sandbox = Arc::new(TestSandbox::new(dir.path().to_string_lossy()));
+    let shell = make_shell(MakeShellOptions {
+        sandbox: Some(sandbox),
+        result_keys,
+        ..MakeShellOptions::default()
+    })
+    .unwrap();
+    (shell, dir)
+}
+
+fn description(shell: &FunctionTool) -> String {
+    crate::tools::Tool::tool_spec(shell).description
+}
+
+// Pins the result that existing callers read: the opt-in must not change it.
+#[tokio::test]
+async fn keeps_output_error_and_exit_code_by_default() {
+    for result_keys in [None, Some(ShellResultKeys::OutputError)] {
+        let (shell, _dir) = keyed_shell(result_keys);
+        let input = json!({"command": "echo out; echo warn >&2; exit 3"});
+        let output = ok_json(&shell, input, &agent()).await;
+        assert_eq!(
+            output.to_string(),
+            r#"{"output":"out\n","error":"warn\n","exit_code":3}"#
+        );
+        assert_eq!(description(&shell), SANDBOX_SHELL_DESCRIPTION);
+    }
+}
+
+#[tokio::test]
+async fn stdout_stderr_returns_stdout_stderr_and_exit_code() {
+    let (shell, _dir) = keyed_shell(Some(ShellResultKeys::StdoutStderr));
+    for (command, expected) in [
+        ("echo out", r#"{"stdout":"out\n","stderr":"","exit_code":0}"#),
+        (
+            "echo out; echo warn >&2; exit 3",
+            r#"{"stdout":"out\n","stderr":"warn\n","exit_code":3}"#,
+        ),
+    ] {
+        let output = ok_json(&shell, json!({"command": command}), &agent()).await;
+        assert_eq!(output.to_string(), expected);
+    }
+}
+
+#[tokio::test]
+async fn stdout_stderr_keeps_large_output_on_both_streams_apart() {
+    let (shell, _dir) = keyed_shell(Some(ShellResultKeys::StdoutStderr));
+    let command = "head -c 300000 /dev/zero | tr '\\0' o; head -c 200000 /dev/zero | tr '\\0' e >&2";
+    let output = ok_json(&shell, json!({"command": command}), &agent()).await;
+    assert_eq!(
+        output,
+        json!({"stdout": "o".repeat(300_000), "stderr": "e".repeat(200_000), "exit_code": 0})
+    );
+}
+
+#[tokio::test]
+async fn stdout_stderr_puts_the_timeout_partial_on_partial_stdio_and_in_the_message() {
+    let (shell, _dir) = keyed_shell(Some(ShellResultKeys::StdoutStderr));
+    let input = json!({"command": "echo partial; echo warn >&2; sleep 5", "timeout": 1});
+    let error = timeout_error(&run(&shell, input, &agent()).await);
+    assert_eq!(
+        error.partial_stdio,
+        Some(ShellStdioOutput::new("partial\n", "warn\n", 124))
+    );
+    assert_eq!(error.partial, None);
+    assert_eq!(
+        error.message(),
+        "Execution timed out after 1 seconds\n{\"stdout\":\"partial\\n\",\"stderr\":\"warn\\n\",\"exit_code\":124}"
+    );
+}
+
+#[tokio::test]
+async fn the_default_keys_leave_partial_stdio_unset_on_a_timeout() {
+    let (shell, _dir) = sandbox_shell();
+    let input = json!({"command": "echo partial; sleep 5", "timeout": 1});
+    let error = timeout_error(&run(&shell, input, &agent()).await);
+    assert_eq!(error.partial, Some(ShellOutput::new("partial\n", "", 124)));
+    assert_eq!(error.partial_stdio, None);
+}
+
+#[tokio::test]
+async fn stdout_stderr_uses_the_same_keys_for_the_partial_output_of_a_cancelled_call() {
+    let (shell, _dir) = keyed_shell(Some(ShellResultKeys::StdoutStderr));
+    let handle = crate::cancel::CancelHandle::new();
+    let canceller = handle.clone();
+    let cancel = async move {
+        tokio::time::sleep(std::time::Duration::from_millis(300)).await;
+        canceller.cancel(crate::cancel::CancelOptions::default());
+    };
+    let input = json!({"command": "echo partial; echo warn >&2; sleep 60"});
+    let caller = agent();
+    let (result, ()) = tokio::join!(
+        crate::vended_tools::test_support::run_with_signal(&shell, input, &caller, handle.signal()),
+        cancel
+    );
+
+    let error = result.error.as_ref().unwrap();
+    let Some(Error::SandboxAbort(abort)) = error.downcast_ref::<Error>() else {
+        panic!("expected an abort, not a shell failure: {error}");
+    };
+    assert_eq!(
+        abort.to_string(),
+        "Execution aborted\n{\"stdout\":\"partial\\n\",\"stderr\":\"warn\\n\",\"exit_code\":130}"
+    );
+}
+
+#[test]
+fn defaults_the_description_to_match_the_keys_an_explicit_description_wins() {
+    let options = MakeShellOptions::builder().result_keys(ShellResultKeys::StdoutStderr);
+    assert_eq!(
+        description(&make_shell(options.build()).unwrap()),
+        SANDBOX_SHELL_STDIO_DESCRIPTION
+    );
+    let options = MakeShellOptions::builder()
+        .result_keys(ShellResultKeys::StdoutStderr)
+        .description("custom");
+    assert_eq!(description(&make_shell(options.build()).unwrap()), "custom");
+}

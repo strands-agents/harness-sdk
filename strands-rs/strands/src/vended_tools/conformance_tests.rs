@@ -32,6 +32,14 @@ fn tool(name: &str) -> Box<dyn Tool> {
         "shell_default_timeout_300" => {
             Box::new(shell::make_shell(shell::MakeShellOptions::builder().default_timeout(300.0).build()).unwrap())
         }
+        "shell_result_keys_stdout_stderr" => Box::new(
+            shell::make_shell(
+                shell::MakeShellOptions::builder()
+                    .result_keys(shell::ShellResultKeys::StdoutStderr)
+                    .build(),
+            )
+            .unwrap(),
+        ),
         "read" => Box::new(read::read()),
         "read_media_off" => Box::new(read::make_read(read::MakeReadOptions::builder().media(false).build())),
         "write" => Box::new(write::write()),
@@ -104,7 +112,7 @@ fn tool(name: &str) -> Box<dyn Tool> {
 #[test]
 fn every_vended_tool_spec_matches_the_ts_fixture_byte_for_byte() {
     let cases = fixtures();
-    assert_eq!(cases.len(), 19);
+    assert_eq!(cases.len(), 20);
     for (name, json) in cases {
         let spec = serde_json::to_string(&tool(&name).tool_spec()).unwrap();
         // The TS description ends with a runtime note ("Node.js only.") that does not apply here.
