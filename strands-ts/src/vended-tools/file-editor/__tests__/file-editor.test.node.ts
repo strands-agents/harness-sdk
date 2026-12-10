@@ -308,17 +308,56 @@ describe('fileEditor tool', () => {
       expect(fileContent).toBe('Line 1\nLine 2\nLine 3')
     })
 
-    it('handles multi-line old_str', async () => {
-      const filePath = await createTestFile('test.txt', 'Line 1\nOLD LINE 1\nOLD LINE 2\nLine 4')
+    // The str_replace result for a preview of `lines`, numbered from `firstLine`
+    const replaceResult = (filePath: string, lines: string[], firstLine: number): string => {
+      const numbered = lines.map((line, index) => `${String(index + firstLine).padStart(6)}  ${line}`).join('\n')
+      return (
+        `The file ${filePath} has been edited. ` +
+        `Here's the result of running \`cat -n\` on a snippet of ${filePath}:\n${numbered}\n` +
+        'Review the changes and make sure they are as expected. Edit the file again if necessary.'
+      )
+    }
+
+    const oldBlock = (lineCount: number): string =>
+      Array.from({ length: lineCount }, (_, index) => `OLD LINE ${index + 1}`).join('\n')
+
+    it.each([
+      { oldLineCount: 2, newLines: ['NEW LINE'] },
+      { oldLineCount: 2, newLines: ['NEW LINE 1', 'NEW LINE 2'] },
+      { oldLineCount: 2, newLines: [''] },
+      { oldLineCount: 10, newLines: ['NEW LINE'] },
+      { oldLineCount: 10, newLines: ['NEW LINE 1', 'NEW LINE 2'] },
+      { oldLineCount: 10, newLines: [''] },
+    ])('handles multi-line old_str ($oldLineCount lines replaced by $newLines)', async ({ oldLineCount, newLines }) => {
+      const oldStr = oldBlock(oldLineCount)
+      const filePath = await createTestFile('test.txt', `Line 1\n${oldStr}\nLine 4`)
       const result = await fileEditor.invoke(
-        { command: 'str_replace', path: filePath, old_str: 'OLD LINE 1\nOLD LINE 2', new_str: 'NEW LINE' },
+        { command: 'str_replace', path: filePath, old_str: oldStr, new_str: newLines.join('\n') },
         context
       )
-      expect(result).toContain('has been edited')
 
-      const fileContent = await fs.readFile(filePath, 'utf-8')
-      expect(fileContent).toBe('Line 1\nNEW LINE\nLine 4')
+      const expectedLines = ['Line 1', ...newLines, 'Line 4']
+      expect(await fs.readFile(filePath, 'utf-8')).toBe(expectedLines.join('\n'))
+      // The preview includes the edited lines after shrinking a large block
+      expect(result).toBe(replaceResult(filePath, expectedLines, 1))
     })
+
+    it.each([{ newLines: ['NEW LINE'] }, { newLines: ['NEW LINE 1', 'NEW LINE 2', 'NEW LINE 3'] }, { newLines: [''] }])(
+      'shows snippet with 4 lines before and after a multi-line change (replaced by $newLines)',
+      async ({ newLines }) => {
+        // More context than the snippet window on both sides, so both edges of the preview are pinned
+        const before = Array.from({ length: 6 }, (_, index) => `Before ${index + 1}`)
+        const after = Array.from({ length: 6 }, (_, index) => `After ${index + 1}`)
+        const oldStr = oldBlock(10)
+        const filePath = await createTestFile('test.txt', [...before, oldStr, ...after].join('\n'))
+        const result = await fileEditor.invoke(
+          { command: 'str_replace', path: filePath, old_str: oldStr, new_str: newLines.join('\n') },
+          context
+        )
+
+        expect(result).toBe(replaceResult(filePath, [...before.slice(2), ...newLines, ...after.slice(0, 4)], 3))
+      }
+    )
 
     it('preserves dollar sign patterns in new_str literally', async () => {
       const filePath = await createTestFile('test.txt', 'const value = getPrice()')
