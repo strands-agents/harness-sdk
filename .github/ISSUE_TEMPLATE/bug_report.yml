@@ -101,11 +101,6 @@ body:
     validations:
       required: true
   - type: textarea
-    id: possible-solution
-    attributes:
-      label: Possible Solution
-      description: Optional - If you have suggestions on how to fix the bug. (100 words)
-  - type: textarea
     id: additional-context
     attributes:
       label: Additional Context
