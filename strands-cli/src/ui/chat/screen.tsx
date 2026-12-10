@@ -157,7 +157,7 @@ export function ChatApp({
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const cliVersion = readCliVersion()
   const [footerElements, registerFooterElement] = useElementMap<FooterAction>()
-  const { exit, suspendTerminal } = useApp()
+  const { exit, suspendTerminal, waitUntilRenderFlush } = useApp()
   const { stdout } = useStdout()
   const { columns: width, rows: height } = useTerminalSize()
   const [editor, setEditorState] = useState<EditorState>(emptyEditor)
@@ -289,7 +289,8 @@ export function ChatApp({
   const setEditor = useCallback((next: EditorState): void => {
     editorRef.current = next
     setEditorState(next)
-  }, [])
+    void waitUntilRenderFlush()
+  }, [waitUntilRenderFlush])
   const setAttachments = useCallback((next: readonly ChatAttachment[]): void => {
     attachmentsRef.current = next
     setAttachmentState(next)
