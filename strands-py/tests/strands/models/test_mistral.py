@@ -979,6 +979,32 @@ async def test_structured_output_rate_limit_error(mistral_client, model, test_ou
 
 
 @pytest.mark.asyncio
+async def test_structured_output_rate_limit_status_code(mistral_client, model, test_output_model_cls, alist):
+    class ProviderError(Exception):
+        status_code = 429
+
+    error = ProviderError("request was rejected by the provider")
+    mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException) as exc_info:
+        await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
+async def test_stream_error_containing_rate_word_is_not_throttled(mistral_client, model, alist):
+    mistral_client.chat.stream_async.side_effect = Exception("failed to generate output")
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(Exception, match="failed to generate output") as exc_info:
+        await alist(model.stream(messages))
+
+    assert not isinstance(exc_info.value, ModelThrottledException)
+
+
+@pytest.mark.asyncio
 async def test_structured_output_other_error(mistral_client, model, test_output_model_cls, alist):
     mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=Exception("some other error"))
 

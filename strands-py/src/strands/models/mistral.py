@@ -529,6 +529,20 @@ class MistralModel(Model):
         if hasattr(response, "usage") and response.usage:
             yield {"chunk_type": "metadata", "data": response.usage}
 
+    def _classify_error(self, error: Exception) -> Exception | None:
+        """Translate a provider error into an exception the retry policy understands."""
+        message = str(error).lower()
+        if any(overflow in message for overflow in self.OVERFLOW_MESSAGES):
+            return ContextWindowOverflowException(str(error))
+        if (
+            getattr(error, "status_code", None) == 429
+            or "429" in message
+            or "rate limit" in message
+            or "too many requests" in message
+        ):
+            return ModelThrottledException(str(error))
+        return None
+
     @override
     async def stream(
         self,
@@ -629,10 +643,8 @@ class MistralModel(Model):
                                 yield self.format_chunk({"chunk_type": "metadata", "data": chunk.data.usage})
 
         except Exception as e:
-            if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
-                raise ContextWindowOverflowException(str(e)) from e
-            if "rate" in str(e).lower() or "429" in str(e):
-                raise ModelThrottledException(str(e)) from e
+            if classified := self._classify_error(e):
+                raise classified from e
             raise
 
         logger.debug("finished streaming response from model")
@@ -672,10 +684,8 @@ class MistralModel(Model):
             async with Mistral(**self.client_args) as client:
                 response = await client.chat.complete_async(**formatted_request)
         except Exception as e:
-            if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
-                raise ContextWindowOverflowException(str(e)) from e
-            if "rate" in str(e).lower() or "429" in str(e):
-                raise ModelThrottledException(str(e)) from e
+            if classified := self._classify_error(e):
+                raise classified from e
             raise
 
         if response.choices and response.choices[0].message.tool_calls:
