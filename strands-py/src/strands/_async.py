@@ -70,3 +70,19 @@ def run_async(async_func: Callable[[], Awaitable[T]]) -> T:
         context = contextvars.copy_context()
         future = executor.submit(context.run, execute)
         return future.result()
+
+
+def raised_while_closing(error: BaseException) -> bool:
+    """Return whether ``error`` was raised while an async generator was being closed.
+
+    Such an error replaces the ``GeneratorExit`` it was raised under. A handler that catches it must re-raise it
+    without yielding, since a generator that yields while it is being closed fails with ``RuntimeError``.
+    """
+    seen: set[int] = set()
+    context = error.__context__
+    while context is not None and id(context) not in seen:
+        if isinstance(context, GeneratorExit):
+            return True
+        seen.add(id(context))
+        context = context.__context__
+    return False

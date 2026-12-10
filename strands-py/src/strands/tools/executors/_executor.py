@@ -16,6 +16,7 @@ from typing import TYPE_CHECKING, Any, Literal, cast
 
 from opentelemetry import trace as trace_api
 
+from ..._async import raised_while_closing
 from ...hooks import AfterToolCallEvent, BeforeToolCallEvent
 from ...interrupt import InterruptException
 from ...middleware.stages import ExecuteToolContext, ExecuteToolStage, MiddlewareInterruptResult
@@ -425,6 +426,9 @@ class ToolExecutor(abc.ABC):
                 return
 
             except Exception as e:
+                if raised_while_closing(e):
+                    # The stream is being closed: no after-tool hooks, retry or result.
+                    raise
                 logger.exception("tool_name=<%s> | failed to process tool", tool_name)
                 tool_duration = time.monotonic() - tool_start_time
                 error_result: ToolResult = {

@@ -26,9 +26,16 @@ from strands.agent.conversation_manager.null_conversation_manager import NullCon
 from strands.agent.conversation_manager.sliding_window_conversation_manager import SlidingWindowConversationManager
 from strands.agent.state import AgentState
 from strands.handlers.callback_handler import PrintingCallbackHandler, null_callback_handler
-from strands.hooks import BeforeInvocationEvent, BeforeModelCallEvent, BeforeToolCallEvent, MessageAddedEvent
+from strands.hooks import (
+    AfterToolsEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    BeforeToolCallEvent,
+    MessageAddedEvent,
+)
 from strands.interrupt import Interrupt, PendingToolExecution
 from strands.memory import MemoryManager, MemoryManagerConfig
+from strands.middleware import ExecuteToolStage, InvokeModelStage
 from strands.models.bedrock import DEFAULT_BEDROCK_MODEL_ID, BedrockModel
 from strands.models.routing import ModelRouter
 from strands.session.repository_session_manager import RepositorySessionManager
@@ -4374,6 +4381,86 @@ async def test_stream_async_early_aclose_runs_streaming_tool_cleanup(caplog, exe
 
     assert cleanup_ran
     assert ("error closing tool generator" in caplog.text) == cleanup_raises
+
+
+class _CleanupFailsModel(MockedModelProvider):
+    async def stream(self, *args, **kwargs):
+        try:
+            async for chunk in super().stream(*args, **kwargs):
+                yield chunk
+        finally:
+            raise ConnectionError("provider cleanup failed")
+
+
+async def _cleanup_fails_middleware(context, next_fn):
+    try:
+        async for event in next_fn(context):
+            yield event
+    except GeneratorExit:
+        raise ValueError("middleware cleanup failed") from None
+
+
+def _after_tools_fails(event):
+    raise ValueError("after-tools hook failed")
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("case", "expected_error"),
+    [
+        ("model_cleanup", None),
+        ("model_middleware_cleanup", ValueError),
+        ("after_tools_hook", EventLoopException),
+        ("tool_middleware_cleanup", EventLoopException),
+    ],
+)
+async def test_stream_async_early_aclose_with_failing_cleanup(caplog, case, expected_error):
+    """An error raised while the stream closes is logged or re-raised as is, never "ignored GeneratorExit"."""
+    import logging
+
+    tool_runs = []
+
+    @strands.tool
+    async def slow_tool(text: str):
+        """Stream progress, then finish."""
+        tool_runs.append(text)
+        yield "progress"
+        await asyncio.sleep(10)
+        yield text
+
+    responses = [
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "t1", "name": "slow_tool", "input": {"text": "x"}}}],
+        },
+        {"role": "assistant", "content": [{"text": "done"}]},
+    ]
+    model = _CleanupFailsModel(responses) if case == "model_cleanup" else MockedModelProvider(responses)
+    # The concurrent executor drops a closing tool task's error with its batch, so this case runs tools inline.
+    executor = SequentialToolExecutor() if case == "tool_middleware_cleanup" else None
+    agent = Agent(model=model, tools=[slow_tool], tool_executor=executor, callback_handler=None)
+    if case == "model_middleware_cleanup":
+        agent.add_middleware(InvokeModelStage, _cleanup_fails_middleware)
+    elif case == "after_tools_hook":
+        agent.hooks.add_callback(AfterToolsEvent, _after_tools_fails)
+    elif case == "tool_middleware_cleanup":
+        agent.add_middleware(ExecuteToolStage, _cleanup_fails_middleware)
+    model_case = case.startswith("model")
+
+    with caplog.at_level(logging.ERROR):
+        stream = agent.stream_async("hi")
+        async for event in stream:
+            if ("contentBlockDelta" in event.get("event", {})) if model_case else ("tool_stream_event" in event):
+                break
+        if expected_error is None:
+            await stream.aclose()
+        else:
+            with pytest.raises(expected_error, match="(cleanup|hook) failed"):
+                await stream.aclose()
+
+    assert not any("Failed to detach context" in record.getMessage() for record in caplog.records)
+    assert ("error closing model stream" in caplog.text) == (case == "model_cleanup")
+    assert len(tool_runs) == (0 if model_case else 1)
 
 
 @pytest.mark.asyncio

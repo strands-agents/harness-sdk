@@ -20,6 +20,7 @@ from typing import TYPE_CHECKING, Any, cast
 
 from opentelemetry import trace as trace_api
 
+from .._async import raised_while_closing
 from ..agent import _continuation
 from ..agent.invocation_context import (
     InvocationContext,
@@ -400,7 +401,9 @@ async def event_loop_cycle(
         except Exception as e:
             tracer.end_span_with_error(cycle_span, str(e), e)
             # Handle any other exceptions
-            yield ForceStopEvent(reason=e)
+            # A cycle that is being closed cannot yield, so it skips the stop event.
+            if not raised_while_closing(e):
+                yield ForceStopEvent(reason=e)
             logger.error("exception=<%s> | event loop cycle failed", type(e).__name__)
             logger.debug("event loop cycle failed", exc_info=True)
             raise EventLoopException(e, invocation_state["request_state"]) from e
@@ -871,6 +874,9 @@ async def _handle_model_execution(
             raise
         except Exception as e:
             finished_call.meter(agent)
+            if raised_while_closing(e):
+                # The stream is being closed: no after-model hooks, retry or stop event.
+                raise
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,

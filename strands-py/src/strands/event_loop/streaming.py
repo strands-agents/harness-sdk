@@ -535,9 +535,13 @@ async def process_stream(
             _record_usage(invocation_context, usage, model_key)
         raise
     finally:
-        # chunks may be a plain AsyncIterable without aclose(); close only real generators.
+        # chunks may be a plain AsyncIterable without aclose(); close only real generators. A failure in the
+        # provider's own cleanup is logged: raising it would replace the call's result or the caller's close.
         if isinstance(chunks, AsyncGenerator):
-            await chunks.aclose()
+            try:
+                await chunks.aclose()
+            except Exception:
+                logger.exception("error closing model stream")
 
     # A provider that aborts in flight ends the stream without messageStop; the in-loop check
     # above cannot see it, so report the cancellation here rather than a truncated end_turn.
