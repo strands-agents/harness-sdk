@@ -1090,6 +1090,27 @@ async def test_stream_does_not_fall_back_on_other_validation_errors(bedrock_clie
 
 
 @pytest.mark.asyncio
+async def test_stream_does_not_retry_streaming_tool_use_rejection_from_unary_converse(bedrock_client, alist, messages):
+    """A unary request rejected for streaming tool use propagates instead of retrying forever."""
+    bedrock_client.converse.side_effect = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "Converse",
+    )
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0", streaming=False)
+    with pytest.raises(ClientError):
+        await alist(model.stream(messages))
+
+    bedrock_client.converse.assert_called_once()
+    bedrock_client.converse_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
 async def test_stream_remembers_streaming_tool_use_rejection_per_model(bedrock_client, alist, messages):
     """After one fallback, later turns on the same model skip streaming.
 
