@@ -103,6 +103,17 @@ beforeEach(() => {
   constructed.length = 0
 })
 
+/** Call `tool` the way the agent's executor would, with `agent`'s real hook registry. */
+function callWebFetch(tool: Tool, agent: unknown, url: string, signal = new globalThis.AbortController().signal) {
+  const context = {
+    agent,
+    toolUse: { toolUseId: 'tooluse_1', name: 'web_fetch', input: { url } },
+    invocationState: {},
+    cancelSignal: signal,
+  } as unknown as ToolContext
+  return (tool as unknown as { invoke: (i: unknown, c: ToolContext) => Promise<string> }).invoke({ url }, context)
+}
+
 describe('web_fetch', () => {
   it('reduces HTML to text and answers via the summarizer model', async () => {
     const sandbox = new FakeSandbox({
@@ -417,15 +428,7 @@ describe('web_fetch', () => {
         seen.push(`after ${event.toolUse.toolUseId} ${event.result.status}`)
       })
       const tool = makeWebFetch({ model, transport })
-      const call = (url: string): Promise<string> => {
-        const context = {
-          agent,
-          toolUse: { toolUseId: 'tooluse_1', name: 'web_fetch', input: { url } },
-          invocationState: {},
-          cancelSignal: new globalThis.AbortController().signal,
-        } as unknown as ToolContext
-        return (tool as unknown as { invoke: (i: unknown, c: ToolContext) => Promise<string> }).invoke({ url }, context)
-      }
+      const call = (url: string): Promise<string> => callWebFetch(tool, agent, url)
       // A curl config file that turns redirect following on must not make curl follow by itself.
       const curlHome = mkdtempSync(join(tmpdir(), 'strands-curlrc-'))
       writeFileSync(join(curlHome, '.curlrc'), '--location\n')
@@ -470,6 +473,67 @@ describe('web_fetch', () => {
       } finally {
         vi.unstubAllEnvs()
         rmSync(curlHome, { recursive: true, force: true })
+        await new Promise<void>((resolve) => server.close(() => resolve()))
+      }
+    })
+
+    it('handles a hop that a hook rewrites, fails on, or cancels the run during', { timeout: 60_000 }, async () => {
+      const requests: string[] = []
+      const routes: Record<string, string> = {
+        '/rewritten': '/moved',
+        '/broken': '/explode',
+        '/plain': '/no-reason',
+        '/halt': '/stop',
+        '/ftp': 'ftp://127.0.0.1/file',
+      }
+      const server = createServer((req, res) => {
+        requests.push(req.url!)
+        if (routes[req.url!]) {
+          res.writeHead(302, { Location: routes[req.url!] })
+          res.end()
+          return
+        }
+        res.writeHead(200, { 'Content-Type': 'text/plain' })
+        res.end(`content of ${req.url}`)
+      })
+      await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
+      const base = `http://127.0.0.1:${(server.address() as AddressInfo).port}`
+      const run = new globalThis.AbortController()
+      const agent = new RealAgent({ model })
+      const after: string[] = []
+      agent.addHook(BeforeToolCallEvent, (event) => {
+        const input = event.toolUse.input as { url: string }
+        if (input.url.endsWith('/moved')) input.url = `${base}/page`
+        if (input.url.endsWith('/explode')) throw new Error('hook exploded')
+        if (input.url.endsWith('/no-reason')) event.cancel = true
+        if (input.url.endsWith('/stop')) run.abort()
+      })
+      agent.addHook(AfterToolCallEvent, (event) => {
+        const input = event.toolUse.input as { url: string }
+        after.push(`${event.toolUse.toolUseId} ${input.url} ${event.result.status}`)
+      })
+      const tool = makeWebFetch({ model, transport })
+      try {
+        expect(await callWebFetch(tool, agent, `${base}/rewritten`)).toBe('content of /page')
+        expect(await callWebFetch(tool, agent, `${base}/broken`)).toBe(`Failed to fetch ${base}/broken: hook exploded`)
+        expect(await callWebFetch(tool, agent, `${base}/plain`)).toBe(
+          `Failed to fetch ${base}/plain: it redirects to ${base}/no-reason, which was refused: a hook cancelled the call`
+        )
+        expect(await callWebFetch(tool, agent, `${base}/halt`, run.signal)).toBe(
+          `Failed to fetch ${base}/halt: the call was cancelled before following the redirect to ${base}/stop.`
+        )
+        expect(await callWebFetch(tool, agent, `${base}/ftp`)).toBe(
+          `Failed to fetch ${base}/ftp: it redirects to a location web_fetch cannot fetch.`
+        )
+        // Every checked hop gets its after event, carrying the target the hooks were shown.
+        expect(after).toEqual([
+          `tooluse_1-redirect-1 ${base}/moved success`,
+          `tooluse_1-redirect-1 ${base}/explode error`,
+          `tooluse_1-redirect-1 ${base}/no-reason error`,
+          `tooluse_1-redirect-1 ${base}/stop error`,
+        ])
+        expect(requests).toEqual(['/rewritten', '/page', '/broken', '/plain', '/halt', '/ftp'])
+      } finally {
         await new Promise<void>((resolve) => server.close(() => resolve()))
       }
     })

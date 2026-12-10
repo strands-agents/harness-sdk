@@ -32,7 +32,7 @@ import { z } from 'zod'
 
 import { shellOf } from '../sandbox.js'
 import type { WebFetchTransport } from '../types/agent.js'
-import { afterToolCall, beforeToolCall, hookInvoker } from './tool-call-hooks.js'
+import { afterToolCall, beforeToolCall, type BeforeToolCallOutcome, hookInvoker } from './tool-call-hooks.js'
 
 const USER_AGENT = 'strands-harness/1.0'
 const TIMEOUT_SECONDS = 30
@@ -252,15 +252,28 @@ async function checkRedirect(
     name: toolUse.name,
     input: { ...(toolUse.input as object), url: target },
   }
-  const outcome = await beforeToolCall(agent, hooks, hopUse, webFetch, invocationState, cancelSignal)
+  let outcome: BeforeToolCallOutcome | undefined
   let refusal: string | undefined
-  if (outcome.type === 'approval') {
+  try {
+    // A copy, so hooks that edit the call in place leave `hopUse` for `afterToolCall` as it was.
+    outcome = await beforeToolCall(
+      agent,
+      hooks,
+      globalThis.structuredClone(hopUse),
+      webFetch,
+      invocationState,
+      cancelSignal
+    )
+  } catch (err) {
+    refusal = err instanceof Error ? err.message : String(err)
+  }
+  if (outcome?.type === 'approval') {
     refusal =
       `it redirects to ${target}, which needs approval that web_fetch cannot ask for during a call. ` +
       'Call web_fetch with that URL to read it.'
-  } else if (outcome.type === 'cancelled') {
+  } else if (outcome?.type === 'cancelled') {
     refusal = `the call was cancelled before following the redirect to ${target}.`
-  } else if (outcome.type === 'denied') {
+  } else if (outcome?.type === 'denied') {
     refusal = `it redirects to ${target}, which was refused: ${outcome.reason ?? 'a hook cancelled the call'}`
   }
   const result = new ToolResultBlock({
@@ -273,7 +286,7 @@ async function checkRedirect(
     ],
   })
   await afterToolCall(agent, hooks, hopUse, webFetch, result, invocationState)
-  if (outcome.type !== 'proceed') throw new Error(refusal)
+  if (outcome?.type !== 'proceed') throw new Error(refusal)
   const next = (outcome.event.toolUse.input as { url?: unknown }).url
   return typeof next === 'string' ? next : target
 }
