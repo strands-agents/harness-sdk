@@ -1714,6 +1714,48 @@ describe('Tracer', () => {
     })
   })
 
+  describe('span content serialization', () => {
+    const messages = [textMessage('user', 'Hello')]
+    const startSpanCalls = {
+      model: (tracer: Tracer) => tracer.startModelInvokeSpan({ messages, modelId: 'm', systemPrompt: 'sys' }),
+      cycle: (tracer: Tracer) => tracer.startAgentLoopSpan({ cycleId: 'c', messages }),
+      agent: (tracer: Tracer) => tracer.startAgentSpan({ messages, agentName: 'a' }),
+      tool: (tracer: Tracer) =>
+        tracer.startToolCallSpan({ tool: { name: 'test-tool', toolUseId: '123', input: { param: 'value' } } }),
+    }
+    const cases = (['model', 'cycle', 'agent', 'tool'] as const).flatMap((spanType) =>
+      ['', 'gen_ai_latest_experimental'].map((semconv) => ({ spanType, semconv }))
+    )
+
+    it.each(cases)('skips serialization when not recording ($spanType, semconv=$semconv)', ({ spanType, semconv }) => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', semconv)
+      const tracer = new Tracer()
+      vi.spyOn(mockSpan, 'isRecording').mockReturnValue(false)
+      const stringify = vi.spyOn(JSON, 'stringify')
+
+      const span = startSpanCalls[spanType](tracer)
+      const stringifyCalls = stringify.mock.calls.length
+      stringify.mockRestore()
+
+      expect(span).toBe(mockSpan)
+      expect(stringifyCalls).toBe(0)
+      expect(mockSpan.calls.addEvent).toStrictEqual([])
+    })
+
+    it.each(cases)('serializes when recording ($spanType, semconv=$semconv)', ({ spanType, semconv }) => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', semconv)
+      const tracer = new Tracer()
+      const stringify = vi.spyOn(JSON, 'stringify')
+
+      startSpanCalls[spanType](tracer)
+      const stringifyCalls = stringify.mock.calls.length
+      stringify.mockRestore()
+
+      expect(stringifyCalls).toBeGreaterThan(0)
+      expect(mockSpan.calls.addEvent.length).toBeGreaterThan(0)
+    })
+  })
+
   describe('currentSpanContext', () => {
     it('returns undefined when no span is active', () => {
       vi.mocked(trace.getActiveSpan).mockReturnValue(undefined)

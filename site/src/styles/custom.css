@@ -57,9 +57,12 @@
 	--docs-hover-bg: color-mix(in srgb, var(--strands-green-3) 10%, transparent);
 }
 
-/* Link hover - green text color (uses same color in light & dark mode) */
+/* Link hover - green text color (uses same color in light & dark mode).
+   Body links are already this green, so the color alone shows no change on
+   them; thicken the underline too (same cue as the announcement banner). */
 a:hover {
 	color: var(--sl-color-link-hover);
+	text-decoration-thickness: 2px;
 }
 
 /* LinkCards (e.g. the quickstart cards on the Overview pages) are whole-card
@@ -110,6 +113,32 @@ a[aria-current="page"]:hover {
 	--sl-content-width: 55rem;
 	/* Widest a top-level table or image grows on large screens (see below). */
 	--wide-max: 72rem;
+}
+
+/* Workshop pages use a compact title and details row. Reduce the default
+   padding between Starlight's separate title and content panels without
+   changing the spacing on regular documentation and standalone samples. */
+main:has(.sample-guide__workshop-header) > .content-panel {
+	padding-block: 1rem;
+}
+
+main:has(.sample-guide__workshop-header) .title-row {
+	align-items: center;
+}
+
+main:has(.sample-guide__workshop-header) .title-row h1 {
+	margin-block: 0;
+	font-size: clamp(2rem, 3.5vw, 2.375rem);
+	line-height: 1.08;
+	letter-spacing: -0.025em;
+}
+
+/* Starlight's image-zoom element and hidden language notices precede the
+   article wrapper, so generic sibling spacing adds 2.5rem before the first
+   visible workshop row. Neither element needs visual space here. */
+main:has(.sample-guide__workshop-header) .sl-markdown-content,
+main:has(.sample-guide__workshop-header) [data-language-page-content] {
+	margin-block-start: 0;
 }
 
 /* Docs layout at 72rem and up, on pages with both sidebars. Starlight sizes the TOC column to
@@ -165,6 +194,17 @@ a[aria-current="page"]:hover {
 		min-width: 100%;
 		max-width: calc(100cqw + 2 * var(--wide-grow));
 		transform: translateX(min(0px, 50cqw - 50%));
+	}
+	/* Workshop overviews use compact roadmap tables that belong with the surrounding prose.
+	   Keep them inside the reading column instead of applying the general wide-table treatment. */
+	:root[data-has-sidebar]
+		.sl-markdown-content
+		[data-language-page-content]
+		> .sample-guide__workshop-header--overview
+		~ table:not(:where(.not-content *)) {
+		width: 100%;
+		max-width: 100%;
+		transform: none;
 	}
 	/* Markdown images sit in a <p>, inside the zoom control when image zoom wraps them. */
 	:root[data-has-sidebar] .sl-markdown-content > p > :is(img, starlight-image-zoom-zoomable > img) {
@@ -222,6 +262,7 @@ html[data-embed] {
 html[data-embed] .page > header.header,
 html[data-embed] .page > nav.sidebar,
 html[data-embed] .right-sidebar-container,
+html[data-embed] .announcement,
 html[data-embed] .main-pane main > .content-panel footer,
 html[data-embed] .site-footer,
 html[data-embed] .integrations-back {
@@ -237,6 +278,7 @@ html[data-embed] .integrations-back {
 .page[data-accent='blue'] { --product-accent: var(--card-accent-blue); }
 .page[data-accent='purple'] { --product-accent: var(--card-accent-purple); }
 .page[data-accent='red'] { --product-accent: var(--card-accent-red); }
+.page[data-accent='cyan'] { --product-accent: var(--card-accent-cyan); }
 .page[data-accent] .product-switcher__slug {
 	color: var(--product-accent);
 }

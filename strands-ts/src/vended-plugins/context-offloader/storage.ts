@@ -7,6 +7,8 @@
  */
 
 import type { Sandbox } from '../../sandbox/base.js'
+import { shellQuote } from '../../sandbox/constants.js'
+import { StorageError } from '../../errors.js'
 import { logger } from '../../logging/logger.js'
 
 /**
@@ -167,6 +169,8 @@ export class InMemoryStorage implements Storage {
  * Stores offloaded content as files on the host filesystem, or through a configured
  * {@link Sandbox}. File extensions are derived from the content type. A `.metadata.json`
  * sidecar file tracks content types across restarts. References are portable filenames.
+ * If the sidecar is a symbolic link, it is refused with a `StorageError` (in a sandbox,
+ * only when the sandbox can run `test -L`).
  *
  * When used by {@link ContextOffloader} without an explicit sandbox, FileStorage is
  * bound to each agent's sandbox, which may be the default NotASandboxLocalEnvironment.
@@ -248,9 +252,36 @@ export class FileStorage implements Storage {
     return sandbox
   }
 
-  private async _loadMetadata(fs: typeof import('node:fs/promises')): Promise<Record<string, string>> {
+  private async _refuseMetadataLink(fs: typeof import('node:fs/promises')): Promise<string> {
     const path = await import('node:path')
     const metadataPath = path.join(this._artifactDir, FileStorage.METADATA_FILE)
+    const isLink = await fs.lstat(metadataPath).then(
+      (stats) => stats.isSymbolicLink(),
+      () => false
+    )
+    if (isLink) {
+      throw new StorageError(`Refusing to use ${metadataPath} because it is a symbolic link`)
+    }
+    return metadataPath
+  }
+
+  private async _refuseSandboxMetadataLink(sandbox: Sandbox): Promise<void> {
+    const metadataPath = this._artifactPath(FileStorage.METADATA_FILE)
+    // The Sandbox API has no lstat, so ask the sandbox's shell.
+    const isLink = await sandbox.execute(`test -L ${shellQuote(metadataPath)}`).then(
+      (result) => result.exitCode === 0,
+      () => {
+        logger.debug(`path=<${metadataPath}> | sandbox cannot run test -L, skipping symbolic link check`)
+        return false
+      }
+    )
+    if (isLink) {
+      throw new StorageError(`Refusing to use ${metadataPath} because it is a symbolic link`)
+    }
+  }
+
+  private async _loadMetadata(fs: typeof import('node:fs/promises')): Promise<Record<string, string>> {
+    const metadataPath = await this._refuseMetadataLink(fs)
     try {
       const raw = await fs.readFile(metadataPath, 'utf-8')
       return JSON.parse(raw) as Record<string, string>
@@ -260,6 +291,7 @@ export class FileStorage implements Storage {
   }
 
   private async _loadSandboxMetadata(sandbox: Sandbox): Promise<Record<string, string>> {
+    await this._refuseSandboxMetadataLink(sandbox)
     try {
       const raw = await sandbox.readText(this._artifactPath(FileStorage.METADATA_FILE))
       return JSON.parse(raw) as Record<string, string>
@@ -269,13 +301,33 @@ export class FileStorage implements Storage {
   }
 
   private async _saveMetadata(fs: typeof import('node:fs/promises')): Promise<void> {
-    const path = await import('node:path')
-    const metadataPath = path.join(this._artifactDir, FileStorage.METADATA_FILE)
-    await fs.writeFile(metadataPath, JSON.stringify(this._contentTypes), 'utf-8')
+    const metadataPath = await this._refuseMetadataLink(fs)
+    // Rename over the sidecar so a link swapped in after the check is replaced, not followed.
+    const tmpPath = `${metadataPath}.${globalThis.crypto.randomUUID()}.tmp`
+    try {
+      await fs.writeFile(tmpPath, JSON.stringify(this._contentTypes), { encoding: 'utf-8', flag: 'wx' })
+      await fs.rename(tmpPath, metadataPath)
+    } catch (error) {
+      await fs.rm(tmpPath, { force: true }).catch(() => {})
+      throw error
+    }
   }
 
   private async _saveSandboxMetadata(sandbox: Sandbox): Promise<void> {
+    await this._refuseSandboxMetadataLink(sandbox)
     await sandbox.writeText(this._artifactPath(FileStorage.METADATA_FILE), JSON.stringify(this._contentTypes))
+  }
+
+  private async _persistMetadata(filename: string, save: () => Promise<void>): Promise<void> {
+    const write = this._metadataWriteChain.then(save)
+    // Keep the chain usable after a failed write.
+    this._metadataWriteChain = write.catch(() => {})
+    try {
+      await write
+    } catch (error) {
+      delete this._contentTypes[filename]
+      throw error
+    }
   }
 
   private _knownFilename(candidate: string): string {
@@ -294,8 +346,7 @@ export class FileStorage implements Storage {
       const filePath = this._artifactPath(filename)
 
       this._contentTypes[filename] = contentType
-      this._metadataWriteChain = this._metadataWriteChain.then(() => this._saveSandboxMetadata(sandbox))
-      await this._metadataWriteChain
+      await this._persistMetadata(filename, () => this._saveSandboxMetadata(sandbox))
 
       await sandbox.writeFile(filePath, content)
 
@@ -312,8 +363,7 @@ export class FileStorage implements Storage {
     const filename = `${timestampMs}_${this._counter}_${sanitizedKey}${ext}`
 
     this._contentTypes[filename] = contentType
-    this._metadataWriteChain = this._metadataWriteChain.then(() => this._saveMetadata(fs))
-    await this._metadataWriteChain
+    await this._persistMetadata(filename, () => this._saveMetadata(fs))
 
     const filePath = path.join(this._artifactDir, filename)
     await fs.writeFile(filePath, content)

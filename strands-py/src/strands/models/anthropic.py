@@ -35,9 +35,9 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
-from ._cache_points import cache_control, section_ttl
+from ._cache_points import SectionTTLs, cache_control, check_section_ttls, section_ttls
 from ._defaults import resolve_config_metadata, resolve_max_tokens
-from ._model_info import ModelCapabilities, ModelInfo, lookup_model_info
+from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
     StructuredOutputMechanism,
     handle_rejected_mechanism,
@@ -45,14 +45,22 @@ from ._native_output import (
     unsupported_mechanisms,
 )
 from ._summarize import SummarizeResult
-from ._thinking_binding import THINKING_BINDING_BETA, is_thinking_binding_error, thinking_with_drop_block
+from ._thinking_binding import (
+    THINKING_BINDING_BETA,
+    StaleThinking,
+    _stale_thinking_lock,
+    is_thinking_binding_error,
+    record_stale_thinking,
+    replayed_thinking_keys,
+    thinking_with_drop_block,
+)
 from ._validation import (
     _has_location_source,
     _log_skipped_blocks,
     _warn_on_deprecated_cache_tools,
     validate_config_keys,
 )
-from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model, _messages_cache_ttl
+from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model
 
 if TYPE_CHECKING:
     # AsyncAnthropicBedrockMantle needs anthropic>=0.91, so these are imported for typing only.
@@ -164,6 +172,19 @@ _IMAGE_MEDIA_TYPES = {
     "webp": "image/webp",
 }
 
+# The media types this provider's formatter sends; it raises on any other media block.
+_SENDABLE_MIME_TYPES = (
+    "image/png",
+    "image/jpeg",
+    "image/gif",
+    "image/webp",
+    "application/pdf",
+    "text/csv",
+    "text/html",
+    "text/markdown",
+    "text/plain",
+)
+
 # Anthropic document sources accept only pdf (base64) and plain text; these formats are delivered as text.
 _TEXT_FILE_FORMATS = frozenset({"csv", "html", "md", "txt"})
 
@@ -236,6 +257,8 @@ class AnthropicModel(Model):
         "input is too long",
         "input length exceeds context window",
         "input and output tokens exceed your context limit",
+        "too much media",
+        "too many images and documents",
     }
 
     class AnthropicConfig(BaseModelConfig, total=False):
@@ -302,6 +325,7 @@ class AnthropicModel(Model):
 
         validate_config_keys(model_config, self.AnthropicConfig)
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
+        check_section_ttls(model_config)
         self.config = AnthropicModel.AnthropicConfig(**model_config)
         self._resolve_max_tokens(self.config)
 
@@ -311,7 +335,7 @@ class AnthropicModel(Model):
         logger.debug("config=<%s> | initializing", self.config)
 
         self.client: _AsyncClient = client if client is not None else anthropic.AsyncAnthropic(**(client_args or {}))
-        self._drop_stale_thinking_model_id: str | None = None
+        self._stale_thinking: StaleThinking = {}
 
     @override
     def update_config(self, **model_config: Unpack[AnthropicConfig]) -> None:  # type: ignore[override]
@@ -330,6 +354,7 @@ class AnthropicModel(Model):
             self._validate_anthropic_tools(model_config["anthropic_tools"])
 
         self._resolve_max_tokens(cast(AnthropicModel.AnthropicConfig, {**self.config, **model_config}))
+        check_section_ttls({**self.config, **model_config})
         _warn_on_deprecated_cache_tools(model_config, stacklevel=3)
         self.config.update(model_config)
 
@@ -338,15 +363,24 @@ class AnthropicModel(Model):
     def model_info(self) -> ModelInfo:
         """Everything the SDK knows about the configured model, with ``temporary_messages`` on for supported Claude.
 
-        ``temporary_messages`` follows the model id, not the client, so it is also on through the Bedrock and Vertex
-        clients. If those reject the turn-scoped system messages, set
+        ``accepted_mime_types`` keeps only the media types this provider sends. ``temporary_messages``
+        follows the model id, not the client, so it is also on through the Bedrock and Vertex clients. If those reject
+        the turn-scoped system messages, set
         ``model_info=ModelInfo(capabilities=ModelCapabilities(temporary_messages=False))``.
         See :attr:`strands.models.Model.model_info`.
         """
-        temporary_messages = lookup_model_info(self.config.get("model_id")).capabilities.temporary_messages
+        shared = lookup_model_info(self.config.get("model_id"))
+        capabilities = shared.capabilities
         return ModelInfo.merge(
             super().model_info,
-            ModelInfo(capabilities=ModelCapabilities(temporary_messages=temporary_messages)),
+            ModelInfo(
+                capabilities=ModelCapabilities(
+                    temporary_messages=capabilities.temporary_messages,
+                    accepted_mime_types=tuple(t for t in _SENDABLE_MIME_TYPES if _accepts_mime_type(shared, t)),
+                    # Claude signatures are bound to the vendor, so any Claude model or endpoint takes them back.
+                    reasoning_provider="anthropic",
+                )
+            ),
             self.get_config().get("model_info"),
         )
 
@@ -516,7 +550,7 @@ class AnthropicModel(Model):
         Returns:
             An Anthropic messages array.
         """
-        configured_ttl = _messages_cache_ttl(self.config.get("cache_config"))
+        configured_ttl = self._section_ttls().messages
         formatted_messages: list[tuple[dict[str, Any], Message]] = []
         dropped_unsigned_reasoning = False
         skipped: Counter[str] = Counter()
@@ -630,6 +664,13 @@ class AnthropicModel(Model):
         )
         return True
 
+    def _section_ttls(self) -> SectionTTLs:
+        """The TTL of each cache section, the deprecated ``cache_tools`` standing in for an unset ``tools_ttl``."""
+        cache_config = self.config.get("cache_config")
+        if cache_config is None:
+            return SectionTTLs(None, None, None)
+        return section_ttls(cache_config, self.config.get("cache_tools"))
+
     def _resolve_tools_cache(self) -> dict[str, Any] | None:
         """Return the Anthropic ``cache_control`` payload for tool definitions, if enabled.
 
@@ -646,7 +687,7 @@ class AnthropicModel(Model):
         if self._auto_caching_unsupported():
             return None
 
-        return cache_control(section_ttl(cache_config.tools_ttl, cache_config.ttl))
+        return cache_control(self._section_ttls().tools)
 
     def _resolve_deprecated_cache_tools(self) -> dict[str, Any] | None:
         """Resolve tool caching from the deprecated model-level ``cache_tools`` option.
@@ -660,8 +701,8 @@ class AnthropicModel(Model):
         ttl = cache_tools.ttl if isinstance(cache_tools, CacheToolsConfig) else None
         if not ttl:
             cache_config = self.config.get("cache_config")
-            if cache_config and cache_config.ttl and cache_config.strategy in ("auto", "anthropic"):
-                ttl = cache_config.ttl
+            if cache_config and cache_config.strategy in ("auto", "anthropic"):
+                ttl = self._section_ttls().tools
         return cache_control(ttl)
 
     def _manage_cache_points(self, messages: Messages) -> tuple[Messages, int | None]:
@@ -807,7 +848,9 @@ class AnthropicModel(Model):
             request = self._with_beta(request, COMPACTION_BETA)
         if any("clear_at" in message for message in request["messages"]):
             request = self._with_beta(request, TURN_SCOPED_SYSTEM_BETA)
-        if self._drop_stale_thinking_model_id == self.config["model_id"]:
+        if self._stale_thinking and not self._stale_thinking.keys().isdisjoint(
+            replayed_thinking_keys(self.config["model_id"], request["messages"])
+        ):
             request = self._request_with_drop_block(request) or request
         if isinstance(self.client, anthropic.AsyncAnthropicBedrock):
             request["extra_body"] = {
@@ -909,7 +952,7 @@ class AnthropicModel(Model):
             auto_inject = False
         else:
             system_prompt_ttl = cache_config.system_prompt_ttl
-            managed_ttl = section_ttl(system_prompt_ttl, cache_config.ttl)
+            managed_ttl = self._section_ttls().system_prompt
             auto_inject = system_prompt_ttl is not False
 
         if system_prompt_content is None:
@@ -1101,6 +1144,12 @@ class AnthropicModel(Model):
                                 "delta": {
                                     "reasoningContent": {
                                         "signature": delta["signature"],
+                                        # Bound to the vendor, so any Claude model takes it back.
+                                        "providerData": {
+                                            "provider": "anthropic",
+                                            "modelId": self.config["model_id"],
+                                            "data": {},
+                                        },
                                     },
                                 },
                             },
@@ -1285,6 +1334,7 @@ class AnthropicModel(Model):
         block_index_offset = 0
         continuations = 0
         retry_with_drop_block = False
+        new_stale_thinking: set[tuple[str, str | bytes]] = set()
         retry_with_next_mechanism = False
         try:
             while True:
@@ -1370,11 +1420,15 @@ class AnthropicModel(Model):
             if any(overflow_message in str(error).lower() for overflow_message in AnthropicModel.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(error)) from error
 
-            retry_with_drop_block = (
+            if (
                 continuations == 0
                 and is_thinking_binding_error(error)
                 and self._request_with_drop_block(request) is not None
-            )
+            ):
+                new_stale_thinking = (
+                    replayed_thinking_keys(self.config["model_id"], request["messages"]) - self._stale_thinking.keys()
+                )
+            retry_with_drop_block = bool(new_stale_thinking)
             # A mechanism is rejected on a turn's first request, before any chunk is yielded; continuations reuse an
             # accepted one. So the request can be resent with the next mechanism, the same order BedrockModel tries
             # in a loop.
@@ -1401,14 +1455,13 @@ class AnthropicModel(Model):
                 raise ContextWindowOverflowException(message) from error
             raise
 
-        previous_drop_stale_thinking_model_id = self._drop_stale_thinking_model_id
         if retry_with_drop_block:
-            # Stale blocks stay in history, so drop_block stays on for every later request to this model.
+            # Stale blocks stay in history, so drop_block stays on for every later request that replays them.
             logger.warning(
                 "model_id=<%s> | history edit invalidated replayed thinking blocks, retrying with drop_block",
                 self.config["model_id"],
             )
-            self._drop_stale_thinking_model_id = self.config["model_id"]
+            record_stale_thinking(self._stale_thinking, new_stale_thinking)
         if retry_with_drop_block or retry_with_next_mechanism:
             yielded = False
             try:
@@ -1426,7 +1479,9 @@ class AnthropicModel(Model):
             except Exception:
                 # A rejected retry must not leave drop_block on for later requests.
                 if not yielded:
-                    self._drop_stale_thinking_model_id = previous_drop_stale_thinking_model_id
+                    with _stale_thinking_lock:
+                        for stale_key in new_stale_thinking:
+                            self._stale_thinking.pop(stale_key, None)
                 raise
             return
 
