@@ -104,7 +104,7 @@ To reuse a client you built yourself, such as an `openai.AsyncOpenAI` pointed at
 </Tab>
 <Tab label="TypeScript">
 
-The `clientConfig` configures the underlying OpenAI client. For a complete list of available options, refer to the [OpenAI TypeScript SDK](https://github.com/openai/openai-node).
+The `clientConfig` configures the underlying OpenAI client. For a complete list of available options, refer to the [OpenAI TypeScript SDK](https://github.com/openai/openai-node). To reuse a client you built yourself, pass it as `client` instead; combining it with `apiKey` or `clientConfig` throws an error.
 </Tab>
 <Tab label="Rust">
 
@@ -497,6 +497,30 @@ heuristic: characters divided by four for text and by two for JSON.
 The provider uses the character-based heuristic: characters divided by four for
 text and by two for JSON. It does not call OpenAI's native token counting API.
 
+</Tab>
+</Tabs>
+
+### Image detail
+
+<Tabs>
+<Tab label="Python">
+
+Set `detail` (`low`, `high`, or `auto`) on an image block to choose the resolution the
+model processes the image at. When `detail` is not set, the provider sends no detail and
+OpenAI uses its default. See [Image detail](./openai#image-detail) for an example.
+</Tab>
+<Tab label="TypeScript">
+
+Set `detail` (`low`, `high`, or `auto`) on an `ImageBlock` to choose the resolution the
+model processes the image at. When `detail` is not set, the provider sends no detail and
+OpenAI uses its default. See [Image detail](./openai#image-detail) for an example.
+</Tab>
+<Tab label="Rust">
+
+Set `detail` (`ImageDetail::Low`, `High`, or `Auto`) on an image block with
+`ImageBlock::with_detail` to choose the resolution the model processes the image at. When
+`detail` is not set, the provider sends no detail and OpenAI uses its default. See
+[Image detail](./openai#image-detail) for an example.
 </Tab>
 </Tabs>
 

@@ -43,10 +43,10 @@ describe('run', () => {
     })
     // python-wasm is out of scope; v1.41.0 is the first in-scope release (no prior
     // tag -- no entries) but still gets a file; v1.42.0 gets the derived entry.
-    expect(written['site/src/content/changelog/sdk/python-v1.42.0.md']).toBeTruthy()
-    expect(written['site/src/content/changelog/sdk/python-v1.42.0.md']).toMatch(/title: "a"/)
+    expect(written['changelog/sdk/python-v1.42.0.md']).toBeTruthy()
+    expect(written['changelog/sdk/python-v1.42.0.md']).toMatch(/title: "a"/)
     // enrichment landed: area-model label -> areas: [model]
-    expect(written['site/src/content/changelog/sdk/python-v1.42.0.md']).toMatch(/areas: \[model\]/)
+    expect(written['changelog/sdk/python-v1.42.0.md']).toMatch(/areas: \[model\]/)
     expect(Object.keys(written).some((p) => p.includes('wasm'))).toBe(false)
   })
 
@@ -82,7 +82,7 @@ describe('run', () => {
         written[p] = c
       },
     })
-    expect(Object.keys(written)).toEqual(['site/src/content/changelog/sdk/python-v1.42.0.md'])
+    expect(Object.keys(written)).toEqual(['changelog/sdk/python-v1.42.0.md'])
   })
 
   it('syncs a shared Shell release with Shell PR links and clears the missing-release check', async () => {
@@ -105,7 +105,7 @@ describe('run', () => {
     })
     const written: Record<string, string> = {}
     const check = () => findMissing({ repo, client, exists: async (p) => p in written })
-    const path = 'site/src/content/changelog/shell/v0.6.0.md'
+    const path = 'changelog/shell/v0.6.0.md'
     expect(await check()).toEqual([{ tag: 'v0.6.0', path }])
 
     await run({
@@ -193,7 +193,7 @@ entries:
         written[p] = c
       },
     })
-    expect(written['site/src/content/changelog/sdk/typescript-v1.7.0-rc.0.md']).toBeTruthy()
+    expect(written['changelog/sdk/typescript-v1.7.0-rc.0.md']).toBeTruthy()
   })
 
   it('drops a flagged prerelease whose tag is not a recognized version', async () => {
@@ -269,7 +269,7 @@ entries:
       },
     })
     // only the published one is written
-    expect(res.written).toEqual(['site/src/content/changelog/evals/v0.9.0.md'])
+    expect(res.written).toEqual(['changelog/evals/v0.9.0.md'])
   })
 
   it('surfaces a truncated-compare warning', async () => {
@@ -308,6 +308,6 @@ describe('findMissing', () => {
       exists: async (p) => p.endsWith('python-v1.41.0.md'),
     })
     // python-wasm is out of scope and the unpublished draft is skipped.
-    expect(missing).toEqual([{ tag: 'python/v1.42.0', path: 'site/src/content/changelog/sdk/python-v1.42.0.md' }])
+    expect(missing).toEqual([{ tag: 'python/v1.42.0', path: 'changelog/sdk/python-v1.42.0.md' }])
   })
 })

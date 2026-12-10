@@ -193,11 +193,19 @@ export interface Storage<ListQuery = string, SearchQuery = string> {
 export function namespace(storage: Storage, prefix: string): Storage {
   const normalized = normalizePrefix(prefix)
   const p = normalized ? `${normalized}/` : ''
+  // A key with no segments would address the namespace itself, outside the view.
+  const fullKey = (key: string): string => {
+    if (!key.replace(/\//g, '')) throw new StorageError('Storage key must not be empty')
+    return `${p}${key}`
+  }
   const view: Storage & { [NAMESPACED]: true } = {
-    write: (key, data) => storage.write(`${p}${key}`, data),
-    read: (key) => storage.read(`${p}${key}`),
-    delete: (key) => storage.delete(`${p}${key}`),
-    list: (query) => storage.list(`${p}${query}`).then((keys) => keys.map((key) => key.slice(p.length))),
+    write: async (key, data) => storage.write(fullKey(key), data),
+    read: async (key) => storage.read(fullKey(key)),
+    delete: async (key) => storage.delete(fullKey(key)),
+    list: async (query) => {
+      const keys = await storage.list(`${p}${query}`)
+      return keys.map((key) => key.slice(p.length))
+    },
     namespace: (sub) => namespace(storage, `${p}${sub}`),
     [NAMESPACED]: true,
   }

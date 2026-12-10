@@ -121,9 +121,16 @@ export abstract class BaseOffloadStrategy implements OffloadStrategy {
     if (context.archive) this._archive = context.archive
     if (!this._conditions.reached(context)) return false
     if (this._target !== '*') return this._applyPerBlock(context)
-    const acted = await this._applyPerMessage(context)
-    if (acted) repairAlternation(context.messages)
-    return acted
+    const before = [...context.messages]
+    try {
+      return await this._applyPerMessage(context)
+    } finally {
+      // Repair alternation even if an error interrupts a multi-run pass after an earlier run was spliced out.
+      const changed =
+        context.messages.length !== before.length ||
+        context.messages.some((message, index) => message !== before[index])
+      if (changed) repairAlternation(context.messages)
+    }
   }
 
   /**
@@ -193,6 +200,8 @@ export abstract class BaseOffloadStrategy implements OffloadStrategy {
       return false
     // Injected text is written after its message was archived, so a ref to it would point at nothing.
     if (block instanceof InjectedBlock) return false
+    // An empty result archives nothing, so a placeholder for it would carry a reference to nothing.
+    if (block instanceof ToolResultBlock && block.content.length === 0) return false
     if (block instanceof ToolResultBlock && this._isProtectedResult(block, toolNameMap)) return false
     return this._matcher.matchesBlock(block, message, toolNameMap)
   }
@@ -225,8 +234,9 @@ export abstract class BaseOffloadStrategy implements OffloadStrategy {
       if (!this._isOffloadable(block, message, toolNameMap)) continue
 
       const measured = await agent.model.countTokens([new Message({ role: message.role, content: [block] })])
-      // The token heuristic counts media as 0, so unmeasured media is never treated as within the threshold.
-      if (threshold !== undefined && measured <= threshold && !(measured === 0 && holdsMedia(block))) continue
+      // Only deferred strategies exempt unmeasured media from the size threshold.
+      const exemptFromThreshold = measured === 0 && !this._runsEagerly && holdsMedia(block)
+      if (threshold !== undefined && measured <= threshold && !exemptFromThreshold) continue
 
       const archiveRef = this._archive ? await this._archive.ensureArchived(block, message, blockIndex) : undefined
       const toolName = block instanceof ToolResultBlock ? toolNameMap.get(block.toolUseId) : undefined

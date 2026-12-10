@@ -128,6 +128,12 @@ const sectionLabel = items.some(({ kind }) => kind === 'video') ? 'Watch and rea
     list-style: none;
   }
 
+  .product-content__grid > li:only-child:has(> [data-content-kind='article']) {
+    grid-column: 1 / -1;
+    justify-self: center;
+    width: min(100%, 400px);
+  }
+
   .product-content__grid > li,
   .product-content__card,
   .product-content__card > a {

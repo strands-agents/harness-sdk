@@ -1,5 +1,5 @@
-import { mkdir, realpath } from 'node:fs/promises'
-import { join, sep } from 'node:path'
+import { mkdir, realpath, symlink } from 'node:fs/promises'
+import { join, parse, sep } from 'node:path'
 import { describe, expect, it } from 'vitest'
 
 import { permissionRuleDecision, permissionScopes } from '../../src/agent/permission-rules.js'
@@ -88,6 +88,9 @@ describe('permission rule decisions', () => {
       expect(decide('shell', { command }, ['shell'], ['shell(rm *)']), command).toBe('deny')
     }
     expect(decide('shell', { command: 'rm "-rf" x' }, ['shell'], ['shell("rm" -rf x)'])).toBe('deny')
+    for (const command of ['( rm -rf x )', '(rm -rf x) >out', '(cd build && rm -rf x)', 'rm -rf x 2> /dev/null']) {
+      expect(decide('shell', { command }, ['shell'], ['shell(rm -rf x)']), command).toBe('deny')
+    }
     expect(decide('shell', { command: 'FOO=1 ls' }, ['shell'], ['shell(rm *)'])).toBe('allow')
   })
 
@@ -139,6 +142,55 @@ describe('permission rule decisions', () => {
     expect(decide('web_fetch', { url: 'https://docs.example.com.evil.io/' }, ['web_fetch(docs.example.com/*)'])).toBe(
       undefined
     )
+  })
+
+  it('matches an exact URL rule against any spelling of the same URL', () => {
+    const rule = 'web_fetch(https://example.com/a)'
+    for (const url of ['https://EXAMPLE.com/a', 'https://example.com:443/a', 'https://example.com/a#section']) {
+      expect(decide('web_fetch', { url }, [], [rule])).toBe('deny')
+      expect(decide('web_fetch', { url }, [rule])).toBe('allow')
+    }
+    for (const url of [
+      'https://example.com/a?',
+      'https://example.com/a?x=1',
+      'https://u@example.com/a',
+      'http://example.com/a',
+    ]) {
+      expect(decide('web_fetch', { url }, [], [rule])).toBe('deny')
+      expect(decide('web_fetch', { url }, [rule])).toBeUndefined()
+    }
+    expect(decide('web_fetch', { url: 'https://example.com/a/b' }, [], [rule])).toBeUndefined()
+    expect(decide('web_fetch', { url: 'https://example.com/a/b' }, [rule])).toBeUndefined()
+    expect(decide('web_fetch', { url: 'https://example.com/a' }, ['web_fetch(https://[bad)'])).toBeUndefined()
+    expect(decide('web_fetch', { url: 'https://example.com/a' }, [], ['web_fetch(https://example.com/a?x=1)'])).toBe(
+      'deny'
+    )
+    expect(
+      decide('web_fetch', { url: 'https://example.com/a' }, ['web_fetch(https://example.com/a?x=1)'])
+    ).toBeUndefined()
+  })
+
+  it('resolves relative path patterns, and follows symlinks only for deny', async () => {
+    const workspace = await temporaryWorkspace()
+    const outside = await realpath(await temporaryDirectory('strands-permission-outside-'))
+    await symlink(join(workspace, 'src'), join(workspace, 'alias'), 'dir')
+    await symlink(outside, join(workspace, 'out'), 'dir')
+    const write = (patterns: string[]) => patterns.map((pattern) => `write(${pattern})`)
+    const decideWrite = (path: string, allow: string[], deny: string[] = []) =>
+      permissionRuleDecision('write', { path }, { allow: write(allow), deny: write(deny) }, workspace)
+    const file = join(workspace, 'src', 'a.ts')
+    expect(decideWrite(file, [join('src', '*')])).toBe('allow')
+    expect(decideWrite(file, [], [join('src', 'a.ts')])).toBe('deny')
+    expect(decideWrite(join(workspace, 'src-other', 'a.ts'), [join('src', '*')])).toBeUndefined()
+    expect(decideWrite(file, [], [join(workspace, 'alias', '*')])).toBe('deny')
+    expect(decideWrite(file, [], [join('alias', 'a.ts')])).toBe('deny')
+    expect(decideWrite(join(workspace, 'out', 'x.txt'), [join('out', '*')])).toBeUndefined()
+    expect(decideWrite(join(outside, 'x.txt'), [], [`${parse(outside).root}*`])).toBe('deny')
+    expect(decideWrite(join(workspace, 'src'), [], [join('src', '*')])).toBe('deny')
+    if (process.platform !== 'win32') {
+      await symlink(outside, join(workspace, 'src', '*'), 'dir')
+      expect(decideWrite(file, [], [join('src', '*')])).toBe('deny')
+    }
   })
 
   it('treats a bare tool name as every call of that tool', () => {
