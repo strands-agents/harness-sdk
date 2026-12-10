@@ -654,8 +654,8 @@ mod blocks {
         AudioBlock, AudioFormat, AudioSource, Citation, CitationGeneratedContent, CitationSourceContent,
         CitationsBlock, DocumentBlock, DocumentCharLocation, DocumentChunkLocation, DocumentFormat,
         DocumentPageLocation, DocumentSource, GuardContentImage, GuardContentText, GuardImageFormat, GuardQualifier,
-        ImageBlock, ImageFormat, ImageSource, S3Location, SearchResultLocation, ToolResultBlock, ToolResultContent,
-        ToolResultStatus, VideoBlock, VideoFormat, VideoSource, WebLocation,
+        ImageBlock, ImageDetail, ImageFormat, ImageSource, S3Location, SearchResultLocation, ToolResultBlock,
+        ToolResultContent, ToolResultStatus, VideoBlock, VideoFormat, VideoSource, WebLocation,
     };
 
     async fn messages_json(config: BedrockModelConfig, messages: Vec<Message>) -> JsonValue {
@@ -783,6 +783,15 @@ mod blocks {
         let block = ContentBlock::Image(ImageBlock::new(ImageFormat::Png, ImageSource::Bytes(vec![1, 2, 3])));
         assert_eq!(
             single_block(block).await,
+            json!({"image": {"format": "png", "source": {"bytes": "AQID"}}})
+        );
+    }
+
+    #[tokio::test]
+    async fn does_not_send_image_detail_to_bedrock() {
+        let image = ImageBlock::new(ImageFormat::Png, ImageSource::Bytes(vec![1, 2, 3])).with_detail(ImageDetail::Low);
+        assert_eq!(
+            single_block(ContentBlock::Image(image)).await,
             json!({"image": {"format": "png", "source": {"bytes": "AQID"}}})
         );
     }

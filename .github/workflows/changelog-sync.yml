@@ -182,3 +182,166 @@ jobs:
             Add a curated `highlights:` block to any release file before merging if
             desired. Later syncs keep edits made on this branch.
           delete-branch: true
+
+  # Publishes the same release files to the data/changelog branch, pushed
+  # directly with GITHUB_TOKEN instead of through a PR, so the changelog can be
+  # read without waiting on a merge to main. Nothing builds from the branch yet;
+  # see CHANGELOG-SYNC.md. Runs alongside `sync` and has the same triggers.
+  # Generating runs npm dependency code, so it gets a read-only token; only
+  # push-data, which installs nothing, can write.
+  generate-data:
+    if: >
+      github.repository == 'strands-agents/harness-sdk' &&
+      (github.event_name != 'release' ||
+      startsWith(github.event.release.tag_name, 'python/v') ||
+      startsWith(github.event.release.tag_name, 'typescript/v') ||
+      startsWith(github.event.release.tag_name, 'rust/v') ||
+      startsWith(github.event.release.tag_name, 'harness-python/v') ||
+      startsWith(github.event.release.tag_name, 'harness-typescript/v') ||
+      startsWith(github.event.release.tag_name, 'harness-rust/v') ||
+      startsWith(github.event.release.tag_name, 'harness-cli/v') ||
+      startsWith(github.event.release.tag_name, 'v'))
+    runs-on: strands-agents_ubuntu-latest_4-core
+    # Runs are serialized per job. A queued job that GitHub replaces with a
+    # newer one loses nothing: each run generates everything the branch is
+    # still missing. The artifact holds only the files this run wrote, so an
+    # overlapping run can't restore older copies of files another run pushed.
+    outputs:
+      count: ${{ steps.stage.outputs.count }}
+    concurrency:
+      group: changelog-data-generate
+      cancel-in-progress: false
+    permissions:
+      contents: read
+    env:
+      DATA_BRANCH: data/changelog
+      CHANGELOG_DATA_DIR: ${{ github.workspace }}/changelog-data
+    steps:
+      - uses: actions/checkout@v7
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: .node-version
+      - run: npm ci --prefix site
+
+      - name: Check out the data branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.DATA_BRANCH }}
+          path: changelog-data
+          persist-credentials: false
+
+      - name: Generate missing harness-sdk changelog files
+        working-directory: site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_REPO: strands-agents/harness-sdk
+          MODE: backfill
+          SKIP_EXISTING: 'true'
+        run: npm run changelog:sync
+
+      - name: Re-sync the requested tag
+        if: inputs.tag != ''
+        working-directory: site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_REPO: strands-agents/harness-sdk
+          MODE: single
+          TAG: ${{ inputs.tag }}
+        run: npm run changelog:sync
+
+      - name: Generate missing evals changelog files
+        if: success() || failure()
+        working-directory: site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_REPO: strands-agents/evals
+          MODE: backfill
+          SKIP_EXISTING: 'true'
+        run: npm run changelog:sync
+
+      - name: Generate missing box changelog files
+        if: success() || failure()
+        working-directory: site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_REPO: strands-agents/box
+          MODE: backfill
+          SKIP_EXISTING: 'true'
+        run: npm run changelog:sync
+
+      - name: Generate missing shell changelog files
+        if: success() || failure()
+        working-directory: site
+        env:
+          GITHUB_TOKEN: ${{ github.token }}
+          SOURCE_REPO: strands-agents/shell
+          MODE: backfill
+          SKIP_EXISTING: 'true'
+        run: npm run changelog:sync
+
+      # Hand over what was generated even if one source failed, so the others
+      # aren't held back; the failed step still fails the run.
+      - name: Stage the files this run wrote
+        id: stage
+        if: success() || failure()
+        working-directory: changelog-data
+        run: |
+          staged="$RUNNER_TEMP/changelog-staged"
+          mkdir -p "$staged"
+          git add -A changelog
+          git diff --cached --name-only --diff-filter=AM --relative=changelog -- changelog > "$RUNNER_TEMP/changed.txt"
+          (cd changelog && xargs -r -d '\n' cp --parents -t "$staged" < "$RUNNER_TEMP/changed.txt")
+          echo "count=$(wc -l < "$RUNNER_TEMP/changed.txt")" >> "$GITHUB_OUTPUT"
+
+      - name: Upload release files
+        if: (success() || failure()) && steps.stage.outputs.count != '0'
+        uses: actions/upload-artifact@v7.0.2
+        with:
+          name: changelog-data
+          path: ${{ runner.temp }}/changelog-staged
+          if-no-files-found: error
+          overwrite: true
+
+  push-data:
+    needs: generate-data
+    # Skipped when generate-data wrote nothing, the common case on the schedule.
+    if: ${{ !cancelled() && needs.generate-data.outputs.count != '' && needs.generate-data.outputs.count != '0' }}
+    runs-on: strands-agents_ubuntu-latest_4-core
+    concurrency:
+      group: changelog-data-push
+      cancel-in-progress: false
+    # Pushes only to data/changelog, which the "data/** — bot commits only"
+    # ruleset limits to github-actions[bot] commits.
+    permissions:
+      contents: write
+    env:
+      DATA_BRANCH: data/changelog
+    steps:
+      - name: Check out the data branch
+        uses: actions/checkout@v7
+        with:
+          ref: ${{ env.DATA_BRANCH }}
+
+      - name: Download release files
+        uses: actions/download-artifact@v8.0.2
+        with:
+          name: changelog-data
+          path: changelog
+
+      - name: Push new release files
+        run: |
+          git add -A changelog
+          if git diff --cached --quiet; then
+            echo "No new release files."
+            exit 0
+          fi
+          {
+            echo "### Release files pushed to \`$DATA_BRANCH\`"
+            git diff --cached --name-only | sed 's/^/- `/; s/$/`/'
+          } >> "$GITHUB_STEP_SUMMARY"
+          git config user.name github-actions[bot]
+          git config user.email 41898282+github-actions[bot]@users.noreply.github.com
+          git commit -q -m "changelog: sync release notes" -m "$(git diff --cached --name-only)"
+          git push origin "HEAD:refs/heads/$DATA_BRANCH"

@@ -9,8 +9,10 @@ import sdkSetupPlugin from './src/plugins/vite-plugin-sdk-setup.ts'
 import remarkReadingTime from './src/plugins/remark-reading-time.ts'
 import watchNavigationPlugin from './src/plugins/vite-plugin-watch-navigation.ts'
 import legacyRedirectPages from './src/plugins/legacy-redirect-pages.ts'
+import previewIndexing from './src/plugins/preview-indexing.ts'
 import legacyRoutes from './src/config/legacy-routes.json'
 import { CODE_THEMES } from './src/config/code-themes.ts'
+import { isPrPreviewBase, PRODUCTION_ORIGIN } from './src/config/deployment.ts'
 import { DOGWOOD_GRAMMAR } from './src/config/dogwood-grammar.ts'
 
 import { loadSidebarFromConfig } from "./src/sidebar.ts"
@@ -29,8 +31,7 @@ const sidebar = loadSidebarFromConfig(
 )
 
 const base = process.env.ASTRO_BASE_PATH || '/'
-// Absolute URLs (canonical, og:image) use this origin, so a preview build points them at its own host.
-const site = (process.env.SITE_DOMAIN || 'https://strandsagents.com').replace(/\/$/, '')
+const site = (process.env.SITE_DOMAIN || PRODUCTION_ORIGIN).replace(/\/$/, '')
 
 // Register published legacy URLs as static routes, then replace internal
 // redirect stubs with the target page HTML after the build.
@@ -81,8 +82,8 @@ export default defineConfig({
         { tag: 'meta', attrs: { property: 'og:image:height', content: '630' } },
         { tag: 'meta', attrs: { property: 'og:image:alt', content: 'Strands Agents — the open source toolkit for production agents' } },
         { tag: 'meta', attrs: { name: 'twitter:image', content: `${site}/og-image.png` } },
-        // Keep preview hosts out of search, since their canonical URLs point at themselves.
-        ...(site === 'https://strandsagents.com'
+        // Keep non-production hosts out of search.
+        ...(site === PRODUCTION_ORIGIN
           ? []
           : [{ tag: 'meta', attrs: { name: 'robots', content: 'noindex, nofollow' } }]),
       ],
@@ -163,5 +164,7 @@ export default defineConfig({
       }
     }),
     legacyRedirectPages(redirects, base),
+    // Include the final legacy redirects and raw HTML copied from public/.
+    ...(isPrPreviewBase(base) ? [previewIndexing(base, site)] : []),
   ],
 })

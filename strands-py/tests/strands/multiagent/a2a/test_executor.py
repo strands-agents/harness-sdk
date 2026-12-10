@@ -1,6 +1,7 @@
 """Tests for the StrandsA2AExecutor class."""
 
 import base64
+import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock, patch
 
@@ -49,10 +50,100 @@ def test_classify_file_type():
     assert executor._get_file_type_from_mime_type("application/pdf") == "document"
     assert executor._get_file_type_from_mime_type("application/json") == "document"
 
+    # Test audio types
+    assert executor._get_file_type_from_mime_type("audio/mp3") == "audio"
+    assert executor._get_file_type_from_mime_type("audio/mpeg") == "audio"
+
     # Test unknown/edge cases
-    assert executor._get_file_type_from_mime_type("audio/mp3") == "unknown"
+    assert executor._get_file_type_from_mime_type("audio/aiff") == "unknown"
     assert executor._get_file_type_from_mime_type(None) == "unknown"
     assert executor._get_file_type_from_mime_type("") == "unknown"
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "audio_format"),
+    [
+        ("audio/mpeg", "mp3"),
+        ("audio/mp3", "mp3"),
+        ("audio/opus", "opus"),
+        ("audio/wav", "wav"),
+        ("audio/x-wav", "wav"),
+        ("audio/wave", "wav"),
+        ("audio/vnd.wave", "wav"),
+        ("audio/aac", "aac"),
+        ("audio/flac", "flac"),
+        ("audio/x-flac", "flac"),
+        ("audio/mp4", "mp4"),
+        ("audio/m4a", "m4a"),
+        ("audio/x-m4a", "m4a"),
+        ("audio/ogg", "ogg"),
+        ("audio/x-matroska", "mkv"),
+        ("audio/x-aac", "x-aac"),
+        ("audio/pcm", "pcm"),
+        ("audio/webm", "webm"),
+        ("Audio/WAV", "wav"),
+    ],
+)
+def test_get_file_format_from_audio_mime_type(mime_type, audio_format):
+    executor = StrandsA2AExecutor(MagicMock())
+    assert executor._get_file_type_from_mime_type(mime_type) == "audio"
+    assert executor._get_file_format_from_mime_type(mime_type, "audio") == audio_format
+
+
+def _file_part(mime_type: str) -> MagicMock:
+    file_obj = MagicMock()
+    file_obj.name = "file"
+    file_obj.mime_type = mime_type
+    file_obj.bytes = base64.b64encode(b"fake-data").decode("utf-8")
+    file_obj.uri = None
+    part = MagicMock(spec=FilePart)
+    part.file = file_obj
+    part_mock = MagicMock()
+    part_mock.root = part
+    return part_mock
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "audio_format"),
+    [
+        ("audio/mpeg", "mp3"),
+        ("audio/wav", "wav"),
+        ("audio/x-wav", "wav"),
+        ("audio/wave", "wav"),
+        ("audio/x-m4a", "m4a"),
+    ],
+)
+def test_convert_audio_file_part_to_audio_content(mime_type, audio_format):
+    executor = StrandsA2AExecutor(MagicMock())
+
+    [block] = executor._convert_a2a_parts_to_content_blocks([_file_part(mime_type)])
+
+    assert block == {"audio": {"format": audio_format, "source": {"bytes": b"fake-data"}}}
+
+
+@pytest.mark.parametrize(
+    ("mime_type", "block_type", "file_format"),
+    [
+        ("text/plain; charset=utf-8", "document", "txt"),
+        ("application/pdf; name=x", "document", "pdf"),
+        ("audio/mpeg; charset=binary", "audio", "mp3"),
+    ],
+)
+def test_convert_file_part_ignores_mime_parameters(mime_type, block_type, file_format):
+    executor = StrandsA2AExecutor(MagicMock())
+
+    [block] = executor._convert_a2a_parts_to_content_blocks([_file_part(mime_type)])
+
+    assert block[block_type]["format"] == file_format
+
+
+def test_convert_unsupported_audio_file_part_to_document():
+    executor = StrandsA2AExecutor(MagicMock())
+
+    [block] = executor._convert_a2a_parts_to_content_blocks([_file_part("audio/aiff")])
+
+    assert "document" in block
+    assert "audio" not in block
 
 
 def test_get_file_format_from_mime_type():
@@ -2639,7 +2730,7 @@ async def test_interrupt_advertises_ids_in_data_part(mock_strands_agent, mock_re
         mock_strands_agent,
         mock_request_context,
         mock_event_queue,
-        [Interrupt(id="v1:tool_call:tu-1:abc", name="approve_campaign", reason={"name": "spring"})],
+        [Interrupt(id="v1:tool_call:tu-1:abc", name="approve_campaign", reason={"name": "spring", "limit": 1.5})],
     )
 
     data_parts = [p.root.data for p in _input_required_message(mock_event_queue).parts if isinstance(p.root, DataPart)]
@@ -2647,7 +2738,11 @@ async def test_interrupt_advertises_ids_in_data_part(mock_strands_agent, mock_re
     exp_data = [
         {
             "interrupts": [
-                {"interruptId": "v1:tool_call:tu-1:abc", "name": "approve_campaign", "reason": {"name": "spring"}}
+                {
+                    "interruptId": "v1:tool_call:tu-1:abc",
+                    "name": "approve_campaign",
+                    "reason": {"name": "spring", "limit": 1.5},
+                }
             ]
         }
     ]
@@ -2694,16 +2789,30 @@ async def test_interrupt_advertises_every_pending_id(mock_strands_agent, mock_re
     assert tru_ids == exp_ids
 
 
-@pytest.mark.asyncio
-async def test_interrupt_reason_that_is_not_json_falls_back_to_text(
-    mock_strands_agent, mock_request_context, mock_event_queue
-):
-    """A reason the transport cannot encode degrades to its string form rather than failing late."""
-    from strands.interrupt import Interrupt
+class _UnserializableReason:
+    """A reason no JSON encoder accepts."""
 
-    class Unserializable:
-        def __str__(self):
-            return "<custom reason>"
+    def __str__(self):
+        return "<custom reason>"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("reason", "exp_reason"),
+    [
+        (_UnserializableReason(), "<custom reason>"),
+        # pydantic serializes a non-finite float to null, so the reason would vanish with no error.
+        (float("nan"), "nan"),
+        (float("inf"), "inf"),
+        # Only the non-finite scalar degrades; a structured reason keeps its shape.
+        ({"limit": float("inf"), "note": "cap"}, {"limit": float("inf"), "note": "cap"}),
+    ],
+)
+async def test_interrupt_reason_that_is_not_json_falls_back_to_text(
+    reason, exp_reason, mock_strands_agent, mock_request_context, mock_event_queue
+):
+    """A reason the wire would drop or reject degrades to its string form rather than vanishing."""
+    from strands.interrupt import Interrupt
 
     executor = StrandsA2AExecutor(mock_strands_agent)
     await _run_until_interrupt(
@@ -2711,12 +2820,32 @@ async def test_interrupt_reason_that_is_not_json_falls_back_to_text(
         mock_strands_agent,
         mock_request_context,
         mock_event_queue,
-        [Interrupt(id="int-1", name="approval", reason=Unserializable())],
+        [Interrupt(id="int-1", name="approval", reason=reason)],
     )
 
     data_parts = [p.root.data for p in _input_required_message(mock_event_queue).parts if isinstance(p.root, DataPart)]
     tru_reason = data_parts[0]["interrupts"][0]["reason"]
-    exp_reason = "<custom reason>"
+    assert tru_reason == exp_reason
+
+
+@pytest.mark.asyncio
+async def test_interrupt_reason_survives_wire_serialization(mock_strands_agent, mock_request_context, mock_event_queue):
+    """The reason a client actually receives is the degraded text, not a silent null."""
+    from strands.interrupt import Interrupt
+
+    executor = StrandsA2AExecutor(mock_strands_agent)
+    await _run_until_interrupt(
+        executor,
+        mock_strands_agent,
+        mock_request_context,
+        mock_event_queue,
+        [Interrupt(id="int-1", name="approval", reason=float("nan"))],
+    )
+
+    wire = json.loads(_input_required_message(mock_event_queue).model_dump_json(exclude_none=True))
+    data_parts = [part for part in wire["parts"] if part["kind"] == "data"]
+    tru_reason = data_parts[0]["data"]["interrupts"][0]["reason"]
+    exp_reason = "nan"
     assert tru_reason == exp_reason
 
 

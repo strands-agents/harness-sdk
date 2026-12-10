@@ -139,7 +139,7 @@ The `client_args` configure the underlying OpenAI client. For a complete list of
 </Tab>
 <Tab label="TypeScript">
 
-The `clientConfig` configures the underlying OpenAI client. For a complete list of available options, please refer to the [OpenAI TypeScript documentation](https://github.com/openai/openai-node).
+The `clientConfig` configures the underlying OpenAI client. For a complete list of available options, please refer to the [OpenAI TypeScript documentation](https://github.com/openai/openai-node). To reuse a client you built yourself, pass it as `client` instead; combining it with `apiKey` or `clientConfig` throws an error.
 </Tab>
 <Tab label="Rust">
 
@@ -346,7 +346,7 @@ For schema patterns, error handling, and per-invocation overrides, see [Structur
 
 OpenAI vision models process an image at the resolution its `detail` level sets: `low`,
 `high`, or `auto`. Set `detail` on an image block to trade image fidelity for fewer input
-tokens. When `detail` is not set, `OpenAIModel` sends `auto`.
+tokens. When `detail` is not set, OpenAI processes the image at `auto`.
 
 <Tabs>
 <Tab label="Python">
@@ -379,14 +379,24 @@ response = agent([
 <Tab label="TypeScript">
 
 ```typescript
-// Not supported in TypeScript
+--8<-- "user-guide/sdk/model-providers/openai_imports.ts:image_detail_imports"
+
+--8<-- "user-guide/sdk/model-providers/openai.ts:image_detail"
 ```
+
+When `detail` is not set, the TypeScript SDK sends no `detail` and OpenAI uses its default,
+`auto`. `OpenAIModel` sends `detail` with both `api: 'chat'` and `api: 'responses'`, including
+for images in tool results. Other providers ignore it.
 </Tab>
 <Tab label="Rust">
 
 ```rust
-// Not supported in Rust
+--8<-- "user-guide/sdk/model-providers/openai.rs:image_detail"
 ```
+
+When `detail` is not set, `OpenAIModel` sends no detail and OpenAI uses its default (`auto`).
+`OpenAIModel` sends `detail` with both the Chat Completions and the Responses API; other
+providers ignore it.
 </Tab>
 </Tabs>
 

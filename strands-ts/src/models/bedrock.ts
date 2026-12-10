@@ -54,24 +54,39 @@ import { FetchHttpHandler, type FetchHttpHandlerOptions } from '@smithy/fetch-ht
 import {
   type BaseModelConfig,
   type CacheConfig,
+  type CacheSection,
   type CacheTTL,
   type CountTokensOptions,
   Model,
   type StreamOptions,
-  resolveCacheSection,
+  resolveCacheSections,
   resolveConfigMetadata,
   resolveMaxTokens,
   type ResolvedCacheSection,
 } from '../models/model.js'
 import { SERVER_SIDE_SUMMARY_OFF, ModelInfo, acceptsMimeType } from './model-info.js'
 import { bedrockCacheModelInfo, bedrockLimitsCachePoints, bedrockTakesGptCachePoints } from './bedrock-cache.js'
-import { THINKING_BINDING_BETA, isThinkingBindingError, thinkingWithDropBlock } from './thinking-binding.js'
+import {
+  THINKING_BINDING_BETA,
+  isThinkingBindingError,
+  recordStaleThinking,
+  replayedThinkingKeys,
+  thinkingWithDropBlock,
+} from './thinking-binding.js'
 import type { ContentBlock, Message, ReasoningBlock, StopReason, ToolUseBlock } from '../types/messages.js'
 import type { AudioSource, ImageSource, VideoSource, DocumentBlock, DocumentSource } from '../types/media.js'
 import type { CitationsDelta, ModelStreamEvent, ReasoningContentDelta, Usage } from '../models/streaming.js'
 import type { Citation, CitationLocation, CitationsBlockData } from '../types/citations.js'
 import type { JSONSchema, JSONValue } from '../types/json.js'
-import { ContextWindowOverflowError, ModelThrottledError, ProviderTokenCountError, normalizeError } from '../errors.js'
+import {
+  ContextWindowOverflowError,
+  ModelError,
+  ModelNetworkError,
+  ModelThrottledError,
+  ProviderTokenCountError,
+  isFetchNetworkError,
+  normalizeError,
+} from '../errors.js'
 import { ensureDefined } from '../types/validation.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
@@ -103,6 +118,12 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
  * @see https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_ToolResultBlock.html
  */
 const MODELS_INCLUDE_STATUS = ['amazon.nova', 'anthropic.claude']
+
+/**
+ * Models that hallucinate when a tool result contains `json` content blocks; their JSON is sent as text instead.
+ * @see https://github.com/strands-agents/harness-sdk/issues/1095
+ */
+const MODELS_CONVERT_JSON_TO_TEXT = ['amazon.nova']
 
 /**
  * Models that reject any reasoning text block replayed in history
@@ -141,6 +162,40 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
 ]
 
 /**
+ * AWS SDK error names that indicate Bedrock throttling.
+ */
+const BEDROCK_THROTTLING_ERROR_NAMES = new Set([
+  'ThrottlingException',
+  'throttlingException',
+  'TooManyRequestsException',
+])
+
+/**
+ * Error names that indicate a transport-level timeout or network failure.
+ */
+const BEDROCK_NETWORK_ERROR_NAMES = new Set(['TimeoutError', 'NetworkingError', 'FetchError'])
+
+/**
+ * Node.js and transport error codes that indicate a network connection failure.
+ * In Node the Bedrock Runtime client sends requests over HTTP/2 (`NodeHttp2Handler`),
+ * so a reset stream or dropped session surfaces as an `ERR_HTTP2_*` code, not `ECONNRESET`.
+ */
+const BEDROCK_NETWORK_ERROR_CODES = new Set([
+  'ERR_HTTP2_STREAM_ERROR',
+  'ERR_HTTP2_SESSION_ERROR',
+  'ERR_HTTP2_GOAWAY_SESSION',
+  'ECONNRESET',
+  'ECONNREFUSED',
+  'ECONNABORTED',
+  'ENOTFOUND',
+  'ETIMEDOUT',
+  'EPIPE',
+  'EAI_AGAIN',
+  'EHOSTUNREACH',
+  'ENETUNREACH',
+])
+
+/**
  * Cache of model IDs for which CountTokens API calls should be skipped.
  * Prevents repeated failing API calls that will never succeed for the lifetime of the process.
  */
@@ -168,6 +223,18 @@ const STOP_REASON_MAP = {
 } as const
 
 /**
+ * Tool use blocks seen in one ConverseStream response. Bedrock sometimes reports end_turn for a
+ * response that contains tool use, so the stop reason is corrected from the streamed content.
+ * Only a closed block counts: an unclosed one yields no tool use block to execute.
+ */
+interface StreamedToolUseState {
+  /** Whether a tool use block has started and not yet stopped. */
+  open: boolean
+  /** Whether any tool use block has stopped. */
+  completed: boolean
+}
+
+/**
  * Default message for redacted input.
  */
 const DEFAULT_REDACT_INPUT_MESSAGE = '[User input redacted.]'
@@ -184,8 +251,8 @@ const DEFAULT_REDACT_OUTPUT_MESSAGE = '[Assistant output redacted.]'
  * unsupported values with `ValidationException`.
  *
  * Bedrock also requires checkpoint TTLs to be **non-increasing** across
- * `toolConfig` → system → messages — setting a longer TTL on a later checkpoint than an
- * earlier one will be rejected by the service.
+ * `toolConfig` → system → messages. See {@link CacheConfig.ttl} for how the cache sections
+ * are kept in that order.
  *
  * @see https://docs.aws.amazon.com/bedrock/latest/APIReference/API_runtime_CachePointBlock.html
  */
@@ -262,6 +329,27 @@ function snakeToCamel(str: string): string {
 }
 
 /**
+ * Drops blank or whitespace-only object keys at any depth, which Bedrock Converse rejects
+ * in toolUse input and tool-result json.
+ *
+ * @param value - JSON value to clean
+ * @returns A copy of the value without blank keys
+ */
+function stripBlankJsonKeys(value: JSONValue): JSONValue {
+  if (Array.isArray(value)) {
+    return value.map(stripBlankJsonKeys)
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => key.trim() !== '')
+        .map(([key, child]) => [key, stripBlankJsonKeys(child)])
+    )
+  }
+  return value
+}
+
+/**
  * Configuration interface for AWS Bedrock model provider.
  *
  * Extends BaseModelConfig with Bedrock-specific configuration options
@@ -324,7 +412,8 @@ export interface BedrockModelConfig extends BaseModelConfig {
   additionalResponseFieldPaths?: string[]
 
   /**
-   * Additional arguments to pass through to the Bedrock Converse API.
+   * Additional arguments to pass through to the Bedrock Converse API. Spread over the built request; an
+   * `inferenceConfig` here is merged per key over the one built from the typed options, so the caller's keys win.
    * @see https://docs.aws.amazon.com/AWSJavaScriptSDK/v3/latest/client/bedrock-runtime/command/ConverseStreamCommand/
    */
   additionalArgs?: JSONValue
@@ -527,7 +616,7 @@ function novaCachePointPositions(
 export class BedrockModel extends Model<BedrockModelConfig> {
   private _config: BedrockModelConfig
   private _client: BedrockRuntimeClient
-  private _dropStaleThinkingModelId: string | undefined
+  private _staleThinking = new Set<string>()
   /** The client's region, resolved before each request once Converse has refused cache points for this model ID. */
   private _region: string | undefined
 
@@ -581,6 +670,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       modelId: MODEL_DEFAULTS.bedrock.modelId,
       ...modelConfig,
     }
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
 
     if (modelConfig.modelId === undefined) {
       warnOnce(logger, defaultModelWarningMessage(MODEL_DEFAULTS.bedrock.modelId))
@@ -735,14 +825,14 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
-   * Resolves a cache section against `cacheConfig.ttl`, dropping the TTL with a one-time warning when the model
-   * rejects one.
+   * Resolves a cache section against the whole `cacheConfig`, dropping the TTL with a one-time warning when the
+   * model rejects one.
    *
-   * @param section - The section's own setting
+   * @param section - The section to resolve
    * @returns The resolved section
    */
-  private _cacheSection(section: boolean | CacheTTL | undefined): ResolvedCacheSection {
-    const resolved = resolveCacheSection(section, this._config.cacheConfig?.ttl)
+  private _cacheSection(section: CacheSection): ResolvedCacheSection {
+    const resolved = resolveCacheSections(this._config.cacheConfig ?? {})[section]
     if (!resolved.ttl || !this._limitsCachePoints()) {
       return resolved
     }
@@ -772,7 +862,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
       return { enabled: false }
     }
-    return this._cacheSection(toolsTTL)
+    return this._cacheSection('toolsTTL')
   }
 
   /**
@@ -825,16 +915,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       return
     }
     this._dropUnsupportedSystemTTLs(system)
-    const cacheConfig = this._config.cacheConfig
-    const systemSection = this._cacheSection(cacheConfig?.systemPromptTTL)
-    let ttl = systemSection.ttl
-
-    if (ttl && typeof cacheConfig?.systemPromptTTL !== 'string') {
-      const toolsPoint = request.toolConfig?.tools?.find((tool) => 'cachePoint' in tool)
-      if (toolsPoint && 'cachePoint' in toolsPoint && toolsPoint.cachePoint?.ttl !== ttl) {
-        ttl = undefined
-      }
-    }
+    const ttl = this._cacheSection('systemPromptTTL').ttl
 
     for (const block of system) {
       if ('cachePoint' in block && block.cachePoint && !block.cachePoint.ttl) {
@@ -862,6 +943,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * ```
    */
   updateConfig(modelConfig: BedrockModelConfig): void {
+    if (modelConfig.cacheConfig) resolveCacheSections(modelConfig.cacheConfig)
     this._config = { ...this._config, ...modelConfig }
   }
 
@@ -955,6 +1037,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    *
    * @throws \{ContextWindowOverflowError\} When input exceeds the model's context window
    * @throws \{ModelThrottledError\} When Bedrock service throttles requests
+   * @throws \{ModelNetworkError\} When the network connection to Bedrock fails
    *
    * @example
    * ```typescript
@@ -989,8 +1072,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           let lastStopReason: string | undefined
           let redactionEmitted = false
           let sawGuardrailTrace = false
+          const toolUseState: StreamedToolUseState = { open: false, completed: false }
           for await (const chunk of response.stream) {
-            const result = this._mapStreamedBedrockEventToSDKEvent(chunk, lastStopReason)
+            const result = this._mapStreamedBedrockEventToSDKEvent(chunk, toolUseState, lastStopReason)
             lastStopReason = result.stopReason
             // The guardrail trace arrives with the metadata event and is authoritative for
             // BLOCKED vs ANONYMIZED (masking) — Bedrock reports guardrail_intervened for both
@@ -1036,15 +1120,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         }
       }
     } catch (unknownError) {
-      const error = normalizeError(unknownError)
-
-      // Check for context window overflow
-      if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
-        throw new ContextWindowOverflowError(error.message)
-      }
-
-      // Re-throw other errors as-is
-      throw error
+      throw translateBedrockError(unknownError)
     }
   }
 
@@ -1139,7 +1215,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   /**
    * Sends the request, retrying once with drop_block when an edit before replayed thinking made it stale.
    *
-   * The retry turns drop_block on for every later request to this model, since the stale blocks stay in history.
+   * The retry turns drop_block on for every later request that replays the same thinking blocks, since the stale
+   * blocks stay in history.
    *
    * @param request - Formatted Bedrock request
    * @param send - Sends a request to the Converse or ConverseStream API
@@ -1149,13 +1226,18 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     request: ConverseStreamCommandInput,
     send: (input: ConverseStreamCommandInput) => Promise<T>
   ): Promise<T> {
-    const sent = (this._dropStaleThinkingModelId === request.modelId && requestWithDropBlock(request)) || request
+    const stale =
+      this._staleThinking.size > 0 &&
+      replayedThinkingKeys(request.modelId, request.messages).some((key) => this._staleThinking.has(key))
+    const sent = (stale && requestWithDropBlock(request)) || request
     try {
       return await this._sendWithCachePointFallback(sent, send)
     } catch (error) {
       const isBindingError =
         error instanceof Error && error.name === 'ValidationException' && isThinkingBindingError(error)
-      const retryRequest = isBindingError ? requestWithDropBlock(sent) : undefined
+      const replayed = isBindingError ? replayedThinkingKeys(request.modelId, request.messages) : []
+      // Without a replayed key nothing latches, so like AnthropicModel it throws rather than retry every turn.
+      const retryRequest = replayed.length > 0 ? requestWithDropBlock(sent) : undefined
       if (!retryRequest) throw error
 
       logger.warn(
@@ -1163,7 +1245,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       )
       const response = await this._sendWithCachePointFallback(retryRequest, send)
       // Latched only once the retry is accepted, so a rejected retry does not alter later requests.
-      this._dropStaleThinkingModelId = request.modelId
+      recordStaleThinking(this._staleThinking, replayed)
       return response
     }
   }
@@ -1305,16 +1387,17 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       request.toolConfig = toolConfig
     }
 
-    // Runs after toolConfig so the tools checkpoint ahead of the system one is known.
     this._applySystemCacheTTL(request)
 
-    // Add inference configuration
+    // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
+    const additionalArgs = this._config.additionalArgs as Record<string, JSONValue> | undefined
     const inferenceConfig: InferenceConfiguration = {}
     const maxTokens = this.getConfig().maxTokens
     if (maxTokens !== undefined) inferenceConfig.maxTokens = maxTokens
     if (this._config.temperature !== undefined) inferenceConfig.temperature = this._config.temperature
     if (this._config.topP !== undefined) inferenceConfig.topP = this._config.topP
     if (this._config.stopSequences !== undefined) inferenceConfig.stopSequences = this._config.stopSequences
+    Object.assign(inferenceConfig, additionalArgs?.inferenceConfig)
 
     if (Object.keys(inferenceConfig).length > 0) {
       request.inferenceConfig = inferenceConfig
@@ -1332,8 +1415,9 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     // Add additional args (spread them into the request for forward compatibility)
-    if (this._config.additionalArgs) {
-      Object.assign(request, this._config.additionalArgs)
+    if (additionalArgs) {
+      const { inferenceConfig: _merged, ...rest } = additionalArgs
+      Object.assign(request, rest)
     }
 
     // Add guardrail configuration
@@ -1419,9 +1503,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       )
     }
 
-    const messagesCache = this._shouldEnableCaching()
-      ? this._cacheSection(this._config.cacheConfig?.messagesTTL)
-      : { enabled: false }
+    const messagesCache = this._shouldEnableCaching() ? this._cacheSection('messagesTTL') : { enabled: false }
     if (messagesCache.enabled) {
       this._injectCachePoint(formattedMessages, messagesCache.ttl, dynamicTrailingBlocks, systemCachePoints)
     }
@@ -1851,6 +1933,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
+   * Determines whether `json` tool-result blocks should be sent as text.
+   *
+   * @returns True if the model id matches a model that hallucinates on `json` blocks
+   */
+  private _shouldConvertJsonToText(): boolean {
+    return MODELS_CONVERT_JSON_TO_TEXT.some((pattern) => this._config.modelId?.includes(pattern))
+  }
+
+  /**
    * Formats a content block for Bedrock API.
    *
    * @param block - SDK content block
@@ -1866,7 +1957,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           toolUse: {
             toolUseId: block.toolUseId,
             name: block.name,
-            input: block.input,
+            input: stripBlankJsonKeys(block.input),
           },
         }
 
@@ -1882,7 +1973,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             case 'textBlock':
               return [{ text: content.text }]
             case 'jsonBlock':
-              return [{ json: content.json }]
+              return [
+                this._shouldConvertJsonToText()
+                  ? { text: JSON.stringify(content.json) }
+                  : { json: stripBlankJsonKeys(content.json) },
+              ]
             case 'imageBlock':
               return [
                 {
@@ -2227,7 +2322,10 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     const stopReasonRaw = ensureDefined(event.stopReason, 'event.stopReason') as string
     events.push({
       type: 'modelMessageStopEvent',
-      stopReason: this._transformStopReason(stopReasonRaw, event),
+      stopReason: this._transformStopReason(
+        stopReasonRaw,
+        content.some((block) => 'toolUse' in block)
+      ),
     })
 
     const usage = ensureDefined(event.usage, 'output.usage')
@@ -2269,11 +2367,13 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Maps a Bedrock event to SDK streaming events.
    *
    * @param chunk - Bedrock event chunk
+   * @param toolUseState - Tool use blocks seen so far in this response, updated in place
    * @param lastStopReason - Stop reason from previous messageStop event
    * @returns Object containing events array and optional stopReason
    */
   private _mapStreamedBedrockEventToSDKEvent(
     chunk: ConverseStreamOutput,
+    toolUseState: StreamedToolUseState,
     lastStopReason?: string
   ): { events: ModelStreamEvent[]; stopReason?: string } {
     const events: ModelStreamEvent[] = []
@@ -2311,6 +2411,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             name: ensureDefined(toolUse.name, 'toolUse.name'),
             toolUseId: ensureDefined(toolUse.toolUseId, 'toolUse.toolUseId'),
           }
+          toolUseState.open = true
         }
 
         events.push(event)
@@ -2380,6 +2481,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
       }
 
       case 'contentBlockStop': {
+        toolUseState.completed ||= toolUseState.open
+        toolUseState.open = false
         events.push({
           type: 'modelContentBlockStopEvent',
         })
@@ -2393,7 +2496,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
         stopReason = stopReasonRaw
         const event: ModelStreamEvent = {
           type: 'modelMessageStopEvent',
-          stopReason: this._transformStopReason(stopReasonRaw, data),
+          stopReason: this._transformStopReason(stopReasonRaw, toolUseState.completed),
         }
 
         if (data.additionalModelResponseFields) {
@@ -2452,13 +2555,10 @@ export class BedrockModel extends Model<BedrockModelConfig> {
    * Transforms a Bedrock stop reason into the SDK's format.
    *
    * @param stopReasonRaw - The raw stop reason string from Bedrock.
-   * @param event - The full event output, used to check for tool_use adjustments.
+   * @param hasToolUse - Whether the response contains a complete tool use block.
    * @returns The transformed stop reason.
    */
-  private _transformStopReason(
-    stopReasonRaw: string,
-    event?: ConverseCommandOutput | BedrockMessageStopEvent
-  ): StopReason {
+  private _transformStopReason(stopReasonRaw: string, hasToolUse = false): StopReason {
     let mappedStopReason: StopReason
 
     if (stopReasonRaw in STOP_REASON_MAP) {
@@ -2472,12 +2572,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     // Adjust for tool_use, which is sometimes incorrectly reported as end_turn
-    if (
-      mappedStopReason === 'endTurn' &&
-      event &&
-      'output' in event &&
-      event.output?.message?.content?.some((block) => 'toolUse' in block)
-    ) {
+    if (mappedStopReason === 'endTurn' && hasToolUse) {
       mappedStopReason = 'toolUse'
       logger.warn('stop_reason=<end_turn> | adjusting to tool_use due to tool use in content blocks')
     }
@@ -2888,4 +2983,77 @@ function applyDefaultRegion(config: BedrockRuntimeClientResolvedConfig): void {
       throw error
     }
   }
+}
+
+interface AwsSdkErrorShape {
+  name?: unknown
+  code?: unknown
+  cause?: unknown
+  $metadata?: { httpStatusCode?: unknown }
+  $retryable?: { throttling?: unknown }
+}
+
+/**
+ * Maps Bedrock client and stream errors into SDK error subclasses.
+ *
+ * @param unknownError - Error thrown while sending the request or reading the stream
+ * @returns The mapped SDK error, or the normalized original error
+ */
+function translateBedrockError(unknownError: unknown): Error {
+  if (unknownError instanceof ModelError) {
+    return unknownError
+  }
+
+  const error = normalizeError(unknownError)
+
+  if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
+    return new ContextWindowOverflowError(error.message, { cause: unknownError })
+  }
+
+  if (isBedrockThrottlingError(unknownError)) {
+    const message = error.message || 'Request was throttled by the model provider'
+    logger.debug(`throttled | error_message=<${message}>`)
+    return new ModelThrottledError(message, { cause: unknownError })
+  }
+
+  if (isBedrockNetworkError(unknownError)) {
+    const message = error.message || 'Network connection to the model provider failed'
+    logger.debug(`network_error | error_message=<${message}>`)
+    return new ModelNetworkError(message, { cause: unknownError })
+  }
+
+  return error
+}
+
+/**
+ * Whether an AWS SDK error represents a Bedrock throttling response.
+ *
+ * @param error - The thrown error value
+ * @returns True when the error indicates throttling or HTTP 429
+ */
+function isBedrockThrottlingError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { name, $metadata, $retryable } = error as AwsSdkErrorShape
+  return (
+    (typeof name === 'string' && BEDROCK_THROTTLING_ERROR_NAMES.has(name)) ||
+    $metadata?.httpStatusCode === 429 ||
+    $retryable?.throttling === true
+  )
+}
+
+/**
+ * Whether an error represents a transport-level timeout or network connection failure.
+ *
+ * @param error - The thrown error value
+ * @param depth - Recursion depth for inspecting nested `cause` chains
+ * @returns True when the error or its cause chain indicates a network failure
+ */
+function isBedrockNetworkError(error: unknown, depth = 0): boolean {
+  if (!error || typeof error !== 'object' || depth > 5) return false
+  const { name, code, cause } = error as AwsSdkErrorShape
+  if (name === 'AbortError') return false
+  if (isFetchNetworkError(error)) return true
+  if (typeof name === 'string' && BEDROCK_NETWORK_ERROR_NAMES.has(name)) return true
+  if (typeof code === 'string' && (BEDROCK_NETWORK_ERROR_CODES.has(code) || code.startsWith('UND_ERR_'))) return true
+  return cause !== undefined && isBedrockNetworkError(cause, depth + 1)
 }
