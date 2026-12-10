@@ -6582,6 +6582,7 @@ describe('BedrockModel', () => {
 
     it('strips blank keys from tool result json without mutating it', () => {
       const json = { name: 'widget', '': 'x', items: [{ ' ': 1, id: 2 }] }
+      const original = JSON.parse(JSON.stringify(json))
       const block = formattedContent(
         new Message({
           role: 'user',
@@ -6592,7 +6593,7 @@ describe('BedrockModel', () => {
       )
 
       expect(block?.toolResult?.content).toEqual([{ json: { name: 'widget', items: [{ id: 2 }] } }])
-      expect(json).toHaveProperty([''], 'x')
+      expect(json).toEqual(original)
     })
   })
 
