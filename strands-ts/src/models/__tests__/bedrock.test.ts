@@ -2502,34 +2502,59 @@ describe('BedrockModel', () => {
       })
     })
 
-    it.each([
-      { mode: 'streaming', stream: true },
-      { mode: 'non-streaming', stream: false },
-    ])('passes the cancellation signal to the $mode Bedrock request', async ({ stream }) => {
-      const mockSend = vi.fn(async () => {
-        if (stream) {
-          return {
-            stream: (async function* (): AsyncGenerator<unknown> {
-              yield { messageStart: { role: 'assistant' } }
-              yield { messageStop: { stopReason: 'end_turn' } }
-            })(),
-          }
-        }
-        return {
-          output: { message: { role: 'assistant', content: [{ text: 'Hello' }] } },
-          stopReason: 'end_turn',
-          usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
-          metrics: { latencyMs: 100 },
-        }
-      })
+    it('passes the cancellation signal to the non-streaming Bedrock request', async () => {
+      const mockSend = vi.fn(async () => ({
+        output: { message: { role: 'assistant', content: [{ text: 'Hello' }] } },
+        stopReason: 'end_turn',
+        usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 },
+        metrics: { latencyMs: 100 },
+      }))
       mockBedrockClientImplementation({ send: mockSend })
       const controller = new AbortController()
-      const provider = new BedrockModel({ stream })
+      const provider = new BedrockModel({ stream: false })
       const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
 
       await collectIterator(provider.stream(messages, { cancelSignal: controller.signal }))
 
       expect(mockSend).toHaveBeenCalledWith(expect.anything(), { abortSignal: controller.signal })
+    })
+
+    it.each([
+      {
+        trigger: 'the cancellation signal fires',
+        options: (controller: AbortController): StreamOptions => ({ cancelSignal: controller.signal }),
+        stop: async (controller: AbortController): Promise<void> => controller.abort(),
+      },
+      {
+        trigger: 'the caller stops consuming',
+        options: (): StreamOptions => ({}),
+        stop: async (_controller: AbortController, iterator: AsyncIterator<unknown>): Promise<void> => {
+          await iterator.return?.()
+        },
+      },
+    ])('aborts the streaming Bedrock request when $trigger', async ({ options, stop }) => {
+      let requestSignal: AbortSignal | undefined
+      const mockSend = vi.fn(async (_command: unknown, sendOptions?: unknown) => {
+        requestSignal = (sendOptions as { abortSignal?: AbortSignal } | undefined)?.abortSignal
+        return {
+          stream: (async function* (): AsyncGenerator<unknown> {
+            yield { messageStart: { role: 'assistant' } }
+            yield { messageStop: { stopReason: 'end_turn' } }
+          })(),
+        }
+      })
+      mockBedrockClientImplementation({ send: mockSend })
+      const controller = new AbortController()
+      const provider = new BedrockModel()
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+      const iterator = provider.stream(messages, options(controller))[Symbol.asyncIterator]()
+      await iterator.next()
+      const abortedWhileConsuming = requestSignal?.aborted
+      await stop(controller, iterator)
+
+      expect(abortedWhileConsuming).toBe(false)
+      expect(requestSignal?.aborted).toBe(true)
     })
 
     it('stops a fake in-flight Bedrock producer when the signal aborts', async () => {
