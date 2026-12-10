@@ -118,6 +118,13 @@ export class InProcessTaskManager implements BackgroundTaskManager {
     return toBackgroundTask(this._engine.cancel(taskId, { reason: 'Cancellation requested' }))
   }
 
+  cancelAll(): readonly BackgroundTask[] {
+    return this._engine
+      .list()
+      .filter((record) => !isTaskStatusTerminal(record.status))
+      .map((record) => toBackgroundTask(this._engine.cancel(record.taskId, { reason: 'Cancellation requested' })))
+  }
+
   async wait(taskId: string): Promise<BackgroundTask> {
     const current = this._engine.get(taskId)
     if (!current) throw new BackgroundTaskNotFoundError(taskId)
@@ -239,6 +246,7 @@ export class InProcessTaskManager implements BackgroundTaskManager {
 function toolTaskOutcome(resultBlock: ToolResultBlock): InProcessTaskExecutionOutcome {
   const result = resultBlock.toJSON().toolResult
   if (resultBlock.status === 'success') return { status: 'completed', result }
+  if (resultBlock.error?.name === 'AbortError') return { status: 'cancelled' }
   return {
     status: 'failed',
     failure: {
@@ -257,7 +265,7 @@ function interruptTool<T>(state: InterruptState, taskId: string, params: Interru
     `tool:${taskId}:${params.name}`,
     params.name,
     params.reason,
-    params.response,
+    Object.hasOwn(params, 'response') ? params.response : undefined,
     'tool'
   )
   if (interrupt.response !== undefined) return interrupt.response as T

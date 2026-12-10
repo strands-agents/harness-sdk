@@ -113,18 +113,29 @@ describe('InProcessTaskManager', () => {
     expect(executionCount).toBe(2)
   })
 
-  it('projects tool errors', async () => {
-    const { manager, work } = createFixture(() => {
-      throw new Error('tool failed')
-    })
-    const failed = await submit(manager, work, 'failed')
+  describe('tool outcomes', () => {
+    // Classify the original error, rather than its message (#5426).
+    it.each([
+      { error: new DOMException('aborted', 'AbortError'), status: 'cancelled' },
+      { error: Object.assign(new Error('aborted'), { name: 'AbortError' }), status: 'cancelled' },
+      { error: new DOMException('timed out', 'TimeoutError'), status: 'failed' },
+      { error: new Error('AbortError'), status: 'failed' },
+    ])('projects $error.name as $status', async ({ error, status }) => {
+      const { manager, work } = createFixture(() => {
+        throw error
+      })
+      const admitted = await submit(manager, work, 'error')
 
-    await expect(manager.wait(failed.taskId)).resolves.toEqual({
-      ...failed,
-      status: 'failed',
-      lastUpdatedAt: expect.any(String),
-      result: { content: [{ text: 'Error: tool failed' }] },
-      error: { type: 'toolError', message: 'tool failed' },
+      await expect(manager.wait(admitted.taskId)).resolves.toEqual({
+        ...admitted,
+        status,
+        lastUpdatedAt: expect.any(String),
+        ...(status === 'failed' && {
+          result: { content: [{ text: `Error: ${error.message}` }] },
+          error: { type: 'toolError', message: error.message },
+        }),
+      })
+      await manager.waitForIdle()
     })
   })
 
@@ -152,6 +163,29 @@ describe('InProcessTaskManager', () => {
     await expect(manager.cancel(admitted.taskId)).resolves.toEqual(cancelled)
     await expect(waiting).resolves.toEqual(cancelled)
     expect(cancelSignal).toMatchObject({ aborted: true, reason: 'Cancellation requested' })
+    await manager.waitForIdle()
+  })
+
+  it('cancels every non-terminal task synchronously, including ones not yet notified', async () => {
+    const { manager, work } = createFixture(async ({ value }, context) => {
+      if (value === 'done') return value
+      await new Promise<void>((resolve) =>
+        context!.cancelSignal.addEventListener('abort', () => resolve(), { once: true })
+      )
+      return 'late'
+    })
+    const done = await submit(manager, work, 'done')
+    await manager.wait(done.taskId)
+    const pending = await Promise.all([submit(manager, work, 'a'), submit(manager, work, 'b')])
+
+    manager.cancelAll()
+
+    const statuses = (await manager.list()).map((task) => [task.taskId, task.status])
+    expect(statuses).toEqual([
+      [done.taskId, 'completed'],
+      [pending[0].taskId, 'cancelled'],
+      [pending[1].taskId, 'cancelled'],
+    ])
     await manager.waitForIdle()
   })
 

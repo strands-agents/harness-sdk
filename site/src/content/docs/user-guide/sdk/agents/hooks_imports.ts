@@ -1,8 +1,16 @@
 // @ts-nocheck
 
+// --8<-- [start:register_event_imports]
+import { Agent, BeforeToolCallEvent } from '@strands-agents/sdk'
+// --8<-- [end:register_event_imports]
+
 // --8<-- [start:hook_ordering_imports]
 import { Agent, HookOrder, BeforeToolCallEvent } from '@strands-agents/sdk'
 // --8<-- [end:hook_ordering_imports]
+
+// --8<-- [start:modify_invocation_messages_imports]
+import { Agent, BeforeInvocationEvent, TextBlock } from '@strands-agents/sdk'
+// --8<-- [end:modify_invocation_messages_imports]
 
 // --8<-- [start:tool_interception_imports]
 import {

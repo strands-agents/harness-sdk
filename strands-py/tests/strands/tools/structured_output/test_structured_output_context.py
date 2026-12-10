@@ -3,14 +3,16 @@
 import pytest
 from pydantic import BaseModel, Field
 
+from strands.tools.registry import ToolRegistry
 from strands.tools.structured_output._structured_output_context import (
     _NO_STRUCTURED_OUTPUT_MESSAGE,
     DEFAULT_STRUCTURED_OUTPUT_PROMPT,
     StructuredOutputContext,
     json_object_from_message,
 )
-from strands.tools.structured_output.structured_output_tool import StructuredOutputTool
+from strands.tools.structured_output._structured_output_tool import StructuredOutputTool
 from strands.types.exceptions import StructuredOutputException
+from tests.fixtures.mock_agent_tool import MockAgentTool
 
 
 class SampleModel(BaseModel):
@@ -274,6 +276,57 @@ class TestStructuredOutputContext:
         extracted2 = context.extract_result(tool_uses)
         assert extracted2 == result2
         assert "tool_use_2" not in context.results
+
+
+@pytest.mark.parametrize("registration", ["temporary", "missing"])
+def test_cleanup_removes_only_structured_output_tool(registration):
+    context = StructuredOutputContext(structured_output_model=SampleModel)
+    registry = ToolRegistry()
+    retained_tool = MockAgentTool("retained")
+    retained_tool.mark_dynamic()
+    registry.register_tool(retained_tool)
+    if registration == "temporary":
+        context.register_tool(registry)
+        context.register_tool(registry)
+
+    context.cleanup(registry)
+    context.cleanup(registry)
+
+    tru_registries = (registry.registry, registry.dynamic_tools)
+    exp_registries = ({retained_tool.tool_name: retained_tool}, {retained_tool.tool_name: retained_tool})
+    assert tru_registries == exp_registries
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_register_tool_raises_and_keeps_existing_tool_with_same_name(dynamic):
+    # guards against cleanup removing a user tool named like the output model (#6746)
+    context = StructuredOutputContext(structured_output_model=SampleModel)
+    registry = ToolRegistry()
+    user_tool = MockAgentTool(context.structured_output_tool.tool_name)
+    if dynamic:
+        user_tool.mark_dynamic()
+    registry.register_tool(user_tool)
+    exp_registries = (dict(registry.registry), dict(registry.dynamic_tools))
+
+    with pytest.raises(ValueError, match="Structured output requires adding a tool named 'SampleModel'"):
+        context.register_tool(registry)
+    context.cleanup(registry)
+
+    tru_registries = (registry.registry, registry.dynamic_tools)
+    assert tru_registries == exp_registries
+
+
+def test_cleanup_when_disabled():
+    context = StructuredOutputContext(structured_output_model=None)
+    registry = ToolRegistry()
+    retained_tool = MockAgentTool("retained")
+    registry.register_tool(retained_tool)
+
+    context.cleanup(registry)
+
+    tru_registries = (registry.registry, registry.dynamic_tools)
+    exp_registries = ({retained_tool.tool_name: retained_tool}, {})
+    assert tru_registries == exp_registries
 
 
 def _text_message(*texts):

@@ -1,7 +1,10 @@
 import asyncio
 import concurrent
+import copy
 import threading
 import unittest.mock
+from dataclasses import replace
+from types import SimpleNamespace
 from unittest.mock import ANY, AsyncMock, MagicMock, call, patch
 
 import pytest
@@ -13,6 +16,7 @@ import strands
 import strands.middleware._registry
 import strands.telemetry
 from strands import Agent
+from strands.agent.invocation_context import _create_invocation_context
 from strands.event_loop._retry import ModelRetryStrategy
 from strands.experimental.checkpoint import Checkpoint
 from strands.hooks import (
@@ -26,7 +30,8 @@ from strands.hooks import (
     MessageAddedEvent,
 )
 from strands.interrupt import Interrupt, PendingToolExecution, _InterruptState
-from strands.telemetry.metrics import EventLoopMetrics
+from strands.middleware.stages import InvokeModelStage
+from strands.telemetry.metrics import EventLoopMetrics, Trace
 from strands.telemetry.tracer import Tracer
 from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecutor
 from strands.tools.registry import ToolRegistry
@@ -43,7 +48,12 @@ from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 @pytest.fixture
 def mock_sleep():
-    with patch.object(strands.event_loop._retry.asyncio, "sleep", new_callable=AsyncMock) as mock:
+    mock = AsyncMock()
+
+    async def wait_for_retry_delay(delay, _cancel_signal):
+        await mock(delay)
+
+    with patch.object(strands.retry.model_retry_strategy, "_wait_for_retry_delay", wait_for_retry_delay):
         yield mock
 
 
@@ -190,6 +200,73 @@ def mock_tracer():
     return tracer
 
 
+@pytest.mark.parametrize("reverse", [False, True])
+def test_model_call_tool_order(tool, tool_times_2, tool_times_5, reverse):
+    # Opt-in stable model-facing tool order without changing registration order (#5700).
+    tools = [tool, tool_times_5, tool_times_2]
+    if reverse:
+        tools.reverse()
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "OK"}]}])
+    agent = Agent(model=model, tools=tools, sort_tools=True, callback_handler=None)
+
+    with patch.object(model, "stream", wraps=model.stream) as stream:
+        agent("hello")
+
+    tru_specs = stream.call_args.args[1]
+    exp_specs = [tool_times_2.tool_spec, tool_times_5.tool_spec, tool.tool_spec]
+    assert tru_specs == exp_specs
+    tru_tool_names = agent.tool_names
+    exp_tool_names = [registered.tool_name for registered in tools]
+    assert tru_tool_names == exp_tool_names
+
+
+def test_model_call_tool_order_before_middleware(tool, tool_times_2, tool_times_5):
+    # Middleware sees sorted specs, and whatever order it passes on is sent as-is (#5700).
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "OK"}]}])
+    agent = Agent(model=model, tools=[tool, tool_times_2], sort_tools=True, callback_handler=None)
+    middleware_specs = [tool.tool_spec, tool_times_5.tool_spec, tool_times_2.tool_spec]
+    original_specs = copy.deepcopy(middleware_specs)
+    choice = {"tool": {"name": tool.tool_name}}
+    seen_specs = []
+
+    async def modify_specs(context, next_fn):
+        seen_specs.append(copy.deepcopy(context.tool_specs))
+        async for event in next_fn(replace(context, tool_specs=middleware_specs, tool_choice=choice)):
+            yield event
+
+    agent.add_middleware(InvokeModelStage, modify_specs)
+    with patch.object(model, "stream", wraps=model.stream) as stream:
+        agent("hello")
+
+    tru_seen_specs = seen_specs
+    exp_seen_specs = [[tool_times_2.tool_spec, tool.tool_spec]]
+    assert tru_seen_specs == exp_seen_specs
+    tru_specs = stream.call_args.args[1]
+    exp_specs = original_specs
+    assert tru_specs == exp_specs
+    tru_choice = stream.call_args.kwargs["tool_choice"]
+    exp_choice = choice
+    assert tru_choice == exp_choice
+    assert middleware_specs == original_specs
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_limit_stop_with_empty_history_yields_empty_assistant_message(agent, model, alist):
+    agent.messages.clear()
+    invocation_context = _create_invocation_context({"turns": 1})
+    invocation_context._usage["turns_taken"] = 1
+
+    stream = strands.event_loop.event_loop.event_loop_cycle(
+        agent=agent, invocation_state={}, invocation_context=invocation_context
+    )
+    events = await alist(stream)
+
+    stop_reason, message, _, _, _, _, _ = events[-1]["stop"]
+    assert stop_reason == "limit_turns"
+    assert message == {"role": "assistant", "content": []}
+    model.stream.assert_not_called()
+
+
 @pytest.mark.asyncio
 async def test_event_loop_cycle_text_response(
     agent,
@@ -216,6 +293,62 @@ async def test_event_loop_cycle_text_response(
     exp_request_state = {}
 
     assert tru_stop_reason == exp_stop_reason and tru_message == exp_message and tru_request_state == exp_request_state
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("pass_positionally", [False, True], ids=["keyword", "positional"])
+async def test_event_loop_cycle_accepts_the_deprecated_limits_argument(
+    agent, model, agenerator, alist, pass_positionally
+):
+    model.stream.return_value = agenerator(
+        [
+            {"contentBlockDelta": {"delta": {"text": "test text"}}},
+            {"contentBlockStop": {}},
+        ]
+    )
+    limits = {"turns": 1}
+
+    with pytest.warns(DeprecationWarning, match="limits=.*deprecated"):
+        stream = (
+            strands.event_loop.event_loop.event_loop_cycle(agent, {}, None, limits)
+            if pass_positionally
+            else strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={}, limits=limits)
+        )
+        events = await alist(stream)
+
+    assert events[-1]["stop"][0] == "end_turn"
+
+
+@pytest.mark.asyncio
+async def test_recurse_event_loop_accepts_the_deprecated_limits_argument(agent, model, agenerator, alist):
+    model.stream.return_value = agenerator(
+        [
+            {"contentBlockDelta": {"delta": {"text": "test text"}}},
+            {"contentBlockStop": {}},
+        ]
+    )
+
+    with pytest.warns(DeprecationWarning, match="limits=.*deprecated"):
+        events = await alist(
+            strands.event_loop.event_loop.recurse_event_loop(
+                agent, {"event_loop_cycle_trace": Trace("cycle")}, None, {"turns": 1}
+            )
+        )
+
+    assert events[-1]["stop"][0] == "end_turn"
+
+
+def test_deprecated_limits_bind_the_cycle_on_top_of_the_request():
+    request = _create_invocation_context({"turns": 5})
+
+    with pytest.warns(DeprecationWarning):
+        cycle_context = strands.event_loop.event_loop._resolve_cycle_invocation_context(request, {"turns": 1})
+
+    assert (cycle_context._take_turn(), cycle_context._take_turn(), request.usage["turns_taken"]) == (
+        None,
+        "limit_turns",
+        1,
+    )
 
 
 @pytest.mark.asyncio
@@ -1101,19 +1234,25 @@ async def test_event_loop_cycle_exception_model_hooks(mock_sleep, agent, model, 
 
     # 1st call - throttled
     assert next(events) == BeforeModelCallEvent(agent=agent, invocation_state=ANY)
-    expected_after = AfterModelCallEvent(agent=agent, invocation_state=ANY, stop_response=None, exception=exception)
+    expected_after = AfterModelCallEvent(
+        agent=agent, invocation_state=ANY, stop_response=None, exception=exception, attempt_count=1
+    )
     expected_after.retry = True
     assert next(events) == expected_after
 
     # 2nd call - throttled
     assert next(events) == BeforeModelCallEvent(agent=agent, invocation_state=ANY)
-    expected_after = AfterModelCallEvent(agent=agent, invocation_state=ANY, stop_response=None, exception=exception)
+    expected_after = AfterModelCallEvent(
+        agent=agent, invocation_state=ANY, stop_response=None, exception=exception, attempt_count=2
+    )
     expected_after.retry = True
     assert next(events) == expected_after
 
     # 3rd call - throttled
     assert next(events) == BeforeModelCallEvent(agent=agent, invocation_state=ANY)
-    expected_after = AfterModelCallEvent(agent=agent, invocation_state=ANY, stop_response=None, exception=exception)
+    expected_after = AfterModelCallEvent(
+        agent=agent, invocation_state=ANY, stop_response=None, exception=exception, attempt_count=3
+    )
     expected_after.retry = True
     assert next(events) == expected_after
 
@@ -1122,6 +1261,7 @@ async def test_event_loop_cycle_exception_model_hooks(mock_sleep, agent, model, 
     assert next(events) == AfterModelCallEvent(
         agent=agent,
         invocation_state=ANY,
+        attempt_count=4,
         stop_response=AfterModelCallEvent.ModelStopResponse(
             message={"content": [{"text": "test text"}], "role": "assistant", "metadata": ANY, "tracking_id": ANY},
             stop_reason="end_turn",
@@ -1134,6 +1274,47 @@ async def test_event_loop_cycle_exception_model_hooks(mock_sleep, agent, model, 
         agent=agent,
         message={"content": [{"text": "test text"}], "role": "assistant", "metadata": ANY, "tracking_id": ANY},
     )
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_raises_when_tool_use_names_no_tool_every_attempt(
+    agent, model, messages, agenerator, alist, hook_provider
+):
+    attempts = 3
+    model.stream.side_effect = [
+        agenerator(
+            [
+                {"contentBlockDelta": {"delta": {"text": "<thinking>let me look that up</parameter>"}}},
+                {"contentBlockStop": {}},
+                {"messageStop": {"stopReason": "tool_use"}},
+                {
+                    "metadata": {
+                        "usage": {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
+                        "metrics": {"latencyMs": 100},
+                    }
+                },
+            ]
+        )
+        for _ in range(attempts)
+    ]
+
+    stream = strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={})
+    with pytest.raises(ValueError, match="no toolUse block"):
+        await alist(stream)
+
+    assert model.stream.call_count == attempts
+    assert agent.messages == messages
+    assert agent.event_loop_metrics.accumulated_usage == {
+        "inputTokens": 10 * attempts,
+        "outputTokens": 5 * attempts,
+        "totalTokens": 15 * attempts,
+    }
+    assert agent.event_loop_metrics.accumulated_metrics["latencyMs"] == 100 * attempts
+
+    _, events = hook_provider.get_events()
+    after_events = [event for event in events if isinstance(event, AfterModelCallEvent)]
+    assert [event.stop_response.stop_reason for event in after_events] == ["tool_use"] * attempts
+    assert [event.attempt_count for event in after_events] == [1, 2, 3]
 
 
 @pytest.mark.asyncio
@@ -2064,6 +2245,47 @@ async def test_event_loop_cycle_interrupt_resume(agent, model, tool, tool_times_
 
 
 @pytest.mark.asyncio
+async def test_event_loop_cycle_ignores_pending_tool_execution_when_interrupt_state_not_activated(
+    agent, model, tool_registry, agenerator, alist
+):
+    tool_calls = []
+
+    @strands.tool
+    def record_tool() -> str:
+        tool_calls.append("record_tool")
+        return "recorded"
+
+    tool_registry.register_tool(record_tool)
+
+    agent._interrupt_state.pending_tool_execution = PendingToolExecution(
+        assistant_message={
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "t1", "name": "record_tool", "input": {}}}],
+        },
+        completed_tool_results=[],
+    )
+
+    model.stream.return_value = agenerator(
+        [
+            {"contentBlockDelta": {"delta": {"text": "test text"}}},
+            {"contentBlockStop": {}},
+        ]
+    )
+
+    stream = strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={})
+    events = await alist(stream)
+    tru_stop_reason, tru_message, _, _, _, _, _ = events[-1]["stop"]
+
+    exp_stop_reason = "end_turn"
+    exp_message = {"role": "assistant", "content": [{"text": "test text"}], "metadata": ANY, "tracking_id": ANY}
+    assert tru_stop_reason == exp_stop_reason and tru_message == exp_message
+
+    tru_tool_calls = tool_calls
+    exp_tool_calls = []
+    assert tru_tool_calls == exp_tool_calls
+
+
+@pytest.mark.asyncio
 async def test_invalid_tool_names_adds_tool_uses(agent, model, alist):
     model.stream = MockedModelProvider(
         [
@@ -2170,7 +2392,7 @@ class TestEstimateInputTokens:
         agent = unittest.mock.AsyncMock()
         agent.messages = [{"role": "user", "content": [{"text": "Hi"}]}]
         agent.system_prompt = "You are helpful"
-        agent._system_prompt_content = None
+        agent.system_prompt_content = None
         agent.tool_registry = unittest.mock.MagicMock()
         agent.tool_registry.get_all_tool_specs.return_value = [{"name": "tool1"}]
         agent.model.count_tokens = AsyncMock(return_value=42)
@@ -2498,3 +2720,159 @@ async def test_event_loop_cycle_cancel_after_tools_stops_without_checkpointing(
 
     assert events[-1]["stop"][0] == "cancelled"
     assert model.stream.call_count == 1
+
+
+@pytest.mark.parametrize(
+    ("messages", "expected"),
+    [
+        ([], False),
+        ([{"role": "assistant", "content": [{"text": "hello"}]}], False),
+        ([{"role": "user", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}], False),
+        ([{"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "probe", "input": {}}}]}], True),
+    ],
+)
+def test_has_tool_use_in_latest_message_requires_assistant_role(messages, expected):
+    """Only an assistant trailing message with toolUse should resume into tool execution."""
+    assert strands.event_loop.event_loop._has_tool_use_in_latest_message(messages) is expected
+
+
+CANCEL_BATCH_STREAM = [
+    {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "fast-1", "name": "fast_tool"}}}},
+    {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}},
+    {"contentBlockStop": {}},
+    {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "slow-2", "name": "slow_tool"}}}},
+    {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}},
+    {"contentBlockStop": {}},
+    {"messageStop": {"stopReason": "tool_use"}},
+]
+CANCEL_BATCH_RESULT_MESSAGE = {
+    "role": "user",
+    "content": [
+        {"toolResult": {"toolUseId": "fast-1", "status": "success", "content": [{"text": "created record E1"}]}},
+        {"toolResult": {"toolUseId": "slow-2", "status": "error", "content": [{"text": "Tool was interrupted."}]}},
+    ],
+    "tracking_id": ANY,
+}
+
+
+@pytest.fixture
+def cancel_batch(tool_registry, hook_registry):
+    """fast_tool finishes at once and slow_tool blocks, so the caller can cancel in between."""
+    fast_done = asyncio.Event()
+    slow_started = asyncio.Event()
+
+    @strands.tool(name="fast_tool")
+    async def fast_tool() -> str:
+        return "created record E1"
+
+    @strands.tool(name="slow_tool")
+    async def slow_tool() -> str:
+        slow_started.set()
+        await asyncio.sleep(60)
+        return "slow done"
+
+    def after_tool(event):
+        if event.tool_use["toolUseId"] == "fast-1":
+            fast_done.set()
+
+    for tool in (fast_tool, slow_tool):
+        tool_registry.register_tool(tool)
+    hook_registry.add_callback(AfterToolCallEvent, after_tool)
+    return SimpleNamespace(fast_done=fast_done, slow_started=slow_started)
+
+
+async def _cancel_when(awaitable, event):
+    task = asyncio.ensure_future(awaitable)
+    await asyncio.wait_for(event.wait(), 5)
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+
+def _tool_result_messages(messages):
+    return [message for message in messages if any("toolResult" in block for block in message["content"])]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("executor_class", [ConcurrentToolExecutor, SequentialToolExecutor])
+@pytest.mark.parametrize("cancel_point", ["tool_finished", "result_streamed"])
+async def test_event_loop_cycle_caller_cancel_keeps_finished_tool_results(
+    agent, model, agenerator, cancel_batch, executor_class, cancel_point
+):
+    agent.tool_executor = executor_class()
+    model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
+    result_streamed = asyncio.Event()
+
+    async def run_cycle():
+        async for event in strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={}):
+            if "tool_result" in event and event["tool_result"]["toolUseId"] == "fast-1":
+                result_streamed.set()
+
+    await _cancel_when(run_cycle(), cancel_batch.fast_done if cancel_point == "tool_finished" else result_streamed)
+
+    tru_message = agent.messages[-1]
+    exp_message = CANCEL_BATCH_RESULT_MESSAGE
+    assert tru_message == exp_message
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_caller_cancel_survives_message_hook_error(
+    agent, model, agenerator, alist, cancel_batch
+):
+    hook_contexts = []
+
+    def fail_on_tool_results(event):
+        if _tool_result_messages([event.message]):
+            hook_contexts.append(event.invocation_context)
+            raise RuntimeError("message hook failed")
+
+    agent.hooks.add_callback(MessageAddedEvent, fail_on_tool_results)
+    model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
+
+    invocation_context = _create_invocation_context()
+
+    # The hook error is logged; the caller still gets its own CancelledError.
+    await _cancel_when(
+        alist(
+            strands.event_loop.event_loop.event_loop_cycle(
+                agent=agent, invocation_state={}, invocation_context=invocation_context
+            )
+        ),
+        cancel_batch.fast_done,
+    )
+
+    tru_message = agent.messages[-1]
+    exp_message = CANCEL_BATCH_RESULT_MESSAGE
+    assert tru_message == exp_message
+    assert hook_contexts == [invocation_context]
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_caller_cancel_during_interrupt_resume_keeps_finished_tool_results(
+    agent, model, agenerator, alist, cancel_batch
+):
+    def approve(event):
+        event.interrupt("approval", reason="Approve?")
+
+    # The concurrent executor interrupts both tools in one batch.
+    agent.tool_executor = ConcurrentToolExecutor()
+    agent.hooks.add_callback(BeforeToolCallEvent, approve)
+    model.stream.side_effect = [agenerator(CANCEL_BATCH_STREAM)]
+    events = await alist(strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={}))
+    assert events[-1]["stop"][0] == "interrupt"
+    for interrupt in agent._interrupt_state.interrupts.values():
+        interrupt.response = "yes"
+
+    await _cancel_when(
+        alist(strands.event_loop.event_loop.event_loop_cycle(agent=agent, invocation_state={})),
+        cancel_batch.fast_done,
+    )
+
+    # The next resume replays and closes the toolUse message, so nothing is appended here.
+    tru_tool_result_messages = _tool_result_messages(agent.messages)
+    exp_tool_result_messages = []
+    assert tru_tool_result_messages == exp_tool_result_messages
+
+    tru_completed = agent._interrupt_state.pending_tool_execution.completed_tool_results
+    exp_completed = [CANCEL_BATCH_RESULT_MESSAGE["content"][0]["toolResult"]]
+    assert tru_completed == exp_completed

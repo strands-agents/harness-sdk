@@ -13,6 +13,7 @@ from ._executor import ToolExecutor
 
 if TYPE_CHECKING:  # pragma: no cover
     from ...agent import Agent
+    from ...agent.invocation_context import InvocationContext
     from ..structured_output._structured_output_context import StructuredOutputContext
 
 
@@ -29,6 +30,7 @@ class SequentialToolExecutor(ToolExecutor):
         cycle_span: Any,
         invocation_state: dict[str, Any],
         structured_output_context: "StructuredOutputContext | None" = None,
+        invocation_context: "InvocationContext | None" = None,
     ) -> AsyncGenerator[TypedEvent, None]:
         """Execute tools sequentially.
 
@@ -42,6 +44,8 @@ class SequentialToolExecutor(ToolExecutor):
             cycle_span: Span object for tracing the cycle.
             invocation_state: Context for the tool invocation.
             structured_output_context: Context for structured output handling.
+            invocation_context: The request the tool calls belong to, handed to each tool's
+                ``ToolContext``.
 
         Yields:
             Events from the tool execution stream.
@@ -60,7 +64,14 @@ class SequentialToolExecutor(ToolExecutor):
                 continue
 
             events = ToolExecutor._stream_with_trace(
-                agent, tool_use, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+                agent,
+                tool_use,
+                tool_results,
+                cycle_trace,
+                cycle_span,
+                invocation_state,
+                structured_output_context,
+                invocation_context=invocation_context,
             )
             async with contextlib.aclosing(events):
                 async for event in events:
