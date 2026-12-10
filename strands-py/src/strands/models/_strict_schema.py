@@ -47,12 +47,14 @@ def ensure_strict_json_schema(
     Creates a deep copy of the schema and recursively:
     1. Adds ``"additionalProperties": false`` to all ``object`` types that do not already define it
     2. Optionally adds all properties to the ``required`` array (needed for OpenAI)
-    3. Handles ``$defs``, ``definitions``, ``anyOf``, ``allOf``, ``items``, and ``$ref``
+    3. Handles ``$defs``, ``definitions``, ``properties``, ``items``, ``anyOf``, ``allOf``, ``oneOf``, and ``$ref``
     4. Moves numeric, length and array size bounds (``minimum``, ``maximum``, ``exclusiveMinimum``,
        ``exclusiveMaximum``, ``multipleOf``, ``minLength``, ``maxLength``, ``maxItems``, and ``minItems`` above 1)
-       into each field's ``description``, where the model can still follow them. A tool validates its input
-       against its own schema, so a ``@tool`` function still enforces them; a tool defined with a JSON schema,
-       including an MCP tool, is not validated by the SDK, so for it they are only a hint to the model.
+       into each field's ``description``, where the model can still follow them. This walks the subschemas of
+       step 3 and also a tuple's ``prefixItems`` and a schema-valued ``additionalProperties``. A tool validates
+       its input against its own schema, so a ``@tool`` function still enforces the bounds; a tool defined with a
+       JSON schema, including an MCP tool, is not validated by the SDK, so for it they are only a hint to the
+       model.
 
     Args:
         schema: The JSON schema to process. A deep copy is made internally so the original is not mutated.

@@ -24,6 +24,7 @@ from botocore.session import Session as BotocoreSession
 import strands
 from strands import _exception_notes
 from strands._context_manager.placeholder import offload_placeholder
+from strands._context_manager.retrieval_tool import _create_retrieval_tool
 from strands.event_loop.streaming import process_stream
 from strands.models import BedrockModel, CacheConfig, CacheToolsConfig, ModelCapabilities, ModelInfo, ModelLimits
 from strands.models.bedrock import (
@@ -37,8 +38,11 @@ from strands.models.bedrock import (
     _suppress_task_exception,
 )
 from strands.tools import convert_pydantic_to_tool_spec
+from strands.tools.tools import normalize_tool_spec
 from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from strands.types.tools import ToolSpec
+from strands.vended_tools.graph.graph import make_graph
+from strands.vended_tools.swarm.swarm import make_swarm
 from tests.fixtures.say_tool import say
 
 FORMATTED_DEFAULT_MODEL_ID = DEFAULT_BEDROCK_MODEL_ID
@@ -894,7 +898,8 @@ def test_format_request_strict_tools_preserves_additional_properties_true(bedroc
         }
     ]
     model = BedrockModel(model_id=model_id, strict_tools=True)
-    request = model.format_request(messages, tool_specs=tool_specs)
+    with pytest.warns(UserWarning, match="tool=<my_tool>, keywords=<additionalProperties>"):
+        request = model.format_request(messages, tool_specs=tool_specs)
     schema = request["toolConfig"]["tools"][0]["toolSpec"]["inputSchema"]["json"]
 
     assert schema["additionalProperties"] is True
@@ -8508,16 +8513,25 @@ def test_format_request_strict_tools_moves_bounds_into_the_description(bedrock_c
     assert schema["properties"]["n"] == {"type": "integer", "minimum": 1, "maximum": 50}
 
 
+# Written out here, not imported from the implementation, so the test checks the list too.
+_STRICT_BOUND_KEYWORDS = {
+    "minimum",
+    "maximum",
+    "exclusiveMinimum",
+    "exclusiveMaximum",
+    "multipleOf",
+    "minLength",
+    "maxLength",
+    "maxItems",
+}
+
+
 def _bound_keywords(schema, found=None):
     """The keywords strict mode rejects that are left anywhere in a schema."""
     found = set() if found is None else found
     if isinstance(schema, dict):
         for key, value in schema.items():
-            if key in {"minimum", "maximum", "exclusiveMinimum", "exclusiveMaximum", "multipleOf"} | {
-                "minLength",
-                "maxLength",
-                "maxItems",
-            }:
+            if key in _STRICT_BOUND_KEYWORDS:
                 found.add(key)
             if key == "minItems" and value not in (0, 1):
                 found.add(key)
@@ -8533,15 +8547,8 @@ def _bound_keywords(schema, found=None):
 
 
 def test_format_request_strict_tools_sends_the_sdks_own_tools_without_bounds(bedrock_client, model_id, messages):
-    from unittest.mock import MagicMock
-
-    from strands._context_manager.retrieval_tool import _create_retrieval_tool
-    from strands.tools.tools import normalize_tool_spec
-    from strands.vended_tools.graph.graph import make_graph
-    from strands.vended_tools.swarm.swarm import make_swarm
-
     specs = [
-        _create_retrieval_tool(MagicMock()).tool_spec,
+        _create_retrieval_tool(unittest.mock.MagicMock()).tool_spec,
         make_swarm().tool_spec,
         make_graph().tool_spec,
     ]
@@ -8554,38 +8561,29 @@ def test_format_request_strict_tools_sends_the_sdks_own_tools_without_bounds(bed
         assert not _bound_keywords(_sent_schema(model, messages, spec)), spec["name"]
 
 
-def test_format_request_strict_tools_warns_once_about_a_tuple(bedrock_client, model_id, messages, caplog):
-    from strands.models import bedrock as bedrock_module
-
-    bedrock_module._warn_unsupported_strict_keywords.cache_clear()
+def test_format_request_strict_tools_warns_once_about_a_tuple(bedrock_client, model_id, messages):
     schema = {
         "type": "object",
         "properties": {"view_range": {"type": "array", "prefixItems": [{"type": "integer"}], "items": False}},
     }
+    tool_spec = _strict_tool_spec(schema, name="tuple_tool")
     model = BedrockModel(model_id=model_id, strict_tools=True)
 
-    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
-        model.format_request(messages, tool_specs=[_strict_tool_spec(schema, name="tuple_tool")])
-        model.format_request(messages, tool_specs=[_strict_tool_spec(schema, name="tuple_tool")])
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("default")  # Python's default: once per message at a call site
+        model.format_request(messages, tool_specs=[tool_spec])
+        model.format_request(messages, tool_specs=[tool_spec])
 
-    warnings = [
-        record.getMessage() for record in caplog.records if "bedrock strict mode rejects" in record.getMessage()
-    ]
-    assert warnings == [
+    assert [str(warning.message) for warning in caught] == [
         "tool=<tuple_tool>, keywords=<prefixItems> | tool schema uses keywords bedrock strict mode rejects, "
         "request may fail"
     ]
 
 
-def test_format_request_strict_tools_does_not_warn_about_bounds(bedrock_client, model_id, messages, caplog):
-    from strands.models import bedrock as bedrock_module
-
-    bedrock_module._warn_unsupported_strict_keywords.cache_clear()
+def test_format_request_strict_tools_does_not_warn_about_bounds(bedrock_client, model_id, messages):
     schema = {"type": "object", "properties": {"n": {"type": "integer", "minimum": 1}}}
+    model = BedrockModel(model_id=model_id, strict_tools=True)
 
-    with caplog.at_level(logging.WARNING, logger="strands.models.bedrock"):
-        BedrockModel(model_id=model_id, strict_tools=True).format_request(
-            messages, tool_specs=[_strict_tool_spec(schema)]
-        )
-
-    assert not [record for record in caplog.records if "bedrock strict mode rejects" in record.getMessage()]
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        model.format_request(messages, tool_specs=[_strict_tool_spec(schema)])

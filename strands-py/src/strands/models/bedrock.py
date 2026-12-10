@@ -4,7 +4,6 @@
 """
 
 import asyncio
-import functools
 import json
 import logging
 import os
@@ -387,22 +386,17 @@ def _request_with_drop_block(request: dict[str, Any]) -> dict[str, Any] | None:
 
 
 def _strict_input_schema(tool_name: str, input_schema: dict[str, Any]) -> dict[str, Any]:
-    """The strict-mode copy of a tool's input schema, warning once when it still uses keywords strict mode rejects."""
+    """Return the strict-mode copy of a tool's input schema, warning when it keeps keywords strict mode rejects."""
     strict_schema = ensure_strict_json_schema(input_schema)
     unsupported = find_unsupported_strict_keywords(strict_schema)
     if unsupported:
-        _warn_unsupported_strict_keywords(tool_name, tuple(unsupported))
+        # Caller depth varies, so stacklevel=1 pins dedup to this line (once per tool and keyword set).
+        warnings.warn(
+            f"tool=<{tool_name}>, keywords=<{','.join(unsupported)}> | tool schema uses keywords bedrock strict mode"
+            " rejects, request may fail",
+            stacklevel=1,
+        )
     return strict_schema
-
-
-@functools.lru_cache(maxsize=256)
-def _warn_unsupported_strict_keywords(tool_name: str, keywords: tuple[str, ...]) -> None:
-    """Log the warning once per tool and keyword set: every request of an agent formats its tools again."""
-    logger.warning(
-        "tool=<%s>, keywords=<%s> | tool schema uses keywords bedrock strict mode rejects, request may fail",
-        tool_name,
-        ",".join(keywords),
-    )
 
 
 def _is_cache_points_refusal(error: ClientError) -> bool:
@@ -503,7 +497,7 @@ class BedrockModel(Model):
                 restricts which other JSON Schema features tool input schemas may use (for example, "oneOf"
                 and tuples via "prefixItems" are unsupported and optional parameters are capped across all
                 tools in the request). A schema that uses an unsupported feature fails at request time with a
-                ValidationException; the SDK logs a warning first for a tuple or an open additionalProperties.
+                ValidationException; the SDK warns first for a tuple or an open additionalProperties.
                 See https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
             temperature: Controls randomness in generation (higher = more random)
             top_p: Controls diversity via nucleus sampling (alternative to temperature)
