@@ -24,6 +24,7 @@ from botocore.session import Session as BotocoreSession
 import strands
 from strands import _exception_notes
 from strands._context_manager.placeholder import offload_placeholder
+from strands.event_loop.streaming import process_stream
 from strands.models import BedrockModel, CacheConfig, CacheToolsConfig, ModelCapabilities, ModelInfo, ModelLimits
 from strands.models.bedrock import (
     DEFAULT_BEDROCK_MODEL_ID,
@@ -1169,6 +1170,136 @@ async def test_stream_throttling_exception_from_event_stream_error(bedrock_clien
     bedrock_client.converse_stream.assert_called_once_with(
         modelId="m1", messages=messages, system=[], inferenceConfig={}
     )
+
+
+def _converse_stream_failing_with(events, code, message):
+    """A Converse event stream that yields events, then fails the way botocore does mid-stream."""
+    yield from events
+    raise EventStreamError({"Error": {"Code": code, "Message": message}}, "ConverseStream")
+
+
+_CONTENT_FILTER_MESSAGE = (
+    "The model returned the following errors: Mantle streaming error for requestId "
+    "00000000-0000-0000-0000-000000000000: Output blocked by content filtering policy"
+)
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_ends_with_content_filtered(bedrock_client, model, messages, alist):
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "partial"}, "contentBlockIndex": 0}},
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    tru_chunks = await alist(model.stream(messages))
+    exp_chunks = [
+        *events,
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "content_filtered"}},
+    ]
+    assert tru_chunks == exp_chunks
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_keeps_partial_text(bedrock_client, model, messages, alist):
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "first "}, "contentBlockIndex": 0}},
+        {"contentBlockDelta": {"delta": {"text": "second"}, "contentBlockIndex": 0}},
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    stop_event = (await alist(process_stream(model.stream(messages))))[-1]
+    tru_stop = (stop_event.stop_reason, stop_event.message)
+    exp_stop = ("content_filtered", {"role": "assistant", "content": [{"text": "first second"}]})
+    assert tru_stop == exp_stop
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_drops_unfinished_tool_use(bedrock_client, model, messages, alist):
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "Let me check."}, "contentBlockIndex": 0}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {
+            "contentBlockStart": {
+                "start": {"toolUse": {"toolUseId": "t1", "name": "lookup"}},
+                "contentBlockIndex": 1,
+            }
+        },
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"query": "par'}}, "contentBlockIndex": 1}},
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    stop_event = (await alist(process_stream(model.stream(messages))))[-1]
+    tru_stop = (stop_event.stop_reason, stop_event.message)
+    exp_stop = ("content_filtered", {"role": "assistant", "content": [{"text": "Let me check."}]})
+    assert tru_stop == exp_stop
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_after_citation_keeps_cited_text(bedrock_client, model, messages, alist):
+    citation = {"location": {"documentChar": {"documentIndex": 0, "start": 0, "end": 5}}, "title": "Doc"}
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "cited "}, "contentBlockIndex": 0}},
+        {"contentBlockDelta": {"delta": {"citation": citation}, "contentBlockIndex": 0}},
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    stop_event = (await alist(process_stream(model.stream(messages))))[-1]
+    tru_stop = (stop_event.stop_reason, stop_event.message)
+    exp_stop = (
+        "content_filtered",
+        {
+            "role": "assistant",
+            "content": [{"citationsContent": {"citations": [citation], "content": [{"text": "cited "}]}}],
+        },
+    )
+    assert tru_stop == exp_stop
+
+
+@pytest.mark.asyncio
+async def test_stream_content_filter_error_at_tool_use_start_drops_tool_use(bedrock_client, model, messages, alist):
+    events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"delta": {"text": "Let me check."}, "contentBlockIndex": 0}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {
+            "contentBlockStart": {
+                "start": {"toolUse": {"toolUseId": "t1", "name": "lookup"}},
+                "contentBlockIndex": 1,
+            }
+        },
+    ]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", _CONTENT_FILTER_MESSAGE)
+    }
+
+    stop_event = (await alist(process_stream(model.stream(messages))))[-1]
+    tru_stop = (stop_event.stop_reason, stop_event.message)
+    exp_stop = ("content_filtered", {"role": "assistant", "content": [{"text": "Let me check."}]})
+    assert tru_stop == exp_stop
+
+
+@pytest.mark.asyncio
+async def test_stream_other_validation_error_mid_stream_raises(bedrock_client, model, messages, alist):
+    events = [{"messageStart": {"role": "assistant"}}]
+    bedrock_client.converse_stream.return_value = {
+        "stream": _converse_stream_failing_with(events, "validationException", "Malformed input request")
+    }
+
+    with pytest.raises(EventStreamError, match="Malformed input request"):
+        await alist(model.stream(messages))
 
 
 @pytest.mark.asyncio
@@ -3034,6 +3165,10 @@ async def test_add_note_on_validation_exception_throughput(bedrock_client, model
         "This model's maximum context length is 202752 tokens.",
         # Nova wording (#5739)
         "Input Tokens Exceeded: Number of input tokens exceeds maximum length. Please update the input to try again.",
+        # Media-limit wording (#6402)
+        "Too much media: 0 document pages + 101 images > 100",
+        "too many images and documents: 601 + 0 > 600",
+        "Request contains 101 image inputs but this model supports at most 100.",
     ],
 )
 @pytest.mark.asyncio
@@ -3050,6 +3185,60 @@ async def test_stream_context_window_overflow(overflow_message, bedrock_client, 
 
     with pytest.raises(ContextWindowOverflowException):
         await alist(model.stream(messages))
+
+
+@pytest.mark.asyncio
+async def test_agent_recovers_from_media_limit_error(bedrock_client):
+    """Replace old tool result images and retry when Bedrock rejects the request for too much media (#6402)."""
+    image = {"image": {"format": "png", "source": {"bytes": b"png"}}}
+    history = [
+        {"role": "user", "content": [{"text": "Take a screenshot."}]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "t1", "name": "screenshot", "input": {}}}]},
+        {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [image]}}]},
+        {"role": "assistant", "content": [{"text": "Done."}]},
+    ]
+    media_limit_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "The model returned the following errors: "
+                "Too much media: 0 document pages + 101 images > 100",
+            }
+        },
+        "ConverseStream",
+    )
+    answer = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockDelta": {"contentBlockIndex": 0, "delta": {"text": "One."}}},
+        {"contentBlockStop": {"contentBlockIndex": 0}},
+        {"messageStop": {"stopReason": "end_turn"}},
+    ]
+    outcomes = iter([media_limit_error, answer])
+    requests = []
+
+    def converse_stream(**request):
+        requests.append(copy.deepcopy(request))
+        outcome = next(outcomes)
+        if isinstance(outcome, Exception):
+            raise outcome
+        return {"stream": iter(outcome)}
+
+    bedrock_client.converse_stream.side_effect = converse_stream
+    agent = strands.Agent(model=BedrockModel(model_id="m1"), messages=copy.deepcopy(history), callback_handler=None)
+
+    result = await agent.invoke_async("How many screenshots did you take?")
+
+    assert result.stop_reason == "end_turn"
+    assert len(requests) == 2
+    prompt = {"role": "user", "content": [{"text": "How many screenshots did you take?"}]}
+
+    def sent(tool_result_content):
+        # The request omits the tool result status for this model.
+        tool_result = {"role": "user", "content": [{"toolResult": {"toolUseId": "t1", "content": tool_result_content}}]}
+        return [history[0], history[1], tool_result, history[3], prompt]
+
+    assert requests[0]["messages"] == sent([image])
+    assert requests[1]["messages"] == sent([{"text": "[image: png, 3 bytes]"}])
 
 
 @pytest.mark.asyncio

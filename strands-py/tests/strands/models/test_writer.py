@@ -712,6 +712,18 @@ async def test_stream_rate_limit_as_throttle(writer_client, model, alist):
 
 
 @pytest.mark.asyncio
+async def test_structured_output_rate_limit_as_throttle(writer_client, model, test_output_model_cls, alist):
+    error = writerai.RateLimitError("Rate limit exceeded", response=unittest.mock.Mock(), body=None)
+    writer_client.chat.chat = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException, match="Rate limit exceeded") as exc_info:
+        await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
 async def test_structured_output_context_overflow_error(writer_client, model, test_output_model_cls, alist):
     error = writerai.BadRequestError(
         "This model's maximum context length is 32768 tokens", response=unittest.mock.Mock(), body=None
