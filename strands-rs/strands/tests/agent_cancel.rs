@@ -19,8 +19,8 @@ use common::{MockTool, async_tool, tool_use_turn, tool_uses_turn};
 use futures::StreamExt;
 use serde_json::json;
 use strands::hooks::{
-    AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AgentResultEvent, BeforeModelCallEvent,
-    BeforeToolCallEvent,
+    AfterInvocationEvent, AfterModelCallEvent, AfterToolCallEvent, AgentResultEvent, BeforeInvocationEvent,
+    BeforeModelCallEvent, BeforeToolCallEvent,
 };
 use strands::models::streaming::{ModelMessageStartEvent, ModelStreamEvent};
 use strands::models::{BaseModelConfig, BoxStream, Model, ModelRequest};
@@ -982,10 +982,18 @@ async fn is_invoking_is_true_for_hooks_and_tools_while_an_invocation_runs() {
     agent.add_hook(move |event: &mut BeforeModelCallEvent<'_>| {
         from_hook.lock().unwrap().push(event.agent().is_invoking());
     });
+    let from_before_invocation = seen.clone();
+    agent.add_hook(move |event: &mut BeforeInvocationEvent<'_>| {
+        from_before_invocation.lock().unwrap().push(event.agent().is_invoking());
+    });
+    let from_after_invocation = seen.clone();
+    agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
+        from_after_invocation.lock().unwrap().push(event.agent().is_invoking());
+    });
 
     agent.invoke("Hi").await.unwrap();
 
-    assert_eq!(*seen.lock().unwrap(), vec![true, true, true]);
+    assert_eq!(*seen.lock().unwrap(), vec![true, true, true, true, true]);
     assert!(!agent.is_invoking());
 }
 

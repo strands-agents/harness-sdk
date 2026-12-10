@@ -8,7 +8,14 @@ from unittest.mock import ANY
 import pytest
 
 from strands import Agent, LocalAgent, ToolContext, tool
-from strands.hooks import AfterModelCallEvent, BeforeModelCallEvent, BeforeToolCallEvent, BeforeToolsEvent
+from strands.hooks import (
+    AfterInvocationEvent,
+    AfterModelCallEvent,
+    BeforeInvocationEvent,
+    BeforeModelCallEvent,
+    BeforeToolCallEvent,
+    BeforeToolsEvent,
+)
 from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecutor
 from strands.types.agent import ConcurrentInvocationMode
 from tests.fixtures.mocked_model_provider import MockedModelProvider
@@ -73,10 +80,19 @@ async def test_is_invoking_is_true_only_while_an_invocation_runs():
     )
     agent.add_hook(lambda event: tru_seen.append(("model", event.agent.is_invoking)), BeforeModelCallEvent)
     agent.add_hook(lambda event: tru_seen.append(("before_tool", event.agent.is_invoking)), BeforeToolCallEvent)
+    agent.add_hook(lambda event: tru_seen.append(("before_invocation", event.agent.is_invoking)), BeforeInvocationEvent)
+    agent.add_hook(lambda event: tru_seen.append(("after_invocation", event.agent.is_invoking)), AfterInvocationEvent)
 
     await agent.invoke_async("go")
 
-    assert tru_seen == [("model", True), ("before_tool", True), ("tool", True), ("model", True)]
+    assert tru_seen == [
+        ("before_invocation", True),
+        ("model", True),
+        ("before_tool", True),
+        ("tool", True),
+        ("model", True),
+        ("after_invocation", True),
+    ]
     assert agent.is_invoking is False
 
 
