@@ -2,7 +2,7 @@ import { readFileSync } from 'node:fs'
 
 import { parse } from 'node-html-parser'
 import { describe, expect, it } from 'vitest'
-import { showLanguageToggle } from '../src/util/language-toggle-visibility'
+import { hasSdkLanguageTabs, showLanguageToggle } from '../src/util/language-toggle-visibility'
 
 const builtPage = (path: string) => parse(readFileSync(new URL(`../dist${path}index.html`, import.meta.url), 'utf8'))
 
@@ -52,10 +52,24 @@ describe('showLanguageToggle', () => {
     expect(showLanguageToggle('/shell/extra/')).toBe(true)
   })
 
+  it('shows the toggle on single-language docs routes inside hidden sections', () => {
+    expect(showLanguageToggle('/docs/user-guide/box/reference/python/')).toBe(true)
+    expect(showLanguageToggle('/changelog/sdk/python/v1.0.0/')).toBe(false)
+  })
+
   it('lets frontmatter override the path rules', () => {
     expect(showLanguageToggle('/docs/user-guide/box/', { languageToggle: true })).toBe(true)
     expect(showLanguageToggle('/docs/user-guide/sdk/', { languageToggle: false })).toBe(false)
     expect(showLanguageToggle('/docs/user-guide/box/', {})).toBe(false)
+  })
+})
+
+describe('hasSdkLanguageTabs', () => {
+  it('finds SDK language tabs in MDX source', () => {
+    expect(hasSdkLanguageTabs('<Tabs>\n  <Tab label="Python">')).toBe(true)
+    expect(hasSdkLanguageTabs("<Tab label='Rust'>")).toBe(true)
+    expect(hasSdkLanguageTabs('<Tab label="Amazon Bedrock">')).toBe(false)
+    expect(hasSdkLanguageTabs('Python and TypeScript')).toBe(false)
   })
 })
 
@@ -66,6 +80,17 @@ describe('built pages', () => {
     expect(page.querySelectorAll('language-toggle')).toHaveLength(0)
     expect(page.querySelectorAll('.strands-nav__lang, .mobile-menu__control-lang, .toc-lang')).toHaveLength(0)
     expect(html).toContain('__strandsLanguageToggleInit')
+  })
+
+  it('keeps the toggle on blog posts with SDK language tabs', () => {
+    expect(builtPage('/blog/introducing-strands-harness/').querySelectorAll('language-toggle').length).toBeGreaterThan(
+      0
+    )
+  })
+
+  it('keeps the toggle on a Box page written for one SDK', () => {
+    const page = builtPage('/docs/user-guide/box/reference/python/')
+    expect(page.querySelector('language-toggle')?.getAttribute('data-page-language')).toBe('python')
   })
 
   it('drops the toggle on frontmatter opt-out pages', () => {

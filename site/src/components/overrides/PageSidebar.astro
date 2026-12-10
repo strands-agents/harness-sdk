@@ -33,7 +33,8 @@ const showLanguageToggle = languageToggleVisible(Astro.url, Astro.locals)
       height: var(--sl-mobile-toc-height);
     }
 
-    :global(#starlight__on-this-page--mobile) {
+    /* Reserve room only when the toggle renders; this style ships either way. */
+    :global(body:has(.toc-lang) #starlight__on-this-page--mobile) {
       padding-inline-end: 7.5rem;
     }
   }

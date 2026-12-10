@@ -477,9 +477,11 @@ languageToggle: false
 Most pages don't need it. `src/util/language-toggle-visibility.ts` already hides
 the toggle on pages that read the same in every SDK language: the blog, the
 changelog (which has its own language filter), the FAQ, the single-example
-product pages, and the imported Box, Decider, and Stash docs. Set the field only
-when a page differs from its section. Hiding drops the visible control only; the
-language preference script still runs.
+product pages, and the imported Box, Decider, and Stash docs. Two kinds of page
+keep it anyway: docs routes written for one SDK (a path segment such as
+`python/`), and blog posts with SDK language tabs. Set the field only when a page
+differs from its section. Hiding drops the visible control only; the language
+preference script still runs.
 
 ### `community`
 

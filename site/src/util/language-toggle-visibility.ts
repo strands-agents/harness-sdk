@@ -9,7 +9,19 @@
  * Hiding removes only the visible control. The language preference script
  * still runs, so the sidebar, menus, and tabs keep following the stored choice.
  */
+import { SDK_LANGUAGE_LABEL_LIST, sdkLanguageFromPath } from '../config/languages'
 import { getBase } from './links'
+
+const SDK_TAB = new RegExp(`<Tab\\s+label=["'](?:${SDK_LANGUAGE_LABEL_LIST.join('|')})["']`)
+
+/**
+ * Whether MDX source has SDK language tabs (`<Tab label="Python">`). Pages in a
+ * hidden section, such as a blog post with Python and TypeScript examples, use
+ * it to keep the toggle.
+ */
+export function hasSdkLanguageTabs(source: string): boolean {
+  return SDK_TAB.test(source)
+}
 
 /** Standalone pages that are the same for every SDK language. */
 const HIDDEN_PAGES = new Set(['/box/', '/decider/', '/evals/', '/faq/', '/frogs/', '/shell/', '/stash/'])
@@ -34,6 +46,10 @@ export interface LanguageToggleFrontmatter {
  */
 export function showLanguageToggle(pathname: string, frontmatter?: LanguageToggleFrontmatter): boolean {
   if (typeof frontmatter?.languageToggle === 'boolean') return frontmatter.languageToggle
+  // A page for one SDK, such as a Box `reference/python/` page, needs the toggle:
+  // it carries the page language that drives the "<Lang> version" notes.
+  // Changelog release routes also name a language, but filter with their own control.
+  if (pathname.startsWith('/docs/') && sdkLanguageFromPath(pathname)) return true
   const path = pathname.endsWith('/') ? pathname : `${pathname}/`
   if (HIDDEN_PAGES.has(path)) return false
   return !HIDDEN_SECTIONS.some((section) => path.startsWith(section))
@@ -51,5 +67,7 @@ export function languageToggleVisible(url: URL, locals: App.Locals): boolean {
   } catch {
     frontmatter = undefined
   }
+  // A layout's override (e.g. a blog post with SDK tabs) wins over page frontmatter.
+  if (typeof locals.languageToggle === 'boolean') return locals.languageToggle
   return showLanguageToggle(pathname, frontmatter)
 }

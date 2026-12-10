@@ -71,7 +71,8 @@ const switchLabels = documented.map((language) => SDK_LANGUAGE_LABELS[language])
 
   .language-support__button {
     padding: 0.25rem 0.75rem;
-    border: 1px solid var(--sl-color-gray-4);
+    /* gray-3 keeps the outline at 3:1 or more against the note background in both themes. */
+    border: 1px solid var(--sl-color-gray-3);
     border-radius: 999px;
     background: transparent;
     color: var(--sl-color-white);
