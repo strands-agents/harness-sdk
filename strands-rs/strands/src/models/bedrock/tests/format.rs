@@ -85,6 +85,60 @@ async fn formats_tool_use_messages() {
 }
 
 #[tokio::test]
+async fn strips_blank_keys_from_tool_use_input_without_mutating_it() {
+    let cases = [
+        (json!({"sql": "SELECT 1", "": null}), json!({"sql": "SELECT 1"})),
+        (
+            json!({"email": {"content": "<p>Hi</p>", "": null}}),
+            json!({"email": {"content": "<p>Hi</p>"}}),
+        ),
+        (json!({"a": 1, " ": "x", "\t": "y"}), json!({"a": 1})),
+        (
+            json!({"keep": {"nested": {"ok": true, "": false}}}),
+            json!({"keep": {"nested": {"ok": true}}}),
+        ),
+        (
+            json!({"list": [{"": 1, "v": 2}, {"  ": 3}]}),
+            json!({"list": [{"v": 2}, {}]}),
+        ),
+        (
+            json!({"a": 1, "\u{feff}": "x", "\u{85}": "y"}),
+            json!({"a": 1, "\u{85}": "y"}),
+        ),
+    ];
+    for (input, expected) in cases {
+        let (model, transport) = provider(BedrockModelConfig::default());
+        let messages = vec![assistant(vec![ContentBlock::ToolUse(ToolUseBlock::new(
+            "send_message",
+            "tool_001",
+            input.clone(),
+        ))])];
+        run(&model, request(messages, Options::default())).await;
+        assert_eq!(
+            transport.last()["messages"][0]["content"][0],
+            json!({"toolUse": {"toolUseId": "tool_001", "name": "send_message", "input": expected}}),
+            "{input}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn strips_blank_keys_from_tool_result_json_without_mutating_it() {
+    let (model, transport) = provider(BedrockModelConfig::default());
+    let messages = vec![user(vec![ContentBlock::ToolResult(ToolResultBlock::success(
+        "tool_001",
+        vec![ToolResultContent::json(
+            json!({"name": "widget", "": "x", "items": [{" ": 1, "id": 2}]}),
+        )],
+    ))])];
+    run(&model, request(messages, Options::default())).await;
+    assert_eq!(
+        transport.last()["messages"][0]["content"][0]["toolResult"]["content"],
+        json!([{"json": {"name": "widget", "items": [{"id": 2}]}}])
+    );
+}
+
+#[tokio::test]
 async fn formats_tool_result_messages() {
     let (model, transport) = provider(BedrockModelConfig::default());
     let messages = vec![user(vec![ContentBlock::ToolResult(ToolResultBlock::new(

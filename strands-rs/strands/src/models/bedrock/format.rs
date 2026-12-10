@@ -11,7 +11,8 @@ use crate::error::{Error, Result};
 use crate::logging::warn_once;
 use crate::models::bedrock_cache::bedrock_limits_cache_points;
 use crate::models::model::{
-    CacheSectionSetting, ModelRequest, ResolvedCacheSection, resolve_cache_section, resolve_max_tokens,
+    CacheSectionSetting, ModelRequest, ResolvedCacheSection, is_js_whitespace, resolve_cache_section,
+    resolve_max_tokens,
 };
 use crate::models::model_info::{ModelInfo, PromptCaching};
 use crate::models::native_output::to_native_output_schema;
@@ -511,7 +512,11 @@ impl<'a> Formatter<'a> {
         let formatted = match block {
             ContentBlock::Text(text) => json!({"text": text.text}),
             ContentBlock::ToolUse(tool_use) => json!({
-                "toolUse": {"toolUseId": tool_use.tool_use_id, "name": tool_use.name, "input": tool_use.input}
+                "toolUse": {
+                    "toolUseId": tool_use.tool_use_id,
+                    "name": tool_use.name,
+                    "input": strip_blank_json_keys(&tool_use.input)
+                }
             }),
             ContentBlock::ToolResult(result) => self.format_tool_result(result)?,
             ContentBlock::Reasoning(reasoning) => format_reasoning(reasoning)?,
@@ -542,7 +547,7 @@ impl<'a> Formatter<'a> {
             .iter()
             .filter_map(|content| match content {
                 ToolResultContent::Text(text) => Some(json!({"text": text.text})),
-                ToolResultContent::Json(json) => Some(json!({"json": json.json})),
+                ToolResultContent::Json(json) => Some(json!({"json": strip_blank_json_keys(&json.json)})),
                 ToolResultContent::Image(image) => Some(format_image(image)),
                 ToolResultContent::Video(video) => Some(format_video(video)),
                 ToolResultContent::Document(document) => Some(format_document(document)),
@@ -562,6 +567,22 @@ impl<'a> Formatter<'a> {
             tool_result.insert("status".to_owned(), json!(result.status));
         }
         Ok(json!({"toolResult": tool_result}))
+    }
+}
+
+/// Drops blank or whitespace-only object keys at any depth, which Bedrock Converse rejects in
+/// toolUse input and tool-result json.
+fn strip_blank_json_keys(value: &JsonValue) -> JsonValue {
+    match value {
+        JsonValue::Array(items) => JsonValue::Array(items.iter().map(strip_blank_json_keys).collect()),
+        JsonValue::Object(object) => JsonValue::Object(
+            object
+                .iter()
+                .filter(|(key, _)| !key.trim_matches(is_js_whitespace).is_empty())
+                .map(|(key, child)| (key.clone(), strip_blank_json_keys(child)))
+                .collect(),
+        ),
+        other => other.clone(),
     }
 }
 
