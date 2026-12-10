@@ -105,6 +105,11 @@ describe('terminal output cursor', () => {
       await expect.poll(() => [screen.buffer.active.cursorX, screen.buffer.active.cursorY]).toEqual([0, 0])
       controller.dismissPanel()
       await expect.poll(throughCursor).toBe(` │ ${'나'.repeat(9)}각`)
+      // Moving to another row at the same column must still move the cursor.
+      input.write('\x1b[F\x1b[200~\nab\ncd\x1b[201~')
+      await expect.poll(throughCursor).toBe(' │ cd▌')
+      input.write('\x1b[A')
+      await expect.poll(throughCursor).toBe(' │ ab▌')
     } finally {
       controller.close(0)
       await running
@@ -128,6 +133,9 @@ describe('terminal output cursor', () => {
     await instance.waitUntilRenderFlush()
     setInputCursor({ x: 4, y: 2 }, stdout)
     expect(write).toHaveBeenLastCalledWith('\x1b[3;5H')
+    write.mockClear()
+    setInputCursor({ x: 4, y: 2 }, stdout)
+    expect(write).not.toHaveBeenCalled()
     await app.suspendTerminal(() => {
       write.mockClear()
       setInputCursor({ x: 5, y: 2 }, stdout)

@@ -161,7 +161,8 @@ export function createInkOutputs(
               if (parkCursor && chunk && chunk !== SYNCHRONIZED_OUTPUT_START && chunk !== SYNCHRONIZED_OUTPUT_END) {
                 // Ink hides the cursor to draw, and shows it before another program such as an editor takes over.
                 drawing = chunk === HIDE_CURSOR || (drawing && chunk !== SHOW_CURSOR)
-                // A bottom-row cursor makes the terminal scroll before delivering a height resize.
+                // The cursor rests on the prompt caret, where terminals draw unfinished input method text.
+                // Near the bottom row, a height shrink can briefly scroll the screen before the next repaint.
                 // Both streams must resume from the last write to their shared terminal.
                 chunk = `${cursorSaved ? RESTORE_CURSOR : ''}${chunk}${SAVE_CURSOR}${restingPosition}`
                 cursorSaved = true
@@ -176,7 +177,10 @@ export function createInkOutputs(
     })
   const stdout = wrap(output)
   inputCursors.set(stdout, (position) => {
-    restingPosition = position ? `\u001b[${position.y + 1};${position.x + 1}H` : CURSOR_HOME
+    const next = position ? `\u001b[${position.y + 1};${position.x + 1}H` : CURSOR_HOME
+    // Every proxied write already ends at the resting position, so an unchanged one needs no write.
+    if (next === restingPosition) return
+    restingPosition = next
     if (drawing) output.write(restingPosition)
   })
   const stderr =
