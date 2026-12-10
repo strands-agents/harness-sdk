@@ -143,7 +143,7 @@ mod otel {
         tracer.end_memory_search_span(
             span,
             EndMemorySearchSpanOptions {
-                error: Some("store missing"),
+                error: Some(SpanError::new("Error", "store missing")),
                 ..EndMemorySearchSpanOptions::default()
             },
         );
@@ -152,6 +152,7 @@ mod otel {
         assert!(events(&span, "memory.results").is_empty());
         assert!(is_error(&span, "store missing"));
         assert_eq!(exceptions(&span), ["store missing"]);
+        assert_eq!(attr_str(&span, "error.type").as_deref(), Some("Error"));
     }
 
     #[test]
@@ -194,7 +195,7 @@ mod otel {
             span,
             EndMemoryAddSpanOptions {
                 store_failure_count: 2,
-                error: Some("write failed"),
+                error: Some(SpanError::new("AggregateError", "write failed")),
             },
         );
 
@@ -202,6 +203,7 @@ mod otel {
         assert_eq!(attr_i64(&span, "memory.store.failure_count"), Some(2));
         assert!(is_error(&span, "write failed"));
         assert_eq!(exceptions(&span), ["write failed"]);
+        assert_eq!(attr_str(&span, "error.type").as_deref(), Some("AggregateError"));
     }
 
     #[test]
@@ -359,13 +361,14 @@ mod otel {
             span,
             EndMemoryExtractSpanOptions {
                 entry_count: None,
-                error: Some("save failed"),
+                error: Some(SpanError::new("StorageError", "save failed")),
             },
         );
 
         let span = capture.span("memory.extract");
         assert!(is_error(&span, "save failed"));
         assert_eq!(exceptions(&span), ["save failed"]);
+        assert_eq!(attr_str(&span, "error.type").as_deref(), Some("StorageError"));
     }
 
     #[test]

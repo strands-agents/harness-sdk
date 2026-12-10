@@ -14,6 +14,7 @@ use opentelemetry_sdk::trace::SpanData;
 use serde_json::json;
 use tracing::Instrument;
 
+use crate::error::StorageError;
 use crate::hooks::{AfterInvocationEvent, AfterToolsEvent, BeforeToolCallEvent, MessageAddedEvent};
 use crate::middleware::InvokeModelStage;
 use crate::models::Model;
@@ -200,6 +201,7 @@ async fn ends_agent_span_with_error_when_invocation_fails() {
     let span = capture.span(AGENT_SPAN);
     assert!(is_error(&span, &error.to_string()));
     assert_eq!(exceptions(&span), vec![error.to_string()]);
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("MaxTokensError"));
 }
 
 async fn agent_span_system_prompt(prompt: Option<&str>) -> Option<String> {
@@ -393,7 +395,9 @@ async fn creates_multiple_loop_spans_for_multi_cycle_invocations() {
 async fn ends_loop_span_with_error_when_cycle_fails() {
     let capture = capture_spans();
     let error = agent(max_tokens_model()).invoke("Hi").await.unwrap_err();
-    assert!(is_error(&capture.span(LOOP_SPAN), &error.to_string()));
+    let span = capture.span(LOOP_SPAN);
+    assert!(is_error(&span, &error.to_string()));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("MaxTokensError"));
 }
 
 fn value_schema() -> serde_json::Value {
@@ -444,6 +448,12 @@ async fn starts_and_ends_model_span_on_successful_model_call() {
     agent(MockModel::new().with_turn("Hello")).invoke("Hi").await.unwrap();
     let span = capture.span("chat");
     assert_eq!(attr_str(&span, "gen_ai.request.model").as_deref(), Some("test-model"));
+    assert_eq!(
+        attr(&span, "gen_ai.response.finish_reasons"),
+        Some(opentelemetry::Value::Array(opentelemetry::Array::String(vec![
+            "endTurn".into()
+        ])))
+    );
     let choice = &events(&span, "gen_ai.choice")[0];
     assert_eq!(event_attr(choice, "finish_reason"), "endTurn");
     assert_eq!(event_attr(choice, "message"), r#"[{"text":"Hello"}]"#);
@@ -461,7 +471,10 @@ async fn ends_model_span_with_error_when_model_call_fails() {
         .build()
         .unwrap();
     agent.invoke("Hi").await.unwrap_err();
-    assert!(is_error(&capture.span("chat"), "Model failed"));
+    let span = capture.span("chat");
+    assert!(is_error(&span, "Model failed"));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("ModelError"));
+    assert!(attr(&span, "gen_ai.response.finish_reasons").is_none());
 }
 
 #[tokio::test]
@@ -556,6 +569,23 @@ async fn ends_tool_span_with_error_when_tool_throws() {
     let span = capture.span("execute_tool failTool");
     assert_eq!(attr_str(&span, "gen_ai.tool.status").as_deref(), Some("error"));
     assert!(is_error(&span, "Tool exploded"));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("Error"));
+}
+
+#[tokio::test]
+async fn records_the_name_of_an_sdk_error_as_the_error_type_of_a_failed_tool_span() {
+    let capture = capture_spans();
+    let model = MockModel::new()
+        .with_turn(tool_turn("failTool", "tool-1", json!({})))
+        .with_turn("Done");
+    let tool = MockTool::new("failTool").with_result(|context| {
+        let error = Error::from(StorageError::new("disk full"));
+        create_error_result(error, context.tool_use().tool_use_id.clone()).into()
+    });
+    tool_agent(model, vec![tool.into()]).invoke("Use tool").await.unwrap();
+    let span = capture.span("execute_tool failTool");
+    assert!(is_error(&span, "disk full"));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("StorageError"));
 }
 
 #[tokio::test]
@@ -569,7 +599,9 @@ async fn ends_tool_span_with_error_when_tool_panics() {
         .invoke("Use tool")
         .await
         .unwrap();
-    assert!(is_error(&capture.span("execute_tool panicTool"), "Tool exploded"));
+    let span = capture.span("execute_tool panicTool");
+    assert!(is_error(&span, "Tool exploded"));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("Error"));
 }
 
 fn two_tools_turn() -> MockTurn {
@@ -691,7 +723,9 @@ async fn ends_agent_span_with_error_when_model_refuses_structured_output_tool_af
         .await
         .unwrap_err();
     assert!(matches!(error, Error::StructuredOutput(_)));
-    assert!(is_error(&capture.span(AGENT_SPAN), &error.to_string()));
+    let span = capture.span(AGENT_SPAN);
+    assert!(is_error(&span, &error.to_string()));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("StructuredOutputError"));
 }
 
 #[tokio::test]

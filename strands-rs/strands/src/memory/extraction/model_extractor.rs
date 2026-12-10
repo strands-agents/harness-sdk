@@ -10,7 +10,7 @@ use super::{ExtractionResult, Extractor, ExtractorContext};
 use crate::error::{Error, Result};
 use crate::models::model_proxy::{ModelProxy, prepare_request_for};
 use crate::models::{AggregatedEvent, Model, ModelRequest, StreamAggregatedResult};
-use crate::telemetry::{EndModelSpanOptions, StartModelInvokeSpanOptions};
+use crate::telemetry::{EndModelSpanOptions, SpanError, StartModelInvokeSpanOptions};
 use crate::types::{ContentBlock, JsonValue, Message, Role, SystemPrompt};
 
 /// Default guidance on what counts as a fact; a custom `system_prompt` replaces it.
@@ -120,7 +120,7 @@ impl Extractor for ModelExtractor {
                 if let Some(span) = span {
                     let message = error.to_string();
                     span.end(EndModelSpanOptions {
-                        error: Some(&message),
+                        error: Some(SpanError::new(error.name(), &message)),
                         ..EndModelSpanOptions::default()
                     });
                 }

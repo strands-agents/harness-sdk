@@ -9,6 +9,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use opentelemetry::metrics::{Counter, Histogram};
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 
+use super::span::SpanError;
 use super::tracer::{LoopSpan, Tracer};
 use crate::models::streaming::{Metrics, Usage};
 use crate::types::Message;
@@ -566,7 +567,7 @@ impl Cycle {
     }
 
     /// Closes the cycle, with the error that ended it; closing it again does nothing.
-    pub(crate) fn close(&mut self, error: Option<&str>) {
+    pub(crate) fn close(&mut self, error: Option<SpanError<'_>>) {
         let Some(span) = self.span.take() else {
             return;
         };
