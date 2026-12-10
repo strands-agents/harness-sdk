@@ -8030,6 +8030,7 @@ def test_claude_model_preserves_json_in_tool_result(bedrock_client):
         ([{"id": 1}, {"id": 2}], {"$value": [{"id": 1}, {"id": 2}]}),
         ([], {"$value": []}),
         (5, {"$value": 5}),
+        (3.14, {"$value": 3.14}),
         ("x", {"$value": "x"}),
         (None, {"$value": None}),
         (True, {"$value": True}),
