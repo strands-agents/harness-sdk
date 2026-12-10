@@ -254,6 +254,9 @@ export class Tracer {
    * Useful for debugging tool configuration issues. Disabled by default to
    * reduce span payload size and observability costs.
    *
+   * When enabled, `gen_ai.tool.definitions` is recorded on the agent span (the
+   * agent's tools) and on every `chat` span (the tools sent on that model call).
+   *
    * Can be combined with other options:
    * `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_latest_experimental,gen_ai_tool_definitions`
    */
