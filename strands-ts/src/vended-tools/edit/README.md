@@ -1,8 +1,11 @@
 # Edit Tool
 
-Replaces an exact, unique string in a text file. `old_str` must appear in the file exactly once; the tool errors on zero or multiple occurrences and leaves the file untouched. Line breaks in `old_str` match LF or CRLF, and `new_str` is written with the matched line's ending. Paths must be absolute and must not contain `..` segments.
+Replaces an exact, unique string in a text file. `old_str` must appear in the file exactly once; the tool errors on zero
+or multiple occurrences and leaves the file untouched. Line breaks in `old_str` match LF or CRLF, and `new_str` is
+written with the matched line's ending. Paths must be absolute and must not contain `..` segments.
 
-All I/O routes through a [Sandbox](../../sandbox/base.ts): either one bound at creation (as the Docker/SSH sandboxes do in `getTools()`) or the agent's configured sandbox read from `context.agent.sandbox` at call time.
+All I/O routes through a [Sandbox](../../sandbox/base.ts): either one bound at creation (as the Docker/SSH sandboxes do
+in `getTools()`) or the agent's configured sandbox read from `context.agent.sandbox` at call time.
 
 Supersedes the deprecated [`fileEditor`](../file-editor/README.md); companion `read` and `write` vended tools follow.
 
@@ -55,4 +58,5 @@ The default tool, produced by `makeEdit()`. Reads the sandbox from the agent's c
 
 ### Output
 
-Returns `"Edited <path>."` on success. Throws if the path is not absolute or contains `..`, if `old_str` is empty, or if `old_str` appears zero or more than one time.
+Returns `"Edited <path>."` on success. Throws if the path is not absolute or contains `..`, if `old_str` is empty, or if
+`old_str` appears zero or more than one time.

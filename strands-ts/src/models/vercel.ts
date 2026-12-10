@@ -32,7 +32,7 @@ import { Message, TextBlock, type ToolResultContent } from '../types/messages.js
 import { encodeBase64, ImageBlock, DocumentBlock, VideoBlock } from '../types/media.js'
 import {
   Model,
-  resolveCacheSection,
+  resolveCacheSections,
   type BaseModelConfig,
   type CacheConfig,
   type CacheTTL,
@@ -151,6 +151,7 @@ export class VercelModel extends Model<VercelModelConfig> {
   constructor(options: VercelModelOptions) {
     super()
     const { provider, modelId, maxTokens, ...callSettings } = options
+    validateCacheOrder(provider.provider, callSettings.cacheConfig)
     this._provider = provider
     this._config = {
       modelId: modelId ?? provider.modelId,
@@ -186,6 +187,7 @@ export class VercelModel extends Model<VercelModelConfig> {
   }
 
   updateConfig(config: VercelModelConfig): void {
+    validateCacheOrder(this._provider.provider, config.cacheConfig)
     this._config = { ...this._config, ...config }
   }
 
@@ -202,6 +204,13 @@ export class VercelModel extends Model<VercelModelConfig> {
       ...(toolChoice && { toolChoice }),
       ...(maxTokens != null && { maxOutputTokens: maxTokens }),
       ...callSettings,
+      // Abort the in-flight HTTP request when the caller cancels the stream, without
+      // discarding an abortSignal the caller configured on the model.
+      ...(options?.cancelSignal && {
+        abortSignal: callSettings.abortSignal
+          ? AbortSignal.any([callSettings.abortSignal, options.cancelSignal])
+          : options.cancelSignal,
+      }),
     }
 
     applyVercelCacheConfig(
@@ -268,7 +277,12 @@ export class VercelModel extends Model<VercelModelConfig> {
         }
       }
     } finally {
-      reader.releaseLock()
+      // Cancel (not just release) so the underlying provider stream stops on early exit.
+      try {
+        await reader.cancel()
+      } catch {
+        // The stream may have errored already; cleanup must not mask the in-flight error.
+      }
     }
   }
 }
@@ -360,7 +374,8 @@ function applyAnthropicCache(
 ): void {
   if (!isCacheStrategySupported(cacheConfig)) return
 
-  const tools = resolveCacheSection(cacheConfig.toolsTTL, cacheConfig.ttl)
+  const sections = resolveCacheSections(cacheConfig)
+  const tools = sections.toolsTTL
   if (tools.enabled) {
     // Anthropic caches the whole prefix up to the last function tool, so one breakpoint on it covers
     // every tool definition; provider-defined tools carry no providerOptions and are skipped.
@@ -373,13 +388,13 @@ function applyAnthropicCache(
     }
   }
 
-  const systemPrompt = resolveCacheSection(cacheConfig.systemPromptTTL, cacheConfig.ttl)
+  const systemPrompt = sections.systemPromptTTL
   if (systemPrompt.enabled) {
     const system = callOptions.prompt.find((message) => message.role === 'system')
     if (system) setAnthropicCacheControl(system, systemPrompt.ttl)
   }
 
-  const messages = resolveCacheSection(cacheConfig.messagesTTL, cacheConfig.ttl)
+  const messages = sections.messagesTTL
   if (messages.enabled) {
     // ai-sdk honors cacheControl on any user content or tool-result part, so place it on the durable part directly
     // (message-level would land on the last part, ahead of no per-call content).
@@ -416,13 +431,14 @@ function applyBedrockCache(
     )
   }
 
-  const systemPrompt = bedrockCacheSection(cacheConfig.systemPromptTTL, cacheConfig, modelId)
+  const sections = bedrockCacheSections(cacheConfig)
+  const systemPrompt = bedrockCacheSection(sections.systemPromptTTL, modelId)
   if (systemPrompt.enabled) {
     const system = callOptions.prompt.find((message) => message.role === 'system')
     if (system) setBedrockCachePoint(system, systemPrompt.ttl)
   }
 
-  const messages = bedrockCacheSection(cacheConfig.messagesTTL, cacheConfig, modelId)
+  const messages = bedrockCacheSection(sections.messagesTTL, modelId)
   if (messages.enabled) {
     const part = conversationCachePart(
       callOptions.prompt,
@@ -434,20 +450,41 @@ function applyBedrockCache(
 }
 
 /**
- * Resolves a Bedrock cache section against `cacheConfig.ttl`, dropping the TTL with a one-time warning when the
- * wrapped model rejects one (matching `BedrockModel`).
+ * Resolves the cache sections for the amazon-bedrock adapter. It takes no tools checkpoint, so `toolsTTL` takes no
+ * part in the TTL order.
  *
- * @param section - The section's own setting
  * @param cacheConfig - The caller's cache configuration
+ * @internal
+ */
+function bedrockCacheSections(cacheConfig: CacheConfig): ReturnType<typeof resolveCacheSections> {
+  return resolveCacheSections({ ...cacheConfig, toolsTTL: false })
+}
+
+/**
+ * Throws when `cacheConfig` puts a longer TTL after a shorter one on a provider that reads its cache checkpoints in
+ * order, so the conflict surfaces when the model is configured rather than on every request. OpenAI cache lifetimes
+ * have no such order.
+ *
+ * @param provider - The ai-sdk provider name
+ * @param cacheConfig - The caller's cache configuration
+ * @internal
+ */
+function validateCacheOrder(provider: string, cacheConfig: CacheConfig | undefined): void {
+  if (!cacheConfig) return
+  const family = provider.split('.')[0]
+  if (family === 'anthropic') resolveCacheSections(cacheConfig)
+  else if (family === 'amazon-bedrock') bedrockCacheSections(cacheConfig)
+}
+
+/**
+ * Drops a resolved Bedrock cache section's TTL with a one-time warning when the wrapped model rejects one
+ * (matching `BedrockModel`).
+ *
+ * @param resolved - The resolved section
  * @param modelId - The wrapped Bedrock model id
  * @internal
  */
-function bedrockCacheSection(
-  section: boolean | CacheTTL | undefined,
-  cacheConfig: CacheConfig,
-  modelId: string
-): ResolvedCacheSection {
-  const resolved = resolveCacheSection(section, cacheConfig.ttl)
+function bedrockCacheSection(resolved: ResolvedCacheSection, modelId: string): ResolvedCacheSection {
   if (!resolved.ttl || !bedrockLimitsCachePoints(modelId)) return resolved
   warnOnce(logger, `model_id=<${modelId}> | ttl is not supported by this model, using the default cache duration`)
   return { enabled: resolved.enabled }
@@ -619,12 +656,12 @@ function classifyError(error: unknown): Error {
 
     const searchText = (error.responseBody ?? message).toLowerCase()
     if (CONTEXT_WINDOW_OVERFLOW_PATTERNS.some((pattern) => searchText.includes(pattern))) {
-      return new ContextWindowOverflowError(message)
+      return new ContextWindowOverflowError(message, { cause: error })
     }
   }
 
   if (CONTEXT_WINDOW_OVERFLOW_PATTERNS.some((pattern) => message.toLowerCase().includes(pattern))) {
-    return new ContextWindowOverflowError(message)
+    return new ContextWindowOverflowError(message, { cause: error })
   }
 
   if (isNetworkError(error)) {

@@ -1,33 +1,35 @@
 # Testing Guidelines - Strands TypeScript SDK
 
-> **IMPORTANT**: When writing tests, you **MUST** follow the guidelines in this document. These patterns ensure consistency, maintainability, and proper test coverage across the SDK.
+> **IMPORTANT**: When writing tests, you **MUST** follow the guidelines in this document. These patterns ensure
+> consistency, maintainability, and proper test coverage across the SDK.
 
-This document contains comprehensive testing guidelines for the Strands TypeScript SDK. For general development guidance, see [AGENTS.md](../AGENTS.md).
+This document contains comprehensive testing guidelines for the Strands TypeScript SDK. For general development
+guidance, see [AGENTS.md](../AGENTS.md).
 
 ## Test Fixtures Quick Reference
 
 All test fixtures are located in `src/__fixtures__/`. Use these helpers to reduce boilerplate and ensure consistency.
 
-| Fixture                | File                    | When to Use                                                                          | Details                                                                     |
-| ---------------------- | ----------------------- | ------------------------------------------------------------------------------------ | --------------------------------------------------------------------------- |
-| `MockMessageModel`     | `mock-message-model.ts` | Agent loop tests - specify content blocks, auto-generates stream events              | [Model Fixtures](#model-fixtures-mock-message-modelts-model-test-helpersts) |
-| `TestModelProvider`    | `model-test-helpers.ts` | Low-level model tests - precise control over individual `ModelStreamEvent` sequences | [Model Fixtures](#model-fixtures-mock-message-modelts-model-test-helpersts) |
-| `collectIterator()`    | `model-test-helpers.ts` | Collect all items from any async iterable into an array                              | [Model Fixtures](#model-fixtures-mock-message-modelts-model-test-helpersts) |
-| `collectGenerator()`   | `model-test-helpers.ts` | Collect yielded items AND final return value from async generators                   | [Model Fixtures](#model-fixtures-mock-message-modelts-model-test-helpersts) |
-| `MockHookProvider`     | `mock-hook-provider.ts` | Record and verify hook invocations during agent execution                            | [Hook Fixtures](#hook-fixtures-mock-hook-providerts)                        |
-| `createMockTool()`     | `tool-helpers.ts`       | Create mock tools with custom result behavior                                        | [Tool Fixtures](#tool-fixtures-tool-helpersts)                              |
-| `createRandomTool()`   | `tool-helpers.ts`       | Create minimal mock tools when execution doesn't matter                              | [Tool Fixtures](#tool-fixtures-tool-helpersts)                              |
-| `createMockContext()`  | `tool-helpers.ts`       | Create mock `ToolContext` for testing tool implementations directly                  | [Tool Fixtures](#tool-fixtures-tool-helpersts)                              |
-| `createMockAgent()`    | `agent-helpers.ts`      | Create minimal mock Agent with messages and state                                    | [Agent Fixtures](#agent-fixtures-agent-helpersts)                           |
-| `expectAgentResult()`  | `agent-helpers.ts`      | Assert on `AgentResult` with expected stop reason, message text, cycle count, and traces | [Agent Fixtures](#agent-fixtures-agent-helpersts)                           |
-| `createCancellableAgent()` | `agent-helpers.ts`  | Create a minimal `InvokableAgent` that sleeps for a configurable delay and aborts early when its `cancelSignal` fires — used for timeout/cancellation tests | [Agent Fixtures](#agent-fixtures-agent-helpersts)                           |
-| `isNode` / `isBrowser` | `environment.ts`        | Environment detection for conditional test execution                                 | [Environment Fixtures](#environment-fixtures-environmentts)                 |
-| `MockSpan`             | `mock-span.ts`          | Mock OTEL Span that records all setAttribute/addEvent/end calls for assertion            | [Telemetry Fixtures](#telemetry-fixtures-mock-spants-mock-meterts)          |
-| `eventAttr()`          | `mock-span.ts`          | Extract a string attribute from a mock span event                                        | [Telemetry Fixtures](#telemetry-fixtures-mock-spants-mock-meterts)          |
-| `MockMeter`            | `mock-meter.ts`         | Mock OTEL Meter that records all counter/histogram instrument calls for assertion        | [Telemetry Fixtures](#telemetry-fixtures-mock-spants-mock-meterts)          |
-| `expectLoopMetrics()`  | `metrics-helpers.ts`    | Assert on `AgentMetrics` with expected cycle count, tool names, and optional token usage | [Metrics Fixtures](#metrics-fixtures-metrics-helpersts)                     |
-| `findMetricValue()`    | `metrics-helpers.ts`    | Find the latest data point value for a named OTEL metric from ResourceMetrics            | [Metrics Fixtures](#metrics-fixtures-metrics-helpersts)                     |
-| `withDefaultLocale()`  | `locale-helpers.ts`     | Assert model-facing text formats numbers the same under any host locale                  | [Locale Fixtures](#locale-fixtures-locale-helpersts)                        |
+| Fixture                    | File                    | When to Use                                                                                                                                                 | Details                                                                     |
+| -------------------------- | ----------------------- | ----------------------------------------------------------------------------------------------------------------------------------------------------------- | --------------------------------------------------------------------------- |
+| `MockMessageModel`         | `mock-message-model.ts` | Agent loop tests - specify content blocks, auto-generates stream events                                                                                     | [Model Fixtures](#model-fixtures-mock-message-modelts-model-test-helpersts) |
+| `TestModelProvider`        | `model-test-helpers.ts` | Low-level model tests - precise control over individual `ModelStreamEvent` sequences                                                                        | [Model Fixtures](#model-fixtures-mock-message-modelts-model-test-helpersts) |
+| `collectIterator()`        | `model-test-helpers.ts` | Collect all items from any async iterable into an array                                                                                                     | [Model Fixtures](#model-fixtures-mock-message-modelts-model-test-helpersts) |
+| `collectGenerator()`       | `model-test-helpers.ts` | Collect yielded items AND final return value from async generators                                                                                          | [Model Fixtures](#model-fixtures-mock-message-modelts-model-test-helpersts) |
+| `MockHookProvider`         | `mock-hook-provider.ts` | Record and verify hook invocations during agent execution                                                                                                   | [Hook Fixtures](#hook-fixtures-mock-hook-providerts)                        |
+| `createMockTool()`         | `tool-helpers.ts`       | Create mock tools with custom result behavior                                                                                                               | [Tool Fixtures](#tool-fixtures-tool-helpersts)                              |
+| `createRandomTool()`       | `tool-helpers.ts`       | Create minimal mock tools when execution doesn't matter                                                                                                     | [Tool Fixtures](#tool-fixtures-tool-helpersts)                              |
+| `createMockContext()`      | `tool-helpers.ts`       | Create mock `ToolContext` for testing tool implementations directly                                                                                         | [Tool Fixtures](#tool-fixtures-tool-helpersts)                              |
+| `createMockAgent()`        | `agent-helpers.ts`      | Create minimal mock Agent with messages and state                                                                                                           | [Agent Fixtures](#agent-fixtures-agent-helpersts)                           |
+| `expectAgentResult()`      | `agent-helpers.ts`      | Assert on `AgentResult` with expected stop reason, message text, cycle count, and traces                                                                    | [Agent Fixtures](#agent-fixtures-agent-helpersts)                           |
+| `createCancellableAgent()` | `agent-helpers.ts`      | Create a minimal `InvokableAgent` that sleeps for a configurable delay and aborts early when its `cancelSignal` fires — used for timeout/cancellation tests | [Agent Fixtures](#agent-fixtures-agent-helpersts)                           |
+| `isNode` / `isBrowser`     | `environment.ts`        | Environment detection for conditional test execution                                                                                                        | [Environment Fixtures](#environment-fixtures-environmentts)                 |
+| `MockSpan`                 | `mock-span.ts`          | Mock OTEL Span that records all setAttribute/addEvent/end calls for assertion                                                                               | [Telemetry Fixtures](#telemetry-fixtures-mock-spants-mock-meterts)          |
+| `eventAttr()`              | `mock-span.ts`          | Extract a string attribute from a mock span event                                                                                                           | [Telemetry Fixtures](#telemetry-fixtures-mock-spants-mock-meterts)          |
+| `MockMeter`                | `mock-meter.ts`         | Mock OTEL Meter that records all counter/histogram instrument calls for assertion                                                                           | [Telemetry Fixtures](#telemetry-fixtures-mock-spants-mock-meterts)          |
+| `expectLoopMetrics()`      | `metrics-helpers.ts`    | Assert on `AgentMetrics` with expected cycle count, tool names, and optional token usage                                                                    | [Metrics Fixtures](#metrics-fixtures-metrics-helpersts)                     |
+| `findMetricValue()`        | `metrics-helpers.ts`    | Find the latest data point value for a named OTEL metric from ResourceMetrics                                                                               | [Metrics Fixtures](#metrics-fixtures-metrics-helpersts)                     |
+| `withDefaultLocale()`      | `locale-helpers.ts`     | Assert model-facing text formats numbers the same under any host locale                                                                                     | [Locale Fixtures](#locale-fixtures-locale-helpersts)                        |
 
 ## Test Organization
 
@@ -73,7 +75,8 @@ src/module/__tests__/
 └── module.test.browser.ts   # Runs in browser only
 ```
 
-Use environment-specific test files when tests depend on platform-specific features like filesystem access, environment variables, or browser APIs.
+Use environment-specific test files when tests depend on platform-specific features like filesystem access, environment
+variables, or browser APIs.
 
 ## Test Structure Pattern
 
@@ -136,7 +139,8 @@ describe('ClassName', () => {
 - Nested `describe` blocks group related test scenarios
 - Use descriptive test names without "should" prefix
 - Group tests by functionality or scenario
-- Prefer top-level `import` — only use dynamic `import()` when the module must load after `vi.mock()` or is platform-gated
+- Prefer top-level `import` — only use dynamic `import()` when the module must load after `vi.mock()` or is
+  platform-gated
 
 ## Writing Effective Tests
 
@@ -166,11 +170,17 @@ describe('calculateTotal', () => {
 
 ## Comments in Tests
 
-The evergreen-comment rule applies here too. **Only a regression test for a discovered bug carries an issue/PR reference** — it links the issue it guards against and describes the behavior it now guarantees, never narrating what the code used to do. Prefer `// guards against unbounded retry on a null tool name (#642)` over `// we used to hang on null here`. A test written as part of feature development gets no issue or PR reference.
+The evergreen-comment rule applies here too. **Only a regression test for a discovered bug carries an issue/PR
+reference** — it links the issue it guards against and describes the behavior it now guarantees, never narrating what
+the code used to do. Prefer `// guards against unbounded retry on a null tool name (#642)` over
+`// we used to hang on null here`. A test written as part of feature development gets no issue or PR reference.
 
 ## Test Batching Strategy
 
-**Rule**: When test setup cost exceeds test logic cost, you MUST batch related assertions into a single test. Prefer extending an existing test over adding a new one. If a test already arranges the scenario your new behavior needs, add the assertion(s) there rather than duplicating the setup. Reach for a new test only for the cases listed under "You SHOULD keep separate tests for" below.
+**Rule**: When test setup cost exceeds test logic cost, you MUST batch related assertions into a single test. Prefer
+extending an existing test over adding a new one. If a test already arranges the scenario your new behavior needs, add
+the assertion(s) there rather than duplicating the setup. Reach for a new test only for the cases listed under "You
+SHOULD keep separate tests for" below.
 
 **You MUST batch (or extend an existing test) when**:
 
@@ -353,7 +363,8 @@ const provider = new MockMessageModel()
 
 ## Testing Hooks
 
-When testing hook behavior, you **MUST** use `agent.hooks.addCallback()` for registering single callbacks when `agent.hooks` is available. Do NOT create inline `HookProvider` objects — this is an anti-pattern for single callbacks.
+When testing hook behavior, you **MUST** use `agent.hooks.addCallback()` for registering single callbacks when
+`agent.hooks` is available. Do NOT create inline `HookProvider` objects — this is an anti-pattern for single callbacks.
 
 ```typescript
 // ✅ CORRECT - Use agent.hooks.addCallback() for single callbacks
@@ -386,12 +397,15 @@ const switchToolHook = {
 
 **When to use each approach:**
 
-- **`agent.hooks.addCallback()`** - For adding a single callback to verify hook behavior (e.g., modifying tool input, switching tools)
-- **`MockHookProvider`** - For recording and verifying hook lifecycle behavior and that specific hook events fired during execution
+- **`agent.hooks.addCallback()`** - For adding a single callback to verify hook behavior (e.g., modifying tool input,
+  switching tools)
+- **`MockHookProvider`** - For recording and verifying hook lifecycle behavior and that specific hook events fired
+  during execution
 
 ## Test Fixtures Reference
 
-Usage details and examples for the fixtures indexed in the [Quick Reference table](#test-fixtures-quick-reference) above.
+Usage details and examples for the fixtures indexed in the [Quick Reference table](#test-fixtures-quick-reference)
+above.
 
 ### Model Fixtures (`mock-message-model.ts`, `model-test-helpers.ts`)
 
@@ -436,7 +450,8 @@ const tool = createRandomTool('myTool')
 
 **When to use fixtures vs `FunctionTool` directly:**
 
-Use `createMockTool()` or `createRandomTool()` when tools are incidental to the test. Use `FunctionTool` or `tool()` directly only when testing tool-specific behavior.
+Use `createMockTool()` or `createRandomTool()` when tools are incidental to the test. Use `FunctionTool` or `tool()`
+directly only when testing tool-specific behavior.
 
 ```typescript
 // ✅ Use fixtures when testing agent/hook behavior
@@ -463,7 +478,8 @@ const agent = createMockAgent({
 })
 ```
 
-- **`expectAgentResult(options)`** - Asymmetric matcher for `AgentResult`. Reduces deeply nested assertions by combining stop reason, message text, metrics, and traces validation in one matcher.
+- **`expectAgentResult(options)`** - Asymmetric matcher for `AgentResult`. Reduces deeply nested assertions by combining
+  stop reason, message text, metrics, and traces validation in one matcher.
 
 ```typescript
 import { expectAgentResult } from '../__fixtures__/agent-helpers'
@@ -531,13 +547,15 @@ expect(result).toEqual(
 **Options:**
 
 - `stopReason` (required) - Expected stop reason ('endTurn', 'toolUse', 'maxTokens')
-- `messageText` (optional) - Expected text content in last assistant message's TextBlock. When omitted, only validates message exists with role 'assistant'
+- `messageText` (optional) - Expected text content in last assistant message's TextBlock. When omitted, only validates
+  message exists with role 'assistant'
 - `cycleCount` (required) - Expected number of agent loop cycles
 - `traceCount` (optional) - Expected exact number of traces. When omitted, validates at least one trace exists
 - `toolNames` (optional) - Expected tool names that were invoked
 - `usage` (optional) - Expected token usage. When omitted, validates shape with `expect.any(Number)`
 
-- **`createCancellableAgent(id, delayMs, structuredOutput?)`** - Use for exercising timeout and cancellation behavior in multi-agent orchestrators (swarm, graph) without standing up a full Agent.
+- **`createCancellableAgent(id, delayMs, structuredOutput?)`** - Use for exercising timeout and cancellation behavior in
+  multi-agent orchestrators (swarm, graph) without standing up a full Agent.
 
 ```typescript
 import { createCancellableAgent } from '../__fixtures__/agent-helpers'
@@ -606,8 +624,10 @@ expect(mockMeter.getCounter('gen_ai.agent.tool.call.count')?.dataPoints).toStric
 
 ### Metrics Fixtures (`metrics-helpers.ts`)
 
-- **`expectLoopMetrics({ cycleCount, toolNames?, usage? })`** - When `usage` is provided, asserts exact token counts. When omitted, falls back to shape-level assertions with `expect.any(Number)`.
-- **`findMetricValue(resourceMetrics, metricName)`** - Flattens the OTEL ResourceMetrics → ScopeMetrics → MetricData hierarchy and returns the value of the last data point for the matching metric name. Returns `undefined` if not found.
+- **`expectLoopMetrics({ cycleCount, toolNames?, usage? })`** - When `usage` is provided, asserts exact token counts.
+  When omitted, falls back to shape-level assertions with `expect.any(Number)`.
+- **`findMetricValue(resourceMetrics, metricName)`** - Flattens the OTEL ResourceMetrics → ScopeMetrics → MetricData
+  hierarchy and returns the value of the last data point for the matching metric name. Returns `undefined` if not found.
 
 ```typescript
 import { expectLoopMetrics } from '../__fixtures__/metrics-helpers'
@@ -658,7 +678,9 @@ expect(duration).toBeDefined()
 
 ### Locale Fixtures (`locale-helpers.ts`)
 
-- **`withDefaultLocale(locale, fn)`** - Runs `fn` as if the host default locale were `locale`, so a `toLocaleString()` call without an explicit locale formats with it. Use it to prove that text sent to the model does not change with the machine it runs on.
+- **`withDefaultLocale(locale, fn)`** - Runs `fn` as if the host default locale were `locale`, so a `toLocaleString()`
+  call without an explicit locale formats with it. Use it to prove that text sent to the model does not change with the
+  machine it runs on.
 
 ```typescript
 import { withDefaultLocale } from '../../__fixtures__/locale-helpers.js'
@@ -669,7 +691,8 @@ expect(statusBlock.text).toContain('100,000') // not '1,00,000'
 
 ## Multi-Environment Testing
 
-The SDK is designed to work seamlessly in both Node.js and browser environments. Our test suite validates this by running tests in both environments using Vitest's browser mode with Playwright.
+The SDK is designed to work seamlessly in both Node.js and browser environments. Our test suite validates this by
+running tests in both environments using Vitest's browser mode with Playwright.
 
 ### Test Projects
 
@@ -700,7 +723,9 @@ describe.skipIf(!isNode)('Node.js specific features', () => {
 
 ### Environment Variable Stubbing
 
-When stubbing environment variables with `vi.stubEnv()`, you do **not** need to wrap calls in `if (isNode)` conditions. Vitest handles this automatically across environments, and the vitest config has `unstubEnvs: true` which restores env vars after each test.
+When stubbing environment variables with `vi.stubEnv()`, you do **not** need to wrap calls in `if (isNode)` conditions.
+Vitest handles this automatically across environments, and the vitest config has `unstubEnvs: true` which restores env
+vars after each test.
 
 ```typescript
 // ✅ CORRECT - No condition needed
@@ -716,7 +741,8 @@ beforeEach(() => {
 })
 ```
 
-Similarly, you do **not** need to call `vi.unstubAllEnvs()` in `afterEach` since the vitest config handles this automatically.
+Similarly, you do **not** need to call `vi.unstubAllEnvs()` in `afterEach` since the vitest config handles this
+automatically.
 
 ## Development Commands
 
@@ -724,8 +750,10 @@ See [AGENTS.md - Development Commands](../AGENTS.md#development-commands) for th
 
 ## Checklist Items
 
-- [ ] Do the tests use relevant helpers from `src/__fixtures__/` as noted in the "Test Fixtures Quick Reference" table above?
+- [ ] Do the tests use relevant helpers from `src/__fixtures__/` as noted in the "Test Fixtures Quick Reference" table
+      above?
 - [ ] Are recurring code or patterns extracted to functions for better usability/readability?
 - [ ] Are tests focused on verifying one or two things only?
-- [ ] Are tests written concisely enough that the bulk of each test is important to the test instead of boilerplate code?
+- [ ] Are tests written concisely enough that the bulk of each test is important to the test instead of boilerplate
+      code?
 - [ ] Are tests asserting on the entire object instead of specific fields?
