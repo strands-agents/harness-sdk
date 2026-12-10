@@ -320,7 +320,7 @@ def convert_pydantic_to_tool_spec(
     name = model.__name__
 
     # Get the JSON schema
-    input_schema = output_json_schema(model)
+    input_schema = _output_json_schema(model)
 
     # Get model docstring for description if not provided
     model_description = description
@@ -347,7 +347,7 @@ def convert_pydantic_to_tool_spec(
     )
 
 
-def output_json_schema(model: type[BaseModel]) -> dict[str, Any]:
+def _output_json_schema(model: type[BaseModel]) -> dict[str, Any]:
     """Get the JSON schema that a structured output reply must match.
 
     Replies are JSON objects, while a RootModel's schema is the schema of its root type, such as an array. That schema
