@@ -412,6 +412,8 @@ The agent loop never flushes for you, on any call path. Await `flush()` as part 
 --8<-- "user-guide/sdk/memory/managing-memory.ts:flush"
 ```
 
+The flush also awaits `add_memory` writes made with `waitForWrites: false`, so an accepted write is not dropped at shutdown.
+
 `await agent.shutdown()` does the same flush through the agent, and binding the agent with `await using` runs that shutdown when the scope exits, including on a thrown error:
 
 ```typescript
