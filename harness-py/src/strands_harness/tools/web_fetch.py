@@ -201,8 +201,9 @@ class _NoRedirects(HTTPRedirectHandler):
         # Header bytes arrive decoded as latin-1; quoting them the same way keeps them as the server sent them.
         raise _Redirect(_redirect_target(location, req.full_url, "iso-8859-1"))
 
-    # Python 3.10's handler has no http_error_308.
-    http_error_301 = http_error_303 = http_error_307 = http_error_308 = http_error_302
+    # Any 3xx with a Location is a hop, like curl; Python 3.10's handler has no http_error_308.
+    http_error_300 = http_error_301 = http_error_303 = http_error_304 = http_error_302
+    http_error_305 = http_error_306 = http_error_307 = http_error_308 = http_error_302
 
 
 def _fetch_direct_sync(url: str) -> str:
@@ -253,33 +254,36 @@ async def _check_redirect(
         "name": parent["name"],
         "input": {**parent["input"], "url": target},
     }
-    event, interrupts = await agent.hooks.invoke_callbacks_async(
-        BeforeToolCallEvent(
-            agent=agent,
-            selected_tool=tool,
-            tool_use=tool_use,
-            invocation_state=tool_context.invocation_state,
-            invocation_context=tool_context.invocation_context,
-        )
+    event = BeforeToolCallEvent(
+        agent=agent,
+        selected_tool=tool,
+        tool_use={**tool_use, "input": {**tool_use["input"]}},
+        invocation_state=tool_context.invocation_state,
+        invocation_context=tool_context.invocation_context,
     )
     error = cancel_message = None
-    if interrupts:
-        # The approval can't be asked mid-call; unregister it so the agent isn't left holding an interrupt.
-        for interrupt in interrupts:
-            agent._interrupt_state.interrupts.pop(interrupt.id, None)
-        error = (
-            f"Failed to fetch {url}: it redirects to {target}, which needs approval that web_fetch cannot ask for "
-            "during a call. Call web_fetch with that URL to read it."
-        )
-    elif event.cancel_tool:
-        reason = event.cancel_tool if isinstance(event.cancel_tool, str) else "a hook cancelled the call"
-        error = cancel_message = f"Failed to fetch {url}: it redirects to {target}, which was refused: {reason}"
-    elif tool_context.cancel_signal.is_set():
-        error = cancel_message = (
-            f"Failed to fetch {url}: the call was cancelled before following the redirect to {target}."
-        )
+    try:
+        _, interrupts = await agent.hooks.invoke_callbacks_async(event)
+    except Exception as exc:
+        error = f"Failed to fetch {url}: {exc}"
+    else:
+        if interrupts:
+            # The approval can't be asked mid-call; unregister it so the agent isn't left holding an interrupt.
+            for interrupt in interrupts:
+                agent._interrupt_state.interrupts.pop(interrupt.id, None)
+            error = (
+                f"Failed to fetch {url}: it redirects to {target}, which needs approval that web_fetch cannot ask for "
+                "during a call. Call web_fetch with that URL to read it."
+            )
+        elif tool_context.cancel_signal.is_set():
+            error = cancel_message = (
+                f"Failed to fetch {url}: the call was cancelled before following the redirect to {target}."
+            )
+        elif event.cancel_tool:
+            reason = event.cancel_tool if isinstance(event.cancel_tool, str) else "a hook cancelled the call"
+            error = cancel_message = f"Failed to fetch {url}: it redirects to {target}, which was refused: {reason}"
     result: ToolResult = {
-        "toolUseId": event.tool_use["toolUseId"],
+        "toolUseId": tool_use["toolUseId"],
         "status": "error" if error else "success",
         "content": [{"text": error or f"Following the redirect to {target}."}],
     }
@@ -287,14 +291,15 @@ async def _check_redirect(
         AfterToolCallEvent(
             agent=agent,
             selected_tool=None if error else event.selected_tool,
-            tool_use=event.tool_use,
+            tool_use=tool_use,
             invocation_state=event.invocation_state,
             invocation_context=tool_context.invocation_context,
             result=result,
             cancel_message=cancel_message,
         )
     )
-    return error, event.tool_use["input"].get("url")
+    next_url = event.tool_use.get("input", {}).get("url")
+    return error, next_url if isinstance(next_url, str) else target
 
 
 def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> Any:

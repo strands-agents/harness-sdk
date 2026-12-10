@@ -556,7 +556,10 @@ def servers(tmp_path, monkeypatch):
                 if hop and int(hop[1]):
                     location = f"/hop/{int(hop[1]) - 1}"
                 n = int(hop[1]) if hop else 0
-                self.send_response((301, 302, 303, 307, 308)[n % 5] if location else 200)
+                status = re.fullmatch(r"/status/(\d+)", self.path)
+                if status:
+                    location = "/hop/0"
+                self.send_response(int(status[1]) if status else (301, 302, 303, 307, 308)[n % 5] if location else 200)
                 if location:
                     self.send_header("Location", location)
                 self.send_header("Content-Type", "text/plain")
@@ -637,10 +640,10 @@ async def test_web_fetch_stops_at_a_redirect_a_hook_refuses(transport, servers, 
     assert answer == f"Failed to fetch {base}/away: it redirects to {other}/landing?q=1, which was refused: {reason}"
     after = context.events[-1]
     assert after.result["status"] == "error" and after.result["content"] == [{"text": answer}]
-    # curl percent-encodes in lower case.
     odd = await tool._tool_func(url=f"{base}/odd", tool_context=context)
-    target = f"{base}/a%20b/caf%C3%A9?x=a%7Cb%5Cc"
-    assert odd.lower() == f"Failed to fetch {base}/odd: it redirects to {target}, which was refused: {reason}".lower()
+    # curl encodes the non-ASCII bytes itself, in lower case; web_fetch encodes the rest in upper case.
+    target = f"{base}/a%20b/caf%{'c3%a9' if transport == 'curl' else 'C3%A9'}?x=a%7Cb%5Cc"
+    assert odd == f"Failed to fetch {base}/odd: it redirects to {target}, which was refused: {reason}"
     assert requests == ["base/away", "base/odd"]
 
 
@@ -662,21 +665,77 @@ async def test_web_fetch_refuses_a_redirect_that_needs_approval(transport, serve
     assert requests == ["base/away"]
 
 
-async def test_web_fetch_fetches_the_url_a_hook_rewrote_the_redirect_to(transport, servers):
+@pytest.mark.parametrize("in_place", [False, True])
+async def test_web_fetch_fetches_the_url_a_hook_rewrote_the_redirect_to(transport, servers, in_place):
+    base, other, requests = servers
+
+    def rewrite(event):
+        if in_place:
+            event.tool_use["input"]["url"] = f"{base}/hop/0"
+        else:
+            event.tool_use = {**event.tool_use, "input": {**event.tool_use["input"], "url": f"{base}/hop/0"}}
+
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment(), rewrite)
+    assert await tool._tool_func(url=f"{base}/away", tool_context=context) == "landed at /hop/0"
+    assert requests == ["base/away", "base/hop/0"]
+    # The After event reports the hop as requested, not as the hook rewrote it.
+    assert context.events[-1].tool_use == {
+        "toolUseId": "call-1-redirect-1",
+        "name": "web_fetch",
+        "input": {"url": f"{other}/landing?q=1", "prompt": ""},
+    }
+
+
+@pytest.mark.parametrize("url", [123, None, "missing"])
+async def test_web_fetch_follows_the_target_when_a_hook_breaks_the_url(transport, servers, url):
     base, _, requests = servers
 
     def rewrite(event):
-        event.tool_use = {**event.tool_use, "input": {**event.tool_use["input"], "url": f"{base}/hop/0"}}
+        event.tool_use["input"].pop("url")
+        if url != "missing":
+            event.tool_use["input"]["url"] = url
 
     tool = make_web_fetch(model=object(), transport=transport)
-    answer = await tool._tool_func(url=f"{base}/away", tool_context=_context(NotASandboxLocalEnvironment(), rewrite))
-    assert answer == "landed at /hop/0"
-    assert requests == ["base/away", "base/hop/0"]
+    context = _context(NotASandboxLocalEnvironment(), rewrite)
+    assert await tool._tool_func(url=f"{base}/away", tool_context=context) == "landed at /landing?q=1"
+    assert requests == ["base/away", "other/landing?q=1"]
 
 
-async def test_web_fetch_stops_when_the_run_is_cancelled_during_the_hooks(transport, servers):
+async def test_web_fetch_reports_a_hook_that_raises_on_a_redirect(transport, servers):
+    base, _, requests = servers
+
+    def explode(event):
+        raise RuntimeError("hook exploded")
+
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment(), explode)
+    answer = await tool._tool_func(url=f"{base}/away", tool_context=context)
+    assert answer == f"Failed to fetch {base}/away: hook exploded"
+    after = context.events[-1]
+    assert isinstance(after, AfterToolCallEvent) and after.tool_use["toolUseId"] == "call-1-redirect-1"
+    assert after.result["status"] == "error" and after.result["content"] == [{"text": answer}]
+    assert requests == ["base/away"]
+
+
+@pytest.mark.parametrize("status", [300, 304, 305, 306])
+async def test_web_fetch_follows_any_3xx_with_a_location(transport, servers, status):
+    base, _, requests = servers
+    tool = make_web_fetch(model=object(), transport=transport)
+    context = _context(NotASandboxLocalEnvironment())
+    assert await tool._tool_func(url=f"{base}/status/{status}", tool_context=context) == "landed at /hop/0"
+    assert requests == [f"base/status/{status}", "base/hop/0"]
+
+
+@pytest.mark.parametrize("deny", [False, True])
+async def test_web_fetch_stops_when_the_run_is_cancelled_during_the_hooks(transport, servers, deny):
     base, other, requests = servers
-    context = _context(NotASandboxLocalEnvironment(), lambda event: context.cancel_signal.set())
+
+    def cancel(event):
+        context.cancel_signal.set()
+        event.cancel_tool = deny  # A cancelled run wins over a denial.
+
+    context = _context(NotASandboxLocalEnvironment(), cancel)
     tool = make_web_fetch(model=object(), transport=transport)
     assert await tool._tool_func(url=f"{base}/away", tool_context=context) == (
         f"Failed to fetch {base}/away: the call was cancelled before following the redirect to {other}/landing?q=1."
