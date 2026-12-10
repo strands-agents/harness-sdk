@@ -4,7 +4,7 @@ import ChangelogLayout from '../../layouts/ChangelogLayout.astro'
 import ChangelogVersion from '../../components/changelog/ChangelogVersion.astro'
 import { getReleasePaths, formatChangelogDate, releaseSlug } from '../../util/changelog'
 import { pathWithBase } from '../../util/links'
-import { PRODUCT_RELEASE_STREAM, streamLabel } from '../../config/changelog'
+import { changelogProductPath, PRODUCT_RELEASE_STREAM, SDK_META, streamLabel } from '../../config/changelog'
 import { products } from '../../config/navbar'
 import { productSchema, releaseSchema } from '../../util/structured-data'
 import '../../styles/changelog.css'
@@ -33,7 +33,7 @@ Astro.locals.structuredData = [
 ---
 <ChangelogLayout title={title} description={description}>
   <div class="cl-page cl-detail">
-    <a class="cl-back" data-pagefind-ignore href={pathWithBase('/changelog/')}><span aria-hidden="true">←</span> All releases</a>
+    <a class="cl-back" data-pagefind-ignore href={pathWithBase(changelogProductPath(d.sdk))}><span aria-hidden="true">←</span> All {SDK_META[d.sdk].label} releases</a>
     <ol class="cl-feed-list" role="list">
       <li class="cl-version-item"><ChangelogVersion release={release} detail /></li>
     </ol>

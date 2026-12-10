@@ -1,23 +1,77 @@
 ---
+/**
+ * Filter row above the release feed: the language segment, then the Area
+ * dropdown and a pill per selected area. Product and search live in the left
+ * sidebar. The page script binds every data-cl-* hook.
+ */
+import { LANGUAGE_META, SDK_META, type Language, type Sdk } from '../../config/changelog'
 import type { AreaCount } from '../../util/changelog'
+import { ICONS } from './icons.ts'
 
-interface Props { areas: AreaCount[] }
-const { areas } = Astro.props
+interface Props {
+  sdk: Sdk
+  areas: AreaCount[]
+}
+const { sdk, areas } = Astro.props
+const languages = Object.keys(LANGUAGE_META) as Language[]
+const hasLanguages = SDK_META[sdk].languages.length > 0
 ---
-<div class="cl-scrim" data-cl-scrim></div>
-{/* not-content opts the rail out of Starlight's markdown list spacing, which
-    otherwise adds 1.25rem under each area button (the last child of its <li>). */}
-<form class="cl-rail not-content" role="search" aria-label="Filter changelog" data-cl-rail onsubmit="return false">
-  <button class="cl-rail-close" type="button" data-cl-filter-close>Done</button>
-  <input class="cl-search" type="search" placeholder="Search titles, authors…" data-cl-search aria-label="Search changelog" />
-  <p class="cl-rail-label" id="cl-area-label">Area</p>
-  <ul class="cl-areas" aria-labelledby="cl-area-label">
-    {areas.map(({ area, count }) => (
-      <li class="cl-area-item">
-        <button class="cl-area" type="button" data-cl-area={area} aria-pressed="false">
-          {area}<span class="cl-count">{count}</span>
+
+{/* A product with one stream and no areas (Box, Shell) gets no row. */}
+{(hasLanguages || areas.length > 0) && (
+<div class="cl-facets not-content" data-pagefind-ignore>
+  {
+    hasLanguages && (
+      <div class="cl-lang" role="group" aria-label="Language" data-cl-lang>
+        {languages.map((lang) => (
+          <button type="button" data-cl-lang-btn={lang} aria-pressed="false">
+            <svg class="cl-icon" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
+              {ICONS[lang].map((p) => (
+                <path fill="currentColor" d={p} />
+              ))}
+            </svg>
+            {LANGUAGE_META[lang].label}
+          </button>
+        ))}
+      </div>
+    )
+  }
+  {
+    areas.length > 0 && (
+      <div class="cl-area-filter" data-cl-area-filter>
+        <button
+          class="cl-area-toggle"
+          type="button"
+          aria-expanded="false"
+          aria-controls="cl-area-panel"
+          data-cl-area-toggle
+        >
+          Area <span class="cl-badge" data-cl-active-count hidden>0</span>
+          <svg class="cl-chevron" width="12" height="12" viewBox="0 0 24 24" aria-hidden="true">
+            <path fill="currentColor" d="M7 10l5 5 5-5z" />
+          </svg>
         </button>
-      </li>
-    ))}
-  </ul>
-</form>
+        <div class="cl-area-panel" id="cl-area-panel" role="group" aria-labelledby="cl-area-label" data-cl-area-panel hidden>
+          <div class="cl-area-panel-head">
+            <span class="cl-area-panel-title" id="cl-area-label">Area</span>
+            <button class="cl-text-btn" type="button" data-cl-area-clear>Clear</button>
+            <button class="cl-text-btn cl-area-done" type="button" data-cl-area-close>Done</button>
+          </div>
+          <ul class="cl-areas">
+            {areas.map(({ area, count }) => (
+              <li class="cl-area-item">
+                <button class="cl-area" type="button" data-cl-area={area} aria-pressed="false">
+                  <span class="cl-check" aria-hidden="true" />
+                  <span class="cl-area-name">{area}</span>
+                  <span class="cl-count">{count}</span>
+                </button>
+              </li>
+            ))}
+          </ul>
+        </div>
+      </div>
+    )
+  }
+  <ul class="cl-area-pills" aria-label="Selected areas" data-cl-area-pills></ul>
+</div>
+)}

@@ -1,27 +1,41 @@
 ---
 /**
- * Small links under a docs page title: the page's raw markdown twin, and the
- * source on GitHub. The markdown link shows only on pages with a twin (see
- * util/markdown-twin.ts), and the edit link only where Starlight has an edit URL.
+ * Small links under a docs page title: the page's raw markdown twin, the
+ * changelog's RSS feed, and the source on GitHub. The markdown link shows only
+ * on pages with a twin (see util/markdown-twin.ts), the feed only on changelog
+ * product pages, and the edit link only where Starlight has an edit URL.
  */
 import { Icon } from '@astrojs/starlight/components'
 import { getMarkdownTwinHref } from '../util/markdown-twin'
+import { pathWithBase } from '../util/links'
 
 const route = Astro.locals.starlightRoute
 const base = import.meta.env.BASE_URL || '/'
 // The 404 page has a twin for crawlers, but nothing on it is worth reading.
 const markdownHref = route.entry.id === '404' ? null : await getMarkdownTwinHref(route.entry, base)
 const editUrl = route.editUrl?.href
+const changelogRoot = pathWithBase('/changelog/')
+const onChangelogProduct =
+  Astro.url.pathname.startsWith(changelogRoot) && /^([a-z]+\/)?$/.test(Astro.url.pathname.slice(changelogRoot.length))
+const feedHref = onChangelogProduct ? pathWithBase('/changelog/feed.xml') : null
 ---
 
 {
-  (markdownHref || editUrl) && (
+  (markdownHref || feedHref || editUrl) && (
     <ul class="page-actions print:hidden" data-pagefind-ignore>
       {markdownHref && (
         <li>
           <a href={markdownHref} type="text/markdown" data-page-action="view-markdown">
             <Icon name="document" size="1em" />
             View as Markdown
+          </a>
+        </li>
+      )}
+      {feedHref && (
+        <li>
+          <a href={feedHref} type="application/rss+xml" data-page-action="rss">
+            <Icon name="rss" size="1em" />
+            RSS feed
           </a>
         </li>
       )}

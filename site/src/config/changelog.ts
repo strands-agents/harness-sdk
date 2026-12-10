@@ -36,6 +36,43 @@ export const PRODUCT_RELEASE_STREAM: Record<string, Sdk | null> = {
   Decider: null,
 }
 
+const DEFAULT_SDK = Object.keys(SDK_META)[0] as Sdk
+
+function isSdk(value: string): value is Sdk {
+  return Object.hasOwn(SDK_META, value)
+}
+
+/** Changelog page of a product, without the site base: the default product owns `/changelog/`. */
+export function changelogProductPath(sdk: Sdk): string {
+  return sdk === DEFAULT_SDK ? '/changelog/' : `/changelog/${sdk}/`
+}
+
+/** Product of a release anchor such as `harness-python-v0.4.0` or `evals-v1.13.2`. */
+function sdkFromAnchor(hash: string): Sdk | undefined {
+  let id: string
+  try {
+    id = decodeURIComponent(hash.replace(/^#/, ''))
+  } catch {
+    return undefined
+  }
+  return (Object.keys(SDK_META) as Sdk[]).find((sdk) => id.startsWith(`${sdk}-`) && /-v\d/.test(id))
+}
+
+/**
+ * Where a changelog URL belongs when it names another product, through the
+ * `?sdk=` parameter older links use or a release anchor; undefined when it
+ * belongs on the current page. Other query parameters and the anchor are kept.
+ */
+export function changelogRedirectTarget(current: Sdk, search: string, hash: string): string | undefined {
+  const params = new URLSearchParams(search)
+  const requested = params.get('sdk')
+  const target = requested !== null && isSdk(requested) ? requested : (sdkFromAnchor(hash) ?? current)
+  if (requested === null && target === current) return undefined
+  params.delete('sdk')
+  const query = params.toString()
+  return changelogProductPath(target) + (query ? `?${query}` : '') + hash
+}
+
 /** Products released as separate per-language streams; only these carry `language`. */
 export function hasLanguageStreams(sdk: Sdk): boolean {
   return SDK_META[sdk].languages.length > 1
