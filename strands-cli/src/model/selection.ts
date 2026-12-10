@@ -15,6 +15,9 @@ const OPENAI_HIGH_ONLY_EFFORTS = ['high'] as const
 const OPENAI_GPT5_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const
 const OPENAI_GPT5_1_EFFORTS = ['none', 'low', 'medium', 'high'] as const
 const OPENAI_REASONING_BASIC_EFFORTS = ['low', 'medium', 'high'] as const
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+// low/medium/high/xhigh/max; they reject none/minimal.
+const OPENAI_GPT6_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const OPENAI_NON_REASONING_PREFIXES = [
   'gpt-4o',
   'gpt-4.1',
@@ -29,18 +32,8 @@ const OPENAI_NON_REASONING_PREFIXES = [
 const OPENAI_EFFORT_RULES: readonly [readonly string[], readonly string[]][] = [
   [['gpt-5-pro'], OPENAI_HIGH_ONLY_EFFORTS],
   [['gpt-5.2-pro', 'gpt-5.4-pro', 'gpt-5.5-pro'], OPENAI_MEDIUM_TO_XHIGH_EFFORTS],
-  [
-    [
-      'gpt-5.1-codex-max',
-      'gpt-5.2-codex',
-      'gpt-5.3-codex',
-      'gpt-6-astra',
-      'gpt-6.1-sol',
-      'gpt-6.2-astra',
-      'gpt-6.2-sol',
-    ],
-    OPENAI_LOW_TO_XHIGH_EFFORTS,
-  ],
+  [['gpt-5.1-codex-max', 'gpt-5.2-codex', 'gpt-5.3-codex'], OPENAI_LOW_TO_XHIGH_EFFORTS],
+  [['gpt-6-astra', 'gpt-6.1-sol', 'gpt-6.2'], OPENAI_GPT6_EFFORTS],
   [['gpt-5-codex', 'gpt-5.1-codex', 'o1', 'o3', 'o4', 'codex-mini', 'gpt-oss'], OPENAI_REASONING_BASIC_EFFORTS],
   [['gpt-5.2', 'gpt-5.4', 'gpt-5.5'], OPENAI_NO_MINIMAL_EFFORTS],
   [['gpt-5.1'], OPENAI_GPT5_1_EFFORTS],
@@ -49,9 +42,7 @@ const OPENAI_EFFORT_RULES: readonly [readonly string[], readonly string[]][] = [
 const GOOGLE_EFFORTS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_EFFORTS = ['minimal', 'low', 'medium', 'high'] as const
 // Per-model levels by provider; mirrors MODEL_LEVELS in harness-ts src/models.ts.
-// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
-// low/medium/high/xhigh/max; they reject none/minimal.
-const OPENAI_GPT6_EFFORTS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
+// OpenAI models are in OPENAI_EFFORT_RULES.
 const MODEL_EFFORTS: Record<string, [string, readonly string[]][]> = {
   google: [
     ['gemini-3.1-flash-lite-image', ['minimal', 'high']],
@@ -59,11 +50,6 @@ const MODEL_EFFORTS: Record<string, [string, readonly string[]][]> = {
     ['gemini-3.5-flash', GOOGLE_MINIMAL_EFFORTS],
     ['gemini-3-flash-preview', GOOGLE_MINIMAL_EFFORTS],
     ['gemini-robotics-er-2-preview', GOOGLE_MINIMAL_EFFORTS],
-  ],
-  openai: [
-    ['gpt-6-astra', OPENAI_GPT6_EFFORTS],
-    ['gpt-6.1-sol', OPENAI_GPT6_EFFORTS],
-    ['gpt-6.2-', OPENAI_GPT6_EFFORTS],
   ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }

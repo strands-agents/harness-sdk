@@ -1506,9 +1506,10 @@ describe('OpenAI per-model reasoning effort', () => {
         ['auto', 'low'],
         ['low', 'low'],
         ['xhigh', 'xhigh'],
+        ['max', 'max'],
         ['off', null],
       ],
-      ['minimal', 'max'],
+      ['minimal'],
     ],
     [
       'gpt-6.1-sol',
@@ -1516,9 +1517,10 @@ describe('OpenAI per-model reasoning effort', () => {
         ['auto', 'low'],
         ['low', 'low'],
         ['xhigh', 'xhigh'],
+        ['max', 'max'],
         ['off', null],
       ],
-      ['minimal', 'max'],
+      ['minimal'],
     ],
     [
       'gpt-6.2-astra',
@@ -1526,9 +1528,10 @@ describe('OpenAI per-model reasoning effort', () => {
         ['auto', 'low'],
         ['low', 'low'],
         ['xhigh', 'xhigh'],
+        ['max', 'max'],
         ['off', null],
       ],
-      ['minimal', 'max'],
+      ['minimal'],
     ],
     [
       'gpt-6.2-sol',
@@ -1536,9 +1539,10 @@ describe('OpenAI per-model reasoning effort', () => {
         ['auto', 'low'],
         ['low', 'low'],
         ['xhigh', 'xhigh'],
+        ['max', 'max'],
         ['off', null],
       ],
-      ['minimal', 'max'],
+      ['minimal'],
     ],
     // Token-boundary checks: gpt-4.10 / gpt-5.10 must not match gpt-4.1 / gpt-5.1 prefixes.
     [

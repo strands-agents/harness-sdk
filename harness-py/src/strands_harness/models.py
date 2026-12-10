@@ -105,6 +105,9 @@ _OPENAI_HIGH_ONLY_LEVELS = ("high",)
 _OPENAI_GPT5_LEVELS = ("minimal", "low", "medium", "high")
 _OPENAI_GPT5_1_LEVELS = ("none", "low", "medium", "high")
 _OPENAI_REASONING_BASIC_LEVELS = ("low", "medium", "high")
+# GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+# low/medium/high/xhigh/max; they reject none/minimal.
+_OPENAI_GPT6_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _OPENAI_NON_REASONING_PREFIXES = (
     "gpt-4o",
     "gpt-4.1",
@@ -119,18 +122,8 @@ _OPENAI_NON_REASONING_PREFIXES = (
 _OPENAI_LEVEL_RULES = (
     (("gpt-5-pro",), _OPENAI_HIGH_ONLY_LEVELS),
     (("gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro"), _OPENAI_MEDIUM_TO_XHIGH_LEVELS),
-    (
-        (
-            "gpt-5.1-codex-max",
-            "gpt-5.2-codex",
-            "gpt-5.3-codex",
-            "gpt-6-astra",
-            "gpt-6.1-sol",
-            "gpt-6.2-astra",
-            "gpt-6.2-sol",
-        ),
-        _OPENAI_LOW_TO_XHIGH_LEVELS,
-    ),
+    (("gpt-5.1-codex-max", "gpt-5.2-codex", "gpt-5.3-codex"), _OPENAI_LOW_TO_XHIGH_LEVELS),
+    (("gpt-6-astra", "gpt-6.1-sol", "gpt-6.2"), _OPENAI_GPT6_LEVELS),
     (
         ("gpt-5-codex", "gpt-5.1-codex", "o1", "o3", "o4", "codex-mini", "gpt-oss"),
         _OPENAI_REASONING_BASIC_LEVELS,
@@ -152,10 +145,7 @@ _GOOGLE_LEVELS = ("low", "medium", "high")
 _GOOGLE_MINIMAL_LEVELS = ("minimal", "low", "medium", "high")
 _GOOGLE_XHIGH_LEVELS = ("low", "medium", "high", "xhigh")
 # Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
-# Gemma 4 on Mantle only reasons at ``high``.
-# GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
-# low/medium/high/xhigh/max; they reject none/minimal.
-_OPENAI_GPT6_LEVELS = ("low", "medium", "high", "xhigh", "max")
+# Gemma 4 on Mantle only reasons at ``high``. OpenAI models are in ``_OPENAI_LEVEL_RULES``.
 _MODEL_LEVELS = {
     "google": (
         ("gemini-4-neon", _GOOGLE_XHIGH_LEVELS),
@@ -165,11 +155,6 @@ _MODEL_LEVELS = {
         ("gemini-3.5-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3-flash-preview", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-robotics-er-2-preview", _GOOGLE_MINIMAL_LEVELS),
-    ),
-    "openai": (
-        ("gpt-6-astra", _OPENAI_GPT6_LEVELS),
-        ("gpt-6.1-sol", _OPENAI_GPT6_LEVELS),
-        ("gpt-6.2-", _OPENAI_GPT6_LEVELS),
     ),
     "bedrock-mantle": (("google.gemma-4-", ("none", "high")),),
 }
