@@ -504,6 +504,42 @@ def test_task_with_artifacts_ignores_status_message():
     assert "status text" not in content_texts
 
 
+@pytest.mark.parametrize(
+    "task_state",
+    [
+        TaskState.TASK_STATE_INPUT_REQUIRED,
+        TaskState.TASK_STATE_AUTH_REQUIRED,
+        TaskState.TASK_STATE_FAILED,
+        TaskState.TASK_STATE_CANCELED,
+        TaskState.TASK_STATE_REJECTED,
+    ],
+)
+def test_task_snapshot_keeps_the_status_message_of_a_task_that_did_not_complete(task_state):
+    """A peer that does not stream replies with one task: its question or failure reason follows the artifacts."""
+    task = Task(
+        id="t1",
+        context_id="c1",
+        status=TaskStatus(
+            state=task_state,
+            message=A2AMessage(message_id="m1", role=Role.ROLE_AGENT, parts=[Part(text="Approve deletion?")]),
+        ),
+        artifacts=[Artifact(artifact_id="a1", parts=[Part(text="I am about to delete")])],
+    )
+
+    tru_result = convert_responses_to_agent_result([StreamResponse(task=task)])
+
+    assert tru_result.message["content"] == [{"text": "I am about to delete"}, {"text": "Approve deletion?"}]
+
+
+def test_task_snapshot_without_artifacts_and_status_message_has_no_content():
+    task = Task(id="t1", context_id="c1", status=TaskStatus(state=TaskState.TASK_STATE_INPUT_REQUIRED))
+
+    tru_result = convert_responses_to_agent_result([StreamResponse(task=task)])
+
+    assert tru_result.stop_reason == "interrupt"
+    assert tru_result.message["content"] == []
+
+
 def test_task_artifacts_take_precedence_over_progress_narration():
     """Progress narration is only a fallback, so a task snapshot that carries the answer wins over it."""
     narration = TaskStatusUpdateEvent(

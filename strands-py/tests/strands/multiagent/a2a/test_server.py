@@ -1156,3 +1156,35 @@ async def test_a2a_agent_reads_task_state_from_non_streaming_server(build_model,
 
     assert result.stop_reason == exp_stop_reason
     assert result.state == {"a2a_task_state": exp_task_state}
+
+
+@pytest.mark.asyncio
+async def test_a2a_agent_gets_the_interrupt_question_from_non_streaming_server():
+    """A server that does not stream replies with one task: the question follows the text it sent before."""
+    tool_use = {"toolUse": {"toolUseId": "t1", "name": "approve_deletion", "input": {}}}
+    server = A2AServer(
+        agent_factory=lambda _context_id: Agent(
+            name="File agent",
+            description="Deletes files once a human approves",
+            model=MockedModelProvider(
+                [{"role": "assistant", "content": [{"text": "I am about to delete report.txt."}, tool_use]}]
+            ),
+            tools=[approve_deletion],
+            callback_handler=None,
+        ),
+        http_url="http://a2a.test",
+        skills=[],
+        enable_a2a_compliant_streaming=True,
+    )
+    server.capabilities = AgentCapabilities(streaming=False)
+    transport = httpx.ASGITransport(app=server.to_starlette_app())
+
+    async with httpx.AsyncClient(transport=transport) as httpx_client:
+        a2a_agent = A2AAgent(endpoint="http://a2a.test", client_config=ClientConfig(httpx_client=httpx_client))
+        tru_result = await a2a_agent.invoke_async("Delete report.txt")
+
+    assert tru_result.stop_reason == "interrupt"
+    assert tru_result.message["content"] == [
+        {"text": "I am about to delete report.txt."},
+        {"text": "Agent requires input:\n- approval: Delete report.txt?"},
+    ]
