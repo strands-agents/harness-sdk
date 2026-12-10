@@ -354,6 +354,12 @@ impl LocalAgent {
         self.cancel_signal.clone()
     }
 
+    /// Whether an agent invocation is running (`isInvoking`). A direct tool call does not count.
+    #[must_use]
+    pub fn is_invoking(&self) -> bool {
+        self.cancel_handle.is_active()
+    }
+
     /// Cancels the current invocation (`cancel`); does nothing when the agent is idle.
     pub fn cancel(&self, options: CancelOptions) {
         self.cancel_handle.cancel(options);

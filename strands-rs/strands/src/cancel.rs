@@ -158,6 +158,14 @@ impl CancelHandle {
             .unwrap_or_else(PoisonError::into_inner) = Some(background_cancel);
     }
 
+    /// Whether an invocation runs; always `false` for a handle that is not an agent's own.
+    pub(crate) fn is_active(&self) -> bool {
+        self.shared
+            .active
+            .as_ref()
+            .is_some_and(|active| active.load(Ordering::SeqCst))
+    }
+
     /// Marks whether an invocation runs, for an agent's own handle.
     pub(crate) fn set_active(&self, value: bool) {
         if let Some(active) = &self.shared.active {

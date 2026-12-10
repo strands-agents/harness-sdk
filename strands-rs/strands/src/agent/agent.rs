@@ -773,6 +773,15 @@ impl Agent {
         self.local.cancel_signal()
     }
 
+    /// Whether an agent invocation is running (`isInvoking`). A direct tool call does not count.
+    ///
+    /// Invoking takes `&mut self`, so code holding the agent sees `false`; hooks and tools read it
+    /// through `event.agent()` and `ctx.agent()` while the invocation runs.
+    #[must_use]
+    pub fn is_invoking(&self) -> bool {
+        self.local.is_invoking()
+    }
+
     /// Registers a hook closure; see [`HookRegistry::add_hook`](crate::hooks::HookRegistry::add_hook).
     pub fn add_hook<K: HookEvent>(&self, callback: impl IntoSyncHook<K>) -> HookCleanup {
         self.local.add_hook(callback)

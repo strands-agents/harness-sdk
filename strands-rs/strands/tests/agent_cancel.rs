@@ -960,3 +960,46 @@ async fn honours_the_message_and_deferral_of_an_external_cancel_signal() {
     assert_eq!(first_text(result.last_message()), "Stopped outside");
     assert_eq!(model.requests().len(), 1);
 }
+
+// is_invoking
+
+#[tokio::test]
+async fn is_invoking_is_true_for_hooks_and_tools_while_an_invocation_runs() {
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let from_tool = seen.clone();
+    let tool = common::MockTool::new("report", move |context| {
+        from_tool.lock().unwrap().push(context.agent().is_invoking());
+        success(&context.tool_use().tool_use_id, "ok").into()
+    });
+    let mut agent = agent_with(
+        MockModel::new()
+            .with_turn(tool_use_turn("report", "tool-1", json!({})))
+            .with_turn("done"),
+        vec![tool.into()],
+        None,
+    );
+    let from_hook = seen.clone();
+    agent.add_hook(move |event: &mut BeforeModelCallEvent<'_>| {
+        from_hook.lock().unwrap().push(event.agent().is_invoking());
+    });
+
+    agent.invoke("Hi").await.unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![true, true, true]);
+    assert!(!agent.is_invoking());
+}
+
+#[tokio::test]
+async fn is_invoking_is_false_during_a_direct_tool_call() {
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let from_tool = seen.clone();
+    let tool = common::MockTool::new("report", move |context| {
+        from_tool.lock().unwrap().push(context.agent().is_invoking());
+        success(&context.tool_use().tool_use_id, "ok").into()
+    });
+    let mut agent = agent_with(MockModel::new(), vec![tool.into()], None);
+
+    agent.tool("report").invoke(json!({})).await.unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![false]);
+}
