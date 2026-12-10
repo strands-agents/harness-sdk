@@ -76,6 +76,45 @@ const BEDROCK_GPT_OSS_LEVELS: &[&str] = &["low", "medium", "high"];
 const BEDROCK_QWEN_LEVELS: &[&str] = &["none", "minimal", "low", "medium", "high", "xhigh", "max"];
 const BEDROCK_XAI_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
 const BEDROCK_ERGO_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+const OPENAI_NO_MINIMAL_LEVELS: &[&str] = &["none", "low", "medium", "high", "xhigh"];
+const OPENAI_LOW_TO_XHIGH_LEVELS: &[&str] = &["low", "medium", "high", "xhigh"];
+const OPENAI_MEDIUM_TO_XHIGH_LEVELS: &[&str] = &["medium", "high", "xhigh"];
+const OPENAI_HIGH_ONLY_LEVELS: &[&str] = &["high"];
+const OPENAI_GPT5_LEVELS: &[&str] = &["minimal", "low", "medium", "high"];
+const OPENAI_GPT5_1_LEVELS: &[&str] = &["none", "low", "medium", "high"];
+const OPENAI_REASONING_BASIC_LEVELS: &[&str] = &["low", "medium", "high"];
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+// low/medium/high/xhigh/max; they reject none/minimal.
+const OPENAI_GPT6_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
+// Per-model levels on OpenAI, each family matched as the id or the id plus `-...`. Ordered from
+// specialized variants (-pro, -codex) to broader version families; the first match wins.
+const OPENAI_LEVEL_RULES: [(&[&str], &[&str]); 8] = [
+    (&["gpt-5-pro"], OPENAI_HIGH_ONLY_LEVELS),
+    (
+        &["gpt-5.2-pro", "gpt-5.4-pro", "gpt-5.5-pro"],
+        OPENAI_MEDIUM_TO_XHIGH_LEVELS,
+    ),
+    (
+        &["gpt-5.1-codex-max", "gpt-5.2-codex", "gpt-5.3-codex"],
+        OPENAI_LOW_TO_XHIGH_LEVELS,
+    ),
+    (&["gpt-6-astra", "gpt-6.1-sol", "gpt-6.2"], OPENAI_GPT6_LEVELS),
+    (
+        &[
+            "gpt-5-codex",
+            "gpt-5.1-codex",
+            "o1",
+            "o3",
+            "o4",
+            "codex-mini",
+            "gpt-oss",
+        ],
+        OPENAI_REASONING_BASIC_LEVELS,
+    ),
+    (&["gpt-5.2", "gpt-5.4", "gpt-5.5"], OPENAI_NO_MINIMAL_LEVELS),
+    (&["gpt-5.1"], OPENAI_GPT5_1_LEVELS),
+    (&["gpt-5"], OPENAI_GPT5_LEVELS),
+];
 // Gemma 4 on Mantle only reasons at `high`.
 const MANTLE_MODEL_LEVELS: [(&str, &[&str]); 1] = [("google.gemma-4-", &["none", "high"])];
 const NO_THINKING_LEVELS: &[&str] = &[];
@@ -391,6 +430,27 @@ fn bedrock_levels(model_id: &str) -> &'static [&'static str] {
     NO_THINKING_LEVELS
 }
 
+fn matches_openai_prefix(model_id: &str, prefixes: &[&str]) -> bool {
+    prefixes.iter().any(|prefix| {
+        model_id
+            .strip_prefix(prefix)
+            .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+    })
+}
+
+/// The reasoning levels an OpenAI model accepts: none for a non-reasoning model, the levels of
+/// its family in `OPENAI_LEVEL_RULES`, else every OpenAI level (an id no rule names, such as
+/// `gpt-5.6-sol` or `gpt-6-sol`).
+fn openai_levels(model_id: &str) -> &'static [&'static str] {
+    if is_openai_non_reasoning(model_id) {
+        return NO_THINKING_LEVELS;
+    }
+    OPENAI_LEVEL_RULES
+        .iter()
+        .find(|(prefixes, _)| matches_openai_prefix(model_id, prefixes))
+        .map_or(OPENAI_LEVELS, |(_, levels)| *levels)
+}
+
 fn bedrock_thinking(model_id: &str, effort: Option<&str>) -> Option<Value> {
     let effort = effort?;
     let family = bedrock_family(model_id);
@@ -507,6 +567,7 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
                 .map_or(provider.levels(), |(_, levels)| *levels),
             provider.recommended(),
         ),
+        Provider::OpenAI => (openai_levels(name), provider.recommended()),
         _ => (provider.levels(), provider.recommended()),
     };
     let effort = if provider == Provider::Bedrock {

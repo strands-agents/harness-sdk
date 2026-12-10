@@ -490,6 +490,31 @@ mod resolve_model {
     }
 
     #[test]
+    fn resolves_gpt_6_effort_without_none_or_minimal_on_openai() {
+        for model_id in [
+            "gpt-6.2-sol-healthcare",
+            "gpt-6.2-sol",
+            "gpt-6.1-sol-healthcare",
+            "gpt-6-astra-healthcare",
+        ] {
+            let spec = format!("openai/{model_id}");
+            for (effort, level) in [(Effort::Low, "low"), (Effort::Max, "max")] {
+                assert_eq!(
+                    plan(&spec, effort).params,
+                    Some(json!({ "reasoning": { "effort": level } })),
+                    "{spec}"
+                );
+            }
+            assert_eq!(plan(&spec, Effort::Off).params, None, "{spec}");
+            assert!(
+                error(&spec, Effort::Minimal)
+                    .contains("Supported levels: low, medium, high, xhigh, max (or 'auto', 'off')."),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
     fn maps_anthropic_to_thinking_and_max_tokens() {
         let resolved = plan("anthropic/claude-opus-4-8", Effort::Auto);
         assert_eq!(resolved.model_id, "claude-opus-4-8");
@@ -1443,5 +1468,399 @@ mod web_fetch_summarizer_on_a_repointed_endpoint {
             summarizer(DEFAULT, &env),
             "global.anthropic.claude-haiku-4-5-20251001-v1:0"
         );
+    }
+}
+
+mod openai_per_model_reasoning_effort {
+    use super::*;
+
+    /// A model id, the efforts it accepts with the `reasoning.effort` each sends (`None`: no
+    /// `reasoning` field), and the efforts it rejects.
+    type Capabilities = (
+        &'static str,
+        &'static [(Effort, Option<&'static str>)],
+        &'static [Effort],
+    );
+
+    #[test]
+    fn validates_reasoning_effort_capabilities() {
+        let models: [Capabilities; 36] = [
+            (
+                "o1",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::Medium, Some("medium")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "o3",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "o3-2025-04-16",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "o3-mini",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Medium, Some("medium")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "o3-pro",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Medium, Some("medium")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "o4-mini",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "codex-mini-latest",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "gpt-oss-120b",
+                &[
+                    (Effort::Auto, Some("medium")),
+                    (Effort::Low, Some("low")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "gpt-5",
+                &[
+                    (Effort::Auto, Some("medium")),
+                    (Effort::Minimal, Some("minimal")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "gpt-5-mini",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Minimal, Some("minimal")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "gpt-5-pro",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Low, Effort::Medium, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "gpt-5-codex",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "gpt-5.1",
+                &[
+                    (Effort::Auto, Some("medium")),
+                    (Effort::Low, Some("low")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "gpt-5.1-codex",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "gpt-5.1-codex-mini",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::High, Some("high")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Xhigh, Effort::Max],
+            ),
+            (
+                "gpt-5.1-codex-max",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Max],
+            ),
+            (
+                "gpt-5.2",
+                &[
+                    (Effort::Auto, Some("medium")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Minimal, Effort::Max],
+            ),
+            (
+                "gpt-5.2-pro",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Medium, Some("medium")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Low, Effort::Max],
+            ),
+            (
+                "gpt-5.2-codex",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Max],
+            ),
+            (
+                "gpt-5.3-codex",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Low, Some("low")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Max],
+            ),
+            (
+                "gpt-5.4",
+                &[
+                    (Effort::Auto, Some("medium")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Minimal, Effort::Max],
+            ),
+            (
+                "gpt-5.4-2026-03-05",
+                &[
+                    (Effort::Auto, Some("medium")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Minimal, Effort::Max],
+            ),
+            (
+                "gpt-5.4-pro",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Medium, Some("medium")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Low, Effort::Max],
+            ),
+            (
+                "gpt-5.5",
+                &[
+                    (Effort::Auto, Some("medium")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Minimal, Effort::Max],
+            ),
+            (
+                "gpt-5.5-pro",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Medium, Some("medium")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal, Effort::Low, Effort::Max],
+            ),
+            (
+                "gpt-6-astra",
+                &[
+                    (Effort::Auto, Some("low")),
+                    (Effort::Low, Some("low")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Max, Some("max")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal],
+            ),
+            (
+                "gpt-6.1-sol",
+                &[
+                    (Effort::Auto, Some("low")),
+                    (Effort::Low, Some("low")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Max, Some("max")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal],
+            ),
+            (
+                "gpt-6.2-astra",
+                &[
+                    (Effort::Auto, Some("low")),
+                    (Effort::Low, Some("low")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Max, Some("max")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal],
+            ),
+            (
+                "gpt-6.2-sol",
+                &[
+                    (Effort::Auto, Some("low")),
+                    (Effort::Low, Some("low")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Max, Some("max")),
+                    (Effort::Off, None),
+                ],
+                &[Effort::Minimal],
+            ),
+            // Token-boundary checks: gpt-4.10 / gpt-5.10 must not match gpt-4.1 / gpt-5.1 prefixes.
+            (
+                "gpt-4.10",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Minimal, Some("minimal")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Max],
+            ),
+            (
+                "gpt-5.10",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Minimal, Some("minimal")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Max],
+            ),
+            // Unmatched shared codenames fail open to full OPENAI_LEVELS.
+            (
+                "gpt-5.6-sol",
+                &[
+                    (Effort::Auto, Some("low")),
+                    (Effort::Minimal, Some("minimal")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Max],
+            ),
+            (
+                "gpt-6-sol",
+                &[
+                    (Effort::Auto, Some("medium")),
+                    (Effort::Minimal, Some("minimal")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Max],
+            ),
+            (
+                "gpt-6-luna",
+                &[
+                    (Effort::Auto, Some("medium")),
+                    (Effort::Minimal, Some("minimal")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Max],
+            ),
+            (
+                "gpt-6.1-terra",
+                &[
+                    (Effort::Auto, Some("low")),
+                    (Effort::Minimal, Some("minimal")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Max],
+            ),
+            (
+                "gpt-6-cyber",
+                &[
+                    (Effort::Auto, Some("high")),
+                    (Effort::Minimal, Some("minimal")),
+                    (Effort::Xhigh, Some("xhigh")),
+                    (Effort::Off, Some("none")),
+                ],
+                &[Effort::Max],
+            ),
+        ];
+        for (model_id, accepted, rejected) in models {
+            let spec = format!("openai/{model_id}");
+            assert!(supports_thinking(Some(&spec.as_str().into())), "{spec}");
+            for (effort, expected) in accepted {
+                assert_eq!(
+                    plan(&spec, *effort).params,
+                    expected.map(|level| json!({ "reasoning": { "effort": level } })),
+                    "{spec} at {effort:?}"
+                );
+            }
+            for effort in rejected {
+                assert!(
+                    error(&spec, *effort).contains(&format!("not supported by model {model_id}")),
+                    "{spec} at {effort:?}"
+                );
+            }
+        }
     }
 }
