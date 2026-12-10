@@ -164,9 +164,9 @@ class TestSwarmToolExecution:
         invocation_state = {"agent": parent, "user_key": "v", "request_state": {}}
         with _patch(events=events) as cls:
             out = [e async for e in swarm.stream(tool_use, invocation_state)]
-        # The parent's request_state is not forwarded to children.
+        # The parent's loop keys are not forwarded to children.
         cls.return_value.stream_async.assert_called_once_with(
-            "go", invocation_state={"agent": parent, "user_key": "v"}, invocation_context=None
+            "go", invocation_state={"user_key": "v"}, invocation_context=None
         )
         # The decorator also streams the final yield before wrapping it as the result.
         streamed = [e["tool_stream_event"]["data"] for e in out if isinstance(e, ToolStreamEvent)]

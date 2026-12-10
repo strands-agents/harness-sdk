@@ -76,9 +76,12 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── CommandPill.astro     # Copyable command block for standalone product pages
 │   │   ├── CourseNotice.astro    # Course recording and example update notices
 │   │   ├── FaqAnswer.astro       # Shared renderer for structured FAQ answers
+│   │   ├── HarnessLandingPage.astro  # Shared landing page design for Harness and Harness SDK
 │   │   ├── HomeFaq.astro         # Five-question homepage FAQ preview
 │   │   ├── ProductContent.astro  # Project-filtered video and blog cards for product pages
 │   │   ├── ProductContentPlaceholder.astro # Accent-aware fallback artwork for product article cards
+│   │   ├── ProductLanding.astro  # Shared hero, example layout, and capability cards
+│   │   ├── SingleExampleLanding.astro # Product landing page with one highlighted example
 │   │   ├── SiteHead.astro        # Shared metadata, scripts, and analytics for standalone pages
 │   │   ├── SocialMeta.astro      # Shared Open Graph and Twitter preview tags
 │   │   ├── box/                  # Sections of the standalone /box/ product landing page
@@ -88,6 +91,7 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── samples/              # Native Starlight page wrapper for generated sample guides
 │   │   └── ...
 │   ├── config/                   # Site, product landing, and standalone-page configuration
+│   │   └── product-landings/     # Copy, examples, and links for single-example product pages
 │   ├── content/                  # Content collections
 │   │   ├── announcements/        # Site-wide announcement banner entries (one YAML each, auto-expire after 14 days)
 │   │   ├── catalog/              # Community catalog entries (one YAML per integration, zod-validated)
@@ -119,8 +123,18 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │   ├── box/index.md.ts       # Machine-readable Box landing endpoint
 │   │   ├── decider.astro         # Standalone Decider product landing page
 │   │   ├── decider/index.md.ts   # Machine-readable Decider landing endpoint
+│   │   ├── evals.astro            # Standalone Strands Evals landing page
+│   │   ├── evals/index.md.ts      # Machine-readable Evals landing endpoint
 │   │   ├── faq.astro             # Standalone FAQ page
 │   │   ├── faq/index.md.ts       # Machine-readable FAQ endpoint
+│   │   ├── shell.astro            # Standalone Strands Shell landing page
+│   │   ├── shell/index.md.ts      # Machine-readable Shell landing endpoint
+│   │   ├── harness.astro         # Standalone Strands harness landing page
+│   │   ├── harness/index.md.ts   # Machine-readable Harness landing endpoint
+│   │   ├── harness-sdk.astro     # Standalone Strands Harness SDK landing page
+│   │   ├── harness-sdk/index.md.ts # Machine-readable Harness SDK landing endpoint
+│   │   ├── stash.astro            # Standalone Strands Stash landing page
+│   │   ├── stash/index.md.ts      # Machine-readable Stash landing endpoint
 │   │   └── openapi.json.ts       # OpenAPI description of public website data feeds
 │   ├── plugins/                  # Remark/Rehype plugins
 │   ├── styles/                   # Global styles

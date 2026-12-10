@@ -84,7 +84,7 @@ _CUSTOM_ENDPOINT_VARS = {"anthropic": "ANTHROPIC_BASE_URL", "openai": "OPENAI_BA
 
 _BEDROCK_REGION_PREFIXES = ("global.", "apac.", "us.", "eu.", "au.", "jp.")
 _BEDROCK_GPT_PREFIXES = ("openai.gpt-5.", "openai.gpt-daybreak-", "openai.gpt-6-", "openai.gpt-6.")
-_BEDROCK_TEXT_ONLY_FAMILIES = ("openai.", "amazon.ergo-")
+_BEDROCK_TEXT_ONLY_FAMILIES = ("openai.", "amazon.ergo-", "xai.grok-")
 
 # Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
 # regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
@@ -109,15 +109,26 @@ _BEDROCK_NOVA_LEVELS = ("low", "medium", "high")
 _BEDROCK_ERGO_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _GOOGLE_LEVELS = ("low", "medium", "high")
 _GOOGLE_MINIMAL_LEVELS = ("minimal", "low", "medium", "high")
+_GOOGLE_XHIGH_LEVELS = ("low", "medium", "high", "xhigh")
 # Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 # Gemma 4 on Mantle only reasons at ``high``.
+# GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+# low/medium/high/xhigh/max; they reject none/minimal.
+_OPENAI_GPT6_LEVELS = ("low", "medium", "high", "xhigh", "max")
 _MODEL_LEVELS = {
     "google": (
+        ("gemini-4-neon", _GOOGLE_XHIGH_LEVELS),
+        ("gemini-4-hydrogen", _GOOGLE_XHIGH_LEVELS),
         ("gemini-3.1-flash-lite-image", ("minimal", "high")),
         ("gemini-3.6-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3.5-flash", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-3-flash-preview", _GOOGLE_MINIMAL_LEVELS),
         ("gemini-robotics-er-2-preview", _GOOGLE_MINIMAL_LEVELS),
+    ),
+    "openai": (
+        ("gpt-6-astra", _OPENAI_GPT6_LEVELS),
+        ("gpt-6.1-sol", _OPENAI_GPT6_LEVELS),
+        ("gpt-6.2-", _OPENAI_GPT6_LEVELS),
     ),
     "bedrock-mantle": (("google.gemma-4-", ("none", "high")),),
 }
@@ -509,8 +520,8 @@ def supports_web_search(model: Model | ModelRouter | str | None) -> bool:
     return _web_search_kind(model) is not None
 
 
-def supports_thinking(model: Model | str | None) -> bool:
-    if isinstance(model, Model):
+def supports_thinking(model: Model | ModelRouter | str | None) -> bool:
+    if isinstance(model, (Model, ModelRouter)):
         return True
     provider_name, name = _split_provider(model or defaults.DEFAULT_MODEL)
     if provider_name == "bedrock":
@@ -524,7 +535,7 @@ def supports_thinking(model: Model | str | None) -> bool:
 def _supports_media(model: Model | ModelRouter | str | None) -> bool:
     """Whether ``model`` accepts image and document blocks in a tool result.
 
-    OpenAI-family models on Bedrock Converse reject both outright ("This model doesn't support the
+    OpenAI and Grok models on Bedrock Converse reject media tool results ("This model doesn't support the
     image field for user messages"), which fails the whole turn rather than degrading, so ``read``
     describes those files in text instead.
 

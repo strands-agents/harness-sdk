@@ -26,8 +26,24 @@
  * ```
  */
 
-import { context, isSpanContextValid, ROOT_CONTEXT, SpanStatusCode, SpanKind, trace } from '@opentelemetry/api'
-import type { Span, Tracer as OtelTracer, SpanOptions, AttributeValue, Link, SpanContext } from '@opentelemetry/api'
+import {
+  context,
+  INVALID_SPAN_CONTEXT,
+  isSpanContextValid,
+  ROOT_CONTEXT,
+  SpanStatusCode,
+  SpanKind,
+  trace,
+} from '@opentelemetry/api'
+import type {
+  Context,
+  Span,
+  Tracer as OtelTracer,
+  SpanOptions,
+  AttributeValue,
+  Link,
+  SpanContext,
+} from '@opentelemetry/api'
 import { logger } from '../logging/index.js'
 import type {
   EndAgentSpanOptions,
@@ -56,8 +72,58 @@ import type {
 import type { ContentBlock, Message, SystemPrompt } from '../types/messages.js'
 import type { JSONSerializable } from '../types/json.js'
 import { jsonReplacer } from './json.js'
-import { getServiceName } from './utils.js'
-import { totalPromptTokens } from '../models/streaming.js'
+import { getServiceName, telemetryDisabled } from './utils.js'
+import { createEmptyUsage, totalPromptTokens } from '../models/streaming.js'
+
+/**
+ * No-op tracer that keeps the caller's span active.
+ *
+ * Returned spans record nothing but carry the active span's context, so a span the host
+ * application opens while Strands telemetry is disabled stays parented in the host's own trace.
+ */
+class PassthroughTracer implements OtelTracer {
+  startSpan(_name: string, _options?: SpanOptions, activeContext: Context = context.active()): Span {
+    return trace.wrapSpanContext(trace.getSpan(activeContext)?.spanContext() ?? INVALID_SPAN_CONTEXT)
+  }
+
+  startActiveSpan<F extends (span: Span) => unknown>(name: string, fn: F): ReturnType<F>
+  startActiveSpan<F extends (span: Span) => unknown>(name: string, options: SpanOptions, fn: F): ReturnType<F>
+  startActiveSpan<F extends (span: Span) => unknown>(
+    name: string,
+    options: SpanOptions,
+    activeContext: Context,
+    fn: F
+  ): ReturnType<F>
+  startActiveSpan<F extends (span: Span) => unknown>(
+    name: string,
+    optionsOrFn: SpanOptions | F,
+    contextOrFn?: Context | F,
+    maybeFn?: F
+  ): ReturnType<F> {
+    const fn = (
+      typeof optionsOrFn === 'function' ? optionsOrFn : typeof contextOrFn === 'function' ? contextOrFn : maybeFn
+    ) as F
+    const options = typeof optionsOrFn === 'function' ? undefined : optionsOrFn
+    const parentContext =
+      contextOrFn !== undefined && typeof contextOrFn !== 'function' ? contextOrFn : context.active()
+    const span = this.startSpan(name, options, parentContext)
+    return context.with(trace.setSpan(parentContext, span), () => fn(span) as ReturnType<F>)
+  }
+}
+
+/**
+ * Get the OTel tracer Strands emits its own spans through.
+ *
+ * Returns the tracer from the global provider, or a pass-through tracer when a telemetry
+ * disable env var is set. The global provider may be owned by the host application, so
+ * silencing Strands has to happen here rather than at provider registration (#1059).
+ *
+ * @returns The OTel tracer for Strands' own spans
+ * @internal
+ */
+export function getOtelTracer(): OtelTracer {
+  return telemetryDisabled() ? new PassthroughTracer() : trace.getTracer(getServiceName())
+}
 
 /**
  * JSON-serializable representation of LocalTrace.
@@ -238,6 +304,14 @@ export class Tracer {
    */
   private readonly _usageOnModelSpansOnly: boolean
 
+  /**
+   * Whether the agent span reports the usage of its own invocation instead of the agent's accumulated usage.
+   *
+   * Set via `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_use_latest_invocation_tokens`. The accumulated usage
+   * grows with every call to the same agent. Ignored when `gen_ai_usage_on_model_spans_only` is set.
+   */
+  private readonly _useLatestInvocationTokens: boolean
+
   /** In-memory execution trace state, collected independently of OTEL. */
   private readonly _traceState: AgentTraceState = { traces: [] }
 
@@ -245,7 +319,9 @@ export class Tracer {
    * Initialize the tracer with OpenTelemetry configuration.
    * Reads OTEL_SEMCONV_STABILITY_OPT_IN to determine convention version.
    * Gets tracer from the global API to ensure ground truth - works correctly
-   * whether the user or Strands initialized the tracer provider.
+   * whether the user or Strands initialized the tracer provider. When a telemetry
+   * disable env var is set (OTEL_SDK_DISABLED or STRANDS_OTEL_DISABLED), a
+   * pass-through tracer is used instead and no spans are recorded.
    *
    * @param traceAttributes - Optional custom attributes to include on all spans
    */
@@ -260,9 +336,12 @@ export class Tracer {
     this._isLangfuse = Tracer._detectLangfuse()
     this._spanAttributesOnly = this._isLangfuse || optInValues.has('gen_ai_span_attributes_only')
     this._usageOnModelSpansOnly = optInValues.has('gen_ai_usage_on_model_spans_only')
+    this._useLatestInvocationTokens = optInValues.has('gen_ai_use_latest_invocation_tokens')
+    if (this._usageOnModelSpansOnly && this._useLatestInvocationTokens) {
+      logger.warn('gen_ai_use_latest_invocation_tokens is ignored because gen_ai_usage_on_model_spans_only is set')
+    }
 
-    // Get tracer from global API to ensure ground truth
-    this._tracer = trace.getTracer(getServiceName())
+    this._tracer = getOtelTracer()
   }
 
   /**
@@ -347,11 +426,20 @@ export class Tracer {
 
     if (!span) return
 
-    const { response, error, accumulatedUsage, stopReason } = options
+    const { response, error, accumulatedUsage, latestInvocationUsage, stopReason } = options
 
     try {
       const attributes: Record<string, AttributeValue> = {}
-      if (accumulatedUsage && !this._usageOnModelSpansOnly) this._setUsageAttributes(attributes, accumulatedUsage)
+      if (accumulatedUsage && !this._usageOnModelSpansOnly) {
+        let usage = accumulatedUsage
+        if (this._useLatestInvocationTokens) {
+          if (!latestInvocationUsage) {
+            logger.warn('latestInvocationUsage is undefined despite gen_ai_use_latest_invocation_tokens being set')
+          }
+          usage = latestInvocationUsage ?? createEmptyUsage()
+        }
+        this._setUsageAttributes(attributes, usage)
+      }
       // Langfuse auto-generates "generation" observations for spans with token usage,
       // which duplicates the token counts already reported on this agent span.
       // Setting observation.type to "span" prevents Langfuse from creating that
@@ -427,6 +515,7 @@ export class Tracer {
       if (output !== undefined) this._addOutputEvent(span, output, stopReason)
 
       const attributes: Record<string, AttributeValue> = {}
+      if (stopReason !== undefined) attributes['gen_ai.response.finish_reasons'] = [stopReason]
       if (usage) {
         this._setUsageAttributes(attributes, usage)
         if (metrics) this._setMetricsAttributes(attributes, metrics)
@@ -467,6 +556,8 @@ export class Tracer {
         spanKind: SpanKind.INTERNAL,
         ...(this._loopSpan && { parentSpan: this._loopSpan }),
       })
+
+      if (!span.isRecording()) return span
 
       if (this._useLatestConventions) {
         // The execute_tool span convention records tool inputs in the dedicated
@@ -1027,6 +1118,7 @@ export class Tracer {
       span.setAttributes(endAttributes)
 
       if (error) {
+        span.setAttribute('error.type', error.name)
         span.setStatus({ code: SpanStatusCode.ERROR, message: error.message })
         span.recordException(error)
       } else {
@@ -1100,6 +1192,8 @@ export class Tracer {
    * - Stable: Separate events per message (gen_ai.user.message, gen_ai.assistant.message, etc.)
    */
   private _addEventMessages(span: Span, messages: Message[]): void {
+    if (!span.isRecording()) return
+
     try {
       if (!Array.isArray(messages)) return
 
@@ -1292,7 +1386,7 @@ export class Tracer {
    * @param systemPrompt - The system prompt provided to the model
    */
   private _addSystemPromptEvent(span: Span, systemPrompt?: SystemPrompt): void {
-    if (systemPrompt === undefined) return
+    if (!span.isRecording() || systemPrompt === undefined) return
 
     if (this._useLatestConventions) {
       const parts = Tracer._mapSystemPromptToOtelParts(systemPrompt)

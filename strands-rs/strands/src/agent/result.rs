@@ -108,7 +108,8 @@ impl AgentResult {
         self.inner.stop_reason.clone()
     }
 
-    /// The last message added to the conversation.
+    /// The last message added to the conversation. After a `ContentFiltered` or `Refusal` stop, it is
+    /// the model's partial output, and the conversation holds a placeholder instead.
     #[must_use]
     pub fn last_message(&self) -> &Message {
         &self.inner.last_message

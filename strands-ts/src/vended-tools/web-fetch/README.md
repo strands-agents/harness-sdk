@@ -1,6 +1,7 @@
 # Web Fetch Tool
 
-Fetches an HTTP(S) URL and returns its relevant content. Distinct from the http-request tool, which returns raw response bodies for API calls.
+Fetches an HTTP(S) URL and returns its relevant content. Distinct from the http-request tool, which returns raw response
+bodies for API calls.
 
 ## ⚠️ Security Warning
 
@@ -78,9 +79,11 @@ Throws if `maxBytes` or `maxContentChars` is not a positive number.
 
 ### Modes
 
-**`markdown`** — Fetches the URL and returns the page content as clean markdown directly in the agent's context. HTML is converted with scripts, styles, and noise stripped; other content types are returned as-is.
+**`markdown`** — Fetches the URL and returns the page content as clean markdown directly in the agent's context. HTML is
+converted with scripts, styles, and noise stripped; other content types are returned as-is.
 
-**`agentic`** — Fetches the URL and routes the content through a dedicated analyst agent that answers the `prompt` about the page. The full page content never enters the main agent's context window — only the analyst's answer is returned.
+**`agentic`** — Fetches the URL and routes the content through a dedicated analyst agent that answers the `prompt` about
+the page. The full page content never enters the main agent's context window — only the analyst's answer is returned.
 
 ### Input — markdown mode
 
@@ -101,4 +104,7 @@ Both modes return a string. Markdown mode returns the extracted page content; ag
 
 ## What it does not do
 
-This is a one-shot GET: no caching, cookies, or auth handling. JavaScript is not executed, so dynamic pages that build their content from client-side scripts will return only the initial HTML shell; use a headless browser tool if you need the rendered page. There is no robots.txt handling here. That policy belongs at a higher level, in agent hooks or the caller's own gating.
+This is a one-shot GET: no caching, cookies, or auth handling. JavaScript is not executed, so dynamic pages that build
+their content from client-side scripts will return only the initial HTML shell; use a headless browser tool if you need
+the rendered page. There is no robots.txt handling here. That policy belongs at a higher level, in agent hooks or the
+caller's own gating.
