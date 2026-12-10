@@ -2260,6 +2260,79 @@ def test_start_agent_span_includes_tool_definitions_when_enabled(monkeypatch):
     assert attributes["gen_ai.tool.definitions"] == expected_json
 
 
+def test_start_model_invoke_span_includes_tool_definitions_when_enabled(monkeypatch):
+    """Verify that the chat span records the tools sent on the call when the opt-in is set."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_tool_definitions")
+    tracer = Tracer()
+    tracer._start_span = mock.MagicMock()
+
+    input_schema = {"type": "object", "properties": {"expression": {"type": "string"}}}
+    output_schema = {"type": "object", "properties": {"value": {"type": "number"}}}
+    tool_specs = [
+        {
+            "name": "calc",
+            "description": "Calculator",
+            "inputSchema": {"json": input_schema},
+            "outputSchema": {"json": output_schema},
+        },
+        {"name": "clock", "description": "Current time"},
+    ]
+
+    tracer.start_model_invoke_span(messages=[{"role": "user", "content": [{"text": "Hello"}]}], tool_specs=tool_specs)
+
+    tracer._start_span.assert_called_once()
+    _, call_kwargs = tracer._start_span.call_args
+    tru_definitions = json.loads(call_kwargs["attributes"]["gen_ai.tool.definitions"])
+    exp_definitions = [
+        {"type": "function", "name": "calc", "description": "Calculator", "parameters": input_schema},
+        {"type": "function", "name": "clock", "description": "Current time"},
+    ]
+    assert tru_definitions == exp_definitions
+
+
+@pytest.mark.parametrize(
+    ("opt_in", "tool_specs"),
+    [
+        pytest.param("gen_ai_tool_definitions", [], id="no tools are sent"),
+        pytest.param("gen_ai_tool_definitions", None, id="tool specs are absent"),
+        pytest.param(
+            "gen_ai_latest_experimental",
+            [{"name": "calc", "description": "Calculator", "inputSchema": {"json": {}}}],
+            id="the opt-in is not set",
+        ),
+    ],
+)
+def test_start_model_invoke_span_omits_tool_definitions(opt_in, tool_specs, monkeypatch):
+    """Verify that the chat span has no tool definitions without tools or without the opt-in."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", opt_in)
+    tracer = Tracer()
+    tracer._start_span = mock.MagicMock()
+
+    tracer.start_model_invoke_span(messages=[{"role": "user", "content": [{"text": "Hello"}]}], tool_specs=tool_specs)
+
+    tracer._start_span.assert_called_once()
+    _, call_kwargs = tracer._start_span.call_args
+    assert "gen_ai.tool.definitions" not in call_kwargs["attributes"]
+
+
+def test_start_model_invoke_span_starts_without_tool_definitions_when_they_cannot_be_built(monkeypatch, caplog):
+    """Verify that a failure to build the tool definitions does not stop the chat span."""
+    monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_tool_definitions")
+    tracer = Tracer()
+    tracer._start_span = mock.MagicMock()
+    tool_specs = [{"name": "calc", "description": "Calculator", "inputSchema": "not a schema"}]
+
+    with caplog.at_level(logging.WARNING, logger="strands.telemetry.tracer"):
+        span = tracer.start_model_invoke_span(
+            messages=[{"role": "user", "content": [{"text": "Hello"}]}], tool_specs=tool_specs
+        )
+
+    assert span is tracer._start_span.return_value
+    _, call_kwargs = tracer._start_span.call_args
+    assert "gen_ai.tool.definitions" not in call_kwargs["attributes"]
+    assert "failed to attach tool definitions to model invoke span" in caplog.text
+
+
 def test_end_model_invoke_span_langfuse_adds_attributes(mock_span, monkeypatch):
     """Test that end_model_invoke_span records content on span attributes, not an event, for Langfuse."""
     monkeypatch.setenv("OTEL_SEMCONV_STABILITY_OPT_IN", "gen_ai_latest_experimental")
