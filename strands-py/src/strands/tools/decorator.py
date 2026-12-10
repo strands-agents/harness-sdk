@@ -723,9 +723,8 @@ class DecoratedFunctionTool(AgentTool, Generic[P, R]):
     def _wrap_tool_result(self, tool_use_d: str, result: Any, exception: Exception | None = None) -> ToolResultEvent:
         # FORMAT THE RESULT for Strands Agent
         if isinstance(result, dict) and "status" in result and "content" in result:
-            # Result is already in the expected format, just add toolUseId
-            result["toolUseId"] = tool_use_d
-            return ToolResultEvent(cast(ToolResult, result), exception=exception)
+            # Result is already in the expected format; add toolUseId to a copy, as the tool may return the dict again
+            return ToolResultEvent(cast(ToolResult, {**result, "toolUseId": tool_use_d}), exception=exception)
         else:
             # Wrap any other return value in the standard format
             # Serialize to JSON for consistent, parseable output (except strings)
