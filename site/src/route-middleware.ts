@@ -11,6 +11,7 @@ import { pathWithBase } from './util/links'
 import { navLinks, type NavLink } from './config/navbar'
 import { isNew, NEW_BADGE } from './util/new-badge'
 import { buildIntegrationsSidebar } from './util/integrations-sidebar'
+import { changelogProductPath, SDK_META, type Sdk } from './config/changelog'
 import { buildLastModMap, getGitPrefix } from './util/git-dates'
 import { isSampleGuidePath } from './util/sample-guides'
 
@@ -162,6 +163,11 @@ function lastUpdatedFor(filePath: string): Date | undefined {
   return date ? new Date(date) : undefined
 }
 
+// Changelog product pages (/changelog/, /changelog/harness/, …), not per-release pages.
+const CHANGELOG_PRODUCT_PATHS = new Set(
+  (Object.keys(SDK_META) as Sdk[]).map((sdk) => pathWithBase(changelogProductPath(sdk)))
+)
+
 export const onRequest = defineRouteMiddleware(async (context) => {
   const { starlightRoute } = context.locals
   const filePath = starlightRoute.entry?.filePath
@@ -198,11 +204,11 @@ export const onRequest = defineRouteMiddleware(async (context) => {
   // Generated sample guides supply their own language/category sidebar.
   if (isSampleGuidePath(currentPath)) return
 
-  // The /integrations/ catalog page supplies its own sidebar: a single group of
-  // type filters. Keep that group intact (skipping the base-path filter that
+  // The /integrations/ catalog page and the changelog product pages supply their
+  // own sidebar: a single group of browse links. Keep that group intact (skipping the base-path filter that
   // would otherwise unwrap a lone top-level group into headerless links) so it
   // renders with a section header and indented items like the product rails.
-  if (currentPath === pathWithBase('/integrations/')) {
+  if (currentPath === pathWithBase('/integrations/') || CHANGELOG_PRODUCT_PATHS.has(currentPath)) {
     starlightRoute.sidebar = applyCollapse(sidebar)
     starlightRoute.pagination = { prev: undefined, next: undefined }
     return
