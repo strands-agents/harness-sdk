@@ -592,6 +592,10 @@ impl ToolPipeline for ToolCallPipeline {
             }
         })
     }
+
+    fn hooks(&self) -> Option<(Arc<HookRegistry>, InvocationState)> {
+        Some((self.hooks.clone(), self.invocation_state.clone()))
+    }
 }
 
 /// A hook failure in a tool call: interrupts end the call for human input, any other error

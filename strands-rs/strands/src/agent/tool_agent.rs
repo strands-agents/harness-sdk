@@ -10,6 +10,7 @@ use super::invocation_context::InvocationContext;
 use super::invocation_state::InvocationState;
 use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
 use crate::context_manager::ContextManager;
+use crate::hooks::{AfterToolCallEvent, BeforeToolCallEvent, HookRegistry};
 use crate::interrupt::{Interrupt, InterruptError, InterruptSource, InterruptState};
 use crate::interventions::InterventionHandler;
 use crate::models::Model;
@@ -38,6 +39,11 @@ pub(crate) trait ToolPipeline: Send + Sync {
         tool_use: ToolUse,
         refusal: Refusal,
     ) -> BoxFuture<'static, Result<ToolResultBlock, RefusedCall>>;
+
+    /// The hooks and invocation state the pipeline fires tool-call events with.
+    fn hooks(&self) -> Option<(Arc<HookRegistry>, InvocationState)> {
+        None
+    }
 }
 
 /// The text of a refused inner call's error result, from the interrupts it raised.
@@ -428,6 +434,46 @@ impl ToolAgent {
         }
     }
 
+    /// Fires the agent's `BeforeToolCallEvent` for `tool_use` without running a tool, for a call
+    /// the running tool makes on its own (a redirect `web_fetch` follows, say), and returns the
+    /// event as the hooks left it. As for
+    /// [`call_tool_without_interrupts`](Self::call_tool_without_interrupts), an interrupt is
+    /// neither recorded on the calling tool nor registered with the agent. Pair it with
+    /// [`after_tool_call`](Self::after_tool_call).
+    ///
+    /// # Errors
+    ///
+    /// [`Error::Interrupt`](crate::Error::Interrupt) when a hook asked for human input, or the
+    /// error a hook failed with.
+    pub async fn before_tool_call(&self, tool_use: ToolUse) -> crate::Result<BeforeToolCallEvent> {
+        let mut detached = self.clone();
+        detached.interrupt_state = InterruptState::new();
+        let tool = self.tool_registry.get(&tool_use.name).cloned();
+        let hooks = self.pipeline.as_ref().and_then(|pipeline| pipeline.hooks());
+        let state = hooks.as_ref().map(|(_, state)| state.clone()).unwrap_or_default();
+        let mut event = BeforeToolCallEvent::new(detached, state, tool_use, tool);
+        if let Some((hooks, _)) = hooks {
+            hooks.invoke(&mut event).await?;
+        }
+        Ok(event)
+    }
+
+    /// Fires the agent's `AfterToolCallEvent` for a call checked with
+    /// [`before_tool_call`](Self::before_tool_call) and returns the result as the hooks left it.
+    ///
+    /// # Errors
+    ///
+    /// The error a hook failed with.
+    pub async fn after_tool_call(&self, tool_use: ToolUse, result: ToolResultBlock) -> crate::Result<ToolResultBlock> {
+        let tool = self.tool_registry.get(&tool_use.name).cloned();
+        let Some((hooks, state)) = self.pipeline.as_ref().and_then(|pipeline| pipeline.hooks()) else {
+            return Ok(result);
+        };
+        let mut event = AfterToolCallEvent::new(self.clone(), state, tool_use, tool, result);
+        hooks.invoke(&mut event).await?;
+        Ok(event.into_result())
+    }
+
     async fn run_directly(&self, tool_use: ToolUse) -> Result<ToolResultBlock, InterruptError> {
         let Some(tool) = self.tool_registry.get(&tool_use.name).cloned() else {
             return Ok(not_found_result(&tool_use));
@@ -521,6 +567,31 @@ mod tests {
         ) -> BoxFuture<'static, Result<ToolResultBlock, RefusedCall>> {
             let call = self.call_tool(agent, tool_use);
             Box::pin(async move { call.await.map_err(|interrupts| RefusedCall::new(interrupts, None)) })
+        }
+    }
+
+    struct HookedPipeline(Arc<HookRegistry>);
+
+    impl ToolPipeline for HookedPipeline {
+        fn call_tool(
+            &self,
+            agent: ToolAgent,
+            tool_use: ToolUse,
+        ) -> BoxFuture<'static, Result<ToolResultBlock, InterruptError>> {
+            StubPipeline.call_tool(agent, tool_use)
+        }
+
+        fn call_tool_refusing(
+            &self,
+            agent: ToolAgent,
+            tool_use: ToolUse,
+            refusal: Refusal,
+        ) -> BoxFuture<'static, Result<ToolResultBlock, RefusedCall>> {
+            StubPipeline.call_tool_refusing(agent, tool_use, refusal)
+        }
+
+        fn hooks(&self) -> Option<(Arc<HookRegistry>, InvocationState)> {
+            Some((self.0.clone(), InvocationState::new()))
         }
     }
 
@@ -636,6 +707,38 @@ mod tests {
         assert!(refused.is_err());
         let answered = agent.for_tool_call("outer").call_tool("ask", json!({})).await.unwrap();
         assert_eq!(answered.content, vec![ToolResultContent::json(json!("yes"))]);
+    }
+
+    #[tokio::test]
+    async fn before_and_after_tool_call_fire_the_hooks_without_recording_interrupts() {
+        let hooks = Arc::new(HookRegistry::new());
+        hooks.add_hook(
+            |event: &mut BeforeToolCallEvent| match event.tool_use().input["decision"].as_str() {
+                Some("cancel") => event.set_cancel("no"),
+                Some("ask") => drop(event.interrupt(InterruptParams::new("approve"))),
+                _ => {}
+            },
+        );
+        hooks.add_hook(|event: &mut AfterToolCallEvent| {
+            let id = event.tool_use().tool_use_id.clone();
+            event.set_result(ToolResultBlock::success(id, vec![ToolResultContent::text("replaced")]));
+        });
+        let view = agent().with_pipeline(Arc::new(HookedPipeline(hooks)));
+        let cancel = ToolUse::new("echo", "t-1", json!({"decision": "cancel"}));
+        let cancelled = view.before_tool_call(cancel.clone()).await.unwrap();
+        assert_eq!(cancelled.cancel().message_or(""), Some("no"));
+        let asked = view
+            .before_tool_call(ToolUse::new("echo", "t-2", json!({"decision": "ask"})))
+            .await;
+        assert!(matches!(asked, Err(crate::Error::Interrupt(_))));
+        assert!(view.interrupt_state().interrupt_list().is_empty());
+        let result = view
+            .after_tool_call(cancel.clone(), ToolResultBlock::error("t-1", vec![]))
+            .await
+            .unwrap();
+        assert_eq!(result.content, vec![ToolResultContent::text("replaced")]);
+        let unhooked = agent().before_tool_call(cancel).await.unwrap();
+        assert!(!unhooked.cancel().is_cancelled());
     }
 
     #[test]

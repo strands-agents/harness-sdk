@@ -8,12 +8,13 @@ use async_trait::async_trait;
 use base64::Engine;
 use serde_json::{Value, json};
 use strands::agent::DirectToolCallOptions;
+use strands::hooks::{AfterToolCallEvent, BeforeToolCallEvent};
 use strands::sandbox::{
     ExecuteOptions, ExecutionResult, ExecutionStream, FileInfo, NotASandboxLocalEnvironment, Sandbox,
 };
-use strands::testing::MockModel;
-use strands::types::{ContentBlock, ToolResultContent};
-use strands::{Agent, Error};
+use strands::testing::{MockModel, MockTurn};
+use strands::types::{ContentBlock, InterruptParams, ToolResultContent, ToolUseBlock};
+use strands::{Agent, Error, StopReason};
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::net::TcpListener;
 
@@ -24,7 +25,7 @@ use crate::sandbox::SHELL_PROBE;
 struct Response {
     body: Vec<u8>,
     content_type: String,
-    url: String,
+    redirect: String,
     exit_code: i32,
     stderr: String,
 }
@@ -34,7 +35,7 @@ impl Default for Response {
         Self {
             body: Vec::new(),
             content_type: "text/html".to_owned(),
-            url: "https://example.com/final".to_owned(),
+            redirect: String::new(),
             exit_code: 0,
             stderr: String::new(),
         }
@@ -91,7 +92,7 @@ impl FakeSandbox {
 
     fn render(&self) -> String {
         let encoded = base64::engine::general_purpose::STANDARD.encode(&self.response.body);
-        let trailer = [self.response.content_type.as_str(), self.response.url.as_str()];
+        let trailer = [self.response.content_type.as_str(), self.response.redirect.as_str()];
         if self.powershell {
             return format!("{}\r\n{encoded}\r\n", trailer.join("\r\n"));
         }
@@ -230,7 +231,7 @@ async fn reduces_html_to_text_and_answers_via_the_summarizer_model() {
     assert_eq!(answer, "summary answer");
     let prompt = &prompts(&model)[0];
     assert!(prompt.contains("What does it say?"));
-    assert!(prompt.contains("Fetched URL: https://example.com/final"));
+    assert!(prompt.contains("Fetched URL: https://example.com\n"));
     assert!(prompt.contains("Hello world"));
     assert!(!prompt.contains("<script>"));
 }
@@ -246,12 +247,12 @@ async fn runs_curl_in_the_agent_sandbox_with_the_url_quoted_and_globbing_off_the
     for flag in [
         "-g",
         "--fail",
+        "--no-location",
         "--proto '=http,https'",
-        "--proto-redir '=http,https'",
         "--max-time",
         "-o \"$f\"",
         "%{content_type}",
-        "%{url_effective}",
+        "%{redirect_url}",
         " -- '",
     ] {
         assert!(command.contains(flag), "{flag}");
@@ -266,7 +267,6 @@ async fn handles_a_missing_content_type_without_shifting_the_trailer() {
     let sandbox = FakeSandbox::new(Response {
         body: b"a < b <i>".to_vec(),
         content_type: String::new(),
-        url: "https://example.com/report.html".to_owned(),
         ..Response::default()
     });
     let tool = tool(&summarizer(), WebFetchTransport::Curl);
@@ -361,9 +361,7 @@ async fn runs_curl_exe_through_powershell_and_reads_crlf_output() {
         "Hello wörld"
     );
     let command = sandbox.curl();
-    assert!(
-        command.contains("\n  curl.exe -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time ")
-    );
+    assert!(command.contains("\n  curl.exe -sS -g --fail --no-location --proto '=http,https' --max-time "));
     assert_eq!(command.split("'https://example.com/it''s'").count(), 2);
     assert!(command.contains("$([guid]::NewGuid())"));
     assert!(command.contains("strands-web-fetch-"));
@@ -647,7 +645,6 @@ async fn fetches_end_to_end_through_the_local_environment_sandbox() {
     let base = serve(|path, _request, socket| async move {
         let html = ("Content-Type", "text/html; charset=utf-8".to_owned());
         match path.as_str() {
-            "/redirect" => reply(socket, "302 Found", &[("Location", "/page".to_owned())], b"").await,
             "/huge" => {
                 reply(
                     socket,
@@ -681,7 +678,7 @@ async fn fetches_end_to_end_through_the_local_environment_sandbox() {
     let sandbox: Arc<dyn Sandbox> = Arc::new(NotASandboxLocalEnvironment::new());
     let tool = tool(&summarizer(), WebFetchTransport::Curl);
     assert_eq!(
-        invoke(&tool, json!({"url": format!("{base}/redirect")}), sandbox.clone()).await,
+        invoke(&tool, json!({"url": format!("{base}/page")}), sandbox.clone()).await,
         "Hello wörld"
     );
     assert_eq!(
@@ -708,11 +705,344 @@ async fn fetches_end_to_end_through_the_local_environment_sandbox() {
     assert!(missing.contains("404"), "{missing}");
 }
 
+#[tokio::test]
+async fn follows_a_redirect_from_either_shell_through_the_hop_cache_up_to_the_cap() {
+    let landing = "https://other.example/landing";
+    let notice = format!(
+        "Failed to fetch https://example.com/docs: it redirects more than 5 times; the last redirect was to {landing}."
+    );
+    let response = Response {
+        body: b"redirect body".to_vec(),
+        redirect: landing.to_owned(),
+        ..Response::default()
+    };
+    let model = summarizer();
+    for sandbox in [FakeSandbox::new(response.clone()), FakeSandbox::powershell(response)] {
+        let tool = tool(&model, WebFetchTransport::Curl);
+        for prompt in ["anything", ""] {
+            let input = json!({"url": "https://example.com/docs", "prompt": prompt});
+            assert_eq!(invoke(&tool, input, sandbox.clone()).await, notice);
+        }
+        // The shell probe, then one request per URL; every later hop is a cache hit.
+        assert_eq!(sandbox.commands().len(), 3);
+    }
+    assert_eq!(model.call_count(), 0);
+}
+
+#[tokio::test]
+async fn does_not_name_a_redirect_target_it_would_not_fetch() {
+    for redirect in [
+        "ftp://example.com/file".to_owned(),
+        "javascript:alert(1)".to_owned(),
+        format!("https://example.com/{}", "a".repeat(8192)),
+    ] {
+        let sandbox = FakeSandbox::new(Response {
+            redirect: redirect.clone(),
+            ..Response::default()
+        });
+        let tool = tool(&summarizer(), WebFetchTransport::Curl);
+        assert_eq!(
+            invoke(&tool, json!({"url": "https://example.com/docs"}), sandbox).await,
+            "Failed to fetch https://example.com/docs: it redirects to a location web_fetch cannot fetch.",
+            "{redirect}"
+        );
+    }
+}
+
+/// The local environment with `CURL_HOME` set for every command.
+struct CurlHome {
+    inner: NotASandboxLocalEnvironment,
+    home: String,
+}
+
+impl CurlHome {
+    fn with(&self, mut options: ExecuteOptions) -> ExecuteOptions {
+        options.env = Some(vec![("CURL_HOME".to_owned(), self.home.clone())]);
+        options
+    }
+}
+
+#[async_trait]
+impl Sandbox for CurlHome {
+    fn execute_streaming(&self, command: &str, options: ExecuteOptions) -> ExecutionStream {
+        self.inner.execute_streaming(command, self.with(options))
+    }
+
+    fn execute_code_streaming(&self, code: &str, language: &str, options: ExecuteOptions) -> ExecutionStream {
+        self.inner.execute_code_streaming(code, language, self.with(options))
+    }
+
+    async fn read_file(&self, path: &str) -> strands::Result<Vec<u8>> {
+        self.inner.read_file(path).await
+    }
+
+    async fn write_file(&self, path: &str, content: &[u8]) -> strands::Result<()> {
+        self.inner.write_file(path, content).await
+    }
+
+    async fn remove_file(&self, path: &str) -> strands::Result<()> {
+        self.inner.remove_file(path).await
+    }
+
+    async fn list_files(&self, path: &str) -> strands::Result<Vec<FileInfo>> {
+        self.inner.list_files(path).await
+    }
+}
+
+/// A server that records each request as `<name><path>` and redirects: `/docs/moved` to
+/// `/private`, `/docs/away` to `away`, `/docs/odd` to a location with a space, raw UTF-8 bytes,
+/// and a `|` and a backslash in its query, as servers send them, and `/chain/<n>` to
+/// `/chain/<n - 1>` down to `/chain/0`.
+async fn redirecting(name: &'static str, away: String, requests: Arc<Mutex<Vec<String>>>) -> String {
+    serve(move |path, _request, socket| {
+        requests.lock().unwrap().push(format!("{name}{path}"));
+        let away = away.clone();
+        async move {
+            let next = path
+                .strip_prefix("/chain/")
+                .and_then(|n| n.parse::<usize>().ok())
+                .filter(|n| *n > 0);
+            let location = match (path.as_str(), next) {
+                (_, Some(n)) => format!("/chain/{}", n - 1),
+                ("/docs/moved", _) => "/private".to_owned(),
+                ("/docs/away", _) => away,
+                ("/docs/odd", _) => "/a b/café?x=a|b\\c".to_owned(),
+                _ => return reply(socket, "200 OK", &[], format!("page {path}").as_bytes()).await,
+            };
+            reply(socket, "302 Found", &[("Location", location)], b"redirect body").await;
+        }
+    })
+    .await
+}
+
+/// What a `web_fetch` call the model made as `wf-1` returned, and the `"<id> <url>"` of each
+/// redirect hop's `BeforeToolCallEvent` and the `"<id> <status> <text>"` of its `AfterToolCallEvent`.
+struct LoopRun {
+    result: String,
+    hops: Vec<String>,
+}
+
+async fn fetch_in_loop(
+    tool: &FunctionTool,
+    sandbox: Arc<dyn Sandbox>,
+    input: Value,
+    hook: impl Fn(&mut BeforeToolCallEvent) + Send + Sync + 'static,
+) -> LoopRun {
+    let model = MockModel::new()
+        .with_turn(MockTurn::content([ContentBlock::ToolUse(ToolUseBlock::new(
+            "web_fetch",
+            "wf-1",
+            input,
+        ))]))
+        .with_turn(MockTurn::text("done"));
+    let mut agent = Agent::builder()
+        .model(model)
+        .tools([tool.clone()])
+        .sandbox(sandbox)
+        .printer(false)
+        .build()
+        .unwrap();
+    let log: Arc<Mutex<Vec<String>>> = Arc::default();
+    let before = log.clone();
+    agent.add_hook(move |event: &mut BeforeToolCallEvent| {
+        let tool_use = event.tool_use();
+        if tool_use.tool_use_id != "wf-1" {
+            let url = tool_use.input["url"].as_str().unwrap_or_default();
+            before.lock().unwrap().push(format!("{} {url}", tool_use.tool_use_id));
+        }
+        hook(event);
+    });
+    let result: Arc<Mutex<String>> = Arc::default();
+    let (after, outer) = (log.clone(), result.clone());
+    agent.add_hook(move |event: &mut AfterToolCallEvent| {
+        let [ToolResultContent::Text(text)] = event.result().content.as_slice() else {
+            panic!("expected text");
+        };
+        let id = &event.tool_use().tool_use_id;
+        if id == "wf-1" {
+            text.text.clone_into(&mut outer.lock().unwrap());
+        } else {
+            let status = event.result().status;
+            after.lock().unwrap().push(format!("{id} {status:?} {}", text.text));
+        }
+    });
+    let run = agent.invoke("go").await.unwrap();
+    assert_eq!(run.stop_reason(), StopReason::EndTurn);
+    assert!(run.interrupts().is_empty());
+    let result = result.lock().unwrap().clone();
+    LoopRun {
+        result,
+        hops: log.lock().unwrap().clone(),
+    }
+}
+
+/// Both servers, and the local environment with a curl config file that turns redirect following
+/// on, which must not bring it back.
+struct Redirects {
+    base: String,
+    other: String,
+    requests: Arc<Mutex<Vec<String>>>,
+    sandbox: Arc<dyn Sandbox>,
+    _curl_home: tempfile::TempDir,
+}
+
+impl Redirects {
+    async fn new() -> Self {
+        let requests: Arc<Mutex<Vec<String>>> = Arc::default();
+        let other = redirecting("other", String::new(), requests.clone()).await;
+        let base = redirecting("base", format!("{other}/landing?q=1"), requests.clone()).await;
+        let curl_home = tempfile::tempdir().unwrap();
+        std::fs::write(curl_home.path().join(".curlrc"), "--location\n").unwrap();
+        let sandbox: Arc<dyn Sandbox> = Arc::new(CurlHome {
+            inner: NotASandboxLocalEnvironment::new(),
+            home: curl_home.path().to_string_lossy().into_owned(),
+        });
+        Self {
+            base,
+            other,
+            requests,
+            sandbox,
+            _curl_home: curl_home,
+        }
+    }
+
+    fn requests(&self) -> Vec<String> {
+        std::mem::take(&mut *self.requests.lock().unwrap())
+    }
+}
+
+async fn follows_an_allowed_redirect_as_a_checked_hop(transport: WebFetchTransport) {
+    let servers = Redirects::new().await;
+    let base = &servers.base;
+    let model = summarizer();
+    let tool = tool(&model, transport);
+    let input = json!({"url": format!("{base}/docs/moved"), "prompt": "what?"});
+    let run = fetch_in_loop(&tool, servers.sandbox.clone(), input, |_| {}).await;
+    assert_eq!(run.result, "summary answer");
+    assert_eq!(
+        run.hops,
+        [
+            format!("wf-1-redirect-1 {base}/private"),
+            format!("wf-1-redirect-1 Success Following the redirect to {base}/private."),
+        ]
+    );
+    assert!(prompts(&model)[0].starts_with(&format!("Fetched URL: {base}/private\n")));
+    assert_eq!(servers.requests(), ["base/docs/moved", "base/private"]);
+    // With no hooks the hop is followed too, and the odd location is encoded before it is fetched.
+    let odd = invoke(
+        &tool,
+        json!({"url": format!("{base}/docs/odd")}),
+        servers.sandbox.clone(),
+    )
+    .await;
+    // curl percent-encodes in lower case.
+    assert_eq!(odd.to_lowercase(), "page /a%20b/caf%c3%a9?x=a%7cb%5cc");
+    assert_eq!(servers.requests().len(), 2);
+}
+
+async fn refuses_a_denied_or_unapproved_hop_without_requesting_it(transport: WebFetchTransport) {
+    let servers = Redirects::new().await;
+    let (base, other) = (&servers.base, &servers.other);
+    let tool = tool(&summarizer(), transport);
+    let url = format!("{base}/docs/away");
+    let target = format!("{other}/landing?q=1");
+    let refusals = [
+        format!("it redirects to {target}, which was refused: blocked host"),
+        format!("it redirects to {target}, which was refused: a hook cancelled the call"),
+        format!(
+            "it redirects to {target}, which needs approval that web_fetch cannot ask for during a call. Call web_fetch with that URL to read it."
+        ),
+    ];
+    for (decision, refusal) in refusals.iter().enumerate() {
+        let other = other.clone();
+        let run = fetch_in_loop(&tool, servers.sandbox.clone(), json!({"url": url}), move |event| {
+            if !event.tool_use().input["url"].as_str().unwrap().starts_with(&other) {
+                return;
+            }
+            match decision {
+                0 => event.set_cancel("blocked host"),
+                1 => event.set_cancel(true),
+                _ => drop(event.interrupt(InterruptParams::new("approve"))),
+            }
+        })
+        .await;
+        let text = format!("Failed to fetch {url}: {refusal}");
+        assert_eq!(run.result, text);
+        assert_eq!(
+            run.hops,
+            [
+                format!("wf-1-redirect-1 {target}"),
+                format!("wf-1-redirect-1 Error {text}")
+            ]
+        );
+    }
+    // Later runs hit the cache for the first hop, and the hooks still check the redirect.
+    assert_eq!(servers.requests(), ["base/docs/away"]);
+}
+
+async fn follows_five_redirects_and_stops_at_the_sixth(transport: WebFetchTransport) {
+    let servers = Redirects::new().await;
+    let base = &servers.base;
+    let tool = tool(&summarizer(), transport);
+    let five = invoke(
+        &tool,
+        json!({"url": format!("{base}/chain/5")}),
+        servers.sandbox.clone(),
+    )
+    .await;
+    assert_eq!(five, "page /chain/0");
+    assert_eq!(servers.requests().len(), 6);
+    let six = invoke(
+        &tool,
+        json!({"url": format!("{base}/chain/6")}),
+        servers.sandbox.clone(),
+    )
+    .await;
+    assert_eq!(
+        six,
+        format!(
+            "Failed to fetch {base}/chain/6: it redirects more than 5 times; the last redirect was to {base}/chain/0."
+        )
+    );
+    // `/chain/5` down to `/chain/1` are cached; the sixth target is never requested.
+    assert_eq!(servers.requests(), ["base/chain/6"]);
+}
+
+#[tokio::test]
+async fn follows_an_allowed_redirect_as_a_checked_hop_with_the_curl_transport() {
+    follows_an_allowed_redirect_as_a_checked_hop(WebFetchTransport::Curl).await;
+}
+
+#[tokio::test]
+async fn follows_an_allowed_redirect_as_a_checked_hop_with_the_direct_transport() {
+    follows_an_allowed_redirect_as_a_checked_hop(WebFetchTransport::Direct).await;
+}
+
+#[tokio::test]
+async fn refuses_a_denied_or_unapproved_hop_without_requesting_it_with_the_curl_transport() {
+    refuses_a_denied_or_unapproved_hop_without_requesting_it(WebFetchTransport::Curl).await;
+}
+
+#[tokio::test]
+async fn refuses_a_denied_or_unapproved_hop_without_requesting_it_with_the_direct_transport() {
+    refuses_a_denied_or_unapproved_hop_without_requesting_it(WebFetchTransport::Direct).await;
+}
+
+#[tokio::test]
+async fn follows_five_redirects_and_stops_at_the_sixth_with_the_curl_transport() {
+    follows_five_redirects_and_stops_at_the_sixth(WebFetchTransport::Curl).await;
+}
+
+#[tokio::test]
+async fn follows_five_redirects_and_stops_at_the_sixth_with_the_direct_transport() {
+    follows_five_redirects_and_stops_at_the_sixth(WebFetchTransport::Direct).await;
+}
+
 #[test]
 fn spec_matches_harness_ts() {
     let spec = strands::Tool::tool_spec(&web_fetch_tool(WebFetchConfig::default(), None).unwrap());
     assert_eq!(
         serde_json::to_string(&spec).unwrap(),
-        r#"{"name":"web_fetch","description":"Fetch a URL and answer a prompt about its content. Performs an HTTP GET, reduces the response to text, and asks a small fast model to answer the prompt using only that content, returning the answer rather than the raw page so large pages do not flood the conversation. Fetched content is cached for 15 minutes, so repeated fetches of the same URL are fast while each prompt is answered fresh.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"The http(s) URL to fetch."},"prompt":{"description":"What to extract from or answer about the fetched content. Leave empty to get the whole page content back verbatim instead of a model-generated answer.","type":"string"}},"required":["url"],"additionalProperties":false}}"#
+        r#"{"name":"web_fetch","description":"Fetch a URL and answer a prompt about its content. Performs an HTTP GET, reduces the response to text, and asks a small fast model to answer the prompt using only that content, returning the answer rather than the raw page so large pages do not flood the conversation. Fetched content is cached for 15 minutes, so repeated fetches of the same URL are fast while each prompt is answered fresh. Redirects are followed, up to 5, and each one is checked like a new web_fetch call.","inputSchema":{"type":"object","properties":{"url":{"type":"string","description":"The http(s) URL to fetch."},"prompt":{"description":"What to extract from or answer about the fetched content. Leave empty to get the whole page content back verbatim instead of a model-generated answer.","type":"string"}},"required":["url"],"additionalProperties":false}}"#
     );
 }
