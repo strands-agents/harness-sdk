@@ -15,6 +15,9 @@ SMOKE_MODELS = [
         (providers.anthropic, "claude-opus-5-5", 1_000_000),
         (providers.anthropic, "claude-sonnet-5-5", 1_000_000),
         (providers.anthropic, "claude-haiku-5-5", 1_000_000),
+        (providers.gemini, "gemini-4-neon", 1_048_576),
+        (providers.gemini, "gemini-4-hydrogen", 1_048_576),
+        (providers.gemini, "gemini-4-carbon", 1_048_576),
         (providers.gemini, "gemini-4-argon", 1_048_576),
         (providers.gemini, "gemini-3.8-flash", 1_048_576),
         (providers.bedrock, "us.xai.grok-4.7", 524_288),
@@ -34,7 +37,19 @@ SMOKE_MODELS = [
     if provider is not None
 ]
 
-TOOL_USE_MARKS: dict[str, pytest.MarkDecorator] = {}
+# Extra marks for one model's tool-use row. They are applied at parametrize time, because the timeout and rerun
+# plugins read marks before the test body runs.
+TOOL_USE_MARKS: dict[str, list[pytest.MarkDecorator]] = {
+    # Bedrock serves some grok-4.7 turns in 20-120 s instead of about 1 s, which ran past the 90 s default timeout.
+    "us.xai.grok-4.7": [pytest.mark.timeout(240), pytest.mark.flaky(reruns=2, reruns_delay=10)],
+    # mistral-large-4-0 sometimes ends the turn with a text answer instead of calling the echo tool.
+    "mistral-large-4-0": [pytest.mark.flaky(reruns=2, reruns_delay=10)],
+}
+
+TOOL_USE_MODELS = [
+    pytest.param(*param.values, id=param.id, marks=[*param.marks, *TOOL_USE_MARKS.get(str(param.values[1]), [])])
+    for param in SMOKE_MODELS
+]
 
 
 @strands.tool
@@ -51,10 +66,8 @@ def test_smoke_context_window_limit_resolves(provider, model_id, expected_window
     assert model.get_config()["context_window_limit"] == expected_window
 
 
-@pytest.mark.parametrize(("provider", "model_id", "expected_window"), SMOKE_MODELS)
-def test_smoke_tool_use_turn(request, provider, model_id, expected_window):
-    if model_id in TOOL_USE_MARKS:
-        request.applymarker(TOOL_USE_MARKS[model_id])
+@pytest.mark.parametrize(("provider", "model_id", "expected_window"), TOOL_USE_MODELS)
+def test_smoke_tool_use_turn(provider, model_id, expected_window):
     model = provider.create_model()
     model.update_config(model_id=model_id)
     agent = Agent(model=model, tools=[echo], load_tools_from_directory=False, callback_handler=None)

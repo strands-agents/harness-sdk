@@ -1,6 +1,7 @@
 ---
 title: Steering
 description: "Guide agents with just-in-time contextual feedback instead of front-loaded prompts. Python uses plugins; TypeScript uses the interventions framework."
+unsupportedLanguages: Rust
 tags: [hooks, event-loop, tool-execution, prompt-authoring]
 sourceLinks:
   - path: strands-py/src/strands/vended_plugins/steering/core/handler.py
@@ -105,6 +106,33 @@ The handler returns one of two actions:
 </Tabs>
 
 After-model steering lets handlers validate responses, ensure required tools are used before completion, or guide conversation flow based on output.
+
+## Custom steering handlers
+
+When your steering rules are simple checks in code, subclass the steering handler and
+override the moment you want to steer. A moment you don't override proceeds.
+
+<Tabs>
+<Tab label="Python">
+
+Override `steer_before_tool` or `steer_after_model` and return an action. Attach the
+handler with `plugins=[handler]` on the agent:
+
+```python
+--8<-- "user-guide/sdk/agents/interventions/steering_imports.py:custom_steering_imports"
+
+--8<-- "user-guide/sdk/agents/interventions/steering.py:custom_steering"
+```
+
+</Tab>
+<Tab label="TypeScript">
+
+Override `beforeToolCall` or `afterModelCall`. See
+[Writing custom steering logic](#writing-custom-steering-logic) for the example and the
+actions each method may return.
+
+</Tab>
+</Tabs>
 
 ## Steering with natural language
 
@@ -249,4 +277,3 @@ The built-in `ToolLedgerProvider` accepts:
 - [Interventions](./index.mdx): the typed action model, lifecycle methods, evaluation order, and error handling
 - [Plugins](../../plugins/index.mdx): the Python interface steering handlers build on
 - [Hooks](../hooks.mdx): low-level event callbacks that context providers subscribe to
-rs subscribe to

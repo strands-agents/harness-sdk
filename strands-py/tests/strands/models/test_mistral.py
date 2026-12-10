@@ -94,7 +94,7 @@ def test__init__auto_populates_context_window_limit(mistral_client):
 
     model = MistralModel(model_id="mistral-large-latest", max_tokens=1)
 
-    assert model.get_config().get("context_window_limit") == 262_144
+    assert model.get_config().get("context_window_limit") == 1_048_576
 
 
 def test__init__explicit_context_window_limit_not_overridden(mistral_client):
@@ -678,8 +678,9 @@ def test_format_chunk_message_stop_tool_use(model):
     assert actual_chunk == exp_chunk
 
 
-def test_format_chunk_message_stop_max_tokens(model):
-    event = {"chunk_type": "message_stop", "data": "length"}
+@pytest.mark.parametrize("finish_reason", ["length", "model_length"])
+def test_format_chunk_message_stop_max_tokens(model, finish_reason):
+    event = {"chunk_type": "message_stop", "data": finish_reason}
 
     actual_chunk = model.format_chunk(event)
     exp_chunk = {"messageStop": {"stopReason": "max_tokens"}}
@@ -835,6 +836,50 @@ async def test_stream_no_usage(mistral_client, model, agenerator, alist):
     # Should complete without error and not yield a metadata chunk
     chunks = await alist(response)
     assert not any("metadata" in c for c in chunks if isinstance(c, dict))
+
+
+@pytest.mark.asyncio
+async def test_stream_with_tool_calls(mistral_client, model, agenerator, alist):
+    from mistralai.client.models import FunctionCall, ToolCall
+
+    def event(tool_calls, finish_reason=None):
+        return unittest.mock.Mock(
+            data=unittest.mock.Mock(
+                choices=[
+                    unittest.mock.Mock(
+                        delta=unittest.mock.Mock(content=None, tool_calls=tool_calls), finish_reason=finish_reason
+                    )
+                ],
+                usage=None,
+            ),
+        )
+
+    events = [
+        event([ToolCall(id="calc_1", function=FunctionCall(name="calculator", arguments='{"expression": '))]),
+        event(
+            [
+                ToolCall(id="calc_1", function=FunctionCall(name="calculator", arguments='"2+2"}')),
+                ToolCall(id="time_1", function=FunctionCall(name="current_time", arguments="{}")),
+            ],
+            finish_reason="tool_calls",
+        ),
+    ]
+    mistral_client.chat.stream_async = unittest.mock.AsyncMock(return_value=agenerator(events))
+
+    tru_chunks = await alist(model.stream([{"role": "user", "content": [{"text": "Calculate 2+2"}]}]))
+
+    exp_chunks = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {"toolUse": {"name": "calculator", "toolUseId": "calc_1"}}}},
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"expression": '}}}},
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": '"2+2"}'}}}},
+        {"contentBlockStop": {}},
+        {"contentBlockStart": {"start": {"toolUse": {"name": "current_time", "toolUseId": "time_1"}}}},
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": "{}"}}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "tool_use"}},
+    ]
+    assert tru_chunks == exp_chunks
 
 
 @pytest.mark.asyncio
@@ -1168,3 +1213,18 @@ async def test_stream_non_streaming_splits_list_content_into_reasoning_and_text(
         {"messageStop": {"stopReason": "end_turn"}},
     ]
     assert tru_chunks == exp_chunks
+
+
+@pytest.mark.asyncio
+async def test_stream_non_streaming_model_length_is_max_tokens(mistral_client, model_id, max_tokens, alist):
+    """A response cut off by the model's context window is truncated, not a normal end of turn."""
+    model = MistralModel(model_id=model_id, max_tokens=max_tokens, stream=False)
+    message = unittest.mock.Mock(content="The answer is", tool_calls=None)
+    response = unittest.mock.Mock(
+        choices=[unittest.mock.Mock(message=message, finish_reason="model_length")], usage=None
+    )
+    mistral_client.chat.complete_async = unittest.mock.AsyncMock(return_value=response)
+
+    tru_chunks = await alist(model.stream([{"role": "user", "content": [{"text": "q"}]}]))
+
+    assert tru_chunks[-1] == {"messageStop": {"stopReason": "max_tokens"}}

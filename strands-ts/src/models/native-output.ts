@@ -12,7 +12,7 @@ import type { ModelInfo } from './model-info.js'
 import { zodSchemaToJsonSchema } from '../tools/zod-utils.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
-import { childSchemas, isRecord, type SchemaNode } from './strict-schema.js'
+import { appendToDescription, childSchemas, isRecord, type SchemaNode } from './strict-schema.js'
 
 /**
  * Ways a provider can enforce a structured output request, strongest first.
@@ -201,7 +201,7 @@ export function findUnsupportedNativeOutputFeature(schema: JSONSchema): string |
  *
  * @param schema - A JSON schema, for example from `z.toJSONSchema()`
  * @returns The converted schema
- * @throws Error if a schema node has no `type`, `anyOf`, `oneOf`, `allOf` or `$ref`
+ * @throws Error if a schema node has no `type`, `anyOf`, `oneOf`, `allOf`, `$ref`, or primitive `enum` or `const`
  *
  * @internal
  */
@@ -268,10 +268,11 @@ function convertNode(schema: SchemaNode): SchemaNode {
     return converted
   }
 
-  const type = take(remaining, 'type')
+  let type = take(remaining, 'type')
+  if (convertLiterals(remaining, converted)) type = undefined
   convertComposition(remaining, converted, type)
 
-  for (const key of ['enum', 'description', 'title']) {
+  for (const key of ['description', 'title']) {
     const value = take(remaining, key)
     if (value !== undefined) converted[key] = value
   }
@@ -281,11 +282,7 @@ function convertNode(schema: SchemaNode): SchemaNode {
   else if (type === 'array') convertArray(remaining, converted)
 
   const leftover = Object.entries(remaining)
-  if (leftover.length > 0) {
-    const unsupported = `{${leftover.map(([key, value]) => `${key}: ${JSON.stringify(value)}`).join(', ')}}`
-    const description = converted['description']
-    converted['description'] = description !== undefined ? `${description}\n\n${unsupported}` : unsupported
-  }
+  if (leftover.length > 0) appendToDescription(converted, leftover)
 
   return converted
 }
@@ -298,8 +295,33 @@ function convertComposition(remaining: SchemaNode, converted: SchemaNode, type: 
   if (Array.isArray(anyOf)) converted['anyOf'] = anyOf.map((variant) => convertNode(variant as SchemaNode))
   else if (Array.isArray(oneOf)) converted['anyOf'] = oneOf.map((variant) => convertNode(variant as SchemaNode))
   else if (Array.isArray(allOf)) converted['allOf'] = allOf.map((variant) => convertNode(variant as SchemaNode))
-  else if (type === undefined) throw new Error("Schema must have a 'type', 'anyOf', 'oneOf', or 'allOf' field.")
-  else converted['type'] = type
+  else if (type !== undefined) converted['type'] = type
+  else if (!('enum' in converted) && !('const' in converted)) {
+    throw new Error(
+      "Schema must have a 'type', 'anyOf', 'oneOf', or 'allOf' field, " +
+        "or a 'const' or non-empty 'enum' of strings, numbers, booleans, or null."
+    )
+  }
+}
+
+/** Moves a primitive `enum` or `const` into the converted schema, returning whether either was moved. */
+function convertLiterals(remaining: SchemaNode, converted: SchemaNode): boolean {
+  const values = remaining['enum']
+  if (Array.isArray(values) && values.length > 0 && values.every(isPrimitive)) {
+    converted['enum'] = values
+    take(remaining, 'enum')
+  }
+  const constValue = remaining['const']
+  if ('const' in remaining && isPrimitive(constValue)) {
+    converted['const'] = constValue as JSONValue
+    take(remaining, 'const')
+  }
+  return 'enum' in converted || 'const' in converted
+}
+
+/** Whether a value is one native structured output accepts in `enum` and `const`. */
+function isPrimitive(value: JSONValue | undefined): boolean {
+  return value === null || (value !== undefined && typeof value !== 'object')
 }
 
 function convertObject(remaining: SchemaNode, converted: SchemaNode): void {

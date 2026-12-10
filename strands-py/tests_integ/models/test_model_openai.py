@@ -1,6 +1,7 @@
 import os
 import tempfile
 import time
+import uuid
 from urllib.parse import urlparse
 
 import openai as openai_sdk
@@ -101,6 +102,8 @@ def openai_vector_store():
             if client.vector_stores.retrieve(vector_store.id).file_counts.completed > 0:
                 break
             time.sleep(1)
+        else:
+            pytest.fail("vector store file did not finish indexing within 30s")
 
         yield vector_store.id
     finally:
@@ -323,6 +326,20 @@ def test_responses_server_side_conversation():
 
 
 @pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
+def test_responses_caches_the_system_prompt_on_gpt_6_2():
+    """Guards against https://github.com/strands-agents/harness-sdk/issues/6367: GPT-6.2 never caches instructions."""
+    model = OpenAIResponsesModel(model_id="gpt-6.2-sol", client_args={"api_key": os.getenv("OPENAI_API_KEY")})
+    # A nonce per run makes turn 1 a cold write, so turn 2's read is caused by this run.
+    system_prompt = f"Session {uuid.uuid4()}. " + "You answer arithmetic questions with only the number. " * 300
+    agent = Agent(model=model, system_prompt=system_prompt, callback_handler=None)
+
+    agent("What is 2+2?")
+    result = agent("What is 3+3?")
+
+    assert result.metrics.latest_agent_invocation.usage.get("cacheReadInputTokens", 0) > 0
+
+
+@pytest.mark.skipif(not _openai_responses_available, reason="OpenAI Responses API not available")
 def test_responses_builtin_tool_web_search():
     """Test that web_search produces text with citation content."""
     model = OpenAIResponsesModel(
@@ -350,7 +367,11 @@ def test_responses_builtin_tool_file_search(openai_vector_store):
     """Test that file_search produces text output from uploaded files."""
     model = OpenAIResponsesModel(
         model_id="gpt-4o",
-        params={"tools": [{"type": "file_search", "vector_store_ids": [openai_vector_store]}]},
+        # tool_choice makes the model search instead of answering from memory.
+        params={
+            "tools": [{"type": "file_search", "vector_store_ids": [openai_vector_store]}],
+            "tool_choice": "required",
+        },
         client_args={"api_key": os.getenv("OPENAI_API_KEY")},
     )
     agent = Agent(model=model, system_prompt="Answer based on the files.", callback_handler=None)
