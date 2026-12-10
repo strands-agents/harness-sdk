@@ -994,6 +994,21 @@ async def test_structured_output_rate_limit_status_code(mistral_client, model, t
 
 
 @pytest.mark.asyncio
+async def test_structured_output_non_429_status_code_beats_message(mistral_client, model, test_output_model_cls, alist):
+    class ProviderError(Exception):
+        status_code = 400
+
+    error = ProviderError("request rejected: Status 400 Body: max_tokens 4290, rate limit fields were ignored")
+    mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ProviderError) as exc_info:
+        await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert exc_info.value is error
+
+
+@pytest.mark.asyncio
 async def test_stream_error_containing_rate_word_is_not_throttled(mistral_client, model, alist):
     mistral_client.chat.stream_async.side_effect = Exception("failed to generate output")
 

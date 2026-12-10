@@ -534,12 +534,12 @@ class MistralModel(Model):
         message = str(error).lower()
         if any(overflow in message for overflow in self.OVERFLOW_MESSAGES):
             return ContextWindowOverflowException(str(error))
-        if (
-            getattr(error, "status_code", None) == 429
-            or "429" in message
-            or "rate limit" in message
-            or "too many requests" in message
-        ):
+        status_code = getattr(error, "status_code", None)
+        if isinstance(status_code, int):
+            throttled = status_code == 429
+        else:
+            throttled = "429" in message or "rate limit" in message or "too many requests" in message
+        if throttled:
             return ModelThrottledException(str(error))
         return None
 
