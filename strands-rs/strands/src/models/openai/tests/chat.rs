@@ -13,8 +13,8 @@ use crate::types::StopReason;
 use crate::types::{
     AgentMetadata, CachePointBlock, ContentBlock, DocumentBlock, DocumentFormat, DocumentSource, GuardContentBlock,
     GuardContentImage, GuardContentText, GuardImageFormat, GuardQualifier, ImageBlock, ImageDetail, ImageFormat,
-    ImageSource, Role, SystemContentBlock, ToolChoice, ToolResultBlock, ToolSpec, ToolUseBlock, UnknownBlock,
-    VideoBlock, VideoFormat, VideoSource,
+    ImageSource, Role, S3Location, SystemContentBlock, ToolChoice, ToolResultBlock, ToolSpec, ToolUseBlock,
+    UnknownBlock, VideoBlock, VideoFormat, VideoSource,
 };
 use crate::{ContextWindowOverflowError, ModelThrottledError};
 
@@ -1120,15 +1120,113 @@ mod media_blocks {
         );
     }
 
+    // guards against a PDF returned by a tool being dropped from the request (#5961)
     #[tokio::test]
-    async fn skips_document_block_in_tool_result_with_warning() {
+    async fn moves_pdf_document_from_tool_result_into_separate_user_message() {
+        let document = DocumentBlock::new(
+            "report.pdf",
+            DocumentFormat::Pdf,
+            DocumentSource::Bytes(b"%PDF-1.4".to_vec()),
+        );
+        let result = ToolResultBlock::success("tool-1", vec!["Summary".into(), document.into()]);
+        let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
+        assert_eq!(
+            messages,
+            json!([
+                {"role": "tool", "tool_call_id": "tool-1", "content": "Summary"},
+                {"role": "user", "content": [
+                    {"type": "file", "file": {"file_data": "data:application/pdf;base64,JVBERi0xLjQ=", "filename": "report.pdf"}}
+                ]}
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn injects_placeholder_text_when_tool_result_contains_only_a_pdf() {
+        let document = DocumentBlock::new("report.pdf", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
+        let result = ToolResultBlock::success("tool-1", vec![document.into()]);
+        let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
+        assert_eq!(
+            messages,
+            json!([
+                {
+                    "role": "tool",
+                    "tool_call_id": "tool-1",
+                    "content": "Tool successfully returned a document. The document is being provided in the following user message."
+                },
+                {"role": "user", "content": [
+                    {"type": "file", "file": {"file_data": "data:application/pdf;base64,AQ==", "filename": "report.pdf"}}
+                ]}
+            ])
+        );
+    }
+
+    #[tokio::test]
+    async fn injects_placeholder_text_when_tool_result_contains_an_image_and_a_pdf() {
         let (logs, _guard) = record_logs();
-        let document = DocumentBlock::new("doc.pdf", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
+        let document = DocumentBlock::new("report.pdf", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
+        let result = ToolResultBlock::success("tool-1", vec![png(&[1]).into(), document.into()]);
+        let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
+        assert_eq!(
+            messages,
+            json!([
+                {
+                    "role": "tool",
+                    "tool_call_id": "tool-1",
+                    "content": "Tool successfully returned an image. The image is being provided in the following user message.\nTool successfully returned a document. The document is being provided in the following user message."
+                },
+                {"role": "user", "content": [
+                    {"type": "image_url", "image_url": {"url": "data:image/png;base64,AQ=="}},
+                    {"type": "file", "file": {"file_data": "data:application/pdf;base64,AQ==", "filename": "report.pdf"}}
+                ]}
+            ])
+        );
+        assert!(
+            logs.text().contains(
+                "tool_call_id=<tool-1> | moving documents and images from tool result to separate user message for openai compatibility"
+            ),
+            "{}",
+            logs.text()
+        );
+    }
+
+    #[tokio::test]
+    async fn skips_a_non_pdf_document_in_tool_result_with_warning() {
+        let (logs, _guard) = record_logs();
+        let document = DocumentBlock::new("notes", DocumentFormat::Txt, DocumentSource::Bytes(b"hi".to_vec()));
         let result = ToolResultBlock::success("tool-1", vec!["result".into(), document.into()]);
         let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
-        assert_eq!(messages[0]["content"], "result");
+        assert_eq!(
+            messages,
+            json!([{"role": "tool", "tool_call_id": "tool-1", "content": "result"}])
+        );
         assert!(
-            logs.text().contains("documents not supported in openai tool results"),
+            logs.text().contains(
+                "block_type=<documentBlock>, format=<txt>, source_type=<documentSourceBytes> | only pdf byte documents are supported in openai tool results, skipping"
+            ),
+            "{}",
+            logs.text()
+        );
+    }
+
+    #[tokio::test]
+    async fn skips_a_pdf_without_bytes_in_tool_result_with_warning() {
+        let (logs, _guard) = record_logs();
+        let document = DocumentBlock::new(
+            "report",
+            DocumentFormat::Pdf,
+            DocumentSource::Location(S3Location::new("s3://bucket/report.pdf")),
+        );
+        let result = ToolResultBlock::success("tool-1", vec!["result".into(), document.into()]);
+        let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
+        assert_eq!(
+            messages,
+            json!([{"role": "tool", "tool_call_id": "tool-1", "content": "result"}])
+        );
+        assert!(
+            logs.text().contains(
+                "block_type=<documentBlock>, format=<pdf>, source_type=<documentSourceS3Location> | only pdf byte documents are supported in openai tool results, skipping"
+            ),
             "{}",
             logs.text()
         );
