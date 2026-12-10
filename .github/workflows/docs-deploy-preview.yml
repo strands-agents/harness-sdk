@@ -70,8 +70,8 @@ jobs:
       - name: Checkout samples
         uses: actions/checkout@v7
         with:
-          # Intentionally unpinned: each site build imports the latest samples default branch.
           repository: strands-agents/samples
+          ref: main
           path: samples-source
           persist-credentials: false
 
@@ -84,6 +84,10 @@ jobs:
 
       - name: Install dependencies
         run: npm ci
+
+      - name: Install Rust toolchain
+        run: rustup toolchain install
+        working-directory: .
 
       - name: Build CMS
         env:
@@ -103,9 +107,10 @@ jobs:
       - name: Deploy to S3
         working-directory: .
         run: |
+          # Preview routes are reused across commits, so browsers must revalidate before serving cached HTML.
           aws s3 sync ${{ env.BUILD_OUTPUT_DIR }}/ s3://${{ env.S3_BUCKET }}/${{ env.S3_PATH }}/ \
             --delete \
-            --cache-control "public, max-age=3600"
+            --cache-control "public, max-age=0, must-revalidate"
 
       - name: Invalidate CloudFront cache for PR preview
         working-directory: .

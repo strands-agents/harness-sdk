@@ -11,7 +11,7 @@
 
 import { tool } from '../../tools/tool-factory.js'
 import { z } from 'zod'
-import { SandboxTimeoutError } from '../../sandbox/errors.js'
+import { SandboxAbortError, SandboxTimeoutError } from '../../sandbox/errors.js'
 import { Sandbox } from '../../sandbox/base.js'
 import {
   ShellTimeoutError,
@@ -23,15 +23,14 @@ import {
   type ShellStdioOutput,
 } from './types.js'
 
-const sandboxShellInputSchema = z.object({
-  command: z.string().describe('The shell command to execute.'),
-  timeout: z.number().positive().optional().describe('Timeout in seconds (default: 120).'),
-})
+const DEFAULT_TIMEOUT = 120
 
 export interface MakeShellOptions {
   name?: string
   description?: string
   inputSchema?: z.ZodType
+  /** Timeout in seconds used when the model omits `timeout`. Defaults to 120. */
+  defaultTimeout?: number
   /**
    * `'output_error'` (default) returns `{ output, error, exit_code }`; `'stdout_stderr'` returns
    * `{ stdout, stderr, exit_code }`. Also picks the default description.
@@ -60,6 +59,19 @@ export function makeShell(
   maybeOptions?: MakeShellOptions
 ): ReturnType<typeof tool> {
   const { boundSandbox, options } = resolveShellArgs(sandboxOrOptions, maybeOptions)
+  const defaultTimeout = options.defaultTimeout ?? DEFAULT_TIMEOUT
+  if (!Number.isFinite(defaultTimeout) || defaultTimeout <= 0) {
+    throw new Error(`defaultTimeout must be a positive finite number, got ${defaultTimeout}`)
+  }
+  const sandboxShellInputSchema = z.object({
+    command: z.string().describe('The shell command to execute.'),
+    // .meta rather than .default: .default would mark timeout as required in the JSON schema.
+    timeout: z
+      .number()
+      .positive()
+      .optional()
+      .meta({ default: defaultTimeout, description: 'Optional per-execution timeout in seconds.' }),
+  })
   if (options.resultKeys !== undefined && !['output_error', 'stdout_stderr'].includes(options.resultKeys)) {
     throw new Error(`resultKeys must be 'output_error' or 'stdout_stderr', got '${String(options.resultKeys)}'`)
   }
@@ -75,12 +87,21 @@ export function makeShell(
       if (!context) {
         throw new Error('Tool context is required for shell operations')
       }
-
       const sandbox = boundSandbox ?? context.agent.sandbox
       try {
-        const result = await sandbox.execute(input.command, { timeout: input.timeout ?? 120 })
+        if (context.cancelSignal.aborted) throw new SandboxAbortError()
+        const result = await sandbox.execute(input.command, {
+          timeout: input.timeout ?? defaultTimeout,
+          signal: context.cancelSignal,
+        })
         return toResult(result.stdout, result.stderr, result.exitCode)
       } catch (err) {
+        if (err instanceof SandboxAbortError) {
+          // Not a shell failure: rethrown unwrapped, with the partial output appended. 130 is the interrupt convention.
+          const partial = toResult(err.stdout, err.stderr, 130)
+          err.message = `${err.message}\n${JSON.stringify(partial)}`
+          throw err
+        }
         // Shell* extends Bash* so pre-rename catch clauses keep matching.
         if (err instanceof SandboxTimeoutError) {
           // Thrown errors reach the model as `Error: <message>`, so the partial output rides in the message.

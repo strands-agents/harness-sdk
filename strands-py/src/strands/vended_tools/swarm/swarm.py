@@ -18,6 +18,7 @@ from urllib.parse import quote
 from ...multiagent._agent_tool_streamer import (
     _AgentToolStreamer,
     _ChildMultiAgentAdapter,
+    _strip_parent_loop_keys,
 )
 from ...multiagent.spec import (
     AgentBuilder,
@@ -26,6 +27,7 @@ from ...multiagent.spec import (
     Inherit,
     Open,
     Preset,
+    _build_agent,
     _default_builder,
     _resolve_specs,
     _to_schema_properties,
@@ -101,7 +103,7 @@ def make_swarm(
     Args:
         name: Tool name shown to the model.
         description: Tool description shown to the model.
-        builder: Callable that turns an :class:`AgentSpec` into an ``Agent``.
+        builder: Callable, sync or async, that turns an :class:`AgentSpec` into an ``Agent``.
             When ``None`` a default builder is used that creates an ``Agent``
             inheriting the caller's model with the spec's instructions and tools.
         presets: Named roles the model can select via ``agent_type``.
@@ -187,7 +189,7 @@ def make_swarm(
         child_agents = {}
         try:
             for spec in specs:
-                child = build(spec)
+                child = await _build_agent(build, spec)
                 for tool_name, child_tool in list(child.tool_registry.registry.items()):
                     if tool_name in _EXCLUDED_TOOLS or child_tool in _SWARM_TOOLS:
                         child.tool_registry.remove(tool_name)
@@ -211,10 +213,10 @@ def make_swarm(
         swarm_input: MultiAgentInput = task if resumed is None else resumed
 
         logger.info("task=<%s>, agents=<%d> | starting swarm", task[:120], len(child_agents))
-        # Drop request_state so a child's stop can't halt the parent.
-        child_state = {key: value for key, value in tool_context.invocation_state.items() if key != "request_state"}
         source = sdk_swarm.stream_async(
-            swarm_input, invocation_state=child_state, invocation_context=tool_context.invocation_context
+            swarm_input,
+            invocation_state=_strip_parent_loop_keys(tool_context.invocation_state),
+            invocation_context=tool_context.invocation_context,
         )
         async for event in tool_streamer.stream(_SWARM_ADAPTER, sdk_swarm, source):
             yield event

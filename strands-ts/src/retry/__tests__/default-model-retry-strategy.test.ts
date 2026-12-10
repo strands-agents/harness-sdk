@@ -62,6 +62,26 @@ describe('DefaultModelRetryStrategy', () => {
     expect(event.retry).toBe(true)
   })
 
+  it('keeps waiting when the delay exceeds the setTimeout limit', async () => {
+    const strategy = new DefaultModelRetryStrategy({
+      maxAttempts: 3,
+      backoff: new ConstantBackoff({ delayMs: 3_000_000_000 }),
+    })
+    const agent = createMockAgent()
+    strategy.initAgent(agent)
+
+    const event = makeErrorEvent(agent, new ModelThrottledError('rate limited'), 1)
+    const pending = invokeTrackedHook(agent, event)
+
+    // setTimeout resets a delay above 2^31 - 1 ms to 1 ms, which would retry at once.
+    await vi.advanceTimersByTimeAsync(1000)
+    expect(event.retry).toBeUndefined()
+
+    await vi.advanceTimersByTimeAsync(2 ** 31 - 1)
+    await pending
+    expect(event.retry).toBe(true)
+  })
+
   it('sets retry=true on ModelNetworkError', async () => {
     const strategy = new DefaultModelRetryStrategy({
       maxAttempts: 3,

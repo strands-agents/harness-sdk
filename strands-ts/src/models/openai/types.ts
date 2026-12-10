@@ -48,8 +48,12 @@ interface OpenAIBaseConfig extends BaseModelConfig {
    *
    * Provider-managed fields cannot be overridden via `params` — use the dedicated
    * config properties instead. A warning is logged at config time if any are present:
-   * - Chat Completions: `model`, `messages`, `stream`, `stream_options`
+   * - Chat Completions: `model`, `messages`, `stream`
    * - Responses API: `model`, `input`, `stream`, `store`
+   *
+   * Chat Completions sends `stream_options: { include_usage: true }` unless `params` sets it,
+   * and omits any `params` key set to `null`, such as `stream_options: null` for compatible
+   * endpoints that reject the field. Without `include_usage`, the endpoint may not report usage.
    */
   params?: Record<string, unknown>
 
@@ -121,12 +125,12 @@ interface OpenAIClientOptions {
 
   /**
    * Pre-configured OpenAI client instance. If provided, this client will be used
-   * instead of creating a new one.
+   * instead of creating a new one. Cannot be combined with `apiKey` or `clientConfig`.
    */
   client?: OpenAI
 
   /**
-   * Additional OpenAI client configuration. Only used if `client` is not provided.
+   * Additional OpenAI client configuration. Cannot be combined with a pre-built `client`.
    */
   clientConfig?: ClientOptions
 
@@ -156,6 +160,19 @@ export type OpenAIModelOptions =
   | ({ api: 'chat' } & OpenAIChatConfig & OpenAIClientOptions)
 
 /**
+ * A Chat Completions tool call buffered across `tool_calls` deltas, keyed by
+ * the delta's `index`. Parallel calls interleave their deltas, so each call is
+ * flushed as its own block once the stream finishes.
+ *
+ * @internal
+ */
+export interface ChatToolCall {
+  name: string
+  toolUseId: string
+  inputDeltas: string[]
+}
+
+/**
  * Internal stream state for the Chat Completions adapter.
  *
  * @internal
@@ -163,4 +180,5 @@ export type OpenAIModelOptions =
 export interface ChatStreamState {
   messageStarted: boolean
   textContentBlockStarted: boolean
+  toolCalls: Map<number, ChatToolCall>
 }
