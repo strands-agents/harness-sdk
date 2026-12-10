@@ -26,6 +26,15 @@ The tool takes a `url` and an optional `prompt`. With a prompt, the summarizer a
 the page; leave the prompt empty and it returns the page text verbatim instead. Only
 `http` and `https` URLs are allowed.
 
+`web_fetch` follows redirects itself, up to 5 per call, and checks each hop before it
+follows it. The target goes through your tool-call hooks as a new `web_fetch` call for that
+URL, so interventions and permission rules decide each hop the same way they decide the
+first URL: an allowed hop is followed in the same call, and a denied hop ends the call with
+an error that names the target. A hop that needs approval that can't be asked during a
+call (an interrupt-based approval) is not read either; the tool returns the target so the
+agent can request it with a new call. Each hop counts as a tool call for hooks, so
+call-count limits and LLM evaluators run once per hop.
+
 ### The summarizer model
 
 By default the summarizer runs on the small, fast model for the main agent's provider, so

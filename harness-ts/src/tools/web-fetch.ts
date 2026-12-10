@@ -10,22 +10,37 @@
  * the file tools use), so a sandbox with network isolation or egress rules covers `web_fetch` too.
  * `transport: 'direct'` opts back into a plain global `fetch` from the harness process. Candidate to
  * port into the core SDK later; keep it minimal and SDK-idiomatic.
+ *
+ * Redirects are followed by the tool itself, one hop at a time, and each hop goes through the agent's
+ * `beforeToolCall` hooks as a `web_fetch` call for the target, so no URL is read that the hooks did not see.
  */
 
 import { Buffer } from 'node:buffer'
 import { TextDecoder } from 'node:util'
 
-import { Agent, type Model, type Sandbox, tool, type Tool } from '@strands-agents/sdk'
+import {
+  Agent,
+  type Model,
+  type Sandbox,
+  TextBlock,
+  tool,
+  type Tool,
+  type ToolContext,
+  ToolResultBlock,
+} from '@strands-agents/sdk'
 import { z } from 'zod'
 
 import { shellOf } from '../sandbox.js'
 import type { WebFetchTransport } from '../types/agent.js'
+import { afterToolCall, beforeToolCall, hookInvoker } from './tool-call-hooks.js'
 
 const USER_AGENT = 'strands-harness/1.0'
 const TIMEOUT_SECONDS = 30
 const MAX_BYTES = 5 * 1024 * 1024
 const MAX_CHARS = 50_000
 const CACHE_TTL_MS = 15 * 60 * 1000
+const MAX_REDIRECTS = 5
+const MAX_REDIRECT_CHARS = 8192
 // The characters RFC 3986 allows anywhere in a URL; anything else (whitespace, quotes, control
 // characters, non-ASCII) is rejected before the URL reaches a shell or a socket.
 const URL_CHARS = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/
@@ -74,16 +89,17 @@ function shellQuote(value: string): string {
 }
 
 function curlCommand(url: string): string {
-  // -g keeps `{}`/`[]` in the URL literal; --proto/--proto-redir keep the request and any redirect on
-  // http(s) (curl would otherwise follow a redirect to ftp://); --fail turns HTTP errors into a non-zero
-  // exit; -sS keeps curl's own error text on stderr. The body is spooled to a file the shell picks with
-  // mktemp (so the path only ever has to make sense inside the sandbox), truncated there, and returned over
-  // stdout as base64: ASCII survives the chunked stdout decoding that raw bytes would not, and the charset is
-  // applied once here. stdout is the final hop's content type and URL, then the base64 body.
+  // -g keeps `{}`/`[]` in the URL literal; --proto keeps the request on http(s); --no-location stops at a
+  // redirect (the tool checks each hop itself) even when a curl config file turns following on; --fail turns
+  // HTTP errors into a non-zero exit; -sS keeps curl's own error text on stderr. The body is spooled to a file
+  // the shell picks with mktemp (so the path only ever has to make sense inside the sandbox), truncated there,
+  // and returned over stdout as base64: ASCII survives the chunked stdout decoding that raw bytes would not,
+  // and the charset is applied once here. stdout is the content type and the redirect target (empty unless
+  // the response is a redirect), then the base64 body.
   return (
     `f=$(mktemp -t strands-web-fetch.XXXXXX) && ` +
-    `curl -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time ${TIMEOUT_SECONDS} ` +
-    `-A ${shellQuote(USER_AGENT)} -o "$f" -w '%{content_type}\\n%{url_effective}\\n' -- ${shellQuote(url)} ` +
+    `curl -sS -g --fail --no-location --proto '=http,https' --max-time ${TIMEOUT_SECONDS} ` +
+    `-A ${shellQuote(USER_AGENT)} -o "$f" -w '%{content_type}\\n%{redirect_url}\\n' -- ${shellQuote(url)} ` +
     `&& head -c ${MAX_BYTES} "$f" | base64; s=$?; rm -f "$f"; exit $s`
   )
 }
@@ -99,8 +115,8 @@ function powershellCurlCommand(url: string): string {
     '$f = Join-Path ([IO.Path]::GetTempPath()) "strands-web-fetch-$([guid]::NewGuid())"',
     '$s = 127',
     'try {',
-    `  curl.exe -sSL -g --fail --proto '=http,https' --proto-redir '=http,https' --max-time ${TIMEOUT_SECONDS} ` +
-      `-A '${USER_AGENT}' -o $f --stderr "$f.err" -w '%{content_type}\\n%{url_effective}\\n' ${quoted}`,
+    `  curl.exe -sS -g --fail --no-location --proto '=http,https' --max-time ${TIMEOUT_SECONDS} ` +
+      `-A '${USER_AGENT}' -o $f --stderr "$f.err" -w '%{content_type}\\n%{redirect_url}\\n' ${quoted}`,
     '  $s = $LASTEXITCODE',
     '  if ($s -eq 0) {',
     '    $in = [IO.File]::OpenRead($f)',
@@ -123,16 +139,29 @@ function decode(data: Uint8Array, contentType: string): string {
   }
 }
 
-type Fetched = { resolvedUrl: string; text: string }
+/** One response: the page text, or the target of a redirect. */
+type Hop = { text: string } | { redirect: string }
 
-function toText(data: Uint8Array, contentType: string, resolvedUrl: string, url: string): Fetched {
+function toText(data: Uint8Array, contentType: string): Hop {
   const raw = decode(data, contentType)
   const text = contentType.toLowerCase().includes('html') ? htmlToText(raw) : raw
-  return { resolvedUrl: resolvedUrl.trim() || url, text: text.slice(0, MAX_CHARS) }
+  return { text: text.slice(0, MAX_CHARS) }
+}
+
+/** Resolve a redirect's `location` against `url`; throws unless the target is a URL `web_fetch` accepts. */
+function redirectTarget(location: string, url: string): Hop {
+  try {
+    // The URL serializer leaves these raw in a query; encode them so the target passes validateUrl.
+    const target = validateUrl(new URL(location, url).href.replace(/[\\^`{|}]/g, encodeURIComponent))
+    if (target.length <= MAX_REDIRECT_CHARS) return { redirect: target }
+  } catch {
+    // Reported below.
+  }
+  throw new Error('it redirects to a location web_fetch cannot fetch.')
 }
 
 /** Fetch a validated `url` with `curl` inside `sandbox`; throws when curl fails. */
-async function fetchCurl(sandbox: Sandbox, url: string): Promise<Fetched> {
+async function fetchCurl(sandbox: Sandbox, url: string): Promise<Hop> {
   const command = (await shellOf(sandbox)) === 'powershell' ? powershellCurlCommand(url) : curlCommand(url)
   const result = await sandbox.execute(command, { timeout: TIMEOUT_SECONDS + 5 })
   if (result.exitCode !== 0) {
@@ -140,17 +169,19 @@ async function fetchCurl(sandbox: Sandbox, url: string): Promise<Fetched> {
   }
   // Two header lines (the content-type line is empty when the header is absent), then the base64 body,
   // which base64(1) may wrap; whitespace is not part of the encoding.
-  const [contentType = '', resolvedUrl = '', ...body] = result.stdout.split('\n')
+  const [contentType = '', redirectUrl = '', ...body] = result.stdout.split('\n')
+  if (redirectUrl.trim()) return redirectTarget(redirectUrl.trim(), url)
   const data = new Uint8Array(Buffer.from(body.join('').replace(/\s+/g, ''), 'base64'))
-  return toText(data, contentType.trim(), resolvedUrl.trim(), url)
+  return toText(data, contentType.trim())
 }
 
 /** Fetch a validated `url` from the harness process with global `fetch` (bypasses the sandbox). */
-async function fetchDirect(url: string): Promise<Fetched> {
+async function fetchDirect(url: string): Promise<Hop> {
   let response: Response
   try {
     response = await fetch(url, {
       headers: { 'User-Agent': USER_AGENT },
+      redirect: 'manual',
       signal: AbortSignal.timeout(TIMEOUT_SECONDS * 1000),
     })
   } catch (err) {
@@ -159,10 +190,19 @@ async function fetchDirect(url: string): Promise<Fetched> {
     }
     throw err
   }
+  const location = response.headers.get('location')
+  if (response.status >= 300 && response.status < 400 && location) {
+    await response.body?.cancel()
+    // Header bytes arrive decoded as latin-1; percent-encoding the high ones keeps them as the server sent them.
+    return redirectTarget(
+      location.replace(/[\x80-\xff]/g, (c) => `%${c.charCodeAt(0).toString(16).toUpperCase()}`),
+      url
+    )
+  }
   if (!response.ok) {
     throw new Error(`HTTP ${response.status} ${response.statusText}`)
   }
-  return toText(await readCapped(response), response.headers.get('content-type') ?? '', response.url, url)
+  return toText(await readCapped(response), response.headers.get('content-type') ?? '')
 }
 
 /** Read at most `MAX_BYTES` of the (decoded) body, then cancel the stream rather than buffering the rest. */
@@ -189,9 +229,53 @@ async function readCapped(response: Response): Promise<Uint8Array> {
   return data
 }
 
-async function fetchText(sandbox: Sandbox, url: string, transport: WebFetchTransport): Promise<Fetched> {
+async function fetchHop(sandbox: Sandbox, url: string, transport: WebFetchTransport): Promise<Hop> {
   url = validateUrl(url)
   return transport === 'curl' ? fetchCurl(sandbox, url) : fetchDirect(url)
+}
+
+/**
+ * Run redirect hop `hop` to `target` through the agent's tool-call hooks as a `web_fetch` call for the
+ * target, with a matching `afterToolCall`. Returns the URL to fetch next; throws when the hop is refused.
+ */
+async function checkRedirect(
+  context: ToolContext,
+  webFetch: Tool,
+  requested: string,
+  target: string,
+  hop: number
+): Promise<string> {
+  const { agent, toolUse, invocationState, cancelSignal } = context
+  const hooks = hookInvoker(agent, toolUse.name)
+  const hopUse = {
+    toolUseId: `${toolUse.toolUseId}-redirect-${hop}`,
+    name: toolUse.name,
+    input: { ...(toolUse.input as object), url: target },
+  }
+  const outcome = await beforeToolCall(agent, hooks, hopUse, webFetch, invocationState, cancelSignal)
+  let refusal: string | undefined
+  if (outcome.type === 'approval') {
+    refusal =
+      `it redirects to ${target}, which needs approval that web_fetch cannot ask for during a call. ` +
+      'Call web_fetch with that URL to read it.'
+  } else if (outcome.type === 'cancelled') {
+    refusal = `the call was cancelled before following the redirect to ${target}.`
+  } else if (outcome.type === 'denied') {
+    refusal = `it redirects to ${target}, which was refused: ${outcome.reason ?? 'a hook cancelled the call'}`
+  }
+  const result = new ToolResultBlock({
+    toolUseId: hopUse.toolUseId,
+    status: refusal === undefined ? 'success' : 'error',
+    content: [
+      new TextBlock(
+        refusal === undefined ? `Following the redirect to ${target}.` : `Failed to fetch ${requested}: ${refusal}`
+      ),
+    ],
+  })
+  await afterToolCall(agent, hooks, hopUse, webFetch, result, invocationState)
+  if (outcome.type !== 'proceed') throw new Error(refusal)
+  const next = (outcome.event.toolUse.input as { url?: unknown }).url
+  return typeof next === 'string' ? next : target
 }
 
 /** Options for {@link makeWebFetch}. */
@@ -207,16 +291,17 @@ export function makeWebFetch({ model, transport = 'curl' }: MakeWebFetchOptions)
   if (transport !== 'curl' && transport !== 'direct') {
     throw new Error(`web_fetch transport must be 'curl' or 'direct', got ${JSON.stringify(transport)}.`)
   }
-  const cache = new Map<string, { expires: number; resolvedUrl: string; text: string }>()
+  const cache = new Map<string, { expires: number; hop: Hop }>()
 
-  return tool({
+  const webFetch: Tool = tool({
     name: 'web_fetch',
     description:
       'Fetch a URL and answer a prompt about its content. Performs an HTTP GET, reduces the ' +
       'response to text, and asks a small fast model to answer the prompt using only that content, ' +
       'returning the answer rather than the raw page so large pages do not flood the conversation. ' +
       'Fetched content is cached for 15 minutes, so repeated fetches of the same URL are fast while ' +
-      'each prompt is answered fresh.',
+      'each prompt is answered fresh. Redirects are followed, up to 5, and each one is checked like a new ' +
+      'web_fetch call.',
     inputSchema: z.object({
       url: z.string().describe('The http(s) URL to fetch.'),
       prompt: z
@@ -229,18 +314,29 @@ export function makeWebFetch({ model, transport = 'curl' }: MakeWebFetchOptions)
     }),
     callback: async (input, context) => {
       if (!context) throw new Error('Tool context is required for web_fetch.')
-      let resolvedUrl: string
+      let url = input.url
       let text: string
-      const cached = cache.get(input.url)
-      if (cached && cached.expires > Date.now()) {
-        ;({ resolvedUrl, text } = cached)
-      } else {
-        try {
-          ;({ resolvedUrl, text } = await fetchText(context.agent.sandbox, input.url, transport))
-        } catch (err) {
-          return `Failed to fetch ${input.url}: ${err instanceof Error ? err.message : String(err)}`
+      try {
+        for (let hops = 0; ; hops++) {
+          const cached = cache.get(url)
+          let hop: Hop
+          if (cached && cached.expires > Date.now()) {
+            hop = cached.hop
+          } else {
+            hop = await fetchHop(context.agent.sandbox, url, transport)
+            cache.set(url, { expires: Date.now() + CACHE_TTL_MS, hop })
+          }
+          if ('text' in hop) {
+            text = hop.text
+            break
+          }
+          if (hops === MAX_REDIRECTS) {
+            throw new Error(`it redirects more than ${MAX_REDIRECTS} times; the last redirect was to ${hop.redirect}.`)
+          }
+          url = await checkRedirect(context, webFetch, input.url, hop.redirect, hops + 1)
         }
-        cache.set(input.url, { expires: Date.now() + CACHE_TTL_MS, resolvedUrl, text })
+      } catch (err) {
+        return `Failed to fetch ${input.url}: ${err instanceof Error ? err.message : String(err)}`
       }
 
       if (!input.prompt?.trim()) {
@@ -249,9 +345,10 @@ export function makeWebFetch({ model, transport = 'curl' }: MakeWebFetchOptions)
 
       const summarizer = new Agent({ model, systemPrompt: SUMMARIZER_PROMPT, printer: false })
       const result = await summarizer.invoke(
-        `Fetched URL: ${resolvedUrl}\n\nRequest: ${input.prompt}\n\n--- Content ---\n${text}`
+        `Fetched URL: ${url}\n\nRequest: ${input.prompt}\n\n--- Content ---\n${text}`
       )
       return result.toString()
     },
   })
+  return webFetch
 }
