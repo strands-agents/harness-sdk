@@ -416,6 +416,46 @@ def test_convert_pydantic_to_tool_spec_root_model():
     assert tool_spec == expected_spec
 
 
+def test_convert_pydantic_to_tool_spec_root_model_with_model_root():
+    """Test that a RootModel whose root is a model is nested under a required root property of an object schema."""
+
+    class Link(BaseModel):
+        """A link found on the page."""
+
+        url: str
+        title: str | None = None
+
+    class MainLink(RootModel[Link]):
+        """The main link on the page."""
+
+    tool_spec = convert_pydantic_to_tool_spec(MainLink)
+
+    expected_spec = {
+        "description": "The main link on the page.",
+        "inputSchema": {
+            "json": {
+                "description": "The main link on the page.",
+                "properties": {
+                    "root": {
+                        "description": "The root",
+                        "properties": {
+                            "title": {"type": ["string", "null"]},
+                            "url": {"title": "Url", "type": "string"},
+                        },
+                        "required": ["url"],
+                        "type": "object",
+                    }
+                },
+                "required": ["root"],
+                "title": "MainLink",
+                "type": "object",
+            }
+        },
+        "name": "MainLink",
+    }
+    assert tool_spec == expected_spec
+
+
 def test_convert_pydantic_with_refs():
     """Test that no $refs exist after processing complex hierarchies."""
 

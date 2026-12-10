@@ -3031,6 +3031,27 @@ def test_structured_output_request_native_keeps_output_config(bedrock_client, me
     assert tru_schema == exp_schema
 
 
+def test_structured_output_request_native_wraps_root_model(bedrock_client, messages):
+    class Tags(pydantic.RootModel[list[str]]):
+        """Tags for the page."""
+
+    model = BedrockModel(model_id="m1")
+    tool_spec = convert_pydantic_to_tool_spec(Tags)
+    forced_request = model.format_request(messages, [tool_spec], tool_choice={"tool": {"name": tool_spec["name"]}})
+
+    tru_output_config = model._structured_output_request(forced_request, "native", Tags)["outputConfig"]
+    tru_schema = json.loads(tru_output_config["textFormat"]["structure"]["jsonSchema"]["schema"])
+    exp_schema = {
+        "type": "object",
+        "description": "Tags for the page.",
+        "title": "Tags",
+        "properties": {"root": {"type": "array", "items": {"type": "string"}}},
+        "additionalProperties": False,
+        "required": ["root"],
+    }
+    assert tru_schema == exp_schema
+
+
 @pytest.mark.skipif(sys.version_info < (3, 11), reason="This test requires Python 3.11 or higher (need add_note)")
 @pytest.mark.asyncio
 async def test_add_note_on_client_error(bedrock_client, model, alist, messages):

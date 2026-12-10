@@ -320,9 +320,7 @@ def convert_pydantic_to_tool_spec(
     name = model.__name__
 
     # Get the JSON schema
-    input_schema = model.model_json_schema()
-    if issubclass(model, RootModel):
-        input_schema = _wrap_root_model_schema(input_schema)
+    input_schema = output_json_schema(model)
 
     # Get model docstring for description if not provided
     model_description = description
@@ -349,26 +347,26 @@ def convert_pydantic_to_tool_spec(
     )
 
 
-def _wrap_root_model_schema(schema: dict[str, Any]) -> dict[str, Any]:
-    """Nest a RootModel schema under a required `root` property of an object schema.
+def output_json_schema(model: type[BaseModel]) -> dict[str, Any]:
+    """Get the JSON schema that a structured output reply must match.
 
-    Tool input schemas must be objects, while a RootModel's schema is the schema of its root type (e.g. an array).
-    The property is named `root` so the tool input can be passed to the model as `model(root=...)`.
+    Replies are JSON objects, while a RootModel's schema is the schema of its root type, such as an array. That schema
+    is nested under a required `root` property, so a `{"root": ...}` reply validates with `model(**reply)`.
 
     Args:
-        schema: The JSON schema generated for the RootModel
+        model: The structured output model
 
     Returns:
-        Object schema with the root type schema as its only property
+        The model's JSON schema as an object schema
     """
-    wrapper_keys = ("title", "description", "$defs")
-    wrapped_schema = {key: schema[key] for key in wrapper_keys if key in schema}
-    root_schema = {key: value for key, value in schema.items() if key not in wrapper_keys}
+    schema = model.model_json_schema()
+    if not issubclass(model, RootModel):
+        return schema
 
-    wrapped_schema["type"] = "object"
-    wrapped_schema["properties"] = {"root": root_schema}
-    wrapped_schema["required"] = ["root"]
-    return wrapped_schema
+    wrapper_keys = ("title", "description", "$defs")
+    wrapper = {key: value for key, value in schema.items() if key in wrapper_keys}
+    root = {key: value for key, value in schema.items() if key not in wrapper_keys}
+    return {**wrapper, "type": "object", "properties": {"root": root}, "required": ["root"]}
 
 
 def _expand_nested_properties(schema: dict[str, Any], model: type[BaseModel]) -> None:

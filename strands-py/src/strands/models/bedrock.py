@@ -26,6 +26,7 @@ from ..event_loop import streaming
 from ..tools import convert_pydantic_to_tool_spec
 from ..tools._tool_helpers import noop_tool
 from ..tools.structured_output._structured_output_context import json_object_from_message
+from ..tools.structured_output.structured_output_utils import output_json_schema
 from ..types.content import (
     CachePoint,
     ContentBlock,
@@ -269,7 +270,7 @@ def _clear_skip_count_tokens_cache() -> None:
 
 def _native_output_config(structured_output_model: type[BaseModel]) -> dict[str, Any]:
     """Build the Converse outputConfig that constrains the response to the output model's schema."""
-    schema = to_native_output_schema(structured_output_model.model_json_schema())
+    schema = to_native_output_schema(output_json_schema(structured_output_model))
     return {
         "textFormat": {
             "type": "json_schema",

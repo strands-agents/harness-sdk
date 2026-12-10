@@ -1691,6 +1691,28 @@ async def test_stream_structured_output_native_keeps_tools_and_output_config(
 
 
 @pytest.mark.asyncio
+async def test_stream_structured_output_native_wraps_root_model(anthropic_client, model, alist, messages):
+    class Tags(pydantic.RootModel[list[str]]):
+        """Tags for the page."""
+
+    anthropic_client.messages.stream.return_value = _message_start_stream()
+    tool_spec = convert_pydantic_to_tool_spec(Tags)
+
+    await alist(model.stream(messages, [tool_spec], structured_output_model=Tags))
+
+    tru_schema = anthropic_client.messages.stream.call_args.kwargs["output_config"]["format"]["schema"]
+    exp_schema = {
+        "type": "object",
+        "description": "Tags for the page.",
+        "title": "Tags",
+        "properties": {"root": {"type": "array", "items": {"type": "string"}}},
+        "additionalProperties": False,
+        "required": ["root"],
+    }
+    assert tru_schema == exp_schema
+
+
+@pytest.mark.asyncio
 async def test_stream_structured_output_without_native_output_sdk_support(
     anthropic_client, model, stream_structured_output, monkeypatch
 ):
