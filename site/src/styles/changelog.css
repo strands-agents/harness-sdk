@@ -17,19 +17,12 @@
   --cl-accent-text: #067a39; /* 5.45:1 on white — WCAG AA */
 }
 
-/* Product pages (.cl-index) sit in the docs content column next to the left
-   sidebar, at the docs pages' width. This stylesheet only loads on /changelog. */
+/* Changelog pages sit in the docs content column next to the left sidebar, at
+   the docs pages' width. This stylesheet only loads on /changelog. */
 .sl-markdown-content :where(.cl-page) { max-width: none; }
 
-/* Per-release pages use Starlight's splash template, whose .sl-container caps
-   the width at 1080px; let .cl-detail centre itself instead. */
-.content-panel .sl-container:has(.cl-detail) { max-width: none; }
-
-.cl-page { font-family: var(--sl-font); }
-.cl-index { padding-bottom: 4rem; }
-.cl-detail { margin: 0 auto; padding: 2rem 1.5rem 4rem; }
-/* The content panel already pads the page on phones. */
-@media (max-width: 49.9375rem) { .cl-detail { padding-inline: 0; } }
+.cl-page { font-family: var(--sl-font); padding-bottom: 4rem; }
+.cl-overview .cl-subtitle, .cl-detail > .cl-subtitle { margin-bottom: 1.5rem; }
 
 /* Reset Starlight's .sl-markdown-content spacing/typography on our subtree.
    The page renders inside .sl-markdown-content, which adds top margins to
@@ -237,17 +230,9 @@ a.cl-entry-title:hover { color: var(--cl-accent-text); text-decoration: underlin
 .cl-nc:hover { color: var(--cl-accent-text); }
 .cl-nc img { display: block; border-radius: var(--cl-radius-pill); flex-shrink: 0; }
 
-/* per-release detail page: narrower reading column, no timeline rail (a single
-   release has nothing to scroll-spy), meta reads left-aligned above the body. */
-.cl-detail { max-width: 880px; }
-.cl-detail .cl-version { flex-direction: column; gap: 0.5rem; }
-.cl-detail .cl-version-meta { width: auto; text-align: left; }
-.cl-detail .cl-version-num { justify-content: flex-start; }
-.cl-detail .cl-version-links { align-items: flex-start; }
-.cl-detail .cl-rail-line { display: none; }
-.cl-back { display: inline-flex; align-items: center; gap: 0.35rem; font-size: 0.85rem;
-  color: var(--sl-color-gray-3); text-decoration: none; margin-bottom: 1.25rem; }
-.cl-back:hover { color: var(--cl-accent-text); }
+/* per-release page: the title carries the version and the page actions its
+   links, so only the release body shows. */
+.cl-detail .cl-version { display: block; }
 /* prev/next within the same stream */
 .cl-pager { display: flex; justify-content: space-between; gap: 1rem; margin-top: 2rem;
   padding-top: 1.5rem; border-top: 1px solid var(--sl-color-gray-5); }

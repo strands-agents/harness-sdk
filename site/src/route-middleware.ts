@@ -7,11 +7,11 @@ import {
   getPrevNextLinks,
   type DocInfo,
 } from './dynamic-sidebar'
-import { pathWithBase } from './util/links'
+import { getBase, pathWithBase } from './util/links'
 import { navLinks, type NavLink } from './config/navbar'
 import { isNew, NEW_BADGE } from './util/new-badge'
 import { buildIntegrationsSidebar } from './util/integrations-sidebar'
-import { changelogProductPath, SDK_META, type Sdk } from './config/changelog'
+import { changelogReleaseStreamPath } from './util/changelog-nav'
 import { buildLastModMap, getGitPrefix } from './util/git-dates'
 import { isSampleGuidePath } from './util/sample-guides'
 
@@ -163,10 +163,14 @@ function lastUpdatedFor(filePath: string): Date | undefined {
   return date ? new Date(date) : undefined
 }
 
-// Changelog product pages (/changelog/, /changelog/harness/, …), not per-release pages.
-const CHANGELOG_PRODUCT_PATHS = new Set(
-  (Object.keys(SDK_META) as Sdk[]).map((sdk) => pathWithBase(changelogProductPath(sdk)))
-)
+/** Mark the sidebar link to `href` current, for a page that lives under it. */
+function markCurrent(entries: SidebarEntry[], href: string): SidebarEntry[] {
+  return entries.map((entry) =>
+    entry.type === 'group'
+      ? { ...entry, entries: markCurrent(entry.entries, href) }
+      : { ...entry, isCurrent: entry.href === href }
+  )
+}
 
 export const onRequest = defineRouteMiddleware(async (context) => {
   const { starlightRoute } = context.locals
@@ -204,12 +208,23 @@ export const onRequest = defineRouteMiddleware(async (context) => {
   // Generated sample guides supply their own language/category sidebar.
   if (isSampleGuidePath(currentPath)) return
 
-  // The /integrations/ catalog page and the changelog product pages supply their
-  // own sidebar: a single group of browse links. Keep that group intact (skipping the base-path filter that
+  // The /integrations/ catalog page supplies its own sidebar: a single group of
+  // type filters. Keep that group intact (skipping the base-path filter that
   // would otherwise unwrap a lone top-level group into headerless links) so it
   // renders with a section header and indented items like the product rails.
-  if (currentPath === pathWithBase('/integrations/') || CHANGELOG_PRODUCT_PATHS.has(currentPath)) {
+  if (currentPath === pathWithBase('/integrations/')) {
     starlightRoute.sidebar = applyCollapse(sidebar)
+    starlightRoute.pagination = { prev: undefined, next: undefined }
+    return
+  }
+
+  // Changelog pages supply their own sidebar (src/util/changelog-nav.ts): one
+  // group of stream links, with SDK and Harness kept open. Skip the base-path
+  // filter and the depth-based collapse, and on a release page mark its
+  // stream's link current.
+  if (currentPath.startsWith(pathWithBase('/changelog/'))) {
+    const streamPath = changelogReleaseStreamPath(currentPath.slice(getBase().length))
+    starlightRoute.sidebar = streamPath ? markCurrent(sidebar, pathWithBase(streamPath)) : sidebar
     starlightRoute.pagination = { prev: undefined, next: undefined }
     return
   }

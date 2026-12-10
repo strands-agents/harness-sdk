@@ -3,7 +3,7 @@ import { readFileSync } from 'node:fs'
 import { JSDOM } from 'jsdom'
 import { describe, expect, it } from 'vitest'
 
-import { initChangelogPage } from '../src/util/changelog-page'
+import { forwardToLanguagePage, initChangelogPage } from '../src/util/changelog-page'
 import { LANGUAGE_STORAGE_KEY } from '../src/util/language-preference'
 
 interface PageOptions {
@@ -17,8 +17,11 @@ function builtHtml(route: string): string {
   return readFileSync(new URL(`../dist/${route}index.html`, import.meta.url), 'utf8')
 }
 
-// A built product page with its controller running and the browser APIs JSDOM lacks stubbed.
-function openPage(route: string, { hash = '', search = '', language, sheet = false }: PageOptions = {}) {
+function builtPage(route: string): Document {
+  return new JSDOM(builtHtml(route)).window.document
+}
+
+function pageWindow(route: string, { hash = '', search = '', language, sheet = false }: PageOptions) {
   const dom = new JSDOM(builtHtml(route), {
     url: `https://strandsagents.com/${route}${search}${hash}`,
     pretendToBeVisual: true,
@@ -27,16 +30,78 @@ function openPage(route: string, { hash = '', search = '', language, sheet = fal
   if (language) win.localStorage.setItem(LANGUAGE_STORAGE_KEY, language)
   win.matchMedia = ((query: string) => ({ matches: sheet, media: query })) as typeof win.matchMedia
   win.HTMLElement.prototype.scrollIntoView = function () {}
-  initChangelogPage(win)
+  const replaced: string[] = []
+  const navigate = (url: string) => void replaced.push(url)
+  return { win, replaced, navigate }
+}
+
+// A built stream page with its controller running and the browser APIs JSDOM lacks stubbed.
+function openPage(route: string, options: PageOptions = {}) {
+  const { win, replaced, navigate } = pageWindow(route, options)
+  initChangelogPage(win, navigate)
   const doc = win.document
   const shown = () => [...doc.querySelectorAll<HTMLElement>('.cl-version')].filter((v) => !v.hidden)
   const click = (selector: string) => doc.querySelector<HTMLElement>(selector)!.click()
   const key = (k: string, init: KeyboardEventInit = {}) =>
     doc.dispatchEvent(new win.KeyboardEvent('keydown', { key: k, bubbles: true, ...init }))
-  return { win, doc, shown, click, key }
+  return { win, doc, shown, click, key, replaced }
 }
 
-describe('changelog product page', () => {
+const sidebarLinks = (doc: Document) =>
+  [...doc.querySelectorAll<HTMLAnchorElement>('.sidebar-content a')].map((a) => a.textContent?.trim())
+
+describe('changelog overview', () => {
+  it('links every stream with its latest version from a card', () => {
+    const doc = builtPage('changelog/')
+    const cards = [...doc.querySelectorAll<HTMLAnchorElement>('.cl-overview a')]
+    const hrefs = cards.map((a) => a.getAttribute('href'))
+
+    expect(hrefs).toEqual(
+      expect.arrayContaining(['/changelog/sdk/python/', '/changelog/harness/rust/', '/changelog/box/'])
+    )
+    expect(doc.querySelector('.cl-overview')?.textContent).toMatch(/SDK Python[\s\S]*v\d+\.\d+\.\d+/)
+  })
+
+  it('lists Overview and every stream in the sidebar, with SDK and Harness open', () => {
+    const doc = builtPage('changelog/')
+
+    expect(sidebarLinks(doc)).toEqual([
+      'Overview',
+      'Python',
+      'TypeScript',
+      'Rust',
+      'Python',
+      'TypeScript',
+      'Rust',
+      'Harness CLI',
+      'Evals',
+      'Box',
+      'Shell',
+    ])
+    const groups = [...doc.querySelectorAll<HTMLDetailsElement>('.sidebar-content details')]
+    expect(groups.length).toBeGreaterThan(0)
+    expect(groups.every((g) => g.open)).toBe(true)
+  })
+})
+
+describe('changelog stream page', () => {
+  it('holds one language stream and marks it current in the sidebar', () => {
+    const { doc, shown } = openPage('changelog/sdk/python/')
+
+    expect(doc.querySelector('h1')?.textContent).toBe('SDK Python changelog')
+    expect(shown().length).toBeGreaterThan(0)
+    expect(shown().every((v) => v.dataset.sdk === 'sdk' && v.dataset.language === 'python')).toBe(true)
+    expect(doc.querySelector('.sidebar-content a[aria-current="page"]')?.getAttribute('href')).toBe(
+      '/changelog/sdk/python/'
+    )
+  })
+
+  it('sends a release anchor in another language to that language page', () => {
+    const { replaced } = openPage('changelog/sdk/python/', { hash: '#sdk-typescript-v1.28.0' })
+
+    expect(replaced).toEqual(['/changelog/sdk/typescript/#sdk-typescript-v1.28.0'])
+  })
+
   it('shows a deep-linked Evals release even when the stored language is TypeScript', () => {
     const { win, doc, shown } = openPage('changelog/evals/', { hash: '#evals-v1.13.2', language: 'TypeScript' })
 
@@ -46,16 +111,8 @@ describe('changelog product page', () => {
     expect(win.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('TypeScript')
   })
 
-  it('switches to the language of a deep-linked SDK release without changing the stored language', () => {
-    const { win, doc } = openPage('changelog/', { hash: '#sdk-python-v1.69.0', language: 'TypeScript' })
-
-    expect(doc.getElementById('sdk-python-v1.69.0')?.hidden).toBe(false)
-    expect(doc.querySelector('[data-cl-lang-btn="python"]')?.getAttribute('aria-pressed')).toBe('true')
-    expect(win.localStorage.getItem(LANGUAGE_STORAGE_KEY)).toBe('TypeScript')
-  })
-
   it('filters by area, shows a removable pill, and keeps the filter in the URL', () => {
-    const { win, doc, shown, click } = openPage('changelog/', { language: 'Python' })
+    const { win, doc, shown, click } = openPage('changelog/sdk/python/')
     const all = shown().length
 
     click('[data-cl-area-toggle]')
@@ -74,14 +131,14 @@ describe('changelog product page', () => {
   })
 
   it('reads areas and search from the URL and drops areas the page does not have', () => {
-    const { win, doc } = openPage('changelog/', { search: '?area=mcp,nope&q=retry', language: 'Python' })
+    const { win, doc } = openPage('changelog/sdk/python/', { search: '?area=mcp,nope&q=retry' })
 
     expect(win.location.search).toBe('?area=mcp&q=retry')
     expect(doc.querySelector<HTMLInputElement>('[data-sidebar-search]')?.value).toBe('retry')
   })
 
   it('closes the desktop panel on Escape and returns focus to the Area button', () => {
-    const { doc, click, key } = openPage('changelog/')
+    const { doc, click, key } = openPage('changelog/sdk/typescript/')
     const toggle = doc.querySelector<HTMLButtonElement>('[data-cl-area-toggle]')!
     const panel = doc.querySelector<HTMLElement>('[data-cl-area-panel]')!
 
@@ -97,7 +154,7 @@ describe('changelog product page', () => {
   })
 
   it('opens the phone sheet as a modal dialog that keeps Tab inside it', () => {
-    const { doc, click, key } = openPage('changelog/', { sheet: true })
+    const { doc, click, key } = openPage('changelog/sdk/typescript/', { sheet: true })
     const panel = doc.querySelector<HTMLElement>('[data-cl-area-panel]')!
 
     click('[data-cl-area-toggle]')
@@ -118,17 +175,65 @@ describe('changelog product page', () => {
     expect(doc.activeElement).toBe(doc.querySelector('[data-cl-area-toggle]'))
   })
 
-  it('gives Box no filter row and no language buttons', () => {
+  it('gives Box no filter row', () => {
     const { doc, shown } = openPage('changelog/box/')
 
     expect(doc.querySelector('.cl-facets')).toBeNull()
     expect(shown().length).toBeGreaterThan(0)
   })
 
-  it('forwards /changelog/sdk/ to /changelog/ with its filters and anchor', () => {
-    const html = builtHtml('changelog/sdk/')
+  it('makes the header language toggle move to the same product in another language', () => {
+    const doc = builtPage('changelog/harness/python/')
+    const toggle = doc.querySelector<HTMLElement>('language-toggle')!
+    const option = (label: string) => toggle.querySelector<HTMLElement>(`.lang-option[data-lang="${label}"]`)
 
-    expect(html).toContain('location.replace(home + location.search + location.hash)')
-    expect(html).toContain('<noscript><meta http-equiv="refresh" content="0;url=/changelog/">')
+    expect(toggle.dataset.routeLanguageAuthoritative).toBe('true')
+    expect(toggle.dataset.pageLanguage).toBe('python')
+    expect(option('Rust')?.dataset.switchHref).toBe('/changelog/harness/rust/')
+    expect(option('Python')?.dataset.switchHref).toBeUndefined()
+  })
+})
+
+describe('changelog product forward', () => {
+  it('forwards SDK to the stored language, keeping the query and anchor', () => {
+    const { win, replaced, navigate } = pageWindow('changelog/sdk/', { language: 'Rust', search: '?area=model' })
+    forwardToLanguagePage(win, 'sdk', navigate)
+
+    expect(replaced).toEqual(['/changelog/sdk/rust/?area=model'])
+  })
+
+  it('forwards a release anchor to its own language page', () => {
+    const { win, replaced, navigate } = pageWindow('changelog/harness/', {
+      language: 'Rust',
+      hash: '#harness-python-v0.4.0',
+    })
+    forwardToLanguagePage(win, 'harness', navigate)
+
+    expect(replaced).toEqual(['/changelog/harness/python/#harness-python-v0.4.0'])
+  })
+
+  it('falls back to the first language without JavaScript', () => {
+    expect(builtHtml('changelog/sdk/')).toContain('<meta http-equiv="refresh" content="0;url=/changelog/sdk/python/">')
+  })
+})
+
+describe('changelog release page', () => {
+  it('uses the docs layout: the stream sidebar, a title, and the release links beside it', () => {
+    const doc = builtPage('changelog/sdk/rust-v0.1.0/')
+    const actions = [...doc.querySelectorAll<HTMLAnchorElement>('.page-actions a')].map((a) => [
+      a.textContent?.trim(),
+      a.getAttribute('href'),
+    ])
+
+    expect(doc.querySelectorAll('h1')).toHaveLength(1)
+    expect(doc.querySelector('h1')?.textContent).toBe('SDK Rust v0.1.0')
+    expect(actions).toEqual([
+      ['GitHub release', expect.stringContaining('github.com')],
+      ['crates.io 0.1.0', expect.stringContaining('crates.io')],
+      ['View as Markdown', '/changelog/sdk/rust-v0.1.0/index.md'],
+    ])
+    expect(doc.querySelector('.sidebar-content a[aria-current="page"]')?.getAttribute('href')).toBe(
+      '/changelog/sdk/rust/'
+    )
   })
 })

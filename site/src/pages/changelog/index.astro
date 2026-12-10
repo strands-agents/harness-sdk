@@ -1,5 +1,59 @@
 ---
-import ChangelogProductPage from '../../components/changelog/ChangelogProductPage.astro'
+/**
+ * Changelog overview: the latest release of every stream, each card linking
+ * to that stream's page. Old `?sdk=` links and release anchors forward to the
+ * stream they name.
+ */
+import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
+import { CardGrid, LinkCard } from '@astrojs/starlight/components'
+import { changelogStreamPath, changelogStreams, streamLabel } from '../../config/changelog'
+import { changelogSidebar } from '../../util/changelog-nav'
+import { formatChangelogDate, getReleases, groupEntries } from '../../util/changelog'
+import { pathWithBase } from '../../util/links'
+import '../../styles/changelog.css'
+
+const releases = await getReleases()
+const count = (n: number, one: string, many: string) => (n ? `${n} ${n === 1 ? one : many}` : '')
+const cards = changelogStreams().flatMap(({ sdk, language }) => {
+  const latest = releases.find((r) => r.data.sdk === sdk && r.data.language === language)
+  if (!latest) return []
+  const { features, fixes } = groupEntries(latest.data.entries)
+  const counts = [count(features.length, 'feature', 'features'), count(fixes.length, 'fix', 'fixes')]
+  return [
+    {
+      title: streamLabel(sdk, language),
+      href: pathWithBase(changelogStreamPath(sdk, language)),
+      description: [`v${latest.data.version}`, formatChangelogDate(latest.data.date), ...counts]
+        .filter(Boolean)
+        .join(' · '),
+    },
+  ]
+})
+
+const title = 'Changelog'
+const description = 'The latest release of every Strands Agents product.'
+const feedHref = pathWithBase('/changelog/feed.xml')
+const head = [
+  { tag: 'link' as const, attrs: { rel: 'canonical', href: new URL(Astro.url.pathname, Astro.site).href } },
+  {
+    tag: 'link' as const,
+    attrs: { rel: 'alternate', type: 'application/rss+xml', title: 'Strands Agents Changelog', href: feedHref },
+  },
+]
+Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', type: 'application/rss+xml' }]
 ---
 
-<ChangelogProductPage sdk="sdk" />
+<StarlightPage frontmatter={{ title, description, tableOfContents: false, head }} sidebar={changelogSidebar()}>
+  <div class="cl-page cl-overview" data-cl-overview>
+    <p class="cl-subtitle">{description}</p>
+    <CardGrid>
+      {cards.map((card) => <LinkCard title={card.title} description={card.description} href={card.href} />)}
+    </CardGrid>
+  </div>
+</StarlightPage>
+
+<script>
+  import { followChangelogRedirect } from '../../util/changelog-page'
+
+  followChangelogRedirect(window, null)
+</script>

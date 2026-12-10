@@ -61,7 +61,7 @@ describe('compact docs footer output', () => {
     expect(byLanguage.TypeScript?.querySelector('a')?.getAttribute('href')).toMatch(
       /^\/changelog\/sdk\/typescript-v[^/]+\/$/
     )
-    expect(linkByText(footer, 'Changelog →').getAttribute('href')).toBe('/changelog/')
+    expect(linkByText(footer, 'Changelog →').getAttribute('href')).toBe('/changelog/sdk/')
     expectDocumentationIssue(linkByText(footer, 'Open an issue'), 'harness-sdk', 'docs/user-guide/sdk')
   })
 

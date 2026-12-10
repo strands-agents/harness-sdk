@@ -19,6 +19,7 @@ import {
   sdkLanguageFromPath,
 } from '../config/languages'
 import { getApiCounterpartMap } from '../util/api-counterparts'
+import { changelogLanguageRoute, changelogStreamPath, SDK_META } from '../config/changelog'
 import { unavailableLanguageText } from '../util/language-availability'
 import { getBase, pathWithBase } from '../util/links'
 import {
@@ -48,7 +49,17 @@ const currentSampleGuide = sampleGuideSlug
   ? sampleGuides.find((guide) => guide.data.slug === sampleGuideSlug)
   : undefined
 
+// A changelog language page (/changelog/sdk/python/): its URL decides the
+// language, and the toggle moves to the same product's page for another one.
+const changelogRoute = changelogLanguageRoute(currentPath)
+const changelogLanguages: readonly string[] = changelogRoute ? SDK_META[changelogRoute.sdk].languages : []
+
 function switchHref(lang: LanguageSlug): string | undefined {
+  if (changelogRoute) {
+    return changelogLanguages.includes(lang) && lang !== changelogRoute.language
+      ? pathWithBase(changelogStreamPath(changelogRoute.sdk, lang))
+      : undefined
+  }
   if (currentSampleGuide) {
     const target = sampleGuideSwitchPath(sampleGuides, currentSampleGuide.data.slug, lang)
     return target ? pathWithBase(target) : undefined
@@ -81,6 +92,7 @@ const sampleLanguageAvailable = (language: LanguageSlug) =>
   (currentSampleGuide !== undefined &&
     sampleGuideSwitchPath(sampleGuides, currentSampleGuide.data.slug, language) !== undefined)
 const languageAvailability = (language: LanguageSlug, switchTarget: string | undefined) => {
+  if (changelogRoute) return changelogLanguages.includes(language) ? 'available' : 'unavailable'
   if (currentSampleGuide) {
     return sampleLanguageAvailable(language) ? 'available' : 'unavailable'
   }
@@ -106,7 +118,7 @@ const languageOptions = [
   role="radiogroup"
   aria-label="Preferred language"
   data-page-language={pageLanguage}
-  data-route-language-authoritative={currentSampleGuide ? 'true' : undefined}
+  data-route-language-authoritative={currentSampleGuide || changelogRoute ? 'true' : undefined}
 >
   {
     languageOptions.map(({ slug, label, icon }) => {

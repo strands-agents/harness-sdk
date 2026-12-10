@@ -1,39 +1,15 @@
 ---
 import type { GetStaticPaths } from 'astro'
 import ChangelogProductPage from '../../components/changelog/ChangelogProductPage.astro'
-import { changelogProductPath, SDK_META, type Sdk } from '../../config/changelog'
-import { pathWithBase } from '../../util/links'
+import ChangelogForward from '../../components/changelog/ChangelogForward.astro'
+import { hasLanguageStreams, SDK_META, type Sdk } from '../../config/changelog'
 
-// One page per product. The default product lives at /changelog/, so its own
-// slug forwards there, keeping the filters and the anchor.
+// One page per product. SDK and Harness have a page per language instead
+// ([product]/[language].astro), so their product page forwards to one.
 export const getStaticPaths: GetStaticPaths = () =>
   (Object.keys(SDK_META) as Sdk[]).map((product) => ({ params: { product }, props: { product } }))
 
 const { product } = Astro.props as { product: Sdk }
-const home = pathWithBase(changelogProductPath(product))
-const isAlias = changelogProductPath(product) === '/changelog/'
 ---
 
-{
-  isAlias ? (
-    <html lang="en">
-      <head>
-        <meta charset="utf-8" />
-        <title>Changelog | Strands Agents</title>
-        <link rel="canonical" href={new URL(home, Astro.site).href} />
-        <meta name="robots" content="noindex" />
-        <script is:inline define:vars={{ home }}>
-          location.replace(home + location.search + location.hash)
-        </script>
-        <noscript>
-          <meta http-equiv="refresh" content={`0;url=${home}`} />
-        </noscript>
-      </head>
-      <body>
-        <a href={home}>Changelog</a>
-      </body>
-    </html>
-  ) : (
-    <ChangelogProductPage sdk={product} />
-  )
-}
+{hasLanguageStreams(product) ? <ChangelogForward sdk={product} /> : <ChangelogProductPage sdk={product} />}

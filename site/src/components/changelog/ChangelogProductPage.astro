@@ -1,74 +1,65 @@
 ---
 /**
- * One product's changelog: the releases of `sdk`, laid out like /integrations.
- * The left sidebar links the product pages and holds the search box; the row
- * above the feed filters by language and area.
+ * One stream's changelog: the releases of `sdk` (in `language`, for SDK and
+ * Harness), laid out like the docs pages. The left sidebar links every stream
+ * and holds the search box; the row above the feed filters by area.
  */
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import ChangelogFilters from './ChangelogFilters.astro'
 import ChangelogVersion from './ChangelogVersion.astro'
-import { changelogProductPath, SDK_META, type Sdk } from '../../config/changelog'
+import { changelogStreamPath, streamLabel, type Language, type Sdk } from '../../config/changelog'
+import { changelogMenu, changelogSidebar } from '../../util/changelog-nav'
 import { getReleases, getAreaCounts } from '../../util/changelog'
 import { pathWithBase } from '../../util/links'
 import '../../styles/changelog.css'
 
 interface Props {
   sdk: Sdk
+  language?: Language
 }
-const { sdk } = Astro.props
-const label = SDK_META[sdk].label
-const sdks = Object.keys(SDK_META) as Sdk[]
+const { sdk, language } = Astro.props
+const label = streamLabel(sdk, language)
+const here = changelogStreamPath(sdk, language)
 
-const releases = (await getReleases()).filter((r) => r.data.sdk === sdk)
-// Counts shown on the area options are recomputed client-side per language.
+const releases = (await getReleases()).filter((r) => r.data.sdk === sdk && (!language || r.data.language === language))
 const areaCounts = getAreaCounts(releases.flatMap((r) => r.data.entries))
 
 const title = `${label} changelog`
 const description = `Every ${label} release of Strands Agents, with its features and fixes.`
 const pageUrl = new URL(Astro.url.pathname, Astro.site).href
+const feedHref = pathWithBase('/changelog/feed.xml')
 const head = [
   { tag: 'link' as const, attrs: { rel: 'canonical', href: pageUrl } },
   {
     tag: 'link' as const,
-    attrs: {
-      rel: 'alternate',
-      type: 'application/rss+xml',
-      title: 'Strands Agents Changelog',
-      href: pathWithBase('/changelog/feed.xml'),
-    },
+    attrs: { rel: 'alternate', type: 'application/rss+xml', title: 'Strands Agents Changelog', href: feedHref },
   },
 ]
-
-const sidebar = [
-  {
-    label: 'Products',
-    items: sdks.map((s) => ({ label: SDK_META[s].label, link: changelogProductPath(s) })),
-  },
-]
+Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', type: 'application/rss+xml' }]
 ---
 
-<StarlightPage frontmatter={{ title, description, tableOfContents: false, head }} sidebar={sidebar}>
-  <div class="cl-page cl-index" data-cl-product={sdk}>
+<StarlightPage frontmatter={{ title, description, tableOfContents: false, head }} sidebar={changelogSidebar()}>
+  <div class="cl-page cl-index" data-cl-product={sdk} data-cl-language={language}>
     <div class="cl-index-head">
       <p class="cl-subtitle">Every {label} release</p>
       <p class="cl-note" data-cl-count>{releases.length} releases</p>
     </div>
 
-    {/* The sidebar (product links + search) is hidden below 50rem; this bar stands in for it. */}
+    {/* The sidebar (stream links + search) is hidden below 50rem; this bar stands in for it. */}
     <div class="cl-mobile-filters" data-pagefind-ignore>
       <input type="search" class="cl-mobile-search" data-cl-search placeholder="Search…" aria-label="Search changelog" />
-      <select class="cl-mobile-product" data-cl-product-select aria-label="Product">
+      <select class="cl-mobile-product" data-cl-product-select aria-label="Changelog page">
         {
-          sdks.map((s) => (
-            <option value={pathWithBase(changelogProductPath(s))} selected={s === sdk}>
-              {SDK_META[s].label}
+          changelogMenu().map(({ label: optionLabel, path }) => (
+            <option value={pathWithBase(path)} selected={path === here}>
+              {optionLabel}
             </option>
           ))
         }
       </select>
     </div>
 
-    <ChangelogFilters sdk={sdk} areas={areaCounts} />
+    <ChangelogFilters areas={areaCounts} />
 
     {/* Each release has its own indexed page; keep the feed out of the index so
         search results point at the release, not this aggregate page. */}

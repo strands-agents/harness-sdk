@@ -1,43 +1,21 @@
 ---
 /**
- * Filter row above the release feed: the language segment, then the Area
- * dropdown and a pill per selected area. Product and search live in the left
- * sidebar. The page script binds every data-cl-* hook.
+ * Filter row above the release feed: the Area dropdown and a pill per selected
+ * area. The stream and search live in the left sidebar. The page script binds
+ * every data-cl-* hook.
  */
-import { LANGUAGE_META, SDK_META, type Language, type Sdk } from '../../config/changelog'
 import type { AreaCount } from '../../util/changelog'
-import { ICONS } from './icons.ts'
 
 interface Props {
-  sdk: Sdk
   areas: AreaCount[]
 }
-const { sdk, areas } = Astro.props
-const languages = Object.keys(LANGUAGE_META) as Language[]
-const hasLanguages = SDK_META[sdk].languages.length > 0
+const { areas } = Astro.props
 ---
 
-{/* A product with one stream and no areas (Box, Shell) gets no row. */}
-{(hasLanguages || areas.length > 0) && (
-<div class="cl-facets not-content" data-pagefind-ignore>
-  {
-    hasLanguages && (
-      <div class="cl-lang" role="group" aria-label="Language" data-cl-lang>
-        {languages.map((lang) => (
-          <button type="button" data-cl-lang-btn={lang} aria-pressed="false">
-            <svg class="cl-icon" width="13" height="13" viewBox="0 0 24 24" aria-hidden="true">
-              {ICONS[lang].map((p) => (
-                <path fill="currentColor" d={p} />
-              ))}
-            </svg>
-            {LANGUAGE_META[lang].label}
-          </button>
-        ))}
-      </div>
-    )
-  }
-  {
-    areas.length > 0 && (
+{/* A stream with no areas (Box, Shell) gets no row. */}
+{
+  areas.length > 0 && (
+    <div class="cl-facets not-content" data-pagefind-ignore>
       <div class="cl-area-filter" data-cl-area-filter>
         <button
           class="cl-area-toggle"
@@ -51,11 +29,24 @@ const hasLanguages = SDK_META[sdk].languages.length > 0
             <path fill="currentColor" d="M7 10l5 5 5-5z" />
           </svg>
         </button>
-        <div class="cl-area-panel" id="cl-area-panel" role="group" aria-labelledby="cl-area-label" data-cl-area-panel hidden>
+        <div
+          class="cl-area-panel"
+          id="cl-area-panel"
+          role="group"
+          aria-labelledby="cl-area-label"
+          data-cl-area-panel
+          hidden
+        >
           <div class="cl-area-panel-head">
-            <span class="cl-area-panel-title" id="cl-area-label">Area</span>
-            <button class="cl-text-btn" type="button" data-cl-area-clear>Clear</button>
-            <button class="cl-text-btn cl-area-done" type="button" data-cl-area-close>Done</button>
+            <span class="cl-area-panel-title" id="cl-area-label">
+              Area
+            </span>
+            <button class="cl-text-btn" type="button" data-cl-area-clear>
+              Clear
+            </button>
+            <button class="cl-text-btn cl-area-done" type="button" data-cl-area-close>
+              Done
+            </button>
           </div>
           <ul class="cl-areas">
             {areas.map(({ area, count }) => (
@@ -70,8 +61,7 @@ const hasLanguages = SDK_META[sdk].languages.length > 0
           </ul>
         </div>
       </div>
-    )
-  }
-  <ul class="cl-area-pills" aria-label="Selected areas" data-cl-area-pills></ul>
-</div>
-)}
+      <ul class="cl-area-pills" aria-label="Selected areas" data-cl-area-pills />
+    </div>
+  )
+}

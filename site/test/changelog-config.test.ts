@@ -1,46 +1,63 @@
 import { describe, expect, it } from 'vitest'
 
 import {
+  changelogLanguageRoute,
   changelogProductPath,
   changelogRedirectTarget,
+  changelogStreamPath,
+  changelogStreams,
   languageForReleaseAnchor,
   packageRegistryLabel,
-  SDK_META,
-  type Sdk,
 } from '../src/config/changelog'
+import { changelogReleaseStreamPath } from '../src/util/changelog-nav'
 
-describe('changelog product pages', () => {
-  it('serves the SDK at /changelog/ and every other product at its own path', () => {
-    expect(changelogProductPath('sdk')).toBe('/changelog/')
-    expect(changelogProductPath('harness')).toBe('/changelog/harness/')
-    expect(changelogProductPath('box')).toBe('/changelog/box/')
-    const paths = (Object.keys(SDK_META) as Sdk[]).map(changelogProductPath)
+describe('changelog pages', () => {
+  it('gives every product a page, and SDK and Harness a page per language', () => {
+    expect(changelogProductPath('sdk')).toBe('/changelog/sdk/')
+    expect(changelogStreamPath('sdk', 'python')).toBe('/changelog/sdk/python/')
+    expect(changelogStreamPath('harness', 'rust')).toBe('/changelog/harness/rust/')
+    expect(changelogStreamPath('evals', 'python')).toBe('/changelog/evals/')
+    expect(changelogStreamPath('box')).toBe('/changelog/box/')
+    const paths = changelogStreams().map(({ sdk, language }) => changelogStreamPath(sdk, language))
+    expect(paths).toContain('/changelog/sdk/typescript/')
     expect(new Set(paths).size).toBe(paths.length)
   })
 
+  it('reads the stream of a language page and of a release page', () => {
+    expect(changelogLanguageRoute('/changelog/sdk/typescript/')).toEqual({ sdk: 'sdk', language: 'typescript' })
+    expect(changelogLanguageRoute('/changelog/evals/python/')).toBeUndefined()
+    expect(changelogLanguageRoute('/changelog/sdk/python-v1.69.0/')).toBeUndefined()
+    expect(changelogReleaseStreamPath('/changelog/sdk/rust-v0.1.0/')).toBe('/changelog/sdk/rust/')
+    expect(changelogReleaseStreamPath('/changelog/box/v0.4.1/')).toBe('/changelog/box/')
+    expect(changelogReleaseStreamPath('/changelog/sdk/python/')).toBeUndefined()
+  })
+
   it('leaves a page alone when the URL already belongs to it', () => {
-    expect(changelogRedirectTarget('sdk', '', '')).toBeUndefined()
-    expect(changelogRedirectTarget('sdk', '?area=model&q=retry', '#sdk-python-v1.69.0')).toBeUndefined()
-    expect(changelogRedirectTarget('harness', '', '#harness-rust-v0.1.0')).toBeUndefined()
+    const python = { sdk: 'sdk', language: 'python' } as const
+    expect(changelogRedirectTarget(null, '', '')).toBeUndefined()
+    expect(changelogRedirectTarget(python, '?area=model&q=retry', '#sdk-python-v1.69.0')).toBeUndefined()
+    expect(changelogRedirectTarget({ sdk: 'box' }, '', '#box-v0.4.1')).toBeUndefined()
   })
 
-  it('sends an old ?sdk= link to the product page, keeping the other filters and the anchor', () => {
-    expect(changelogRedirectTarget('sdk', '?sdk=box', '')).toBe('/changelog/box/')
-    expect(changelogRedirectTarget('sdk', '?sdk=harness&area=model', '#harness-python-v0.4.0')).toBe(
-      '/changelog/harness/?area=model#harness-python-v0.4.0'
+  it('sends an old ?sdk= link from the Overview to the product page, keeping the filters', () => {
+    expect(changelogRedirectTarget(null, '?sdk=box', '')).toBe('/changelog/box/')
+    expect(changelogRedirectTarget(null, '?sdk=harness&area=model', '')).toBe('/changelog/harness/?area=model')
+    expect(changelogRedirectTarget(null, '?sdk=toString', '')).toBe('/changelog/')
+  })
+
+  it('sends a release anchor to the page of its stream', () => {
+    const python = { sdk: 'sdk', language: 'python' } as const
+    expect(changelogRedirectTarget(null, '', '#sdk-python-v1.69.0')).toBe('/changelog/sdk/python/#sdk-python-v1.69.0')
+    expect(changelogRedirectTarget(null, '?sdk=harness', '#harness-rust-v0.1.0')).toBe(
+      '/changelog/harness/rust/#harness-rust-v0.1.0'
     )
-    expect(changelogRedirectTarget('sdk', '?sdk=sdk&q=retry', '')).toBe('/changelog/?q=retry')
+    expect(changelogRedirectTarget(python, '', '#sdk-rust-v0.2.0')).toBe('/changelog/sdk/rust/#sdk-rust-v0.2.0')
+    expect(changelogRedirectTarget(python, '', '#evals-v1.13.2')).toBe('/changelog/evals/#evals-v1.13.2')
   })
 
-  it('sends an old anchor for another product to that product page', () => {
-    expect(changelogRedirectTarget('sdk', '', '#evals-v1.13.2')).toBe('/changelog/evals/#evals-v1.13.2')
-    expect(changelogRedirectTarget('box', '', '#sdk-typescript-v1.28.0')).toBe('/changelog/#sdk-typescript-v1.28.0')
-  })
-
-  it('ignores unknown products and malformed anchors', () => {
-    expect(changelogRedirectTarget('sdk', '?sdk=toString', '')).toBe('/changelog/')
-    expect(changelogRedirectTarget('sdk', '', '#%E0')).toBeUndefined()
-    expect(changelogRedirectTarget('sdk', '', '#highlights')).toBeUndefined()
+  it('ignores malformed and unrelated anchors', () => {
+    expect(changelogRedirectTarget(null, '', '#%E0')).toBeUndefined()
+    expect(changelogRedirectTarget({ sdk: 'box' }, '', '#highlights')).toBeUndefined()
   })
 })
 

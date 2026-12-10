@@ -7,6 +7,8 @@ declare global {
       starlightRoute: import('@astrojs/starlight/route-data').StarlightRouteData
       // Page-specific JSON-LD nodes, set in page frontmatter before Head.astro renders
       structuredData?: import('./util/structured-data').JsonLdNode[]
+      /** Extra links beside the page title (see PageActions.astro), set by pages without a docs entry. */
+      pageActions?: import('./util/page-actions').PageAction[]
     }
   }
 }

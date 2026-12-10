@@ -24,8 +24,8 @@ const isIntegrations =
   !product &&
   (/\/integrations\/?$/.test(Astro.url.pathname) ||
     Astro.url.pathname.includes('/docs/integrations/get-featured'))
-// The changelog's product pages (/changelog/ and /changelog/<product>/).
-const isChangelog = !product && /\/changelog\/([a-z]+\/)?$/.test(Astro.url.pathname)
+// The changelog: its Overview, stream pages and release pages.
+const isChangelog = !product && /\/changelog\//.test(Astro.url.pathname)
 const isLabs = !product && Astro.url.pathname.includes('/docs/labs')
 const isContribute = !product && Astro.url.pathname.includes('/docs/contribute')
 const sampleGuideLanguage = isExamples ? sampleGuideLanguageFromPath(Astro.url.pathname) : undefined
