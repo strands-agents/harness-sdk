@@ -60,7 +60,7 @@ use self::anthropic_model_options_builder::IsComplete;
 #[cfg(feature = "bedrock")]
 pub use self::bedrock::AnthropicBedrockConfig;
 use self::client::{
-    AnthropicClient, ApiVersion, ClientRequest, Credentials, HttpAnthropicClient, header_values, resolve_api_version,
+    AnthropicClient, ApiVersion, ClientRequest, Credential, HttpAnthropicClient, header_values, resolve_api_version,
 };
 use self::format::{FormatOptions, Formatter, from_last_compaction, is_tool_forced, validate_anthropic_tools};
 use self::stream::{MessageAccumulator, ResponseState, UsageCounters, format_compaction_usage, stream_usage};
@@ -270,12 +270,14 @@ pub struct AnthropicModelOptions {
     pub use_native_token_count: Option<bool>,
     /// See [`AnthropicModelConfig::cache_config`].
     pub cache_config: Option<CacheConfig>,
-    /// The API key, sent as `x-api-key`. Defaults to `ANTHROPIC_API_KEY`.
+    /// The API key, sent as `x-api-key`. Cannot be combined with `auth_token`. When neither is
+    /// set, defaults to `ANTHROPIC_API_KEY`.
     #[builder(into)]
     pub api_key: Option<String>,
     /// A bearer token, sent as `Authorization: Bearer`, such as an OAuth access token or one from
-    /// Workload Identity Federation. Defaults to `ANTHROPIC_AUTH_TOKEN`. When an API key is also
-    /// set, both are sent, as the official Anthropic SDKs do.
+    /// Workload Identity Federation. Cannot be combined with `api_key`. When neither is set,
+    /// defaults to `ANTHROPIC_AUTH_TOKEN`; if `ANTHROPIC_API_KEY` is also set, the API key is
+    /// used and a warning is logged once.
     #[builder(into)]
     pub auth_token: Option<String>,
     /// How the client reaches the API.
@@ -401,9 +403,10 @@ impl AnthropicModel {
     /// # Errors
     ///
     /// Fails when `params` is not a JSON object, when `anthropic_tools` holds anything but server
-    /// tool objects, when there is no API key or bearer token in the options or the environment
-    /// (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`), or when the
-    /// HTTP client cannot be built (an invalid base URL or header).
+    /// tool objects, when both `api_key` and `auth_token` are set, when there is no API key or
+    /// bearer token in the options or the environment (`ANTHROPIC_API_KEY`,
+    /// `ANTHROPIC_AUTH_TOKEN`), or when the HTTP client cannot be built (an invalid base URL or
+    /// header).
     pub fn new(options: impl Into<AnthropicModelOptions>) -> Result<Self> {
         Self::with_env(options.into(), &|name| std::env::var(name).ok())
     }
@@ -413,22 +416,14 @@ impl AnthropicModel {
         let auth_token = options.auth_token.take();
         let (config, api_key, client_config) = options.into_parts();
         let config = prepare_config(config)?;
-        let credentials = Credentials {
-            api_key: api_key
-                .filter(|key| !key.is_empty())
-                .or_else(|| env("ANTHROPIC_API_KEY")),
-            auth_token: auth_token
-                .filter(|token| !token.is_empty())
-                .or_else(|| env("ANTHROPIC_AUTH_TOKEN")),
-        };
-        if credentials.api_key.is_none() && credentials.auth_token.is_none() {
-            return Err(Error::other(
-                "Anthropic API key is required. Provide it via the 'api_key' option or set the ANTHROPIC_API_KEY environment variable, or give a bearer token via the 'auth_token' option or ANTHROPIC_AUTH_TOKEN.",
-            ));
-        }
+        let credential = resolve_credential(
+            api_key.filter(|key| !key.is_empty()),
+            auth_token.filter(|token| !token.is_empty()),
+            &env,
+        )?;
         let custom_headers = env("ANTHROPIC_CUSTOM_HEADERS");
         let client = HttpAnthropicClient::new(
-            &credentials,
+            &credential,
             &client_config,
             env("ANTHROPIC_BASE_URL"),
             custom_headers.as_deref(),
@@ -509,6 +504,39 @@ fn prepare_config(mut config: AnthropicModelConfig) -> Result<AnthropicModelConf
         warn_once(&default_max_tokens_warning_message(resolved_max_tokens(&config)));
     }
     Ok(config)
+}
+
+/// The warning logged once when both credential variables are set and the API key is used.
+const BOTH_CREDENTIALS_IN_ENV_WARNING: &str =
+    "ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are both set. Using ANTHROPIC_API_KEY.";
+
+/// Picks the one credential a built client sends, as the Anthropic SDKs do: `api_key` and
+/// `auth_token` are exclusive, an option stops the environment from being read, and in the
+/// environment `ANTHROPIC_API_KEY` wins over `ANTHROPIC_AUTH_TOKEN` with a one-time warning.
+fn resolve_credential(
+    api_key: Option<String>,
+    auth_token: Option<String>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Credential> {
+    match (api_key, auth_token) {
+        (Some(_), Some(_)) => Err(Error::other(
+            "'api_key' and 'auth_token' cannot be combined: pass one of them.",
+        )),
+        (Some(key), None) => Ok(Credential::ApiKey(key)),
+        (None, Some(token)) => Ok(Credential::AuthToken(token)),
+        (None, None) => match (env("ANTHROPIC_API_KEY"), env("ANTHROPIC_AUTH_TOKEN")) {
+            (Some(key), token) => {
+                if token.is_some() {
+                    warn_once(BOTH_CREDENTIALS_IN_ENV_WARNING);
+                }
+                Ok(Credential::ApiKey(key))
+            }
+            (None, Some(token)) => Ok(Credential::AuthToken(token)),
+            (None, None) => Err(Error::other(
+                "Anthropic API key is required. Provide it via the 'api_key' option or set the ANTHROPIC_API_KEY environment variable, or give a bearer token via the 'auth_token' option or ANTHROPIC_AUTH_TOKEN.",
+            )),
+        },
+    }
 }
 
 /// Checks that `params` is a JSON object and that `anthropic_tools` holds server tool objects only.

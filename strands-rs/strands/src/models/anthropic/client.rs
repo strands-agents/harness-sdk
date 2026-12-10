@@ -60,12 +60,12 @@ pub(super) fn header_values<'a>(headers: &'a [(String, String)], name: &str) -> 
         .collect()
 }
 
-/// What a built client authenticates with. At least one is set; both are sent when both are.
-pub(super) struct Credentials {
+/// The one credential a built client authenticates with.
+pub(super) enum Credential {
     /// Sent as `x-api-key`.
-    pub api_key: Option<String>,
+    ApiKey(String),
     /// Sent as `Authorization: Bearer`.
-    pub auth_token: Option<String>,
+    AuthToken(String),
 }
 
 /// The default headers a built client sends: `ANTHROPIC_CUSTOM_HEADERS` first, then the config's,
@@ -109,10 +109,10 @@ pub(super) struct HttpAnthropicClient {
 }
 
 impl HttpAnthropicClient {
-    /// Builds the client: the credentials, the base URL from the config or `base_url_env`, and the
+    /// Builds the client: the credential, the base URL from the config or `base_url_env`, and the
     /// default headers from `custom_headers` (`ANTHROPIC_CUSTOM_HEADERS`) and the config.
     pub(super) fn new(
-        credentials: &Credentials,
+        credential: &Credential,
         config: &AnthropicClientConfig,
         base_url_env: Option<String>,
         custom_headers: Option<&str>,
@@ -124,20 +124,19 @@ impl HttpAnthropicClient {
             .filter(|url| !url.is_empty())
             .unwrap_or_else(|| DEFAULT_BASE_URL.to_owned());
         let user_agent = format!("strands-agents-rust/{}", env!("CARGO_PKG_VERSION"));
-        let bearer = credentials.auth_token.as_ref().map(|token| format!("Bearer {token}"));
+        let auth = match credential {
+            Credential::ApiKey(key) => ("x-api-key", key.clone()),
+            Credential::AuthToken(token) => ("authorization", format!("Bearer {token}")),
+        };
         let base = [
             ("accept", "application/json"),
             ("user-agent", user_agent.as_str()),
             ("anthropic-version", DEFAULT_API_VERSION),
-        ];
-        let auth = [
-            credentials.api_key.as_deref().map(|key| ("x-api-key", key)),
-            bearer.as_deref().map(|value| ("authorization", value)),
+            (auth.0, auth.1.as_str()),
         ];
         let sent = sent_headers(config, custom_headers);
         let default_headers = header_map(
             base.into_iter()
-                .chain(auth.into_iter().flatten())
                 .chain(sent.iter().map(|(name, value)| (name.as_str(), value.as_str()))),
         )?;
         let transport = HttpTransport::new(HttpTransportConfig {

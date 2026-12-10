@@ -289,6 +289,44 @@ mod constructor {
         assert!(constructing(|| AnthropicModel::with_env(AnthropicModelOptions::default(), &env)).is_ok());
     }
 
+    #[test]
+    fn rejects_an_api_key_combined_with_a_bearer_token() {
+        let options = AnthropicModelOptions::builder()
+            .api_key("sk-test")
+            .auth_token("token")
+            .build_options();
+        let error = constructing(|| AnthropicModel::with_env(options, &|_| None)).unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "'api_key' and 'auth_token' cannot be combined: pass one of them."
+        );
+    }
+
+    #[test]
+    fn warns_once_when_both_credential_variables_are_set() {
+        let env = |name: &str| match name {
+            "ANTHROPIC_API_KEY" => Some("sk-env".to_owned()),
+            "ANTHROPIC_AUTH_TOKEN" => Some("env-token".to_owned()),
+            _ => None,
+        };
+        let options = || {
+            AnthropicModelOptions::builder()
+                .model_id("claude-haiku-4-5")
+                .max_tokens(64)
+                .build_options()
+        };
+        let logs = constructing(|| {
+            forget_warning(BOTH_CREDENTIALS_IN_ENV_WARNING);
+            capture_logs(|| {
+                AnthropicModel::with_env(options(), &env).unwrap();
+                AnthropicModel::with_env(options(), &env).unwrap();
+            })
+            .1
+        });
+        assert_eq!(logs.matches(BOTH_CREDENTIALS_IN_ENV_WARNING).count(), 1, "{logs}");
+        assert!(logs.contains("WARN"), "{logs}");
+    }
+
     fn construction_logs(options: AnthropicModelOptions) -> String {
         constructing(|| {
             forget_warning(&default_model_warning_message("claude-sonnet-4-6"));
