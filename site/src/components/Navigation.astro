@@ -12,10 +12,13 @@ import { products } from '../config/navbar';
 import { pathWithBase } from '../util/links';
 import { getProductNav, normalizedSidebarToProductNav } from '../util/product-nav';
 import { isSampleGuidePath } from '../util/sample-guides';
+import { languageToggleVisible } from '../util/language-toggle-visibility';
 import MobileNavTree from './MobileNavTree.astro';
 
 const currentPath = Astro.url.pathname.replace(/\/?$/, '/');
 const isExamplesPage = isSampleGuidePath(currentPath);
+// Pages that read the same in every SDK language drop the toggle but keep its script.
+const showLanguageToggle = languageToggleVisible(Astro.url, Astro.locals);
 
 // The "Docs" dropdown is organized around products (Strands harness, SDK,
 // Shell, Box, Evals, Decider, and Stash) from navigation.yml, so the dropdown and the docs stay
@@ -88,9 +91,13 @@ const learnCategories = [
         <svg class="strands-nav__search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3" stroke-linecap="round"/></svg>
         <span class="strands-nav__search-label">Search</span>
       </button>
-      <div class="strands-nav__lang">
-        <LanguageToggle />
-      </div>
+      {showLanguageToggle ? (
+        <div class="strands-nav__lang">
+          <LanguageToggle />
+        </div>
+      ) : (
+        <LanguageToggle scriptOnly />
+      )}
       <div class="strands-nav__socials">
         <a
           href="https://github.com/strands-agents"
@@ -124,9 +131,11 @@ const learnCategories = [
       </button>
     </div>
     <div class="strands-nav__collapsed">
-      <div class="strands-nav__lang strands-nav__collapsed-lang">
-        <LanguageToggle />
-      </div>
+      {showLanguageToggle && (
+        <div class="strands-nav__lang strands-nav__collapsed-lang">
+          <LanguageToggle />
+        </div>
+      )}
       <button type="button" class="strands-nav__collapsed-search" data-nav-search aria-label="Search">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3" stroke-linecap="round"/></svg>
       </button>
@@ -229,9 +238,11 @@ const learnCategories = [
          theme, socials) is hidden on mobile, so surface all of it here — as
          labeled text rows rather than bare icon buttons, to match the menu. -->
     <div class="mobile-menu__controls">
-      <div class="mobile-menu__control-lang">
-        <LanguageToggle />
-      </div>
+      {showLanguageToggle && (
+        <div class="mobile-menu__control-lang">
+          <LanguageToggle />
+        </div>
+      )}
       <button type="button" class="mobile-menu__control-item" data-nav-search>
         <span class="mobile-menu__control-icon" aria-hidden="true">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3" stroke-linecap="round"/></svg>

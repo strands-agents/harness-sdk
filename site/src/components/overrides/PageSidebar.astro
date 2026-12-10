@@ -1,11 +1,14 @@
 ---
 import Default from '@astrojs/starlight/components/PageSidebar.astro'
 import LanguageToggle from '../LanguageToggle.astro'
+import { languageToggleVisible } from '../../util/language-toggle-visibility'
+
+const showLanguageToggle = languageToggleVisible(Astro.url, Astro.locals)
 ---
 
 <Default />
 {
-  Astro.locals.starlightRoute.toc && (
+  Astro.locals.starlightRoute.toc && showLanguageToggle && (
     <div class="toc-lang">
       <LanguageToggle />
     </div>
