@@ -21,6 +21,7 @@ import {
   ToolReferenceBlock,
   UnknownBlock,
 } from '../../types/messages.js'
+import type { JSONValue } from '../../types/json.js'
 import type { SystemContentBlock } from '../../types/messages.js'
 import { TextBlock, GuardContentBlock, CachePointBlock, InjectedBlock } from '../../types/messages.js'
 import { AudioBlock, ImageBlock, VideoBlock, DocumentBlock } from '../../types/media.js'
@@ -6550,6 +6551,38 @@ describe('BedrockModel', () => {
         expect(toolResultContent(modelId, [new JsonBlock({ json: { a: 1 } })])).toEqual([{ json: { a: 1 } }])
       }
     )
+  })
+
+  // https://github.com/strands-agents/harness-sdk/issues/4923
+  describe('non-object json tool results', () => {
+    const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+
+    const toolResultContent = (json: JSONValue): unknown => {
+      const provider = new BedrockModel({ modelId: 'global.anthropic.claude-sonnet-4-6' })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({ toolUseId: 'tool-123', status: 'success', content: [new JsonBlock({ json })] }),
+          ],
+        }),
+      ]
+
+      collectIterator(provider.stream(messages))
+
+      return mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]?.toolResult?.content
+    }
+
+    it.each<[JSONValue]>([[[{ id: 1 }, { id: 2 }]], [[]], [5], [3.14], ['x'], [null], [true]])(
+      'wraps non-object json %j',
+      (json) => {
+        expect(toolResultContent(json)).toEqual([{ json: { $value: json } }])
+      }
+    )
+
+    it('sends object json unchanged', () => {
+      expect(toolResultContent({ key: 'value' })).toEqual([{ json: { key: 'value' } }])
+    })
   })
 
   describe('region configuration', () => {

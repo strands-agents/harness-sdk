@@ -1921,6 +1921,22 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
+   * Formats the value of a `json` tool-result block for Converse.
+   *
+   * Converse accepts only an object in `toolResult.content[].json`, so any other value is wrapped under `$value`, the
+   * key `FunctionTool` gives array results.
+   *
+   * @param json - The value of the json block
+   * @returns A text block for models that take json as text, otherwise a json block that holds an object
+   */
+  private _formatToolResultJson(json: JSONValue): ToolResultContentBlock {
+    if (this._shouldConvertJsonToText()) return { text: JSON.stringify(json) }
+
+    const isObject = json !== null && typeof json === 'object' && !Array.isArray(json)
+    return { json: isObject ? json : { $value: json } }
+  }
+
+  /**
    * Formats a content block for Bedrock API.
    *
    * @param block - SDK content block
@@ -1952,7 +1968,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             case 'textBlock':
               return [{ text: content.text }]
             case 'jsonBlock':
-              return [this._shouldConvertJsonToText() ? { text: JSON.stringify(content.json) } : { json: content.json }]
+              return [this._formatToolResultJson(content.json)]
             case 'imageBlock':
               return [
                 {
