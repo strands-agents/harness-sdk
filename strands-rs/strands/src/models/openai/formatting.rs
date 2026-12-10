@@ -4,7 +4,15 @@ use crate::mime::to_mime_type;
 pub(super) use crate::mime::wire_name;
 use crate::models::model::is_js_whitespace;
 use crate::types::media::base64_bytes;
-use crate::types::{ContentBlock, DocumentSource, ImageBlock, ImageSource, JsonObject, JsonValue, ToolResultContent};
+use crate::types::{
+    ContentBlock, DocumentBlock, DocumentSource, ImageBlock, ImageSource, JsonObject, JsonValue, ToolResultContent,
+};
+
+/// The extensions that count as a document extension in a document name: every document format,
+/// and `pptx`, which is not a document format but which Mantle accepts.
+const DOCUMENT_EXTENSIONS: [&str; 12] = [
+    "pdf", "csv", "doc", "docx", "xls", "xlsx", "html", "txt", "md", "json", "xml", "pptx",
+];
 
 /// Logs a warning for each key in `params` that the provider manages and overwrites at request
 /// time. Runs at config time so callers notice before a request.
@@ -23,6 +31,21 @@ pub(super) fn warn_managed_params(params: Option<&JsonObject>, managed: &[&str])
 pub(super) fn data_url(format: &str, fallback_kind: &str, bytes: &[u8]) -> String {
     let mime_type = to_mime_type(format).map_or_else(|| format!("{fallback_kind}/{format}"), str::to_owned);
     format!("data:{mime_type};base64,{}", base64_bytes::encode(bytes))
+}
+
+/// The document's name, with its format appended as the extension when the name has no document
+/// extension. OpenAI-compatible endpoints such as Bedrock Mantle reject a `filename` that has no
+/// extension. A name that already carries a document extension is kept as-is, even if it differs
+/// from the format, because the endpoint treats the file by that extension.
+pub(super) fn format_document_filename(document: &DocumentBlock) -> String {
+    let extension = document
+        .name
+        .rsplit_once('.')
+        .map(|(_, extension)| extension.to_lowercase());
+    match extension {
+        Some(extension) if DOCUMENT_EXTENSIONS.contains(&extension.as_str()) => document.name.clone(),
+        _ => format!("{}.{}", document.name, wire_name(document.format)),
+    }
 }
 
 /// The URL for an image block: a data URL for bytes, the URL itself for a

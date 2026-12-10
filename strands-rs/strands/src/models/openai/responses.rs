@@ -12,8 +12,8 @@ use serde_json::json;
 use super::OpenAIModelConfig;
 use super::cache::{apply_cache_config, is_cache_lifetime};
 use super::formatting::{
-    block_type, data_url, document_source_type, image_data_url, is_truthy, json_string, non_empty_str, object,
-    positive_count, token_count, tool_result_content_type, warn_managed_params, wire_name,
+    block_type, data_url, document_source_type, format_document_filename, image_data_url, is_truthy, json_string,
+    non_empty_str, object, positive_count, token_count, tool_result_content_type, warn_managed_params, wire_name,
 };
 use crate::models::defaults::MODEL_DEFAULTS;
 use crate::models::http::HttpError;
@@ -492,7 +492,7 @@ fn input_file(document: &DocumentBlock, bytes: &[u8]) -> JsonValue {
     json!({
         "type": "input_file",
         "file_data": data_url(&wire_name(document.format), "application", bytes),
-        "filename": document.name,
+        "filename": format_document_filename(document),
     })
 }
 

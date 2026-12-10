@@ -526,6 +526,35 @@ mod request_formatting {
     }
 
     #[tokio::test]
+    async fn appends_the_format_extension_to_a_bare_document_name_in_a_tool_result() {
+        let document = DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
+        let result = ToolResultBlock::success("doc_tool", vec![document.into()]);
+        let body = run_messages(vec![Message::user("read"), user(vec![result.into()])]).await;
+        assert_eq!(
+            find(&body, "function_call_output")["output"],
+            json!([{"type": "input_file", "file_data": "data:application/pdf;base64,AQ==", "filename": "report.pdf"}])
+        );
+    }
+
+    #[tokio::test]
+    async fn sends_filename_expected_for_a_user_document_named_name() {
+        let cases = [
+            ("report", DocumentFormat::Pdf, "report.pdf"),
+            ("report.pdf", DocumentFormat::Pdf, "report.pdf"),
+            ("REPORT.PDF", DocumentFormat::Pdf, "REPORT.PDF"),
+            ("notes.v2", DocumentFormat::Txt, "notes.v2.txt"),
+            ("report.pdf", DocumentFormat::Txt, "report.pdf"),
+            ("chart.png", DocumentFormat::Pdf, "chart.png.pdf"),
+            ("deck.pptx", DocumentFormat::Txt, "deck.pptx"),
+        ];
+        for (name, format, expected) in cases {
+            let document = DocumentBlock::new(name, format, DocumentSource::Bytes(vec![1]));
+            let body = run_messages(vec![user(vec![document.into()])]).await;
+            assert_eq!(body["input"][0]["content"][0]["filename"], expected, "{name}");
+        }
+    }
+
+    #[tokio::test]
     async fn keeps_tool_result_output_as_a_plain_string_when_only_text_is_present() {
         let result = ToolResultBlock::success("text_tool", vec!["pong".into()]);
         let body = run_messages(vec![Message::user("ping"), user(vec![result.into()])]).await;

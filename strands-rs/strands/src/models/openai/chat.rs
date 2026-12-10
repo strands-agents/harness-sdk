@@ -5,8 +5,8 @@ use serde_json::json;
 use super::OpenAIModelConfig;
 use super::cache::apply_cache_config;
 use super::formatting::{
-    block_type, data_url, document_source_type, image_data_url, is_truthy, js_trim, json_string, object,
-    warn_managed_params, wire_name,
+    block_type, data_url, document_source_type, format_document_filename, image_data_url, is_truthy, js_trim,
+    json_string, object, warn_managed_params, wire_name,
 };
 use crate::error::{Error, Result};
 use crate::logging::warn_once;
@@ -266,7 +266,10 @@ fn file_part(document: &DocumentBlock, bytes: &[u8]) -> JsonValue {
     let file_data = data_url(&wire_name(document.format), "application", bytes);
     object([
         ("type", "file".into()),
-        ("file", json!({"file_data": file_data, "filename": document.name})),
+        (
+            "file",
+            json!({"file_data": file_data, "filename": format_document_filename(document)}),
+        ),
     ])
 }
 

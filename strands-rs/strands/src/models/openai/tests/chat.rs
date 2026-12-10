@@ -1064,6 +1064,16 @@ mod media_blocks {
     }
 
     #[tokio::test]
+    async fn appends_the_format_extension_to_a_bare_document_name() {
+        let document = DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1, 2, 3]));
+        let messages = vec![user(vec![document.into()])];
+        assert_eq!(
+            sent_messages(request(messages)).await[0]["content"][0],
+            json!({"type": "file", "file": {"file_data": "data:application/pdf;base64,AQID", "filename": "report.pdf"}})
+        );
+    }
+
+    #[tokio::test]
     async fn converts_text_and_content_document_sources_to_text_parts() {
         let (logs, _guard) = record_logs();
         let text_document = DocumentBlock::new("a.txt", DocumentFormat::Txt, DocumentSource::Text("plain".to_owned()));
@@ -1124,7 +1134,7 @@ mod media_blocks {
     #[tokio::test]
     async fn moves_pdf_document_from_tool_result_into_separate_user_message() {
         let document = DocumentBlock::new(
-            "report.pdf",
+            "report",
             DocumentFormat::Pdf,
             DocumentSource::Bytes(b"%PDF-1.4".to_vec()),
         );
@@ -1143,7 +1153,7 @@ mod media_blocks {
 
     #[tokio::test]
     async fn injects_placeholder_text_when_tool_result_contains_only_a_pdf() {
-        let document = DocumentBlock::new("report.pdf", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
+        let document = DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
         let result = ToolResultBlock::success("tool-1", vec![document.into()]);
         let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
         assert_eq!(
@@ -1164,7 +1174,7 @@ mod media_blocks {
     #[tokio::test]
     async fn injects_placeholder_text_when_tool_result_contains_an_image_and_a_pdf() {
         let (logs, _guard) = record_logs();
-        let document = DocumentBlock::new("report.pdf", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
+        let document = DocumentBlock::new("report", DocumentFormat::Pdf, DocumentSource::Bytes(vec![1]));
         let result = ToolResultBlock::success("tool-1", vec![png(&[1]).into(), document.into()]);
         let messages = sent_messages(request(vec![user(vec![result.into()])])).await;
         assert_eq!(
