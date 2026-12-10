@@ -11,6 +11,7 @@ from __future__ import annotations
 import asyncio
 import concurrent.futures
 import threading
+from collections.abc import Callable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any
 
@@ -179,27 +180,45 @@ class _ConcurrencyController:
         with self._inflight_lock:
             self._active_invocations += 1
 
-    def mark_finished(self) -> None:
+    def mark_finished(self, on_idle: Callable[[], None] | None = None) -> None:
         """Record that an invocation has ended.
 
         Clears the cancel signal when the last invocation ends so the agent stays reusable.
         Atomic with :meth:`request_cancel`, so a cancel arriving during teardown cannot
         leave the signal set for the next invocation.
+
+        Args:
+            on_idle: Called under the lock when the last invocation ends, to clear other cancel state.
         """
         with self._inflight_lock:
             self._active_invocations -= 1
             if self._active_invocations == 0:
                 self._cancel_signal.clear()
+                if on_idle is not None:
+                    on_idle()
 
-    def request_cancel(self) -> None:
-        """Set the cancel signal when an invocation is inflight.
+    def request_cancel(self, apply: Callable[[], None] | None = None) -> bool:
+        """Request cancellation when an invocation is inflight.
 
         No-op while the agent is idle: setting the signal with nothing running would
         cancel the next invocation instead of the current one.
+
+        Args:
+            apply: Called under the lock instead of setting the signal, when an invocation is
+                inflight. Lets the caller record a deferred cancel or a final message atomically
+                with the active-count check.
+
+        Returns:
+            Whether an invocation was inflight and the cancel was applied.
         """
         with self._inflight_lock:
-            if self._active_invocations > 0:
+            if self._active_invocations == 0:
+                return False
+            if apply is None:
                 self._cancel_signal.set()
+            else:
+                apply()
+            return True
 
     def try_acquire_lock(self) -> bool:
         """Non-blockingly acquire the invocation lock.

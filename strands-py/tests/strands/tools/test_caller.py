@@ -5,7 +5,8 @@ import weakref
 import pytest
 
 from strands import Agent, tool
-from strands.experimental.bidi import BidiAgent, BidiModel
+from strands.bidi.agent import BidiAgent
+from strands.bidi.models import BidiModel
 from strands.tools.tool_provider import ToolProvider
 from strands.types.exceptions import ConcurrencyException
 
@@ -139,6 +140,14 @@ def test_bidi_agent_tool_without_recording_succeeds_while_running(bidi_agent):
 
     assert result["content"] == [{"text": "abcdEfghI123"}]
     assert bidi_agent.messages == []
+
+
+def test_agent_tool_runs_while_agent_is_cancelled(agent):
+    agent.cancel()
+
+    tru_result = agent.tool.test_tool(random_string="abcdEfghI123", record_direct_tool_call=False)
+    exp_result = {"toolUseId": unittest.mock.ANY, "status": "success", "content": [{"text": "abcdEfghI123"}]}
+    assert tru_result == exp_result
 
 
 def test_agent_tool_tool_does_not_exist(agent):
@@ -460,3 +469,22 @@ def test_tool_caller_raises_reference_error_after_agent_collected():
 
     with pytest.raises(ReferenceError, match="Agent has been garbage collected"):
         _ = caller._agent
+
+
+@pytest.mark.asyncio
+async def test_direct_tool_stop_does_not_cancel_next_invocation():
+    """A direct agent.tool.stop(...) call runs while the agent is idle, so its cancel is a no-op
+    and the next invocation runs to completion."""
+    from strands.vended_tools import stop as stop_tool
+    from tests.fixtures.mocked_model_provider import MockedModelProvider
+
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}])
+    agent = Agent(model=model, tools=[stop_tool])
+
+    agent.tool.stop(message="done", record_direct_tool_call=False)
+
+    assert agent._deferred_cancel is False
+    assert agent._cancel_message is None
+
+    result = await agent.invoke_async("hi")
+    assert result.stop_reason == "end_turn"
