@@ -3,8 +3,10 @@ import copy
 import logging
 import unittest.mock
 
+import httpx
 import pydantic
 import pytest
+from mistralai.client.errors import SDKError
 from mistralai.client.models import UserMessage
 
 import strands
@@ -917,11 +919,26 @@ async def test_tool_choice_not_supported_warns(mistral_client, model, agenerator
 
 @pytest.mark.asyncio
 async def test_stream_rate_limit_error(mistral_client, model, alist):
-    mistral_client.chat.stream_async.side_effect = Exception("rate limit exceeded (429)")
+    error = SDKError("API error occurred", httpx.Response(429, text="Requests rate limit exceeded"))
+    mistral_client.chat.stream_async.side_effect = error
 
     messages = [{"role": "user", "content": [{"text": "test"}]}]
-    with pytest.raises(ModelThrottledException, match="rate limit exceeded"):
+    with pytest.raises(ModelThrottledException) as exc_info:
         await alist(model.stream(messages))
+
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
+async def test_stream_bad_request_error(mistral_client, model, alist):
+    error = SDKError("API error occurred", httpx.Response(400, text="Unable to generate a response"))
+    mistral_client.chat.stream_async.side_effect = error
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(SDKError) as exc_info:
+        await alist(model.stream(messages))
+
+    assert exc_info.value == error
 
 
 @pytest.mark.asyncio
@@ -950,6 +967,18 @@ async def test_stream_context_overflow_error(mistral_client, model, alist):
 
 
 @pytest.mark.asyncio
+async def test_structured_output_rate_limit_error(mistral_client, model, test_output_model_cls, alist):
+    error = SDKError("API error occurred", httpx.Response(429, text="Requests rate limit exceeded"))
+    mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException) as exc_info:
+        await alist(model.structured_output(test_output_model_cls, messages))
+
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
 async def test_structured_output_context_overflow_error(mistral_client, model, test_output_model_cls, alist):
     overflow_message = (
         "Prompt contains 152960 tokens and 0 draft tokens, too large for model with 131072 maximum context length"
@@ -963,60 +992,6 @@ async def test_structured_output_context_overflow_error(mistral_client, model, t
 
     assert overflow_message in str(exc_info.value)
     assert exc_info.value.__cause__ == error
-
-
-@pytest.mark.asyncio
-async def test_structured_output_rate_limit_error(mistral_client, model, test_output_model_cls, alist):
-    error = Exception("rate limit exceeded (429)")
-    mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=error)
-
-    messages = [{"role": "user", "content": [{"text": "test"}]}]
-    with pytest.raises(ModelThrottledException) as exc_info:
-        await alist(model.structured_output(test_output_model_cls, messages))
-
-    assert "rate limit exceeded" in str(exc_info.value)
-    assert exc_info.value.__cause__ == error
-
-
-@pytest.mark.asyncio
-async def test_structured_output_rate_limit_status_code(mistral_client, model, test_output_model_cls, alist):
-    class ProviderError(Exception):
-        status_code = 429
-
-    error = ProviderError("request was rejected by the provider")
-    mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=error)
-
-    messages = [{"role": "user", "content": [{"text": "test"}]}]
-    with pytest.raises(ModelThrottledException) as exc_info:
-        await alist(model.structured_output(test_output_model_cls, messages))
-
-    assert exc_info.value.__cause__ == error
-
-
-@pytest.mark.asyncio
-async def test_structured_output_non_429_status_code_beats_message(mistral_client, model, test_output_model_cls, alist):
-    class ProviderError(Exception):
-        status_code = 400
-
-    error = ProviderError("request rejected: Status 400 Body: max_tokens 4290, rate limit fields were ignored")
-    mistral_client.chat.complete_async = unittest.mock.AsyncMock(side_effect=error)
-
-    messages = [{"role": "user", "content": [{"text": "test"}]}]
-    with pytest.raises(ProviderError) as exc_info:
-        await alist(model.structured_output(test_output_model_cls, messages))
-
-    assert exc_info.value is error
-
-
-@pytest.mark.asyncio
-async def test_stream_error_containing_rate_word_is_not_throttled(mistral_client, model, alist):
-    mistral_client.chat.stream_async.side_effect = Exception("failed to generate output")
-
-    messages = [{"role": "user", "content": [{"text": "test"}]}]
-    with pytest.raises(Exception, match="failed to generate output") as exc_info:
-        await alist(model.stream(messages))
-
-    assert not isinstance(exc_info.value, ModelThrottledException)
 
 
 @pytest.mark.asyncio

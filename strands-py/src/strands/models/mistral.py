@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator, Iterable
 from typing import Any, TypeVar
 
 from mistralai.client import Mistral
+from mistralai.client.errors import MistralError
 from pydantic import BaseModel
 from typing_extensions import Unpack, override
 
@@ -529,20 +530,6 @@ class MistralModel(Model):
         if hasattr(response, "usage") and response.usage:
             yield {"chunk_type": "metadata", "data": response.usage}
 
-    def _classify_error(self, error: Exception) -> Exception | None:
-        """Translate a provider error into an exception the retry policy understands."""
-        message = str(error).lower()
-        if any(overflow in message for overflow in self.OVERFLOW_MESSAGES):
-            return ContextWindowOverflowException(str(error))
-        status_code = getattr(error, "status_code", None)
-        if isinstance(status_code, int):
-            throttled = status_code == 429
-        else:
-            throttled = "429" in message or "rate limit" in message or "too many requests" in message
-        if throttled:
-            return ModelThrottledException(str(error))
-        return None
-
     @override
     async def stream(
         self,
@@ -643,8 +630,10 @@ class MistralModel(Model):
                                 yield self.format_chunk({"chunk_type": "metadata", "data": chunk.data.usage})
 
         except Exception as e:
-            if classified := self._classify_error(e):
-                raise classified from e
+            if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
+                raise ContextWindowOverflowException(str(e)) from e
+            if isinstance(e, MistralError) and e.status_code == 429:
+                raise ModelThrottledException(str(e)) from e
             raise
 
         logger.debug("finished streaming response from model")
@@ -684,8 +673,10 @@ class MistralModel(Model):
             async with Mistral(**self.client_args) as client:
                 response = await client.chat.complete_async(**formatted_request)
         except Exception as e:
-            if classified := self._classify_error(e):
-                raise classified from e
+            if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
+                raise ContextWindowOverflowException(str(e)) from e
+            if isinstance(e, MistralError) and e.status_code == 429:
+                raise ModelThrottledException(str(e)) from e
             raise
 
         if response.choices and response.choices[0].message.tool_calls:
