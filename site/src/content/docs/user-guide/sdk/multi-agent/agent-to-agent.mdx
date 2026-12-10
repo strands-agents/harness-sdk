@@ -486,7 +486,7 @@ The refusal comes back as a JSON-RPC error with code `-32602` (invalid params) w
 </Tab>
 <Tab label="TypeScript">
 
-The refusal comes back as the task itself, still `input-required`. Its `TextPart` starts with `Message refused:` and gives the reason, and its `DataPart` repeats the interrupts the task advertised. If the interrupt is lost, send a new message instead of an answer.
+The refusal comes back as the task itself, still `input-required`. Its `TextPart` starts with `Message refused:` and gives the reason, and its `DataPart` repeats the interrupts the task advertised. If the server no longer holds the interrupt, for example after it evicted the context or restarted, the refusal comes back as a plain message instead and the task is left as it was. Send a new message instead of an answer.
 
 </Tab>
 </Tabs>

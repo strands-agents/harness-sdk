@@ -720,6 +720,30 @@ describe('A2AExecutor context isolation', () => {
       expect(resumedWith).toStrictEqual([{ approved: true }])
     })
 
+    it('refuses an answer with a plain message when the server no longer holds the interrupt', async () => {
+      const executor = new A2AExecutor({ agentFactory: () => campaignAgent(), maxContexts: 1 })
+      const interruptId = await parkAndReadId(executor)
+      // A request on another context evicts ctx-1, so its next agent is built without the parked interrupt.
+      await executor.execute({ ...createRequestContext('hi', 'task-2'), contextId: 'ctx-2' }, createMockEventBus())
+      // The task store still holds the task as waiting.
+      const task: Task = { kind: 'task', id: 'task-1', contextId: 'ctx-1', status: { state: 'input-required' } }
+      const eventBus = createMockEventBus()
+
+      await executor.execute({ ...resumeContext(interruptId, { approved: true }), task }, eventBus)
+
+      expect(eventBus.events).toStrictEqual([
+        {
+          kind: 'message',
+          role: 'agent',
+          messageId: expect.any(String),
+          taskId: 'task-1',
+          contextId: 'ctx-1',
+          parts: [{ kind: 'text', text: 'Message refused: Received interrupt responses but no interrupt is pending' }],
+        },
+      ])
+      expect(resumedWith).toStrictEqual([])
+    })
+
     it('rethrows a failed run even when the task was waiting for input', async () => {
       const model = new MockMessageModel().addTurn(new Error('Agent failed'))
       const executor = new A2AExecutor({ agentFactory: () => new Agent({ model, printer: false }) })
