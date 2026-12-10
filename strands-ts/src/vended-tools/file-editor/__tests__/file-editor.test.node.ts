@@ -338,7 +338,7 @@ describe('fileEditor tool', () => {
 
       const expectedLines = ['Line 1', ...newLines, 'Line 4']
       expect(await fs.readFile(filePath, 'utf-8')).toBe(expectedLines.join('\n'))
-      // The preview includes the edited lines after shrinking a large block
+      // The preview includes the edited lines after shrinking a large block (#4404)
       expect(result).toBe(replaceResult(filePath, expectedLines, 1))
     })
 
