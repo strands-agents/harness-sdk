@@ -6,7 +6,7 @@
 // Imports are in openai_imports.ts
 
 import OpenAI from 'openai'
-import { Agent } from '@strands-agents/sdk'
+import { Agent, ImageBlock, TextBlock } from '@strands-agents/sdk'
 import { OpenAIModel } from '@strands-agents/sdk/models/openai'
 import { z } from 'zod'
 
@@ -129,4 +129,22 @@ async function structuredOutput() {
   console.log(`Age: ${person.age}`) // 30
   console.log(`Job: ${person.occupation}`) // "software engineer"
   // --8<-- [end:structured_output]
+}
+
+async function imageDetail() {
+  const imageBytes = new Uint8Array()
+  // --8<-- [start:image_detail]
+  const model = new OpenAIModel({
+    api: 'chat',
+    apiKey: process.env.OPENAI_API_KEY || '<KEY>',
+    modelId: 'gpt-4o',
+  })
+
+  const agent = new Agent({ model })
+
+  const result = await agent.invoke([
+    new TextBlock('What color is this car?'),
+    new ImageBlock({ format: 'jpeg', source: { bytes: imageBytes }, detail: 'low' }),
+  ])
+  // --8<-- [end:image_detail]
 }

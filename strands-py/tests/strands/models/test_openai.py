@@ -1,6 +1,7 @@
 import logging
 import os
 import unittest.mock
+from types import SimpleNamespace
 
 import httpx
 import openai
@@ -12,6 +13,7 @@ from strands.agent import AgentMetadata
 from strands.agent.conversation_manager import SummarizingConversationManager
 from strands.agent.conversation_manager.summarizing_conversation_manager import DEFAULT_SUMMARIZATION_PROMPT
 from strands.models import CacheConfig
+from strands.models.litellm import LiteLLMModel
 from strands.models.openai import OpenAIModel
 from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 
@@ -143,7 +145,7 @@ def test__init__unknown_model_no_context_window_limit(openai_client):
             {
                 "file": {
                     "file_data": "data:application/pdf;base64,ZG9jdW1lbnQ=",
-                    "filename": "test doc",
+                    "filename": "test doc.pdf",
                 },
                 "type": "file",
             },
@@ -154,6 +156,42 @@ def test__init__unknown_model_no_context_window_limit(openai_client):
                 "image": {
                     "format": "jpg",
                     "source": {"bytes": b"image"},
+                },
+            },
+            {
+                "image_url": {
+                    "detail": "auto",
+                    "format": "image/jpeg",
+                    "url": "data:image/jpeg;base64,aW1hZ2U=",
+                },
+                "type": "image_url",
+            },
+        ),
+        # Image with detail
+        (
+            {
+                "image": {
+                    "format": "jpg",
+                    "source": {"bytes": b"image"},
+                    "detail": "low",
+                },
+            },
+            {
+                "image_url": {
+                    "detail": "low",
+                    "format": "image/jpeg",
+                    "url": "data:image/jpeg;base64,aW1hZ2U=",
+                },
+                "type": "image_url",
+            },
+        ),
+        # Image with null detail
+        (
+            {
+                "image": {
+                    "format": "jpg",
+                    "source": {"bytes": b"image"},
+                    "detail": None,
                 },
             },
             {
@@ -381,6 +419,49 @@ def test_format_request_tool_message_document_mixed():
     assert content[2] == {"type": "text", "text": "Footer"}
 
 
+def test_format_request_moves_tool_document_into_user_message(model):
+    """A PDF a tool returns travels in a user message; the tool message stays text-only."""
+    messages = [
+        {"role": "user", "content": [{"text": "read the report"}]},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"input": {}, "name": "read_pdf", "toolUseId": "c1"}}],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "c1",
+                        "status": "success",
+                        "content": [
+                            {"text": "Summary"},
+                            {"document": {"format": "pdf", "name": "report.pdf", "source": {"bytes": b"%PDF-1.4"}}},
+                        ],
+                    }
+                }
+            ],
+        },
+    ]
+
+    request = model.format_request(messages)
+
+    tool_messages = [m for m in request["messages"] if m["role"] == "tool"]
+    assert len(tool_messages) == 1
+    assert all(part.get("type") == "text" for part in tool_messages[0]["content"])
+
+    file_parts = [
+        part
+        for message in request["messages"]
+        if message["role"] == "user" and isinstance(message.get("content"), list)
+        for part in message["content"]
+        if isinstance(part, dict) and part.get("type") == "file"
+    ]
+    assert len(file_parts) == 1
+    assert file_parts[0]["file"]["filename"] == "report.pdf"
+    assert file_parts[0]["file"]["file_data"].startswith("data:application/pdf;base64,")
+
+
 def test_format_request_tool_message_empty_content():
     """Test tool message with empty content list returns empty string."""
     tool_result = {
@@ -395,7 +476,7 @@ def test_format_request_tool_message_empty_content():
     assert tru_result["tool_call_id"] == "c1"
 
 
-def test_split_tool_message_images_with_image():
+def test_split_tool_message_media_with_image():
     """Test that images are extracted from tool messages."""
     tool_message = {
         "role": "tool",
@@ -409,7 +490,7 @@ def test_split_tool_message_images_with_image():
         ],
     }
 
-    tool_clean, user_with_image = OpenAIModel._split_tool_message_images(tool_message)
+    tool_clean, user_with_image = OpenAIModel._split_tool_message_media(tool_message)
 
     # Tool message should now have the original text plus the appended informational text
     assert tool_clean["role"] == "tool"
@@ -426,17 +507,61 @@ def test_split_tool_message_images_with_image():
     assert user_with_image["content"][0]["type"] == "image_url"
 
 
-def test_split_tool_message_images_without_image():
+def test_split_tool_message_media_with_document():
+    """Test that documents are extracted from tool messages like images."""
+    file_part = {"type": "file", "file": {"file_data": "data:application/pdf;base64,UERG", "filename": "report.pdf"}}
+    tool_message = {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": [{"type": "text", "text": "Result"}, dict(file_part)],
+    }
+
+    tool_clean, user_with_media = OpenAIModel._split_tool_message_media(tool_message)
+
+    # The tool message keeps its text and gains only an explanatory text part
+    assert tool_clean["role"] == "tool"
+    assert tool_clean["content"][0] == {"type": "text", "text": "Result"}
+    assert len(tool_clean["content"]) == 2
+    assert "Tool successfully returned a document" in tool_clean["content"][1]["text"]
+    assert all(item["type"] != "file" for item in tool_clean["content"])
+
+    # The document travels in a user message
+    assert user_with_media is not None
+    assert user_with_media["role"] == "user"
+    assert user_with_media["content"] == [file_part]
+
+
+def test_split_tool_message_media_keeps_a_non_pdf_document():
+    """A non-PDF document stays in the tool message: only PDF is valid in a user message.
+
+    LiteLLM turns a ``file`` part inside a tool message into a native tool-result document,
+    so moving a text or CSV document out of the tool message breaks that path without
+    making the OpenAI request any more valid.
+    """
+    txt_part = {"type": "file", "file": {"file_data": "data:text/plain;base64,aGk=", "filename": "notes.txt"}}
+    tool_message = {
+        "role": "tool",
+        "tool_call_id": "c1",
+        "content": [{"type": "text", "text": "Result"}, dict(txt_part)],
+    }
+
+    tool_clean, user_with_media = OpenAIModel._split_tool_message_media(tool_message)
+
+    assert tool_clean is tool_message
+    assert user_with_media is None
+
+
+def test_split_tool_message_media_without_image():
     """Test that tool messages without images are unchanged."""
     tool_message = {"role": "tool", "tool_call_id": "c1", "content": [{"type": "text", "text": "Result"}]}
 
-    tool_clean, user_with_image = OpenAIModel._split_tool_message_images(tool_message)
+    tool_clean, user_with_image = OpenAIModel._split_tool_message_media(tool_message)
 
     assert tool_clean == tool_message
     assert user_with_image is None
 
 
-def test_split_tool_message_images_only_image():
+def test_split_tool_message_media_only_image():
     """Test tool message with only image content."""
     tool_message = {
         "role": "tool",
@@ -444,7 +569,7 @@ def test_split_tool_message_images_only_image():
         "content": [{"type": "image_url", "image_url": {"url": "data:image/png;base64,iVBORw0KGgo="}}],
     }
 
-    tool_clean, user_with_image = OpenAIModel._split_tool_message_images(tool_message)
+    tool_clean, user_with_image = OpenAIModel._split_tool_message_media(tool_message)
 
     # Tool message should have default text
     assert tool_clean["role"] == "tool"
@@ -457,18 +582,18 @@ def test_split_tool_message_images_only_image():
     assert len(user_with_image["content"]) == 1
 
 
-def test_split_tool_message_images_non_tool_role():
+def test_split_tool_message_media_non_tool_role():
     """Test that messages with roles other than 'tool' are ignored."""
     user_msg = {"role": "user", "content": [{"type": "text", "text": "hello"}]}
-    clean, extra = OpenAIModel._split_tool_message_images(user_msg)
+    clean, extra = OpenAIModel._split_tool_message_media(user_msg)
     assert clean == user_msg
     assert extra is None
 
 
-def test_split_tool_message_images_invalid_content_type():
+def test_split_tool_message_media_invalid_content_type():
     """Test that messages with non-list content are ignored."""
     invalid_msg = {"role": "tool", "content": "not a list"}
-    clean, extra = OpenAIModel._split_tool_message_images(invalid_msg)
+    clean, extra = OpenAIModel._split_tool_message_media(invalid_msg)
     assert clean == invalid_msg
     assert extra is None
 
@@ -602,7 +727,9 @@ def test_format_request_tool_choice_tool():
     assert tru_result == exp_result
 
 
-def test_format_request_messages(system_prompt):
+@pytest.mark.parametrize("model_class", [OpenAIModel, LiteLLMModel])
+@pytest.mark.parametrize("text_position", [None, "before", "after"])
+def test_format_request_messages(system_prompt, model_class, text_position):
     messages = [
         {
             "content": [],
@@ -631,7 +758,11 @@ def test_format_request_messages(system_prompt):
         },
     ]
 
-    tru_result = OpenAIModel.format_request_messages(messages, system_prompt)
+    if text_position is not None:
+        position = 0 if text_position == "before" else len(messages[-1]["content"])
+        messages[-1]["content"].insert(position, {"text": "Injected context"})
+
+    tru_result = model_class.format_request_messages(messages, system_prompt)
     exp_result = [
         {
             "content": system_prompt,
@@ -660,6 +791,76 @@ def test_format_request_messages(system_prompt):
             "role": "tool",
             "tool_call_id": "c1",
         },
+    ]
+    if model_class is LiteLLMModel:
+        exp_result[0]["content"] = [{"type": "text", "text": system_prompt}]
+    if text_position is not None:
+        exp_result.append({"role": "user", "content": [{"type": "text", "text": "Injected context"}]})
+    assert tru_result == exp_result
+
+
+@pytest.mark.parametrize("model_class", [OpenAIModel, LiteLLMModel])
+def test_format_request_messages_groups_tool_results_before_text_and_images(model_class):
+    messages = [
+        {
+            "role": "assistant",
+            "content": [
+                {"toolUse": {"toolUseId": tool_id, "name": "image_tool", "input": {}}} for tool_id in ["t1", "t2"]
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "toolResult": {
+                        "toolUseId": "t1",
+                        "status": "success",
+                        "content": [
+                            {"text": "Image generated"},
+                            {"image": {"format": "png", "source": {"bytes": b"image"}}},
+                        ],
+                    }
+                },
+                {"text": "Injected context"},
+                {"toolResult": {"toolUseId": "t2", "status": "success", "content": [{"text": "done"}]}},
+            ],
+        },
+    ]
+
+    tru_result = model_class.format_request_messages(messages)
+    exp_result = [
+        {
+            "role": "assistant",
+            "tool_calls": [
+                {"id": tool_id, "type": "function", "function": {"name": "image_tool", "arguments": "{}"}}
+                for tool_id in ["t1", "t2"]
+            ],
+        },
+        {
+            "role": "tool",
+            "tool_call_id": "t1",
+            "content": [
+                {"type": "text", "text": "Image generated"},
+                {
+                    "type": "text",
+                    "text": (
+                        "Tool successfully returned an image. "
+                        "The image is being provided in the following user message."
+                    ),
+                },
+            ],
+        },
+        {"role": "tool", "tool_call_id": "t2", "content": "done"},
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "image_url",
+                    "image_url": {"url": "data:image/png;base64,aW1hZ2U=", "detail": "auto", "format": "image/png"},
+                }
+            ],
+        },
+        {"role": "user", "content": [{"type": "text", "text": "Injected context"}]},
     ]
     assert tru_result == exp_result
 
@@ -1049,6 +1250,11 @@ def test_format_request_with_tool_choice_tool(model, messages, tool_specs, syste
             {"chunk_type": "message_stop", "data": "length"},
             {"messageStop": {"stopReason": "max_tokens"}},
         ),
+        # Message Stop - Content Filtered
+        (
+            {"chunk_type": "message_stop", "data": "content_filter"},
+            {"messageStop": {"stopReason": "content_filtered"}},
+        ),
         # Message Stop - End Turn
         (
             {"chunk_type": "message_stop", "data": "stop"},
@@ -1092,104 +1298,38 @@ def test_format_chunk_unknown_type(model):
         model.format_chunk(event)
 
 
-def test_format_chunk_metadata_with_cache_tokens(model):
-    """Test format_chunk for metadata with cache tokens present."""
-    mock_usage = unittest.mock.Mock()
-    mock_usage.prompt_tokens = 100
-    mock_usage.completion_tokens = 50
-    mock_usage.total_tokens = 150
-
-    mock_tokens_details = unittest.mock.Mock()
-    mock_tokens_details.cached_tokens = 25
-    mock_usage.prompt_tokens_details = mock_tokens_details
-
-    event = {"chunk_type": "metadata", "data": mock_usage}
-
-    result = model.format_chunk(event)
-
-    assert result["metadata"]["usage"]["inputTokens"] == 100
-    assert result["metadata"]["usage"]["outputTokens"] == 50
-    assert result["metadata"]["usage"]["totalTokens"] == 150
-    assert result["metadata"]["usage"]["cacheReadInputTokens"] == 25
-
-
-def test_format_chunk_metadata_with_zero_cached_tokens(model):
-    """Test format_chunk for metadata when cached_tokens is 0."""
-    mock_usage = unittest.mock.Mock()
-    mock_usage.prompt_tokens = 100
-    mock_usage.completion_tokens = 50
-    mock_usage.total_tokens = 150
-
-    mock_tokens_details = unittest.mock.Mock()
-    mock_tokens_details.cached_tokens = 0
-    mock_usage.prompt_tokens_details = mock_tokens_details
-
-    event = {"chunk_type": "metadata", "data": mock_usage}
-
-    result = model.format_chunk(event)
-
-    assert "cacheReadInputTokens" not in result["metadata"]["usage"]
-
-
 @pytest.mark.parametrize(
-    ("cache_write_tokens", "exp_usage"),
+    ("tokens_details", "exp_cache"),
     [
-        # Provider reports a cache write.
         (
-            4346,
-            {
-                "inputTokens": 100,
-                "outputTokens": 50,
-                "totalTokens": 150,
-                "cacheReadInputTokens": 25,
-                "cacheWriteInputTokens": 4346,
-            },
+            {"cached_tokens": 25, "cache_write_tokens": 4346},
+            {"cacheReadInputTokens": 25, "cacheWriteInputTokens": 4346},
         ),
-        # Provider reports no cache write on this call.
-        (
-            0,
-            {
-                "inputTokens": 100,
-                "outputTokens": 50,
-                "totalTokens": 150,
-                "cacheReadInputTokens": 25,
-            },
-        ),
-        # Provider does not expose the field (OpenAI-hosted or an older openai pin).
-        (
-            None,
-            {
-                "inputTokens": 100,
-                "outputTokens": 50,
-                "totalTokens": 150,
-                "cacheReadInputTokens": 25,
-            },
-        ),
+        ({"cached_tokens": 25, "cache_write_tokens": 0}, {"cacheReadInputTokens": 25, "cacheWriteInputTokens": 0}),
+        ({"cached_tokens": 0, "cache_write_tokens": 0}, {"cacheReadInputTokens": 0, "cacheWriteInputTokens": 0}),
+        ({"cached_tokens": 25}, {"cacheReadInputTokens": 25}),
+        ({"cached_tokens": 0}, {"cacheReadInputTokens": 0}),
+        ({"cache_write_tokens": 0}, {"cacheWriteInputTokens": 0}),
+        ({"cached_tokens": None, "cache_write_tokens": None}, {}),
+        ({"cached_tokens": "25", "cache_write_tokens": "10"}, {}),
+        ({}, {}),
     ],
 )
-def test_format_chunk_metadata_with_cache_write_tokens(cache_write_tokens, exp_usage, model):
-    """Test format_chunk surfaces cache writes only when the provider reports them."""
-    mock_tokens_details = unittest.mock.Mock(spec=["cached_tokens", "cache_write_tokens"])
-    mock_tokens_details.cached_tokens = 25
-    if cache_write_tokens is None:
-        del mock_tokens_details.cache_write_tokens
-    else:
-        mock_tokens_details.cache_write_tokens = cache_write_tokens
-
-    mock_usage = unittest.mock.Mock()
-    mock_usage.prompt_tokens = 100
-    mock_usage.completion_tokens = 50
-    mock_usage.total_tokens = 150
-    mock_usage.prompt_tokens_details = mock_tokens_details
-
-    event = {"chunk_type": "metadata", "data": mock_usage}
-
-    assert model.format_chunk(event) == {
+def test_format_chunk_metadata_with_cache_tokens(tokens_details, exp_cache, model):
+    usage = SimpleNamespace(
+        prompt_tokens=100,
+        completion_tokens=50,
+        total_tokens=150,
+        prompt_tokens_details=SimpleNamespace(**tokens_details),
+    )
+    tru_chunk = model.format_chunk({"chunk_type": "metadata", "data": usage})
+    exp_chunk = {
         "metadata": {
-            "usage": exp_usage,
+            "usage": {"inputTokens": 100, "outputTokens": 50, "totalTokens": 150, **exp_cache},
             "metrics": {"latencyMs": 0},
         },
     }
+    assert tru_chunk == exp_chunk
 
 
 @pytest.mark.asyncio
@@ -1239,8 +1379,7 @@ async def test_stream(openai_client, model_id, model, agenerator, alist):
         {"contentBlockStop": {}},  # reasoning_content ends
         {"contentBlockStart": {"start": {}}},  # text starts
         {"contentBlockDelta": {"delta": {"text": "I'll calculate"}}},
-        {"contentBlockDelta": {"delta": {"text": "that for you"}}},
-        {"contentBlockStop": {}},  # text ends
+        {"contentBlockStop": {}},  # text ends, the first tool call takes over the stream
         {
             "contentBlockStart": {
                 "start": {
@@ -1250,6 +1389,9 @@ async def test_stream(openai_client, model_id, model, agenerator, alist):
         },
         {"contentBlockDelta": {"delta": {"toolUse": {"input": mock_tool_call_1_part_1.function.arguments}}}},
         {"contentBlockDelta": {"delta": {"toolUse": {"input": mock_tool_call_1_part_2.function.arguments}}}},
+        {"contentBlockStop": {}},
+        {"contentBlockStart": {"start": {}}},  # text held back while the tool block was open
+        {"contentBlockDelta": {"delta": {"text": "that for you"}}},
         {"contentBlockStop": {}},
         {
             "contentBlockStart": {
@@ -1284,6 +1426,163 @@ async def test_stream(openai_client, model_id, model, agenerator, alist):
         "stream_options": {"include_usage": True},
     }
     openai_client.chat.completions.create.assert_called_once_with(**expected_request)
+
+
+def _tool_call_fragment(index, arguments, tool_use_id=None, tool_name=None):
+    """Build a streamed tool call fragment; only the opening fragment of an index carries id and name."""
+    function = unittest.mock.Mock(arguments=arguments)
+    function.name = tool_name
+    return unittest.mock.Mock(index=index, id=tool_use_id, function=function)
+
+
+def _tool_call_event(fragments, finish_reason=None):
+    delta = unittest.mock.Mock(content=None, reasoning_content=None, tool_calls=fragments)
+    return unittest.mock.Mock(choices=[unittest.mock.Mock(finish_reason=finish_reason, delta=delta)])
+
+
+def _assemble_tool_uses(events):
+    """Assemble streamed events into (toolUseId, input) pairs the way the event loop accumulates them."""
+    tool_uses = []
+    for event in events:
+        if tool_use := event.get("contentBlockStart", {}).get("start", {}).get("toolUse"):
+            tool_uses.append([tool_use["toolUseId"], ""])
+        elif tool_use_delta := event.get("contentBlockDelta", {}).get("delta", {}).get("toolUse"):
+            tool_uses[-1][1] += tool_use_delta["input"]
+
+    return [tuple(tool_use) for tool_use in tool_uses]
+
+
+@pytest.mark.asyncio
+async def test_stream_yields_tool_input_deltas_while_the_turn_is_in_flight(openai_client, model, messages):
+    """Guards against tool argument fragments only becoming observable after finish_reason (#3946)."""
+    events = [
+        _tool_call_event([_tool_call_fragment(0, '{"expression"', tool_use_id="c1", tool_name="calculator")]),
+        _tool_call_event([_tool_call_fragment(0, ': "2+2"}')]),
+        _tool_call_event([], finish_reason="tool_calls"),
+        unittest.mock.Mock(usage=None),
+    ]
+
+    consumed = 0
+
+    async def source():
+        nonlocal consumed
+        for event in events:
+            consumed += 1
+            yield event
+
+    openai_client.chat.completions.create = unittest.mock.AsyncMock(return_value=source())
+
+    consumed_at_first_input_delta = None
+    streamed_events = []
+    async for chunk in model.stream(messages):
+        streamed_events.append(chunk)
+        if consumed_at_first_input_delta is None and "toolUse" in chunk.get("contentBlockDelta", {}).get("delta", {}):
+            consumed_at_first_input_delta = consumed
+
+    tru_consumed_at_first_input_delta = consumed_at_first_input_delta
+    exp_consumed_at_first_input_delta = 1
+    assert tru_consumed_at_first_input_delta == exp_consumed_at_first_input_delta
+
+    tru_tool_uses = _assemble_tool_uses(streamed_events)
+    exp_tool_uses = [("c1", '{"expression": "2+2"}')]
+    assert tru_tool_uses == exp_tool_uses
+
+
+@pytest.mark.asyncio
+async def test_stream_groups_tool_fragments_when_the_opening_fragment_has_no_identity(openai_client, model, messages):
+    """Guards against starting a tool block from a fragment that carries no tool id or name (#3946)."""
+    events = [
+        _tool_call_fragment(0, '{"expression"'),
+        _tool_call_fragment(0, ': "2+2"}', tool_use_id="c1", tool_name="calculator"),
+    ]
+    events = [_tool_call_event([events[0]]), _tool_call_event([events[1]]), _tool_call_event([], "tool_calls")]
+
+    consumed = 0
+
+    async def source():
+        nonlocal consumed
+        for event in events:
+            consumed += 1
+            yield event
+
+    openai_client.chat.completions.create = unittest.mock.AsyncMock(return_value=source())
+
+    consumed_at_first_input_delta = None
+    streamed_events = []
+    async for chunk in model.stream(messages):
+        streamed_events.append(chunk)
+        if consumed_at_first_input_delta is None and "toolUse" in chunk.get("contentBlockDelta", {}).get("delta", {}):
+            consumed_at_first_input_delta = consumed
+
+    tru_consumed_at_first_input_delta = consumed_at_first_input_delta
+    exp_consumed_at_first_input_delta = len(events)
+    assert tru_consumed_at_first_input_delta == exp_consumed_at_first_input_delta
+
+    tru_inputs = [
+        chunk["contentBlockDelta"]["delta"]["toolUse"]["input"]
+        for chunk in streamed_events
+        if "toolUse" in chunk.get("contentBlockDelta", {}).get("delta", {})
+    ]
+    exp_inputs = ['{"expression"', ': "2+2"}']
+    assert tru_inputs == exp_inputs
+
+
+@pytest.mark.asyncio
+async def test_stream_closes_tool_block_when_the_stream_ends_without_finish_reason(
+    openai_client, model, messages, alist
+):
+    """Guards against an inline tool block being left open when no finish_reason arrives (#3946)."""
+    events = [
+        _tool_call_event([_tool_call_fragment(0, '{"expression"', tool_use_id="c1", tool_name="calculator")]),
+        _tool_call_event([_tool_call_fragment(0, ': "2+2"}')]),
+    ]
+
+    async def source():
+        for event in events:
+            yield event
+
+    openai_client.chat.completions.create = unittest.mock.AsyncMock(return_value=source())
+
+    streamed_events = await alist(model.stream(messages))
+
+    tru_block_counts = (
+        len([chunk for chunk in streamed_events if "contentBlockStart" in chunk]),
+        len([chunk for chunk in streamed_events if "contentBlockStop" in chunk]),
+    )
+    exp_block_counts = (1, 1)
+    assert tru_block_counts == exp_block_counts
+
+    tru_tool_uses = _assemble_tool_uses(streamed_events)
+    exp_tool_uses = [("c1", '{"expression": "2+2"}')]
+    assert tru_tool_uses == exp_tool_uses
+
+
+@pytest.mark.asyncio
+async def test_stream_parallel_tool_calls_keep_inputs_separate(openai_client, model, messages, alist):
+    """Guards against interleaved parallel tool call fragments merging into one input (#3946)."""
+    events = [
+        _tool_call_event(
+            [
+                _tool_call_fragment(0, '{"expression"', tool_use_id="c1", tool_name="calculator"),
+                _tool_call_fragment(1, '{"city"', tool_use_id="c2", tool_name="weather"),
+            ]
+        ),
+        _tool_call_event([_tool_call_fragment(0, ': "2+2"}'), _tool_call_fragment(1, ': "Paris"}')]),
+        _tool_call_event([], finish_reason="tool_calls"),
+        unittest.mock.Mock(usage=None),
+    ]
+
+    async def source():
+        for event in events:
+            yield event
+
+    openai_client.chat.completions.create = unittest.mock.AsyncMock(return_value=source())
+
+    streamed_events = await alist(model.stream(messages))
+
+    tru_tool_uses = _assemble_tool_uses(streamed_events)
+    exp_tool_uses = [("c1", '{"expression": "2+2"}'), ("c2", '{"city": "Paris"}')]
+    assert tru_tool_uses == exp_tool_uses
 
 
 @pytest.mark.asyncio
@@ -1545,6 +1844,143 @@ def test__stream_switch_content(model, new_data_type, prev_data_type, expected_c
     assert data_type == expected_data_type
 
 
+_OPENAI_URL = "https://api.openai.com/v1/"
+_MANTLE_URL = "https://bedrock-mantle.us-east-1.api.aws/openai/v1/"
+_PROXY_URL = "http://localhost:4000/v1/"
+
+
+@pytest.fixture
+def stream_request(openai_client, agenerator, alist, messages, tool_specs):
+    """Stream once and return the request the client was sent."""
+
+    async def stream_request(base_url, model_id, params=None, with_tools=True):
+        if base_url:
+            openai_client.base_url = httpx.URL(base_url)
+        mock_delta = unittest.mock.Mock(content=None, tool_calls=None, reasoning_content=None)
+        mock_events = [
+            unittest.mock.Mock(choices=[unittest.mock.Mock(finish_reason="stop", delta=mock_delta)]),
+            unittest.mock.Mock(usage=None),
+        ]
+        openai_client.chat.completions.create = unittest.mock.AsyncMock(return_value=agenerator(mock_events))
+        model = OpenAIModel(model_id=model_id, params=params)
+        await alist(model.stream(messages, tool_specs if with_tools else None))
+        return openai_client.chat.completions.create.call_args.kwargs
+
+    return stream_request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "model_id"),
+    [
+        (_OPENAI_URL, "gpt-6-sol"),
+        ("https://API.OPENAI.COM:443/v1/", "gpt-6-sol"),
+        (_MANTLE_URL, "openai.gpt-6.1-terra"),
+    ],
+)
+async def test_stream_turns_reasoning_off_when_the_model_takes_tools_only_without_it(
+    stream_request, base_url, model_id, messages, tool_specs
+):
+    with pytest.warns(UserWarning, match=f"model_id=<{model_id}> .* sending reasoning_effort='none'"):
+        tru_request = await stream_request(base_url, model_id)
+    exp_request = {**OpenAIModel(model_id=model_id).format_request(messages, tool_specs), "reasoning_effort": "none"}
+
+    assert tru_request == exp_request
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "model_id", "params", "with_tools"),
+    [
+        (_OPENAI_URL, "gpt-6-sol", None, False),
+        (_OPENAI_URL, "gpt-6-sol", {"reasoning_effort": "none"}, True),
+        (_OPENAI_URL, "gpt-6-sol", {"reasoning_effort": "low"}, True),
+        (_OPENAI_URL, "gpt-6-astra", None, True),
+        (_OPENAI_URL, "gpt-6.1-sol", {"reasoning_effort": "none"}, True),
+        (_MANTLE_URL, "openai.gpt-6.1-sol", None, True),
+        (_OPENAI_URL, "gpt-5.4", {"reasoning_effort": "low"}, True),
+        (_PROXY_URL, "gpt-6-sol", None, True),
+        ("https://bedrock-runtime.us-east-1.amazonaws.com/openai/v1/", "openai.gpt-6.1-terra", None, True),
+        ("https://api.openai.com.evil.example/v1/", "gpt-6-sol", None, True),
+        (None, "gpt-6-sol", None, True),
+    ],
+)
+async def test_stream_sends_the_request_as_formatted_unless_it_turns_reasoning_off(
+    stream_request, base_url, model_id, params, with_tools, messages, tool_specs, recwarn
+):
+    tru_request = await stream_request(base_url, model_id, params, with_tools)
+    exp_request = OpenAIModel(model_id=model_id, params=params).format_request(
+        messages, tool_specs if with_tools else None
+    )
+
+    assert tru_request == exp_request
+    assert not [warning for warning in recwarn if "accepts tools" in str(warning.message)]
+
+
+def _api_error(error_type, param):
+    """An OpenAI error with the body OpenAI and Bedrock Mantle send for a rejected request."""
+    return error_type(
+        message="Function tools with reasoning_effort are not supported",
+        response=unittest.mock.MagicMock(),
+        body={"message": "Function tools with reasoning_effort are not supported", "param": param},
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "model_id", "params"),
+    [
+        (_OPENAI_URL, "gpt-6-astra", None),
+        (_OPENAI_URL, "gpt-6.1-sol", {"reasoning_effort": "none"}),
+        (_MANTLE_URL, "openai.gpt-6.1-sol", None),
+    ],
+)
+async def test_stream_points_to_the_responses_api_when_tools_are_rejected_for_a_model_that_takes_none(
+    openai_client, messages, tool_specs, alist, base_url, model_id, params
+):
+    error = _api_error(openai.BadRequestError, "reasoning_effort")
+    openai_client.base_url = httpx.URL(base_url)
+    openai_client.chat.completions.create.side_effect = error
+    model = OpenAIModel(model_id=model_id, params=params)
+
+    with pytest.raises(openai.BadRequestError) as exc_info:
+        await alist(model.stream(messages, tool_specs))
+
+    assert exc_info.value.message == (
+        f"Function tools with reasoning_effort are not supported {model_id} does not accept tools on the"
+        " Chat Completions API with any reasoning_effort. Use OpenAIResponsesModel instead."
+    )
+    assert exc_info.value.__cause__ is error
+    assert exc_info.value.response is error.response
+    assert exc_info.value.body == error.body
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize(
+    ("base_url", "model_id", "with_tools", "error_type", "param"),
+    [
+        (_OPENAI_URL, "gpt-6-astra", False, openai.BadRequestError, "reasoning_effort"),
+        (_OPENAI_URL, "gpt-6-sol", True, openai.BadRequestError, "reasoning_effort"),
+        (_PROXY_URL, "gpt-6-astra", True, openai.BadRequestError, "reasoning_effort"),
+        (_OPENAI_URL, "gpt-6-astra", True, openai.BadRequestError, "max_completion_tokens"),
+        (_OPENAI_URL, "gpt-6-astra", True, openai.BadRequestError, None),
+        (_OPENAI_URL, "gpt-6-astra", True, openai.InternalServerError, "reasoning_effort"),
+    ],
+)
+async def test_stream_passes_an_error_through_unless_tools_are_rejected_for_a_model_that_takes_none(
+    openai_client, messages, tool_specs, alist, base_url, model_id, with_tools, error_type, param
+):
+    error = _api_error(error_type, param)
+    openai_client.base_url = httpx.URL(base_url)
+    openai_client.chat.completions.create.side_effect = error
+    model = OpenAIModel(model_id=model_id, params={"reasoning_effort": "low"})
+
+    with pytest.raises(error_type) as exc_info:
+        await alist(model.stream(messages, tool_specs if with_tools else None))
+
+    assert exc_info.value is error
+
+
 def test_format_request_messages_excludes_reasoning_content():
     """Test that reasoningContent is excluded from formatted messages."""
     messages = [
@@ -1567,6 +2003,34 @@ def test_format_request_messages_excludes_reasoning_content():
         },
     ]
     assert tru_result == exp_result
+
+
+def test_format_request_warns_once_for_reasoning_content_across_history(model, caplog):
+    """Warns once per request regardless of how many messages carry reasoning (#4990)."""
+    caplog.set_level(logging.WARNING, logger="strands.models.openai")
+    reasoning_turn = {
+        "role": "assistant",
+        "content": [{"reasoningContent": {"reasoningText": {"text": "thinking"}}}, {"text": "step"}],
+    }
+    messages = [{"role": "user", "content": [{"text": "go"}]}, reasoning_turn, reasoning_turn, reasoning_turn]
+
+    model.format_request(messages)
+
+    tru_messages = [
+        record.getMessage() for record in caplog.records if "reasoningContent is not supported" in record.getMessage()
+    ]
+    exp_messages = [
+        "count=<3> | reasoningContent is not supported in multi-turn conversations with the Chat Completions API"
+    ]
+    assert tru_messages == exp_messages
+
+
+def test_format_request_does_not_warn_without_reasoning_content(model, messages, caplog):
+    caplog.set_level(logging.WARNING, logger="strands.models.openai")
+
+    model.format_request(messages)
+
+    assert "reasoningContent is not supported" not in caplog.text
 
 
 @pytest.mark.asyncio
@@ -2227,7 +2691,10 @@ class TestOpenAIModelBedrockMantleConfig:
             ("google.gemma-4-26b-a4b", "/openai/v1"),
             ("google.gemma-4-e2b", "/openai/v1"),
             ("openai.gpt-5.6-terra", "/openai/v1"),
+            ("openai.gpt-5.6-cyber", "/openai/v1"),
+            ("openai.gpt-daybreak-blue-5.6-sol", "/openai/v1"),
             ("openai.gpt-6-astra", "/openai/v1"),
+            ("openai.gpt-6.1-sol", "/openai/v1"),
             # Gemma 3 is served from /v1 while Gemma 4 is not, so `google.` cannot be a prefix.
             ("google.gemma-3-27b-it", "/v1"),
             ("google.gemma-3-4b-it", "/v1"),
@@ -2261,9 +2728,11 @@ class TestOpenAIModelBedrockMantleConfig:
             ("xai.grok-4.9", "/openai/v1"),
             ("openai.gpt-5.9-unreleased", "/openai/v1"),
             ("openai.gpt-6-nova", "/openai/v1"),
+            ("openai.gpt-6.1-sol", "/openai/v1"),
             # New lines the prefixes deliberately do not cover.
             ("xai.grok-5", "/v1"),
             ("xai.grok-5-preview", "/v1"),
+            ("openai.gpt-6oss-20b", "/v1"),
         ],
     )
     def test_bedrock_mantle_config_unverified_ids(self, model_id, expected_path, openai_client, mock_provide_token):
@@ -2515,3 +2984,19 @@ class TestOpenAIModelBedrockMantleConfig:
             with pytest.raises(ValueError, match="Could not resolve an AWS region.*endpoints-region-availability"):
                 model._resolve_client_args()
         mock_provide_token.assert_not_called()
+
+
+def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
+    caplog.set_level(logging.WARNING, logger="strands.models.openai")
+    s3_image = {"image": {"format": "png", "source": {"location": {"type": "s3", "uri": "s3://bucket/key.png"}}}}
+    messages = []
+    for turn in range(3):
+        messages.append({"role": "user", "content": [{"text": "look"}, s3_image, {"cachePoint": {"type": "default"}}]})
+        messages.append({"role": "assistant", "content": [{"text": f"answer {turn}"}]})
+
+    model.format_request(messages)
+
+    messages_logged = [record.getMessage() for record in caplog.records]
+    assert len(messages_logged) == 2
+    assert "count=<3> | Location sources are not supported by OpenAI" in messages_logged[0]
+    assert "count=<3> | cachePoint content block is not supported by OpenAI" in messages_logged[1]
