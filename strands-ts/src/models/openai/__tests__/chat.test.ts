@@ -177,17 +177,20 @@ describe('OpenAIModel', () => {
       expect(provider).toBeDefined()
     })
 
-    it('provided client takes precedence over apiKey and clientConfig', () => {
+    it.each([
+      { name: 'apiKey', options: { apiKey: 'sk-test' } },
+      { name: 'clientConfig', options: { clientConfig: { timeout: 30000 } } },
+    ])('throws when a provided client is combined with $name', ({ options }) => {
+      const mockClient = {} as OpenAI
+      expect(() => new OpenAIModel({ api: 'chat', modelId: 'gpt-5.4', client: mockClient, ...options })).toThrow(
+        "'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'."
+      )
+    })
+
+    it('accepts a provided client with an empty clientConfig', () => {
       vi.clearAllMocks()
       const mockClient = {} as OpenAI
-      new OpenAIModel({
-        api: 'chat',
-        modelId: 'gpt-5.4',
-        apiKey: 'sk-test',
-        client: mockClient,
-        clientConfig: { timeout: 30000 },
-      })
-      // Should not create a new OpenAI client when client is provided
+      expect(() => new OpenAIModel({ api: 'chat', client: mockClient, clientConfig: {} })).not.toThrow()
       expect(OpenAI).not.toHaveBeenCalled()
     })
 
@@ -2245,8 +2248,8 @@ describe('OpenAIModel', () => {
       expect(toolMsg.content).toContain('Tool successfully returned an image')
     })
 
-    it('skips document block in tool result with warning', async () => {
-      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    // guards against a PDF returned by a tool being dropped from the request (#5961)
+    it('moves pdf document from tool result into separate user message', async () => {
       const captured: { request: any } = { request: null }
       const mockClient = createMockClientWithCapture(captured)
       const provider = new OpenAIModel({ api: 'chat', client: mockClient })
@@ -2258,8 +2261,12 @@ describe('OpenAIModel', () => {
               toolUseId: 'tool-1',
               status: 'success',
               content: [
-                new TextBlock('result'),
-                new DocumentBlock({ name: 'doc.pdf', format: 'pdf', source: { bytes: new Uint8Array([1]) } }),
+                new TextBlock('Summary'),
+                new DocumentBlock({
+                  name: 'report',
+                  format: 'pdf',
+                  source: { bytes: new TextEncoder().encode('%PDF-1.4') },
+                }),
               ],
             }),
           ],
@@ -2268,8 +2275,92 @@ describe('OpenAIModel', () => {
 
       await collectIterator(provider.stream(messages))
 
-      const toolMsg = captured.request.messages[0]
-      expect(toolMsg.content).toBe('result')
+      expect(captured.request.messages).toStrictEqual([
+        { role: 'tool', tool_call_id: 'tool-1', content: 'Summary' },
+        {
+          role: 'user',
+          content: [
+            { type: 'file', file: { file_data: 'data:application/pdf;base64,JVBERi0xLjQ=', filename: 'report.pdf' } },
+          ],
+        },
+      ])
+    })
+
+    it.each([
+      {
+        name: 'only a pdf',
+        content: [new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: new Uint8Array([1]) } })],
+        placeholder:
+          'Tool successfully returned a document. The document is being provided in the following user message.',
+      },
+      {
+        name: 'an image and a pdf',
+        content: [
+          new ImageBlock({ format: 'png', source: { bytes: new Uint8Array([1]) } }),
+          new DocumentBlock({ name: 'report', format: 'pdf', source: { bytes: new Uint8Array([1]) } }),
+        ],
+        placeholder:
+          'Tool successfully returned an image. The image is being provided in the following user message.\n' +
+          'Tool successfully returned a document. The document is being provided in the following user message.',
+      },
+    ])('injects placeholder text when tool result contains $name', async ({ content, placeholder }) => {
+      const captured: { request: any } = { request: null }
+      const mockClient = createMockClientWithCapture(captured)
+      const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new ToolResultBlock({ toolUseId: 'tool-1', status: 'success', content })],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      const [toolMsg, userMsg] = captured.request.messages
+      expect(toolMsg.content).toBe(placeholder)
+      expect(userMsg.content.map((p: { type: string }) => p.type)).toStrictEqual(
+        content.map((b) => (b.type === 'imageBlock' ? 'image_url' : 'file'))
+      )
+    })
+
+    it.each([
+      {
+        name: 'a non-pdf document',
+        document: new DocumentBlock({
+          name: 'notes',
+          format: 'txt',
+          source: { bytes: new TextEncoder().encode('hi') },
+        }),
+      },
+      {
+        name: 'a pdf without bytes',
+        document: new DocumentBlock({
+          name: 'report',
+          format: 'pdf',
+          source: { location: { type: 's3', uri: 's3://bucket/report.pdf' } },
+        }),
+      },
+    ])('skips $name in tool result with warning', async ({ document }) => {
+      const warnSpy = vi.spyOn(console, 'warn').mockImplementation(() => {})
+      const captured: { request: any } = { request: null }
+      const mockClient = createMockClientWithCapture(captured)
+      const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tool-1',
+              status: 'success',
+              content: [new TextBlock('result'), document],
+            }),
+          ],
+        }),
+      ]
+
+      await collectIterator(provider.stream(messages))
+
+      expect(captured.request.messages).toStrictEqual([{ role: 'tool', tool_call_id: 'tool-1', content: 'result' }])
       expect(warnSpy).toHaveBeenCalled()
       warnSpy.mockRestore()
     })

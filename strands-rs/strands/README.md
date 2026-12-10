@@ -34,8 +34,12 @@
     ◆ <a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-mcp">MCP Server</a>
     ◆ <a href="https://discord.gg/strands">Discord</a>
     <br>
-    Harness (<a href="https://github.com/strands-agents/harness-sdk/tree/main/harness-py">Python</a>, <a href="https://github.com/strands-agents/harness-sdk/tree/main/harness-ts">TypeScript</a>, <a href="https://github.com/strands-agents/harness-sdk/tree/main/harness-rs">Rust</a>)
-    ◆ SDK (<a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-py">Python</a>, <a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-ts">TypeScript</a>, <a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-rs">Rust</a>)
+    Harness (<a href="https://github.com/strands-agents/harness-sdk/tree/main/harness-py">Python</a>,
+      <a href="https://github.com/strands-agents/harness-sdk/tree/main/harness-ts">TypeScript</a>,
+      <a href="https://github.com/strands-agents/harness-sdk/tree/main/harness-rs">Rust</a>)
+    ◆ SDK (<a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-py">Python</a>,
+      <a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-ts">TypeScript</a>,
+      <a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-rs">Rust</a>)
     ◆ <a href="https://github.com/strands-agents/box">Box</a>
     ◆ <a href="https://github.com/strands-agents/shell">Shell</a>
     ◆ <a href="https://github.com/strands-agents/evals">Evals</a>
@@ -49,20 +53,20 @@
 
 ## Overview
 
-`strands` is the Rust SDK for [Strands Agents](https://strandsagents.com). You give a model a system prompt and
-tools, and the agent loop calls the model, runs the tools it asks for and feeds their results back until the model
-answers. The API is async and built on tokio, tools are plain `async fn`s, and typed values go in and out through
-`serde` and `schemars`.
+`strands` is the Rust SDK for [Strands Agents](https://strandsagents.com). You give a model a system prompt and tools,
+and the agent loop calls the model, runs the tools it asks for and feeds their results back until the model answers. The
+API is async and built on tokio, tools are plain `async fn`s, and typed values go in and out through `serde` and
+`schemars`.
 
-The concepts and names match the other Strands SDKs, re-cased to Rust idiom (`systemPrompt` becomes
-`system_prompt`), and the crate writes the same JSON for messages, sessions and snapshots, so agents in different
-languages can share a session.
+The concepts and names match the other Strands SDKs, re-cased to Rust idiom (`systemPrompt` becomes `system_prompt`),
+and the crate writes the same JSON for messages, sessions and snapshots, so agents in different languages can share a
+session.
 
 ### Key features
 
 - **Agent loop**: `invoke` for a result, `stream` for events as they happen, and cooperative cancellation
-- **Typed tools**: `#[tool]` turns an `async fn` into a tool and `#[tools]` does the same for the methods of a
-  stateful type, with the input schema built from the parameters and their doc comments
+- **Typed tools**: `#[tool]` turns an `async fn` into a tool and `#[tools]` does the same for the methods of a stateful
+  type, with the input schema built from the parameters and their doc comments
 - **Model providers**: Amazon Bedrock (the default), Anthropic, OpenAI (Responses and Chat Completions) and Bedrock
   Mantle, each behind a cargo feature, plus the `Model` trait for your own
 - **Structured output**: a typed final answer from any `serde` and `schemars` type, validated against its schema
@@ -87,21 +91,21 @@ cargo add tokio --features macros,rt-multi-thread
 For structured output, or tool parameters of your own types, also add `serde` (with `derive`) and `schemars` 1.
 
 The default model is Claude Sonnet 4.6 on Amazon Bedrock (`global.anthropic.claude-sonnet-4-6`). It needs AWS
-credentials from the default chain (environment variables, `~/.aws` profiles, SSO or an instance role), access to
-the model, and a region (`AWS_REGION`, `us-west-2` when unset).
+credentials from the default chain (environment variables, `~/.aws` profiles, SSO or an instance role), access to the
+model, and a region (`AWS_REGION`, `us-west-2` when unset).
 
 ### Cargo features
 
-| Feature | Default | Adds |
-|---|---|---|
-| `bedrock` | yes | `BedrockModel` (Amazon Bedrock Converse) and the default model |
-| `anthropic` | | `AnthropicModel` (Anthropic Messages API) |
-| `openai` | | `OpenAIModel` (Responses and Chat Completions); it does not need `bedrock` |
-| `mantle` | | `OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint; turns on `openai` and does not need `bedrock` |
-| `mcp` | | `McpClient` over stdio, streamable HTTP and SSE, and the `mcp_router` tool |
-| `otel` | | OpenTelemetry export of spans and metrics (OTLP and console) |
-| `cedar` | | `CedarAuthorization`, Cedar policy authorization of tool calls |
-| `dogwood` | | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls |
+| Feature     | Default | Adds                                                                                                                             |
+| ----------- | ------- | -------------------------------------------------------------------------------------------------------------------------------- |
+| `bedrock`   | yes     | `BedrockModel` (Amazon Bedrock Converse) and the default model                                                                   |
+| `anthropic` |         | `AnthropicModel` (Anthropic Messages API)                                                                                        |
+| `openai`    |         | `OpenAIModel` (Responses and Chat Completions); it does not need `bedrock`                                                       |
+| `mantle`    |         | `OpenAIModel::bedrock_mantle`, Amazon Bedrock's OpenAI-compatible Mantle endpoint; turns on `openai` and does not need `bedrock` |
+| `mcp`       |         | `McpClient` over stdio, streamable HTTP and SSE, and the `mcp_router` tool                                                       |
+| `otel`      |         | OpenTelemetry export of spans and metrics (OTLP and console)                                                                     |
+| `cedar`     |         | `CedarAuthorization`, Cedar policy authorization of tool calls                                                                   |
+| `dogwood`   |         | `DogwoodAuthorization`, Dogwood policy authorization of tool calls, with temporal rules over earlier calls                       |
 
 To leave out the AWS SDK, turn off the default features and pick a provider:
 
@@ -150,8 +154,8 @@ async fn main() -> strands::Result<()> {
 
 `Agent` runs the loop between the user, the model and the tools. Build one with `Agent::builder()`, or from an
 `AgentConfig` struct with `Agent::new`. `invoke` takes a prompt and returns an `AgentResult`, which displays as the
-reply's text and carries the stop reason, metrics and any structured output. The agent keeps the conversation, so
-the next `invoke` continues it.
+reply's text and carries the stop reason, metrics and any structured output. The agent keeps the conversation, so the
+next `invoke` continues it.
 
 ```rust,no_run
 use strands::Agent;
@@ -172,12 +176,12 @@ agent.shutdown().await?;
 # }
 ```
 
-`printer(false)` turns off the default printer, which writes the reply to stdout as it streams. Call `shutdown`
-when you are done: it runs pending cleanup, cancels unfinished background tasks and flushes the memory manager.
+`printer(false)` turns off the default printer, which writes the reply to stdout as it streams. Call `shutdown` when you
+are done: it runs pending cleanup, cancels unfinished background tasks and flushes the memory manager.
 `agent.cancel_handle()` returns a handle that stops a running invocation from another task.
 
-An agent is also a tool: pass one agent to another's `tools` and the outer agent can delegate to it by its `name`,
-with its `description` telling the model when to.
+An agent is also a tool: pass one agent to another's `tools` and the outer agent can delegate to it by its `name`, with
+its `description` telling the model when to.
 
 ### Model providers
 
@@ -265,8 +269,8 @@ let mut agent = Agent::builder().model(model).build()?;
 
 ### Streaming
 
-`agent.stream(..)` yields the same run as a stream of `AgentStreamEvent`s: text deltas as the model writes, the
-hook events of the loop, tool calls and the final result.
+`agent.stream(..)` yields the same run as a stream of `AgentStreamEvent`s: text deltas as the model writes, the hook
+events of the loop, tool calls and the final result.
 
 ```rust,no_run
 use futures::StreamExt;
@@ -298,14 +302,14 @@ The stream borrows the agent, so it lives in its own block. `StreamExt` comes fr
 
 ### Tools
 
-`#[tool]` turns an `async fn` into a tool. The function's doc comment is the tool's description, its parameters
-form the input schema with their doc comments as property descriptions, and `Option<T>` parameters are optional.
-The macro generates a unit struct named after the function in PascalCase (`get_weather` becomes `GetWeather`). The
-input is validated against the schema before the call, and an `Err` becomes an error result the model can read.
+`#[tool]` turns an `async fn` into a tool. The function's doc comment is the tool's description, its parameters form the
+input schema with their doc comments as property descriptions, and `Option<T>` parameters are optional. The macro
+generates a unit struct named after the function in PascalCase (`get_weather` becomes `GetWeather`). The input is
+validated against the schema before the call, and an `Err` becomes an error result the model can read.
 
-For tools that share state, put `#[tool]` on the methods of an `impl` block marked `#[tools]`, and pass
-`value.tools()` from an `Arc` of the type. A `#[tool(context)]` parameter receives the call's `ToolContext`, with
-the calling agent's state.
+For tools that share state, put `#[tool]` on the methods of an `impl` block marked `#[tools]`, and pass `value.tools()`
+from an `Arc` of the type. A `#[tool(context)]` parameter receives the call's `ToolContext`, with the calling agent's
+state.
 
 ```rust,no_run
 use std::collections::HashMap;
@@ -361,8 +365,8 @@ println!("{:?}", stock.content);
 # }
 ```
 
-`.tools(..)` takes any iterator of tools; `tool_list!` mixes tools of different types. Implement the `Tool` trait,
-or build a `FunctionTool` from a closure and a JSON schema, for tools defined at run time.
+`.tools(..)` takes any iterator of tools; `tool_list!` mixes tools of different types. Implement the `Tool` trait, or
+build a `FunctionTool` from a closure and a JSON schema, for tools defined at run time.
 
 ### Vended tools
 
@@ -383,32 +387,32 @@ agent.invoke("Fetch https://strandsagents.com and save a one-paragraph summary t
 # }
 ```
 
-| Tool | Functions | Description |
-| --- | --- | --- |
-| Shell | `shell::make_shell` | Run shell commands |
-| Bash | `bash::bash` | Run commands in a persistent bash process on the host |
-| Read | `read::read`, `read::make_read` | Read a file as numbered text, or an image or document as a media block |
-| Write | `write::write`, `write::make_write` | Create or overwrite a text file with the full provided content |
-| Edit | `edit::edit`, `edit::make_edit` | Replace an exact, unique string in a text file |
-| HTTP request | `http_request::http_request` | Make HTTP requests to external APIs |
-| Web fetch | `web_fetch::web_fetch`, `web_fetch::make_web_fetch` | Fetch a web page for the model to read |
-| Notebook | `notebook::notebook`, `notebook::make_notebook` | Keep persistent text notes |
-| Python REPL | `python_repl::python_repl`, `python_repl::make_python_repl` | Run Python code |
-| Sleep | `sleep::sleep`, `sleep::make_sleep` | Pause for a bounded, cancellable duration |
-| Handoff to user | `handoff_to_user::handoff_to_user`, `handoff_to_user::make_handoff_to_user` | Pause the agent loop and ask the user for input |
-| Stop | `stop::stop`, `stop::make_stop` | End the agent loop when the task is done |
-| Subagent | `subagent::subagent`, `subagent::make_subagent` | Delegate a self-contained task to a child agent |
-| MCP router | `mcp_router::make_mcp_router` | Connect to MCP servers on an allowlist you set (feature `mcp`) |
+| Tool            | Functions                                                                   | Description                                                            |
+| --------------- | --------------------------------------------------------------------------- | ---------------------------------------------------------------------- |
+| Shell           | `shell::make_shell`                                                         | Run shell commands                                                     |
+| Bash            | `bash::bash`                                                                | Run commands in a persistent bash process on the host                  |
+| Read            | `read::read`, `read::make_read`                                             | Read a file as numbered text, or an image or document as a media block |
+| Write           | `write::write`, `write::make_write`                                         | Create or overwrite a text file with the full provided content         |
+| Edit            | `edit::edit`, `edit::make_edit`                                             | Replace an exact, unique string in a text file                         |
+| HTTP request    | `http_request::http_request`                                                | Make HTTP requests to external APIs                                    |
+| Web fetch       | `web_fetch::web_fetch`, `web_fetch::make_web_fetch`                         | Fetch a web page for the model to read                                 |
+| Notebook        | `notebook::notebook`, `notebook::make_notebook`                             | Keep persistent text notes                                             |
+| Python REPL     | `python_repl::python_repl`, `python_repl::make_python_repl`                 | Run Python code                                                        |
+| Sleep           | `sleep::sleep`, `sleep::make_sleep`                                         | Pause for a bounded, cancellable duration                              |
+| Handoff to user | `handoff_to_user::handoff_to_user`, `handoff_to_user::make_handoff_to_user` | Pause the agent loop and ask the user for input                        |
+| Stop            | `stop::stop`, `stop::make_stop`                                             | End the agent loop when the task is done                               |
+| Subagent        | `subagent::subagent`, `subagent::make_subagent`                             | Delegate a self-contained task to a child agent                        |
+| MCP router      | `mcp_router::make_mcp_router`                                               | Connect to MCP servers on an allowlist you set (feature `mcp`)         |
 
-The `make_*` factories take options, for example to bind a sandbox or change a tool's name. Shell, read, write,
-edit, file editor and Python REPL run through a `Sandbox`; without one on the agent (`.sandbox(..)`) they run on the
-host with no isolation.
+The `make_*` factories take options, for example to bind a sandbox or change a tool's name. Shell, read, write, edit,
+file editor and Python REPL run through a `Sandbox`; without one on the agent (`.sandbox(..)`) they run on the host with
+no isolation.
 
 ### Structured output
 
-Give an invocation a type that derives `serde::Deserialize` and `schemars::JsonSchema`, and the agent returns its
-final answer as that type. The answer is validated against the type's schema, and an invalid one goes back to the
-model with the violations so it can retry.
+Give an invocation a type that derives `serde::Deserialize` and `schemars::JsonSchema`, and the agent returns its final
+answer as that type. The answer is validated against the type's schema, and an invalid one goes back to the model with
+the violations so it can retry.
 
 ```rust,no_run
 use schemars::JsonSchema;
@@ -442,13 +446,13 @@ println!("{} ({}), {}", person.name, person.age, person.occupation);
 # }
 ```
 
-`Agent::builder().structured_output_schema::<T>()` sets a schema for every invocation instead. When the model does
-not produce structured output, the call fails with `strands::Error::StructuredOutput`.
+`Agent::builder().structured_output_schema::<T>()` sets a schema for every invocation instead. When the model does not
+produce structured output, the call fails with `strands::Error::StructuredOutput`.
 
 ### MCP
 
-With the `mcp` feature, an `McpClient` connects to a Model Context Protocol server. Pass it to an agent's tools and
-the agent lists the server's tools when it initializes.
+With the `mcp` feature, an `McpClient` connects to a Model Context Protocol server. Pass it to an agent's tools and the
+agent lists the server's tools when it initializes.
 
 ```rust,no_run
 # #[cfg(feature = "mcp")]
@@ -478,16 +482,15 @@ remote.disconnect().await?;
 # }
 ```
 
-A URL uses streamable HTTP; `McpTransport::sse` reaches servers on the legacy HTTP+SSE protocol. `McpClientOptions`
-sets a tool name prefix and tool filters, and `McpClient::load_servers` builds clients from an `mcp.json`-style
-config. The raw MCP types come from `rmcp`, re-exported as `strands::mcp::rmcp`.
+A URL uses streamable HTTP; `McpTransport::sse` reaches servers on the legacy HTTP+SSE protocol. `McpClientOptions` sets
+a tool name prefix and tool filters, and `McpClient::load_servers` builds clients from an `mcp.json`-style config. The
+raw MCP types come from `rmcp`, re-exported as `strands::mcp::rmcp`.
 
 ### Hooks and interventions
 
-Hooks run at each step of the loop: before and after an invocation, each model call and each tool call, when a
-message is added, and more. A hook is a closure over the event type it handles, and it can change the event, for
-example to cancel a tool call. `add_async_hook` takes an async closure, and the `Hook` trait suits hooks with state
-of their own.
+Hooks run at each step of the loop: before and after an invocation, each model call and each tool call, when a message
+is added, and more. A hook is a closure over the event type it handles, and it can change the event, for example to
+cancel a tool call. `add_async_hook` takes an async closure, and the `Hook` trait suits hooks with state of their own.
 
 ```rust,no_run
 use strands::Agent;
@@ -543,16 +546,16 @@ let mut agent = Agent::builder().intervention(NoShell).build()?;
 # }
 ```
 
-`strands::vended_interventions` has ready-made handlers: `HumanInTheLoop` asks for approval before tools that are
-not on its allow list, on the terminal or through your own callback, `CedarAuthorization` (feature `cedar`)
-authorizes tool calls with Cedar policies, and `DogwoodAuthorization` (feature `dogwood`) with Dogwood policies, whose
-temporal rules can depend on earlier calls ("delete only after a search"). A `Plugin` extends an agent with hooks, tools and setup in one value, and
-`strands::middleware` wraps the model call and each tool execution.
+`strands::vended_interventions` has ready-made handlers: `HumanInTheLoop` asks for approval before tools that are not on
+its allow list, on the terminal or through your own callback, `CedarAuthorization` (feature `cedar`) authorizes tool
+calls with Cedar policies, and `DogwoodAuthorization` (feature `dogwood`) with Dogwood policies, whose temporal rules
+can depend on earlier calls ("delete only after a search"). A `Plugin` extends an agent with hooks, tools and setup in
+one value, and `strands::middleware` wraps the model call and each tool execution.
 
 ### Sessions
 
-A `SessionManager` saves the agent's conversation and state to a `Storage` after each invocation, and an agent
-built with the same session id restores it when it initializes. The layout is the one the other Strands SDKs use.
+A `SessionManager` saves the agent's conversation and state to a `Storage` after each invocation, and an agent built
+with the same session id restores it when it initializes. The layout is the one the other Strands SDKs use.
 
 ```rust,no_run
 use strands::storage::LocalFileStorage;
@@ -602,9 +605,9 @@ let agent = Agent::builder().conversation_manager(summarizing).build()?;
 ```
 
 The context manager in `strands::context_manager` replaces the conversation manager when set.
-`ContextManagerStrategy::Auto` truncates tool results and summarizes at 85% utilization, `Agentic` lets the model
-manage its context through the `summarize_context`, `truncate_context` and `pin_context` tools, and a
-`ContextManagerConfig` sets a custom pipeline and archive.
+`ContextManagerStrategy::Auto` truncates tool results and summarizes at 85% utilization, `Agentic` lets the model manage
+its context through the `summarize_context`, `truncate_context` and `pin_context` tools, and a `ContextManagerConfig`
+sets a custom pipeline and archive.
 
 ```rust,no_run
 use strands::Agent;
@@ -618,9 +621,8 @@ let agent = Agent::builder().context_manager(ContextManagerStrategy::Auto).build
 
 ### Telemetry
 
-The agent records `tracing` spans for each invocation, loop cycle, model call and tool call, so any `tracing`
-subscriber sees them. Every `AgentResult` also carries metrics: token usage, cycle count, tool metrics and
-duration.
+The agent records `tracing` spans for each invocation, loop cycle, model call and tool call, so any `tracing` subscriber
+sees them. Every `AgentResult` also carries metrics: token usage, cycle count, tool metrics and duration.
 
 ```rust,no_run
 use strands::Agent;
@@ -636,8 +638,8 @@ if let Some(metrics) = result.metrics() {
 # }
 ```
 
-With the `otel` feature, `setup_tracer` and `setup_meter` export spans and metrics over OTLP or to the console.
-Spans then also carry message content and custom `trace_attributes`. The OpenTelemetry crates are re-exported from
+With the `otel` feature, `setup_tracer` and `setup_meter` export spans and metrics over OTLP or to the console. Spans
+then also carry message content and custom `trace_attributes`. The OpenTelemetry crates are re-exported from
 `strands::telemetry`, so their versions always match.
 
 ```rust,no_run
@@ -670,24 +672,24 @@ The OTLP exporters read the standard `OTEL_EXPORTER_OTLP_*` environment variable
 ## Examples
 
 [`strands/examples/`](https://github.com/strands-agents/harness-sdk/tree/main/strands-rs/strands/examples) has a
-runnable program for each area. Run one from the repository root with `cargo run -p strands --example <name>`, and
-add `--features <feature>` where the table lists a feature other than `bedrock`:
+runnable program for each area. Run one from the repository root with `cargo run -p strands --example <name>`, and add
+`--features <feature>` where the table lists a feature other than `bedrock`:
 
-| Example | Shows | Features |
-|---|---|---|
-| `basic` | An agent on the default model | `bedrock` |
-| `tools` | `#[tool]` functions and `#[tools]` methods with shared state, and direct tool calls | `bedrock` |
-| `streaming` | Text deltas, tool calls and the result from `agent.stream(..)` | `bedrock` |
-| `hooks` | Sync and async hooks, and a `Hook` implementation | `bedrock` |
-| `structured_output` | A typed final answer through `serde` and `schemars` | `bedrock` |
-| `mcp` | An MCP client over stdio, tool filters and direct calls; needs no model | `mcp` |
-| `sessions` | `SessionManager` with `LocalFileStorage`, restored by a second agent | `bedrock` |
-| `bedrock` | `BedrockModel` with an explicit model, region and settings | `bedrock` |
-| `anthropic` | `AnthropicModel` | `anthropic` |
-| `openai` | `OpenAIModel` on the Responses API and Chat Completions | `openai` |
-| `bedrock_mantle` | `OpenAIModel` through Bedrock Mantle | `mantle` |
-| `interventions` | Human-in-the-loop approval on the terminal | `bedrock` |
-| `telemetry` | OpenTelemetry spans to the console and OTLP | `otel`, `bedrock` |
+| Example             | Shows                                                                               | Features          |
+| ------------------- | ----------------------------------------------------------------------------------- | ----------------- |
+| `basic`             | An agent on the default model                                                       | `bedrock`         |
+| `tools`             | `#[tool]` functions and `#[tools]` methods with shared state, and direct tool calls | `bedrock`         |
+| `streaming`         | Text deltas, tool calls and the result from `agent.stream(..)`                      | `bedrock`         |
+| `hooks`             | Sync and async hooks, and a `Hook` implementation                                   | `bedrock`         |
+| `structured_output` | A typed final answer through `serde` and `schemars`                                 | `bedrock`         |
+| `mcp`               | An MCP client over stdio, tool filters and direct calls; needs no model             | `mcp`             |
+| `sessions`          | `SessionManager` with `LocalFileStorage`, restored by a second agent                | `bedrock`         |
+| `bedrock`           | `BedrockModel` with an explicit model, region and settings                          | `bedrock`         |
+| `anthropic`         | `AnthropicModel`                                                                    | `anthropic`       |
+| `openai`            | `OpenAIModel` on the Responses API and Chat Completions                             | `openai`          |
+| `bedrock_mantle`    | `OpenAIModel` through Bedrock Mantle                                                | `mantle`          |
+| `interventions`     | Human-in-the-loop approval on the terminal                                          | `bedrock`         |
+| `telemetry`         | OpenTelemetry spans to the console and OTLP                                         | `otel`, `bedrock` |
 
 Provider examples read credentials from the environment and say what to set when they are missing. For complete
 applications, see the [samples](https://github.com/strands-agents/samples) repository.
@@ -698,33 +700,31 @@ applications, see the [samples](https://github.com/strands-agents/samples) repos
 
 This is a developer preview. It covers the agent loop; Bedrock, Bedrock Mantle, Anthropic and OpenAI models; tools,
 vended tools, hooks, interventions, plugins, middleware and interrupts; agents as tools and the subagent tool; MCP,
-sessions, memory, conversation and context management, the sandbox seam and telemetry. Multi-agent orchestration
-(Graph, Swarm, A2A), bidirectional streaming, and the Google, Ollama and LiteLLM providers are not included in this
-version.
+sessions, memory, conversation and context management, the sandbox seam and telemetry. Multi-agent orchestration (Graph,
+Swarm, A2A), bidirectional streaming, and the Google, Ollama and LiteLLM providers are not included in this version.
 
 **Versions.** `strands` follows semver for 0.x crates: a minor release (0.1 to 0.2) may break the API, and a patch
 release does not.
 
-**MSRV.** Rust 1.96. The MSRV never drops below what required dependencies declare, and it moves only in minor
-releases.
+**MSRV.** Rust 1.96. The MSRV never drops below what required dependencies declare, and it moves only in minor releases.
 
 **Public dependencies.** With `otel`, the `opentelemetry`, `opentelemetry_sdk`, `opentelemetry-otlp`,
-`opentelemetry-stdout`, `tracing-opentelemetry` and `tracing-subscriber` types are part of the public API; with
-`mcp`, the raw MCP results and the live client are `rmcp` types. Moving any of them to a semver-incompatible version
-is a breaking `strands` release. Use the re-exports in `strands::telemetry` and `strands::mcp::rmcp` so the versions
-always match.
+`opentelemetry-stdout`, `tracing-opentelemetry` and `tracing-subscriber` types are part of the public API; with `mcp`,
+the raw MCP results and the live client are `rmcp` types. Moving any of them to a semver-incompatible version is a
+breaking `strands` release. Use the re-exports in `strands::telemetry` and `strands::mcp::rmcp` so the versions always
+match.
 
 ---
 
 ## Documentation
 
 - **[API reference](https://docs.rs/strands)**: the crate documentation on docs.rs, with a guide in each module
-- **[Strands Agents documentation](https://strandsagents.com/)**: concepts, guides and tutorials shared by the
-  Strands SDKs
+- **[Strands Agents documentation](https://strandsagents.com/)**: concepts, guides and tutorials shared by the Strands
+  SDKs
 - **[Examples](https://github.com/strands-agents/harness-sdk/tree/main/strands-rs/strands/examples)**: a runnable
   program for each area
-- **[Contributing Guide](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md)**: development
-  setup and guidelines
+- **[Contributing Guide](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md)**: development setup
+  and guidelines
 
 ---
 

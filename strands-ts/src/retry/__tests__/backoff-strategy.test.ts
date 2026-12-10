@@ -2,7 +2,13 @@
 // no timers fire and nothing is awaited, so tests never wait real wall time.
 
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
-import { ConstantBackoff, LinearBackoff, ExponentialBackoff, type BackoffContext } from '../backoff-strategy.js'
+import {
+  ConstantBackoff,
+  LinearBackoff,
+  ExponentialBackoff,
+  type BackoffContext,
+  type JitterKind,
+} from '../backoff-strategy.js'
 
 function ctx(partial: Partial<BackoffContext> = {}): BackoffContext {
   return { attempt: 1, elapsedMs: 0, ...partial }
@@ -134,5 +140,62 @@ describe('ExponentialBackoff', () => {
   it('rejects non-integer attempts', () => {
     const bo = new ExponentialBackoff()
     expect(() => bo.nextDelay(ctx({ attempt: 1.5 }))).toThrow(/attempt must be an integer/)
+  })
+})
+
+describe('constructor validation', () => {
+  const invalidNumber = '1' as unknown as number
+
+  describe.each([
+    ['ConstantBackoff', 'delayMs', (value: number) => new ConstantBackoff({ delayMs: value })],
+    ['LinearBackoff', 'baseMs', (value: number) => new LinearBackoff({ baseMs: value })],
+    ['ExponentialBackoff', 'baseMs', (value: number) => new ExponentialBackoff({ baseMs: value })],
+    ['ExponentialBackoff', 'multiplier', (value: number) => new ExponentialBackoff({ multiplier: value })],
+  ])('%s %s', (className, name, create) => {
+    it.each([-1, Infinity, NaN, invalidNumber])('rejects %s', (value) => {
+      expect(() => create(value)).toThrow(`${className}: ${name} must be a non-negative finite number`)
+    })
+  })
+
+  describe.each([
+    ['LinearBackoff', (maxMs: number) => new LinearBackoff({ baseMs: 100, maxMs, jitter: 'none' })],
+    ['ExponentialBackoff', (maxMs: number) => new ExponentialBackoff({ baseMs: 100, maxMs, jitter: 'none' })],
+  ])('%s maxMs', (className, create) => {
+    it.each([-1, NaN, invalidNumber])('rejects %s', (value) => {
+      expect(() => create(value)).toThrow(`${className}: maxMs must be a non-negative number`)
+    })
+
+    it('accepts Infinity as no cap', () => {
+      const bo = create(Infinity)
+      expect([1, 2].map((attempt) => bo.nextDelay(ctx({ attempt })))).toStrictEqual([100, 200])
+    })
+  })
+
+  it.each([
+    ['LinearBackoff', () => new LinearBackoff({ jitter: 'ful' as JitterKind })],
+    ['ExponentialBackoff', () => new ExponentialBackoff({ jitter: 'ful' as JitterKind })],
+  ])('%s rejects an unknown jitter', (className, create) => {
+    expect(create).toThrow(`${className}: jitter must be one of none, full, equal, decorrelated (got ful)`)
+  })
+})
+
+describe('ExponentialBackoff when growth overflows', () => {
+  it.each([2, 1.5])('returns maxMs for multiplier %s', (multiplier) => {
+    const bo = new ExponentialBackoff({ baseMs: 500, maxMs: 60_000, multiplier, jitter: 'none' })
+    expect(bo.nextDelay(ctx({ attempt: 2000 }))).toBe(60_000)
+  })
+
+  describe.each(['none', 'full', 'equal', 'decorrelated'] as const)('with uncapped maxMs and jitter %s', (jitter) => {
+    it.each([2, 10])('stays finite for multiplier %s', (multiplier) => {
+      const bo = new ExponentialBackoff({ baseMs: 1000, maxMs: Infinity, multiplier, jitter })
+      const delay = bo.nextDelay(ctx({ attempt: 2000, lastDelayMs: Number.MAX_VALUE }))
+      expect(Number.isFinite(delay)).toBe(true)
+      expect(delay).toBeGreaterThanOrEqual(0)
+    })
+  })
+
+  it('keeps a zero baseMs at zero', () => {
+    const bo = new ExponentialBackoff({ baseMs: 0, maxMs: 60_000, multiplier: 1.5, jitter: 'none' })
+    expect(bo.nextDelay(ctx({ attempt: 2000 }))).toBe(0)
   })
 })
