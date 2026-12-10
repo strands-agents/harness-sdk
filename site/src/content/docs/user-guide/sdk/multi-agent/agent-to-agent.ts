@@ -130,17 +130,6 @@ async function answerInterruptsExample() {
         },
       },
     }))
-
-    await client.sendMessage({
-      message: {
-        kind: 'message',
-        messageId: crypto.randomUUID(),
-        role: 'user',
-        taskId: task.id,
-        contextId: task.contextId,
-        parts: answers,
-      },
-    })
   }
   // --8<-- [end:answer_interrupts]
 }
