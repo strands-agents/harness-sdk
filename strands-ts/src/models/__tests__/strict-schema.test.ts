@@ -479,6 +479,29 @@ describe('ensureStrictJsonSchema bounds', () => {
     })
   })
 
+  it('moves maxItems and a minItems above 1 into the description, keeping a minItems of 0 or 1', () => {
+    const result = ensureStrictJsonSchema(
+      schema({
+        type: 'object',
+        properties: {
+          nodes: { type: 'array', items: { type: 'string' }, minItems: 2, maxItems: 5 },
+          tags: { type: 'array', items: { type: 'string' }, minItems: 1 },
+          edges: { type: 'array', items: { type: 'string' }, minItems: 0, maxItems: 3 },
+        },
+      })
+    )
+
+    expect(result).toStrictEqual({
+      type: 'object',
+      properties: {
+        nodes: { type: 'array', items: { type: 'string' }, description: '{minItems: 2, maxItems: 5}' },
+        tags: { type: 'array', items: { type: 'string' }, minItems: 1 },
+        edges: { type: 'array', items: { type: 'string' }, minItems: 0, description: '{maxItems: 3}' },
+      },
+      additionalProperties: false,
+    })
+  })
+
   it('treats a property named like a bound as a property', () => {
     const result = ensureStrictJsonSchema(schema({ type: 'object', properties: { minimum: { type: 'number' } } }))
 
@@ -521,6 +544,25 @@ describe('findUnsupportedStrictKeywords', () => {
     )
 
     expect(keywords).toEqual(['additionalProperties'])
+  })
+
+  it('reports a tuple prefixItems after its item count bounds move', () => {
+    const strict = ensureStrictJsonSchema(
+      schema({
+        type: 'object',
+        properties: {
+          range: {
+            type: 'array',
+            prefixItems: [{ type: 'number' }, { type: 'number' }],
+            items: false,
+            minItems: 2,
+            maxItems: 2,
+          },
+        },
+      })
+    )
+
+    expect(findUnsupportedStrictKeywords(strict)).toEqual(['prefixItems'])
   })
 
   it('does not treat property names as keywords', () => {

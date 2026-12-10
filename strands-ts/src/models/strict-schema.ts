@@ -2,8 +2,8 @@
  * Strict JSON schema transformation for tool definitions.
  *
  * Strict tool use requires `additionalProperties: false` on every object type. This applies
- * that recursively, and moves numeric and length bounds into the field description. Modeled after
- * OpenAI's `_ensure_strict_json_schema`.
+ * that recursively, and moves numeric, length and array size bounds into the field description.
+ * Modeled after OpenAI's `_ensure_strict_json_schema`.
  */
 
 import type { JSONSchema, JSONValue } from '../types/json.js'
@@ -20,9 +20,12 @@ export function isRecord(value: JSONValue | undefined): value is SchemaNode {
 
 /**
  * Return a deep copy of `schema` with `additionalProperties: false` applied recursively to
- * object types, and numeric and length bounds moved into each field's `description`, where the
- * model can still follow them. Zod's default safe integer bounds on `.int()` are dropped. The
- * original is not mutated and still enforces every bound when the tool validates its input.
+ * object types, and numeric, length and array size bounds (`maxItems`, `minItems` above 1) moved
+ * into each field's `description`, where the model can still follow them. A `minimum` of
+ * `Number.MIN_SAFE_INTEGER` or a `maximum` of `Number.MAX_SAFE_INTEGER`, which zod adds to every
+ * `.int()`, is dropped. The original is not mutated. Zod tools still enforce every bound when they
+ * validate their input; tools defined with a JSON schema, including MCP tools, are not validated
+ * by the SDK, so for them the moved bounds are only a hint to the model.
  *
  * @internal
  */
@@ -49,6 +52,7 @@ const UNSUPPORTED_STRICT_KEYWORDS = [
   'multipleOf',
   'minLength',
   'maxLength',
+  'maxItems',
 ]
 
 /**
@@ -115,7 +119,10 @@ function applyStrict(schema: SchemaNode, root: SchemaNode, inlining: ReadonlySet
 }
 
 function moveBoundsToDescription(schema: SchemaNode): void {
-  const bounds = Object.entries(schema).filter(([key]) => UNSUPPORTED_STRICT_KEYWORDS.includes(key))
+  // Strict mode accepts `minItems` of 0 or 1 only.
+  const bounds = Object.entries(schema).filter(
+    ([key, value]) => UNSUPPORTED_STRICT_KEYWORDS.includes(key) || (key === 'minItems' && value !== 0 && value !== 1)
+  )
   for (const [key] of bounds) {
     delete schema[key]
   }
@@ -148,7 +155,7 @@ export function appendToDescription(schema: SchemaNode, entries: [string, JSONVa
 
 /**
  * Return the keywords in `schema` that Bedrock's strict mode rejects and the transform leaves in
- * place, sorted: any `additionalProperties` other than `false`.
+ * place, sorted: any `additionalProperties` other than `false`, and tuple `prefixItems`.
  *
  * @internal
  */
@@ -162,6 +169,7 @@ function collectUnsupportedKeywords(schema: SchemaNode, found: Set<string>): voi
   if (Object.hasOwn(schema, 'additionalProperties') && schema['additionalProperties'] !== false) {
     found.add('additionalProperties')
   }
+  if (Object.hasOwn(schema, 'prefixItems')) found.add('prefixItems')
   for (const child of childSchemas(schema)) {
     collectUnsupportedKeywords(child, found)
   }
