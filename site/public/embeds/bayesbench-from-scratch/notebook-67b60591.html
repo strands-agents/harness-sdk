@@ -27,7 +27,7 @@
 <main class="jp-Notebook jp-mod-commandMode nb2page-notebook">
 
 <main>
-<div class="jp-Cell jp-mod-active jp-mod-selected jp-MarkdownCell jp-Notebook-cell" id="cell-id=0f364298">
+<div class="jp-Cell jp-mod-active jp-mod-selected jp-MarkdownCell jp-Notebook-cell" id="cell-id=1abac3f7">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -46,23 +46,75 @@
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=073639d6">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=22741e6a">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<h2 id="1.-Strands-Harness-optimization,-quick-refresher">1. Strands Harness optimization, quick refresher<a class="anchor-link" href="#1.-Strands-Harness-optimization,-quick-refresher">¶</a></h2><p>You give the optimizer three things: a function that builds your agent, with the arguments it may change marked <code>@tunable</code>; an experiment (your tasks and an evaluator); and an objective.</p>
-<p><code>@tunable</code>, <code>OneOf</code>, <code>Experiment</code>, <code>Maximize</code> and <code>Optimizer</code> below are the real API. The one thing that isn't real is the agent: <code>create_agent</code> returns our coin instead of a Strands agent. (<code>rollout_fn</code> and the logging line exist only because of that.)</p>
+<h2 id="1.-Strands-Harness-optimization,-quick-refresher">1. Strands Harness optimization, quick refresher<a class="anchor-link" href="#1.-Strands-Harness-optimization,-quick-refresher">¶</a></h2>
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=6d9fcee2">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=ad9849ce">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea">
 <div class="jp-InputPrompt jp-InputArea-prompt">[1]:</div>
+<div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
+<div class="cm-editor cm-s-jupyter">
+<div class="highlight hl-python"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">charts</span>
+
+<span class="nb">print</span><span class="p">(</span>
+    <span class="s2">"This is the flow the Strands Evals optimize API (Optimizer.run) goes through for harness optimization.</span><span class="se">\n</span><span class="s2">"</span>
+    <span class="s2">"In this blog we go over a major part of it: BayesBench, the orange box."</span>
+<span class="p">)</span>
+
+<span class="n">charts</span><span class="o">.</span><span class="n">flow</span><span class="p">()</span>
+</pre></div>
+</div>
+</div>
+</div>
+</div>
+<div class="jp-Cell-outputWrapper">
+<div class="jp-Collapser jp-OutputCollapser jp-Cell-outputCollapser">
+</div>
+<div class="jp-OutputArea jp-Cell-outputArea">
+<div class="jp-OutputArea-child">
+<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
+<div class="jp-RenderedText jp-OutputArea-output" data-mime-type="text/plain" tabindex="0">
+<pre>This is the flow the Strands Evals optimize API (Optimizer.run) goes through for harness optimization.
+In this blog we go over a major part of it: BayesBench, the orange box.
+</pre>
+</div>
+</div>
+<div class="jp-OutputArea-child jp-OutputArea-executeResult">
+<div class="jp-OutputPrompt jp-OutputArea-prompt">[1]:</div>
+<div class="jp-RenderedSVG jp-OutputArea-output jp-OutputArea-executeResult" data-mime-type="image/svg+xml" tabindex="0">
+<img alt="No description has been provided for this image" src="img/out000-e230413f.svg"/>
+</div>
+</div>
+</div>
+</div>
+</div>
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=e17fa5eb">
+<div class="jp-Cell-inputWrapper" tabindex="0">
+<div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
+</div>
+<div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
+</div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
+<p>To use it, you give the optimizer three things: a function that builds your agent, with the arguments it may change marked <code>@tunable</code>; an experiment (your tasks and an evaluator); and an objective.</p>
+<p><code>@tunable</code>, <code>OneOf</code>, <code>Experiment</code>, <code>Maximize</code> and <code>Optimizer</code> below are the real API. The one thing that isn't real is the agent: <code>create_agent</code> returns our coin instead of a Strands agent. (<code>rollout_fn</code> and the logging line exist only because of that.)</p>
+</div>
+</div>
+</div>
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=dab73c83">
+<div class="jp-Cell-inputWrapper" tabindex="0">
+<div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
+</div>
+<div class="jp-InputArea jp-Cell-inputArea">
+<div class="jp-InputPrompt jp-InputArea-prompt">[2]:</div>
 <div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
 <div class="cm-editor cm-s-jupyter">
 <div class="highlight hl-python"><pre><span></span><span class="kn">import</span><span class="w"> </span><span class="nn">logging</span>
@@ -73,7 +125,6 @@
 <span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.optimization</span><span class="w"> </span><span class="kn">import</span> <span class="n">Maximize</span><span class="p">,</span> <span class="n">OneOf</span><span class="p">,</span> <span class="n">Optimizer</span><span class="p">,</span> <span class="n">tunable</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">strands_evals.types</span><span class="w"> </span><span class="kn">import</span> <span class="n">EvaluationOutput</span>
 
-<span class="kn">import</span><span class="w"> </span><span class="nn">charts</span>
 <span class="kn">from</span><span class="w"> </span><span class="nn">coin_agent</span><span class="w"> </span><span class="kn">import</span> <span class="n">FACTORS</span><span class="p">,</span> <span class="n">baseline</span><span class="p">,</span> <span class="n">bonus</span><span class="p">,</span> <span class="n">cells</span><span class="p">,</span> <span class="n">name</span><span class="p">,</span> <span class="n">p_true</span><span class="p">,</span> <span class="n">run_agent</span><span class="p">,</span> <span class="n">tasks</span><span class="p">,</span> <span class="n">true_rate</span>
 
 <span class="n">logging</span><span class="o">.</span><span class="n">getLogger</span><span class="p">(</span><span class="s2">"strands_evals"</span><span class="p">)</span><span class="o">.</span><span class="n">setLevel</span><span class="p">(</span><span class="n">logging</span><span class="o">.</span><span class="n">ERROR</span><span class="p">)</span>
@@ -139,67 +190,20 @@ the truth, which only we know: baseline 0.495, picked 0.603
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=09bbadc6">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=ec0f4db3">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
 <div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
 </div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
-<p>That's the whole thing from the outside. Four tunables make 3 × 2 × 2 × 2 = 24 possible harnesses. The optimizer tried 19 of them, picked one that's really better (+0.11), and reported the gain with an honest interval. Under the hood, <code>run()</code> is this loop:</p>
-</div>
-</div>
-</div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a2c39fce">
-<div class="jp-Cell-inputWrapper" tabindex="0">
-<div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
-</div>
-<div class="jp-InputArea jp-Cell-inputArea">
-<div class="jp-InputPrompt jp-InputArea-prompt">[2]:</div>
-<div class="jp-CodeMirrorEditor jp-Editor jp-InputArea-editor" data-type="inline">
-<div class="cm-editor cm-s-jupyter">
-<div class="highlight hl-python"><pre><span></span><span class="nb">print</span><span class="p">(</span><span class="s2">"This is the flow that the Strands Evals optimize API (Optimizer.run) goes through"</span><span class="p">)</span>
-<span class="nb">print</span><span class="p">(</span><span class="s2">"for harness optimization. In this blog we go over a major part of it: BayesBench, the orange box."</span><span class="p">)</span>
-
-<span class="n">charts</span><span class="o">.</span><span class="n">flow</span><span class="p">()</span>
-</pre></div>
-</div>
-</div>
-</div>
-</div>
-<div class="jp-Cell-outputWrapper">
-<div class="jp-Collapser jp-OutputCollapser jp-Cell-outputCollapser">
-</div>
-<div class="jp-OutputArea jp-Cell-outputArea">
-<div class="jp-OutputArea-child">
-<div class="jp-OutputPrompt jp-OutputArea-prompt"></div>
-<div class="jp-RenderedText jp-OutputArea-output" data-mime-type="text/plain" tabindex="0">
-<pre>This is the flow that the Strands Evals optimize API (Optimizer.run) goes through
-for harness optimization. In this blog we go over a major part of it: BayesBench, the orange box.
-</pre>
-</div>
-</div>
-<div class="jp-OutputArea-child jp-OutputArea-executeResult">
-<div class="jp-OutputPrompt jp-OutputArea-prompt">[2]:</div>
-<div class="jp-RenderedSVG jp-OutputArea-output jp-OutputArea-executeResult" data-mime-type="image/svg+xml" tabindex="0">
-<img alt="No description has been provided for this image" src="img/out000-e230413f.svg"/>
-</div>
-</div>
-</div>
-</div>
-</div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=f4d974b6">
-<div class="jp-Cell-inputWrapper" tabindex="0">
-<div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
-</div>
-<div class="jp-InputArea jp-Cell-inputArea"><div class="jp-InputPrompt jp-InputArea-prompt">
-</div><div class="jp-RenderedHTMLCommon jp-RenderedMarkdown jp-MarkdownOutput" data-mime-type="text/markdown">
+<p>That's the whole thing from the outside. Four tunables make 3 × 2 × 2 × 2 = 24 possible harnesses. The optimizer tried 19 of them, picked one that's really better (+0.11), and reported the gain with an honest interval.</p>
 <p>Now we get into the core of this blog: <strong>BayesBench</strong>, and how it powers harness optimization. After every search step it takes every pass and fail so far and answers one question: <strong>how good is each candidate really, and how sure are we?</strong> The optimizer ranks by that answer, checks constraints with it, and reports what each setting is worth from it.</p>
 <h2 id="2.-The-problem:-a-leaderboard-crowns-the-luckiest">2. The problem: a leaderboard crowns the luckiest<a class="anchor-link" href="#2.-The-problem:-a-leaderboard-crowns-the-luckiest">¶</a></h2><p>The optimizer writes every run of the agent to a folder. Let's read the training results back. A candidate's <strong>raw score</strong> is the fraction of its 20 training tasks that passed. Sort by it and you have a leaderboard.</p>
 <p>And because the agent is our coin, we know the truth. In its world each setting is worth a few points of pass rate, every harness has a small quirk of its own that no setting explains (about ± 0.04), and some tasks are harder than others. So we can put each harness's true pass rate next to its score.</p>
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=e00f0031">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=3c567f34">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -270,7 +274,7 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0f92a50d">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=ab3da02b">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -287,7 +291,7 @@ for harness optimization. In this blog we go over a major part of it: BayesBench
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=67e14fa3">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=ce006deb">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -336,7 +340,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=921e3c1b">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=9a91dacb">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -359,7 +363,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=c20f754d">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0da2f19a">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -371,7 +375,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=3d7c2cd0">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=1f5530d8">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -428,7 +432,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=6e1112dc">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=f51c41dd">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -455,7 +459,7 @@ how often that winner scores 0.80 or more: 30%
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=e989cac1">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=7da6b8af">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -527,7 +531,7 @@ high/auto/off/off = base + high = 0.637 ± 0.094   (ignoring the tilt: ± 0.138)
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=9ac60791">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=121e602a">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -546,7 +550,7 @@ high/auto/off/off = base + high = 0.637 ± 0.094   (ignoring the tilt: ± 0.138)
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a8006cde">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=8dad9c35">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -599,7 +603,7 @@ identical to BayesBench's Encoder on all 24 harnesses: True
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=91510c32">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=2d40faeb">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -622,7 +626,7 @@ identical to BayesBench's Encoder on all 24 harnesses: True
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=f06811e7">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=598b8fa2">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -686,7 +690,7 @@ high/auto/on/off: raw score 0.80, estimate 0.712, truth 0.636
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=c66f56a8">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=6d7ebdec">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -702,7 +706,7 @@ high/auto/on/off: raw score 0.80, estimate 0.712, truth 0.636
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a6479791">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=4e9f6c76">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -746,7 +750,7 @@ tilt between them: -0.52
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4e103273">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=b58e5f60">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -761,7 +765,7 @@ tilt between them: -0.52
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=8f7a71c8">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=adb9d6cf">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -774,7 +778,7 @@ tilt between them: -0.52
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=15e4038f">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=d2a53be8">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -862,7 +866,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=4df07420">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=d4865620">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -890,7 +894,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=104e2097">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=17c4f4c6">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -970,7 +974,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=dcc90012">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=bb182397">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -994,7 +998,7 @@ typical error: settings pieces only 0.060, with own and task pieces 0.061
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=a96b438c">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=3035443e">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1058,7 +1062,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=5ee28648">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=1362385a">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1070,7 +1074,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=239cf5b8">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=4b662507">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1165,7 +1169,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0e731d06">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=f1e47d57">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1176,7 +1180,7 @@ high/auto/on/off by hand: 0.6796 ± 0.0549   package's Mixture: 0.6796 ± 0.0549
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=8a389431">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=6ab784d9">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1262,7 +1266,7 @@ truth inside the 90% interval: 92% of the 24 harnesses
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=0a10cdb5">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=27fe107f">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1280,7 +1284,7 @@ truth inside the 90% interval: 92% of the 24 harnesses
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=f8b4ea6f">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=738d00b1">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1304,7 +1308,7 @@ truth inside the 90% interval: 92% of the 24 harnesses
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=b749d008">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=4e66c18e">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1398,7 +1402,7 @@ high/agentic/on/off (0.700 ± 0.050): P(pass rate &gt;= 0.65) by hand 0.843, p_m
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=2bb8506d">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=433ccf49">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1425,7 +1429,7 @@ high/agentic/on/off (0.700 ± 0.050): P(pass rate &gt;= 0.65) by hand 0.843, p_m
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=b5500d98">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=2558475d">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1499,7 +1503,7 @@ if the error bars were half as wide, every z doubles: sum of z squared 54.4
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=20c455a5">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=1f9dd25e">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1515,7 +1519,7 @@ if the error bars were half as wide, every z doubles: sum of z squared 54.4
 </div>
 </div>
 </div>
-</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=0ca42d5e">
+</div><div class="jp-Cell jp-CodeCell jp-Notebook-cell" id="cell-id=41af6201">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
@@ -1593,7 +1597,7 @@ pass rate given up vs. the true best                  0.064        0.045
 </div>
 </div>
 </div>
-<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=60d8719b">
+<div class="jp-Cell jp-MarkdownCell jp-Notebook-cell" id="cell-id=f0c8c3e2">
 <div class="jp-Cell-inputWrapper" tabindex="0">
 <div class="jp-Collapser jp-InputCollapser jp-Cell-inputCollapser">
 </div>
