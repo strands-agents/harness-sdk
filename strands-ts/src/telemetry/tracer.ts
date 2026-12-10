@@ -494,6 +494,7 @@ export class Tracer {
       if (output !== undefined) this._addOutputEvent(span, output, stopReason)
 
       const attributes: Record<string, AttributeValue> = {}
+      if (stopReason !== undefined) attributes['gen_ai.response.finish_reasons'] = [stopReason]
       if (usage) {
         this._setUsageAttributes(attributes, usage)
         if (metrics) this._setMetricsAttributes(attributes, metrics)
@@ -1096,6 +1097,7 @@ export class Tracer {
       span.setAttributes(endAttributes)
 
       if (error) {
+        span.setAttribute('error.type', error.name)
         span.setStatus({ code: SpanStatusCode.ERROR, message: error.message })
         span.recordException(error)
       } else {
