@@ -1003,3 +1003,41 @@ async fn is_invoking_is_false_during_a_direct_tool_call() {
 
     assert_eq!(*seen.lock().unwrap(), vec![false]);
 }
+
+#[tokio::test]
+async fn is_invoking_is_readable_from_a_cloned_cancel_handle_while_the_agent_streams() {
+    let mut agent = test_agent(MockModel::new().with_turn("Hello"));
+    let handle = agent.cancel_handle();
+    assert!(!handle.is_invoking());
+
+    let mut seen_while_streaming = Vec::new();
+    let mut stream = agent.stream("Hi");
+    while let Some(event) = stream.next().await {
+        event.unwrap();
+        seen_while_streaming.push(handle.is_invoking());
+    }
+    drop(stream);
+
+    assert!(seen_while_streaming.iter().all(|invoking| *invoking));
+    assert!(!handle.is_invoking());
+}
+
+#[test]
+fn is_invoking_is_false_for_a_handle_that_is_not_an_agents() {
+    assert!(!CancelHandle::new().is_invoking());
+}
+
+#[tokio::test]
+async fn is_invoking_is_false_in_hooks_deferred_by_a_dropped_stream() {
+    let mut agent = test_agent(MockModel::new().with_turn("A long story...").with_turn("Again"));
+    let seen: Arc<Mutex<Vec<bool>>> = Arc::default();
+    let recorded = seen.clone();
+    agent.add_hook(move |event: &mut AfterInvocationEvent<'_>| {
+        recorded.lock().unwrap().push(event.agent().is_invoking());
+    });
+
+    cancel_and_drop_at_first_stream_update(&mut agent, "Write a story").await;
+    agent.invoke("Again").await.unwrap();
+
+    assert_eq!(*seen.lock().unwrap(), vec![false, true]);
+}

@@ -320,7 +320,7 @@ impl ToolAgent {
     /// Whether an agent invocation is running (`isInvoking`); `false` for a direct tool call.
     #[must_use]
     pub fn is_invoking(&self) -> bool {
-        self.cancel_handle.is_active()
+        self.cancel_handle.is_invoking()
     }
 
     /// Cancels the agent's current invocation (`cancel`). With

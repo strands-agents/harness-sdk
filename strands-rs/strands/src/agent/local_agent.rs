@@ -355,9 +355,12 @@ impl LocalAgent {
     }
 
     /// Whether an agent invocation is running (`isInvoking`). A direct tool call does not count.
+    ///
+    /// Hooks that a dropped stream left unfinished run when the agent is next used, before the next
+    /// invocation starts, and see `false` there.
     #[must_use]
     pub fn is_invoking(&self) -> bool {
-        self.cancel_handle.is_active()
+        self.cancel_handle.is_invoking()
     }
 
     /// Cancels the current invocation (`cancel`); does nothing when the agent is idle.

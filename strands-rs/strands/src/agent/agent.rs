@@ -776,7 +776,9 @@ impl Agent {
     /// Whether an agent invocation is running (`isInvoking`). A direct tool call does not count.
     ///
     /// Invoking takes `&mut self`, so code holding the agent sees `false`; hooks and tools read it
-    /// through `event.agent()` and `ctx.agent()` while the invocation runs.
+    /// through `event.agent()` and `ctx.agent()` while the invocation runs. To read it from another
+    /// task, clone [`cancel_handle`](Self::cancel_handle) first and call
+    /// [`CancelHandle::is_invoking`].
     #[must_use]
     pub fn is_invoking(&self) -> bool {
         self.local.is_invoking()

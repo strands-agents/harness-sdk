@@ -60,21 +60,23 @@ def test_is_invoking_is_false_on_a_fresh_agent():
 
 @pytest.mark.asyncio
 async def test_is_invoking_is_true_only_while_an_invocation_runs():
-    @tool
-    def report() -> str:
+    tru_seen = []
+
+    @tool(context=True)
+    def report(tool_context: ToolContext) -> str:
         """Report whether the agent is invoking."""
+        tru_seen.append(("tool", tool_context.agent.is_invoking))
         return "ok"
 
-    tru_seen = []
     agent = Agent(
         model=MockedModelProvider([_tool_use_message(("t1", "report", {})), DEFAULT_RESPONSE]), tools=[report]
     )
-    agent.add_hook(lambda event: tru_seen.append(event.agent.is_invoking), BeforeModelCallEvent)
-    agent.add_hook(lambda event: tru_seen.append(event.agent.is_invoking), BeforeToolCallEvent)
+    agent.add_hook(lambda event: tru_seen.append(("model", event.agent.is_invoking)), BeforeModelCallEvent)
+    agent.add_hook(lambda event: tru_seen.append(("before_tool", event.agent.is_invoking)), BeforeToolCallEvent)
 
     await agent.invoke_async("go")
 
-    assert tru_seen == [True, True, True]
+    assert tru_seen == [("model", True), ("before_tool", True), ("tool", True), ("model", True)]
     assert agent.is_invoking is False
 
 
