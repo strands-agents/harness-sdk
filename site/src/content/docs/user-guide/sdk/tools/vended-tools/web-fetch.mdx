@@ -39,10 +39,11 @@ the agent's [Sandbox](../../sandbox/index.mdx). The Python tool uses an
 `httpx.AsyncClient`; pass `client` to `make_web_fetch` to supply a
 pre-configured one with custom timeouts, redirects, proxies, or caching.
 
-Set <Syntax py="sandbox=True" ts="sandbox: true" /> to run the request as `curl`
-through the agent's sandbox instead. The request is then confined only as far
-as that sandbox is: with no sandbox configured, the agent's default local
-environment runs `curl` on the host. Pass a sandbox instance to use that
+Set `sandbox=True` (Python) or `sandbox: true` (TypeScript) to run the request
+as `curl` through the agent's sandbox instead; Rust does not have this option
+yet. The request is then confined only as far as that sandbox is: with no
+sandbox configured, the agent's default local environment runs `curl` on the
+host. Pass a sandbox instance to use that
 sandbox in place of the agent's, as the shell tool does. The sandbox must
 provide `curl`, `head`, and `base64` when its shell is POSIX, or `curl.exe`
 when it is PowerShell. In Python, `client` cannot be combined with it.
@@ -82,9 +83,8 @@ Web fetch accepts only `http://` and `https://` URLs and caps response bodies
 at 5 MiB by default. Egress control belongs at the layer that encapsulates the
 agent (a sandbox, microVM, or network policy) where it can be enforced
 consistently across all tools, including `shell`. By default web fetch does
-not go through the agent's sandbox. With <Syntax py="sandbox=True" ts="sandbox: true" />
-the request leaves from the sandbox and is confined only as far as that
-sandbox is.
+not go through the agent's sandbox. With the `sandbox` option the request
+leaves from the sandbox and is confined only as far as that sandbox is.
 :::
 
 **Example:**
