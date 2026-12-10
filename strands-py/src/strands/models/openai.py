@@ -620,28 +620,28 @@ class OpenAIModel(Model):
         stream = bool(self.config.get("stream", params.pop("stream", True)))
         stream_options = params.pop("stream_options", {"include_usage": True})
 
+        tools = [
+            {
+                "type": "function",
+                "function": {
+                    "name": tool_spec["name"],
+                    "description": tool_spec["description"],
+                    "parameters": tool_spec["inputSchema"]["json"],
+                },
+            }
+            for tool_spec in tool_specs or []
+        ]
+
         request = {
             "messages": self.format_request_messages(
                 messages, system_prompt, system_prompt_content=system_prompt_content
             ),
             "model": self.config["model_id"],
             "stream": stream,
+            **({"tools": tools} if tools else {}),
             **(self._format_request_tool_choice(tool_choice)),
             **params,
         }
-
-        if tool_specs:
-            request["tools"] = [
-                {
-                    "type": "function",
-                    "function": {
-                        "name": tool_spec["name"],
-                        "description": tool_spec["description"],
-                        "parameters": tool_spec["inputSchema"]["json"],
-                    },
-                }
-                for tool_spec in tool_specs
-            ]
 
         if stream:
             request["stream_options"] = stream_options

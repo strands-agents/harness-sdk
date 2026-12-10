@@ -939,6 +939,17 @@ def test_summarization_request_omits_tools(openai_client, model, messages, agene
     assert tru_summary["content"] == [{"text": "Conversation summary"}]
 
 
+def test_format_request_params_tools_override_tool_specs(openai_client, model_id, messages, tool_specs):
+    """A `tools` value in `params` takes precedence over the tool specs."""
+    _ = openai_client
+    params_tools = [{"type": "function", "function": {"name": "from_params", "parameters": {"type": "object"}}}]
+    model = OpenAIModel(model_id=model_id, params={"tools": params_tools})
+
+    tru_request = model.format_request(messages, tool_specs=tool_specs)
+
+    assert tru_request["tools"] == params_tools
+
+
 def test_format_request_can_disable_stream(openai_client, model_id, messages):
     _ = openai_client
     model = OpenAIModel(model_id=model_id, stream=False, params={"max_tokens": 1})
