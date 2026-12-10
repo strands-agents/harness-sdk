@@ -2,10 +2,14 @@ import { describe, it, expect, vi } from 'vitest'
 
 const listPullRequestsAssociatedWithCommit = vi.fn()
 const compareIterator = vi.fn()
+const getPull = vi.fn()
 
 vi.mock('@octokit/rest', () => ({
   Octokit: class {
-    rest = { repos: { listPullRequestsAssociatedWithCommit, compareCommitsWithBasehead: {} } }
+    rest = {
+      repos: { listPullRequestsAssociatedWithCommit, compareCommitsWithBasehead: {} },
+      pulls: { get: getPull, listFiles: {} },
+    }
     paginate = Object.assign(vi.fn(), { iterator: compareIterator })
   },
 }))
@@ -63,5 +67,23 @@ describe('makeClient rate limiting', () => {
     })
     const client = makeClient('token')
     await expect(client.compareCommits('strands-agents/harness-sdk', 'v1', 'v2')).rejects.toThrow(/rate limited/)
+  })
+})
+
+describe('getPr', () => {
+  it('fails on a rate-limited PR lookup, keeping the original error', async () => {
+    getPull.mockRejectedValueOnce(rateLimited)
+    const client = makeClient('token')
+    await expect(client.getPr('strands-agents/harness-sdk', 1)).rejects.toThrow(
+      expect.objectContaining({ message: expect.stringMatching(/rate limited fetching PR/), cause: rateLimited })
+    )
+  })
+
+  it('degrades a permission 403 to an unenriched entry with a warning', async () => {
+    getPull.mockRejectedValueOnce(Object.assign(new Error('Resource not accessible by integration'), { status: 403 }))
+    const warn = vi.fn()
+    const client = makeClient('token', warn)
+    await expect(client.getPr('strands-agents/harness-sdk', 1)).resolves.toBeNull()
+    expect(warn).toHaveBeenCalledWith(expect.stringMatching(/PR strands-agents\/harness-sdk#1: 403/))
   })
 })
