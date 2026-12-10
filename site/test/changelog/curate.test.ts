@@ -24,6 +24,13 @@ describe('applyCuration', () => {
     expect(applyCuration(renderMarkdown(release), curated)).toBe(expected)
   })
 
+  it('drops highlights from the generated file in any YAML form', () => {
+    for (const form of ['highlights: "<b>quoted</b>"', 'highlights: plain text', 'highlights: >\n  folded\n  text']) {
+      const generated = renderMarkdown(release).replace('entries: []', `${form}\nentries: []`)
+      expect(applyCuration(generated, null)).toBe(renderMarkdown(release))
+    }
+  })
+
   it('never takes highlights or a body from the generated file', () => {
     const generated = renderMarkdown({ ...release, highlights: 'Generated summary.' }, '<script>x</script>')
     expect(applyCuration(generated, 'Curated body only.\n')).toBe(renderMarkdown(release, 'Curated body only.'))

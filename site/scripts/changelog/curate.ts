@@ -34,23 +34,36 @@ export function parseReleaseFile(text: string, name = 'release file'): ReleaseFi
   const m = normalize(text).match(FRONTMATTER)
   if (!m) throw new Error(`${name}: missing YAML frontmatter`)
   const frontmatter: string[] = []
+  // The `highlights` key in any YAML form (block `|`/`>`, quoted or plain),
+  // with its indented continuation lines, so none of it stays in the frontmatter.
   const highlightLines: string[] = []
   let inHighlights = false
   for (const line of m[1].split('\n')) {
-    if (/^highlights:\s*\|/.test(line)) {
+    if (/^highlights:/.test(line)) {
       inHighlights = true
+      highlightLines.push(line)
       continue
     }
-    // A block scalar ends at the next unindented, non-empty line.
     if (inHighlights && (line === '' || /^\s/.test(line))) {
-      highlightLines.push(line.replace(/^ {1,2}/, ''))
+      highlightLines.push(line)
       continue
     }
     inHighlights = false
     frontmatter.push(line)
   }
-  const highlights = highlightLines.join('\n').trim()
-  return { frontmatter, highlights: highlights || null, body: m[2].trim() }
+  return { frontmatter, highlights: readHighlights(highlightLines.join('\n'), name), body: m[2].trim() }
+}
+
+function readHighlights(yamlText: string, name: string): string | null {
+  if (!yamlText) return null
+  let value: unknown
+  try {
+    value = (yaml.load(yamlText) as { highlights?: unknown } | null)?.highlights
+  } catch (e) {
+    throw new Error(`${name}: invalid highlights: ${e instanceof Error ? e.message : e}`)
+  }
+  const text = typeof value === 'string' ? value.trim() : ''
+  return text || null
 }
 
 /** Read a curated file. Only `highlights` is allowed in its frontmatter. */
