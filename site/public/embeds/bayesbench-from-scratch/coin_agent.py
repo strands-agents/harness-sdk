@@ -35,3 +35,7 @@ def p_true(cell, task):
 
 def run_agent(cell, task):
     return "pass" if luck[cell, task] < p_true(cell, task) else "fail"
+
+
+def true_rate(cell):
+    return float(np.mean([p_true(cell, task) for task in tasks]))
