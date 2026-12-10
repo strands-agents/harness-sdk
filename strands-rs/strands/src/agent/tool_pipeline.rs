@@ -21,10 +21,10 @@ use crate::middleware::{
     ExecuteToolContext, ExecuteToolResult, ExecuteToolStage, MiddlewareError, MiddlewareRegistry, StageItem,
     StageResult, StageStream, TerminalFn,
 };
-use crate::telemetry::{EndToolCallSpanOptions, InSpan, Meter, ToolSpan, Tracer};
+use crate::telemetry::{EndToolCallSpanOptions, InSpan, Meter, SpanError, ToolSpan, Tracer};
 use crate::tools::executors::{CallOutcome, EventSink, failure_result, panic_result};
 use crate::tools::{InterruptFn, Tool, ToolContext, ToolOutcome, ToolStreamItem, create_error_result};
-use crate::types::{ToolResultBlock, ToolResultContent, ToolResultStatus, ToolUse, ToolUseBlock};
+use crate::types::{ToolResultBlock, ToolResultContent, ToolResultError, ToolResultStatus, ToolUse, ToolUseBlock};
 
 /// A record from a tool task, with the hook decision the printer shows.
 pub(crate) struct LoopEvent {
@@ -413,7 +413,7 @@ impl ToolCallPipeline {
                     match span.in_scope(|| std::panic::catch_unwind(AssertUnwindSafe(|| tool.stream(tool_context)))) {
                         Err(payload) => {
                             let result = tool_panicked(&tool_use, payload.as_ref());
-                            metric.error = Some(first_text(&result));
+                            metric.error = Some((UNTYPED_ERROR_NAME, first_text(&result)));
                             outcome = Some(Ok(ExecuteToolResult::new(result)));
                         }
                         Ok(stream) => {
@@ -424,7 +424,7 @@ impl ToolCallPipeline {
                                 Ok(None) => break,
                                 Err(payload) => {
                                     let result = tool_panicked(&tool_use, payload.as_ref());
-                                    metric.error = Some(first_text(&result));
+                                    metric.error = Some((UNTYPED_ERROR_NAME, first_text(&result)));
                                     outcome = Some(Ok(ExecuteToolResult::new(result)));
                                     break;
                                 }
@@ -455,7 +455,7 @@ impl ToolCallPipeline {
             metric.success = matches!(&outcome, Ok(result) if result.result.status == ToolResultStatus::Success);
             if let Ok(result) = &outcome {
                 if metric.error.is_none() {
-                    metric.error = result.result.error.as_ref().map(ToString::to_string);
+                    metric.error = result.result.error.as_ref().map(|error| (tool_error_name(error), error.to_string()));
                 }
                 metric.end_span(Some(&result.result));
             }
@@ -473,7 +473,8 @@ struct ToolCallMetric {
     tool_name: String,
     started: Instant,
     success: bool,
-    error: Option<String>,
+    /// The type name and message of the error the tool span ends with.
+    error: Option<(&'static str, String)>,
 }
 
 impl ToolCallMetric {
@@ -493,10 +494,18 @@ impl ToolCallMetric {
         if let Some(span) = self.span.take() {
             span.end(EndToolCallSpanOptions {
                 tool_result: result,
-                error: self.error.as_deref(),
+                error: self.error.as_ref().map(|(name, message)| SpanError::new(name, message)),
             });
         }
     }
+}
+
+/// The `error.type` of an error that is not an [`Error`]: Rust has no class name to record.
+const UNTYPED_ERROR_NAME: &str = "Error";
+
+/// The `error.type` of a tool's error: the name of an [`Error`], `Error` for any other type.
+fn tool_error_name(error: &ToolResultError) -> &'static str {
+    error.downcast_ref::<Error>().map_or(UNTYPED_ERROR_NAME, Error::name)
 }
 
 /// The text of an error result, the message of the panic it reports.

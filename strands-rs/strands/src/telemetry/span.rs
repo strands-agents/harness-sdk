@@ -43,6 +43,19 @@ impl Attributes {
     }
 }
 
+/// The error a span ends with: its type name, recorded as `error.type`, and its message.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpanError<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) message: &'a str,
+}
+
+impl<'a> SpanError<'a> {
+    pub(crate) fn new(name: &'a str, message: &'a str) -> Self {
+        Self { name, message }
+    }
+}
+
 /// Whether an OpenTelemetry layer records `span` (it has a valid OpenTelemetry span context), so
 /// its content attributes and events are worth building.
 #[cfg(feature = "otel")]
@@ -99,13 +112,16 @@ pub(crate) fn start_span(span: &Span, mut attributes: Attributes) {
     record_attributes(span, attributes);
 }
 
-/// Records the end attributes, the status and an exception for `error`.
-pub(crate) fn end_span(span: &Span, attributes: Attributes, error: Option<&str>) {
+/// Records the end attributes, the status and, for `error`, `error.type` and an exception.
+pub(crate) fn end_span(span: &Span, attributes: Attributes, error: Option<SpanError<'_>>) {
     let mut end = Attributes::new();
     end.set("gen_ai.event.end_time", iso_timestamp());
     end.0.extend(attributes.0);
+    if let Some(error) = error {
+        end.set("error.type", error.name);
+    }
     record_attributes(span, end);
-    let Some(message) = error else {
+    let Some(SpanError { message, .. }) = error else {
         span.record("otel.status_code", "ok");
         return;
     };

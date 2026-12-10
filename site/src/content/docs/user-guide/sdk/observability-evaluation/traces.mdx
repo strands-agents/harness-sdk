@@ -342,7 +342,8 @@ invocation spans. With this set, `gen_ai_use_latest_invocation_tokens` has no ef
 
 :::note[Errors]
 When an operation fails, its span gets an `ERROR` status, the recorded exception, and `error.type` set to the
-exception's class name.
+exception's class name. In Rust, `error.type` is the name of the SDK error (`Error::name()`), and `Error` for any
+other error type.
 :::
 
 ### Agent-Level Attributes

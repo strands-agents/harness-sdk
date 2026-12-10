@@ -16,7 +16,7 @@ use crate::memory::tests::MockStore;
 use crate::memory::{
     ExtractionConfig, ExtractionResult, Extractor, ExtractorContext, InvocationTrigger, MemoryFormat, MemoryQuery,
 };
-use crate::telemetry::test_support::{attr, attr_i64, capture_spans, event_attr, events, is_error};
+use crate::telemetry::test_support::{attr, attr_i64, attr_str, capture_spans, event_attr, events, is_error};
 use crate::testing::MockModel;
 use crate::types::{ToolResultBlock, ToolResultStatus};
 
@@ -158,10 +158,9 @@ async fn ends_the_span_with_an_error_when_a_named_store_is_unknown() {
         .unwrap_err();
 
     assert_eq!(error.to_string(), "MemoryManager: store 'missing' not found");
-    assert!(is_error(
-        &capture.span("memory.search"),
-        "MemoryManager: store 'missing' not found"
-    ));
+    let span = capture.span("memory.search");
+    assert!(is_error(&span, "MemoryManager: store 'missing' not found"));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("Error"));
 }
 
 // add
@@ -196,6 +195,7 @@ async fn ends_the_span_with_the_aggregate_error_when_a_write_fails() {
     let span = capture.span("memory.add");
     assert_eq!(attr_i64(&span, "memory.store.failure_count"), Some(1));
     assert!(is_error(&span, "MemoryManager: store writes failed: personal"));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("AggregateError"));
 }
 
 #[tokio::test]
@@ -313,7 +313,9 @@ async fn ends_the_extract_span_with_the_error_and_swallows_the_failure() {
 
     coordinator.process(0, None).await;
 
-    assert!(is_error(&capture.span("memory.extract"), "backend down"));
+    let span = capture.span("memory.extract");
+    assert!(is_error(&span, "backend down"));
+    assert_eq!(attr_str(&span, "error.type").as_deref(), Some("Error"));
 }
 
 #[tokio::test]
