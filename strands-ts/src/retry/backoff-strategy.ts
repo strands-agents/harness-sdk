@@ -111,7 +111,10 @@ export class ConstantBackoff implements BackoffStrategy {
 export interface LinearBackoffOptions {
   /** Base delay in ms. Delay grows as `baseMs * attempt`. Default 1000. */
   baseMs?: number
-  /** Upper bound applied before jitter; `Infinity` disables the cap. Default 30_000. */
+  /**
+   * Upper bound applied before jitter; `Infinity` disables the cap. Default 30_000.
+   * A single wait of a retry strategy is still limited to the largest timer delay (2^31 - 1 ms, about 24.8 days).
+   */
   maxMs?: number
   /** Jitter mode. Default 'full'. */
   jitter?: JitterKind
@@ -156,7 +159,10 @@ export class LinearBackoff implements BackoffStrategy {
 export interface ExponentialBackoffOptions {
   /** Base delay in ms. Delay grows as `baseMs * multiplier^(attempt-1)`. Default 1000. */
   baseMs?: number
-  /** Upper bound applied before jitter; `Infinity` disables the cap. Default 30_000. */
+  /**
+   * Upper bound applied before jitter; `Infinity` disables the cap. Default 30_000.
+   * A single wait of a retry strategy is still limited to the largest timer delay (2^31 - 1 ms, about 24.8 days).
+   */
   maxMs?: number
   /** Growth factor per attempt. Default 2. */
   multiplier?: number
