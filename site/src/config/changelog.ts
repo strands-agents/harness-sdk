@@ -99,7 +99,8 @@ function onPage(current: ChangelogStream | null, stream: ChangelogStream): boole
  * belongs on the current page. `current` is the stream the page shows, or null
  * on the Overview. A release anchor for another stream goes to that stream's
  * page; the `?sdk=` parameter older links use goes to that product's page and
- * is otherwise dropped. Other query parameters and the anchor are kept.
+ * is otherwise dropped; an Overview link with SDK filters (`?area=`, `?q=`)
+ * goes to the SDK page. Other query parameters and the anchor are kept.
  */
 export function changelogRedirectTarget(
   current: ChangelogStream | null,
@@ -115,6 +116,8 @@ export function changelogRedirectTarget(
   else if (requested !== null && isSdk(requested) && requested !== current?.sdk)
     target = changelogProductPath(requested)
   else if (requested !== null) target = here
+  // Before the Overview, /changelog/ was the SDK feed, so its filters mean SDK releases.
+  else if (!current && (params.has('area') || params.has('q'))) target = changelogProductPath('sdk')
   if (!target) return undefined
   params.delete('sdk')
   const query = params.toString()

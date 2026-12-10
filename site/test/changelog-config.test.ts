@@ -43,6 +43,8 @@ describe('changelog pages', () => {
     expect(changelogRedirectTarget(null, '?sdk=box', '')).toBe('/changelog/box/')
     expect(changelogRedirectTarget(null, '?sdk=harness&area=model', '')).toBe('/changelog/harness/?area=model')
     expect(changelogRedirectTarget(null, '?sdk=toString', '')).toBe('/changelog/')
+    expect(changelogRedirectTarget(null, '?area=model,tool', '')).toBe('/changelog/sdk/?area=model%2Ctool')
+    expect(changelogRedirectTarget(null, '?q=retry', '')).toBe('/changelog/sdk/?q=retry')
   })
 
   it('sends a release anchor to the page of its stream', () => {
