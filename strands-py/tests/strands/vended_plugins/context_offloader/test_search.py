@@ -178,6 +178,13 @@ class TestSearchContentTruncation:
         assert "> 3| needle xxxx" in result
         assert "…\n  4| ctx 3" in result
 
+    def test_clipped_match_survives_context_that_fills_the_budget(self):
+        """The clipped matched line stays visible when preceding context fills the budget (#5597)."""
+        text = "\n".join(["c" * 200] * 2 + ["needle " + "x" * 5_000])
+        result = _search_content(text, pattern="needle", context_lines=2, max_chars=500)
+        assert "> 3| needle xxx" in result
+        assert "output truncated, narrow your search" in result
+
     def test_match_beyond_budget_still_cuts_at_line_boundary(self):
         # Context lines alone exhaust the budget: no partial line is kept and the match is simply not shown.
         text = "\n".join(["c" * 300, "c" * 300, "needle", "c" * 300])
