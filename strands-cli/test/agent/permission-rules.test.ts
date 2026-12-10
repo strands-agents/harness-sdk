@@ -102,7 +102,10 @@ describe('permission rule decisions', () => {
   })
 
   it('does not let allow rules cover a command a deny rule cannot inspect', () => {
-    for (const command of ['$(echo rm) -rf x', 'echo "$(rm -rf x)"', '`echo rm` -rf x', '$CMD -rf x']) {
+    const commands = ['$(echo rm) -rf x', 'echo "$(rm -rf x)"']
+    // PowerShell does not substitute backticks and runs a variable's value only through `&`.
+    if (process.platform !== 'win32') commands.push('`echo rm` -rf x', '$CMD -rf x')
+    for (const command of commands) {
       expect(decide('shell', { command }, ['shell'], ['shell(rm *)']), command).toBeUndefined()
       expect(decide('shell', { command }, ['shell'])).toBe('allow')
       expect(decide('shell', { command }, [`shell(${command})`], ['shell(rm *)'])).toBe('allow')
