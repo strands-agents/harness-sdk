@@ -858,6 +858,31 @@ async def test_event_loop_cycle_creates_spans(
     mock_tracer.end_event_loop_cycle_span.assert_called_once()
 
 
+def test_model_span_receives_the_tool_specs_the_model_is_called_with_after_middleware(tool, tool_times_2):
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "Hello"}]}])
+    agent = Agent(model=model, tools=[tool, tool_times_2], callback_handler=None)
+
+    async def keep_one_tool(context, next_fn):
+        kept_specs = [spec for spec in context.tool_specs if spec["name"] == tool.tool_name]
+        async for event in next_fn(replace(context, tool_specs=kept_specs)):
+            yield event
+
+    agent.add_middleware(InvokeModelStage, keep_one_tool)
+    with (
+        patch.object(model, "stream", wraps=model.stream) as stream,
+        patch.object(
+            Tracer, "start_model_invoke_span", autospec=True, side_effect=Tracer.start_model_invoke_span
+        ) as start_span,
+    ):
+        agent("Hi")
+
+    tru_sent_specs = stream.call_args.args[1]
+    exp_sent_specs = [tool.tool_spec]
+    assert tru_sent_specs == exp_sent_specs
+    start_span.assert_called_once()
+    assert start_span.call_args.kwargs["tool_specs"] == tru_sent_specs
+
+
 @patch("strands.event_loop.event_loop.get_tracer")
 @pytest.mark.asyncio
 async def test_event_loop_tracing_with_model_error(

@@ -21,7 +21,7 @@ from ..types.content import ContentBlock, Message, Messages
 from ..types.interrupt import InterruptResponseContent
 from ..types.multiagent import MultiAgentInput
 from ..types.streaming import Metrics, StopReason, Usage
-from ..types.tools import ToolResult, ToolUse
+from ..types.tools import ToolResult, ToolSpec, ToolUse
 from ..types.traces import Attributes, AttributeValue
 from .config import _telemetry_disabled
 from .metrics import _total_prompt_tokens
@@ -102,6 +102,9 @@ class Tracer:
 
     Both attributes are controlled by including "gen_ai_latest_experimental", "gen_ai_tool_definitions",
     or "gen_ai_use_latest_invocation_tokens", respectively, in the OTEL_SEMCONV_STABILITY_OPT_IN environment variable.
+
+    Including "gen_ai_tool_definitions" records `gen_ai.tool.definitions` on the agent span (the agent's tools) and on
+    every model invocation (`chat`) span (the tools sent on that model call).
 
     Including "gen_ai_usage_on_model_spans_only" records `gen_ai.usage.*` only on model invocation (`chat`) spans
     and leaves it off the agent span, so each model call's tokens appear once in a trace. Use it with backends that
@@ -446,6 +449,7 @@ class Tracer:
         custom_trace_attributes: Mapping[str, AttributeValue] | None = None,
         system_prompt: str | None = None,
         system_prompt_content: list | None = None,
+        tool_specs: list[ToolSpec] | None = None,
         **kwargs: Any,
     ) -> Span:
         """Start a new span for a model invocation.
@@ -457,6 +461,8 @@ class Tracer:
             custom_trace_attributes: Optional mapping of custom trace attributes to include in the span.
             system_prompt: Optional system prompt string provided to the model.
             system_prompt_content: Optional list of system prompt content blocks.
+            tool_specs: Optional tool specs sent to the model for this invocation, recorded as
+                `gen_ai.tool.definitions` when the `gen_ai_tool_definitions` opt-in is set.
             **kwargs: Additional attributes to add to the span.
 
         Returns:
@@ -469,6 +475,13 @@ class Tracer:
 
         if model_id:
             attributes["gen_ai.request.model"] = model_id
+
+        if self._include_tool_definitions and tool_specs:
+            try:
+                attributes["gen_ai.tool.definitions"] = serialize(self._construct_chat_tool_definitions(tool_specs))
+            except Exception:
+                # A failure in telemetry should not crash the agent
+                logger.warning("failed to attach tool definitions to model invoke span", exc_info=True)
 
         # Add additional kwargs as attributes
         attributes.update({k: v for k, v in kwargs.items() if isinstance(v, (str, int, float, bool))})
@@ -936,6 +949,26 @@ class Tracer:
             }
             for name, spec in tools_config.items()
         ]
+
+    def _construct_chat_tool_definitions(self, tool_specs: list[ToolSpec]) -> list[dict[str, Any]]:
+        """Constructs the tool definitions of a model invocation from the tool specs sent to the model.
+
+        Each entry has the shape `{"type": "function", "name", "description", "parameters"}`, where `parameters` is
+        the JSON schema of the tool input (the content of `inputSchema["json"]`). A spec without an input schema has
+        no `parameters` key.
+        """
+        tool_definitions: list[dict[str, Any]] = []
+        for spec in tool_specs:
+            definition: dict[str, Any] = {
+                "type": "function",
+                "name": spec.get("name"),
+                "description": spec.get("description"),
+            }
+            input_schema = spec.get("inputSchema")
+            if input_schema is not None:
+                definition["parameters"] = input_schema.get("json", input_schema)
+            tool_definitions.append(definition)
+        return tool_definitions
 
     def start_multiagent_span(
         self,
