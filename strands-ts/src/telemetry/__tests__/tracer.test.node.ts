@@ -643,7 +643,7 @@ describe('Tracer', () => {
     it('records error on model invocation failure', () => {
       const tracer = new Tracer()
       const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
-      const error = new Error('model timeout')
+      const error = new RangeError('model timeout')
 
       tracer.endModelInvokeSpan(span, { error })
 
@@ -651,6 +651,25 @@ describe('Tracer', () => {
         status: { code: SpanStatusCode.ERROR, message: 'model timeout' },
       })
       expect(mockSpan.calls.recordException).toContainEqual({ exception: error, time: undefined })
+      expect(mockSpan.getAttributeValue('error.type')).toBe('RangeError')
+    })
+
+    it('sets finish reasons from the stop reason', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+      tracer.endModelInvokeSpan(span, { stopReason: 'toolUse' })
+
+      expect(mockSpan.getAttributeValue('gen_ai.response.finish_reasons')).toStrictEqual(['toolUse'])
+    })
+
+    it('omits finish reasons when there is no stop reason', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+      tracer.endModelInvokeSpan(span, {})
+
+      expect(mockSpan.getAttributeValue('gen_ai.response.finish_reasons')).toBeUndefined()
     })
 
     it('handles null span gracefully', () => {
