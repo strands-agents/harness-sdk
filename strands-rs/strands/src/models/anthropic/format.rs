@@ -10,7 +10,7 @@ use crate::logging::warn_once;
 use crate::models::model_info::{DeferredToolLoading, ModelInfo, PromptCaching};
 use crate::models::thinking_binding::{THINKING_BINDING_BETA, thinking_with_drop_block};
 use crate::models::tool_references::{has_tool_references, with_tool_reference_text};
-use crate::models::{CacheSectionSetting, CacheStrategy, ResolvedCacheSection, resolve_cache_section};
+use crate::models::{CacheSection, CacheStrategy, ResolvedCacheSection, resolve_cache_section_of};
 use crate::tools::LOAD_TOOLS_TOOL_NAME;
 use crate::types::media::base64_bytes;
 use crate::types::{
@@ -171,14 +171,14 @@ impl Formatter<'_> {
         )))
     }
 
-    /// Resolves a cache section, disabled when `cache_config` is unset.
-    fn cache_section(&self, section: Option<&CacheSectionSetting>) -> ResolvedCacheSection {
+    /// Resolves a cache section against the whole `cache_config`, disabled when it is unset.
+    fn cache_section(&self, section: CacheSection) -> Result<ResolvedCacheSection> {
         let disabled = ResolvedCacheSection {
             enabled: false,
             ttl: None,
         };
         let Some(cache_config) = &self.config.cache_config else {
-            return disabled;
+            return Ok(disabled);
         };
         let strategy = cache_config.strategy.unwrap_or_default();
         if strategy == CacheStrategy::Auto
@@ -188,36 +188,9 @@ impl Formatter<'_> {
                 "model_id=<{}> | cacheConfig is enabled but the model info says this model does not support prompt caching, ignoring",
                 self.model_id()
             ));
-            return disabled;
+            return Ok(disabled);
         }
-        resolve_cache_section(section, &[cache_config.ttl.as_deref()])
-    }
-
-    fn tools_cache(&self) -> ResolvedCacheSection {
-        self.cache_section(
-            self.config
-                .cache_config
-                .as_ref()
-                .and_then(|config| config.tools_ttl.as_ref()),
-        )
-    }
-
-    fn messages_cache(&self) -> ResolvedCacheSection {
-        self.cache_section(
-            self.config
-                .cache_config
-                .as_ref()
-                .and_then(|config| config.messages_ttl.as_ref()),
-        )
-    }
-
-    fn system_cache(&self) -> ResolvedCacheSection {
-        self.cache_section(
-            self.config
-                .cache_config
-                .as_ref()
-                .and_then(|config| config.system_prompt_ttl.as_ref()),
-        )
+        resolve_cache_section_of(cache_config, section)
     }
 
     /// The request body.
@@ -250,14 +223,13 @@ impl Formatter<'_> {
         );
         request.insert("stream".to_owned(), true.into());
 
-        if let Some(system) = options
-            .system_prompt
-            .and_then(|prompt| self.format_system_prompt(prompt))
+        if let Some(prompt) = options.system_prompt
+            && let Some(system) = self.format_system_prompt(prompt)?
         {
             request.insert("system".to_owned(), system);
         }
 
-        let tools = self.format_tools(options);
+        let tools = self.format_tools(options)?;
         if let (false, Some(choice)) = (tools.is_empty(), options.tool_choice) {
             request.insert("tool_choice".to_owned(), format_tool_choice(choice));
         }
@@ -311,7 +283,7 @@ impl Formatter<'_> {
 
     /// The function tools, then the server tools unless a tool is forced, with a cache point on the
     /// last tool that isn't deferred.
-    fn format_tools(&self, options: &FormatOptions<'_>) -> Vec<JsonValue> {
+    fn format_tools(&self, options: &FormatOptions<'_>) -> Result<Vec<JsonValue>> {
         let mut tools = format_function_tools(options.tool_specs, self.deferred_tools(options));
         let server_tools: Vec<&JsonObject> = self
             .config
@@ -346,7 +318,7 @@ impl Formatter<'_> {
         }
         // A cache_control on the last tool caches all of them, so one cache point suffices. Deferred tools are left
         // out of the cached prefix and the API rejects cache_control on them.
-        let cache = self.tools_cache();
+        let cache = self.cache_section(CacheSection::Tools)?;
         let last = tools
             .iter_mut()
             .rev()
@@ -354,19 +326,19 @@ impl Formatter<'_> {
         if let (true, Some(JsonValue::Object(last))) = (cache.enabled, last) {
             last.insert("cache_control".to_owned(), cache_control(cache.ttl.as_deref()));
         }
-        tools
+        Ok(tools)
     }
 
     /// Formats the system prompt, adding a cache point at its end when caching is on; `None` when
     /// nothing remains.
-    fn format_system_prompt(&self, system_prompt: &SystemPrompt) -> Option<JsonValue> {
-        let cache = self.system_cache();
+    fn format_system_prompt(&self, system_prompt: &SystemPrompt) -> Result<Option<JsonValue>> {
+        let cache = self.cache_section(CacheSection::SystemPrompt)?;
         let blocks = match system_prompt {
-            SystemPrompt::Text(text) if !cache.enabled => return Some(JsonValue::String(text.clone())),
+            SystemPrompt::Text(text) if !cache.enabled => return Ok(Some(JsonValue::String(text.clone()))),
             SystemPrompt::Text(text) => {
                 let mut block = text_block(text.clone());
                 set_cache_control(&mut block, cache.ttl.as_deref());
-                return Some(JsonValue::Array(vec![block]));
+                return Ok(Some(JsonValue::Array(vec![block])));
             }
             SystemPrompt::Blocks(blocks) => blocks,
         };
@@ -405,11 +377,11 @@ impl Formatter<'_> {
         {
             set_cache_control(last, cache.ttl.as_deref());
         }
-        (!formatted.is_empty()).then_some(JsonValue::Array(formatted))
+        Ok((!formatted.is_empty()).then_some(JsonValue::Array(formatted)))
     }
 
     fn format_messages(&self, messages: &[Message], dynamic_trailing_blocks: usize) -> Result<Vec<JsonValue>> {
-        let cache = self.messages_cache();
+        let cache = self.cache_section(CacheSection::Messages)?;
         // The cache point goes on the last user message with content, not counting cache points.
         let target = cache
             .enabled
