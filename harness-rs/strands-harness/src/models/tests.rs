@@ -515,6 +515,18 @@ mod resolve_model {
     }
 
     #[test]
+    fn keeps_none_and_minimal_for_default_openai_models() {
+        assert_eq!(
+            plan("openai/gpt-5.6-sol", Effort::Off).params,
+            Some(json!({ "reasoning": { "effort": "none" } }))
+        );
+        assert_eq!(
+            plan("openai/gpt-5.6-sol", Effort::Minimal).params,
+            Some(json!({ "reasoning": { "effort": "minimal" } }))
+        );
+    }
+
+    #[test]
     fn maps_anthropic_to_thinking_and_max_tokens() {
         let resolved = plan("anthropic/claude-opus-4-8", Effort::Auto);
         assert_eq!(resolved.model_id, "claude-opus-4-8");
