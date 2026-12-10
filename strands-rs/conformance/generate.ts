@@ -1155,6 +1155,7 @@ function vendedToolCases(): Case[] {
   const tools: [string, { toolSpec: unknown }][] = [
     ['shell', vendedTools.makeShell()],
     ['shell_default_timeout_300', vendedTools.makeShell({ defaultTimeout: 300 })],
+    ['shell_result_keys_stdout_stderr', vendedTools.makeShell({ resultKeys: 'stdoutStderr' })],
     ['read', vendedTools.read],
     ['read_media_off', vendedTools.makeRead({ media: false })],
     ['write', vendedTools.write],

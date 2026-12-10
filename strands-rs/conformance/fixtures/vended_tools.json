@@ -10,6 +10,10 @@
       "json": "{\"name\":\"shell\",\"description\":\"Executes shell commands and returns output (stdout), error (stderr), and exit_code (non-zero means the command failed). Each call runs in a fresh shell; state such as variables and the working directory does not persist across calls.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"The shell command to execute.\"},\"timeout\":{\"default\":300,\"description\":\"Optional per-execution timeout in seconds.\",\"type\":\"number\",\"exclusiveMinimum\":0}},\"required\":[\"command\"],\"additionalProperties\":false}}"
     },
     {
+      "name": "shell_result_keys_stdout_stderr",
+      "json": "{\"name\":\"shell\",\"description\":\"Executes shell commands and returns stdout, stderr, and exit_code (non-zero means the command failed). Each call runs in a fresh shell; state such as variables and the working directory does not persist across calls.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"command\":{\"type\":\"string\",\"description\":\"The shell command to execute.\"},\"timeout\":{\"default\":120,\"description\":\"Optional per-execution timeout in seconds.\",\"type\":\"number\",\"exclusiveMinimum\":0}},\"required\":[\"command\"],\"additionalProperties\":false}}"
+    },
+    {
       "name": "read",
       "json": "{\"name\":\"read\",\"description\":\"Read a file. Text returns `cat -n` style numbered lines so you can cite `path:line`. Files must use absolute paths. Images (png/jpg/jpeg/gif/webp) and binary documents (pdf/doc/docx/xls/xlsx) return media you can view directly.\",\"inputSchema\":{\"type\":\"object\",\"properties\":{\"path\":{\"type\":\"string\",\"description\":\"Absolute path to the file.\"},\"offset\":{\"description\":\"1-indexed line to start from. Defaults to the first line. Text files only.\",\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991},\"limit\":{\"description\":\"Maximum number of lines to return. Defaults to 2000. Text files only.\",\"type\":\"integer\",\"minimum\":1,\"maximum\":9007199254740991}},\"required\":[\"path\"],\"additionalProperties\":false}}"
     },
