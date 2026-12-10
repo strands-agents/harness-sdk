@@ -8,7 +8,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react'
-import { Box, type DOMElement, useStdin, useStdout } from 'ink'
+import { Box, type DOMElement, useStdin, useStdout } from '#ink'
 import { useTerminalInput } from './input.js'
 import { type FrogTheme } from './chat/controller.js'
 import {

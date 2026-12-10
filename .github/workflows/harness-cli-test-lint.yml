@@ -101,7 +101,7 @@ jobs:
 
       - name: Test CLI startup on Node 22.15
         if: runner.os == 'Linux'
-        run: npm exec --yes --package=node@22.15.0 -- node node_modules/vitest/vitest.mjs run test/cli/run.test.ts -t 'TUI startup'
+        run: npm exec --yes --package=node@22.15.0 -- node node_modules/vitest/vitest.mjs run test/cli/tui-startup.test.ts
 
       - name: Prepare the pinned strands-agents-evals for the evals agent tests
         if: ${{ !matrix.shard }}

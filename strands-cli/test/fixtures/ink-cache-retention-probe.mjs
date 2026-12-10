@@ -1,7 +1,7 @@
 import assert from 'node:assert/strict'
 import process from 'node:process'
 
-const build = new URL('.', import.meta.resolve('ink'))
+const build = new URL('.', import.meta.resolve('#ink'))
 const { default: measure } = await import(new URL('measure-text.js', build))
 const { default: wrap } = await import(new URL('wrap-text.js', build))
 assert.equal(typeof globalThis.gc, 'function', 'Run with --expose-gc')

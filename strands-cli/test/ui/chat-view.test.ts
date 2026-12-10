@@ -1,6 +1,6 @@
 import chalk from 'chalk'
 import { createElement, type ReactElement } from 'react'
-import { Box, Text, renderToString } from 'ink'
+import { Box, Text, renderToString } from '#ink'
 import stringWidth from 'string-width'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 import { snapshot } from '../fixtures/chat-snapshot.js'

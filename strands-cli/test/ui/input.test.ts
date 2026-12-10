@@ -1,4 +1,4 @@
-import { Box, Text } from 'ink'
+import { Box, Text } from '#ink'
 import { createElement, useState, type ReactElement } from 'react'
 import { describe, expect, it } from 'vitest'
 

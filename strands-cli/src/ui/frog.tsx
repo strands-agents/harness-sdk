@@ -1,5 +1,5 @@
 import { useEffect, useState, type ReactElement, useSyncExternalStore } from 'react'
-import { Box } from 'ink'
+import { Box } from '#ink'
 import { type FrogTheme } from './chat/types.js'
 import { renderFrogAnimationRuns, type FrogAnimationVariant, renderVoiceFrogRuns } from './frog-renderer.js'
 import { Text, useTheme } from './theme.js'

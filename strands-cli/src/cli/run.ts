@@ -259,7 +259,7 @@ async function runInteractive(
     const nodeEnvironment = process.env.NODE_ENV
     try {
       process.env.NODE_ENV = 'production'
-      await Promise.all([import('ink'), import('react/jsx-runtime')])
+      await Promise.all([import('#ink'), import('react/jsx-runtime')])
     } finally {
       if (nodeEnvironment === undefined) {
         delete process.env.NODE_ENV

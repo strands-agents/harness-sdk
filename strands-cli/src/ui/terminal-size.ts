@@ -1,5 +1,5 @@
 import { useMemo, useSyncExternalStore } from 'react'
-import { useStdout } from 'ink'
+import { useStdout } from '#ink'
 
 export function useTerminalSize(): { columns: number; rows: number } {
   const { stdout } = useStdout()
@@ -21,6 +21,5 @@ export function useTerminalSize(): { columns: number; rows: number } {
       },
     }
   }, [stdout])
-  // External-store updates commit synchronously before Ink paints the resized viewport.
   return useSyncExternalStore(store.subscribe, store.getSnapshot, store.getSnapshot)
 }

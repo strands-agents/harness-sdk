@@ -8,7 +8,7 @@ import {
   type ReactElement,
   type ReactNode,
 } from 'react'
-import { useStdout } from 'ink'
+import { useStdout } from '#ink'
 
 const FadeContext = createContext<{ background: string; progress: number } | undefined>(undefined)
 const FADE_DURATION_MS = 400

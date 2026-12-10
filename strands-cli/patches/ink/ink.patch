@@ -62,3 +62,54 @@
  export default App;
 -//# sourceMappingURL=App.js.map
 \ No newline at end of file
+--- a/build/output.js
++++ b/build/output.js
+@@ -74,6 +74,16 @@
+     applyWriteOperation(output, operation, clip) {
+         const { text, transformers } = operation;
+         let { x, y } = operation;
++        let lineCount = 1;
++        for (let index = text.indexOf('\n'); index !== -1; index = text.indexOf('\n', index + 1)) {
++            lineCount++;
++        }
++        if (y + lineCount <= 0 || y >= output.length ||
++            (clip && (isClipEmpty(clip) ||
++                (typeof clip.y1 === 'number' && typeof clip.y2 === 'number' &&
++                    (y + lineCount <= clip.y1 || y >= clip.y2))))) {
++            return;
++        }
+         // Preserve styles across explicit newlines before clipping individual rows.
+         const characterLines = [[]];
+         for (const character of this.caches.getStyledChars(text)) {
+--- a/build/ink.js
++++ b/build/ink.js
+@@ -132,7 +132,21 @@
+     Whether this instance is using concurrent rendering mode.
+     */
+     isConcurrent;
++    resizePending = false;
+     resized = () => {
++        if (this.resizePending || this.isUnmounted || this.isUnmounting) return;
++        this.resizePending = true;
++        this.throttledOnRender?.cancel?.();
++        this.throttledLog?.cancel?.();
++        // Let size subscribers commit before drawing the new viewport.
++        queueMicrotask(() => {
++            if (this.isUnmounted || this.isUnmounting) return;
++            reconciler.flushSyncWork();
++            this.resizePending = false;
++            if (!this.isUnmounted && !this.isUnmounting) this.resizedNow();
++        });
++    };
++    resizedNow = () => {
+         const { columns: currentWidth, rows: currentHeight } = getWindowSize(this.options.stdout);
+         // We clear the screen when decreasing terminal width to prevent duplicate overlapping re-renders. Decreasing the height with a cursor shown also drops the frame rows below the cursor, so erase what is left and render the frame again.
+         if (currentWidth < this.lastTerminalWidth ||
+@@ -208,6 +222,7 @@
+         this.hasRenderedStaticOutput = false;
+     };
+     onRender = () => {
++        if (this.resizePending && !this.isUnmounting) return;
+         this.hasPendingThrottledRender = false;
+         if (this.isUnmounted) {
+             return;

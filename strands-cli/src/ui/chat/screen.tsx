@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type ReactElement,
 } from 'react'
-import { renderToString, useApp, usePaste, useStdout, type DOMElement, type Key } from 'ink'
+import { renderToString, useApp, usePaste, useStdout, type DOMElement, type Key } from '#ink'
 import { useTerminalInput } from '../input.js'
 
 import type {
@@ -286,11 +286,14 @@ export function ChatApp({
   const installableUpdate = developmentCheckout ? undefined : availableUpdate
   const settingsUpdateStatus: SettingsUpdateStatus =
     updateStatus ?? (developmentCheckout ? 'development' : installableUpdate ? 'available' : 'checking')
-  const setEditor = useCallback((next: EditorState): void => {
-    editorRef.current = next
-    setEditorState(next)
-    void waitUntilRenderFlush()
-  }, [waitUntilRenderFlush])
+  const setEditor = useCallback(
+    (next: EditorState): void => {
+      editorRef.current = next
+      setEditorState(next)
+      void waitUntilRenderFlush()
+    },
+    [waitUntilRenderFlush]
+  )
   const setAttachments = useCallback((next: readonly ChatAttachment[]): void => {
     attachmentsRef.current = next
     setAttachmentState(next)

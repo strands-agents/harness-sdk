@@ -1,29 +1,18 @@
 # Ink 8 patch for Strands
 
-The CLI pins the official `ink@8.0.0` npm release. In a source checkout, `npm install` / `npm ci`
-and `npm run build` apply this patch to the installed dependency using Git. The published CLI bundles the result and React,
-so consumers receive finished JavaScript, including when installed with `--ignore-scripts`.
-The published CLI performs no Ink patching at installation or startup. Ink's MIT license and attribution remain unchanged.
+The CLI builds its private `#ink` import from the pinned upstream Ink dev dependency and ships that renderer under
+`dist/ink` with its MIT license. npm and Yarn resolve the same files, including with install scripts disabled.
+React and Ink's runtime dependencies install normally, so consumers can pick up compatible dependency updates.
 
-The CLI explicitly marks `tsx`'s `fsevents` dependency as optional because npm otherwise treats its failed native
-installation as fatal alongside bundled dependencies on macOS.
+The CLI maintainers own the pinned Ink copy. When updating it, check upstream releases and advisories, update the CLI's
+dependency ranges to match Ink's, and remove each patch when its fix ships upstream. The build checks those ranges and
+applies the patch to a fresh copy of Ink. Source builds require Git.
 
-Two changes are maintained here:
+- Text measurement and wrapping each cache up to 1,000 entries and 1,048,576 UTF-16 code units of keys and string
+  values. The cache copies short excerpts so they can release the original transcript.
+- Complete SGR mouse reports reach the CLI's terminal input handler. Ink handles chunking and bracketed paste.
+- Text writes outside the viewport or vertical clip are skipped before ANSI parsing. This backports the visibility check
+  from [Ink #1043](https://github.com/vadimdemedes/ink/pull/1043).
+- Resize events share a deferred render so size subscribers can commit their new dimensions before Ink writes a frame.
 
-- `text-cache.js` preserves the CLI's cache limits: 1,000 entries and
-  1,048,576 UTF-16 code units of keys and string values **per cache**. Oversized entries are not retained.
-  A cache is cleared when its next entry would exceed either limit.
-  Retained strings are copied so a small excerpt cannot keep a large original transcript alive.
-  This bounds cached text, not the process heap. Upstream's entry-count limit alone retains large streaming revisions.
-- `ink.patch` lets complete SGR mouse reports reach `useInput`, preserving the CLI's mouse interaction.
-  Ink's parser still owns chunking, bracketed paste, and input suspension. Other unknown control sequences
-  remain ignored. The CLI's input wrapper filters mouse reports out of text fields.
-
-After editing the patch or upgrading Ink, run `npm ci` to start from a fresh dependency.
-The patch script checks Ink's version and fails if the patch no longer applies.
-Repeated builds leave an already-applied patch in place and refresh the cache files.
-
-Upstream release: https://github.com/vadimdemedes/ink/releases/tag/v8.0.0
-
-Remove this patch once upstream supports both a text-size cache bound and mouse input.
-Upgrading to an unmodified Ink release before then loses those protections/features.
+Run `npm run build`, `npm run test:tui-integration`, and `npm run test:package-install` after updating the patch.

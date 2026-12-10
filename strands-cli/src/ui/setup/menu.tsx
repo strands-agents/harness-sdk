@@ -1,5 +1,5 @@
 import { type ReactElement, useEffect, useRef, useState } from 'react'
-import { type DOMElement, useStdout } from 'ink'
+import { type DOMElement, useStdout } from '#ink'
 import { Box, Text, useTheme } from '../theme.js'
 import { FadeIn } from '../animation.js'
 import { OPENING_CHOICES } from './steps.js'

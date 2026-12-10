@@ -1,5 +1,5 @@
 import { type ReactElement, type ReactNode } from 'react'
-import { type DOMElement } from 'ink'
+import { type DOMElement } from '#ink'
 import stringWidth from 'string-width'
 import { type CommandAssistance, type LocalCommandSpec } from './commands.js'
 import { trailingWindowStart } from '../interaction.js'

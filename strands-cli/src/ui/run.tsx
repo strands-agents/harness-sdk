@@ -1,5 +1,5 @@
 import { createElement, type ComponentProps, type ReactElement } from 'react'
-import { render, type Instance } from 'ink'
+import { render, type Instance } from '#ink'
 import { useTerminalInput } from './input.js'
 
 import { ChatRoot, type ChatLaunch, type ProviderSetup, type SetupBridge, type McpTrustRequest } from './app.js'

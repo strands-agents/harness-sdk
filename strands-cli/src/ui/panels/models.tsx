@@ -1,5 +1,5 @@
 import { type ReactElement } from 'react'
-import { type DOMElement } from 'ink'
+import { type DOMElement } from '#ink'
 import { type ChatModelPanel, type ChatPanelRow, type ChatPanelSlider } from '../chat/controller.js'
 import {
   awsProfileItems,

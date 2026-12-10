@@ -1,5 +1,5 @@
 import { createElement } from 'react'
-import { measureElement, type DOMElement } from 'ink'
+import { measureElement, type DOMElement } from '#ink'
 import stringWidth from 'string-width'
 import { describe, expect, it } from 'vitest'
 import { render, captureFrame, ttyInput, ttyOutput } from '../fixtures/terminal.js'

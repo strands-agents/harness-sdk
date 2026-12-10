@@ -1,5 +1,5 @@
 import { type ReactElement, type ReactNode } from 'react'
-import { type DOMElement } from 'ink'
+import { type DOMElement } from '#ink'
 import { type ChatPanel, type ChatPanelRow, type ChatPanelFilter } from '../chat/controller.js'
 import { Cursor } from '../text-input.js'
 import { Box, Text, useTheme } from '../theme.js'

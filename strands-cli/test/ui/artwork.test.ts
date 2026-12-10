@@ -1,5 +1,5 @@
 import { createElement } from 'react'
-import { renderToString } from 'ink'
+import { renderToString } from '#ink'
 import { describe, expect, it, vi } from 'vitest'
 import { render, ttyInput, ttyOutput } from '../fixtures/terminal.js'
 import { commandAssistance } from '../../src/ui/chat/commands.js'

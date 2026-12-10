@@ -1,5 +1,5 @@
 import { createElement } from 'react'
-import { renderToString } from 'ink'
+import { renderToString } from '#ink'
 import chalk from 'chalk'
 import stringWidth from 'string-width'
 import { describe, expect, it, vi } from 'vitest'

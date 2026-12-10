@@ -76,11 +76,18 @@ try {
       throw new Error('installed strands binary did not print its help text')
     }
     const root = dirname(dirname(bin))
-    const inkEntry = createRequire(join(root, 'package.json')).resolve('ink')
-    assert.equal(
-      await readFile(new URL('text-cache.js', pathToFileURL(inkEntry)), 'utf8'),
-      await readFile(join(packageRoot, 'patches/ink/text-cache.js'), 'utf8')
-    )
+    const inkEntry = createRequire(join(root, 'package.json')).resolve('#ink')
+    assert.equal(await realpath(inkEntry), await realpath(join(root, 'dist/ink/build/index.js')))
+    const patch = await readFile(join(packageRoot, 'patches/ink/ink.patch'), 'utf8')
+    for (const file of [
+      'build/text-cache.js',
+      ...Array.from(patch.matchAll(/^\+\+\+ b\/(.+)$/gm), (match) => match[1]),
+    ]) {
+      assert.deepEqual(
+        await readFile(join(root, 'dist/ink', file)),
+        await readFile(join(packageRoot, 'dist/ink', file))
+      )
+    }
   }
 
   const installedRoot = join(installRoot, 'node_modules', '@strands-agents', 'cli')

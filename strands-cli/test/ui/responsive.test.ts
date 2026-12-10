@@ -1,5 +1,5 @@
 import { createElement, type ReactElement } from 'react'
-import type { Instance } from 'ink'
+import type { Instance } from '#ink'
 import stringWidth from 'string-width'
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
