@@ -1042,7 +1042,8 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
-   * Acquires the invocation lock. Throws if an invocation is already in progress.
+   * Acquires the invocation lock. Throws if an invocation or a recorded direct tool call
+   * is already in progress.
    * Callers must release via try/finally with `this._isInvoking = false`.
    */
   private acquireLock(): void {
@@ -1054,6 +1055,12 @@ export class Agent implements LocalAgent, InvokableAgent {
     this._isInvoking = true
   }
 
+  /**
+   * Reserves the message history for a recorded direct tool call. Throws if an invocation
+   * or another recorded direct tool call is already in progress.
+   *
+   * @returns Function that releases the reservation; callers must call it in a finally
+   */
   private _acquireDirectToolCallLock(): () => void {
     if (this.isInvoking || this._isRecordingDirectToolCall) {
       throw new ConcurrentInvocationError(
@@ -1163,6 +1170,9 @@ export class Agent implements LocalAgent, InvokableAgent {
 
   /**
    * Whether the agent is currently processing an invocation.
+   *
+   * Stays `false` during a recorded direct tool call (`agent.tool`), although `invoke()`
+   * and `stream()` throw {@link ConcurrentInvocationError} until that call finishes.
    */
   get isInvoking(): boolean {
     return this._isInvoking
