@@ -725,7 +725,7 @@ class OpenAIResponsesModel(Model):
             and cache_config is not None
             and cache_config.messages_ttl is not False
             # A native input override stays under the caller's control.
-            and "input" not in cast(dict[str, Any], self.config.get("params", {}))
+            and "input" not in cast(dict[str, Any], self.config.get("params") or {})
         )
         stateful = self.stateful
         # A stored conversation already has its reasoning, so only a stateless request replays it.
@@ -745,7 +745,7 @@ class OpenAIResponsesModel(Model):
             "model": self.config["model_id"],
             "input": input_items,
             "stream": True,
-            **cast(dict[str, Any], self.config.get("params", {})),
+            **cast(dict[str, Any], self.config.get("params") or {}),
             "store": stateful,
         }
 
@@ -806,7 +806,7 @@ class OpenAIResponsesModel(Model):
         """
         if (
             self.stateful
-            or "input" in cast(dict[str, Any], self.config.get("params", {}))
+            or "input" in cast(dict[str, Any], self.config.get("params") or {})
             or lookup_system_prompt_placement(request["model"]) != "message"
         ):
             return {"instructions": system_prompt}

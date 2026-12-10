@@ -1653,6 +1653,23 @@ async def test_stream_async_passes_invocation_state(agent, mock_model, mock_even
 
 
 @pytest.mark.asyncio
+async def test_stream_async_keeps_text_when_invocation_state_uses_event_keys(alist):
+    """Text events carry the model's text when invocation_state has a key the event also uses.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/6951.
+    """
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "hello"}]}])
+    agent = Agent(model=model, callback_handler=None)
+
+    stream = agent.stream_async("test message", invocation_state={"data": "state data", "tenant": "acme"})
+    text_events = [event for event in await alist(stream) if "delta" in event]
+
+    tru_events = [{key: event[key] for key in ("data", "delta", "tenant")} for event in text_events]
+    exp_events = [{"data": "hello", "delta": {"text": "hello"}, "tenant": "acme"}]
+    assert tru_events == exp_events
+
+
+@pytest.mark.asyncio
 async def test_stream_async_raises_exceptions(mock_event_loop_cycle):
     mock_event_loop_cycle.side_effect = ValueError("Test exception")
 
