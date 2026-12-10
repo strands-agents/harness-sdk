@@ -1018,6 +1018,7 @@ async fn is_invoking_is_readable_from_a_cloned_cancel_handle_while_the_agent_str
     }
     drop(stream);
 
+    assert!(!seen_while_streaming.is_empty());
     assert!(seen_while_streaming.iter().all(|invoking| *invoking));
     assert!(!handle.is_invoking());
 }
