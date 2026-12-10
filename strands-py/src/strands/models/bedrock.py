@@ -54,6 +54,7 @@ from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelCapabilities, ModelInfo
 from ._native_output import (
     StructuredOutputMechanism,
+    find_unsupported_native_output_feature,
     handle_rejected_mechanism,
     structured_output_mechanisms,
     to_native_output_schema,
@@ -435,7 +436,6 @@ class BedrockModel(Model):
     """
 
     _supports_structured_output = True
-    _native_output_allows_tool_calls = True
 
     class BedrockConfig(BaseModelConfig, total=False):
         """Configuration options for Bedrock models.
@@ -1476,6 +1476,20 @@ class BedrockModel(Model):
                     raise
         return self._converse(
             converse_method, self._structured_output_request(request, mechanisms[-1], structured_output_model)
+        )
+
+    def _asks_native_output_from_start(self, output_model: type[BaseModel]) -> bool:
+        """Whether this call sends native structured output for an output model from the first model call.
+
+        Converse keeps tool calls available under native output. This call sends it when the model info marks the model
+        as supporting it, the installed botocore accepts it, the model has not rejected it for ``output_model`` in this
+        process, and native output can represent the schema; the same conditions _converse_structured_output applies.
+        """
+        return (
+            self.model_info.capabilities.native_structured_output is True
+            and "native" not in unsupported_mechanisms("bedrock", self.config["model_id"], output_model)
+            and self._client_supports_native_output()
+            and find_unsupported_native_output_feature(output_model.model_json_schema()) is None
         )
 
     def _client_supports_native_output(self) -> bool:

@@ -247,9 +247,20 @@ class Model(abc.ABC):
     # structured_output_model and the full tool list, instead of only the forced tool.
     _supports_structured_output: bool = False
 
-    # A provider that sets this keeps tool calls available under native structured output, so the agent asks for
-    # native output from the first model call on a model the model info marks as supporting it.
-    _native_output_allows_tool_calls: bool = False
+    def _asks_native_output_from_start(self, output_model: type[BaseModel]) -> bool:
+        """Whether this call sends native structured output for an output model from the first model call.
+
+        A provider returns True only when its native output keeps tool calls available and it will send native output
+        for ``output_model`` on this call. The agent then passes the output model from the first model call, and
+        accepts a reply that ends in JSON text as the result.
+
+        Args:
+            output_model: The output model the call must produce.
+
+        Returns:
+            False unless the provider overrides it.
+        """
+        return False
 
     @property
     def stateful(self) -> bool:

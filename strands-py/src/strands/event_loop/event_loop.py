@@ -31,7 +31,6 @@ from ..hooks import AfterModelCallEvent, AfterToolsEvent, BeforeModelCallEvent, 
 from ..interrupt import InterruptException, PendingToolExecution
 from ..middleware.stages import InvokeModelContext, InvokeModelStage
 from ..models._model_proxy import ModelProxy, _count_request_tokens
-from ..models._native_output import find_unsupported_native_output_feature
 from ..telemetry.metrics import Trace, _total_prompt_tokens
 from ..telemetry.tracer import Tracer, get_tracer
 from ..tools._tool_helpers import generate_missing_tool_result_content
@@ -422,7 +421,7 @@ async def _end_structured_output_turn(
     structured_output = (
         _structured_output_from_forced_text(structured_output_context, message, invocation_context)
         if structured_output_context.force_attempted
-        else _structured_output_from_native_text(agent.model, structured_output_context, message)
+        else _structured_output_from_native_text(structured_output_context, message)
     )
     if structured_output is not None:
         yield StructuredOutputEvent(structured_output=structured_output)
@@ -461,29 +460,29 @@ async def _end_structured_output_turn(
         yield typed_event
 
 
-def _native_output_from_start(model: "Model", structured_output_model: "type[BaseModel] | None") -> bool:
-    """Whether the first attempt asks for native structured output instead of offering the structured output tool.
+def _asks_native_output_from_start(model: "Model", structured_output_context: StructuredOutputContext) -> bool:
+    """Whether this cycle's model call asks for native structured output instead of offering the structured output tool.
 
-    Only on a provider whose native output keeps tool calls available, for a model the model info marks as
-    supporting native output, and with an output model native output can represent.
+    Only before the forced retry, and only when the provider will send native output for the output model on this
+    call.
     """
+    output_model = structured_output_context.structured_output_model
     return (
-        structured_output_model is not None
-        and getattr(model, "_native_output_allows_tool_calls", False) is True
-        and model.model_info.capabilities.native_structured_output is True
-        and find_unsupported_native_output_feature(structured_output_model.model_json_schema()) is None
+        output_model is not None
+        and not structured_output_context.forced_mode
+        and model._asks_native_output_from_start(output_model) is True
     )
 
 
 def _structured_output_from_native_text(
-    model: "Model", structured_output_context: StructuredOutputContext, message: Message
+    structured_output_context: StructuredOutputContext, message: Message
 ) -> "BaseModel | None":
     """Validate the text that ended a first attempt sent with native structured output.
 
     Returns ``None`` when the attempt did not ask for native output or the text does not validate; the forced
     retry then runs as it would without native output, and the failure is not counted as an attempt.
     """
-    if not _native_output_from_start(model, structured_output_context.structured_output_model):
+    if not structured_output_context.native_output_requested:
         return None
     try:
         return structured_output_context.result_from_text(message)
@@ -777,6 +776,9 @@ async def _handle_model_execution(
             system_prompt_value = (
                 agent._system_prompt_content if agent._system_prompt_content is not None else agent.system_prompt
             )
+            structured_output_context.native_output_requested = _asks_native_output_from_start(
+                agent.model, structured_output_context
+            )
             middleware_context = InvokeModelContext(
                 agent=agent,
                 messages=copy.deepcopy(agent.messages),
@@ -788,8 +790,7 @@ async def _handle_model_execution(
                 projected_input_tokens=projected_input_tokens,
                 structured_output_model=(
                     structured_output_context.structured_output_model
-                    if structured_output_context.forced_mode
-                    or _native_output_from_start(agent.model, structured_output_context.structured_output_model)
+                    if structured_output_context.forced_mode or structured_output_context.native_output_requested
                     else None
                 ),
                 invocation_context=invocation_context,
