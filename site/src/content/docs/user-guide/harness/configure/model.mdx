@@ -210,7 +210,9 @@ a typo surfaces immediately rather than as a request error later.
 A level a provider does not accept fails at construction rather than mid-request. Some
 providers accept finer levels (for example `minimal` or `xhigh`). Strands harness
 validates against the resolved provider and model, so use the levels the provider
-documents for your model.
+documents for your model. A model that takes no reasoning level, such as
+`openai/gpt-4o`, gets no reasoning setting on `auto` and `off`, and an explicit
+level fails at construction.
 
 Reasoning does not apply to a pre-built `Model` instance: configure reasoning on the
 instance itself when you pass one.
