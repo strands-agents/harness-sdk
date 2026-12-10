@@ -33,11 +33,6 @@ def model(gemini_client, model_id):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def tool_spec():
     return {
         "description": "description",

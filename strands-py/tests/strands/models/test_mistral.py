@@ -44,11 +44,6 @@ def model(model_id, max_tokens):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def tool_use_messages():
     return [
         {
