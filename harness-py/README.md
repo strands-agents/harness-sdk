@@ -225,10 +225,12 @@ create_harness(builtin_tools=["shell", "read", "write", "edit"])   # no subagent
 The tool's model-facing parameters are derived from configuration. For a fully configured tool
 (custom roles, model tiers, fixed prompts), build one with `make_subagent` and pass it via `tools`
 with `subagent` dropped from `builtin_tools`. You supply the `builder`, a function that turns a
-resolved `AgentSpec` into the child agent (typically calling `create_harness`); this is the seam
-that makes the child a harness member. Delegation depth is bounded at two levels by default; pass
-`max_depth` to change it. Each axis (`instructions`, `tools`, `mcp_servers`, `model`, `context`)
-becomes a parameter, or not, depending on whether it is `Fixed`, `Inherit`, `Open`, or `Choice`:
+resolved `AgentSpec` into the child agent (typically calling `create_harness`, sync or async); this
+is the seam that makes the child a harness member. `make_subagent` is the SDK's vended subagent tool,
+re-exported here. Delegation depth is bounded at two levels by default; pass `max_depth` to change it.
+Each axis (`instructions`, `tools`, `model`, `context`) becomes a parameter, or not, depending on
+whether it is `Fixed`, `Inherit`, `Open`, or `Choice`. See [docs/subagent.md](docs/subagent.md) for
+what the default wiring adds and what changed when the harness moved to the SDK tool:
 
 ```python
 from strands_harness import create_harness
@@ -361,7 +363,7 @@ agent("Where did we leave off?")
 ```
 
 Set `session={"dir": ...}` to choose where state lives (default `./.agent/sessions`). For
-multi-host setups, pass your own `SessionManager` instance (for example `S3SessionManager`) as `session`
+multi-host setups, pass your own `SessionManager` instance (for example `SnapshotSessionManager` with `S3Storage`) as `session`
 and it takes over. Turn persistence off with `session=False` for a throwaway run.
 
 The default manager saves after each completed message, including tool results, so an interrupted
@@ -530,14 +532,33 @@ instance), reach for the Python API. That's what it's there for.
 ## The vended prompt
 
 The system prompt is also available on its own, in case you want to build on it directly (for
-example, a serving layer that injects a timestamp or request context each turn):
+example, a serving layer that adds context that is fixed for the conversation):
 
 ```python
 from strands_harness import HARNESS_CONTRACT, build_system_prompt
 
 prompt = build_system_prompt(
     instructions="You are a data-migration assistant.",
-    context_parts=[f"Current time: {now}"],
+    context_parts=["Deployment region: eu-west-1"],
+)
+```
+
+With caching on (the harness default), the system prompt is part of the cached prefix, so keep
+`context_parts` the same for every turn of a conversation. A value that changes each turn, such as a
+timestamp, changes that prefix, so the system prompt and the conversation after it miss the cache
+on every turn. Put those values in a `ContextInjector` plugin instead. It adds them to the latest
+user message, so the system prompt stays the same and stays cached. The built-in `environment`
+plugin already does this for the current date, so add your own `ContextInjector` only for something
+finer-grained (the time of day, as below) or for other per-turn values:
+
+```python
+from datetime import datetime
+
+from strands.vended_plugins.context_injector import ContextInjector
+
+agent = create_harness(
+    instructions="You are a data-migration assistant.",
+    plugins=[ContextInjector(lambda context: f"Current time: {datetime.now().isoformat()}")],
 )
 ```
 

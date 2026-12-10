@@ -1284,6 +1284,66 @@ describe('Tracer', () => {
     })
   })
 
+  describe('usage on model spans only', () => {
+    const usage = { inputTokens: 10, outputTokens: 20, totalTokens: 30 }
+    const usageKeys = (): string[] =>
+      mockSpan.calls.setAttribute.map((call) => call.key).filter((key) => key.startsWith('gen_ai.usage.'))
+
+    beforeEach(() => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_usage_on_model_spans_only')
+    })
+
+    it('leaves usage off the agent span', () => {
+      const tracer = new Tracer()
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
+
+      tracer.endAgentSpan(span, { accumulatedUsage: usage })
+
+      expect(usageKeys()).toStrictEqual([])
+    })
+
+    it('leaves usage off the multi-agent and node spans', () => {
+      const tracer = new Tracer()
+      const orchestration = tracer.startMultiAgentSpan({ orchestratorId: 'g', orchestratorType: 'graph' })
+      const node = tracer.startNodeSpan({ nodeId: 'n', nodeType: 'agent' })
+
+      tracer.endNodeSpan(node, { status: 'completed', usage })
+      tracer.endMultiAgentSpan(orchestration, { usage })
+
+      expect(usageKeys()).toStrictEqual([])
+      expect(mockSpan.getAttributeValue('gen_ai.agent.status')).toBe('completed')
+    })
+
+    it('still sets usage on the model span', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')], modelId: 'model-1' })
+
+      tracer.endModelInvokeSpan(span, { usage })
+
+      const usageAttributes = Object.fromEntries(
+        mockSpan.calls.setAttribute.filter((call) => call.key.startsWith('gen_ai.usage.')).map((c) => [c.key, c.value])
+      )
+      expect(usageAttributes).toStrictEqual({
+        'gen_ai.usage.prompt_tokens': 10,
+        'gen_ai.usage.input_tokens': 10,
+        'gen_ai.usage.completion_tokens': 20,
+        'gen_ai.usage.output_tokens': 20,
+        'gen_ai.usage.total_tokens': 30,
+      })
+    })
+
+    it('keeps langfuse.observation.type on the agent span', () => {
+      vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', 'https://us.cloud.langfuse.com')
+      const tracer = new Tracer()
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
+
+      tracer.endAgentSpan(span, { accumulatedUsage: usage })
+
+      expect(mockSpan.getAttributeValue('langfuse.observation.type')).toBe('span')
+      expect(usageKeys()).toStrictEqual([])
+    })
+  })
+
   describe('error resilience', () => {
     it.each([
       {
@@ -1564,6 +1624,48 @@ describe('Tracer', () => {
       expect(() => tracer.endMemoryAddSpan(null)).not.toThrow()
       expect(() => tracer.endMemoryInjectSpan(null, { injected: false })).not.toThrow()
       expect(() => tracer.endMemoryExtractSpan(null)).not.toThrow()
+    })
+  })
+
+  describe('span content serialization', () => {
+    const messages = [textMessage('user', 'Hello')]
+    const startSpanCalls = {
+      model: (tracer: Tracer) => tracer.startModelInvokeSpan({ messages, modelId: 'm', systemPrompt: 'sys' }),
+      cycle: (tracer: Tracer) => tracer.startAgentLoopSpan({ cycleId: 'c', messages }),
+      agent: (tracer: Tracer) => tracer.startAgentSpan({ messages, agentName: 'a' }),
+      tool: (tracer: Tracer) =>
+        tracer.startToolCallSpan({ tool: { name: 'test-tool', toolUseId: '123', input: { param: 'value' } } }),
+    }
+    const cases = (['model', 'cycle', 'agent', 'tool'] as const).flatMap((spanType) =>
+      ['', 'gen_ai_latest_experimental'].map((semconv) => ({ spanType, semconv }))
+    )
+
+    it.each(cases)('skips serialization when not recording ($spanType, semconv=$semconv)', ({ spanType, semconv }) => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', semconv)
+      const tracer = new Tracer()
+      vi.spyOn(mockSpan, 'isRecording').mockReturnValue(false)
+      const stringify = vi.spyOn(JSON, 'stringify')
+
+      const span = startSpanCalls[spanType](tracer)
+      const stringifyCalls = stringify.mock.calls.length
+      stringify.mockRestore()
+
+      expect(span).toBe(mockSpan)
+      expect(stringifyCalls).toBe(0)
+      expect(mockSpan.calls.addEvent).toStrictEqual([])
+    })
+
+    it.each(cases)('serializes when recording ($spanType, semconv=$semconv)', ({ spanType, semconv }) => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', semconv)
+      const tracer = new Tracer()
+      const stringify = vi.spyOn(JSON, 'stringify')
+
+      startSpanCalls[spanType](tracer)
+      const stringifyCalls = stringify.mock.calls.length
+      stringify.mockRestore()
+
+      expect(stringifyCalls).toBeGreaterThan(0)
+      expect(mockSpan.calls.addEvent.length).toBeGreaterThan(0)
     })
   })
 

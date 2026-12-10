@@ -1,0 +1,8 @@
+name: strands-redis-storage
+description: Redis and Valkey Storage backend for Strands agents, covering sessions and any subsystem that persists bytes, with native TTL, sliding expiry, and optional gzip compression.
+integrationType: storage
+languages:
+  typescript:
+    package: strands-redis-storage
+github: https://github.com/anishgirianish/strands-redis-storage
+addedDate: 2026-12-07

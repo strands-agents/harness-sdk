@@ -4,6 +4,9 @@ Ordinary tests are grouped by feature in `cli`, `agent`, `config`, `model`, `pro
 Shared support and executable child processes live in `fixtures`. Tests cover pure functions, mounted UI,
 filesystem operations, local transports, SDK loops, and authored-agent processes.
 
+The integration, live and package-install tests (`test/*.test.ts`, `voice.test.py`, `scripts/test-*.mjs`) may only
+import shared code from `src/`, `dist/` and `fixtures/`. CI skips them when a change touches only the other folders.
+
 Run commands from `strands-cli/`:
 
 | Command                             | Coverage                                                                                          | Requirements                                                                 |
@@ -38,6 +41,11 @@ The voice-panel terminal scenario uses a simulated voice session; live voice cov
 Python exports require Python 3.10 or newer. The platform suite installs the exported requirements into fresh
 environments through the normal CLI import path. Ordinary Python source tests use `harness-py/.venv` when available;
 set `STRANDS_TEST_PYTHON` to another interpreter for those tests.
+
+The pytest files in `dev/evals/python/` examine `strands_dev_evals`, the Python package that runs strands dev agents in
+strands-evals. To run them, set `STRANDS_TEST_EVALS_PYTHON` to a Python with `strands-agents-evals[optimization]`,
+`strands-harness`, and pytest. Then `dev/evals/python.test.ts` runs these files. Without the variable, Vitest skips
+that file.
 
 ## Live provider checks
 
