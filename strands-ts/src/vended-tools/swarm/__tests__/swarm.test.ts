@@ -397,6 +397,163 @@ describe('swarm tool', () => {
     })
   })
 
+  describe('child shutdown', () => {
+    const AGENTS = [{ name: 'a' }, { name: 'b' }]
+
+    /** Builds agents that hand off to each other, recording each one with its `shutdown` spy. */
+    function trackingBuilder(): {
+      builder: (spec: AgentSpec) => Agent
+      shutdowns: Map<string, ReturnType<typeof vi.fn>>
+    } {
+      const shutdowns = new Map<string, ReturnType<typeof vi.fn>>()
+      const builder = (spec: AgentSpec): Agent => {
+        const target = spec.name === 'a' ? 'b' : 'a'
+        const handoff = { agentId: target, message: `to ${target}` }
+        const agent = new Agent({ model: handoffModel(...Array(10).fill(handoff)), printer: false, id: spec.name! })
+        shutdowns.set(spec.name!, vi.spyOn(agent, 'shutdown').mockResolvedValue(undefined))
+        return agent
+      }
+      return { builder, shutdowns }
+    }
+
+    function interruptingBuilder(spec: AgentSpec): Agent {
+      return new Agent({
+        model: new MockMessageModel()
+          .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'c1', input: {} })
+          .addTurn({
+            type: 'toolUseBlock',
+            name: 'strands_structured_output',
+            toolUseId: 'so',
+            input: { message: 'ok' },
+          }),
+        printer: false,
+        id: spec.name!,
+        tools: [createMockTool('confirmTool', (context) => context.interrupt({ name: 'confirm', reason: 'ok?' }))],
+      })
+    }
+
+    it('shuts every agent down once after a successful run', async () => {
+      const shutdowns: ReturnType<typeof vi.fn>[] = []
+      const builder = (spec: AgentSpec): Agent => {
+        const agent = new Agent({
+          model: handoffModel({ message: `${spec.name} done` }),
+          printer: false,
+          id: spec.name!,
+        })
+        shutdowns.push(vi.spyOn(agent, 'shutdown').mockResolvedValue(undefined))
+        return agent
+      }
+
+      const { result } = await run(makeSwarm({ builder, instructions: new Fixed('x') }), { task: 't', agents: AGENTS })
+
+      expect(result).toEqual(
+        new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('a: a done')] })
+      )
+      expect(shutdowns).toHaveLength(2)
+      for (const shutdown of shutdowns) expect(shutdown).toHaveBeenCalledTimes(1)
+    })
+
+    it('shuts every agent down once after the swarm stops with an error', async () => {
+      const { builder, shutdowns } = trackingBuilder()
+      const tool = makeSwarm({ builder, instructions: new Fixed('x'), maxSteps: 1 })
+
+      const { result } = await run(tool, { task: 't', agents: AGENTS })
+
+      expect(result).toEqual(errorResult(/Swarm stopped before completing/))
+      expect(shutdowns.size).toBe(2)
+      for (const shutdown of shutdowns.values()) expect(shutdown).toHaveBeenCalledTimes(1)
+    })
+
+    it('shuts down the agents built before the builder failed', async () => {
+      const { builder, shutdowns } = trackingBuilder()
+      const failingBuilder = (spec: AgentSpec): Agent => {
+        if (spec.name === 'b') throw new Error('model endpoint unavailable')
+        return builder(spec)
+      }
+
+      const { result } = await run(makeSwarm({ builder: failingBuilder, instructions: new Fixed('x') }), {
+        task: 't',
+        agents: AGENTS,
+      })
+
+      expect(result).toEqual(errorResult(/model endpoint unavailable/))
+      expect(shutdowns.get('a')).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the result and logs a warning when an agent fails to shut down', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const builder = (spec: AgentSpec): Agent => {
+        const agent = new Agent({
+          model: handoffModel({ message: `${spec.name} done` }),
+          printer: false,
+          id: spec.name!,
+        })
+        vi.spyOn(agent, 'shutdown').mockRejectedValue(new Error('close failed'))
+        return agent
+      }
+
+      const { result } = await run(makeSwarm({ builder, instructions: new Fixed('x') }), {
+        task: 't',
+        agents: [{ name: 'a' }],
+      })
+
+      expect(result).toEqual(
+        new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('a: a done')] })
+      )
+      expect(warn).toHaveBeenCalledWith(
+        'tool_name=<swarm>, tool_use_id=<t1>, error=<close failed> | failed to shut down swarm agent'
+      )
+    })
+
+    it('shuts the agents down after the turn is stored for resume, and again for the rebuilt agents', async () => {
+      const confirmTool = createMockTool('confirmTool', (context) => {
+        context.interrupt({ name: 'confirm', reason: 'ok?' })
+        return 'ok'
+      })
+      const model = new MockMessageModel()
+        .addTurn({
+          type: 'toolUseBlock',
+          name: 'swarm',
+          toolUseId: 'p1',
+          input: { task: 'go', agents: [{ name: 'a', instructions: 'Do.' }] },
+        })
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'c1', input: {} })
+        .addTurn({
+          type: 'toolUseBlock',
+          name: 'strands_structured_output',
+          toolUseId: 'so',
+          input: { message: 'Done!' },
+        })
+        .addTurn({ type: 'textBlock', text: 'parent final' })
+      const parent = new Agent({ model, tools: [swarm, confirmTool], printer: false })
+      const turnsStoredAtShutdown: boolean[] = []
+      vi.spyOn(Agent.prototype, 'shutdown').mockImplementation(async function (this: Agent) {
+        if (this !== parent) turnsStoredAtShutdown.push('p1' in storedTurns(parent))
+      })
+
+      const interrupted = await parent.invoke('start')
+
+      expect(interrupted.stopReason).toBe('interrupt')
+      expect(turnsStoredAtShutdown).toEqual([true])
+      const result = await parent.invoke([
+        new InterruptResponseContent({ interruptId: interrupted.interrupts![0]!.id, response: 'yes' }),
+      ])
+
+      expect(result.toString()).toBe('parent final')
+      expect(turnsStoredAtShutdown).toEqual([true, false])
+    })
+
+    it('still raises the interrupt when an agent fails to shut down', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      vi.spyOn(Agent.prototype, 'shutdown').mockRejectedValue(new Error('close failed'))
+      const tool = makeSwarm({ builder: interruptingBuilder, instructions: new Fixed('x') })
+
+      const error = await run(tool, { task: 't', agents: [{ name: 'a' }] }).catch((caught: unknown) => caught)
+
+      expect(error).toBeInstanceOf(InterruptError)
+    })
+  })
+
   describe('interrupt persistence', () => {
     it('stores the interrupted swarm under a stable id and namespaces its interrupts', async () => {
       const builder = (spec: AgentSpec): Agent =>

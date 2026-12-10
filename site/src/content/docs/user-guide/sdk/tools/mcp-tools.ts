@@ -43,6 +43,23 @@ const tools = await mcpClient.listTools()
 const agentExplicit = new Agent({ tools })
 // --8<-- [end:explicit_tools]
 
+// --8<-- [start:transport_factory]
+const managedClient = new McpClient({
+  // Called once for each connection, so every reconnect gets a fresh transport
+  transport: () =>
+    new StdioClientTransport({
+      command: 'uvx',
+      args: ['awslabs.aws-documentation-mcp-server@latest'],
+    }),
+})
+
+const managedAgent = new Agent({ tools: [managedClient] })
+await managedAgent.invoke('What is AWS Lambda?')
+
+// Closes the client's transport, because no other agent uses it
+await managedAgent.shutdown()
+// --8<-- [end:transport_factory]
+
 // --8<-- [start:multiple_servers]
 const localClient = new McpClient({
   transport: new StdioClientTransport({

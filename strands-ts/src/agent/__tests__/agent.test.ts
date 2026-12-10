@@ -3125,45 +3125,168 @@ describe('normalizeToolUseNames', () => {
         vi.restoreAllMocks()
       })
 
-      const createClient = (
-        continueOnError = false
-      ): { client: McpClient; transportClose: ReturnType<typeof vi.fn> } => {
-        const transportClose = vi.fn()
-        const transport = { start: vi.fn(), send: vi.fn(), close: transportClose }
-        return { client: new McpClient({ transport: transport as never, continueOnError }), transportClose }
+      type TestTransport = {
+        start: ReturnType<typeof vi.fn>
+        send: ReturnType<typeof vi.fn>
+        close: ReturnType<typeof vi.fn>
+      }
+      const createTransport = (): TestTransport => {
+        let started = false
+        return {
+          start: vi.fn(async () => {
+            if (started) throw new Error('transport already started!')
+            started = true
+          }),
+          send: vi.fn(),
+          close: vi.fn(),
+        }
       }
       const createAgent = (client: McpClient): Agent => new Agent({ model: new MockMessageModel(), tools: [client] })
+      const createFactoryClient = (continueOnError = false): { client: McpClient; transports: TestTransport[] } => {
+        const transports: TestTransport[] = []
+        const client = new McpClient({
+          transport: () => {
+            const transport = createTransport()
+            transports.push(transport)
+            return transport as never
+          },
+          continueOnError,
+        })
+        return { client, transports }
+      }
 
-      it('connects a client on initialize and closes its transport on shutdown', async () => {
-        const { client, transportClose } = createClient()
-        const agent = createAgent(client)
-
-        await agent.initialize()
-        expect(client.connectionState).toBe('connected')
-        await agent.shutdown()
-
-        expect(client.connectionState).toBe('disconnected')
-        expect(transportClose).toHaveBeenCalledTimes(1)
+      beforeEach(() => {
+        vi.mocked(Client.prototype.connect).mockImplementation(async (transport) => {
+          await transport.start()
+        })
+        vi.mocked(Client.prototype.listTools).mockResolvedValue({
+          tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object' } }],
+        })
       })
 
-      it('keeps a shared client connected until the last agent shuts down', async () => {
-        const { client, transportClose } = createClient()
-        const first = createAgent(client)
-        const second = createAgent(client)
-        await first.initialize()
-        await second.initialize()
+      describe('with a transport instance', () => {
+        it('is not disconnected by an agent, so a second agent initializes with the same tools', async () => {
+          const transport = createTransport()
+          const client = new McpClient({ transport: transport as never })
 
-        await first.shutdown()
-        expect(client.connectionState).toBe('connected')
-        expect(transportClose).not.toHaveBeenCalled()
+          const first = createAgent(client)
+          await first.initialize()
+          await first.shutdown()
+          expect(client.connectionState).toBe('connected')
+          expect(transport.close).not.toHaveBeenCalled()
 
-        await second.shutdown()
-        expect(client.connectionState).toBe('disconnected')
-        expect(transportClose).toHaveBeenCalledTimes(1)
+          const second = createAgent(client)
+          await second.initialize()
+          await second.shutdown()
+
+          expect(second.toolRegistry.get('echo')).toBeDefined()
+          expect(transport.close).not.toHaveBeenCalled()
+          expect(Client.prototype.close).not.toHaveBeenCalled()
+        })
+
+        it('is not disconnected after a failed continueOnError connection', async () => {
+          vi.mocked(Client.prototype.connect).mockRejectedValueOnce(new Error('connection refused'))
+          using _warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+          const transport = createTransport()
+          const client = new McpClient({ transport: transport as never, continueOnError: true })
+          const agent = createAgent(client)
+          await agent.initialize()
+          expect(client.connectionState).toBe('failed')
+
+          await agent.shutdown()
+
+          expect(client.connectionState).toBe('failed')
+          expect(transport.close).not.toHaveBeenCalled()
+        })
+      })
+
+      describe('with a transport factory', () => {
+        it('connects a client on initialize and closes its transport on shutdown', async () => {
+          const { client, transports } = createFactoryClient()
+          const agent = createAgent(client)
+
+          await agent.initialize()
+          expect(client.connectionState).toBe('connected')
+          await agent.shutdown()
+
+          expect(client.connectionState).toBe('disconnected')
+          expect(transports).toHaveLength(1)
+          expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+        })
+
+        it('keeps a shared client connected until the last agent shuts down', async () => {
+          const { client, transports } = createFactoryClient()
+          const first = createAgent(client)
+          const second = createAgent(client)
+          await first.initialize()
+          await second.initialize()
+
+          await first.shutdown()
+          expect(client.connectionState).toBe('connected')
+          expect(transports[0]!.close).not.toHaveBeenCalled()
+
+          await second.shutdown()
+          expect(client.connectionState).toBe('disconnected')
+          expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+        })
+
+        it('builds one transport per connection and connects a later agent on a fresh one', async () => {
+          const { client, transports } = createFactoryClient()
+          const first = createAgent(client)
+          await first.initialize()
+          await first.shutdown()
+
+          const second = createAgent(client)
+          await second.initialize()
+
+          expect(transports).toHaveLength(2)
+          expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+          expect(transports[1]!.close).not.toHaveBeenCalled()
+          expect(second.toolRegistry.get('echo')).toBeDefined()
+          expect(client.connectionState).toBe('connected')
+        })
+
+        it('connects again for a later agent after a failed continueOnError connection', async () => {
+          vi.mocked(Client.prototype.connect).mockRejectedValueOnce(new Error('connection refused'))
+          using _warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+          const { client } = createFactoryClient(true)
+          const first = createAgent(client)
+          await first.initialize()
+          expect(client.connectionState).toBe('failed')
+
+          await first.shutdown()
+          const second = createAgent(client)
+          await second.initialize()
+
+          expect(client.connectionState).toBe('connected')
+          expect(Client.prototype.connect).toHaveBeenCalledTimes(2)
+        })
+
+        it('keeps the next agent connected while the previous agent shutdown is still closing', async () => {
+          const { client, transports } = createFactoryClient()
+          const first = createAgent(client)
+          await first.initialize()
+          let releaseClose!: () => void
+          transports[0]!.close.mockReturnValue(
+            new Promise<void>((resolve) => {
+              releaseClose = resolve
+            })
+          )
+
+          const second = createAgent(client)
+          const settled = Promise.allSettled([first.shutdown(), second.initialize()])
+          releaseClose()
+          await settled
+
+          expect(client.connectionState).toBe('connected')
+          expect(second.toolRegistry.get('echo')).toBeDefined()
+          expect(transports).toHaveLength(2)
+          expect(transports[1]!.close).not.toHaveBeenCalled()
+        })
       })
 
       it('does not disconnect a client the user connected', async () => {
-        const { client, transportClose } = createClient()
+        const { client, transports } = createFactoryClient()
         await client.connect()
         const agent = createAgent(client)
 
@@ -3171,23 +3294,20 @@ describe('normalizeToolUseNames', () => {
         await agent.shutdown()
 
         expect(client.connectionState).toBe('connected')
-        expect(transportClose).not.toHaveBeenCalled()
+        expect(transports[0]!.close).not.toHaveBeenCalled()
       })
 
-      it('connects again for a later agent after a failed continueOnError connection', async () => {
-        vi.mocked(Client.prototype.connect).mockRejectedValueOnce(new Error('connection refused'))
-        using _warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
-        const { client } = createClient(true)
-        const first = createAgent(client)
-        await first.initialize()
-        expect(client.connectionState).toBe('failed')
+      it('does not disconnect a client whose user connect() is still in flight', async () => {
+        const { client, transports } = createFactoryClient()
+        const connecting = client.connect()
+        const agent = createAgent(client)
 
-        await first.shutdown()
-        const second = createAgent(client)
-        await second.initialize()
+        await agent.initialize()
+        await agent.shutdown()
+        await connecting
 
         expect(client.connectionState).toBe('connected')
-        expect(Client.prototype.connect).toHaveBeenCalledTimes(2)
+        expect(transports[0]!.close).not.toHaveBeenCalled()
       })
     })
   })

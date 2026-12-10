@@ -83,7 +83,7 @@ function buildStdioConfig(server: McpServerConfig): McpClientConfig {
   if (server.env) opts.env = { ...getDefaultEnvironment(), ...interpolateRecord(server.env) }
   if (server.cwd) opts.cwd = interpolateEnv(server.cwd)
 
-  return { transport: new StdioClientTransport(opts) as McpTransport }
+  return { transport: () => new StdioClientTransport(opts) as McpTransport }
 }
 
 function buildHttpConfig(server: McpServerConfig): McpClientConfig {
@@ -109,11 +109,10 @@ function buildSseConfig(server: McpServerConfig): McpClientConfig {
 
   const headers = server.headers ? interpolateRecord(server.headers) : undefined
 
+  const url = new URL(interpolateEnv(server.url))
+
   return {
-    transport: new SSEClientTransport(
-      new URL(interpolateEnv(server.url)),
-      headers ? { requestInit: { headers } } : undefined
-    ) as McpTransport,
+    transport: () => new SSEClientTransport(url, headers ? { requestInit: { headers } } : undefined) as McpTransport,
   }
 }
 

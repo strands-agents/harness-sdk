@@ -295,8 +295,8 @@ export interface McpClientOptions extends RuntimeConfig {
 
 /** Arguments for configuring an MCP Client. */
 export type McpClientConfig = McpClientOptions & {
-  /** Pre-constructed transport. Mutually exclusive with `url`. Reconnecting requires a transport that can start again. */
-  transport?: McpTransport
+  /** A transport instance that agents never disconnect, or a factory called once per connection attempt that returns a fresh transport. Mutually exclusive with `url`. */
+  transport?: McpTransport | (() => McpTransport)
 
   /** Server URL. When provided, a StreamableHTTP transport is constructed automatically. */
   url?: string | URL
@@ -374,8 +374,8 @@ export class McpClient extends ToolProvider {
   /** Caller-supplied Streamable HTTP transports cannot carry the Mcp-Name task routing headers. */
   private _taskRoutingUnavailable = false
   private _taskRoutingWarned = false
-  /** Set only when the transport was built from `url`, so a retry can build a fresh one. */
-  private _urlConfig: McpClientConfig | undefined
+  /** Set for `url` and factory clients, so every connection attempt after the first builds a fresh transport. */
+  private _buildTransport: (() => McpTransport) | undefined
   private _connectAttempted = false
   private _taskProgressWarned = false
   private _state: McpConnectionState
@@ -399,6 +399,8 @@ export class McpClient extends ToolProvider {
   private _refreshingTools = false
   private _pendingRefresh = false
   private _connectionPromise: Promise<void> | undefined
+  /** Tail of the queued disconnects, so a connect never starts while a close is still running. */
+  private _closing: Promise<void> | undefined
   private _connectionGeneration = 0
   private readonly _taskControllers = new Set<AbortController>()
   private readonly _consumers = new Set<string>()
@@ -408,7 +410,7 @@ export class McpClient extends ToolProvider {
     super()
     this._clientName = args.applicationName || 'strands-agents-ts-sdk'
     this._clientVersion = args.applicationVersion || '0.0.1'
-    this._urlConfig = McpClient._resolveUrlConfig(args)
+    this._buildTransport = McpClient._resolveTransportBuilder(args)
     this._state = 'disconnected'
     this._continueOnError = args.continueOnError ?? false
     this._logHandler = args.logHandler ?? defaultLogHandler
@@ -418,8 +420,9 @@ export class McpClient extends ToolProvider {
     this._prefix = args.prefix
     this._listMaxPages = args.listMaxPages
     this._toolFilters = args.toolFilters
-    this._taskRoutingUnavailable = args.transport instanceof StreamableHTTPClientTransport
-    this._installTransport(McpClient._resolveTransport(args))
+    const transport = McpClient._resolveTransport(args)
+    this._taskRoutingUnavailable = !!args.transport && transport instanceof StreamableHTTPClientTransport
+    this._installTransport(transport)
     this._client = this._createClient()
 
     this._disableMcpInstrumentation = args.disableMcpInstrumentation ?? false
@@ -468,16 +471,18 @@ export class McpClient extends ToolProvider {
     return client
   }
 
-  /** Extracts the transport-relevant config of a url-configured client, or undefined for a caller-supplied transport. */
-  private static _resolveUrlConfig(args: McpClientConfig): McpClientConfig | undefined {
+  /** Returns how a url or factory client builds a fresh transport, or undefined for a caller-supplied instance. */
+  private static _resolveTransportBuilder(args: McpClientConfig): (() => McpTransport) | undefined {
+    if (typeof args.transport === 'function') return args.transport
     if (args.transport) return undefined
-    return {
+    const urlConfig: McpClientConfig = {
       ...(args.url && { url: args.url }),
       ...(args.auth && { auth: args.auth }),
       ...(args.authProvider && { authProvider: args.authProvider }),
       ...(args.headers && { headers: args.headers }),
       ...(args.tasksConfig !== undefined && { tasksConfig: args.tasksConfig }),
     }
+    return () => McpClient._resolveTransport(urlConfig)
   }
 
   private static _resolveTransport(args: McpClientConfig): McpTransport {
@@ -493,7 +498,7 @@ export class McpClient extends ToolProvider {
           'McpClientConfig: "auth", "authProvider", and "headers" require "url" (not compatible with "transport")'
         )
       }
-      return args.transport
+      return typeof args.transport === 'function' ? args.transport() : args.transport
     }
     if (args.auth && args.authProvider) {
       throw new Error('McpClientConfig: provide either "auth" or "authProvider", not both')
@@ -555,15 +560,15 @@ export class McpClient extends ToolProvider {
   }
 
   /**
-   * Replaces the transport and vendor client of a url-configured client before a repeat connect
+   * Replaces the transport and vendor client of a url or factory client before a repeat connect
    * attempt. A streamable HTTP transport cannot start twice, and a reused transport carrying a
    * sessionId makes the vendor client skip protocol negotiation, so every attempt after the first
-   * needs fresh instances. A caller-supplied transport cannot be rebuilt and is kept as is.
+   * needs fresh instances. A caller-supplied transport instance cannot be rebuilt and is kept as is.
    */
   private async _rebuildForRetry(): Promise<void> {
-    if (!this._urlConfig || !this._connectAttempted) return
+    if (!this._buildTransport || !this._connectAttempted) return
     await this._closeTaskSession()
-    this._installTransport(McpClient._resolveTransport(this._urlConfig))
+    this._installTransport(this._buildTransport())
     this._client = this._createClient()
   }
 
@@ -574,10 +579,12 @@ export class McpClient extends ToolProvider {
    * connection failures are swallowed and the client enters a `'failed'` state. Subsequent
    * calls are then no-ops until `connect(true)` is called explicitly to retry.
    *
-   * A client configured with `url` retries on a fresh transport and connection. A client
-   * configured with a `transport` instance reuses it, so the retry only works when that
-   * transport can be started again (a `StreamableHTTPClientTransport` cannot, so construct a
-   * new `McpClient` instead).
+   * A client configured with `url` or a `transport` factory retries on a fresh transport and
+   * connection. A client configured with a `transport` instance reuses it, so the retry only works
+   * when that transport can be started again (a `StreamableHTTPClientTransport` cannot, so pass a
+   * factory or construct a new `McpClient` instead).
+   *
+   * A connect that starts while a {@link McpClient.disconnect} is still closing waits for it.
    *
    * @param reconnect - When true, forces a reconnect even if already connected or failed.
    * @param options - Optional abort signal that stops this caller's wait. The connection attempt
@@ -612,6 +619,7 @@ export class McpClient extends ToolProvider {
 
   private async _connect(reconnect: boolean): Promise<void> {
     const generation = this._connectionGeneration
+    if (this._closing) await this._closing
     if (this._state === 'connected' && reconnect) {
       await this._closeTaskSession()
       await this._client.close()
@@ -671,6 +679,17 @@ export class McpClient extends ToolProvider {
     for (const controller of this._taskControllers) {
       controller.abort(new SdkError(SdkErrorCode.ConnectionClosed, 'MCP client disconnected'))
     }
+    const closing = this._closing ? this._closing.then(() => this._closeConnection()) : this._closeConnection()
+    const tail = closing
+      .catch(() => undefined)
+      .then(() => {
+        if (this._closing === tail) this._closing = undefined
+      })
+    this._closing = tail
+    await closing
+  }
+
+  private async _closeConnection(): Promise<void> {
     await this._closeTaskSession()
     // Must be done sequentially
     await this._client.close()
@@ -681,14 +700,17 @@ export class McpClient extends ToolProvider {
   /**
    * Loads the server's tools with the client's configured prefix and filters, the same as {@link McpClient.listTools}.
    *
-   * A client that is not connected is connected here, and the first consumer to leave afterwards (see
-   * {@link McpClient.removeConsumer}) disconnects it. A client already connected through
-   * {@link McpClient.connect} is left connected.
+   * A `url` or `transport` factory client that is not connected is connected here, and the last consumer to
+   * leave afterwards (see {@link McpClient.removeConsumer}) disconnects it. A client already connected, or
+   * being connected, through {@link McpClient.connect} stays the caller's. So does a client given a
+   * `transport` instance, which cannot start again, so this method never marks it for disconnection.
    *
    * @returns A promise that resolves with an array of McpTool instances.
    */
   public async loadTools(): Promise<McpTool[]> {
-    if (this._state === 'disconnected') this._providerConnected = true
+    if (this._buildTransport && this._state === 'disconnected' && !this._connectionPromise) {
+      this._providerConnected = true
+    }
     return await this.listTools()
   }
 
@@ -702,19 +724,21 @@ export class McpClient extends ToolProvider {
   }
 
   /**
-   * Removes a consumer of this client. When the last consumer leaves, the client disconnects if
-   * {@link McpClient.loadTools} opened the connection or the connection failed under `continueOnError`,
-   * so a later consumer connects again. A connection opened through {@link McpClient.connect} stays open.
+   * Removes a consumer of this client. When the last consumer leaves, a `url` or `transport` factory client
+   * disconnects if {@link McpClient.loadTools} opened the connection or the connection failed under
+   * `continueOnError`, so a later consumer connects on a fresh transport. A connection opened through
+   * {@link McpClient.connect} stays open.
    *
-   * A client given a `transport` instance reuses it on that reconnect, which fails for a transport that
-   * cannot start twice, such as `StreamableHTTPClientTransport`. Configure `url` to get a fresh transport.
+   * A client given a `transport` instance is never disconnected here, whatever its state: the instance
+   * cannot start again, such as `StreamableHTTPClientTransport`, so closing it would break the next consumer.
    *
    * @param consumerId - Unique identifier for the consumer
    * @returns A promise that resolves when any resulting disconnect is complete.
    */
   public async removeConsumer(consumerId: string): Promise<void> {
     this._consumers.delete(consumerId)
-    if (this._consumers.size > 0 || !(this._providerConnected || this._state === 'failed')) return
+    if (this._consumers.size > 0 || !this._buildTransport) return
+    if (!(this._providerConnected || this._state === 'failed')) return
     this._providerConnected = false
     await this.disconnect()
   }

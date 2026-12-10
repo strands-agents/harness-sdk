@@ -22,18 +22,22 @@ vi.mock('node:path', () => ({
 }))
 
 vi.mock('@modelcontextprotocol/client/stdio', () => ({
-  StdioClientTransport: vi.fn(function () {}),
+  StdioClientTransport: vi.fn(function (this: Record<string, unknown>) {
+    this.close = vi.fn()
+  }),
   getDefaultEnvironment: vi.fn(() => ({ PATH: '/usr/bin', HOME: '/home/user' })),
 }))
 
 vi.mock('@modelcontextprotocol/client', async (importOriginal) => ({
   ...(await importOriginal<typeof import('@modelcontextprotocol/client')>()),
   StreamableHTTPClientTransport: vi.fn(function () {}),
-  SSEClientTransport: vi.fn(function () {}),
+  SSEClientTransport: vi.fn(function (this: Record<string, unknown>) {
+    this.close = vi.fn()
+  }),
   Client: vi.fn(function (this: Record<string, unknown>) {
     this.connect = vi.fn()
     this.close = vi.fn()
-    this.listTools = vi.fn()
+    this.listTools = vi.fn().mockResolvedValue({ tools: [] })
     this.callTool = vi.fn()
     this.setRequestHandler = vi.fn()
     this.setNotificationHandler = vi.fn()
@@ -53,6 +57,26 @@ describe('McpClient.loadServers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it.each([
+    ['stdio', { command: 'node' }, StdioClientTransport],
+    ['sse', { url: 'https://sse.example/sse', transport: 'sse' as const }, SSEClientTransport],
+  ])('connects a %s server on a new transport after its last consumer leaves', async (_type, server, Transport) => {
+    const [client] = await McpClient.loadServers({ server })
+    client!.addConsumer('first')
+    await client!.loadTools()
+    await client!.removeConsumer('first')
+    client!.addConsumer('second')
+    await client!.loadTools()
+
+    const [firstSdkClient, secondSdkClient] = vi.mocked(Client).mock.results.map((result) => result.value)
+    const firstTransport = firstSdkClient.connect.mock.calls[0]![0]
+    const secondTransport = secondSdkClient.connect.mock.calls[0]![0]
+    expect(vi.mocked(Transport)).toHaveBeenCalledTimes(2)
+    expect(firstTransport.close).toHaveBeenCalledTimes(1)
+    expect(secondTransport).not.toBe(firstTransport)
+    expect(client!.connectionState).toBe('connected')
   })
 
   it('skips invalid task settings when that server allows errors and keeps valid servers', async () => {
