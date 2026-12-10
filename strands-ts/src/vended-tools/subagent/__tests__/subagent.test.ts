@@ -1,6 +1,8 @@
 import { afterEach, describe, expect, it, vi } from 'vitest'
+import { Client } from '@modelcontextprotocol/client'
 import { DEFAULT_SUBAGENT_DESCRIPTION, GENERALIST, makeSubagent, subagent } from '../index.js'
 import { Agent } from '../../../agent/agent.js'
+import { McpClient } from '../../../mcp/index.js'
 import { InvocationContextImpl, type InvocationContext } from '../../../agent/invocation-context.js'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
 import { MockSnapshotStorage } from '../../../__fixtures__/mock-storage-provider.js'
@@ -54,6 +56,7 @@ class FakeChild {
   readonly appState = new StateStore()
   readonly _interruptState = { activated: false }
   readonly prompts: InvokeArgs[] = []
+  readonly shutdown = vi.fn(async (): Promise<void> => {})
   readonly calls: {
     invocationState: InvocationState
     cancelSignal: AbortSignal
@@ -619,6 +622,101 @@ describe('subagent tool', () => {
       expect(result).toEqual(
         new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('summary')] })
       )
+    })
+  })
+
+  describe('child shutdown', () => {
+    it('shuts the child down once after a successful run', async () => {
+      const { builder, child } = capturingBuilder()
+
+      const { result } = await run(makeSubagent({ builder }), { task: 'x' })
+
+      expect(result.status).toBe('success')
+      expect(child.shutdown).toHaveBeenCalledTimes(1)
+    })
+
+    it('shuts the child down after an error result', async () => {
+      const { builder, child } = capturingBuilder(new FakeChild(fakeResult('partial', 'limitTurns')))
+
+      const { result } = await run(makeSubagent({ builder }), { task: 'x' })
+
+      expect(result.status).toBe('error')
+      expect(child.shutdown).toHaveBeenCalledTimes(1)
+    })
+
+    it('keeps the tool result and logs a warning when the child fails to shut down', async () => {
+      const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const { builder, child } = capturingBuilder()
+      child.shutdown.mockRejectedValue(new Error('close failed'))
+
+      const { result } = await run(makeSubagent({ builder }), { task: 'x' })
+
+      expect(result).toEqual(
+        new ToolResultBlock({ toolUseId: 't1', status: 'success', content: [new TextBlock('done')] })
+      )
+      expect(warn).toHaveBeenCalledWith(
+        'tool_name=<subagent>, tool_use_id=<t1>, error=<close failed> | failed to shut down subagent'
+      )
+    })
+
+    it('shuts the child down after its turn is stored for resume, and again for the rebuilt child', async () => {
+      const storage = new MockSnapshotStorage()
+      const turnsStoredAtShutdown: boolean[] = []
+      let currentParent: Agent | undefined
+      const shutdown = vi.spyOn(Agent.prototype, 'shutdown').mockImplementation(async function (this: Agent) {
+        if (this !== currentParent) turnsStoredAtShutdown.push('t1' in storedTurns(currentParent!))
+      })
+      const first = confirmingParent(storage)
+      currentParent = first.parent
+      const interrupted = await first.parent.invoke('go')
+      const interruptId = interrupted.interrupts![0]!.id
+
+      expect(turnsStoredAtShutdown).toEqual([true])
+
+      const second = confirmingParent(storage, { rebuilt: true })
+      currentParent = second.parent
+      const result = await second.parent.invoke([new InterruptResponseContent({ interruptId, response: 'APPROVE' })])
+
+      expect(result.toString()).toBe('parent done')
+      expect(second.executions).toEqual(['prod'])
+      expect(shutdown).toHaveBeenCalledTimes(2)
+    })
+
+    it('keeps a shared MCP client connected through a child until the parent shuts down', async () => {
+      vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined)
+      vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined)
+      vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({ tools: [] })
+      const transportClose = vi.fn()
+      const client = new McpClient({ transport: { start: vi.fn(), send: vi.fn(), close: transportClose } as never })
+      const childModel = new MockMessageModel().addTurn({ type: 'textBlock', text: 'child done' })
+      const parentModel = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'subagent', toolUseId: 't1', input: { task: 'do it' } })
+        .addTurn({ type: 'textBlock', text: 'parent done' })
+      const builder = (): Agent => new Agent({ model: childModel, tools: [client], printer: false })
+      const parent = new Agent({ model: parentModel, tools: [client, makeSubagent({ builder })], printer: false })
+
+      const result = await parent.invoke('go')
+
+      expect(result.toString()).toBe('parent done')
+      expect(parent.messages[2]!.content[0]).toMatchObject({ status: 'success' })
+      expect(client.connectionState).toBe('connected')
+      expect(transportClose).not.toHaveBeenCalled()
+
+      await parent.shutdown()
+
+      expect(client.connectionState).toBe('disconnected')
+      expect(transportClose).toHaveBeenCalledTimes(1)
+    })
+
+    it('still raises the interrupt when the child fails to shut down', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      vi.spyOn(Agent.prototype, 'shutdown').mockRejectedValue(new Error('close failed'))
+      const { parent } = confirmingParent()
+
+      const interrupted = await parent.invoke('go')
+
+      expect(interrupted.stopReason).toBe('interrupt')
+      expect(interrupted.interrupts![0]!.id).toBe('subagent:t1:tool:c1:confirm')
     })
   })
 

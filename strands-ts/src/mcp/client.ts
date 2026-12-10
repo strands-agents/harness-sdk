@@ -24,6 +24,7 @@ import type {
 } from './task-types.js'
 import { McpTool } from '../tools/mcp-tool.js'
 import { MAX_TOOL_NAME_LENGTH } from '../registry/tool-registry.js'
+import { ToolProvider } from '../tools/tool-provider.js'
 import { ToolValidationError } from '../errors.js'
 import { logger } from '../logging/index.js'
 import { warnOnce } from '../logging/warn-once.js'
@@ -319,7 +320,7 @@ export type McpClientConfig = McpClientOptions & {
  * const agent = new Agent({ tools: [client] })
  * ```
  */
-export class McpClient {
+export class McpClient extends ToolProvider {
   /**
    * Default task lifecycle request timeout in milliseconds.
    *
@@ -400,8 +401,11 @@ export class McpClient {
   private _connectionPromise: Promise<void> | undefined
   private _connectionGeneration = 0
   private readonly _taskControllers = new Set<AbortController>()
+  private readonly _consumers = new Set<string>()
+  private _providerConnected = false
 
   constructor(args: McpClientConfig) {
+    super()
     this._clientName = args.applicationName || 'strands-agents-ts-sdk'
     this._clientVersion = args.applicationVersion || '0.0.1'
     this._urlConfig = McpClient._resolveUrlConfig(args)
@@ -672,6 +676,47 @@ export class McpClient {
     await this._client.close()
     await this._transport.close()
     this._state = 'disconnected'
+  }
+
+  /**
+   * Loads the server's tools with the client's configured prefix and filters, the same as {@link McpClient.listTools}.
+   *
+   * A client that is not connected is connected here, and the first consumer to leave afterwards (see
+   * {@link McpClient.removeConsumer}) disconnects it. A client already connected through
+   * {@link McpClient.connect} is left connected.
+   *
+   * @returns A promise that resolves with an array of McpTool instances.
+   */
+  public async loadTools(): Promise<McpTool[]> {
+    if (this._state === 'disconnected') this._providerConnected = true
+    return await this.listTools()
+  }
+
+  /**
+   * Adds a consumer of this client. Repeated calls with the same identifier have no further effect.
+   *
+   * @param consumerId - Unique identifier for the consumer
+   */
+  public addConsumer(consumerId: string): void {
+    this._consumers.add(consumerId)
+  }
+
+  /**
+   * Removes a consumer of this client. When the last consumer leaves, the client disconnects if
+   * {@link McpClient.loadTools} opened the connection or the connection failed under `continueOnError`,
+   * so a later consumer connects again. A connection opened through {@link McpClient.connect} stays open.
+   *
+   * A client given a `transport` instance reuses it on that reconnect, which fails for a transport that
+   * cannot start twice, such as `StreamableHTTPClientTransport`. Configure `url` to get a fresh transport.
+   *
+   * @param consumerId - Unique identifier for the consumer
+   * @returns A promise that resolves when any resulting disconnect is complete.
+   */
+  public async removeConsumer(consumerId: string): Promise<void> {
+    this._consumers.delete(consumerId)
+    if (this._consumers.size > 0 || !(this._providerConnected || this._state === 'failed')) return
+    this._providerConnected = false
+    await this.disconnect()
   }
 
   /**

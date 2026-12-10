@@ -1,5 +1,6 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { Client } from '@modelcontextprotocol/client'
 import { Agent, type ToolList } from '../agent.js'
 import { SessionManager } from '../../session/session-manager.js'
 import { McpClient } from '../../mcp/index.js'
@@ -3110,6 +3111,83 @@ describe('normalizeToolUseNames', () => {
         expect(agent.toolRegistry.get('retrieve_context')).toBe(retrieval)
         expect(agent.toolRegistry.get('tool_a')).toBeUndefined()
         expect(agent.toolRegistry.get('tool_d')?.description).toBe('MCP tool_d')
+      })
+    })
+
+    describe('client ownership', () => {
+      beforeEach(() => {
+        vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined)
+        vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined)
+        vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({ tools: [] })
+      })
+
+      afterEach(() => {
+        vi.restoreAllMocks()
+      })
+
+      const createClient = (
+        continueOnError = false
+      ): { client: McpClient; transportClose: ReturnType<typeof vi.fn> } => {
+        const transportClose = vi.fn()
+        const transport = { start: vi.fn(), send: vi.fn(), close: transportClose }
+        return { client: new McpClient({ transport: transport as never, continueOnError }), transportClose }
+      }
+      const createAgent = (client: McpClient): Agent => new Agent({ model: new MockMessageModel(), tools: [client] })
+
+      it('connects a client on initialize and closes its transport on shutdown', async () => {
+        const { client, transportClose } = createClient()
+        const agent = createAgent(client)
+
+        await agent.initialize()
+        expect(client.connectionState).toBe('connected')
+        await agent.shutdown()
+
+        expect(client.connectionState).toBe('disconnected')
+        expect(transportClose).toHaveBeenCalledTimes(1)
+      })
+
+      it('keeps a shared client connected until the last agent shuts down', async () => {
+        const { client, transportClose } = createClient()
+        const first = createAgent(client)
+        const second = createAgent(client)
+        await first.initialize()
+        await second.initialize()
+
+        await first.shutdown()
+        expect(client.connectionState).toBe('connected')
+        expect(transportClose).not.toHaveBeenCalled()
+
+        await second.shutdown()
+        expect(client.connectionState).toBe('disconnected')
+        expect(transportClose).toHaveBeenCalledTimes(1)
+      })
+
+      it('does not disconnect a client the user connected', async () => {
+        const { client, transportClose } = createClient()
+        await client.connect()
+        const agent = createAgent(client)
+
+        await agent.initialize()
+        await agent.shutdown()
+
+        expect(client.connectionState).toBe('connected')
+        expect(transportClose).not.toHaveBeenCalled()
+      })
+
+      it('connects again for a later agent after a failed continueOnError connection', async () => {
+        vi.mocked(Client.prototype.connect).mockRejectedValueOnce(new Error('connection refused'))
+        using _warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        const { client } = createClient(true)
+        const first = createAgent(client)
+        await first.initialize()
+        expect(client.connectionState).toBe('failed')
+
+        await first.shutdown()
+        const second = createAgent(client)
+        await second.initialize()
+
+        expect(client.connectionState).toBe('connected')
+        expect(Client.prototype.connect).toHaveBeenCalledTimes(2)
       })
     })
   })

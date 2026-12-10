@@ -931,6 +931,8 @@ export class Agent implements LocalAgent, InvokableAgent {
     const initialToolsByClient = await Promise.all(
       this._mcpClients.map((client, index) => {
         const initialization = initializationByClient[index]!
+        this._consumedProviders.add(client)
+        client.addConsumer(this.consumerId)
         client.onToolsChanged = (_oldTools, newTools): void => {
           if (!initialization.committed) {
             initialization.pending = newTools
@@ -945,7 +947,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           )
         }
         initialization.listingVersion = initialization.refreshVersion
-        return client.listTools()
+        return client.loadTools()
       })
     )
     for (const [index, initialTools] of initialToolsByClient.entries()) {

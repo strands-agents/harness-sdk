@@ -1707,6 +1707,119 @@ describe('continueOnError', () => {
   })
 })
 
+describe('tool provider consumers', () => {
+  let client: McpClient
+  let sdkClientMock: {
+    connect: ReturnType<typeof vi.fn>
+    close: ReturnType<typeof vi.fn>
+    listTools: ReturnType<typeof vi.fn>
+  }
+
+  beforeEach(() => {
+    vi.clearAllMocks()
+  })
+
+  afterEach(() => {
+    vi.restoreAllMocks()
+  })
+
+  function createClient(continueOnError = false): void {
+    client = new McpClient({ applicationName: 'TestApp', transport: mockTransport, continueOnError })
+    sdkClientMock = vi.mocked(Client).mock.results.at(-1)!.value
+    sdkClientMock.listTools.mockResolvedValue({
+      tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object' } }],
+    })
+  }
+
+  it('loads the same tools as listTools', async () => {
+    createClient()
+
+    const loaded = await client.loadTools()
+    const listed = await client.listTools()
+
+    expect(loaded.map((tool) => tool.name)).toEqual(['echo'])
+    expect(loaded.map((tool) => tool.name)).toEqual(listed.map((tool) => tool.name))
+  })
+
+  it('disconnects a connection that loadTools opened when the last consumer leaves', async () => {
+    createClient()
+    client.addConsumer('a')
+    client.addConsumer('b')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+    expect(client.connectionState).toBe('connected')
+    expect(sdkClientMock.close).not.toHaveBeenCalled()
+
+    await client.removeConsumer('b')
+    expect(client.connectionState).toBe('disconnected')
+    expect(sdkClientMock.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('adds a repeated consumer id once and synchronously', async () => {
+    createClient()
+    expect(client.addConsumer('a')).toBeUndefined()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+
+    expect(client.connectionState).toBe('disconnected')
+  })
+
+  it('ignores a repeated removeConsumer call', async () => {
+    createClient()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+    await client.removeConsumer('a')
+
+    expect(sdkClientMock.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('leaves a connection opened through connect() open when the last consumer leaves', async () => {
+    createClient()
+    await client.connect()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+
+    expect(client.connectionState).toBe('connected')
+    expect(sdkClientMock.close).not.toHaveBeenCalled()
+  })
+
+  it('reconnects for a later consumer after the last consumer leaves', async () => {
+    createClient()
+    client.addConsumer('a')
+    await client.loadTools()
+    await client.removeConsumer('a')
+
+    client.addConsumer('b')
+    await client.loadTools()
+
+    expect(client.connectionState).toBe('connected')
+    expect(sdkClientMock.connect).toHaveBeenCalledTimes(2)
+  })
+
+  it('resets a failed continueOnError connection when the last consumer leaves', async () => {
+    createClient(true)
+    sdkClientMock.connect.mockRejectedValueOnce(new Error('connection refused'))
+    client.addConsumer('a')
+    expect(await client.loadTools()).toEqual([])
+    expect(client.connectionState).toBe('failed')
+
+    await client.removeConsumer('a')
+    client.addConsumer('b')
+    const tools = await client.loadTools()
+
+    expect(sdkClientMock.connect).toHaveBeenCalledTimes(2)
+    expect(client.connectionState).toBe('connected')
+    expect(tools.map((tool) => tool.name)).toEqual(['echo'])
+  })
+})
+
 describe('connect retry transport rebuild', () => {
   beforeEach(() => {
     vi.clearAllMocks()
