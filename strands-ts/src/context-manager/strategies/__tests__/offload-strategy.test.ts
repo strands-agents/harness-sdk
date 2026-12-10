@@ -1253,6 +1253,27 @@ describe('tool results that already hold a placeholder', () => {
   })
 })
 
+describe('empty tool results', () => {
+  it.each([
+    ['drop', () => Offload.drop('toolResults')],
+    ['truncate', () => Offload.truncate('toolResults', { previewTokens: 100 })],
+    ['summarize', () => Offload.summarize('toolResults')],
+  ] as const)('%s leaves an empty result alone', async (_method, builder) => {
+    const messages = [
+      new Message({
+        role: 'user',
+        content: [new ToolResultBlock({ toolUseId: 'tool-123', status: 'success', content: [] })],
+      }),
+    ]
+    summarize.mockClear()
+
+    expect(await builder().apply(makeContext(messages))).toBe(false)
+
+    expect((messages[0]!.content[0] as ToolResultBlock).content).toEqual([])
+    expect(summarize).not.toHaveBeenCalled()
+  })
+})
+
 describe('placeholders left by another method', () => {
   const large = 'x'.repeat(2500 * 4 + 100)
 

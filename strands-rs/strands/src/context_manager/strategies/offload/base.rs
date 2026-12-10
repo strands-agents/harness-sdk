@@ -330,6 +330,9 @@ impl OffloadCore {
             // Injected text is written after its message was archived, so a ref to it would point at
             // nothing.
             ContentBlock::Injected(_) => return false,
+            // An empty result archives nothing, so a placeholder for it would carry a reference to
+            // nothing.
+            ContentBlock::ToolResult(result) if result.content.is_empty() => return false,
             ContentBlock::ToolResult(result) if self.is_protected_result(result, tool_names, archive) => return false,
             _ => {}
         }
