@@ -520,8 +520,8 @@ def supports_web_search(model: Model | ModelRouter | str | None) -> bool:
     return _web_search_kind(model) is not None
 
 
-def supports_thinking(model: Model | str | None) -> bool:
-    if isinstance(model, Model):
+def supports_thinking(model: Model | ModelRouter | str | None) -> bool:
+    if isinstance(model, (Model, ModelRouter)):
         return True
     provider_name, name = _split_provider(model or defaults.DEFAULT_MODEL)
     if provider_name == "bedrock":

@@ -34,6 +34,8 @@ logger = logging.getLogger(__name__)
 
 T = TypeVar("T", bound=BaseModel)
 
+_SDK_ONLY_CONFIG_KEYS: frozenset[str] = frozenset(BaseModelConfig.__annotations__) | {"cache_config"}
+
 
 class WriterModel(Model):
     """Writer API model provider implementation."""
@@ -318,8 +320,9 @@ class WriterModel(Model):
         Returns:
             The formatted request.
         """
+        # Every BaseModelConfig field is SDK-side, so it is excluded by annotation rather than by name.
         request = {
-            **{k: v for k, v in self.config.items() if k != "cache_config"},
+            **{k: v for k, v in self.config.items() if k not in _SDK_ONLY_CONFIG_KEYS},
             "messages": self._format_request_messages(messages, system_prompt),
             "stream": True,
         }

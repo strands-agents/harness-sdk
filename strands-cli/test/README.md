@@ -4,6 +4,9 @@ Ordinary tests are grouped by feature in `cli`, `agent`, `config`, `model`, `pro
 Shared support and executable child processes live in `fixtures`. Tests cover pure functions, mounted UI,
 filesystem operations, local transports, SDK loops, and authored-agent processes.
 
+The integration, live and package-install tests (`test/*.test.ts`, `voice.test.py`, `scripts/test-*.mjs`) may only
+import shared code from `src/`, `dist/` and `fixtures/`. CI skips them when a change touches only the other folders.
+
 Run commands from `strands-cli/`:
 
 | Command                             | Coverage                                                                                          | Requirements                                                                 |

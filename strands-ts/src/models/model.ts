@@ -107,12 +107,15 @@ export interface CacheConfig {
   /**
    * TTL for every cache point, overridden by a per-section TTL. Provider default when omitted.
    *
-   * Bedrock requires checkpoint TTLs to be non-increasing across `toolConfig`, system and messages, and
-   * rejects a longer TTL that follows a shorter one. This TTL therefore also fills in for a cache point
-   * placed by hand in the system prompt that carries none of its own, so one value keeps every
-   * checkpoint in step. A TTL written on such a point is left as written, and a `toolsTTL` that differs
-   * from this one leaves the point at the provider default rather than landing a longer TTL behind a
-   * shorter checkpoint - either way, two TTLs in tension are yours to reconcile.
+   * Anthropic and Bedrock read checkpoints in the order tools, system prompt, messages, and reject a
+   * longer TTL that follows a shorter one. A section that inherits this TTL (or the provider default)
+   * therefore bends to fit the TTLs set on other sections, with a warning: `{ messagesTTL: '1h' }` sends
+   * `'1h'` on the tools and system prompt checkpoints too, and `{ ttl: '1h', toolsTTL: '5m' }` sends `'5m'`
+   * on every checkpoint. TTLs set on two sections that put a longer one after a shorter one, such
+   * as `{ toolsTTL: '5m', messagesTTL: '1h' }`, throw when the model is configured.
+   *
+   * The system prompt section's TTL also fills in for a cache point placed by hand in the system prompt
+   * that carries none of its own. A TTL written on such a point is left as written.
    */
   ttl?: CacheTTL
 
@@ -189,6 +192,82 @@ export function resolveCacheSection(
   const ttl = [sectionTTL, ...ttlFallbacks].find(Boolean)
 
   return ttl ? { enabled, ttl } : { enabled }
+}
+
+/**
+ * The cache sections of a {@link CacheConfig}, in the order providers read their checkpoints.
+ */
+const CACHE_SECTIONS = ['toolsTTL', 'systemPromptTTL', 'messagesTTL'] as const
+
+/**
+ * A cache section of a {@link CacheConfig}, named by its field.
+ *
+ * @internal
+ */
+export type CacheSection = (typeof CACHE_SECTIONS)[number]
+
+/**
+ * The TTLs with a known duration, ranked shortest first. A point with no TTL takes the five-minute default.
+ */
+const CACHE_TTL_RANK: Record<string, number> = { '5m': 0, '1h': 1 }
+
+/**
+ * Resolves every cache section so that no checkpoint carries a longer TTL than one ahead of it.
+ *
+ * Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock reject a
+ * longer TTL after a shorter one. A TTL set on a section itself is kept as written. A section that only
+ * inherits `ttl` or the provider default bends to fit: it is raised to a longer TTL set on a later
+ * section, or lowered to a shorter TTL set on an earlier one, with a warning either way. TTLs other than
+ * `'5m'` and `'1h'` take no part in the ordering.
+ *
+ * @param cacheConfig - The caller's cache configuration.
+ * @returns Each section's enabled state and TTL.
+ * @throws Error when TTLs set on two sections put a longer one after a shorter one.
+ *
+ * @internal
+ */
+export function resolveCacheSections(cacheConfig: CacheConfig): Record<CacheSection, ResolvedCacheSection> {
+  const sections = CACHE_SECTIONS.map((name) => {
+    const value = cacheConfig[name]
+    const resolved = resolveCacheSection(value, cacheConfig.ttl)
+    const own = typeof value === 'string' && value !== ''
+    return { name, resolved, own, rank: resolved.enabled ? CACHE_TTL_RANK[resolved.ttl ?? '5m'] : undefined }
+  })
+  const ranked = sections.filter((section) => section.own && section.rank !== undefined)
+
+  for (const [index, later] of ranked.entries()) {
+    const earlier = ranked.slice(0, index).find((section) => section.rank! < later.rank!)
+    if (earlier) {
+      throw new Error(
+        `cacheConfig.${earlier.name}=<${earlier.resolved.ttl}> is shorter than cacheConfig.${later.name}=<${later.resolved.ttl}> | ` +
+          'cache checkpoints are read as tools, system prompt, messages, and a longer ttl may not follow a shorter one'
+      )
+    }
+  }
+
+  for (const [index, section] of sections.entries()) {
+    if (section.own || section.rank === undefined) continue
+    const floor = ranked.find((other) => sections.indexOf(other) > index && other.rank! > section.rank!)
+    const cap = ranked.filter((other) => sections.indexOf(other) < index && other.rank! < section.rank!).at(-1)
+    if (floor) {
+      warnOnce(
+        logger,
+        `section=<${section.name}>, ttl=<${section.resolved.ttl ?? 'default'}>, ${floor.name}=<${floor.resolved.ttl}> | raised the inherited cache ttl, a longer ttl may not follow a shorter one`
+      )
+      section.resolved = { enabled: true, ttl: floor.resolved.ttl! }
+    } else if (cap) {
+      warnOnce(
+        logger,
+        `section=<${section.name}>, ttl=<${section.resolved.ttl}>, ${cap.name}=<${cap.resolved.ttl}> | lowered the inherited cache ttl, a longer ttl may not follow a shorter one`
+      )
+      section.resolved = { enabled: true, ttl: cap.resolved.ttl! }
+    }
+  }
+
+  return Object.fromEntries(sections.map((section) => [section.name, section.resolved])) as Record<
+    CacheSection,
+    ResolvedCacheSection
+  >
 }
 
 /**
@@ -615,6 +694,16 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
       let redactionMessage: string | undefined = undefined
       let toolInputParseError: SyntaxError | undefined = undefined
 
+      const resetContentBlockState = (): void => {
+        accumulatedText = ''
+        accumulatedToolInput = ''
+        toolName = ''
+        toolUseId = ''
+        toolReasoningSignature = ''
+        accumulatedReasoning = {}
+        accumulatedCitations.reset()
+      }
+
       for await (const event_data of this.stream(messages, options)) {
         const event = this._convert_to_class_event(event_data)
 
@@ -641,15 +730,12 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
             break
 
           case 'modelContentBlockStartEvent':
+            resetContentBlockState()
             if (event.start?.type === 'toolUseStart') {
               toolName = event.start.name
               toolUseId = event.start.toolUseId
               toolReasoningSignature = event.start.reasoningSignature ?? ''
             }
-            accumulatedToolInput = ''
-            accumulatedText = ''
-            accumulatedReasoning = {}
-            accumulatedCitations.reset()
             break
 
           case 'modelContentBlockDeltaEvent': {
@@ -684,14 +770,10 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
                   input: accumulatedToolInput ? JSON.parse(accumulatedToolInput) : {},
                   ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
                 })
-                toolUseId = '' // Reset
-                toolName = ''
-                toolReasoningSignature = ''
               } else if (Object.keys(accumulatedReasoning).length > 0) {
                 block = new ReasoningBlock({
                   ...accumulatedReasoning,
                 })
-                accumulatedReasoning = {} // Reset after creating reasoning block
               } else if (accumulatedCitations.hasData()) {
                 block = new CitationsBlock({
                   citations: accumulatedCitations.citations,
@@ -703,11 +785,8 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
                         ? [{ text: accumulatedText }]
                         : [],
                 })
-                accumulatedText = ''
-                accumulatedCitations.reset()
               } else {
                 block = new TextBlock(accumulatedText)
-                accumulatedText = ''
               }
               contentBlocks.push(block)
               yield block
@@ -715,7 +794,21 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
               if (e instanceof SyntaxError) {
                 logger.error('unable to parse tool input JSON', e)
                 toolInputParseError = e
+                // Kept only for the maxTokens partial message; any other stop reason throws on toolInputParseError.
+                contentBlocks.push(
+                  new ToolUseBlock({
+                    name: toolName,
+                    toolUseId,
+                    input: {},
+                    ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
+                  })
+                )
+                toolUseId = ''
+                toolName = ''
+                toolReasoningSignature = ''
               }
+            } finally {
+              resetContentBlockState()
             }
             break
           }
@@ -778,10 +871,7 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
 
       // Handle stop reason
       if (finalStopReason === 'maxTokens') {
-        throw new MaxTokensError(
-          'Model reached maximum token limit. This is an unrecoverable state that requires intervention.',
-          stoppedMessage
-        )
+        throw new MaxTokensError('Model reached maximum token limit.', stoppedMessage)
       }
 
       if (toolInputParseError !== undefined) {
