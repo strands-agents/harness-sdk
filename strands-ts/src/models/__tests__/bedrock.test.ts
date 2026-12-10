@@ -6577,6 +6577,50 @@ describe('BedrockModel', () => {
     )
   })
 
+  // guards against Bedrock ValidationException on blank object keys during replay (#5667)
+  describe('blank json keys', () => {
+    const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+
+    const formattedContent = (message: Message) => {
+      collectIterator(new BedrockModel().stream([message]))
+      return mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]
+    }
+
+    it.each([
+      [{ sql: 'SELECT 1', '': null }, { sql: 'SELECT 1' }],
+      [{ email: { content: '<p>Hi</p>', '': null } }, { email: { content: '<p>Hi</p>' } }],
+      [{ a: 1, ' ': 'x', '\t': 'y' }, { a: 1 }],
+      [{ keep: { nested: { ok: true, '': false } } }, { keep: { nested: { ok: true } } }],
+      [{ list: [{ '': 1, v: 2 }, { '  ': 3 }] }, { list: [{ v: 2 }, {}] }],
+    ])('strips blank keys from toolUse input %j without mutating it', (input, expected) => {
+      const original = JSON.parse(JSON.stringify(input))
+      const block = formattedContent(
+        new Message({
+          role: 'assistant',
+          content: [new ToolUseBlock({ toolUseId: 'tool_001', name: 'send_message', input })],
+        })
+      )
+
+      expect(block).toEqual({ toolUse: { toolUseId: 'tool_001', name: 'send_message', input: expected } })
+      expect(input).toEqual(original)
+    })
+
+    it('strips blank keys from tool result json without mutating it', () => {
+      const json = { name: 'widget', '': 'x', items: [{ ' ': 1, id: 2 }] }
+      const block = formattedContent(
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({ toolUseId: 'tool_001', status: 'success', content: [new JsonBlock({ json })] }),
+          ],
+        })
+      )
+
+      expect(block?.toolResult?.content).toEqual([{ json: { name: 'widget', items: [{ id: 2 }] } }])
+      expect(json).toHaveProperty([''], 'x')
+    })
+  })
+
   describe('region configuration', () => {
     beforeEach(() => {
       vi.clearAllMocks()
