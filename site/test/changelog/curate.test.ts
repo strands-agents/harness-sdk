@@ -31,6 +31,18 @@ describe('applyCuration', () => {
     }
   })
 
+  it('refuses highlights written in a form the line scan cannot strip', () => {
+    for (const form of [
+      '"highlights": "<b>x</b>"',
+      "'highlights': x",
+      '? highlights\n: complex key',
+      'highlights : x',
+    ]) {
+      const generated = renderMarkdown(release).replace('entries: []', `${form}\nentries: []`)
+      expect(() => applyCuration(generated, null, 'box/v0.1.0.md')).toThrow(/box\/v0\.1\.0\.md: highlights is written/)
+    }
+  })
+
   it('never takes highlights or a body from the generated file', () => {
     const generated = renderMarkdown({ ...release, highlights: 'Generated summary.' }, '<script>x</script>')
     expect(applyCuration(generated, 'Curated body only.\n')).toBe(renderMarkdown(release, 'Curated body only.'))

@@ -51,6 +51,12 @@ export function parseReleaseFile(text: string, name = 'release file'): ReleaseFi
     inHighlights = false
     frontmatter.push(line)
   }
+  // YAML also spells the key quoted, as a complex key or with a space before
+  // the colon; the line scan can't strip those, so refuse the file instead.
+  const rest = yaml.load(frontmatter.join('\n')) as Record<string, unknown> | null
+  if (rest && Object.hasOwn(rest, 'highlights')) {
+    throw new Error(`${name}: highlights is written in a form the changelog can't strip; only curated files may set it`)
+  }
   return { frontmatter, highlights: readHighlights(highlightLines.join('\n'), name), body: m[2].trim() }
 }
 
