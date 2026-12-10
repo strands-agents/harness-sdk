@@ -68,8 +68,8 @@ use futures::StreamExt;
 use futures::future::BoxFuture;
 
 use self::chat::{
-    ChatStreamState, apply_chat_completions_tools, format_chat_request, map_chat_chunk, responses_hint,
-    warn_chat_managed_params,
+    ChatStreamState, apply_chat_completions_tools, close_chat_content_blocks, format_chat_request, map_chat_chunk,
+    responses_hint, warn_chat_managed_params,
 };
 use self::client::{CHAT_COMPLETIONS_PATH, Env, EventStream, HttpOpenAIClient, OpenAIClient, RESPONSES_PATH};
 use self::errors::{OpenAIErrorKind, classify_openai_error};
@@ -862,6 +862,10 @@ impl Inner {
             if cancel.is_some_and(CancelSignal::is_cancelled) {
                 yield Err(translate_error(StreamFailure::Aborted));
                 return;
+            }
+            // Nothing is open after a finish reason; a stream that ends without one closes here.
+            for event in close_chat_content_blocks(&mut state) {
+                yield Ok(event);
             }
             if let Some(usage) = buffered_usage {
                 yield Ok(ModelMetadataEvent::new().with_usage(usage).into());

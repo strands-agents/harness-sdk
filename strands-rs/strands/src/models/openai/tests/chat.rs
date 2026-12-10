@@ -644,6 +644,237 @@ mod tool_calling {
             ])
         );
     }
+
+    mod inline_tool_streaming {
+        use super::*;
+
+        fn tool_calls(calls: JsonValue, finish_reason: Option<&str>) -> JsonValue {
+            json!({"choices": [{"delta": {"tool_calls": calls}, "finish_reason": finish_reason, "index": 0}]})
+        }
+
+        /// The id and input of each tool use, joined as aggregation joins them: a delta belongs to
+        /// the block that started last.
+        fn assemble_tool_uses(events: &[JsonValue]) -> JsonValue {
+            let mut tool_uses: Vec<(String, String)> = Vec::new();
+            for event in events {
+                if event["start"]["type"] == "toolUseStart" {
+                    let id = event["start"]["toolUseId"].as_str().unwrap();
+                    tool_uses.push((id.to_owned(), String::new()));
+                } else if event["delta"]["type"] == "toolUseInputDelta" {
+                    let input = event["delta"]["input"].as_str().unwrap();
+                    let (_, joined) = tool_uses.last_mut().expect("an input delta follows a tool use start");
+                    joined.push_str(input);
+                }
+            }
+            json!(tool_uses)
+        }
+
+        /// A client that counts the chunks the model has taken from it.
+        struct CountingClient {
+            chunks: Vec<JsonValue>,
+            consumed: Arc<AtomicUsize>,
+        }
+
+        impl OpenAIClient for CountingClient {
+            fn stream(&self, _path: &'static str, _body: JsonValue) -> EventStream {
+                let consumed = Arc::clone(&self.consumed);
+                Box::pin(futures::stream::iter(self.chunks.clone()).map(move |chunk| {
+                    consumed.fetch_add(1, Ordering::SeqCst);
+                    Ok(chunk)
+                }))
+            }
+        }
+
+        /// How many chunks the model had taken when its first tool input delta came out, and every
+        /// event of the stream.
+        async fn consumed_at_first_input_delta(chunks: Vec<JsonValue>) -> (Option<usize>, Vec<JsonValue>) {
+            let consumed = Arc::new(AtomicUsize::new(0));
+            let client: Arc<dyn OpenAIClient> = Arc::new(CountingClient {
+                chunks,
+                consumed: Arc::clone(&consumed),
+            });
+            let config = OpenAIModelConfig::builder().model_id("gpt-5.4").build();
+            let model = OpenAIModel::from_parts(OpenAIApi::Chat, config, client);
+            let mut stream = model.stream(request(vec![Message::user("Calculate 2+2")]));
+            let mut consumed_at_delta = None;
+            let mut events = Vec::new();
+            while let Some(event) = stream.next().await {
+                let event = serde_json::to_value(event.unwrap()).unwrap();
+                if consumed_at_delta.is_none() && event["delta"]["type"] == "toolUseInputDelta" {
+                    consumed_at_delta = Some(consumed.load(Ordering::SeqCst));
+                }
+                events.push(event);
+            }
+            (consumed_at_delta, events)
+        }
+
+        fn count(events: &[JsonValue], kind: &str) -> usize {
+            types(events).iter().filter(|event| **event == kind).count()
+        }
+
+        #[tokio::test]
+        async fn yields_tool_input_deltas_while_the_turn_is_in_flight() {
+            let (consumed_at_delta, events) = consumed_at_first_input_delta(vec![
+                tool_calls(
+                    json!([{"index": 0, "id": "c1", "function": {"name": "calculator", "arguments": "{\"expression\""}}]),
+                    None,
+                ),
+                tool_calls(json!([{"index": 0, "function": {"arguments": ": \"2+2\"}"}}]), None),
+                tool_calls(json!([]), Some("tool_calls")),
+            ])
+            .await;
+            assert_eq!(consumed_at_delta, Some(1));
+            assert_eq!(
+                assemble_tool_uses(&events),
+                json!([["c1", "{\"expression\": \"2+2\"}"]])
+            );
+        }
+
+        #[tokio::test]
+        async fn buffers_tool_fragments_when_the_opening_fragment_has_no_identity() {
+            let chunks = vec![
+                tool_calls(
+                    json!([{"index": 0, "function": {"arguments": "{\"expression\""}}]),
+                    None,
+                ),
+                tool_calls(
+                    json!([{"index": 0, "id": "c1", "function": {"name": "calculator", "arguments": ": \"2+2\"}"}}]),
+                    None,
+                ),
+                tool_calls(json!([]), Some("tool_calls")),
+            ];
+            let total = chunks.len();
+            let (consumed_at_delta, events) = consumed_at_first_input_delta(chunks).await;
+            assert_eq!(consumed_at_delta, Some(total));
+            // Fragments that arrive before the id and name are dropped, as in strands-ts.
+            assert_eq!(assemble_tool_uses(&events), json!([["c1", ": \"2+2\"}"]]));
+        }
+
+        #[tokio::test]
+        async fn closes_the_tool_block_when_the_stream_ends_without_finish_reason() {
+            let client = MockClient::replying(vec![
+                tool_calls(
+                    json!([{"index": 0, "id": "c1", "function": {"name": "calculator", "arguments": "{\"expression\""}}]),
+                    None,
+                ),
+                tool_calls(json!([{"index": 0, "function": {"arguments": ": \"2+2\"}"}}]), None),
+            ]);
+            let events = collect(&chat_model(&client), request(vec![Message::user("Calculate 2+2")]))
+                .await
+                .unwrap();
+            assert_eq!(
+                (
+                    count(&events, "modelContentBlockStartEvent"),
+                    count(&events, "modelContentBlockStopEvent")
+                ),
+                (1, 1)
+            );
+            assert_eq!(
+                assemble_tool_uses(&events),
+                json!([["c1", "{\"expression\": \"2+2\"}"]])
+            );
+        }
+
+        #[tokio::test]
+        async fn replays_buffered_parallel_tool_calls_when_the_stream_ends_without_finish_reason() {
+            let client = MockClient::replying(vec![tool_calls(
+                json!([
+                    {"index": 0, "id": "c1", "function": {"name": "calculator", "arguments": "{\"expression\": \"2+2\"}"}},
+                    {"index": 1, "id": "c2", "function": {"name": "weather", "arguments": "{\"city\": \"Paris\"}"}}
+                ]),
+                None,
+            )]);
+            let events = collect(&chat_model(&client), request(vec![Message::user("Do both")]))
+                .await
+                .unwrap();
+            assert_eq!(
+                assemble_tool_uses(&events),
+                json!([["c1", "{\"expression\": \"2+2\"}"], ["c2", "{\"city\": \"Paris\"}"]])
+            );
+            assert_eq!(
+                types(&events),
+                vec![
+                    "modelContentBlockStartEvent",
+                    "modelContentBlockDeltaEvent",
+                    "modelContentBlockStopEvent",
+                    "modelContentBlockStartEvent",
+                    "modelContentBlockDeltaEvent",
+                    "modelContentBlockStopEvent",
+                ]
+            );
+        }
+
+        #[tokio::test]
+        async fn keeps_interleaved_parallel_tool_call_inputs_separate() {
+            let client = MockClient::replying(vec![
+                tool_calls(
+                    json!([
+                        {"index": 0, "id": "c1", "function": {"name": "calculator", "arguments": "{\"expression\""}},
+                        {"index": 1, "id": "c2", "function": {"name": "weather", "arguments": "{\"city\""}}
+                    ]),
+                    None,
+                ),
+                tool_calls(
+                    json!([
+                        {"index": 0, "function": {"arguments": ": \"2+2\"}"}},
+                        {"index": 1, "function": {"arguments": ": \"Paris\"}"}}
+                    ]),
+                    None,
+                ),
+                tool_calls(json!([]), Some("tool_calls")),
+            ]);
+            let model = chat_model(&client);
+            let events = collect(&model, request(vec![Message::user("Calculate 2+2")]))
+                .await
+                .unwrap();
+            assert_eq!(
+                assemble_tool_uses(&events),
+                json!([["c1", "{\"expression\": \"2+2\"}"], ["c2", "{\"city\": \"Paris\"}"]])
+            );
+            let (_, result) = aggregate(&model, hi()).await.unwrap();
+            assert_eq!(
+                serde_json::to_value(&result.message.content).unwrap(),
+                json!([
+                    {"toolUse": {"name": "calculator", "toolUseId": "c1", "input": {"expression": "2+2"}}},
+                    {"toolUse": {"name": "weather", "toolUseId": "c2", "input": {"city": "Paris"}}}
+                ])
+            );
+        }
+
+        #[tokio::test]
+        async fn holds_text_that_arrives_while_a_tool_block_is_open_until_the_block_closes() {
+            let client = MockClient::replying(vec![
+                json!({"choices": [{"delta": {"role": "assistant", "content": "I'll calculate"}, "index": 0}]}),
+                tool_calls(
+                    json!([{"index": 0, "id": "c1", "function": {"name": "calculator", "arguments": "{\"expression\""}}]),
+                    None,
+                ),
+                content("that for you"),
+                tool_calls(json!([{"index": 0, "function": {"arguments": ": \"2+2\"}"}}]), None),
+                tool_calls(json!([]), Some("tool_calls")),
+            ]);
+            let events = collect(&chat_model(&client), request(vec![Message::user("Calculate 2+2")]))
+                .await
+                .unwrap();
+            assert_eq!(
+                events,
+                vec![
+                    json!({"type": "modelMessageStartEvent", "role": "assistant"}),
+                    json!({"type": "modelContentBlockStartEvent"}),
+                    json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "textDelta", "text": "I'll calculate"}}),
+                    json!({"type": "modelContentBlockStopEvent"}),
+                    json!({"type": "modelContentBlockStartEvent", "start": {"type": "toolUseStart", "name": "calculator", "toolUseId": "c1"}}),
+                    json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "toolUseInputDelta", "input": "{\"expression\""}}),
+                    json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "toolUseInputDelta", "input": ": \"2+2\"}"}}),
+                    json!({"type": "modelContentBlockStopEvent"}),
+                    json!({"type": "modelContentBlockStartEvent"}),
+                    json!({"type": "modelContentBlockDeltaEvent", "delta": {"type": "textDelta", "text": "that for you"}}),
+                    json!({"type": "modelContentBlockStopEvent"}),
+                    json!({"type": "modelMessageStopEvent", "stopReason": "toolUse"}),
+                ]
+            );
+        }
+    }
 }
 
 mod stop_reasons {
