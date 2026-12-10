@@ -9,14 +9,15 @@ import {
   InjectedBlock,
   SummaryBlock,
   CachePointBlock,
+  type ContentBlock,
   type StopReason,
 } from '../../types/messages.js'
 import { CitationsBlock } from '../../types/citations.js'
 import { TestModelProvider, collectGenerator } from '../../__fixtures__/model-test-helpers.js'
 import { MaxTokensError, ModelError } from '../../errors.js'
-import { Model } from '../model.js'
+import { Model, resolveCacheSections } from '../model.js'
 import { ModelInfo } from '../model-info.js'
-import type { BaseModelConfig, StreamOptions } from '../model.js'
+import type { BaseModelConfig, CacheConfig, StreamOptions } from '../model.js'
 import { createEmptyUsage, isModelStreamEvent, type ModelStreamEvent, type Usage } from '../streaming.js'
 import { DEFAULT_SUMMARIZE_INSTRUCTIONS, SUMMARIZE_GUARD } from '../summarize.js'
 import { logger } from '../../logging/logger.js'
@@ -126,7 +127,7 @@ describe('Model', () => {
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
 
         await expect(async () => await collectGenerator(provider.streamAggregated(messages))).rejects.toThrow(
-          'Model reached maximum token limit. This is an unrecoverable state that requires intervention.'
+          /^Model reached maximum token limit\./
         )
       })
     })
@@ -409,9 +410,9 @@ describe('Model', () => {
 
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
 
-        await expect(async () => await collectGenerator(provider.streamAggregated(messages))).rejects.toThrow(
-          MaxTokensError
-        )
+        const error = await collectGenerator(provider.streamAggregated(messages)).catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(MaxTokensError)
+        expect((error as MaxTokensError).partialMessage.content).toStrictEqual([])
       })
 
       it('throws MaxTokensError when contentBlockStop arrives with truncated tool input JSON and stopReason is maxTokens', async () => {
@@ -419,21 +420,27 @@ describe('Model', () => {
           yield { type: 'modelMessageStartEvent', role: 'assistant' }
           yield {
             type: 'modelContentBlockStartEvent',
-            start: { type: 'toolUseStart', toolUseId: 't', name: 'tool' },
+            start: { type: 'toolUseStart', toolUseId: 't', name: 'tool', reasoningSignature: 'sig' },
           }
           yield {
             type: 'modelContentBlockDeltaEvent',
             delta: { type: 'toolUseInputDelta', input: '{"field": "value"' },
           }
           yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelContentBlockStartEvent' }
+          yield { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'after' } }
+          yield { type: 'modelContentBlockStopEvent' }
           yield { type: 'modelMessageStopEvent', stopReason: 'maxTokens' }
         })
 
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
 
-        await expect(async () => await collectGenerator(provider.streamAggregated(messages))).rejects.toThrow(
-          MaxTokensError
-        )
+        const error = await collectGenerator(provider.streamAggregated(messages)).catch((e: unknown) => e)
+        expect(error).toBeInstanceOf(MaxTokensError)
+        expect((error as MaxTokensError).partialMessage.content).toStrictEqual([
+          new ToolUseBlock({ name: 'tool', toolUseId: 't', input: {}, reasoningSignature: 'sig' }),
+          new TextBlock('after'),
+        ])
       })
 
       it('surfaces SyntaxError as cause when tool input JSON is malformed and stopReason is not maxTokens', async () => {
@@ -488,6 +495,142 @@ describe('Model', () => {
           expect(error).not.toBeInstanceOf(MaxTokensError)
           expect((error as ModelError).message).toBe('Stream ended without completing a message')
           expect((error as ModelError).cause).toBeInstanceOf(SyntaxError)
+        }
+      })
+
+      it('resets tool-use state after malformed tool input so a following text block is preserved on maxTokens', async () => {
+        const provider = new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          yield {
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', toolUseId: 'tool-1', name: 'calculator' },
+          }
+          yield {
+            type: 'modelContentBlockDeltaEvent',
+            delta: { type: 'toolUseInputDelta', input: '{"expr": ' },
+          }
+          yield { type: 'modelContentBlockStopEvent' }
+          // No block start, like Bedrock text blocks, so only the reset at block stop clears the tool state
+          yield {
+            type: 'modelContentBlockDeltaEvent',
+            delta: { type: 'textDelta', text: 'after' },
+          }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelMessageStopEvent', stopReason: 'maxTokens' }
+        })
+
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+        const yieldedBlocks: ContentBlock[] = []
+
+        try {
+          for await (const item of provider.streamAggregated(messages)) {
+            if (!isModelStreamEvent(item)) {
+              yieldedBlocks.push(item)
+            }
+          }
+          expect.fail('Expected MaxTokensError to be thrown')
+        } catch (error) {
+          expect(error).toBeInstanceOf(MaxTokensError)
+          expect(yieldedBlocks).toEqual([new TextBlock('after')])
+          expect((error as MaxTokensError).partialMessage.content).toEqual([
+            new ToolUseBlock({ name: 'calculator', toolUseId: 'tool-1', input: {} }),
+            new TextBlock('after'),
+          ])
+        }
+      })
+
+      it('resets tool-use state after malformed tool input and still surfaces parse error on endTurn', async () => {
+        const provider = new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          yield {
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', toolUseId: 'tool-1', name: 'calculator' },
+          }
+          yield {
+            type: 'modelContentBlockDeltaEvent',
+            delta: { type: 'toolUseInputDelta', input: '{invalid json' },
+          }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelContentBlockStartEvent' }
+          yield {
+            type: 'modelContentBlockDeltaEvent',
+            delta: { type: 'textDelta', text: 'after' },
+          }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelMessageStopEvent', stopReason: 'endTurn' }
+        })
+
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+        const yieldedBlocks: ContentBlock[] = []
+
+        try {
+          for await (const item of provider.streamAggregated(messages)) {
+            if (!isModelStreamEvent(item)) {
+              yieldedBlocks.push(item)
+            }
+          }
+          expect.fail('Expected ModelError to be thrown')
+        } catch (error) {
+          expect(yieldedBlocks).toEqual([new TextBlock('after')])
+          expect(error).toBeInstanceOf(ModelError)
+          expect(error).not.toBeInstanceOf(MaxTokensError)
+          expect((error as ModelError).message).toBe('unable to parse tool input JSON')
+          expect((error as ModelError).cause).toBeInstanceOf(SyntaxError)
+        }
+      })
+
+      it('resets tool-use state after malformed tool input before a subsequent valid tool-use block', async () => {
+        const provider = new TestModelProvider(async function* () {
+          yield { type: 'modelMessageStartEvent', role: 'assistant' }
+          yield {
+            type: 'modelContentBlockStartEvent',
+            start: {
+              type: 'toolUseStart',
+              toolUseId: 'tool-1',
+              name: 'calculator',
+              reasoningSignature: 'sig-1',
+            },
+          }
+          yield {
+            type: 'modelContentBlockDeltaEvent',
+            delta: { type: 'toolUseInputDelta', input: '{invalid json' },
+          }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield {
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', toolUseId: 'tool-2', name: 'get_weather' },
+          }
+          yield {
+            type: 'modelContentBlockDeltaEvent',
+            delta: { type: 'toolUseInputDelta', input: '{"city": "Paris"}' },
+          }
+          yield { type: 'modelContentBlockStopEvent' }
+          yield { type: 'modelMessageStopEvent', stopReason: 'maxTokens' }
+        })
+
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+        const yieldedBlocks: ContentBlock[] = []
+        const expectedToolUse = new ToolUseBlock({
+          toolUseId: 'tool-2',
+          name: 'get_weather',
+          input: { city: 'Paris' },
+        })
+
+        try {
+          for await (const item of provider.streamAggregated(messages)) {
+            if (!isModelStreamEvent(item)) {
+              yieldedBlocks.push(item)
+            }
+          }
+          expect.fail('Expected MaxTokensError to be thrown')
+        } catch (error) {
+          expect(error).toBeInstanceOf(MaxTokensError)
+          expect(yieldedBlocks).toEqual([expectedToolUse])
+          expect((error as MaxTokensError).partialMessage.content).toEqual([
+            new ToolUseBlock({ name: 'calculator', toolUseId: 'tool-1', input: {}, reasoningSignature: 'sig-1' }),
+            expectedToolUse,
+          ])
+          expect((yieldedBlocks[0] as ToolUseBlock).reasoningSignature).toBeUndefined()
         }
       })
     })
@@ -1827,5 +1970,71 @@ describe('estimateUtilization', () => {
     provider.updateConfig({ contextWindowLimit: 100_000 })
 
     expect(provider.estimateUtilization(0)).toBe(0)
+  })
+})
+
+describe('resolveCacheSections', () => {
+  /** Each enabled section's TTL in checkpoint order, `null` for the provider default and `false` when disabled. */
+  const ttls = (cacheConfig: CacheConfig): (string | null | false)[] => {
+    const sections = resolveCacheSections(cacheConfig)
+    return [sections.toolsTTL, sections.systemPromptTTL, sections.messagesTTL].map((section) =>
+      section.enabled ? (section.ttl ?? null) : false
+    )
+  }
+
+  it.each<[string, CacheConfig, (string | null | false)[]]>([
+    ['the provider default everywhere', {}, [null, null, null]],
+    ['one shared ttl', { ttl: '1h' }, ['1h', '1h', '1h']],
+    ['a shorter later section', { ttl: '1h', messagesTTL: '5m' }, ['1h', '1h', '5m']],
+    ['an earlier default raised to a longer messagesTTL', { messagesTTL: '1h' }, ['1h', '1h', '1h']],
+    [
+      'an earlier shared ttl raised to a longer systemPromptTTL',
+      { ttl: '5m', systemPromptTTL: '1h' },
+      ['1h', '1h', '5m'],
+    ],
+    ['a later shared ttl lowered to a shorter toolsTTL', { ttl: '1h', toolsTTL: '5m' }, ['5m', '5m', '5m']],
+    ['a section between two set ttls', { toolsTTL: '1h', messagesTTL: '5m' }, ['1h', null, '5m']],
+    ['a disabled section left out of the order', { toolsTTL: false, messagesTTL: '1h' }, [false, '1h', '1h']],
+    ['an empty section ttl treated as unset', { ttl: '1h', toolsTTL: '' }, ['1h', '1h', '1h']],
+    ['an unknown ttl left as written', { ttl: '2h', messagesTTL: '1h' }, ['2h', '2h', '1h']],
+  ])('resolves %s', (_label, cacheConfig, expected) => {
+    expect(ttls(cacheConfig)).toStrictEqual(expected)
+  })
+
+  it.each<[CacheConfig, string]>([
+    [{ toolsTTL: '5m', messagesTTL: '1h' }, 'cacheConfig.toolsTTL=<5m> is shorter than cacheConfig.messagesTTL=<1h>'],
+    [
+      { ttl: '1h', systemPromptTTL: '5m', messagesTTL: '1h' },
+      'cacheConfig.systemPromptTTL=<5m> is shorter than cacheConfig.messagesTTL=<1h>',
+    ],
+  ])('rejects %j', (cacheConfig, error) => {
+    expect(() => resolveCacheSections(cacheConfig)).toThrow(error)
+  })
+
+  it.each<[CacheConfig, string]>([
+    [
+      { systemPromptTTL: '1h', messagesTTL: false },
+      'section=<toolsTTL>, ttl=<default>, systemPromptTTL=<1h> | raised the inherited cache ttl',
+    ],
+    [
+      { ttl: '1h', systemPromptTTL: '5m', toolsTTL: false },
+      'section=<messagesTTL>, ttl=<1h>, systemPromptTTL=<5m> | lowered the inherited cache ttl',
+    ],
+  ])('warns when it changes an inherited ttl for %j', (cacheConfig, warning) => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    resolveCacheSections(cacheConfig)
+
+    expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining(warning))
+    warnSpy.mockRestore()
+  })
+
+  it('does not warn when every inherited ttl already fits', () => {
+    const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+
+    resolveCacheSections({ ttl: '1h', toolsTTL: '1h', messagesTTL: '5m' })
+
+    expect(warnSpy).not.toHaveBeenCalled()
+    warnSpy.mockRestore()
   })
 })

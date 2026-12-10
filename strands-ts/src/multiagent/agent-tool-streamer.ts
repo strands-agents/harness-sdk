@@ -277,8 +277,10 @@ export class AgentToolStreamer<TResult = unknown> {
       this.interrupts = outcome
     } else {
       if (this._persistInterruptedTurn) {
-        const turns = (state.context[INTERRUPTED_TURNS_KEY] ??= {}) as Record<string, JSONValue>
-        turns[this._toolUseId] = deepCopy(adapter.takeSnapshot(child) as unknown as JSONValue)
+        state.context[INTERRUPTED_TURNS_KEY] = {
+          ...this._turns(),
+          [this._toolUseId]: deepCopy(adapter.takeSnapshot(child) as unknown as JSONValue),
+        }
       }
       // Registered here, not only when the orchestrator catches the error: the concurrent executor keeps
       // one InterruptError per batch, so a second interrupting child would otherwise be dropped.
@@ -357,7 +359,7 @@ export class AgentToolStreamer<TResult = unknown> {
       )
     }
 
-    const turn = this._turns()?.[this._toolUseId]
+    const turn = this._turn()
     let restored = false
     let awaitingResponses = false
     if (child !== undefined) {
@@ -409,7 +411,7 @@ export class AgentToolStreamer<TResult = unknown> {
   private _handleFailedRestore<TChild>(adapter: ChildAdapter<TChild, TResult>, unavailableMessage: string): void {
     let pending: string[]
     try {
-      pending = adapter.pendingInterruptIds(this._turns()?.[this._toolUseId])
+      pending = adapter.pendingInterruptIds(this._turn())
     } catch {
       logger.error(`tool_use_id=<${this._toolUseId}> | stored turn has no readable interrupt state`)
       this.error = unavailableMessage
@@ -429,5 +431,10 @@ export class AgentToolStreamer<TResult = unknown> {
 
   private _turns(): Record<string, JSONValue> | undefined {
     return this._interruptState?.context[INTERRUPTED_TURNS_KEY] as Record<string, JSONValue> | undefined
+  }
+
+  private _turn(): JSONValue | undefined {
+    const turns = this._turns()
+    return turns && Object.hasOwn(turns, this._toolUseId) ? turns[this._toolUseId] : undefined
   }
 }
