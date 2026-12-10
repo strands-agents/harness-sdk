@@ -214,16 +214,33 @@ async def test_concurrent_executor_base_exception_cancels_running_tools(
 
 
 @pytest.mark.asyncio
-async def test_concurrent_executor_base_exception_discards_completed_results(
-    executor, agent, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+@pytest.mark.parametrize(
+    ("exception", "exp_results"),
+    [
+        (Abort("stop"), []),
+        (asyncio.CancelledError(), [{"toolUseId": "1", "status": "success", "content": [{"text": "sunny"}]}]),
+    ],
+    ids=["base_exception_discards", "cancelled_error_keeps"],
+)
+async def test_concurrent_executor_base_exception_completed_results(
+    exception,
+    exp_results,
+    executor,
+    agent,
+    tool_results,
+    cycle_trace,
+    cycle_span,
+    invocation_state,
+    structured_output_context,
 ):
-    # guards against a BaseException raised by a tool being dropped (#4713)
+    # guards against a BaseException raised by a tool being dropped (#4713); a tool's CancelledError
+    # is handled as a cancelled batch, which keeps finished results
     weather_received = asyncio.Event()
 
     @strands.tool(name="late_raise_tool")
     async def late_raise_tool():
         await weather_received.wait()
-        raise Abort("stop")
+        raise exception
 
     agent.tool_registry.register_tool(late_raise_tool)
 
@@ -242,12 +259,12 @@ async def test_concurrent_executor_base_exception_discards_completed_results(
             tru_events.append(event)
             weather_received.set()
 
-    with pytest.raises(Abort):
+    with pytest.raises(type(exception)):
         await asyncio.wait_for(consume(), timeout=1)
 
     exp_events = [ToolResultEvent({"toolUseId": "1", "status": "success", "content": [{"text": "sunny"}]})]
     assert tru_events == exp_events
-    assert tool_results == []
+    assert tool_results == exp_results
 
 
 @pytest.mark.asyncio
