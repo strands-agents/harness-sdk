@@ -6,7 +6,7 @@ from typing import cast
 from uuid import uuid4
 
 from a2a.types import Message as A2AMessage
-from a2a.types import Part, Role, TaskArtifactUpdateEvent, TaskState, TaskStatus
+from a2a.types import Part, Role, Task, TaskArtifactUpdateEvent, TaskState, TaskStatus
 
 from ...agent.agent_result import AgentResult
 from ...telemetry.metrics import EventLoopMetrics
@@ -126,6 +126,23 @@ def _parts_to_content(parts: Sequence[Part]) -> list[ContentBlock]:
     return [{"text": part.text} for part in parts if part.HasField("text") and part.text]
 
 
+def _task_snapshot_content(task: Task) -> list[ContentBlock]:
+    """Extract the content of a ``task`` snapshot, the whole reply of a peer that does not stream.
+
+    The artifacts are the answer. The status message follows them when the task stopped in any
+    state other than ``completed`` (an approval prompt, a failure reason), as it does for a
+    streamed reply. The status message of a ``completed`` task only matters when there is no
+    artifact.
+    """
+    artifact_content = [content for artifact in task.artifacts for content in _parts_to_content(artifact.parts)]
+    status_content = _parts_to_content(task.status.message.parts)
+    if not artifact_content:
+        return status_content
+    if task.status.state in _STATE_TO_STOP_REASON and task.status.state != TaskState.TASK_STATE_COMPLETED:
+        return artifact_content + status_content
+    return artifact_content
+
+
 @dataclass
 class _ResponseAccumulator:
     """Accumulates content and task state across a full A2A StreamResponse sequence.
@@ -152,11 +169,7 @@ class _ResponseAccumulator:
         elif response.HasField("status_update"):
             self._ingest_status_update(response.status_update.status)
         elif response.HasField("task"):
-            self.task_content = [
-                content for artifact in response.task.artifacts for content in _parts_to_content(artifact.parts)
-            ]
-            if not self.task_content and response.task.HasField("status") and response.task.status.HasField("message"):
-                self.task_content = _parts_to_content(response.task.status.message.parts)
+            self.task_content = _task_snapshot_content(response.task)
         elif response.HasField("message"):
             self.message_content = _parts_to_content(response.message.parts)
 
@@ -209,7 +222,8 @@ def convert_responses_to_agent_result(responses: Sequence[A2AResponse]) -> Agent
       e.g. input_required or failed) is appended after any artifact content, since it carries
       the actionable text (an approval prompt, a failure reason) rather than duplicating it.
     - a ``task`` or ``message`` response supplies content directly when no artifact or
-      terminal-status content was found.
+      terminal-status content was found. A ``task`` snapshot follows the same order: its
+      artifacts, then its status message when the task stopped in a state other than completed.
     - a non-terminal ``status_update`` message is progress narration and is only used as a
       fallback when nothing else carried content.
 
