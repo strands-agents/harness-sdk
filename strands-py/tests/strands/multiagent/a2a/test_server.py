@@ -956,6 +956,21 @@ def test_to_fastapi_app_with_app_kwargs(mock_strands_agent):
     assert app.title == "Custom Agent Title"
 
 
+@pytest.mark.parametrize("build_app", [A2AServer.to_starlette_app, A2AServer.to_fastapi_app])
+def test_to_app_rejects_the_app_kwargs_of_the_v0_3_build(build_app, mock_strands_agent):
+    """The keys that the v0.3 `build()` took are refused by name, so a stale call fails with the way out."""
+    mock_strands_agent.tool_registry.get_all_tools_config.return_value = {}
+    a2a_server = A2AServer(mock_strands_agent, skills=[])
+
+    exp_message = (
+        r"app_kwargs contains keys no longer accepted: \['agent_card_url', 'rpc_url'\]\. "
+        r"Use 'http_url' for path mounting \(replaces rpc_url\), "
+        r"the 'agent_card_url' setter, or add custom routes to the returned app\."
+    )
+    with pytest.raises(ValueError, match=exp_message):
+        build_app(a2a_server, app_kwargs={"rpc_url": "/a2a", "agent_card_url": "/card.json", "debug": True})
+
+
 @patch("uvicorn.run")
 def test_serve_with_overridden_host_port_updates_agent_card_url(mock_run, mock_strands_agent):
     """Test that serve() with host/port overrides updates the agent card URL.
