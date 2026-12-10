@@ -3061,7 +3061,10 @@ def test_structured_output_request_native_removes_the_output_tool(
     tru_request = model._structured_output_request(forced_request, "native", test_output_model_cls)
 
     tru_tool_names = (
-        [tool["toolSpec"]["name"] if "toolSpec" in tool else "cachePoint" for tool in tru_request["toolConfig"]["tools"]]
+        [
+            tool["toolSpec"]["name"] if "toolSpec" in tool else "cachePoint"
+            for tool in tru_request["toolConfig"]["tools"]
+        ]
         if "toolConfig" in tru_request
         else None
     )

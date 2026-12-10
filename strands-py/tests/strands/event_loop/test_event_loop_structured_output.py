@@ -13,7 +13,6 @@ from pydantic import BaseModel
 from strands import tool
 from strands.event_loop.event_loop import event_loop_cycle, recurse_event_loop
 from strands.middleware._registry import MiddlewareRegistry
-from strands.models import ModelCapabilities, ModelInfo
 from strands.telemetry.metrics import EventLoopMetrics
 from strands.telemetry.tracer import Tracer
 from strands.tools.registry import ToolRegistry
