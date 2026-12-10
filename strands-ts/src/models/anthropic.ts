@@ -440,7 +440,10 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     } else {
       const env = typeof process !== 'undefined' && typeof process.env !== 'undefined' ? process.env : {}
       const hasCredential =
-        apiKey || clientConfig?.apiKey || clientConfig?.authToken || env.ANTHROPIC_API_KEY || env.ANTHROPIC_AUTH_TOKEN
+        apiKey ||
+        (['apiKey', 'authToken', 'credentials', 'config', 'profile'] as const).some((k) => clientConfig?.[k]) ||
+        env.ANTHROPIC_API_KEY ||
+        env.ANTHROPIC_AUTH_TOKEN
 
       if (!hasCredential) {
         throw new Error(

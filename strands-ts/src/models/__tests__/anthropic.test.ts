@@ -1,6 +1,7 @@
 import { describe, it, expect, vi, beforeEach, afterEach } from 'vitest'
 import Anthropic from '@anthropic-ai/sdk'
 import { VERSION as SDK_VERSION } from '@anthropic-ai/sdk/version'
+import type { ClientOptions } from '@anthropic-ai/sdk'
 import { isNode } from '../../__fixtures__/environment.js'
 import { AnthropicModel } from '../anthropic.js'
 import { acceptsMimeType, lookupModelInfo } from '../model-info.js'
@@ -132,16 +133,22 @@ describe('AnthropicModel', () => {
         expect(() => new AnthropicModel()).toThrow('Anthropic credential is required')
       })
 
+      it('accepts ANTHROPIC_AUTH_TOKEN without ANTHROPIC_API_KEY', () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', '')
+        vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'tok-env')
+        expect(() => new AnthropicModel()).not.toThrow()
+      })
+
       it.each([
-        ['ANTHROPIC_AUTH_TOKEN environment variable', () => vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'tok-env'), undefined],
-        ['clientConfig.authToken', () => {}, { authToken: 'tok-config' }],
-        ['clientConfig.apiKey', () => {}, { apiKey: 'sk-config' }],
-      ])('accepts a credential from %s without ANTHROPIC_API_KEY', (_name, setup, clientConfig) => {
+        ['authToken', { authToken: 'tok-config' }],
+        ['apiKey', { apiKey: 'sk-config' }],
+        ['profile', { profile: 'work' }],
+        ['credentials', { credentials: async () => ({ token: 't', expiresAt: null }) }],
+      ] as [string, ClientOptions][])('accepts clientConfig.%s without ANTHROPIC_API_KEY', (_name, clientConfig) => {
         vi.stubEnv('ANTHROPIC_API_KEY', '')
         vi.stubEnv('ANTHROPIC_AUTH_TOKEN', '')
-        setup()
-        new AnthropicModel(clientConfig ? { clientConfig } : {})
-        expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining(clientConfig ?? {}))
+        new AnthropicModel({ clientConfig })
+        expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining(clientConfig))
       })
     }
 
