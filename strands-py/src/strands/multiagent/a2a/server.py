@@ -17,11 +17,15 @@ from a2a.types import AgentCapabilities, AgentCard, AgentInterface, AgentSkill
 from a2a.utils.constants import PROTOCOL_VERSION_0_3, PROTOCOL_VERSION_CURRENT
 from fastapi import FastAPI
 from starlette.applications import Starlette
+from starlette.routing import Route
 
 from ...agent.agent import Agent as SAAgent
 from .executor import AgentFactory, StrandsA2AExecutor
 
 logger = logging.getLogger(__name__)
+
+# Where the agent card was served before A2A 0.3 named ``/.well-known/agent-card.json``.
+_LEGACY_AGENT_CARD_PATH = "/.well-known/agent.json"
 
 # Placeholder context id used to build a representative agent for card metadata in factory mode.
 _AGENT_CARD_CONTEXT_ID = "__agent_card__"
@@ -262,6 +266,18 @@ class A2AServer:
                 f"the 'agent_card_url' setter, or add custom routes to the returned app."
             )
 
+    def _agent_card_routes(self) -> list[Route]:
+        """Build the routes that serve the agent card.
+
+        The card is served at the well-known path and at the path older clients probe, which
+        a2a-sdk 0.3 served too and 1.x no longer adds on its own.
+        """
+        card = self.public_agent_card
+        return [
+            *create_agent_card_routes(card),
+            *create_agent_card_routes(card, card_url=_LEGACY_AGENT_CARD_PATH),
+        ]
+
     def to_starlette_app(self, *, app_kwargs: dict[str, Any] | None = None) -> Starlette:
         """Create a Starlette application for serving this agent via HTTP.
 
@@ -283,7 +299,7 @@ class A2AServer:
                 ``extended_agent_card_url``).
         """
         self._validate_app_kwargs(app_kwargs)
-        routes = create_agent_card_routes(self.public_agent_card)
+        routes = self._agent_card_routes()
         routes.extend(create_jsonrpc_routes(self.request_handler, rpc_url="/", enable_v0_3_compat=True))
         a2a_app = Starlette(routes=routes, **(app_kwargs or {}))
 
@@ -320,7 +336,7 @@ class A2AServer:
         a2a_app = FastAPI(**(app_kwargs or {}))
         add_a2a_routes_to_fastapi(
             a2a_app,
-            agent_card_routes=create_agent_card_routes(self.public_agent_card),
+            agent_card_routes=self._agent_card_routes(),
             jsonrpc_routes=create_jsonrpc_routes(self.request_handler, rpc_url="/", enable_v0_3_compat=True),
         )
 

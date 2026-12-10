@@ -957,6 +957,21 @@ def test_to_fastapi_app_with_app_kwargs(mock_strands_agent):
 
 
 @pytest.mark.parametrize("build_app", [A2AServer.to_starlette_app, A2AServer.to_fastapi_app])
+def test_app_serves_the_same_card_at_the_legacy_path(build_app, mock_strands_agent):
+    """A client older than A2A 0.3 reads the card at `/.well-known/agent.json`, which main serves too."""
+    mock_strands_agent.tool_registry.get_all_tools_config.return_value = {}
+    a2a_server = A2AServer(mock_strands_agent, http_url="https://my-alb.amazonaws.com/agent1", skills=[])
+    client = TestClient(build_app(a2a_server))
+
+    tru_legacy = client.get("/agent1/.well-known/agent.json")
+    exp_card = client.get("/agent1/.well-known/agent-card.json").json()
+
+    assert tru_legacy.status_code == 200
+    assert tru_legacy.json() == exp_card
+    assert exp_card["url"] == "https://my-alb.amazonaws.com/agent1/"
+
+
+@pytest.mark.parametrize("build_app", [A2AServer.to_starlette_app, A2AServer.to_fastapi_app])
 def test_to_app_rejects_the_app_kwargs_of_the_v0_3_build(build_app, mock_strands_agent):
     """The keys that the v0.3 `build()` took are refused by name, so a stale call fails with the way out."""
     mock_strands_agent.tool_registry.get_all_tools_config.return_value = {}
