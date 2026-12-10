@@ -161,9 +161,10 @@ An assignment is lost when the SDK builds a new tool object afterwards:
 requested them:
 
 - `Agent` applies a group to the calls of one assistant turn. An interrupt that a
-  grouped call raises stops the remaining calls of its group, as in the sequential
-  executor. A grouped tool never runs as a [background task](background-tasks.md),
-  because a background task keeps running while later calls of its group start.
+  grouped call raises holds back the remaining calls of its group, as in the sequential
+  executor: they run in request order when the agent resumes. A grouped tool never
+  runs as a [background task](background-tasks.md), because a background task keeps
+  running while later calls of its group start.
 - `BidiAgent` applies a group for the life of a connection, across the tool calls that
   the model sends in separate events.
 - `SequentialToolExecutor` already runs every call one at a time, so under it a group

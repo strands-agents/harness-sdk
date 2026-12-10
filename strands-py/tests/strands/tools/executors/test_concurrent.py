@@ -8,6 +8,7 @@ from strands.interrupt import Interrupt
 from strands.tools.executors import ConcurrentToolExecutor
 from strands.tools.structured_output._structured_output_context import StructuredOutputContext
 from strands.types._events import ToolInterruptEvent, ToolResultEvent
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 @pytest.fixture
@@ -281,6 +282,63 @@ async def test_concurrent_executor_interrupt_stops_remaining_group_calls(
     tru_result_ids = [result["toolUseId"] for result in tool_results]
     exp_result_ids = ["3"]
     assert tru_result_ids == exp_result_ids
+
+
+@pytest.mark.asyncio
+async def test_concurrent_executor_runs_interrupted_group_calls_in_request_order_on_resume():
+    checkpoints = []
+
+    @strands.tool(name="first_file_tool", concurrency_group="filesystem")
+    async def first_file_tool() -> str:
+        """Run slower than its group peer."""
+        checkpoints.append("first_start")
+        await asyncio.sleep(0.05)
+        checkpoints.append("first_end")
+        return "first"
+
+    @strands.tool(name="second_file_tool", concurrency_group="filesystem")
+    async def second_file_tool() -> str:
+        """Run after its group peer."""
+        checkpoints.append("second")
+        return "second"
+
+    @strands.tool(name="plain_tool")
+    async def plain_tool() -> str:
+        """Run outside the group."""
+        checkpoints.append("plain")
+        return "plain"
+
+    tool_uses = [
+        {"toolUse": {"name": "first_file_tool", "toolUseId": "1", "input": {}}},
+        {"toolUse": {"name": "second_file_tool", "toolUseId": "2", "input": {}}},
+        {"toolUse": {"name": "plain_tool", "toolUseId": "3", "input": {}}},
+    ]
+    agent = strands.Agent(
+        model=MockedModelProvider(
+            [{"role": "assistant", "content": tool_uses}, {"role": "assistant", "content": [{"text": "Done."}]}]
+        ),
+        tools=[first_file_tool, second_file_tool, plain_tool],
+        callback_handler=None,
+    )
+
+    def interrupt_callback(event):
+        if event.tool_use["name"] == first_file_tool.tool_name:
+            event.interrupt("test_name", "test reason")
+
+    agent.hooks.add_callback(BeforeToolCallEvent, interrupt_callback)
+
+    result = await agent.invoke_async("Run.")
+
+    tru_checkpoints = list(checkpoints)
+    exp_checkpoints = ["plain"]
+    assert tru_checkpoints == exp_checkpoints
+
+    responses = [{"interruptResponse": {"interruptId": result.interrupts[0].id, "response": "go"}}]
+    await agent.invoke_async(responses)
+
+    tru_checkpoints = checkpoints
+    exp_checkpoints = ["plain", "first_start", "first_end", "second"]
+    assert tru_checkpoints == exp_checkpoints
 
 
 @pytest.mark.asyncio
