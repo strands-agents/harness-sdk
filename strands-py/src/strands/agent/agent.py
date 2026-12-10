@@ -521,8 +521,9 @@ class Agent(AgentBase, LocalAgent):
         # Deferred cancellation requested via cancel(after_current_tools=True); read after the tool batch.
         self._deferred_cancel = False
         self._cancel_message: str | None = None
-        # Active invocations, including direct tool calls; cancel state is only written while it is above 0.
+        # cancel() writes state only while an invocation or a direct tool call is running.
         self._invoking_depth = 0
+        self._direct_tool_calls = 0
         self._cancel_lock = threading.Lock()
 
         self.tool_registry = ToolRegistry(sort_tool_specs=sort_tools)
@@ -777,7 +778,7 @@ class Agent(AgentBase, LocalAgent):
             Multiple calls to cancel() are safe and idempotent.
         """
         with self._cancel_lock:
-            if self._invoking_depth > 0:
+            if self._invoking_depth + self._direct_tool_calls > 0:
                 if message is not None:
                     self._cancel_message = message
                 if after_current_tools:
@@ -787,16 +788,26 @@ class Agent(AgentBase, LocalAgent):
         if cancel_background_tasks and self._background_tasks is not None:
             self._background_tasks.cancel_all()
 
-    def _enter_invocation(self) -> None:
-        """Count an active invocation, so cancel() reaches it."""
+    def _enter_invocation(self, *, direct_tool_call: bool = False) -> None:
+        """Count a running invocation or direct tool call, so cancel() reaches it."""
         with self._cancel_lock:
-            self._invoking_depth += 1
+            if direct_tool_call:
+                self._direct_tool_calls += 1
+            else:
+                self._invoking_depth += 1
 
-    def _exit_invocation(self) -> None:
-        """Uncount an invocation; the last one out clears the cancel state so the agent stays reusable."""
+    def _exit_invocation(self, *, direct_tool_call: bool = False) -> None:
+        """Uncount it, and clear the cancel state so it never reaches the next invocation.
+
+        The last agent invocation out clears it even while a direct tool call still runs; a direct
+        tool call clears it only when nothing else is running.
+        """
         with self._cancel_lock:
-            self._invoking_depth -= 1
-            if self._invoking_depth == 0:
+            if direct_tool_call:
+                self._direct_tool_calls -= 1
+            else:
+                self._invoking_depth -= 1
+            if self._invoking_depth == 0 and (not direct_tool_call or self._direct_tool_calls == 0):
                 self._cancel_signal.clear()
                 self._deferred_cancel = False
                 self._cancel_message = None

@@ -79,11 +79,11 @@ def _text(result):
 @contextlib.contextmanager
 def _active(agent):
     """Count a direct tool call as an active invocation, so agent.cancel() reaches it."""
-    agent._enter_invocation()
+    agent._enter_invocation(direct_tool_call=True)
     try:
         yield
     finally:
-        agent._exit_invocation()
+        agent._exit_invocation(direct_tool_call=True)
 
 
 def _context(agent, name="programmatic_tool_caller", **fields):

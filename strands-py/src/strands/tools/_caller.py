@@ -111,7 +111,7 @@ class _ToolCaller:
 
             # Counted as an active invocation so agent.cancel() reaches the tool through its cancel_signal.
             if isinstance(agent, Agent):
-                agent._enter_invocation()
+                agent._enter_invocation(direct_tool_call=True)
 
             try:
                 normalized_name = self._find_normalized_tool_name(name)
@@ -150,7 +150,7 @@ class _ToolCaller:
 
             finally:
                 if isinstance(agent, Agent):
-                    agent._exit_invocation()
+                    agent._exit_invocation(direct_tool_call=True)
                 if acquired_lock and isinstance(agent, Agent):
                     agent._concurrency.release_lock()
 

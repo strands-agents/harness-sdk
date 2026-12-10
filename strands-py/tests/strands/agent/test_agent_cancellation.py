@@ -3,6 +3,7 @@
 import asyncio
 import threading
 import time
+from unittest.mock import ANY
 
 import pytest
 
@@ -20,19 +21,37 @@ DEFAULT_RESPONSE = {
 
 
 @pytest.mark.asyncio
-async def test_agent_cancel_on_idle_agent_is_noop():
+@pytest.mark.parametrize(
+    "cancel_kwargs",
+    [{}, {"message": "x"}, {"after_current_tools": True}, {"message": "x", "after_current_tools": True}],
+)
+async def test_agent_cancel_on_idle_agent_is_noop(cancel_kwargs):
     """Regression test for issue #2156: cancelling while the agent is idle must not
     affect the next invocation, which runs to completion.
     """
-    agent = Agent(model=MockedModelProvider([DEFAULT_RESPONSE]))
 
-    # Cancel while idle
-    agent.cancel()
+    @tool
+    def noop() -> str:
+        """Do nothing."""
+        return "ran"
+
+    agent = Agent(model=MockedModelProvider([_tool_use_message(("t1", "noop", {})), DEFAULT_RESPONSE]), tools=[noop])
+
+    agent.cancel(**cancel_kwargs)
+
+    assert agent._deferred_cancel is False
+    assert agent._cancel_message is None
+    assert not agent.cancel_signal.is_set()
 
     result = await agent.invoke_async("Hello")
 
     assert result.stop_reason == "end_turn"
-    assert result.message["content"][0]["text"] == "Hello! How can I help you?"
+    assert result.message == {
+        "role": "assistant",
+        "content": [{"text": "Hello! How can I help you?"}],
+        "metadata": ANY,
+        "tracking_id": ANY,
+    }
 
 
 @pytest.mark.asyncio

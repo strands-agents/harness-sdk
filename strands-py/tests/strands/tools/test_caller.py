@@ -510,3 +510,45 @@ def test_cancel_reaches_a_running_direct_tool_call():
 
     assert tru_result["content"] == [{"text": "cancelled"}]
     assert not agent.cancel_signal.is_set()
+
+
+@pytest.mark.asyncio
+async def test_cancel_during_overlapping_direct_tool_call_does_not_reach_next_invocation():
+    """Regression test for issue #2156: a cancel of an invocation that overlaps a running
+    direct tool call is cleared when the invocation ends, so the next invocation runs."""
+    from strands.hooks import BeforeModelCallEvent
+    from tests.fixtures.mocked_model_provider import MockedModelProvider
+
+    started = threading.Event()
+    release = threading.Event()
+
+    @tool
+    def slow() -> str:
+        """Block until released."""
+        started.set()
+        release.wait(5)
+        return "ok"
+
+    response = {"role": "assistant", "content": [{"text": "done"}]}
+    agent = Agent(model=MockedModelProvider([response, response]), tools=[slow])
+    direct_call = threading.Thread(target=lambda: agent.tool.slow(record_direct_tool_call=False))
+    direct_call.start()
+    started.wait(5)
+
+    cancelled = []
+
+    def cancel_first_invocation(event: BeforeModelCallEvent) -> None:
+        if not cancelled:
+            cancelled.append(True)
+            agent.cancel()
+
+    agent.add_hook(cancel_first_invocation, BeforeModelCallEvent)
+    try:
+        tru_first = await agent.invoke_async("first")
+        tru_next = await agent.invoke_async("next")
+    finally:
+        release.set()
+        direct_call.join()
+
+    assert tru_first.stop_reason == "cancelled"
+    assert tru_next.stop_reason == "end_turn"
