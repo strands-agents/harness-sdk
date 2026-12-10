@@ -4,6 +4,7 @@
 """
 
 import asyncio
+import functools
 import json
 import logging
 import os
@@ -59,7 +60,7 @@ from ._native_output import (
     to_native_output_schema,
     unsupported_mechanisms,
 )
-from ._strict_schema import ensure_strict_json_schema
+from ._strict_schema import ensure_strict_json_schema, find_unsupported_strict_keywords
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
     StaleThinking,
@@ -385,6 +386,25 @@ def _request_with_drop_block(request: dict[str, Any]) -> dict[str, Any] | None:
     return {**request, "additionalModelRequestFields": {**fields, "anthropic_beta": betas, "thinking": thinking}}
 
 
+def _strict_input_schema(tool_name: str, input_schema: dict[str, Any]) -> dict[str, Any]:
+    """The strict-mode copy of a tool's input schema, warning once when it still uses keywords strict mode rejects."""
+    strict_schema = ensure_strict_json_schema(input_schema)
+    unsupported = find_unsupported_strict_keywords(strict_schema)
+    if unsupported:
+        _warn_unsupported_strict_keywords(tool_name, tuple(unsupported))
+    return strict_schema
+
+
+@functools.lru_cache(maxsize=256)
+def _warn_unsupported_strict_keywords(tool_name: str, keywords: tuple[str, ...]) -> None:
+    """Log the warning once per tool and keyword set: every request of an agent formats its tools again."""
+    logger.warning(
+        "tool=<%s>, keywords=<%s> | tool schema uses keywords bedrock strict mode rejects, request may fail",
+        tool_name,
+        ",".join(keywords),
+    )
+
+
 def _is_cache_points_refusal(error: ClientError) -> bool:
     """Whether Converse refused the request because the model takes no cache points at all."""
     details = error.response.get("Error", {})
@@ -474,11 +494,16 @@ class BedrockModel(Model):
             strict_tools: Flag to enable structured output enforcement on tool definitions.
                 When True, adds strict: true to each tool spec and automatically injects
                 "additionalProperties": false into all object types in tool input schemas.
+                Numeric, length and array size bounds (minimum/maximum, exclusiveMinimum/exclusiveMaximum,
+                multipleOf, minLength/maxLength, maxItems, minItems above 1) are moved into the field's
+                description in that copy. A tool defined with @tool still enforces them when it validates its
+                input. A tool defined with a JSON schema, including an MCP tool, gets no input validation from
+                the SDK, so for it the bounds become a hint to the model.
                 Bedrock's strict mode compiles tool schemas into a constrained-decoding grammar and
-                restricts which JSON Schema features tool input schemas may use (for example, "oneOf"
-                is unsupported and optional parameters are capped across all tools in the request).
-                A schema that uses an unsupported feature fails at request time with a
-                ValidationException.
+                restricts which other JSON Schema features tool input schemas may use (for example, "oneOf"
+                and tuples via "prefixItems" are unsupported and optional parameters are capped across all
+                tools in the request). A schema that uses an unsupported feature fails at request time with a
+                ValidationException; the SDK logs a warning first for a tuple or an open additionalProperties.
                 See https://docs.aws.amazon.com/bedrock/latest/userguide/structured-output.html
             temperature: Controls randomness in generation (higher = more random)
             top_p: Controls diversity via nucleus sampling (alternative to temperature)
@@ -783,7 +808,11 @@ class BedrockModel(Model):
                                         "name": tool_spec["name"],
                                         "description": tool_spec["description"],
                                         "inputSchema": (
-                                            {"json": ensure_strict_json_schema(tool_spec["inputSchema"]["json"])}
+                                            {
+                                                "json": _strict_input_schema(
+                                                    tool_spec["name"], tool_spec["inputSchema"]["json"]
+                                                )
+                                            }
                                             if self.config.get("strict_tools")
                                             else tool_spec["inputSchema"]
                                         ),

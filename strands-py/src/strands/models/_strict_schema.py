@@ -2,17 +2,39 @@
 
 When model providers require `strict: true` on tool definitions, they also require
 `"additionalProperties": false` on every `object` type in the input schema. This module
-provides a utility to recursively apply that constraint.
+applies that constraint recursively, and moves numeric, length and array size bounds, which
+strict mode rejects, into the field description.
 
 Modeled after OpenAI's `_ensure_strict_json_schema`:
 https://github.com/openai/openai-python/blob/main/src/openai/lib/_pydantic.py
 """
 
 import copy
+import json
 import logging
 from typing import Any
 
 logger = logging.getLogger(__name__)
+
+# Keywords outside Bedrock's strict-mode subset that are moved into the description. `minItems` is moved too,
+# but only above 1: strict mode accepts 0 and 1.
+_BOUND_KEYWORDS = frozenset(
+    {
+        "minimum",
+        "maximum",
+        "exclusiveMinimum",
+        "exclusiveMaximum",
+        "multipleOf",
+        "minLength",
+        "maxLength",
+        "maxItems",
+    }
+)
+
+# Keywords whose value is a map of subschemas, a list of subschemas, or a single subschema.
+_SCHEMA_MAP_KEYWORDS = ("$defs", "definitions", "properties")
+_SCHEMA_LIST_KEYWORDS = ("anyOf", "allOf", "oneOf", "prefixItems")
+_SCHEMA_VALUE_KEYWORDS = ("items", "additionalProperties")
 
 
 def ensure_strict_json_schema(
@@ -26,6 +48,11 @@ def ensure_strict_json_schema(
     1. Adds ``"additionalProperties": false`` to all ``object`` types that do not already define it
     2. Optionally adds all properties to the ``required`` array (needed for OpenAI)
     3. Handles ``$defs``, ``definitions``, ``anyOf``, ``allOf``, ``items``, and ``$ref``
+    4. Moves numeric, length and array size bounds (``minimum``, ``maximum``, ``exclusiveMinimum``,
+       ``exclusiveMaximum``, ``multipleOf``, ``minLength``, ``maxLength``, ``maxItems``, and ``minItems`` above 1)
+       into each field's ``description``, where the model can still follow them. A tool validates its input
+       against its own schema, so a ``@tool`` function still enforces them; a tool defined with a JSON schema,
+       including an MCP tool, is not validated by the SDK, so for it they are only a hint to the model.
 
     Args:
         schema: The JSON schema to process. A deep copy is made internally so the original is not mutated.
@@ -37,7 +64,68 @@ def ensure_strict_json_schema(
     """
     schema_copy = copy.deepcopy(schema)
     _apply_strict(schema_copy, root=schema_copy, require_all_properties=require_all_properties)
+    _move_bounds_to_description(schema_copy)
     return schema_copy
+
+
+def find_unsupported_strict_keywords(schema: dict[str, Any]) -> list[str]:
+    """Return the keywords in a strict schema that Bedrock's strict mode rejects and the transform leaves in place.
+
+    These are any ``additionalProperties`` other than ``false`` and a tuple's ``prefixItems``.
+
+    Args:
+        schema: A schema returned by ``ensure_strict_json_schema``.
+
+    Returns:
+        The sorted keywords found anywhere in the schema, each once.
+    """
+    found: set[str] = set()
+    _collect_unsupported_keywords(schema, found)
+    return sorted(found)
+
+
+def _collect_unsupported_keywords(schema: dict[str, Any], found: set[str]) -> None:
+    """Add the unsupported keywords in ``schema`` and its subschemas to ``found``."""
+    if "additionalProperties" in schema and schema["additionalProperties"] is not False:
+        found.add("additionalProperties")
+    if "prefixItems" in schema:
+        found.add("prefixItems")
+    for child in _child_schemas(schema):
+        _collect_unsupported_keywords(child, found)
+
+
+def _child_schemas(schema: dict[str, Any]) -> list[dict[str, Any]]:
+    """Return the direct subschemas of ``schema``, including ``$defs`` and ``definitions`` entries."""
+    children: list[Any] = []
+    for keyword in _SCHEMA_MAP_KEYWORDS:
+        mapping = schema.get(keyword)
+        if isinstance(mapping, dict):
+            children.extend(mapping.values())
+    for keyword in _SCHEMA_LIST_KEYWORDS:
+        entries = schema.get(keyword)
+        if isinstance(entries, list):
+            children.extend(entries)
+    for keyword in _SCHEMA_VALUE_KEYWORDS:
+        children.append(schema.get(keyword))
+    return [child for child in children if isinstance(child, dict)]
+
+
+def _move_bounds_to_description(schema: dict[str, Any]) -> None:
+    """Move the bounds strict mode rejects from ``schema`` and its subschemas into their descriptions, in place."""
+    bounds = {
+        key: value
+        for key, value in schema.items()
+        if key in _BOUND_KEYWORDS or (key == "minItems" and value not in (0, 1))
+    }
+    for key in bounds:
+        del schema[key]
+    if bounds:
+        moved = "{" + ", ".join(f"{key}: {json.dumps(value)}" for key, value in bounds.items()) + "}"
+        description = schema.get("description")
+        schema["description"] = moved if description is None else f"{description}\n\n{moved}"
+
+    for child in _child_schemas(schema):
+        _move_bounds_to_description(child)
 
 
 def _apply_strict(
