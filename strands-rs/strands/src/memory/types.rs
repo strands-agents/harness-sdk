@@ -227,6 +227,8 @@ pub struct MemoryAddToolConfig {
     /// Whether the tool waits for the writes before returning. Defaults to `true`, returning
     /// `{"stored": n}` or the failure; `false` returns `{"accepted": n}` once the writes are
     /// dispatched and logs failures.
+    /// [`MemoryManager::flush`](crate::memory::MemoryManager::flush) waits for these writes at
+    /// shutdown.
     pub wait_for_writes: Option<bool>,
 }
 

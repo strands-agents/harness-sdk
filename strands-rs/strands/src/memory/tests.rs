@@ -31,6 +31,9 @@ pub(crate) struct MockStore {
     pub(crate) add_error: Mutex<Option<String>>,
     pub(crate) add_messages_error: Mutex<Option<String>>,
     pub(crate) add_messages_gate: Option<Arc<tokio::sync::Semaphore>>,
+    /// Holds each `add` until a permit arrives; one permit lets one write through, and the call
+    /// is recorded only then.
+    pub(crate) add_gate: Option<Arc<tokio::sync::Semaphore>>,
     /// Per-call outcomes for `add` and `add_messages`, taken in order before the static errors.
     pub(crate) add_script: Mutex<std::collections::VecDeque<Option<String>>>,
     pub(crate) add_messages_script: Mutex<std::collections::VecDeque<Option<String>>>,
@@ -118,6 +121,9 @@ impl MemoryStore for MockStore {
     }
 
     async fn add(&self, content: &str, metadata: Option<JsonObject>) -> Result<JsonValue> {
+        if let Some(gate) = &self.add_gate {
+            gate.acquire().await.unwrap().forget();
+        }
         self.adds.lock().unwrap().push((content.to_owned(), metadata));
         let scripted = self.add_script.lock().unwrap().pop_front();
         let error = scripted.unwrap_or_else(|| self.add_error.lock().unwrap().clone());
@@ -947,6 +953,7 @@ async fn add_tool_with_wait_for_writes_false_returns_accepted_count_fire_and_for
     );
     let result = invoke(&find_tool(&manager, "add_memory"), json!({"entries": ["a", "b"]})).await;
     assert_eq!(json_content(&result), json!({"accepted": 2}));
+    manager.flush().await;
 }
 
 #[tokio::test]
@@ -958,6 +965,67 @@ async fn add_tool_with_wait_for_writes_false_returns_accepted_even_when_a_store_
     );
     let result = invoke(&find_tool(&manager, "add_memory"), json!({"entries": ["a", "b"]})).await;
     assert_eq!(json_content(&result), json!({"accepted": 2}));
+    manager.flush().await;
+}
+
+// --- flush -------------------------------------------------------------------------------------
+
+/// A writable store whose `add` waits for a permit of the returned gate.
+fn gated(name: &str) -> (Arc<MockStore>, Arc<tokio::sync::Semaphore>) {
+    let gate = Arc::new(tokio::sync::Semaphore::new(0));
+    let store = Arc::new(MockStore {
+        add_gate: Some(gate.clone()),
+        ..MockStore::new(name).writable()
+    });
+    (store, gate)
+}
+
+fn completed(store: &MockStore) -> Vec<String> {
+    store.add_calls().into_iter().map(|(content, _)| content).collect()
+}
+
+#[tokio::test]
+async fn awaits_fire_and_forget_add_tool_writes() {
+    let (store, gate) = gated("notes");
+    let manager = with_add_tool(
+        vec![store.clone()],
+        MemoryAddToolConfig::builder().wait_for_writes(false).build().into(),
+    );
+    let add = find_tool(&manager, "add_memory");
+    invoke(&add, json!({"entries": ["fact"]})).await;
+
+    let mut flush = std::pin::pin!(manager.flush());
+    assert!(futures::poll!(&mut flush).is_pending());
+    assert!(completed(&store).is_empty());
+
+    gate.add_permits(1);
+    flush.await;
+    assert_eq!(completed(&store), ["fact"]);
+}
+
+#[tokio::test]
+async fn awaits_fire_and_forget_writes_started_while_it_waits() {
+    let (store, gate) = gated("notes");
+    let manager = with_add_tool(
+        vec![store.clone()],
+        MemoryAddToolConfig::builder().wait_for_writes(false).build().into(),
+    );
+    let add = find_tool(&manager, "add_memory");
+    invoke(&add, json!({"entries": ["first"]})).await;
+
+    let mut flush = std::pin::pin!(manager.flush());
+    assert!(futures::poll!(&mut flush).is_pending());
+    invoke(&add, json!({"entries": ["second"]})).await;
+    gate.add_permits(1);
+    while completed(&store).is_empty() {
+        tokio::task::yield_now().await;
+    }
+    assert_eq!(completed(&store), ["first"]);
+    assert!(futures::poll!(&mut flush).is_pending());
+
+    gate.add_permits(1);
+    flush.await;
+    assert_eq!(completed(&store), ["first", "second"]);
 }
 
 // --- initAgent ---------------------------------------------------------------------------------
