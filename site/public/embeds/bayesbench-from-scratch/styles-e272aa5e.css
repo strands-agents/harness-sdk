@@ -7390,3 +7390,7 @@ body.nb2page-lab { margin: 0; background: var(--jp-layout-color2); color: var(--
 @media (max-width: 900px) { .nb2page-files, .nb2page-activity { display: none; } }
 
 .nb2page-activity { height: auto; align-self: stretch; }
+.jp-InputPrompt, .jp-OutputPrompt { box-sizing: border-box; }
+.jp-Cell-inputWrapper, .jp-Cell-outputWrapper { padding-left: 8px; }
+.cm-editor.cm-s-jupyter .highlight pre { padding: 4px 6px; line-height: 1.4; }
+.jp-MarkdownOutput { padding-left: 6px; }
