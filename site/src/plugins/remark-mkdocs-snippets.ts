@@ -15,6 +15,7 @@
 import { visit } from 'unist-util-visit'
 import fs from 'node:fs'
 import path from 'node:path'
+import { extractSection } from '../util/code-snippet'
 import type { Root, Code } from 'mdast'
 import type { VFile } from 'vfile'
 
@@ -23,51 +24,6 @@ interface RemarkMkdocsSnippetsOptions {
 }
 
 const SNIPPET_PATTERN = /^-+8<-+\s*"([^"]+)"$/
-const START_MARKER_PATTERN = /--8<--\s*\[start:\s*([^\]]+?)\s*\]/
-const END_MARKER_PATTERN = /--8<--\s*\[end:\s*([^\]]+?)\s*\]/
-
-/** Extract named section from file content, removing common indentation */
-function extractSection(content: string, sectionName: string): string | null {
-  const lines = content.split('\n')
-  let inSection = false
-  const sectionLines: string[] = []
-
-  for (const line of lines) {
-    const startMatch = line.match(START_MARKER_PATTERN)
-    const endMatch = line.match(END_MARKER_PATTERN)
-
-    if (startMatch && startMatch[1]?.trim() === sectionName.trim()) {
-      inSection = true
-      continue
-    }
-
-    if (endMatch && endMatch[1]?.trim() === sectionName.trim()) {
-      break
-    }
-
-    if (inSection) {
-      sectionLines.push(line)
-    }
-  }
-
-  if (sectionLines.length === 0) return null
-
-  // Dedent: find minimum indentation and remove it from all lines
-  const nonEmptyLines = sectionLines.filter((line) => line.trim().length > 0)
-  if (nonEmptyLines.length === 0) return sectionLines.join('\n')
-
-  const minIndent = Math.min(
-    ...nonEmptyLines.map((line) => {
-      const match = line.match(/^(\s*)/)
-      return match?.[1]?.length ?? 0
-    })
-  )
-
-  return sectionLines
-    .map((line) => line.slice(minIndent))
-    .join('\n')
-    .trim()
-}
 
 export default function remarkMkdocsSnippets(options: RemarkMkdocsSnippetsOptions = {}) {
   const baseDir = options.baseDir || path.resolve(process.cwd(), 'src/content/docs')

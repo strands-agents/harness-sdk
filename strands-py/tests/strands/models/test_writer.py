@@ -1,15 +1,18 @@
+import asyncio
 import logging
 import unittest.mock
 from typing import Any
 
+import httpx
 import pydantic
 import pytest
 import writerai
 
 import strands
+from strands.models import ModelInfo, ModelLimits
 from strands.models.model import CacheConfig
 from strands.models.writer import WriterModel
-from strands.types.exceptions import ContextWindowOverflowException
+from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 
 
 @pytest.fixture
@@ -20,7 +23,9 @@ def writer_client_cls():
 
 @pytest.fixture
 def writer_client(writer_client_cls):
-    return writer_client_cls.return_value
+    mock_client = writer_client_cls.return_value
+    mock_client.__aenter__.return_value = mock_client
+    return mock_client
 
 
 @pytest.fixture
@@ -366,7 +371,6 @@ def test_format_request_with_empty_content(model, model_id, stream_options):
     [
         ({"video": {}}, "video"),
         ({"document": {}}, "document"),
-        ({"reasoningContent": {}}, "reasoningContent"),
         ({"other": {}}, "other"),
     ],
 )
@@ -380,6 +384,22 @@ def test_format_request_with_unsupported_type(model, content, content_type):
 
     with pytest.raises(TypeError, match=f"content_type=<{content_type}> | unsupported type"):
         model.format_request(messages)
+
+
+def test_format_request_skips_reasoning_content(model):
+    """Test that reasoningContent blocks from other providers are silently skipped."""
+    messages = [
+        {
+            "role": "user",
+            "content": [
+                {"text": "Hello"},
+                {"reasoningContent": {"reasoningText": {"text": "Let me think...", "signature": "sig"}}},
+            ],
+        },
+    ]
+
+    # Should not raise — reasoningContent is silently dropped
+    model.format_request(messages)
 
 
 class AsyncStreamWrapper:
@@ -680,6 +700,18 @@ async def test_stream_non_overflow_bad_request_propagates(writer_client, model, 
 
 
 @pytest.mark.asyncio
+async def test_stream_rate_limit_as_throttle(writer_client, model, alist):
+    error = writerai.RateLimitError("Rate limit exceeded", response=unittest.mock.Mock(), body=None)
+    writer_client.chat.chat = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException, match="Rate limit exceeded") as exc_info:
+        await alist(model.stream(messages))
+
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
 async def test_structured_output_context_overflow_error(writer_client, model, test_output_model_cls, alist):
     error = writerai.BadRequestError(
         "This model's maximum context length is 32768 tokens", response=unittest.mock.Mock(), body=None
@@ -753,6 +785,89 @@ def test_cache_config_unsupported_field_warns_and_is_not_routed(writer_client, m
     assert "cache_config" not in request
 
 
+def test_context_window_limit_stays_out_of_the_request(writer_client, model_id, messages):
+    """The context window limit is SDK-side configuration and is not a Writer chat parameter."""
+    _ = writer_client
+    model = WriterModel(model_id=model_id, context_window_limit=128_000)
+
+    request = model.format_request(messages)
+
+    assert request == {
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "test"}]}],
+        "model": model_id,
+        "stream": True,
+    }
+    assert model.context_window_limit == 128_000
+
+
+@pytest.mark.asyncio
+async def test_stream_omits_context_window_limit(writer_client, model_id, messages):
+    """A configured context window limit never reaches the vendor client as a chat keyword argument."""
+    mock_delta = unittest.mock.Mock(content=None, tool_calls=None)
+    mock_usage = unittest.mock.Mock(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+
+    mock_event_1 = unittest.mock.Mock(choices=[unittest.mock.Mock(finish_reason=None, delta=mock_delta)])
+    mock_event_2 = unittest.mock.Mock(choices=[unittest.mock.Mock(finish_reason="stop", delta=mock_delta)])
+    mock_event_3 = unittest.mock.Mock()
+    mock_event_4 = unittest.mock.Mock(usage=mock_usage)
+
+    writer_client.chat.chat.return_value = mock_streaming_response(
+        [mock_event_1, mock_event_2, mock_event_3, mock_event_4]
+    )
+
+    model = WriterModel(model_id=model_id, context_window_limit=128_000)
+    [chunk async for chunk in model.stream(messages, None, None)]
+
+    writer_client.chat.chat.assert_called_once_with(
+        model=model_id,
+        messages=[{"role": "user", "content": [{"type": "text", "text": "test"}]}],
+        stream=True,
+    )
+
+
+def test_model_info_stays_out_of_the_request(writer_client, model_id, messages):
+    """The model info override is SDK-side configuration and is not a Writer chat parameter."""
+    _ = writer_client
+    model = WriterModel(
+        model_id=model_id,
+        model_info=ModelInfo(limits=ModelLimits(context_window=128_000)),
+    )
+
+    request = model.format_request(messages)
+
+    assert request == {
+        "messages": [{"role": "user", "content": [{"type": "text", "text": "test"}]}],
+        "model": model_id,
+        "stream": True,
+    }
+    assert model.model_info.limits.context_window == 128_000
+
+
+@pytest.mark.asyncio
+async def test_stream_omits_model_info(writer_client, model_id, messages):
+    """A configured model info override never reaches the vendor client as a chat keyword argument."""
+    mock_delta = unittest.mock.Mock(content=None, tool_calls=None)
+    mock_usage = unittest.mock.Mock(prompt_tokens=0, completion_tokens=0, total_tokens=0)
+
+    mock_event_1 = unittest.mock.Mock(choices=[unittest.mock.Mock(finish_reason=None, delta=mock_delta)])
+    mock_event_2 = unittest.mock.Mock(choices=[unittest.mock.Mock(finish_reason="stop", delta=mock_delta)])
+    mock_event_3 = unittest.mock.Mock()
+    mock_event_4 = unittest.mock.Mock(usage=mock_usage)
+
+    writer_client.chat.chat.return_value = mock_streaming_response(
+        [mock_event_1, mock_event_2, mock_event_3, mock_event_4]
+    )
+
+    model = WriterModel(model_id=model_id, model_info=ModelInfo())
+    [chunk async for chunk in model.stream(messages, None, None)]
+
+    writer_client.chat.chat.assert_called_once_with(
+        model=model_id,
+        messages=[{"role": "user", "content": [{"type": "text", "text": "test"}]}],
+        stream=True,
+    )
+
+
 def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     caplog.set_level(logging.WARNING, logger="strands.models.writer")
     s3_image = {"image": {"format": "png", "source": {"location": {"type": "s3", "uri": "s3://bucket/key.png"}}}}
@@ -766,3 +881,57 @@ def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     messages_logged = [record.getMessage() for record in caplog.records]
     assert len(messages_logged) == 1
     assert "count=<3> | Location sources are not supported by Writer" in messages_logged[0]
+
+
+class _LoopBoundTransport(httpx.AsyncBaseTransport):
+    """Serves a completion over a connection bound to the event loop that first used it, like a pooled one."""
+
+    def __init__(self):
+        self.loop = None
+
+    async def handle_async_request(self, request):
+        self.loop = self.loop or asyncio.get_running_loop()
+        self.loop.call_soon(lambda: None)  # raises "Event loop is closed" once that loop has exited
+        message = {"role": "assistant", "content": '{"name": "Ada", "age": 36}'}
+        return httpx.Response(200, json={"id": "c1", "choices": [{"index": 0, "message": message}]})
+
+
+def test_structured_output_succeeds_on_each_new_event_loop(model_id, messages):
+    """Each synchronous Agent call runs structured_output on a new event loop, and every call succeeds."""
+
+    class Person(pydantic.BaseModel):
+        name: str
+        age: int
+
+    real_client_cls = writerai.AsyncClient
+
+    def create_client(**client_args):
+        return real_client_cls(http_client=httpx.AsyncClient(transport=_LoopBoundTransport()), **client_args)
+
+    with unittest.mock.patch.object(strands.models.writer.writerai, "AsyncClient", side_effect=create_client):
+        model = WriterModel({"api_key": "test", "max_retries": 0}, model_id=model_id)
+
+        async def structured_output():
+            return [event async for event in model.structured_output(Person, messages)][-1]["output"]
+
+        tru_outputs = [asyncio.run(structured_output()), asyncio.run(structured_output())]
+
+    exp_outputs = [Person(name="Ada", age=36), Person(name="Ada", age=36)]
+    assert tru_outputs == exp_outputs
+
+
+@pytest.mark.asyncio
+async def test_structured_output_leaves_a_caller_http_client_open(model_id, messages, alist):
+    class Person(pydantic.BaseModel):
+        name: str
+
+    def handler(request):
+        message = {"role": "assistant", "content": '{"name": "Ada"}'}
+        return httpx.Response(200, json={"id": "c1", "choices": [{"index": 0, "message": message}]})
+
+    http_client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    model = WriterModel({"api_key": "test", "http_client": http_client}, model_id=model_id)
+
+    await alist(model.structured_output(Person, messages))
+
+    assert not http_client.is_closed
