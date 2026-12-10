@@ -26,6 +26,11 @@ export interface DirectToolCallOptions {
    * Whether to record this tool call in the agent's message history.
    * Defaults to `true`. Set to `false` to execute the tool without
    * affecting conversation context.
+   *
+   * A recorded call reserves the message history until its messages are appended:
+   * it throws `ConcurrentInvocationError` when an invocation or another recorded
+   * call is running, and `invoke()`/`stream()` throw it until the call finishes.
+   * A call with `false` takes no reservation and can overlap either.
    */
   recordDirectToolCall?: boolean
 }

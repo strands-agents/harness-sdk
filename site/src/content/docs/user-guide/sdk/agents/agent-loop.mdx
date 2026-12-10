@@ -528,6 +528,10 @@ Sometimes more than one request targets the same agent instance at once: a retri
   Invoking an agent that is already running throws `ConcurrentInvocationError`.
   Use a separate agent per task for independent parallel work, and handle retry
   deduplication in the application.
+
+  A [direct tool call](../tools/using-tools.md#direct-method-calls) that records
+  to message history counts as running: invoking the agent before that call
+  finishes throws the same error.
   </Tab>
   <Tab label="Rust">
 

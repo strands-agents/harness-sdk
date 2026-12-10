@@ -102,6 +102,10 @@ export class JsonValidationError extends Error {
  *
  * This error indicates that invoke() or stream() was called while the agent is already
  * executing. Agents can only process one invocation at a time to prevent state corruption.
+ *
+ * A direct tool call (`agent.tool.name.invoke()`) that records to message history counts as
+ * an invocation here: it throws this error when the agent is busy, and invoke() or stream()
+ * throw it until the call finishes.
  */
 export class ConcurrentInvocationError extends Error {
   /**
