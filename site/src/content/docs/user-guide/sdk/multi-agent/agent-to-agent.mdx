@@ -428,9 +428,10 @@ To answer, send a new message on the same `taskId` containing a data part that e
 
 The `response` becomes the return value of the `interrupt()` call that paused the tool. It is any JSON value except `null`, which the server refuses: a null answer would leave the interrupt unsatisfied and re-raise it. `false` and `0` are fine. Answer several interrupts in one message by sending one data part for each.
 
-A2A data parts carry numbers as protobuf `Value`, which has no integer type, so every number
-reaches `response` as a Python `float`: a peer's `3` arrives as `3.0`. Convert it explicitly when
-your tool needs an `int`.
+A2A data parts carry numbers as protobuf `Value`, which has no integer type: every number is a
+double on the wire. The server turns a whole number back into an `int` before it reaches
+`response`, so a peer's `3` arrives as `3`. A peer's `3.0` also arrives as `3`; a number such as
+`1.5` stays a `float`.
 
 Reading the ids off the status message and answering them:
 

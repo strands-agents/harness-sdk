@@ -86,6 +86,32 @@ def _jsonable(value: Any) -> Any:
     return json.loads(encoded, parse_constant=lambda name: str(float(name)))
 
 
+# Every whole number up to this magnitude is exactly one double, so it survives a protobuf ``Value``.
+_MAX_EXACT_INT = 2**53
+
+
+def _restore_ints(value: Any) -> Any:
+    """Turn the whole-number floats of a decoded protobuf ``Value`` back into ints, at any depth.
+
+    A ``Value`` holds every number as a double, so the ``3`` a peer sent decodes as ``3.0`` and
+    breaks code that indexes or counts with it. JSON does not tell ``3`` from ``3.0`` either, so
+    the int is the faithful reading. A float that a peer sent as ``3.0`` on purpose also becomes
+    ``3``, which compares equal.
+    """
+    if isinstance(value, float) and value.is_integer() and abs(value) <= _MAX_EXACT_INT:
+        return int(value)
+    if isinstance(value, dict):
+        return {key: _restore_ints(item) for key, item in value.items()}
+    if isinstance(value, list):
+        return [_restore_ints(item) for item in value]
+    return value
+
+
+def _data_part_to_python(part: Part) -> Any:
+    """Decode the structured data of a data Part into plain Python values."""
+    return _restore_ints(MessageToDict(part.data))
+
+
 @dataclass
 class _StreamState:
     """Per-invocation A2A-compliant streaming state."""
@@ -703,10 +729,9 @@ class StrandsA2AExecutor(AgentExecutor):
 
         Note:
             A2A data parts use protobuf ``Value``, which has no integer type — all numbers are
-            IEEE 754 doubles. ``MessageToDict`` renders every number as a Python ``float``, so an
-            integer a peer sent (e.g. ``3``) arrives as ``3.0``. This is a v1 wire-format
-            limitation, not a Strands bug. Downstream code resuming an interrupt should handle
-            numeric ``response`` values as floats.
+            IEEE 754 doubles. A whole number is turned back into an ``int`` (see
+            ``_restore_ints``), so an integer a peer sent (e.g. ``3``) arrives as ``3``, as it did
+            on the v0.3 wire. The one difference is that ``3.0`` also arrives as ``3``.
 
         Args:
             parts: List of A2A Part objects from the inbound message.
@@ -724,7 +749,7 @@ class StrandsA2AExecutor(AgentExecutor):
         unrelated_parts = 0
 
         for part in parts:
-            data = MessageToDict(part.data) if part.HasField("data") else None
+            data = _data_part_to_python(part) if part.HasField("data") else None
             if not isinstance(data, dict) or INTERRUPT_RESPONSE_KEY not in data:
                 unrelated_parts += 1
                 continue
@@ -869,7 +894,7 @@ class StrandsA2AExecutor(AgentExecutor):
                 elif part.HasField("data"):
                     # Handle a data Part - convert structured data to JSON text
                     try:
-                        data_text = json.dumps(MessageToDict(part.data), indent=2)
+                        data_text = json.dumps(_data_part_to_python(part), indent=2)
                         content_blocks.append(ContentBlock(text=f"[Structured Data]\n{data_text}"))
                     except Exception:
                         logger.exception("Failed to serialize data part")

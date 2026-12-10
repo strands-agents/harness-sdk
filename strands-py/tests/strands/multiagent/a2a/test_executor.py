@@ -254,11 +254,10 @@ def test_convert_a2a_parts_to_content_blocks_data_part():
     result = executor._convert_a2a_parts_to_content_blocks([part])
 
     assert len(result) == 1
-    content_block = result[0]
-    assert "text" in content_block
-    assert "[Structured Data]" in content_block["text"]
-    assert "key" in content_block["text"]
-    assert "value" in content_block["text"]
+    tru_label, _, tru_json = result[0]["text"].partition("\n")
+    assert tru_label == "[Structured Data]"
+    # A protobuf Struct does not keep the key order, and 42 == 42.0, so compare the sorted JSON text.
+    assert json.dumps(json.loads(tru_json), sort_keys=True) == '{"key": "value", "number": 42}'
 
 
 def test_convert_a2a_parts_to_content_blocks_mixed_parts():
@@ -2163,12 +2162,12 @@ async def test_execute_multiple_interrupt_responses_all_delivered(
 
 
 @pytest.mark.asyncio
-async def test_execute_interrupt_response_numeric_values_arrive_as_float(
+async def test_execute_interrupt_response_whole_numbers_arrive_as_int(
     mock_strands_agent, mock_request_context, mock_event_queue
 ):
-    """Protobuf Value has no integer type — all numbers round-trip as float.
+    """Protobuf Value holds every number as a double, so whole numbers are turned back into ints.
 
-    This is a v1 wire-format limitation. Integers sent by a peer (e.g. 3) arrive as 3.0.
+    An interrupt handler that indexes or counts with a peer's `3` must not get `3.0`.
     """
     _park_interrupt(mock_strands_agent, "int-1")
 
@@ -2183,18 +2182,14 @@ async def test_execute_interrupt_response_numeric_values_arrive_as_float(
     mock_strands_agent.stream_async = MagicMock(side_effect=mock_stream)
     executor = StrandsA2AExecutor(mock_strands_agent)
 
-    response = {"count": 3, "ratio": 1.5, "values": [1, 2, 3], "ok": True}
+    response = {"count": 3, "ratio": 1.5, "values": [1, 2, {"depth": -4}], "ok": True, "huge": 1e300}
     _request_with_parts(mock_request_context, [_interrupt_response_part("int-1", response)])
     await executor.execute(mock_request_context, mock_event_queue)
 
     tru_input = mock_strands_agent.stream_async.call_args[0][0]
     tru_response = tru_input[0]["interruptResponse"]["response"]
-    assert tru_response["count"] == 3.0
-    assert isinstance(tru_response["count"], float)
-    assert tru_response["ratio"] == 1.5
-    assert tru_response["values"] == [1.0, 2.0, 3.0]
-    assert all(isinstance(v, float) for v in tru_response["values"])
-    assert tru_response["ok"] is True
+    # 3 == 3.0 in Python, so compare the JSON text, which tells an int from a float.
+    assert json.dumps(tru_response, sort_keys=True) == json.dumps(response, sort_keys=True)
 
 
 @pytest.mark.asyncio
