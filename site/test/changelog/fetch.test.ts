@@ -209,3 +209,23 @@ describe('resolveSource', () => {
     expect(fs.existsSync(path.join(checkout, 'changelog/box/v0.2.0.md'))).toBe(true)
   })
 })
+
+describe('buildContent with highlights or a body on the data branch', () => {
+  it('drops them, because only curated files on main are reviewed', () => {
+    const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'changelog-untrusted-'))
+    try {
+      const withBody = generated('0.1.0').replace(
+        'entries: []\n---\n',
+        'highlights: |\n  <b>x</b>\nentries: []\n---\n\n<script>alert(1)</script>\n'
+      )
+      fs.mkdirSync(path.join(tmp, 'data/changelog/box'), { recursive: true })
+      fs.writeFileSync(path.join(tmp, 'data/changelog/box/v0.1.0.md'), withBody)
+
+      buildContent(path.join(tmp, 'data'), path.join(tmp, 'curated'), path.join(tmp, 'out'))
+
+      expect(fs.readFileSync(path.join(tmp, 'out/box/v0.1.0.md'), 'utf8')).toBe(generated('0.1.0'))
+    } finally {
+      fs.rmSync(tmp, { recursive: true, force: true })
+    }
+  })
+})

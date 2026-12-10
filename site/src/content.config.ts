@@ -144,6 +144,13 @@ export const externalDocsSchema = z.object({
 })
 export type ExternalDocsProvenance = z.infer<typeof externalDocsSchema>
 
+// Release files come from the unreviewed data/changelog branch, so links must be
+// https: a javascript: or data: URL would otherwise reach the page.
+const httpsUrl = z
+  .string()
+  .url()
+  .refine((u) => u.startsWith('https://'), { message: 'must be an https:// URL' })
+
 export const changelogEntrySchema = z.object({
   type: z.enum(['feat', 'fix', 'breaking', 'chore', 'docs', 'perf', 'refactor', 'test', 'other']),
   breaking: z.boolean().default(false),
@@ -151,9 +158,9 @@ export const changelogEntrySchema = z.object({
   areas: z.array(z.string()).default([]),
   title: z.string(),
   pr: z.number().nullable().default(null),
-  prUrl: z.string().url().nullable().default(null),
+  prUrl: httpsUrl.nullable().default(null),
   commit: z.string().nullable().default(null),
-  commitUrl: z.string().url().nullable().default(null),
+  commitUrl: httpsUrl.nullable().default(null),
   author: z.string().nullable().default(null),
 })
 export type ChangelogEntry = z.infer<typeof changelogEntrySchema>
@@ -165,8 +172,8 @@ export const changelogFrontmatterSchema = z
     version: z.string(),
     tag: z.string(),
     date: z.coerce.date(),
-    releaseUrl: z.string().url(),
-    packageUrl: z.string().url(),
+    releaseUrl: httpsUrl,
+    packageUrl: httpsUrl,
     highlights: z.string().optional(),
     entries: z.array(changelogEntrySchema).default([]),
     newContributors: z.array(z.object({ login: z.string(), pr: z.number() })).default([]),

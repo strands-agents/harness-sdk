@@ -50,6 +50,8 @@ Optional markdown notes, shown below the list of changes.
 
 Both parts are optional. Only `highlights` is allowed in the frontmatter, because every other field comes from the generated file. A curated file for a release that hasn't synced yet is skipped with a warning, so it can merge ahead of the release.
 
+Highlights and notes come only from these curated files: any `highlights:` or body on the data branch is dropped, because the page renders them as HTML and the data branch isn't reviewed. A running `npm run dev` doesn't pick up a curated edit on its own; run `npm run changelog:fetch` to see it.
+
 ## Local development
 
 `npm run dev` and `npm run build` fetch the data branch for you. To build against a local checkout of the data branch instead:

@@ -157,11 +157,10 @@ export function buildContent(
 
   fs.rmSync(outDir, { recursive: true, force: true })
   for (const rel of releases) {
-    let contents = fs.readFileSync(path.join(dataDir, rel), 'utf8')
-    if (curated.delete(rel)) {
-      contents = applyCuration(contents, curatedText.get(rel)!, rel)
-      applied++
-    }
+    const generated = fs.readFileSync(path.join(dataDir, rel), 'utf8')
+    const curation = curated.delete(rel) ? curatedText.get(rel)! : null
+    if (curation !== null) applied++
+    const contents = applyCuration(generated, curation, rel)
     const out = path.join(outDir, rel)
     fs.mkdirSync(path.dirname(out), { recursive: true })
     fs.writeFileSync(out, contents)

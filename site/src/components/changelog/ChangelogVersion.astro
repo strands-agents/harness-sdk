@@ -44,9 +44,9 @@ const highlightsHtml = d.highlights ? md.renderInline(d.highlights.trim()) : ''
 
 // Render the optional curated markdown body (longer-form release notes).
 // Uses Astro's default markdown render — raw HTML in the body passes through,
-// so the body is trusted-by-PR-review (committed fixtures today; automation-
-// generated files still go through human PR review before merge). highlights
-// above is escaped (html:false); the body is not.
+// so the body must be reviewed: scripts/changelog/fetch.ts takes it only from
+// src/content/changelog-curated on main, never from the unreviewed
+// data/changelog branch. highlights above is escaped (html:false); the body is not.
 // Only the detail page uses <Content />; the combined index uses the
 // pre-rendered (namespaced) HTML instead, so don't pay for render() per release
 // across the whole list — only render when this is a detail page.

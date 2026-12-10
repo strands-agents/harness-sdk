@@ -95,16 +95,13 @@ export function renderReleaseFile(parts: ReleaseFileParts): string {
 }
 
 /**
- * Apply a curated file to a generated release file. Curated highlights and body
- * replace the generated ones; a part the curated file leaves empty keeps the
- * generated value.
+ * Build the release file the site reads: the generated frontmatter, with
+ * highlights and body taken only from the curated file (or none). Those two
+ * parts are rendered as HTML, so they come only from reviewed files on main,
+ * never from the unreviewed data branch.
  */
-export function applyCuration(generated: string, curated: string, name = 'release file'): string {
+export function applyCuration(generated: string, curated: string | null, name = 'release file'): string {
   const parts = parseReleaseFile(generated, name)
-  const c = parseCuratedFile(curated, name)
-  return renderReleaseFile({
-    frontmatter: parts.frontmatter,
-    highlights: c.highlights ?? parts.highlights,
-    body: c.body || parts.body,
-  })
+  const c = curated === null ? { highlights: null, body: '' } : parseCuratedFile(curated, name)
+  return renderReleaseFile({ frontmatter: parts.frontmatter, highlights: c.highlights, body: c.body })
 }

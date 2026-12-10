@@ -24,11 +24,10 @@ describe('applyCuration', () => {
     expect(applyCuration(renderMarkdown(release), curated)).toBe(expected)
   })
 
-  it('keeps generated parts the curated file leaves out', () => {
-    const generated = renderMarkdown({ ...release, highlights: 'Generated summary.' }, 'Generated body.')
-    expect(applyCuration(generated, 'Curated body only.\n')).toBe(
-      renderMarkdown({ ...release, highlights: 'Generated summary.' }, 'Curated body only.')
-    )
+  it('never takes highlights or a body from the generated file', () => {
+    const generated = renderMarkdown({ ...release, highlights: 'Generated summary.' }, '<script>x</script>')
+    expect(applyCuration(generated, 'Curated body only.\n')).toBe(renderMarkdown(release, 'Curated body only.'))
+    expect(applyCuration(generated, null)).toBe(renderMarkdown(release))
   })
 
   it('replaces generated highlights instead of adding a second block', () => {
