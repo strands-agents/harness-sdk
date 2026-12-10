@@ -1,10 +1,11 @@
 import gc
+import threading
 import unittest.mock
 import weakref
 
 import pytest
 
-from strands import Agent, tool
+from strands import Agent, ToolContext, tool
 from strands.bidi.agent import BidiAgent
 from strands.bidi.models import BidiModel
 from strands.tools.tool_provider import ToolProvider
@@ -473,8 +474,8 @@ def test_tool_caller_raises_reference_error_after_agent_collected():
 
 @pytest.mark.asyncio
 async def test_direct_tool_stop_does_not_cancel_next_invocation():
-    """A direct agent.tool.stop(...) call runs while the agent is idle, so its cancel is a no-op
-    and the next invocation runs to completion."""
+    """Cancel state a direct agent.tool.stop(...) call sets is cleared when the call ends,
+    so the next invocation runs to completion."""
     from strands.vended_tools import stop as stop_tool
     from tests.fixtures.mocked_model_provider import MockedModelProvider
 
@@ -488,3 +489,24 @@ async def test_direct_tool_stop_does_not_cancel_next_invocation():
 
     result = await agent.invoke_async("hi")
     assert result.stop_reason == "end_turn"
+
+
+def test_cancel_reaches_a_running_direct_tool_call():
+    """agent.cancel() from another thread sets the cancel_signal a direct tool call observes."""
+    started = threading.Event()
+
+    @tool(context=True)
+    def wait_for_cancel(tool_context: ToolContext) -> str:
+        """Block until cancelled."""
+        started.set()
+        return "cancelled" if tool_context.cancel_signal.wait(timeout=5) else "timed out"
+
+    agent = Agent(tools=[wait_for_cancel])
+    canceller = threading.Thread(target=lambda: started.wait(5) and agent.cancel())
+    canceller.start()
+
+    tru_result = agent.tool.wait_for_cancel(record_direct_tool_call=False)
+    canceller.join()
+
+    assert tru_result["content"] == [{"text": "cancelled"}]
+    assert not agent.cancel_signal.is_set()

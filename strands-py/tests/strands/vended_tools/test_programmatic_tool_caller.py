@@ -956,9 +956,9 @@ def test_cancellation_keeps_what_the_code_printed():
         time.sleep(0.2)
         return "cancelled"
 
-    agent = _agent(stop_the_agent)
-    with _active(agent):
-        result = _run(agent, "print('before')\nawait stop_the_agent()\nimport asyncio\nawait asyncio.sleep(5)")
+    result = _run(
+        _agent(stop_the_agent), "print('before')\nawait stop_the_agent()\nimport asyncio\nawait asyncio.sleep(5)"
+    )
     assert result == {
         "toolUseId": ANY,
         "status": "error",

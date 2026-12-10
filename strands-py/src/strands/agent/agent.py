@@ -732,7 +732,8 @@ class Agent(AgentBase, LocalAgent):
         for example, the model answers with plain text and no tools in the same turn -- is a no-op
         and the invocation returns with its natural ``stop_reason``.
 
-        Calling cancel() while the agent is idle is a no-op, so it never affects the next invocation.
+        Calling cancel() while the agent is idle is a no-op, so it never affects the next invocation. A direct
+        tool call (``agent.tool.X()``) counts as running, so cancel() reaches it through its ``cancel_signal``.
 
         For cancellation driven from outside the agent (a client disconnect, a request
         lifecycle, a timeout), pass a ``cancel_signal`` into the invocation instead. The agent
