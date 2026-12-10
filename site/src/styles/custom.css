@@ -163,8 +163,9 @@ main:has(.sample-guide__workshop-header) [data-language-page-content] {
 /* Wide tables and images: a top-level table or image that doesn't fit the text column grows into
    the spare room on both sides, staying centred on the text, up to --wide-max in total. Anything
    that fits keeps its normal width and position, so only tables whose cells wrap and images wider
-   than the column change. Below 72rem there is no spare room, and pages without the left sidebar
-   (blog, integrations) already have a wider column, so neither changes.
+   than the column change. Below 72rem there is no spare room. Pages without the left sidebar don't
+   use these rules: integrations already has a wider column, and blog posts do their own widening
+   in BlogPostLayout.astro.
    Room per side, with R = 100vw - left sidebar, S the TOC column, W the text column and P the
    panel padding: (R - S - W) / 2 - P with a TOC, (R - W) / 2 - P without one. 100vw counts a
    classic scrollbar, which overstates the room by half its width; the P gutters absorb that.
