@@ -60,6 +60,13 @@ class TestInitEventLoopEvent:
         assert event["session"] == "abc"
         assert event["init_event_loop"] is True
 
+    def test_prepare_does_not_overwrite_existing_keys(self):
+        """Test prepare method preserves event fields when invocation_state has colliding keys."""
+        event = InitEventLoopEvent()
+        event.prepare({"init_event_loop": False, "request_id": "123"})
+        assert event["init_event_loop"] is True
+        assert event["request_id"] == "123"
+
 
 class TestStartEvent:
     """Tests for StartEvent (deprecated)."""
@@ -124,6 +131,15 @@ class TestModelStreamEvent:
         invocation_state = {"request_id": "456"}
         event.prepare(invocation_state)
         assert "request_id" not in event
+
+    def test_prepare_does_not_overwrite_existing_keys(self):
+        """Test prepare method preserves event fields when invocation_state has colliding keys."""
+        delta = {"text": "Hello"}
+        event = TextStreamEvent(delta, "Hello")
+        event.prepare({"data": {"tenant": "acme"}, "delta": "override", "request_id": "456"})
+        assert event["data"] == "Hello"
+        assert event["delta"] == delta
+        assert event["request_id"] == "456"
 
 
 class TestToolUseStreamEvent:
@@ -269,6 +285,13 @@ class TestEventLoopThrottleEvent:
         event.prepare(invocation_state)
         assert event["request_id"] == "throttle_123"
         assert event["event_loop_throttled_delay"] == 10
+
+    def test_prepare_does_not_overwrite_existing_keys(self):
+        """Test prepare method preserves event fields when invocation_state has colliding keys."""
+        event = EventLoopThrottleEvent(10)
+        event.prepare({"event_loop_throttled_delay": 999, "request_id": "throttle_123"})
+        assert event["event_loop_throttled_delay"] == 10
+        assert event["request_id"] == "throttle_123"
 
 
 class TestToolStreamEvent:

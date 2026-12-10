@@ -45,7 +45,8 @@ class InitEventLoopEvent(TypedEvent):
 
     @override
     def prepare(self, invocation_state: dict) -> None:
-        self.update(invocation_state)
+        for key, value in invocation_state.items():
+            self.setdefault(key, value)
 
 
 class StartEvent(TypedEvent):
@@ -114,7 +115,8 @@ class ModelStreamEvent(TypedEvent):
     @override
     def prepare(self, invocation_state: dict) -> None:
         if "delta" in self:
-            self.update(invocation_state)
+            for key, value in invocation_state.items():
+                self.setdefault(key, value)
 
 
 class ToolUseStreamEvent(ModelStreamEvent):
@@ -224,7 +226,8 @@ class EventLoopThrottleEvent(TypedEvent):
 
     @override
     def prepare(self, invocation_state: dict) -> None:
-        self.update(invocation_state)
+        for key, value in invocation_state.items():
+            self.setdefault(key, value)
 
 
 class ToolStreamEvent(TypedEvent):
