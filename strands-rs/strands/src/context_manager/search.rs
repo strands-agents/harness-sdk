@@ -1,7 +1,8 @@
 //! Grep-like search and line-range access over offloaded text, with output capped to a character
 //! budget. Lengths count UTF-16 code units.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -29,17 +30,62 @@ pub(crate) struct SearchInput {
     pub(crate) context_lines: usize,
 }
 
+/// The UTF-16 offset of the first matched line (`>` prefix) that starts within the first `limit` units.
+fn first_match_line(output: &str, limit: usize) -> Option<usize> {
+    let mut offset = 0;
+    for line in output.split('\n') {
+        if offset >= limit {
+            return None;
+        }
+        if line.starts_with('>') {
+            return Some(offset);
+        }
+        offset += js_len(line) + 1;
+    }
+    None
+}
+
 /// Cuts output at the last newline before `max_chars` and appends a truncation message.
+///
+/// When the first matched line (`>` prefix) within the budget begins after that newline, cuts at
+/// `max_chars` instead so the matched line stays visible.
 fn truncate(output: String, max_chars: usize, message: &str) -> String {
     let text = Utf16Text::new(&output);
     if text.len() <= max_chars {
         return output;
     }
-    let slice_end = match text.last_index_of('\n', max_chars) {
-        Some(cut) if cut > 0 => cut,
+    let cut = text.last_index_of('\n', max_chars).filter(|&cut| cut > 0);
+    let first_match = first_match_line(&output, max_chars);
+    let slice_end = match cut {
+        Some(cut) if first_match.is_none_or(|start| start <= cut) => cut,
         _ => max_chars,
     };
     format!("{}\n\n[{message}]", text.slice(0, slice_end))
+}
+
+/// Clips a line to a `width`-unit window centered on the match at the byte range `matched`,
+/// marking cut ends with `…`.
+///
+/// A match wider than the window (e.g. `ERROR.*`) shows its head and tail rather than its middle.
+fn clip_to_match(line: &str, matched: Range<usize>, width: usize) -> String {
+    let text = Utf16Text::new(line);
+    let start = line.get(..matched.start).map_or(0, js_len);
+    let end = line.get(..matched.end).map_or(start, js_len);
+    let mark = |cut: bool| if cut { "…" } else { "" };
+    if end - start > width {
+        let half = width / 2;
+        return format!(
+            "{}{}…{}{}",
+            mark(start > 0),
+            text.slice(start, start + half),
+            text.slice(end - half, end),
+            mark(end < text.len())
+        );
+    }
+    let center = (start + end) / 2;
+    let from = center.saturating_sub(width / 2).min(text.len().saturating_sub(width));
+    let to = from + width;
+    format!("{}{}{}", mark(from > 0), text.slice(from, to), mark(to < text.len()))
 }
 
 /// Formats lines with numbers, `>` for matches and `---` between gaps.
@@ -89,9 +135,13 @@ fn search_by_pattern(scope: &Scope<'_>, pattern: &str, context_lines: usize, max
         pattern.to_owned()
     };
     let regex = compile(&truncated);
-    let matched: BTreeSet<usize> = (scope.start..=scope.end)
-        .filter(|&index| regex.as_ref().is_some_and(|regex| regex.is_match(scope.lines[index])))
+    let matches: BTreeMap<usize, Range<usize>> = (scope.start..=scope.end)
+        .filter_map(|index| {
+            let found = regex.as_ref()?.find(scope.lines[index])?;
+            Some((index, found.range()))
+        })
         .collect();
+    let matched: BTreeSet<usize> = matches.keys().copied().collect();
     if matched.is_empty() {
         return format!(
             "No matches found for pattern '{pattern}'{} (searched {} lines).",
@@ -113,7 +163,20 @@ fn search_by_pattern(scope: &Scope<'_>, pattern: &str, context_lines: usize, max
         scope.label
     );
     let indices: Vec<usize> = visible.into_iter().collect();
-    let body = format_lines(scope.lines, &indices, &matched);
+    // Clip long matched lines so `truncate` cannot cut the match away. Half the budget leaves room
+    // for the line prefix and preceding context lines.
+    let clipped: BTreeMap<usize, String> = matches
+        .into_iter()
+        .filter(|(index, _)| js_len(scope.lines[*index]) > max_chars)
+        .map(|(index, found)| (index, clip_to_match(scope.lines[index], found, max_chars / 2)))
+        .collect();
+    let display: Vec<&str> = scope
+        .lines
+        .iter()
+        .enumerate()
+        .map(|(index, line)| clipped.get(&index).map_or(*line, String::as_str))
+        .collect();
+    let body = format_lines(&display, &indices, &matched);
     format!(
         "{header}\n\n{}",
         truncate(body, max_chars, "output truncated, narrow your search")
@@ -189,6 +252,19 @@ mod tests {
         }
     }
 
+    fn pattern_input(pattern: &str, context_lines: usize) -> SearchInput {
+        SearchInput {
+            pattern: Some(pattern.to_owned()),
+            line_range: None,
+            context_lines,
+        }
+    }
+
+    /// The formatted lines of a result, after its header.
+    fn body_of(result: &str) -> &str {
+        result.split_once("\n\n").unwrap().1
+    }
+
     #[test]
     fn marks_matches_and_separates_gaps() {
         let text = "a\nERROR one\nb\nc\nd\nERROR two\ne";
@@ -249,5 +325,132 @@ mod tests {
         let output = search_content(&text, &input(None, Some((1, 20))), 30).unwrap();
         assert!(output.ends_with("\n\n[output truncated, narrow your range]"));
         assert!(output.starts_with("[Lines 1-20 of 20]\n\n   1| line 1\n   2| line 2"));
+    }
+
+    #[test]
+    fn preserves_body_for_single_long_line_content_in_pattern_search() {
+        let long_json = format!("{{\"key\":\"{}\"}}", "x".repeat(5_000));
+        let result = search_content(&long_json, &pattern_input("key", 0), 500).unwrap();
+        assert_eq!(
+            result,
+            format!("[1 match for /key/]\n\n> 1| {{\"key\":\"{}…", "x".repeat(242))
+        );
+    }
+
+    #[test]
+    fn keeps_a_long_matched_line_after_context() {
+        let text = format!("ctx 1\nctx 2\nneedle {}\nctx 3", "x".repeat(5_000));
+        let result = search_content(&text, &pattern_input("needle", 2), 500).unwrap();
+        assert_eq!(
+            result,
+            format!(
+                "[1 match for /needle/]\n\n  1| ctx 1\n  2| ctx 2\n> 3| needle {}…\n  4| ctx 3",
+                "x".repeat(243)
+            )
+        );
+    }
+
+    #[test]
+    fn cuts_at_a_line_boundary_when_context_alone_exhausts_the_budget() {
+        let context = "c".repeat(300);
+        let text = format!("{context}\n{context}\nneedle\n{context}");
+        let result = search_content(&text, &pattern_input("needle", 2), 500).unwrap();
+        assert_eq!(
+            result,
+            format!("[1 match for /needle/]\n\n  1| {context}\n\n[output truncated, narrow your search]")
+        );
+    }
+
+    #[test]
+    fn keeps_a_clipped_match_visible_when_preceding_context_fills_the_budget() {
+        let context = "c".repeat(200);
+        let text = format!("{context}\n{context}\nneedle {}", "x".repeat(5_000));
+        let result = search_content(&text, &pattern_input("needle", 2), 500).unwrap();
+        assert_eq!(
+            result,
+            format!(
+                "[1 match for /needle/]\n\n  1| {context}\n  2| {context}\n> 3| needle {}\n\n[output truncated, narrow your search]",
+                "x".repeat(76)
+            )
+        );
+    }
+
+    #[test]
+    fn does_not_treat_a_carriage_return_as_the_start_of_a_matched_line() {
+        let context = "c".repeat(300);
+        let text = format!("{context}\nc\r>{context}\nneedle");
+        let result = search_content(&text, &pattern_input("needle", 2), 500).unwrap();
+        assert_eq!(
+            result,
+            format!("[1 match for /needle/]\n\n  1| {context}\n\n[output truncated, narrow your search]")
+        );
+    }
+
+    #[test]
+    fn clips_a_long_matched_line_around_the_match() {
+        let long_line = format!("{}NEEDLE=deadbeef{}", "a".repeat(15_000), "b".repeat(5_000));
+        let mut lines = vec!["ctx"; 149];
+        lines.push(&long_line);
+        lines.extend(["ctx"; 150]);
+        let result = search_content(&lines.join("\n"), &pattern_input("NEEDLE=", 0), 6_000).unwrap();
+        assert_eq!(
+            result,
+            format!(
+                "[1 match for /NEEDLE=/]\n\n> 150| …{}NEEDLE=deadbeef{}…",
+                "a".repeat(1_497),
+                "b".repeat(1_488)
+            )
+        );
+    }
+
+    #[test]
+    fn clamps_the_clip_of_a_long_matched_line_to_the_line_edges() {
+        let at_start = format!("NEEDLE {}", "x".repeat(2_000));
+        assert_eq!(
+            search_content(&at_start, &pattern_input("NEEDLE", 0), 500).unwrap(),
+            format!("[1 match for /NEEDLE/]\n\n> 1| NEEDLE {}…", "x".repeat(243))
+        );
+        let at_end = format!("{} NEEDLE", "x".repeat(2_000));
+        assert_eq!(
+            search_content(&at_end, &pattern_input("NEEDLE", 0), 500).unwrap(),
+            format!("[1 match for /NEEDLE/]\n\n> 1| …{} NEEDLE", "x".repeat(243))
+        );
+    }
+
+    #[test]
+    fn shows_the_head_and_tail_of_a_match_wider_than_the_window() {
+        let line = format!(
+            "{}NEEDLE{}TAIL{}",
+            "a".repeat(3_000),
+            "b".repeat(3_000),
+            "c".repeat(3_000)
+        );
+        let result = search_content(&line, &pattern_input("NEEDLE.*TAIL", 0), 1_000).unwrap();
+        assert_eq!(
+            body_of(&result),
+            format!("> 1| …NEEDLE{}…{}TAIL…", "b".repeat(244), "b".repeat(246))
+        );
+    }
+
+    #[test]
+    fn does_not_clip_a_matched_line_within_the_budget() {
+        let line = format!("{}NEEDLE{}", "x".repeat(400), "y".repeat(90));
+        assert_eq!(
+            search_content(&line, &pattern_input("NEEDLE", 0), 1_000).unwrap(),
+            format!("[1 match for /NEEDLE/]\n\n> 1| {line}")
+        );
+    }
+
+    #[test]
+    fn clips_a_long_matched_line_in_utf16_units() {
+        let line = format!("{}NEEDLE{}", "\u{1F600}".repeat(1_000), "é".repeat(1_000));
+        assert_eq!(
+            search_content(&line, &pattern_input("NEEDLE", 0), 100).unwrap(),
+            format!(
+                "[1 match for /NEEDLE/]\n\n> 1| …{}NEEDLE{}…",
+                "\u{1F600}".repeat(11),
+                "é".repeat(22)
+            )
+        );
     }
 }
