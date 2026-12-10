@@ -17,7 +17,7 @@ import MobileNavTree from './MobileNavTree.astro';
 
 const currentPath = Astro.url.pathname.replace(/\/?$/, '/');
 const isExamplesPage = isSampleGuidePath(currentPath);
-// Pages that read the same in every SDK language drop the toggle but keep its script.
+// Pages that read the same in every SDK language render it hidden, which keeps the page state its script reads.
 const showLanguageToggle = languageToggleVisible(Astro.url, Astro.locals);
 
 // The "Docs" dropdown is organized around products (Strands harness, SDK,
@@ -96,7 +96,7 @@ const learnCategories = [
           <LanguageToggle />
         </div>
       ) : (
-        <LanguageToggle scriptOnly />
+        <LanguageToggle hidden />
       )}
       <div class="strands-nav__socials">
         <a

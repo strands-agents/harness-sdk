@@ -102,19 +102,19 @@ const languageOptions = [
 
 interface Props {
   /**
-   * Render only the language preference script, without the visible control.
-   * For pages that hide the toggle (see util/language-toggle-visibility.ts) but
-   * still need the stored language applied to the sidebar, menus, and tabs.
+   * Render the control with the `hidden` attribute. For pages that hide the
+   * toggle (see util/language-toggle-visibility.ts): the script still reads the
+   * page language, availability, and counterpart links from the hidden element.
    */
-  scriptOnly?: boolean
+  hidden?: boolean
 }
 
-const { scriptOnly = false } = Astro.props
+const { hidden = false } = Astro.props
 ---
 
-{!scriptOnly && (
 <language-toggle
   class="language-toggle"
+  hidden={hidden || undefined}
   role="radiogroup"
   aria-label="Preferred language"
   data-page-language={pageLanguage}
@@ -149,14 +149,17 @@ const { scriptOnly = false } = Astro.props
     })
   }
 </language-toggle>
-)}
 
 <style>
   /* Icon pill toggle.
      One control with identical sizing everywhere it appears — the header, the
      mobile menu, the "On this page" bar, and the homepage code cards. Each option shows the language's
      logo; the text label is kept for screen readers only. */
-  .language-toggle {
+  .language-toggle[hidden] {
+    display: none;
+  }
+
+  .language-toggle:not([hidden]) {
     display: inline-flex;
     align-items: center;
     gap: 2px;

@@ -4,6 +4,8 @@ import { parse } from 'node-html-parser'
 import { describe, expect, it } from 'vitest'
 import { hasSdkLanguageTabs, showLanguageToggle } from '../src/util/language-toggle-visibility'
 
+const visibleToggles = (page: ReturnType<typeof parse>) => page.querySelectorAll('language-toggle:not([hidden])')
+
 const builtPage = (path: string) => parse(readFileSync(new URL(`../dist${path}index.html`, import.meta.url), 'utf8'))
 
 describe('showLanguageToggle', () => {
@@ -74,18 +76,17 @@ describe('hasSdkLanguageTabs', () => {
 })
 
 describe('built pages', () => {
-  it('drops the visible toggle on a blog post but keeps the language script', () => {
+  it('hides the toggle on a blog post but keeps it in the page for the language script', () => {
     const html = readFileSync(new URL('../dist/blog/index.html', import.meta.url), 'utf8')
     const page = parse(html)
-    expect(page.querySelectorAll('language-toggle')).toHaveLength(0)
+    expect(visibleToggles(page)).toHaveLength(0)
+    expect(page.querySelectorAll('language-toggle[hidden]')).toHaveLength(1)
     expect(page.querySelectorAll('.strands-nav__lang, .mobile-menu__control-lang, .toc-lang')).toHaveLength(0)
     expect(html).toContain('__strandsLanguageToggleInit')
   })
 
   it('keeps the toggle on blog posts with SDK language tabs', () => {
-    expect(builtPage('/blog/introducing-strands-harness/').querySelectorAll('language-toggle').length).toBeGreaterThan(
-      0
-    )
+    expect(visibleToggles(builtPage('/blog/introducing-strands-harness/')).length).toBeGreaterThan(0)
   })
 
   it('keeps the toggle on a Box page written for one SDK', () => {
@@ -94,12 +95,14 @@ describe('built pages', () => {
   })
 
   it('drops the toggle on frontmatter opt-out pages', () => {
-    expect(builtPage('/docs/labs/').querySelectorAll('language-toggle')).toHaveLength(0)
+    expect(visibleToggles(builtPage('/docs/labs/'))).toHaveLength(0)
   })
 
   it('keeps the toggle in the header, collapsed header, and mobile menu on SDK docs', () => {
     const page = builtPage('/docs/user-guide/quickstart/')
     expect(page.querySelectorAll('.strands-nav__lang language-toggle')).toHaveLength(2)
     expect(page.querySelectorAll('.mobile-menu__control-lang language-toggle')).toHaveLength(1)
+    // Astro writes hidden="false" on custom elements, which still hides them.
+    expect(page.querySelectorAll('language-toggle[hidden]')).toHaveLength(0)
   })
 })
