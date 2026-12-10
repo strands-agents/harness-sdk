@@ -1346,6 +1346,31 @@ async fn rejects_an_explicit_system_prompt_ttl_longer_than_an_explicit_tools_ttl
 }
 
 #[tokio::test]
+async fn rejects_a_misordered_cache_config_for_a_model_that_places_no_cache_points() {
+    let error = format!("cache_config.tools_ttl=<5m> is shorter than cache_config.messages_ttl=<1h> | {TTL_ORDER}");
+    // One model caches on its own and one has no caching, so neither formats a cache section.
+    for model_id in ["us.openai.gpt-5.4", "amazon.titan-text-express-v1"] {
+        let config = BedrockModelConfig {
+            cache_config: Some(CacheConfig {
+                tools_ttl: ttl("5m"),
+                messages_ttl: ttl("1h"),
+                ..auto()
+            }),
+            ..with_model_id(model_id)
+        };
+        let ((model, transport), _) = crate::test_support::capture_logs(|| provider(config));
+        assert_eq!(
+            run_error(&model, request(hello(), system("static prompt")))
+                .await
+                .to_string(),
+            error,
+            "{model_id}"
+        );
+        assert!(transport.requests(Command::ConverseStream).is_empty(), "{model_id}");
+    }
+}
+
+#[tokio::test]
 async fn rejects_a_conflicting_cache_config_passed_to_update_config() {
     let (model, _) = provider(cached(shared("1h")));
     let update = BedrockModelConfig {

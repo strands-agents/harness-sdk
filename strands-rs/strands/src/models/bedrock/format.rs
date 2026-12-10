@@ -12,7 +12,7 @@ use crate::logging::warn_once;
 use crate::models::bedrock_cache::bedrock_limits_cache_points;
 use crate::models::model::{
     CacheSection, CacheSectionSetting, ModelRequest, ResolvedCacheSection, resolve_cache_section,
-    resolve_cache_section_of, resolve_max_tokens,
+    resolve_cache_section_of, resolve_cache_sections, resolve_max_tokens,
 };
 use crate::models::model_info::{ModelInfo, PromptCaching};
 use crate::models::native_output::to_native_output_schema;
@@ -99,6 +99,11 @@ impl<'a> Formatter<'a> {
 
     /// Formats a Converse request.
     pub(super) fn format_request(&self, messages: &[Message], options: &FormatOptions<'_>) -> Result<JsonObject> {
+        // Checked for every model, not only those that take cache points, so a misordered
+        // config fails the same way on each.
+        if let Some(cache_config) = &self.config.cache_config {
+            resolve_cache_sections(cache_config)?;
+        }
         let mut request = JsonObject::new();
         request.insert("modelId".to_owned(), json!(self.model_id()));
 
