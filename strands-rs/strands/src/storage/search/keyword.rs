@@ -51,11 +51,88 @@ pub(crate) fn tokenize(text: &str) -> HashSet<String> {
     }
 }
 
-/// How many distinct tokens of `content` appear in `query_tokens`.
+/// Reduces a lowercased ASCII alphabetic word to a light inflectional stem so common English
+/// word forms (plurals, third-person singular, `-ed`, `-ing`) match each other. Non-ASCII tokens,
+/// identifiers containing digits or underscores, and short words are returned unchanged.
+pub(crate) fn stem(token: &str) -> String {
+    if token.len() < 4 || !token.bytes().all(|b| b.is_ascii_alphabetic()) {
+        return token.to_owned();
+    }
+
+    if let Some(base) = token.strip_suffix("ies")
+        && base.len() >= 2
+    {
+        return format!("{base}y");
+    }
+    if let Some(base) = token.strip_suffix("ied")
+        && base.len() >= 2
+    {
+        return format!("{base}y");
+    }
+
+    for suffix in ["sses", "shes", "tches", "rches", "nches", "xes", "zes"] {
+        if token.ends_with(suffix) && token.len() >= 5 {
+            return token[..token.len() - 2].to_owned();
+        }
+    }
+
+    if let Some(base) = token.strip_suffix('s')
+        && !token.ends_with("ss")
+        && !token.ends_with("us")
+        && !token.ends_with("is")
+        && !token.ends_with("as")
+    {
+        return base.to_owned();
+    }
+
+    if let Some(base) = token.strip_suffix("ing")
+        && base.len() >= 3
+        && has_ascii_vowel(base)
+    {
+        return dedup_trailing_consonant(base).to_owned();
+    }
+
+    if let Some(base) = token.strip_suffix("ed")
+        && base.len() >= 3
+        && !base.ends_with('e')
+        && has_ascii_vowel(base)
+    {
+        return dedup_trailing_consonant(base).to_owned();
+    }
+
+    token.to_owned()
+}
+
+fn has_ascii_vowel(s: &str) -> bool {
+    s.bytes().any(|b| matches!(b, b'a' | b'e' | b'i' | b'o' | b'u' | b'y'))
+}
+
+fn dedup_trailing_consonant(s: &str) -> &str {
+    let bytes = s.as_bytes();
+    if bytes.len() >= 4
+        && bytes[bytes.len() - 1] == bytes[bytes.len() - 2]
+        && matches!(
+            bytes[bytes.len() - 1],
+            b'b' | b'd' | b'g' | b'm' | b'n' | b'p' | b'r' | b't'
+        )
+    {
+        &s[..s.len() - 1]
+    } else {
+        s
+    }
+}
+
+/// How many distinct stemmed tokens of `content` appear in `query_tokens`.
 pub(crate) fn token_overlap_score(query_tokens: &HashSet<String>, content: &str) -> usize {
-    tokenize(content)
+    let stemmed_query: HashSet<String> = query_tokens.iter().map(|token| stem(token)).collect();
+    stemmed_overlap_score(&stemmed_query, content)
+}
+
+fn stemmed_overlap_score(stemmed_query: &HashSet<String>, content: &str) -> usize {
+    let content_stems: HashSet<String> = tokenize(content).into_iter().map(|token| stem(&token)).collect();
+    content_stems
         .iter()
-        .filter(|token| query_tokens.contains(*token))
+        .filter(|token| stemmed_query.contains(*token))
         .count()
 }
 
@@ -112,6 +189,7 @@ impl SearchStrategy for KeywordSearchStrategy {
         let query_tokens: HashSet<String> = tokenize(query)
             .into_iter()
             .filter(|token| !STOP_WORDS.contains(token.as_str()))
+            .map(|token| stem(&token))
             .collect();
         if query_tokens.is_empty() {
             return Ok(Vec::new());
@@ -126,7 +204,7 @@ impl SearchStrategy for KeywordSearchStrategy {
                     continue;
                 };
                 let text = format!("{} {}", strip_extension(key), String::from_utf8_lossy(&bytes));
-                let score = token_overlap_score(&query_tokens, &text);
+                let score = stemmed_overlap_score(&query_tokens, &text);
                 if score > 0 {
                     scored.push(StorageSearchResult::new(key.clone(), score as f64).with_data(bytes));
                 }
@@ -309,6 +387,46 @@ mod tests {
         let query = tokenize("dark mode");
         assert_eq!(token_overlap_score(&query, "dark dark mode light"), 2);
         assert_eq!(token_overlap_score(&query, "light"), 0);
+    }
+
+    #[tokio::test]
+    async fn matches_inflected_word_forms_in_queries_and_entries() {
+        let storage = storage_with(&[("prefs.md", "User prefers Amazon Nova models.")]).await;
+        let results = KeywordSearchStrategy::new()
+            .search(&storage, "What model family do I prefer?")
+            .await
+            .unwrap();
+        assert_eq!(results.len(), 1);
+        assert_eq!(results[0].key, "prefs.md");
+        assert_eq!(results[0].score, 2.0);
+        assert_eq!(keys(&storage, "model family prefer").await, ["prefs.md"]);
+        assert_eq!(keys(&storage, "preferred models").await, ["prefs.md"]);
+        assert_eq!(keys(&storage, "preferring model").await, ["prefs.md"]);
+    }
+
+    #[test]
+    fn stems_common_english_inflections_without_corrupting_short_or_special_tokens() {
+        assert_eq!(stem("models"), "model");
+        assert_eq!(stem("prefers"), "prefer");
+        assert_eq!(stem("preferred"), "prefer");
+        assert_eq!(stem("preferring"), "prefer");
+        assert_eq!(stem("cities"), "city");
+        assert_eq!(stem("tried"), "try");
+        assert_eq!(stem("processes"), "process");
+        assert_eq!(stem("watches"), "watch");
+        assert_eq!(stem("running"), "run");
+        assert_eq!(stem("deployed"), "deploy");
+        // Short words, double-s/us/is/as endings, identifiers, and non-ASCII stay intact.
+        assert_eq!(stem("class"), "class");
+        assert_eq!(stem("status"), "status");
+        assert_eq!(stem("this"), "this");
+        assert_eq!(stem("speed"), "speed");
+        assert_eq!(stem("string"), "string");
+        assert_eq!(stem("world_1"), "world_1");
+        assert_eq!(stem("café"), "café");
+        // Distinct stemmed counting: both singular and plural in content count once per query stem.
+        let query = tokenize("model");
+        assert_eq!(token_overlap_score(&query, "model models"), 1);
     }
 
     /// Counts concurrent reads (each yields once) and fails reads of `locked.md`.
