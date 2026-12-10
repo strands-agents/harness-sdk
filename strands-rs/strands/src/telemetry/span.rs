@@ -99,16 +99,30 @@ pub(crate) fn start_span(span: &Span, mut attributes: Attributes) {
     record_attributes(span, attributes);
 }
 
-/// Records the end attributes, the status and an exception for `error`.
-pub(crate) fn end_span(span: &Span, attributes: Attributes, error: Option<&str>) {
+/// The error a span ends with: its type name (TS `error.name`) and message.
+#[derive(Debug, Clone, Copy)]
+pub(crate) struct SpanError<'a> {
+    pub(crate) name: &'a str,
+    pub(crate) message: &'a str,
+}
+
+impl<'a> SpanError<'a> {
+    pub(crate) fn new(name: &'a str, message: &'a str) -> Self {
+        Self { name, message }
+    }
+}
+
+/// Records the end attributes, the status, `error.type` and an exception for `error`.
+pub(crate) fn end_span(span: &Span, attributes: Attributes, error: Option<SpanError<'_>>) {
     let mut end = Attributes::new();
     end.set("gen_ai.event.end_time", iso_timestamp());
     end.0.extend(attributes.0);
     record_attributes(span, end);
-    let Some(message) = error else {
+    let Some(SpanError { name, message }) = error else {
         span.record("otel.status_code", "ok");
         return;
     };
+    record_attribute(span, "error.type", AttributeValue::from(name));
     span.record("otel.status_code", "error");
     span.record("otel.status_description", message);
     add_otel_event(span, "exception", vec![("exception.message", message.to_owned())]);

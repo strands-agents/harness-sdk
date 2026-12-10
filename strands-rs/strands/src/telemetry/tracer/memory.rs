@@ -13,7 +13,7 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 use super::parts::to_json;
 use super::{TARGET, Tracer};
 use crate::memory::MemoryEntry;
-use crate::telemetry::span::{Attributes, add_event, end_span, exports, start_span};
+use crate::telemetry::span::{Attributes, SpanError, add_event, end_span, exports, start_span};
 use crate::telemetry::types::AttributeValue;
 
 macro_rules! memory_span {
@@ -91,7 +91,7 @@ pub(crate) struct StartMemorySearchSpanOptions<'a> {
 pub(crate) struct EndMemorySearchSpanOptions<'a> {
     pub(crate) entries: &'a [MemoryEntry],
     pub(crate) store_failure_count: usize,
-    pub(crate) error: Option<&'a str>,
+    pub(crate) error: Option<SpanError<'a>>,
 }
 
 /// Options for [`Tracer::start_memory_add_span`] (`StartMemoryAddSpanOptions`).
@@ -106,7 +106,7 @@ pub(crate) struct StartMemoryAddSpanOptions<'a> {
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct EndMemoryAddSpanOptions<'a> {
     pub(crate) store_failure_count: usize,
-    pub(crate) error: Option<&'a str>,
+    pub(crate) error: Option<SpanError<'a>>,
 }
 
 /// Options for [`Tracer::start_memory_inject_span`] (`StartMemoryInjectSpanOptions`).
@@ -137,7 +137,7 @@ pub(crate) struct StartMemoryExtractSpanOptions<'a> {
 #[derive(Debug, Default, Clone, Copy)]
 pub(crate) struct EndMemoryExtractSpanOptions<'a> {
     pub(crate) entry_count: Option<usize>,
-    pub(crate) error: Option<&'a str>,
+    pub(crate) error: Option<SpanError<'a>>,
 }
 
 fn count(value: usize) -> AttributeValue {

@@ -53,11 +53,13 @@ mod otel {
     use crate::types::ReasoningBlock;
 
     use super::*;
+    use crate::error::ModelThrottledError;
     use crate::telemetry::test_support::{
         attr, attr_i64, attr_str, capture_spans, event_attr, event_json, events, exceptions, is_error,
     };
     use crate::types::{
-        CachePointBlock, InjectedBlock, SummaryBlock, SystemContentBlock, TextBlock, ToolResultContent, ToolUseBlock,
+        CachePointBlock, InjectedBlock, StopReason, SummaryBlock, SystemContentBlock, TextBlock, ToolResultContent,
+        ToolUseBlock,
     };
 
     fn latest() -> Arc<Tracer> {
@@ -291,7 +293,7 @@ mod otel {
         tracer()
             .start_agent_span(agent_options(&hi(), "agent"))
             .end(EndAgentSpanOptions {
-                error: Some("agent failed".into()),
+                error: Some(SpanError::new("Error", "agent failed")),
                 ..EndAgentSpanOptions::default()
             });
         let span = capture.span("invoke_agent agent");
@@ -733,13 +735,39 @@ mod otel {
         end_chat(
             &tracer(),
             EndModelSpanOptions {
-                error: Some("model timeout"),
+                error: Some(SpanError::new(ModelThrottledError::NAME, "model timeout")),
                 ..EndModelSpanOptions::default()
             },
         );
         let span = capture.span("chat");
         assert!(is_error(&span, "model timeout"));
         assert_eq!(exceptions(&span), vec!["model timeout".to_owned()]);
+        assert_eq!(attr_str(&span, "error.type").as_deref(), Some("ModelThrottledError"));
+    }
+
+    #[test]
+    fn sets_finish_reasons_from_the_stop_reason() {
+        let capture = capture_spans();
+        end_chat(
+            &tracer(),
+            EndModelSpanOptions {
+                stop_reason: Some(StopReason::ToolUse.as_str()),
+                ..EndModelSpanOptions::default()
+            },
+        );
+        assert_eq!(
+            attr(&capture.span("chat"), "gen_ai.response.finish_reasons"),
+            Some(opentelemetry::Value::Array(opentelemetry::Array::String(vec![
+                "toolUse".into()
+            ])))
+        );
+    }
+
+    #[test]
+    fn omits_finish_reasons_when_there_is_no_stop_reason() {
+        let capture = capture_spans();
+        end_chat(&tracer(), EndModelSpanOptions::default());
+        assert_eq!(attr(&capture.span("chat"), "gen_ai.response.finish_reasons"), None);
     }
 
     #[test]
@@ -873,7 +901,7 @@ mod otel {
             .start_tool_call_span(&tool_use("calc", "call-1", json!({})))
             .end(EndToolCallSpanOptions {
                 tool_result: None,
-                error: Some("tool crashed"),
+                error: Some(SpanError::new("Error", "tool crashed")),
             });
         let span = capture.span("execute_tool calc");
         assert!(is_error(&span, "tool crashed"));
@@ -924,7 +952,7 @@ mod otel {
         let capture = capture_spans();
         tracer()
             .start_agent_loop_span("cycle-1", &hi())
-            .end(Some("loop failed"));
+            .end(Some(SpanError::new("Error", "loop failed")));
         let span = capture.span("execute_agent_loop_cycle");
         assert!(is_error(&span, "loop failed"));
         assert_eq!(exceptions(&span), vec!["loop failed".to_owned()]);
@@ -1308,10 +1336,12 @@ mod otel {
         tracer
             .start_agent_span(agent_options(&hi(), "agent"))
             .end(EndAgentSpanOptions {
-                error: Some("test".into()),
+                error: Some(SpanError::new("Error", "test")),
                 ..EndAgentSpanOptions::default()
             });
-        tracer.start_agent_loop_span("c", &hi()).end(Some("test"));
+        tracer
+            .start_agent_loop_span("c", &hi())
+            .end(Some(SpanError::new("Error", "test")));
         assert_eq!(tracer.local_traces().len(), 1);
     }
 }
