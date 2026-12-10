@@ -17,6 +17,7 @@ import { InMemoryStorage } from '../storage/in-memory-storage.js'
 import { EPHEMERAL } from '../storage/storage.js'
 import type { Storage } from '../storage/storage.js'
 import { logger } from '../logging/logger.js'
+import { warnOnce } from '../logging/warn-once.js'
 import { countRequestTokens } from '../models/model-proxy.js'
 import type { ContextManagerConfig, ContextStrategy, ContextState } from './types.js'
 import { EmergencyTruncateStrategy, Offload } from './strategies/offload/index.js'
@@ -41,6 +42,18 @@ function retrievalCallsBefore(messages: readonly Message[], index: number): Set<
 }
 
 const TRUNCATE_PREVIEW_TOKENS = 750
+
+/**
+ * One agent's archive and the tools bound to it.
+ *
+ * Held per agent rather than on the manager so that a single manager shared by several agents never
+ * reads or writes another agent's context.
+ */
+interface AgentContextState {
+  archive: Archive | undefined
+  archiveIsDurable: boolean
+  tools: Tool[]
+}
 
 /** @internal */
 export const CONTEXT_MANAGER_PRESETS = ['auto', 'agentic'] as const
@@ -67,8 +80,8 @@ const PRESET_STRATEGIES: Record<ContextManagerPreset, () => ContextStrategy[]> =
  * - `"agentic"`: (Experimental) Model-driven context management via injected tools.
  *   This mode may change in future versions.
  * - {@link ContextManagerConfig}: Custom strategy pipeline and archive configuration.
- * - {@link ContextManager}: A pre-built instance, used as-is. An instance binds to one agent;
- *   construct one per `Agent`.
+ * - {@link ContextManager}: A pre-built instance, used as-is. An instance shared by several agents keeps each
+ *   agent's archive and tools apart, so it carries configuration only.
  * - `false`: Explicitly disable all context management (no compression, no offloading).
  */
 export type ContextManagerStrategy = ContextManagerPreset | ContextManagerConfig | ContextManager | false
@@ -91,9 +104,9 @@ export class ContextManager implements Plugin {
   private readonly _strategies: ContextStrategy[]
   private readonly _archiveStorage: Storage | false | undefined
   private readonly _enableRetrievalTool: boolean
-  private _tools: Tool[] = []
-  private _archive: Archive | undefined
-  private _archiveIsDurable = false
+  private readonly _agentState = new WeakMap<LocalAgent, AgentContextState>()
+  private _lastState: AgentContextState | undefined
+  private _initializedAgents = 0
 
   /**
    * @param config - The strategies and archive to use; the default pipeline when omitted
@@ -133,8 +146,16 @@ export class ContextManager implements Plugin {
     return new ContextManager(strategy)
   }
 
-  getTools(): Tool[] {
-    return [...this._tools]
+  /**
+   * The tools to register with one agent: the retrieval tool bound to that agent's own archive, and `load_tools`
+   * when a strategy defers tools.
+   *
+   * @param agent - The agent the tools are registered with; defaults to the most recently initialized one
+   * @returns The tools for that agent, or none when `initAgent` has not run for it
+   */
+  getTools(agent?: LocalAgent): Tool[] {
+    const state = agent ? this._agentState.get(agent) : this._lastState
+    return [...(state?.tools ?? [])]
   }
 
   /**
@@ -156,18 +177,10 @@ export class ContextManager implements Plugin {
   }
 
   async initAgent(agent: LocalAgent): Promise<void> {
-    if (this._archiveStorage !== false) {
-      const storage = this._archiveStorage ?? agent.storage ?? new InMemoryStorage()
-      this._archiveIsDurable = !(EPHEMERAL in storage)
-      // Only explicit archive storage may be a shared root; agent.storage is shared with other subsystems.
-      // Plain (non-namespaced) explicit storage still gets the per-agent prefix. Mirrors strands-py.
-      this._archive = new Archive(storage, agent.sessionId, agent.id, {
-        customArchiveNamespace: this._archiveStorage !== undefined,
-      })
-    }
+    const state = this._initAgentState(agent)
+    const archive = state.archive
 
-    if (this._archive) {
-      const archive = this._archive
+    if (archive) {
       const storedKeys = new Set(await archive.list())
       for (const [index, message] of agent.messages.entries()) {
         await archive.storeMessage(message, retrievalCallsBefore(agent.messages, index), storedKeys)
@@ -183,11 +196,11 @@ export class ContextManager implements Plugin {
     }
 
     for (const strategy of this._strategies) {
-      strategy.init?.(agent, this._archive)
+      strategy.init?.(agent, archive)
     }
 
-    const retrievalTools = this._enableRetrievalTool && this._archive ? [createRetrievalTool(this._archive)] : []
-    this._tools = [...retrievalTools, ...loadToolsFor(toolLoadingStrategy(this._strategies), agent)]
+    const retrievalTools = this._enableRetrievalTool && archive ? [createRetrievalTool(archive)] : []
+    state.tools = [...retrievalTools, ...loadToolsFor(toolLoadingStrategy(this._strategies), agent)]
 
     // Last, so a later hook that rebuilds the prompt does not drop the mark.
     agent.addHook(BeforeInvocationEvent, markPrompt, { order: HookOrder.SDK_LAST })
@@ -224,20 +237,25 @@ export class ContextManager implements Plugin {
   /**
    * The L1 archive instance, if archive is enabled and the agent has been initialized.
    *
+   * Each agent initialized with this manager gets its own archive; this is the most recently
+   * initialized agent's.
+   *
    * @returns The archive, or undefined if archive is disabled or initAgent has not run
    */
   get archive(): Archive | undefined {
-    return this._archive
+    this._warnIfAmbiguous('archive')
+    return this._lastState?.archive
   }
 
   /**
    * Whether the archive is backed by durable storage that survives process restarts.
    * When true, archive data does not need to be embedded in session snapshots.
    *
-   * @returns true if the archive storage is not ephemeral
+   * @returns true if the most recently initialized agent's archive storage is not ephemeral
    */
   get archiveIsDurable(): boolean {
-    return this._archiveIsDurable
+    this._warnIfAmbiguous('archiveIsDurable')
+    return this._lastState?.archiveIsDurable ?? false
   }
 
   /**
@@ -245,7 +263,7 @@ export class ContextManager implements Plugin {
    * @returns The archive, or undefined if archive is disabled or initAgent has not run
    */
   get stash(): Archive | undefined {
-    return this._archive
+    return this.archive
   }
 
   /**
@@ -253,7 +271,66 @@ export class ContextManager implements Plugin {
    * @returns true if the archive storage is not ephemeral
    */
   get stashIsDurable(): boolean {
-    return this._archiveIsDurable
+    return this.archiveIsDurable
+  }
+
+  /**
+   * The archive holding `agent`'s context.
+   *
+   * @param agent - The agent whose archive to return
+   * @returns The archive, or undefined when the archive is disabled or `initAgent` has not run for this agent
+   * @internal
+   */
+  archiveFor(agent: LocalAgent): Archive | undefined {
+    return this._agentState.get(agent)?.archive
+  }
+
+  /**
+   * Whether `agent`'s archive is backed by durable storage that survives process restarts.
+   *
+   * @param agent - The agent whose archive to check
+   * @returns true when that agent's archive storage is not ephemeral
+   * @internal
+   */
+  archiveIsDurableFor(agent: LocalAgent): boolean {
+    return this._agentState.get(agent)?.archiveIsDurable ?? false
+  }
+
+  /**
+   * Builds the agent's archive and records it against the agent.
+   *
+   * @param agent - The agent being initialized
+   * @returns The state recorded for the agent, with its tools still to be filled in
+   */
+  private _initAgentState(agent: LocalAgent): AgentContextState {
+    let archive: Archive | undefined
+    let archiveIsDurable = false
+    if (this._archiveStorage !== false) {
+      const storage = this._archiveStorage ?? agent.storage ?? new InMemoryStorage()
+      archiveIsDurable = !(EPHEMERAL in storage)
+      // Only explicit archive storage may be a shared root; agent.storage is shared with other subsystems.
+      // Plain (non-namespaced) explicit storage still gets the per-agent prefix. Mirrors strands-py.
+      archive = new Archive(storage, agent.sessionId, agent.id, {
+        customArchiveNamespace: this._archiveStorage !== undefined,
+      })
+    }
+
+    const state: AgentContextState = { archive, archiveIsDurable, tools: [] }
+    this._agentState.set(agent, state)
+    this._lastState = state
+    this._initializedAgents++
+    return state
+  }
+
+  /** Warns that a manager-level archive getter names just one of several agents' archives. */
+  private _warnIfAmbiguous(property: string): void {
+    if (this._initializedAgents < 2) return
+    warnOnce(
+      logger,
+      `property=<${property}> | this contextManager is shared by several agents, so it returns the most recently ` +
+        'initialized one | give each agent its own ContextManager, or pass ' +
+        "archive: { storage: storage.namespace('shared') } to put several agents on one archive"
+    )
   }
 
   private async _runStrategies(
@@ -265,13 +342,14 @@ export class ContextManager implements Plugin {
     const messages = agent.messages
     const inputTokens = precomputedInputTokens ?? (await countRequestTokens(agent, messages))
     const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext)
+    const archive = this.archiveFor(agent)
 
     const strategyContext: ContextState = {
       messages,
       agent,
       utilization: agent.model.estimateUtilization(inputTokens),
       ...(overflow ? { overflow: true } : {}),
-      ...(this._archive ? { archive: this._archive, stash: this._archive } : {}),
+      ...(archive ? { archive, stash: archive } : {}),
       ...(auxiliaryInvocationContext && { invocationContext: auxiliaryInvocationContext }),
     }
 
