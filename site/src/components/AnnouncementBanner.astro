@@ -2,19 +2,47 @@
 import { getCollection } from 'astro:content';
 import frog from '../assets/nav/frog-hop.svg?raw';
 import arrow from '../assets/banner/arrow.svg?raw';
-import { activeAnnouncement, announcementExpires } from '../util/announcements';
+import { homepageBanner, latestPostBanner } from '../util/announcements';
+import { getPublishedPosts } from '../util/blog';
 import { pathWithBase } from '../util/links';
 
-const announcements = (await getCollection('announcements')).map((a) => a.data);
-const announcement = activeAnnouncement(announcements, new Date());
+const [announcementEntries, posts] = await Promise.all([
+  getCollection('announcements'),
+  getPublishedPosts(),
+]);
+const today = new Date();
+const announcement = homepageBanner(
+  announcementEntries.map((entry) => entry.data),
+  posts,
+  today,
+);
+const fallback = announcement?.expires ? latestPostBanner(posts) : undefined;
 const isExternal = announcement && /^https?:\/\//.test(announcement.href);
 const href = announcement && (isExternal ? announcement.href : pathWithBase(announcement.href));
+const fallbackHref = fallback && pathWithBase(fallback.href);
+const linkIsExternal = (target: string) => /^https?:\/\//.test(target);
+const linkHref = (target: string) => (linkIsExternal(target) ? target : pathWithBase(target));
 ---
 
 {
   announcement && (
     <>
-      <aside class="announcement" aria-label="Announcement" data-expires={announcementExpires(announcement)}>
+      <aside class="announcement print:hidden" aria-label="Announcement" data-expires={announcement.expires}>
+        {announcement.links ? (
+          <div class="announcement__links" role="group" aria-label={announcement.title}>
+            {announcement.links.map((link, i) => (
+              <a class:list={['announcement__item', i === 0 && 'is-active']} href={linkHref(link.href)} {...(linkIsExternal(link.href) && {
+                  target: '_blank',
+                  rel: 'noopener',
+                  'aria-label': `${link.title} (opens in a new tab)`,
+                })}>
+                <span class="announcement__frog" set:html={frog} aria-hidden="true" />
+                <span class="announcement__item-title">{link.title}</span>
+                <span class="announcement__arrow" set:html={arrow} aria-hidden="true" />
+              </a>
+            ))}
+          </div>
+        ) : (
         <a class="announcement__link" href={href} {...(isExternal && {
             target: '_blank',
             rel: 'noopener',
@@ -27,22 +55,40 @@ const href = announcement && (isExternal ? announcement.href : pathWithBase(anno
             <span class="announcement__arrow" set:html={arrow} aria-hidden="true" />
           </span>
         </a>
+        )}
+        {
+          fallback && (
+            <template class="announcement__fallback">
+              <a class="announcement__link" href={fallbackHref}>
+                <span class="announcement__frog" set:html={frog} aria-hidden="true" />
+                <span class="announcement__title">{fallback.title}</span>
+                <span class="announcement__cta">
+                  {fallback.linkText}
+                  <span class="announcement__arrow" set:html={arrow} aria-hidden="true" />
+                </span>
+              </a>
+            </template>
+          )
+        }
       </aside>
-      {/* The site is only rebuilt on deploy, so drop the banner client-side once it expires. */}
-      <script is:inline>
-        (function () {
-          var el = document.querySelector('.announcement');
-          if (el && el.dataset.expires < new Date().toISOString().slice(0, 10)) el.remove();
-        })();
-      </script>
     </>
   )
 }
+
+<script>
+  import { expireAnnouncement } from '../util/expire-announcement';
+  import { rotateAnnouncement } from '../util/rotate-announcement';
+
+  expireAnnouncement(document, new Date().toISOString().slice(0, 10));
+  rotateAnnouncement(document);
+</script>
 
 <style>
   .announcement {
     background: var(--strands-green);
     color: var(--strands-black);
+    /* Starlight antialiases body text, which thins the banner on docs pages. */
+    -webkit-font-smoothing: auto;
   }
 
   .announcement__link {
@@ -60,11 +106,90 @@ const href = announcement && (isExternal ? announcement.href : pathWithBase(anno
     text-decoration: none;
   }
 
+  /* Global docs `a:hover` is green, the same as the banner. */
+  .announcement__link:hover,
+  .announcement__item:hover {
+    color: inherit;
+  }
+
+  /* Items share one cell so the banner keeps the height of the tallest. */
+  .announcement__links {
+    display: grid;
+    max-width: 1442px;
+    margin: 0 auto;
+    padding: 8px clamp(16px, 5vw, 96px);
+    overflow: hidden;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 14px;
+    line-height: 1.4;
+    text-align: center;
+  }
+
+  .announcement__item {
+    --announcement-shift: 100%;
+    grid-area: 1 / 1;
+    align-self: center;
+    color: inherit;
+    font-weight: 600;
+    text-decoration: none;
+    opacity: 0;
+    pointer-events: none;
+  }
+
+  .announcement__item.is-active {
+    opacity: 1;
+    pointer-events: auto;
+  }
+
+  .announcement__links[data-rotating] .announcement__item.is-active {
+    animation: announcement-in 0.4s ease;
+  }
+
+  .announcement__item.is-leaving {
+    animation: announcement-out 0.4s ease;
+  }
+
+  @keyframes announcement-in {
+    from {
+      opacity: 0;
+      transform: translateY(var(--announcement-shift));
+    }
+  }
+
+  @keyframes announcement-out {
+    from {
+      opacity: 1;
+    }
+    to {
+      transform: translateY(calc(-1 * var(--announcement-shift)));
+    }
+  }
+
+  @media (prefers-reduced-motion: reduce) {
+    .announcement__item {
+      --announcement-shift: 0%;
+    }
+  }
+
+  .announcement__item-title {
+    text-decoration: underline;
+    text-underline-offset: 3px;
+  }
+
+  .announcement__item:hover .announcement__item-title {
+    text-decoration-thickness: 2px;
+  }
+
   .announcement__frog {
     display: inline-flex;
     flex: none;
     width: 20px;
     height: 20px;
+  }
+
+  .announcement__item .announcement__frog {
+    margin-right: 10px;
+    vertical-align: middle;
   }
 
   .announcement__frog :global(svg),
@@ -93,8 +218,13 @@ const href = announcement && (isExternal ? announcement.href : pathWithBase(anno
     height: 9px;
   }
 
+  .announcement__item .announcement__arrow {
+    margin-left: 6px;
+  }
+
   @media (max-width: 767px) {
-    .announcement__link {
+    .announcement__link,
+    .announcement__links {
       flex-wrap: wrap;
       font-size: 13px;
       text-align: center;

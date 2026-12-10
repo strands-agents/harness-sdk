@@ -18,8 +18,8 @@ import base64
 import re
 import shlex
 import time
-import weakref
-from typing import Any, Literal
+from html import unescape
+from typing import Any
 from urllib.parse import urlparse
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
@@ -29,6 +29,7 @@ from strands.sandbox import Sandbox
 from strands.tools.decorator import tool
 from strands.types.tools import ToolContext
 
+from strands_harness.sandbox import _shell_of
 from strands_harness.types.agent import WebFetchTransport
 
 _USER_AGENT = "strands-harness/1.0"
@@ -47,10 +48,31 @@ _SUMMARIZER_PROMPT = (
 )
 
 
+# Quotes delimit only right after "=" (as in browsers); quoted values may hold "<" but not "<img",
+# so a stray or unclosed quote can't swallow the page.
+_QUOTED = r"""\s*(?:"[^"<]*(?:<(?!img\b)[^"<]*)*"|'[^'<]*(?:<(?!img\b)[^'<]*)*')"""
+_IMG_TAG = re.compile(rf"""(?is)<img(?=[\s/>])(?:[^<>=]|={_QUOTED}|=(?!\s*["']))*>""")
+# One attribute per match, quoted values consumed whole, so ``alt=`` inside another value never matches.
+_ATTR = re.compile(r"""([^\s"'>/=]+)(?:\s*=\s*(?:"([^"]*)"|'([^']*)'|([^\s>]+)))?""")
+
+
+def _image_alt(match: re.Match[str]) -> str:
+    """The ``<img>``'s alt text padded with spaces, or a single space (#6584)."""
+    for attr in _ATTR.finditer(match.group(0), len("<img")):
+        if attr.group(1).lower() == "alt":
+            value = next((group for group in attr.groups()[1:] if group is not None), "")
+            # Escaped so a literal "<" can't open a tag in the strip below; unescaped with the rest.
+            return f" {value.replace('<', '&lt;')} " if value else " "
+    return " "
+
+
 def _html_to_text(html: str) -> str:
     html = re.sub(r"(?is)<(script|style)\b.*?</\1>", " ", html)
-    text = re.sub(r"(?s)<[^>]+>", " ", html)
-    text = re.sub(r"[ \t]+", " ", text)
+    html = _IMG_TAG.sub(_image_alt, html)
+    # An unclosed "<" ends at the next "<", keeping the strip linear.
+    text = re.sub(r"<[^<>]*(?:>|(?=<)|$)", " ", html)
+    text = unescape(text)
+    text = re.sub(r"[^\S\n]+", " ", text)
     text = re.sub(r"\n\s*\n\s*\n+", "\n\n", text)
     return text.strip()
 
@@ -114,19 +136,6 @@ def _powershell_curl_command(url: str) -> str:
     )
 
 
-# The Sandbox contract names no shell dialect, so the only check that holds for every sandbox is to ask: PowerShell
-# prints its edition (``Desktop`` or ``Core``), ``sh`` expands the unset variable to an empty line.
-_SHELL_PROBE = 'echo "${PSEdition}"'
-_shells: weakref.WeakKeyDictionary[Sandbox, Literal["sh", "powershell"]] = weakref.WeakKeyDictionary()
-
-
-async def _shell(sandbox: Sandbox) -> Literal["sh", "powershell"]:
-    if sandbox not in _shells:
-        result = await sandbox.execute(_SHELL_PROBE, timeout=10)
-        _shells[sandbox] = "powershell" if result.stdout.strip() in ("Desktop", "Core") else "sh"
-    return _shells[sandbox]
-
-
 def _decode(data: bytes, content_type: str) -> str:
     match = re.search(r"charset=[\"']?([\w.-]+)", content_type, re.IGNORECASE)
     try:
@@ -143,7 +152,7 @@ def _to_text(data: bytes, content_type: str, resolved_url: str, url: str) -> tup
 
 async def _fetch_curl(sandbox: Sandbox, url: str) -> tuple[str, str]:
     """Fetch a validated ``url`` with ``curl`` inside ``sandbox``; raises ``RuntimeError`` when curl fails."""
-    command = _powershell_curl_command(url) if await _shell(sandbox) == "powershell" else _curl_command(url)
+    command = _powershell_curl_command(url) if await _shell_of(sandbox) == "powershell" else _curl_command(url)
     result = await sandbox.execute(command, timeout=_TIMEOUT + 5)
     if result.exit_code != 0:
         raise RuntimeError(result.stderr.strip() or f"curl exited with code {result.exit_code}")
