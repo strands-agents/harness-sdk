@@ -59,7 +59,14 @@ describe('changelog overview', () => {
     expect(hrefs).toEqual(
       expect.arrayContaining(['/changelog/sdk/python/', '/changelog/harness/rust/', '/changelog/box/'])
     )
-    expect(doc.querySelector('.cl-overview')?.textContent).toMatch(/SDK Python[\s\S]*v\d+\.\d+\.\d+/)
+    expect([...doc.querySelectorAll('.cl-overview h2')].map((h) => h.textContent)).toEqual([
+      'SDK',
+      'Harness',
+      'Other products',
+    ])
+    const sdkCards = doc.querySelectorAll('.cl-overview-section')[0]!.querySelectorAll('a')
+    expect([...sdkCards].map((a) => a.textContent?.trim().split(/\s/)[0])).toEqual(['Python', 'TypeScript', 'Rust'])
+    expect(doc.querySelector('.cl-overview')?.textContent).toMatch(/Python[\s\S]*v\d+\.\d+\.\d+/)
   })
 
   it('lists Overview and every stream in the sidebar, with SDK and Harness open', () => {

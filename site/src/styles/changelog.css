@@ -23,6 +23,12 @@
 
 .cl-page { font-family: var(--sl-font); padding-bottom: 4rem; }
 .cl-overview .cl-subtitle, .cl-detail > .cl-subtitle { margin-bottom: 1.5rem; }
+.cl-overview-section + .cl-overview-section { margin-top: 2.25rem; }
+.cl-overview-section > h2 { margin: 0 0 0.85rem; font-size: var(--sl-text-h4); }
+/* One row per product: its three languages side by side when there is room. */
+@media (min-width: 72rem) {
+  .cl-overview-section[data-cl-languages] .card-grid { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+}
 
 /* Reset Starlight's .sl-markdown-content spacing/typography on our subtree.
    The page renders inside .sl-markdown-content, which adds top margins to

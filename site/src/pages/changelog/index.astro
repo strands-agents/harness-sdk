@@ -6,7 +6,14 @@
  */
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import { CardGrid, LinkCard } from '@astrojs/starlight/components'
-import { changelogStreamPath, changelogStreams, streamLabel } from '../../config/changelog'
+import {
+  changelogStreamPath,
+  hasLanguageStreams,
+  LANGUAGE_META,
+  SDK_META,
+  type Language,
+  type Sdk,
+} from '../../config/changelog'
 import { changelogSidebar } from '../../util/changelog-nav'
 import { formatChangelogDate, getReleases, groupEntries } from '../../util/changelog'
 import { pathWithBase } from '../../util/links'
@@ -14,21 +21,38 @@ import '../../styles/changelog.css'
 
 const releases = await getReleases()
 const count = (n: number, one: string, many: string) => (n ? `${n} ${n === 1 ? one : many}` : '')
-const cards = changelogStreams().flatMap(({ sdk, language }) => {
+
+function card(sdk: Sdk, language: Language | undefined, title: string) {
   const latest = releases.find((r) => r.data.sdk === sdk && r.data.language === language)
   if (!latest) return []
   const { features, fixes } = groupEntries(latest.data.entries)
   const counts = [count(features.length, 'feature', 'features'), count(fixes.length, 'fix', 'fixes')]
   return [
     {
-      title: streamLabel(sdk, language),
+      title,
       href: pathWithBase(changelogStreamPath(sdk, language)),
       description: [`v${latest.data.version}`, formatChangelogDate(latest.data.date), ...counts]
         .filter(Boolean)
         .join(' · '),
     },
   ]
-})
+}
+
+// SDK and Harness get a section each, one card per language; the products with
+// one stream share the last section.
+const sdks = Object.keys(SDK_META) as Sdk[]
+const sections = [
+  ...sdks.filter(hasLanguageStreams).map((sdk) => ({
+    heading: SDK_META[sdk].label,
+    languages: true,
+    cards: SDK_META[sdk].languages.flatMap((language) => card(sdk, language, LANGUAGE_META[language].label)),
+  })),
+  {
+    heading: 'Other products',
+    languages: false,
+    cards: sdks.filter((sdk) => !hasLanguageStreams(sdk)).flatMap((sdk) => card(sdk, undefined, SDK_META[sdk].label)),
+  },
+].filter((section) => section.cards.length > 0)
 
 const title = 'Changelog'
 const description = 'The latest release of every Strands Agents product.'
@@ -46,9 +70,18 @@ Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', ty
 <StarlightPage frontmatter={{ title, description, tableOfContents: false, head }} sidebar={changelogSidebar()}>
   <div class="cl-page cl-overview" data-cl-overview>
     <p class="cl-subtitle">{description}</p>
-    <CardGrid>
-      {cards.map((card) => <LinkCard title={card.title} description={card.description} href={card.href} />)}
-    </CardGrid>
+    {
+      sections.map((section) => (
+        <section class="cl-overview-section" data-cl-languages={section.languages ? '' : undefined}>
+          <h2>{section.heading}</h2>
+          <CardGrid>
+            {section.cards.map((c) => (
+              <LinkCard title={c.title} description={c.description} href={c.href} />
+            ))}
+          </CardGrid>
+        </section>
+      ))
+    }
   </div>
 </StarlightPage>
 
