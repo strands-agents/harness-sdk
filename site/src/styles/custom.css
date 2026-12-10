@@ -110,7 +110,10 @@ a[aria-current="page"]:hover {
    (about 13% of them down to 6%) and keeps prose near 110 characters a line.
    Wider buys little for code and makes prose lines long. */
 :root {
-	--sl-content-width: 55rem;
+	/* Its own name too, because Starlight sets --sl-content-width to 67.5rem on splash pages
+	   and the blog post layout uses the docs width. */
+	--docs-content-width: 55rem;
+	--sl-content-width: var(--docs-content-width);
 	/* Widest a top-level table or image grows on large screens (see below). */
 	--wide-max: 72rem;
 }
