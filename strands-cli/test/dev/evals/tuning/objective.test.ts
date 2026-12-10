@@ -29,6 +29,25 @@ describe('optimize objective', () => {
     ).toEqual({})
   })
 
+  it('shouldTakeAnotherPlainNameAsADerivedMetricOnlyWhenTheRunHasDerivedMetrics', () => {
+    const objective = { expression: 'Minimize(cost)', constraints: 'Contains >= baseline - 0.05, cost <= 0.05' }
+
+    expect(checkEvalsObjective(objective, EVALUATORS, true)).toEqual({})
+    expect(checkEvalsObjective(objective, EVALUATORS).problem).toContain('cost is not an evaluator')
+    expect(
+      checkEvalsObjective({ expression: 'Minimize("unit-cost")', constraints: '' }, EVALUATORS, true).problem
+    ).toContain('not a plain name a --derived metric can have')
+  })
+
+  it.each([
+    ['NoEvaluatorFloor', 'Minimize(cost)', 'cost >= 0.01', true],
+    ['AnEvaluatorFloor', 'Minimize(cost)', 'Contains >= 0.8', false],
+  ])('shouldWarnAboutADerivedOnlyObjectiveWhenItHas%s', (_case, expression, constraints, warns) => {
+    const { warning } = checkEvalsObjective({ expression, constraints }, EVALUATORS, true)
+
+    expect(warning !== undefined).toBe(warns)
+  })
+
   it('shouldAcceptAQuotedNameThatIsNotAPlainWord', () => {
     expect(
       checkEvalsObjective({ expression: 'Maximize("refund-policy")', constraints: '"refund-policy" >= 0.5' }, [

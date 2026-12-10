@@ -36,7 +36,12 @@ import {
   type BackgroundCommand,
   type OptimizeFlagSettings,
 } from './background-flags.js'
-import { checkEvalsObjective, EVALS_USAGE_METRICS, evalsObjectiveFromRequest } from '../tuning/objective.js'
+import {
+  checkEvalsObjective,
+  EVALS_USAGE_METRICS,
+  evalsObjectiveFromRequest,
+  evalsTakesDerived,
+} from '../tuning/objective.js'
 import {
   isEvalsBudgetValue,
   EVALS_BUDGET_MINIMUMS,
@@ -593,12 +598,12 @@ const budgetValue = (name: string, setting: EvalsBudgetSetting, value: number | 
 
 const objectiveFor = async (
   experiment: ExperimentSummary,
-  { objective, constraints }: OptimizeFlagSettings
+  { objective, constraints, passed }: OptimizeFlagSettings
 ): Promise<OptimizeObjective | undefined> => {
   if (objective === undefined && constraints === undefined) return undefined
   const { experiment: loaded } = await readEvalsExperimentFile(experiment.path)
   const picked = evalsObjectiveFromRequest(objective, constraints, loaded.evaluators)
-  const { problem } = checkEvalsObjective(picked, loaded.evaluators)
+  const { problem } = checkEvalsObjective(picked, loaded.evaluators, evalsTakesDerived(passed))
   if (problem)
     throw new Error(`${problem} The evaluators of ${experiment.name}: ${loaded.evaluators.join(', ') || 'none'}.`)
   return picked
@@ -685,7 +690,8 @@ const backgroundTool = (sessions: Sessions): DevChatTool => ({
     '(--tune, --no-tune-instructions, --objective, --pareto, --constraint, --max-rollouts, --max-iterations, ' +
     '--proposals-per-iteration, --runs-per-candidate, --n-finalists, --max-workers, --feasibility-threshold, ' +
     '--agent-failure-score, --split as TRAIN,VALIDATION,TEST shares, --seed, --rerun-passes, ' +
-    '--reflection-model), and generate takes --task-description, --context, and --num-cases of ' +
+    '--reflection-model, --derived FILE.py:ATTR naming Derived metrics that --objective and --constraint can use), ' +
+    'and generate takes --task-description, --context, and --num-cases of ' +
     'strands-evals generate and saves experiments/<experiment>/<experiment>.json. strands dev runs it in its ' +
     'prepared evals environment with ' +
     'this agent, writes run.log and the records under strands-dev/experiments/<experiment>/, and continues ' +

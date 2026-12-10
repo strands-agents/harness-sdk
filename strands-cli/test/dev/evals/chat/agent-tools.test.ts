@@ -945,6 +945,20 @@ describe('background strands-evals runs', () => {
     expect(sessions.optimize.setObjective).toHaveBeenCalledWith({ expression, constraints })
   })
 
+  it('shouldTakeADerivedMetricInTheObjectiveWhenTheSkillPassesDerived', async () => {
+    const { call, sessions, experiments } = setup()
+    await saveExperimentFile(experiments, ['Helpfulness'])
+    const args = ['--derived', 'hooks.py:DERIVED', '--objective', 'minimize:cost', '--constraint', 'Helpfulness>=0.8']
+
+    await call('strands_dev_run_background', optimizeRun(args))
+
+    expect(sessions.optimize.setObjective).toHaveBeenCalledWith({
+      expression: 'Minimize(cost)',
+      constraints: 'Helpfulness >= 0.8',
+    })
+    expect(sessions.optimize.setPassed).toHaveBeenCalledWith(['--derived', 'hooks.py:DERIVED'])
+  })
+
   it('shouldRefuseAnObjectiveThatIsNotAnEvaluatorOfTheExperiment', async () => {
     const { tool, sessions, experiments } = setup()
     await saveExperimentFile(experiments, ['OutputEvaluator'])

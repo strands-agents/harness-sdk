@@ -10,6 +10,10 @@ export const EVALS_USAGE_METRICS: readonly string[] = [
   'model_calls',
 ]
 
+/** Whether the flags handed to strands-evals optimize run give Derived metrics the objective may name. */
+export const evalsTakesDerived = (passed: readonly string[] | undefined): boolean =>
+  passed?.includes('--derived') ?? false
+
 interface EvalsObjectiveCheck {
   readonly problem?: string
   readonly warning?: string
@@ -188,16 +192,18 @@ const readConstraints = (constraints: string): Constraint[] =>
       return { metric, bound: bound === '<=' ? 'at-most' : 'at-least', value: value.replace(/\s+/gu, '') }
     })
 
-const resolve = (metric: string, evaluators: readonly string[]): string => {
+// With --derived, any other plain name may be a Derived metric; strands-evals checks it against the --derived specs.
+const resolve = (metric: string, evaluators: readonly string[], derived: boolean): string => {
   if (evaluators.includes(metric) || EVALS_USAGE_METRICS.includes(metric)) return metric
   if (evaluators.includes(`${metric}${SHORT_SUFFIX}`)) return `${metric}${SHORT_SUFFIX}`
+  if (derived && PLAIN_NAME.test(metric)) return metric
   throw new ObjectiveProblem(
-    `${metric} is not an evaluator of this experiment or a usage number. Use one of: ${[...evaluators, ...EVALS_USAGE_METRICS].join(', ')}.`
+    `${metric} is not an evaluator of this experiment or a usage number${derived ? ', and not a plain name a --derived metric can have' : ''}. Use one of: ${[...evaluators, ...EVALS_USAGE_METRICS].join(', ')}.`
   )
 }
 
-const checkGoals = ({ combination, goals }: Goals, evaluators: readonly string[]): string[] => {
-  const metrics = goals.map(({ metric }) => resolve(metric, evaluators))
+const checkGoals = ({ combination, goals }: Goals, evaluators: readonly string[], derived: boolean): string[] => {
+  const metrics = goals.map(({ metric }) => resolve(metric, evaluators, derived))
   const twice = metrics.find((metric, index) => metrics.indexOf(metric) !== index)
   if (twice) throw new ObjectiveProblem(`${twice} is in the objective twice.`)
   if (!combination && goals[0]?.settings.size)
@@ -219,28 +225,32 @@ const checkGoals = ({ combination, goals }: Goals, evaluators: readonly string[]
 const usageOnlyWarning = (
   goalMetrics: readonly string[],
   constraints: readonly Constraint[],
-  evaluators: readonly string[]
+  evaluators: readonly string[],
+  derived: boolean
 ): string | undefined => {
-  if (goalMetrics.length === 0 || !goalMetrics.every((metric) => EVALS_USAGE_METRICS.includes(metric))) return undefined
-  const floored = constraints.some(({ metric, bound }) => bound === 'at-least' && !EVALS_USAGE_METRICS.includes(metric))
+  if (goalMetrics.length === 0 || goalMetrics.some((metric) => evaluators.includes(metric))) return undefined
+  const floored = constraints.some(
+    ({ metric, bound }) => bound === 'at-least' && evaluators.includes(resolve(metric, evaluators, derived))
+  )
   if (floored) return undefined
   const example = evaluators[0] ? `${metricText(evaluators[0])} >= ${DEFAULT_FLOOR}` : 'Correctness >= 0.8'
-  return `Every goal is a usage number, so a broken agent can look best. Add an evaluator to the objective, or a constraint such as ${example}.`
+  return `Every goal is a usage${derived ? ' or derived' : ''} number, so a broken agent can look best. Add an evaluator to the objective, or a constraint such as ${example}.`
 }
 
 export const checkEvalsObjective = (
   { expression, constraints }: OptimizeObjective,
-  evaluators: readonly string[]
+  evaluators: readonly string[],
+  derived = false
 ): EvalsObjectiveCheck => {
   try {
-    const goals = expression.trim() ? checkGoals(readGoals(expression), evaluators) : []
+    const goals = expression.trim() ? checkGoals(readGoals(expression), evaluators, derived) : []
     const bounds = readConstraints(constraints)
-    bounds.forEach(({ metric }) => resolve(metric, evaluators))
+    bounds.forEach(({ metric }) => resolve(metric, evaluators, derived))
     if (goals.length === 0 && evaluators.length === 0)
       return {
         problem: 'The experiment has no evaluator, so give the objective a usage goal, such as Minimize(tokens).',
       }
-    const warning = usageOnlyWarning(goals, bounds, evaluators)
+    const warning = usageOnlyWarning(goals, bounds, evaluators, derived)
     return warning ? { warning } : {}
   } catch (error) {
     if (error instanceof ObjectiveProblem) return { problem: error.message }
