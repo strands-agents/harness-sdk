@@ -62,6 +62,44 @@ def test_start_is_thread_safe_under_concurrent_construction(mock_observer_cls, r
     assert ToolWatcher._observer_started is True
 
 
+@patch("strands.tools.watcher.Observer")
+def test_start_schedules_shared_dir_once_under_concurrency(
+    mock_observer_cls, reset_shared_watcher_state, tmp_path, monkeypatch
+):
+    """Concurrent ToolWatchers on one tools directory must schedule it once and register every handler."""
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
+    # get_tools_dirs() looks for ./tools, so the per-directory branch of start() only runs with a real one.
+    monkeypatch.chdir(tmp_path)
+    observer = mock_observer_cls.return_value
+    # schedule() sleeps so the check-then-add window on _watched_dirs is wide, making the race reproduce reliably.
+    observer.schedule.side_effect = lambda *args, **kwargs: time.sleep(0.05)
+    # One registry per thread, kept alive here so each has its own id() in _registry_handlers.
+    registries = [ToolRegistry() for _ in range(8)]
+    barrier = threading.Barrier(len(registries))
+    errors: list[BaseException] = []
+
+    def build_watcher(registry: ToolRegistry) -> None:
+        barrier.wait()  # line every thread up so their start() calls actually overlap
+        try:
+            ToolWatcher(registry)
+        except BaseException as exc:  # pragma: no cover - failure path only
+            errors.append(exc)
+
+    threads = [threading.Thread(target=build_watcher, args=(registry,)) for registry in registries]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert not errors
+    assert mock_observer_cls.call_count == 1
+    assert observer.schedule.call_count == 1
+    assert observer.start.call_count == 1
+    assert ToolWatcher._watched_dirs == {str(tools_dir)}
+    assert len(ToolWatcher._registry_handlers[str(tools_dir)]) == len(registries)
+
+
 def test_tool_watcher_initialization():
     """Test that the handler initializes with the correct tool registry."""
     tool_registry = ToolRegistry()
