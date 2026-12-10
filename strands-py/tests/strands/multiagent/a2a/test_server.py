@@ -20,6 +20,14 @@ from tests.fixtures.mocked_model_provider import MockedModelProvider
 pytestmark = pytest.mark.filterwarnings("ignore:Passing a single 'agent'.*:DeprecationWarning")
 
 
+def _jsonrpc_interfaces(url: str) -> list[AgentInterface]:
+    """The interfaces a card lists for one endpoint: the same URL for A2A 1.0 and for 0.3."""
+    return [
+        AgentInterface(protocol_binding="JSONRPC", protocol_version="1.0", url=url),
+        AgentInterface(protocol_binding="JSONRPC", protocol_version="0.3", url=url),
+    ]
+
+
 def test_a2a_agent_initialization(mock_strands_agent):
     """Test that A2AServer initializes correctly with default values."""
     # Mock tool registry for default skills
@@ -121,7 +129,7 @@ def test_public_agent_card(mock_strands_agent):
     assert isinstance(card, AgentCard)
     assert card.name == "Test Agent"
     assert card.description == "A test agent for unit testing"
-    assert card.supported_interfaces[0].url == "http://127.0.0.1:9000/"
+    assert list(card.supported_interfaces) == _jsonrpc_interfaces("http://127.0.0.1:9000/")
     assert card.version == "0.0.1"
     assert card.default_input_modes == ["text"]
     assert card.default_output_modes == ["text"]
@@ -645,7 +653,7 @@ def test_public_agent_card_with_http_url(mock_strands_agent):
     card = a2a_agent.public_agent_card
 
     assert isinstance(card, AgentCard)
-    assert card.supported_interfaces[0].url == "https://my-alb.amazonaws.com/agent1/"
+    assert list(card.supported_interfaces) == _jsonrpc_interfaces("https://my-alb.amazonaws.com/agent1/")
     assert card.name == "Test Agent"
     assert card.description == "A test agent for unit testing"
 
@@ -667,7 +675,7 @@ def test_agent_card_url_override(mock_strands_agent):
 
     assert a2a_agent.agent_card_url == "https://my-alb.amazonaws.com/agent1"
     card = a2a_agent.public_agent_card
-    assert card.supported_interfaces[0].url == "https://my-alb.amazonaws.com/agent1"
+    assert list(card.supported_interfaces) == _jsonrpc_interfaces("https://my-alb.amazonaws.com/agent1")
 
 
 def test_to_starlette_app_with_mounting(mock_strands_agent):
@@ -729,7 +737,7 @@ def test_backwards_compatibility_without_http_url(mock_strands_agent):
 
     # Agent card should use the traditional URL
     card = a2a_agent.public_agent_card
-    assert card.supported_interfaces[0].url == "http://localhost:9000/"
+    assert list(card.supported_interfaces) == _jsonrpc_interfaces("http://localhost:9000/")
 
 
 def test_mount_path_logging(mock_strands_agent, caplog):
@@ -974,7 +982,7 @@ def test_serve_with_overridden_host_port_updates_agent_card_url(mock_run, mock_s
 
     # Verify the agent card reflects the updated URL
     card = a2a_agent.public_agent_card
-    assert card.supported_interfaces[0].url == "http://localhost:9210/"
+    assert list(card.supported_interfaces) == _jsonrpc_interfaces("http://localhost:9210/")
 
     # Verify uvicorn was called with the overridden parameters
     mock_run.assert_called_once()
@@ -1060,7 +1068,7 @@ def test_serve_with_explicit_http_url_does_not_override_url(mock_run, mock_stran
 
     # Verify the agent card still shows the public URL
     card = a2a_agent.public_agent_card
-    assert card.supported_interfaces[0].url == "https://my-alb.amazonaws.com/agent1/"
+    assert list(card.supported_interfaces) == _jsonrpc_interfaces("https://my-alb.amazonaws.com/agent1/")
 
 
 @patch("uvicorn.run")

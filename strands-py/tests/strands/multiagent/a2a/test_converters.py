@@ -34,8 +34,7 @@ def test_convert_string_input():
 
     assert isinstance(message, A2AMessage)
     assert message.role == Role.ROLE_USER
-    assert len(message.parts) == 1
-    assert message.parts[0].text == "Hello"
+    assert list(message.parts) == [Part(text="Hello")]
 
 
 def test_convert_message_list_input():
@@ -48,7 +47,7 @@ def test_convert_message_list_input():
 
     assert isinstance(message, A2AMessage)
     assert message.role == Role.ROLE_USER
-    assert len(message.parts) == 1
+    assert list(message.parts) == [Part(text="Hello")]
 
 
 def test_convert_content_blocks_input():
@@ -58,7 +57,7 @@ def test_convert_content_blocks_input():
     message = convert_input_to_message(content_blocks)
 
     assert isinstance(message, A2AMessage)
-    assert len(message.parts) == 2
+    assert list(message.parts) == [Part(text="Hello"), Part(text="World")]
 
 
 def test_convert_unsupported_input():
@@ -94,9 +93,7 @@ def test_convert_content_blocks_to_parts():
 
     parts = convert_content_blocks_to_parts(content_blocks)
 
-    assert len(parts) == 2
-    assert parts[0].text == "Hello"
-    assert parts[1].text == "World"
+    assert parts == [Part(text="Hello"), Part(text="World")]
 
 
 def test_convert_content_blocks_skips_non_text():
@@ -105,7 +102,7 @@ def test_convert_content_blocks_skips_non_text():
 
     parts = convert_content_blocks_to_parts(content_blocks)
 
-    assert len(parts) == 2
+    assert parts == [Part(text="Hello"), Part(text="World")]
 
 
 def test_convert_a2a_message_response():
