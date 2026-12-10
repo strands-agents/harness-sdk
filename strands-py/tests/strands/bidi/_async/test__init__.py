@@ -1,3 +1,4 @@
+import asyncio
 from unittest.mock import AsyncMock
 
 import pytest
@@ -23,6 +24,21 @@ async def test_stop_exception():
     tru_message = str(exc_info.value)
     assert "ValueError('stop 2 failed')" in tru_message
     assert "ValueError('stop 4 failed')" in tru_message
+
+
+@pytest.mark.asyncio
+async def test_stop_cancellation():
+    # guards against a cancelled stop skipping the stops after it (#6980)
+    func1 = AsyncMock(side_effect=asyncio.CancelledError)
+    func2 = AsyncMock(side_effect=ValueError("stop 2 failed"))
+    func3 = AsyncMock()
+
+    with pytest.raises(asyncio.CancelledError):
+        await stop_all(func1, func2, func3)
+
+    func1.assert_called_once()
+    func2.assert_called_once()
+    func3.assert_called_once()
 
 
 @pytest.mark.asyncio

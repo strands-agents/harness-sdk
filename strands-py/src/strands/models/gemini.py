@@ -84,6 +84,19 @@ def _map_client_errors() -> Iterator[None]:
         raise
 
 
+def _split_function_responses(parts: list[genai.types.Part], role: str) -> list[genai.types.Content]:
+    """One content for ``parts``, or two when a user turn holds function responses alongside other parts.
+
+    Vertex AI rejects a user turn whose function responses are followed by text, so the function responses go in a
+    turn of their own, right after the model's function calls, and the other parts follow in a second user turn.
+    """
+    responses = [part for part in parts if part.function_response is not None]
+    others = [part for part in parts if part.function_response is None]
+    if role != "user" or not responses or not others:
+        return [genai.types.Content(parts=parts, role=role)]
+    return [genai.types.Content(parts=responses, role=role), genai.types.Content(parts=others, role=role)]
+
+
 class GeminiModel(Model):
     """Google Gemini model provider implementation.
 
@@ -356,12 +369,7 @@ class GeminiModel(Model):
                     continue
                 parts.append(self._format_request_content_part(content, tool_use_id_to_name, skipped))
 
-            contents.append(
-                genai.types.Content(
-                    parts=parts,
-                    role="user" if message["role"] == "user" else "model",
-                )
-            )
+            contents.extend(_split_function_responses(parts, role="user" if message["role"] == "user" else "model"))
 
         _log_skipped_blocks(logger, skipped)
         return contents
@@ -644,6 +652,24 @@ class GeminiModel(Model):
             case _:  # pragma: no cover
                 raise RuntimeError(f"chunk_type=<{event['chunk_type']} | unknown type")
 
+    def _format_message_stop(self, finish_reason: Any, tool_used: bool) -> StreamEvent:
+        """Format the message stop event for a finished stream.
+
+        A function call only turns a normal stop into tool_use. A truncated or blocked turn keeps its reason, so
+        the event loop does not run tools from an incomplete response.
+
+        Args:
+            finish_reason: The finish reason of the last candidate.
+            tool_used: Whether the stream emitted a function call.
+
+        Returns:
+            The formatted message stop event.
+        """
+        stop_event = self._format_chunk({"chunk_type": "message_stop", "data": finish_reason})
+        if tool_used and stop_event["messageStop"]["stopReason"] == "end_turn":
+            return self._format_chunk({"chunk_type": "message_stop", "data": "TOOL_USE"})
+        return stop_event
+
     @override
     async def count_tokens(
         self,
@@ -813,12 +839,7 @@ class GeminiModel(Model):
                     },
                 )
                 yield self._format_chunk({"chunk_type": "content_stop", "data_type": "reasoning_content"})
-            yield self._format_chunk(
-                {
-                    "chunk_type": "message_stop",
-                    "data": "TOOL_USE" if tool_used else (candidate.finish_reason if candidate else "STOP"),
-                }
-            )
+            yield self._format_message_stop(candidate.finish_reason if candidate else "STOP", tool_used)
             if event and event.usage_metadata is not None:
                 yield self._format_chunk({"chunk_type": "metadata", "data": event.usage_metadata})
 

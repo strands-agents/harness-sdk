@@ -1,6 +1,7 @@
 import type { ReasoningProviderData, Role, StopReason } from '../types/messages.js'
-import type { JSONValue } from '../types/json.js'
+import type { JSONSerializable, JSONValue, Serialized } from '../types/json.js'
 import type { Citation, CitationGeneratedContent } from '../types/citations.js'
+import { encodeBase64 } from '../types/media.js'
 
 /**
  * ModelStreamEvent types for Model interactions.
@@ -135,7 +136,9 @@ export interface ModelContentBlockDeltaEventData {
 /**
  * Event emitted when there is new content in a content block.
  */
-export class ModelContentBlockDeltaEvent implements ModelContentBlockDeltaEventData {
+export class ModelContentBlockDeltaEvent
+  implements ModelContentBlockDeltaEventData, JSONSerializable<Serialized<ModelContentBlockDeltaEventData>>
+{
   /**
    * Discriminator for content block delta events.
    */
@@ -153,6 +156,20 @@ export class ModelContentBlockDeltaEvent implements ModelContentBlockDeltaEventD
 
   constructor(data: ModelContentBlockDeltaEventData) {
     this.delta = data.delta
+  }
+
+  /**
+   * Serializes the event to a JSON-compatible object, encoding any binary
+   * `redactedContent` in `reasoningContentDelta` as a base64 string without
+   * mutating the original delta.
+   * Called automatically by JSON.stringify().
+   */
+  toJSON(): Serialized<ModelContentBlockDeltaEventData> {
+    const delta = this.delta
+    if (delta.type === 'reasoningContentDelta' && delta.redactedContent instanceof Uint8Array) {
+      return { type: this.type, delta: { ...delta, redactedContent: encodeBase64(delta.redactedContent) } }
+    }
+    return { type: this.type, delta: delta as Serialized<ContentBlockDelta> }
   }
 }
 

@@ -643,7 +643,7 @@ describe('Tracer', () => {
     it('records error on model invocation failure', () => {
       const tracer = new Tracer()
       const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
-      const error = new Error('model timeout')
+      const error = new RangeError('model timeout')
 
       tracer.endModelInvokeSpan(span, { error })
 
@@ -651,6 +651,25 @@ describe('Tracer', () => {
         status: { code: SpanStatusCode.ERROR, message: 'model timeout' },
       })
       expect(mockSpan.calls.recordException).toContainEqual({ exception: error, time: undefined })
+      expect(mockSpan.getAttributeValue('error.type')).toBe('RangeError')
+    })
+
+    it('sets finish reasons from the stop reason', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+      tracer.endModelInvokeSpan(span, { stopReason: 'toolUse' })
+
+      expect(mockSpan.getAttributeValue('gen_ai.response.finish_reasons')).toStrictEqual(['toolUse'])
+    })
+
+    it('omits finish reasons when there is no stop reason', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+      tracer.endModelInvokeSpan(span, {})
+
+      expect(mockSpan.getAttributeValue('gen_ai.response.finish_reasons')).toBeUndefined()
     })
 
     it('handles null span gracefully', () => {
@@ -1624,6 +1643,48 @@ describe('Tracer', () => {
       expect(() => tracer.endMemoryAddSpan(null)).not.toThrow()
       expect(() => tracer.endMemoryInjectSpan(null, { injected: false })).not.toThrow()
       expect(() => tracer.endMemoryExtractSpan(null)).not.toThrow()
+    })
+  })
+
+  describe('span content serialization', () => {
+    const messages = [textMessage('user', 'Hello')]
+    const startSpanCalls = {
+      model: (tracer: Tracer) => tracer.startModelInvokeSpan({ messages, modelId: 'm', systemPrompt: 'sys' }),
+      cycle: (tracer: Tracer) => tracer.startAgentLoopSpan({ cycleId: 'c', messages }),
+      agent: (tracer: Tracer) => tracer.startAgentSpan({ messages, agentName: 'a' }),
+      tool: (tracer: Tracer) =>
+        tracer.startToolCallSpan({ tool: { name: 'test-tool', toolUseId: '123', input: { param: 'value' } } }),
+    }
+    const cases = (['model', 'cycle', 'agent', 'tool'] as const).flatMap((spanType) =>
+      ['', 'gen_ai_latest_experimental'].map((semconv) => ({ spanType, semconv }))
+    )
+
+    it.each(cases)('skips serialization when not recording ($spanType, semconv=$semconv)', ({ spanType, semconv }) => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', semconv)
+      const tracer = new Tracer()
+      vi.spyOn(mockSpan, 'isRecording').mockReturnValue(false)
+      const stringify = vi.spyOn(JSON, 'stringify')
+
+      const span = startSpanCalls[spanType](tracer)
+      const stringifyCalls = stringify.mock.calls.length
+      stringify.mockRestore()
+
+      expect(span).toBe(mockSpan)
+      expect(stringifyCalls).toBe(0)
+      expect(mockSpan.calls.addEvent).toStrictEqual([])
+    })
+
+    it.each(cases)('serializes when recording ($spanType, semconv=$semconv)', ({ spanType, semconv }) => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', semconv)
+      const tracer = new Tracer()
+      const stringify = vi.spyOn(JSON, 'stringify')
+
+      startSpanCalls[spanType](tracer)
+      const stringifyCalls = stringify.mock.calls.length
+      stringify.mockRestore()
+
+      expect(stringifyCalls).toBeGreaterThan(0)
+      expect(mockSpan.calls.addEvent.length).toBeGreaterThan(0)
     })
   })
 

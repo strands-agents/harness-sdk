@@ -143,6 +143,9 @@ Amazon Bedrock Converse API, the context Strands harness injects each turn chang
 the request and breaks the cache. Strands harness places cache points for GPT-5.6
 and later on Converse. See
 [Prompt caching: known gaps](../../../sdk/model-providers/prompt-caching/#known-gaps).
+Context management strategies, model routing, and structured output also change the
+cached prefix by design; see
+[Features that change the cached prefix](../../../sdk/model-providers/prompt-caching/#features-that-change-the-cached-prefix).
 
 Disable caching to turn off what Strands harness configures:
 
