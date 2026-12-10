@@ -27,6 +27,19 @@ fn resolves_each_id_form_to_its_entry() {
 }
 
 #[test]
+fn resolves_the_dated_snapshot_to_its_model() {
+    for model_id in ["gpt-5.4-2026-03-05", "openai.gpt-5.4-2026-03-05"] {
+        let entry = lookup_model(model_id);
+        assert!(std::ptr::eq(entry, lookup_model("gpt-5.4")), "{model_id}");
+        assert_eq!(
+            entry.capabilities.default_effort.as_deref(),
+            Some("medium"),
+            "{model_id}"
+        );
+    }
+}
+
+#[test]
 fn has_an_empty_entry_for_an_unknown_model() {
     assert_eq!(lookup_model("unknown-model"), &ModelEntry::default());
     assert_eq!(lookup_model("toString"), &ModelEntry::default());
@@ -53,6 +66,7 @@ fn matches_each_id_to_the_same_entry_as_the_sdk() {
         "us.anthropic.claude-opus-5-5-20260401-v1:0",
         "arn:aws:bedrock:us-west-2:123:inference-profile/global.anthropic.claude-haiku-4-5-20251001-v1:0",
         "claude-haiku-4-5@20251001",
+        "gpt-5.4-2026-03-05",
         "anthropic.claude-3-5-haiku-20241022-v2:0",
         "openai.gpt-6.1-sol",
         "global.openai.gpt-6-astra",

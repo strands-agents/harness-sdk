@@ -285,14 +285,29 @@ fn strip_version_suffix(model_id: &str) -> &str {
     if is_version { head } else { model_id }
 }
 
-/// Strips a trailing snapshot date (`-20260401`, `@20251001`).
+/// Whether `date` is `YYYYMMDD` or `YYYY-MM-DD`.
+fn is_snapshot_date(date: &[u8]) -> bool {
+    match date.len() {
+        8 => date.iter().all(u8::is_ascii_digit),
+        10 => date.iter().enumerate().all(|(offset, byte)| {
+            if matches!(offset, 4 | 7) {
+                *byte == b'-'
+            } else {
+                byte.is_ascii_digit()
+            }
+        }),
+        _ => false,
+    }
+}
+
+/// Strips a trailing snapshot date (`-20260401`, `@20251001`, `-2026-03-05`).
 fn strip_date_suffix(model_id: &str) -> &str {
     let bytes = model_id.as_bytes();
-    let Some(start) = bytes.len().checked_sub(9) else {
-        return model_id;
-    };
-    let dated = matches!(bytes[start], b'-' | b'@') && bytes[start + 1..].iter().all(u8::is_ascii_digit);
-    if dated { &model_id[..start] } else { model_id }
+    [8, 10]
+        .into_iter()
+        .filter_map(|len| bytes.len().checked_sub(len + 1))
+        .find(|&start| matches!(bytes[start], b'-' | b'@') && is_snapshot_date(&bytes[start + 1..]))
+        .map_or(model_id, |start| &model_id[..start])
 }
 
 /// Finds the entry for a model id.
@@ -606,6 +621,10 @@ mod tests {
             lookup_model("claude-3-5-haiku-20241022").unwrap().limits.context_window,
             Some(200_000)
         );
+        assert_eq!(lookup_model("gpt-5.4-2026-03-05"), lookup_model("gpt-5.4"));
+        assert!(lookup_model("gpt-5.4").is_some());
+        assert_eq!(lookup_model("gpt-4o-mini-2024-07-18"), lookup_model("gpt-4o-mini"));
+        assert!(lookup_model("gpt-4o-mini").is_some());
     }
 
     #[test]
@@ -981,5 +1000,12 @@ mod tests {
         assert_eq!(strip_date_suffix("model-2026040"), "model-2026040");
         assert_eq!(strip_date_suffix("model_20260401"), "model_20260401");
         assert_eq!(strip_date_suffix("é20260401"), "é20260401");
+        assert_eq!(strip_date_suffix("model-2026-03-05"), "model");
+        assert_eq!(strip_date_suffix("model@2026-03-05"), "model");
+        assert_eq!(strip_date_suffix("model-2026-3-05"), "model-2026-3-05");
+        assert_eq!(strip_date_suffix("model-2026.03.05"), "model-2026.03.05");
+        assert_eq!(strip_date_suffix("model_2026-03-05"), "model_2026-03-05");
+        assert_eq!(strip_date_suffix("é2026-03-05"), "é2026-03-05");
+        assert_eq!(strip_date_suffix("2026-03-05"), "2026-03-05");
     }
 }
