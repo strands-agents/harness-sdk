@@ -755,6 +755,37 @@ mod blocks {
         );
     }
 
+    // https://github.com/strands-agents/harness-sdk/issues/4923
+    #[tokio::test]
+    async fn wraps_non_object_json() {
+        let values = [
+            json!([{"id": 1}, {"id": 2}]),
+            json!([]),
+            json!(5),
+            json!(1.5),
+            json!("x"),
+            json!(null),
+            json!(true),
+        ];
+        for value in values {
+            assert_eq!(
+                default_messages(vec![tool_result(vec![ToolResultContent::json(value.clone())])]).await,
+                tool_result_json(&json!([{"json": {"$value": value}}]))
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn sends_object_json_unchanged() {
+        assert_eq!(
+            default_messages(vec![tool_result(vec![ToolResultContent::json(
+                json!({"key": "value"})
+            )])])
+            .await,
+            tool_result_json(&json!([{"json": {"key": "value"}}]))
+        );
+    }
+
     async fn single_block(block: ContentBlock) -> JsonValue {
         default_messages(vec![user(vec![block])]).await[0]["content"][0].clone()
     }
