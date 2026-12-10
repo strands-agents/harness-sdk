@@ -2535,3 +2535,32 @@ def test_typed_input_is_keyword_only():
         strands.tool(None, None, None, None, False, True)  # type: ignore[call-overload]
     with pytest.raises(TypeError):
         strands.tools.decorator.FunctionToolMetadata(f, None, True)  # type: ignore[call-arg]
+
+
+@pytest.mark.asyncio
+async def test_shared_tool_result_dict_is_not_mutated():
+    """Returning the same ToolResult dict across calls keeps each call's toolUseId (#6950)."""
+    shared_result = {"status": "error", "content": [{"text": "not found"}]}
+
+    @strands.tool
+    def lookup(key: str) -> dict:
+        """Look up a key.
+
+        Args:
+            key: The key.
+        """
+        return shared_result
+
+    first_events = [
+        event async for event in lookup.stream({"toolUseId": "call-1", "name": "lookup", "input": {"key": "k1"}}, {})
+    ]
+    second_events = [
+        event async for event in lookup.stream({"toolUseId": "call-2", "name": "lookup", "input": {"key": "k2"}}, {})
+    ]
+
+    first_result = first_events[-1]["tool_result"]
+    second_result = second_events[-1]["tool_result"]
+
+    assert first_result["toolUseId"] == "call-1"
+    assert second_result["toolUseId"] == "call-2"
+    assert "toolUseId" not in shared_result
