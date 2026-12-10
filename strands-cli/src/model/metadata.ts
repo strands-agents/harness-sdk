@@ -26,12 +26,12 @@ export function modelDisplayName(model: string): string {
     .replace(/-\d{8}$/u, '')
     .toLowerCase()
 
-  const claudeTierFirst = /^claude-(opus|sonnet|haiku|fable)-(\d+)(?:[.-](\d+))?/.exec(identifier)
+  const claudeTierFirst = /^claude-(opus|sonnet|haiku|fable|mythos)-(\d+)(?:[.-](\d+))?/.exec(identifier)
   if (claudeTierFirst) {
     return `Claude ${titleWord(claudeTierFirst[1]!)} ${version(claudeTierFirst[2]!, claudeTierFirst[3])}`
   }
 
-  const claudeVersionFirst = /^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable)/.exec(identifier)
+  const claudeVersionFirst = /^claude-(\d+)(?:[.-](\d+))?-(opus|sonnet|haiku|fable|mythos)/.exec(identifier)
   if (claudeVersionFirst) {
     return `Claude ${titleWord(claudeVersionFirst[3]!)} ${version(claudeVersionFirst[1]!, claudeVersionFirst[2])}`
   }

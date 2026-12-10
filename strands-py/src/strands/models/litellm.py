@@ -13,7 +13,7 @@ from collections.abc import AsyncGenerator
 from typing import Any, TypeVar, cast
 
 import litellm
-from litellm.exceptions import BadRequestError, ContextWindowExceededError
+from litellm.exceptions import BadRequestError, ContextWindowExceededError, RateLimitError
 from litellm.utils import supports_response_schema
 from pydantic import BaseModel
 from typing_extensions import Unpack, override
@@ -21,7 +21,7 @@ from typing_extensions import Unpack, override
 from ..agent.agent_metadata import AgentMetadata
 from ..tools import convert_pydantic_to_tool_spec
 from ..types.content import CachePoint, ContentBlock, Message, Messages, SystemContentBlock
-from ..types.exceptions import ContextWindowOverflowException
+from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolSpec, ToolUse
 from ._cache_points import (
@@ -29,7 +29,7 @@ from ._cache_points import (
     cache_control,
     cache_point,
     messages_with_cache_point,
-    section_ttl,
+    section_ttls,
     step_back_over_documents,
     system_with_cache_point,
     with_placed_points_normalized,
@@ -441,7 +441,7 @@ class LiteLLMModel(OpenAIModel):
         else:
             backend = self._backend()
             after_documents = backend is not None and backend[1] in _AFTER_DOCUMENT_PROVIDERS
-            messages_ttl = section_ttl(cache_config.messages_ttl, cache_config.ttl) if cache_config else None
+            messages_ttl = section_ttls(cache_config).messages if cache_config else None
             messages = with_placed_points_normalized(
                 messages, messages_ttl, step_back=not after_documents, align_ttl=cache_config is not None
             )
@@ -558,6 +558,10 @@ class LiteLLMModel(OpenAIModel):
 
         Yields:
             Formatted message chunks from the model.
+
+        Raises:
+            ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: If the provider rate limits the request.
         """
         logger.debug("formatting request")
         request = self.format_request(
@@ -589,6 +593,9 @@ class LiteLLMModel(OpenAIModel):
         except ContextWindowExceededError as e:
             logger.warning("litellm client raised context window overflow")
             raise ContextWindowOverflowException(e) from e
+        except RateLimitError as e:
+            logger.warning("litellm client raised rate limit error")
+            raise ModelThrottledException(str(e)) from e
 
         logger.debug("finished processing response from model")
 
@@ -610,6 +617,10 @@ class LiteLLMModel(OpenAIModel):
 
         Yields:
             Model events with the last being the structured output.
+
+        Raises:
+            ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: If the provider rate limits the request.
         """
         if supports_response_schema(self.get_config()["model_id"]):
             logger.debug("structuring output using response schema")
@@ -620,11 +631,22 @@ class LiteLLMModel(OpenAIModel):
 
         yield {"output": result}
 
+    async def _acompletion_for_structured_output(self, **kwargs: Any) -> Any:
+        """Call litellm.acompletion, mapping overflow and rate limit errors to the SDK's exceptions."""
+        try:
+            return await litellm.acompletion(**kwargs)
+        except ContextWindowExceededError as e:
+            logger.warning("litellm client raised context window overflow in structured_output")
+            raise ContextWindowOverflowException(e) from e
+        except RateLimitError as e:
+            logger.warning("litellm client raised rate limit error in structured_output")
+            raise ModelThrottledException(str(e)) from e
+
     async def _structured_output_using_response_schema(
         self, output_model: type[T], prompt: Messages, system_prompt: str | None = None
     ) -> T:
         """Get structured output using native response_format support."""
-        response = await litellm.acompletion(
+        response = await self._acompletion_for_structured_output(
             **self.client_args,
             model=self.get_config()["model_id"],
             messages=self.format_request(prompt, system_prompt=system_prompt)["messages"],
@@ -642,9 +664,6 @@ class LiteLLMModel(OpenAIModel):
             tool_call_data = json.loads(choice.message.content)
             # Instantiate the output model with the parsed data
             return output_model(**tool_call_data)
-        except ContextWindowExceededError as e:
-            logger.warning("litellm client raised context window overflow in structured_output")
-            raise ContextWindowOverflowException(e) from e
         except (json.JSONDecodeError, TypeError, ValueError) as e:
             raise ValueError(f"Failed to parse or load content into model: {e}") from e
 
@@ -655,7 +674,7 @@ class LiteLLMModel(OpenAIModel):
         tool_spec = convert_pydantic_to_tool_spec(output_model)
         request = self.format_request(prompt, [tool_spec], system_prompt, cast(ToolChoice, {"any": {}}))
         args = {**self.client_args, **request, "stream": False}
-        response = await litellm.acompletion(**args)
+        response = await self._acompletion_for_structured_output(**args)
 
         if len(response.choices) > 1:
             raise ValueError("Multiple choices found in the response.")
@@ -669,9 +688,6 @@ class LiteLLMModel(OpenAIModel):
             tool_call_data = json.loads(tool_call.function.arguments)
             # Instantiate the output model with the parsed data
             return output_model(**tool_call_data)
-        except ContextWindowExceededError as e:
-            logger.warning("litellm client raised context window overflow in structured_output")
-            raise ContextWindowOverflowException(e) from e
         except (json.JSONDecodeError, TypeError, ValueError) as e:
             raise ValueError(f"Failed to parse or load content into model: {e}") from e
 
@@ -975,7 +991,7 @@ def _add_tools_cache_point(request: dict[str, Any], cache_config: CacheConfig | 
     """Mark the last tool with ``cache_control`` when ``tools_ttl`` is True or a TTL string."""
     if cache_config is None or cache_config.tools_ttl in (None, False) or not request.get("tools"):
         return
-    ttl = section_ttl(cache_config.tools_ttl, cache_config.ttl)
+    ttl = section_ttls(cache_config).tools
     marked = {**request["tools"][-1], "cache_control": cache_control(ttl)}
     request["tools"] = [*request["tools"][:-1], marked]
 
@@ -1033,8 +1049,8 @@ def _with_cache_points(
     Returns:
         The system prompt content and the messages to send.
     """
-    system_ttl = section_ttl(cache_config.system_prompt_ttl, cache_config.ttl)
-    messages_ttl = section_ttl(cache_config.messages_ttl, cache_config.ttl)
+    ttls = section_ttls(cache_config)
+    system_ttl, messages_ttl = ttls.system_prompt, ttls.messages
     system_prompt_content = with_point_ttls(system_prompt_content, system_ttl)
     if cache_config.system_prompt_ttl is not False:
         system_prompt_content = system_with_cache_point(system_prompt, system_prompt_content, cache_point(system_ttl))

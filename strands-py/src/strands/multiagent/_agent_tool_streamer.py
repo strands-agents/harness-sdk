@@ -14,13 +14,14 @@ from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import quote
 
+from ..agent.agent_result import AgentResult
 from ..interrupt import Interrupt, InterruptException, _InterruptState
 from ..types._events import ToolInterruptEvent, ToolResultEvent
 from ..types._snapshot import Snapshot
 from ..types.event_loop import _LIMIT_STOP_REASONS, _limit_stop_message
 from ..types.tools import ToolResultContent, ToolUse
 from ._snapshot import load_snapshot, take_snapshot
-from .base import MultiAgentBase, Status
+from .base import MultiAgentBase, MultiAgentResult, Status
 
 if TYPE_CHECKING:
     from ..agent.agent import Agent
@@ -33,6 +34,26 @@ _INTERRUPTED_TURNS_KEY = "sub_agent_interrupted_turns"
 # The child produced no answer; "refusal" comes from the Anthropic providers and is absent from StopReason.
 # "guardrail_intervened" stays a success: Bedrock also reports it for masked output, which is a complete answer.
 _NO_ANSWER_STOP_REASONS = frozenset({"content_filtered", "refusal"})
+# Keys the parent's agent, event loop and tool executor write into invocation_state.
+_PARENT_LOOP_KEYS = frozenset(
+    {
+        "agent",
+        "model",
+        "messages",
+        "system_prompt",
+        "tool_config",
+        "request_state",
+        "event_loop_cycle_id",
+        "event_loop_cycle_span",
+        "event_loop_cycle_trace",
+        "event_loop_parent_cycle_id",
+    }
+)
+
+
+def _strip_parent_loop_keys(invocation_state: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of invocation_state with the parent loop's SDK keys removed."""
+    return {key: value for key, value in invocation_state.items() if key not in _PARENT_LOOP_KEYS}
 
 
 class _ChildAdapter(Protocol):
@@ -156,7 +177,8 @@ class _AgentToolStreamer:
     ) -> AsyncIterator[dict[str, Any]]:
         """Yield child progress events and retain terminal state for the tool."""
         async for event in events:
-            if "result" in event:
+            # Other events can carry a caller's "result" key merged in from invocation_state.
+            if isinstance(event.get("result"), (AgentResult, MultiAgentResult)):
                 self.result = event["result"]
                 self._outcome = adapter.classify(child, self.result)
                 continue

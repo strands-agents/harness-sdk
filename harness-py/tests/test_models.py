@@ -386,6 +386,26 @@ def test_astra_and_6_1_sol_on_bedrock_resolve_effort_without_none(model_id):
 
 
 @pytest.mark.parametrize(
+    "model_id", ["gpt-6.2-sol-healthcare", "gpt-6.2-sol", "gpt-6.1-sol-healthcare", "gpt-6-astra-healthcare"]
+)
+def test_gpt6_on_openai_resolves_effort_without_none_or_minimal(model_id):
+    # https://github.com/strands-agents/harness-sdk/issues/6557
+    for effort, level in [("low", "low"), ("max", "max")]:
+        model = resolve(f"openai/{model_id}", effort=effort)
+        assert model.config["params"]["reasoning"] == {"effort": level}
+    assert resolve(f"openai/{model_id}", effort="off").config.get("params", {}).get("reasoning") is None
+    with pytest.raises(ValueError, match="not supported"):
+        resolve(f"openai/{model_id}", effort="minimal")
+
+
+def test_gpt5_on_openai_keeps_none_and_minimal():
+    model = resolve("openai/gpt-5.6-sol", effort="off")
+    assert model.config["params"]["reasoning"] == {"effort": "none"}
+    model = resolve("openai/gpt-5.6-sol", effort="minimal")
+    assert model.config["params"]["reasoning"] == {"effort": "minimal"}
+
+
+@pytest.mark.parametrize(
     "model_id", ["openai.gpt-5.4", "us.openai.gpt-5.4", "openai.gpt-5.5", "us.openai.gpt-5.5", "global.openai.gpt-5.5"]
 )
 def test_gpt_5_4_and_5_5_on_bedrock_resolve_effort_without_max(model_id):
@@ -939,6 +959,12 @@ def test_supports_thinking_answers_for_consumers():
     assert supports_thinking("anthropic/claude-3-haiku-20240307") is False
     assert supports_thinking("ollama/llama3") is False
     assert supports_thinking(None) is True
+
+
+def test_supports_thinking_accepts_model_and_router_instances():
+    # https://github.com/strands-agents/harness-sdk/issues/6179
+    assert supports_thinking(BedrockModel(model_id="fast")) is True
+    assert supports_thinking(ModelRouter([BedrockModel(model_id="fast")])) is True
 
 
 @pytest.mark.parametrize(
