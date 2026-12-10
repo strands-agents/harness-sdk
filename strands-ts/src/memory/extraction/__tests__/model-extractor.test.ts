@@ -1,6 +1,7 @@
 import { describe, it, expect, vi } from 'vitest'
 import { ModelExtractor } from '../model-extractor.js'
 import { MockMessageModel } from '../../../__fixtures__/mock-message-model.js'
+import { InvocationContextImpl } from '../../../agent/invocation-context.js'
 import { Tracer } from '../../../telemetry/tracer.js'
 import type { Model } from '../../../models/model.js'
 import type { MessageData } from '../../../types/messages.js'
@@ -34,6 +35,42 @@ describe('ModelExtractor', () => {
     const entries = await extractor.extract([userTurn('something')])
 
     expect(entries).toEqual([{ content: 'fact' }])
+  })
+
+  describe('reasoning content', () => {
+    it('parses the answer without JSON examples from reasoning', async () => {
+      const model = new MockMessageModel().addTurn([
+        { type: 'reasoningBlock', text: 'Return [{"content": "fact1"}, ...]. The user prefers dark mode.' },
+        { type: 'textBlock', text: '```json\n[{"content": "User prefers dark mode"}]\n```' },
+      ])
+
+      const entries = await new ModelExtractor({ model }).extract([userTurn('I prefer dark mode')])
+
+      expect(entries).toEqual([{ content: 'User prefers dark mode' }])
+    })
+
+    it('joins text blocks separated by reasoning', async () => {
+      const model = new MockMessageModel().addTurn([
+        { type: 'textBlock', text: '[{"content": "User ' },
+        { type: 'reasoningBlock', text: 'Keep this as one entry, not [].' },
+        { type: 'textBlock', text: 'prefers dark mode"}]' },
+      ])
+
+      const entries = await new ModelExtractor({ model }).extract([userTurn('I prefer dark mode')])
+
+      expect(entries).toEqual([{ content: 'User prefers dark mode' }])
+    })
+
+    it('returns no entries when only reasoning contains JSON', async () => {
+      const model = new MockMessageModel().addTurn({
+        type: 'reasoningBlock',
+        text: '[{"content": "An unconfirmed fact"}]',
+      })
+
+      const entries = await new ModelExtractor({ model }).extract([userTurn('Hello')])
+
+      expect(entries).toEqual([])
+    })
   })
 
   it('preserves entry metadata', async () => {
@@ -74,6 +111,36 @@ describe('ModelExtractor', () => {
 
     expect(entries).toEqual([])
     expect(model.callCount).toBe(0)
+  })
+
+  it('appends the output format to the default system prompt', async () => {
+    const model = new MockMessageModel()
+    model.addTurn({ type: 'textBlock', text: '[]' })
+    const streamSpy = vi.spyOn(model, 'streamAggregated')
+
+    await new ModelExtractor({ model: model as unknown as Model }).extract([userTurn('x')])
+
+    const systemPrompt = streamSpy.mock.calls[0]![1]!.systemPrompt as string
+    expect(systemPrompt.startsWith('You extract durable facts')).toBe(true)
+    expect(systemPrompt).toContain('Return ONLY a JSON array of objects, each: {"content": string}.')
+  })
+
+  it('keeps the output format when a custom systemPrompt replaces the default', async () => {
+    const model = new MockMessageModel()
+    model.addTurn({ type: 'textBlock', text: '[{"content": "Prefers aisle seats"}]' })
+    const streamSpy = vi.spyOn(model, 'streamAggregated')
+
+    const extractor = new ModelExtractor({
+      model: model as unknown as Model,
+      systemPrompt: 'Extract user preferences.',
+    })
+    const entries = await extractor.extract([userTurn('I like aisle seats')])
+
+    const systemPrompt = streamSpy.mock.calls[0]![1]!.systemPrompt as string
+    expect(systemPrompt.startsWith('Extract user preferences.\n\n')).toBe(true)
+    expect(systemPrompt).not.toContain('You extract durable facts')
+    expect(systemPrompt).toContain('Return ONLY a JSON array of objects, each: {"content": string}.')
+    expect(entries).toEqual([{ content: 'Prefers aisle seats' }])
   })
 
   it('falls back to the default model from context when none configured', async () => {
@@ -135,5 +202,22 @@ describe('ModelExtractor', () => {
     expect(endSpy.mock.calls[0]![1]?.error).toBeInstanceOf(Error)
 
     endSpy.mockRestore()
+  })
+
+  describe('request limits', () => {
+    it('adds the extraction usage to the request total even when the request limit is used up', async () => {
+      const model = new MockMessageModel().addTurn(
+        { type: 'textBlock', text: '[{"content": "fact"}]' },
+        { usage: { inputTokens: 4, outputTokens: 5, totalTokens: 9 } }
+      )
+      const extractor = new ModelExtractor({ model: model as unknown as Model })
+      const invocationContext = new InvocationContextImpl({ turns: 1 })
+      invocationContext.usage.turnsTaken = 5
+
+      const entries = await extractor.extract([userTurn('x')], { invocationContext })
+
+      expect(entries).toEqual([{ content: 'fact' }])
+      expect(invocationContext.usage).toEqual({ turnsTaken: 5, inputTokens: 4, outputTokens: 5, totalTokens: 9 })
+    })
   })
 })
