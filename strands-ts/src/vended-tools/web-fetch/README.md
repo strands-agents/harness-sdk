@@ -12,7 +12,11 @@ bodies for API calls.
 - For production deployments, consider running in a sandboxed environment (containers, VMs, etc.)
 - Never expose this tool to untrusted users or untrusted prompt input without additional security measures
 
-By default the tool fetches any host, including loopback, link-local, and private addresses such as local dev servers and internal services. Pass `allowPrivateAddresses: false` to `makeWebFetch` for agents that handle untrusted input or run in production: the tool then refuses a URL whose host is, or resolves to, a non-public address, and checks every redirect the same way. The check resolves the host in the agent's process, so it needs Node.js and refuses hosts that only a proxy can resolve. It does not stop DNS rebinding, so keep network-level egress controls in place.
+By default the tool fetches any host, including loopback, link-local, and private addresses such as local dev servers
+and internal services. Pass `allowPrivateAddresses: false` to `makeWebFetch` for agents that handle untrusted input or
+run in production: the tool then refuses a URL whose host is, or resolves to, a non-public address, and checks every
+redirect the same way. The check resolves the host in the agent's process, so it needs Node.js and refuses hosts that
+only a proxy can resolve. It does not stop DNS rebinding, so keep network-level egress controls in place.
 
 ## Install
 

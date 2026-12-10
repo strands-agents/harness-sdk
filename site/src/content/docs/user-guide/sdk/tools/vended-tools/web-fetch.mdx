@@ -151,8 +151,11 @@ Reading the full page as markdown with tighter response limits:
 By default, web fetch fetches any host, including loopback, link-local, and
 private addresses, so it works with local dev servers and internal services.
 Pass
-<Syntax py="allow_private_addresses=False" ts="allowPrivateAddresses: false" rs="allow_private_addresses(false)" />
-to the factory to refuse a URL whose host is, or resolves to, one of those
+<Syntax
+  py="allow_private_addresses=False"
+  ts="allowPrivateAddresses: false"
+  rs="allow_private_addresses(false)"
+/> to the factory to refuse a URL whose host is, or resolves to, one of those
 addresses, and to check every redirect the same way.
 
 Refuse them for agents that handle untrusted input (fetched pages, documents,
