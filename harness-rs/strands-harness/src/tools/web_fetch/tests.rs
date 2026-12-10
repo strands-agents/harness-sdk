@@ -675,7 +675,9 @@ async fn fetches_end_to_end_through_the_local_environment_sandbox() {
         }
     })
     .await;
-    let sandbox: Arc<dyn Sandbox> = Arc::new(NotASandboxLocalEnvironment::new());
+    // Its own TMPDIR, so the body files of curl tests running alongside are not counted.
+    let tmp = tempfile::tempdir().unwrap();
+    let sandbox = WithEnv::sandbox("TMPDIR", &tmp);
     let tool = tool(&summarizer(), WebFetchTransport::Curl);
     assert_eq!(
         invoke(&tool, json!({"url": format!("{base}/page")}), sandbox.clone()).await,
@@ -695,12 +697,12 @@ async fn fetches_end_to_end_through_the_local_environment_sandbox() {
     );
     let leftovers = sandbox
         .execute(
-            "ls \"${TMPDIR:-/tmp}\" | grep -c strands-web-fetch",
+            "echo \"$TMPDIR\"; ls \"$TMPDIR\" | grep -c strands-web-fetch",
             ExecuteOptions::default(),
         )
         .await
         .unwrap();
-    assert_eq!(leftovers.stdout.trim(), "0");
+    assert_eq!(leftovers.stdout, format!("{}\n0\n", tmp.path().display()));
     let missing = invoke(&tool, json!({"url": format!("{base}/missing")}), sandbox).await;
     assert!(missing.contains("404"), "{missing}");
 }
@@ -749,21 +751,30 @@ async fn does_not_name_a_redirect_target_it_would_not_fetch() {
     }
 }
 
-/// The local environment with `CURL_HOME` set for every command.
-struct CurlHome {
+/// The local environment with an environment variable set to a directory for every command.
+struct WithEnv {
     inner: NotASandboxLocalEnvironment,
-    home: String,
+    var: &'static str,
+    dir: String,
 }
 
-impl CurlHome {
+impl WithEnv {
+    fn sandbox(var: &'static str, dir: &tempfile::TempDir) -> Arc<dyn Sandbox> {
+        Arc::new(Self {
+            inner: NotASandboxLocalEnvironment::new(),
+            var,
+            dir: dir.path().to_string_lossy().into_owned(),
+        })
+    }
+
     fn with(&self, mut options: ExecuteOptions) -> ExecuteOptions {
-        options.env = Some(vec![("CURL_HOME".to_owned(), self.home.clone())]);
+        options.env = Some(vec![(self.var.to_owned(), self.dir.clone())]);
         options
     }
 }
 
 #[async_trait]
-impl Sandbox for CurlHome {
+impl Sandbox for WithEnv {
     fn execute_streaming(&self, command: &str, options: ExecuteOptions) -> ExecutionStream {
         self.inner.execute_streaming(command, self.with(options))
     }
@@ -820,13 +831,14 @@ async fn redirecting(name: &'static str, away: String, requests: Arc<Mutex<Vec<S
 struct LoopRun {
     result: String,
     hops: Vec<String>,
+    stop_reason: StopReason,
 }
 
 async fn fetch_in_loop(
     tool: &FunctionTool,
     sandbox: Arc<dyn Sandbox>,
     input: Value,
-    hook: impl Fn(&mut BeforeToolCallEvent) + Send + Sync + 'static,
+    hook: impl Fn(&mut BeforeToolCallEvent) -> strands::Result<()> + Send + Sync + 'static,
 ) -> LoopRun {
     let model = MockModel::new()
         .with_turn(MockTurn::content([ContentBlock::ToolUse(ToolUseBlock::new(
@@ -850,7 +862,7 @@ async fn fetch_in_loop(
             let url = tool_use.input["url"].as_str().unwrap_or_default();
             before.lock().unwrap().push(format!("{} {url}", tool_use.tool_use_id));
         }
-        hook(event);
+        hook(event)
     });
     let result: Arc<Mutex<String>> = Arc::default();
     let (after, outer) = (log.clone(), result.clone());
@@ -862,17 +874,22 @@ async fn fetch_in_loop(
         if id == "wf-1" {
             text.text.clone_into(&mut outer.lock().unwrap());
         } else {
-            let status = event.result().status;
-            after.lock().unwrap().push(format!("{id} {status:?} {}", text.text));
+            let mut log = after.lock().unwrap();
+            let url = event.tool_use().input["url"].as_str().unwrap_or_default();
+            assert!(
+                log.contains(&format!("{id} {url}")),
+                "After sees the hop as Before first did"
+            );
+            log.push(format!("{id} {:?} {}", event.result().status, text.text));
         }
     });
     let run = agent.invoke("go").await.unwrap();
-    assert_eq!(run.stop_reason(), StopReason::EndTurn);
     assert!(run.interrupts().is_empty());
     let result = result.lock().unwrap().clone();
     LoopRun {
         result,
         hops: log.lock().unwrap().clone(),
+        stop_reason: run.stop_reason(),
     }
 }
 
@@ -893,10 +910,7 @@ impl Redirects {
         let base = redirecting("base", format!("{other}/landing?q=1"), requests.clone()).await;
         let curl_home = tempfile::tempdir().unwrap();
         std::fs::write(curl_home.path().join(".curlrc"), "--location\n").unwrap();
-        let sandbox: Arc<dyn Sandbox> = Arc::new(CurlHome {
-            inner: NotASandboxLocalEnvironment::new(),
-            home: curl_home.path().to_string_lossy().into_owned(),
-        });
+        let sandbox = WithEnv::sandbox("CURL_HOME", &curl_home);
         Self {
             base,
             other,
@@ -917,7 +931,8 @@ async fn follows_an_allowed_redirect_as_a_checked_hop(transport: WebFetchTranspo
     let model = summarizer();
     let tool = tool(&model, transport);
     let input = json!({"url": format!("{base}/docs/moved"), "prompt": "what?"});
-    let run = fetch_in_loop(&tool, servers.sandbox.clone(), input, |_| {}).await;
+    let run = fetch_in_loop(&tool, servers.sandbox.clone(), input, |_| Ok(())).await;
+    assert_eq!(run.stop_reason, StopReason::EndTurn);
     assert_eq!(run.result, "summary answer");
     assert_eq!(
         run.hops,
@@ -956,16 +971,17 @@ async fn refuses_a_denied_or_unapproved_hop_without_requesting_it(transport: Web
     for (decision, refusal) in refusals.iter().enumerate() {
         let other = other.clone();
         let run = fetch_in_loop(&tool, servers.sandbox.clone(), json!({"url": url}), move |event| {
-            if !event.tool_use().input["url"].as_str().unwrap().starts_with(&other) {
-                return;
+            if event.tool_use().input["url"].as_str().unwrap().starts_with(&other) {
+                match decision {
+                    0 => event.set_cancel("blocked host"),
+                    1 => event.set_cancel(true),
+                    _ => drop(event.interrupt(InterruptParams::new("approve"))),
+                }
             }
-            match decision {
-                0 => event.set_cancel("blocked host"),
-                1 => event.set_cancel(true),
-                _ => drop(event.interrupt(InterruptParams::new("approve"))),
-            }
+            Ok(())
         })
         .await;
+        assert_eq!(run.stop_reason, StopReason::EndTurn);
         let text = format!("Failed to fetch {url}: {refusal}");
         assert_eq!(run.result, text);
         assert_eq!(
@@ -1036,6 +1052,84 @@ async fn follows_five_redirects_and_stops_at_the_sixth_with_the_curl_transport()
 #[tokio::test]
 async fn follows_five_redirects_and_stops_at_the_sixth_with_the_direct_transport() {
     follows_five_redirects_and_stops_at_the_sixth(WebFetchTransport::Direct).await;
+}
+
+#[tokio::test]
+async fn fetches_the_url_a_hook_rewrote_the_hop_to_or_the_target_when_it_is_not_a_string() {
+    let servers = Redirects::new().await;
+    let base = servers.base.clone();
+    let tool = tool(&summarizer(), WebFetchTransport::Direct);
+    for (rewrite, page) in [(json!(format!("{base}/chain/0")), "/chain/0"), (json!(42), "/private")] {
+        let input = json!({"url": format!("{base}/docs/moved")});
+        let run = fetch_in_loop(&tool, servers.sandbox.clone(), input, move |event| {
+            if event.tool_use().tool_use_id != "wf-1" {
+                event.tool_use_mut().input["url"] = rewrite.clone();
+            }
+            Ok(())
+        })
+        .await;
+        assert_eq!(run.result, format!("page {page}"));
+        assert_eq!(
+            run.hops,
+            [
+                format!("wf-1-redirect-1 {base}/private"),
+                format!("wf-1-redirect-1 Success Following the redirect to {base}/private."),
+            ]
+        );
+    }
+    assert_eq!(servers.requests(), ["base/docs/moved", "base/chain/0", "base/private"]);
+}
+
+#[tokio::test]
+async fn stops_when_the_run_is_cancelled_while_the_hop_hooks_run() {
+    let servers = Redirects::new().await;
+    let base = &servers.base;
+    let tool = tool(&summarizer(), WebFetchTransport::Direct);
+    let url = format!("{base}/docs/moved");
+    let run = fetch_in_loop(&tool, servers.sandbox.clone(), json!({"url": url}), |event| {
+        if event.tool_use().tool_use_id != "wf-1" {
+            event.agent().cancel(strands::CancelOptions::default());
+        }
+        Ok(())
+    })
+    .await;
+    let text =
+        format!("Failed to fetch {url}: the call was cancelled before following the redirect to {base}/private.");
+    assert_eq!(run.result, text);
+    assert_eq!(
+        run.hops,
+        [
+            format!("wf-1-redirect-1 {base}/private"),
+            format!("wf-1-redirect-1 Error {text}")
+        ]
+    );
+    assert_eq!(run.stop_reason, StopReason::Cancelled);
+    assert_eq!(servers.requests(), ["base/docs/moved"]);
+}
+
+#[tokio::test]
+async fn reports_a_hook_that_fails_on_a_hop_and_still_completes_the_hop() {
+    let servers = Redirects::new().await;
+    let base = &servers.base;
+    let tool = tool(&summarizer(), WebFetchTransport::Direct);
+    let url = format!("{base}/docs/moved");
+    let run = fetch_in_loop(&tool, servers.sandbox.clone(), json!({"url": url}), |event| {
+        if event.tool_use().tool_use_id == "wf-1" {
+            return Ok(());
+        }
+        Err(Error::other("policy service down"))
+    })
+    .await;
+    let text = format!("Failed to fetch {url}: policy service down");
+    assert_eq!(run.result, text);
+    assert_eq!(
+        run.hops,
+        [
+            format!("wf-1-redirect-1 {base}/private"),
+            format!("wf-1-redirect-1 Error {text}")
+        ]
+    );
+    assert_eq!(servers.requests(), ["base/docs/moved"]);
 }
 
 #[test]

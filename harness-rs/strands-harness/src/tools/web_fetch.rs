@@ -23,7 +23,7 @@ use strands::models::Model;
 use strands::sandbox::{ExecuteOptions, Sandbox, shell_quote};
 use strands::tools::{FunctionTool, ToolContext, ToolError};
 use strands::types::{JsonSchema, JsonValue, ToolResultBlock, ToolResultContent, ToolUse};
-use strands::{Agent, ModelSource};
+use strands::{Agent, ModelSource, ToolCallCheck};
 use tokio::time::Instant;
 
 use crate::sandbox::{SandboxShell, shell_of};
@@ -452,44 +452,47 @@ async fn check_redirect(context: &ToolContext, requested: &str, target: &str, ho
         format!("{}-redirect-{hop}", parent.tool_use_id),
         input,
     );
-    let before = agent.before_tool_call(hop_use.clone()).await;
-    let refusal = match &before {
-        Err(strands::Error::Interrupt(_)) => Some(format!(
+    let checked = match agent.check_tool_call(hop_use.clone()).await {
+        Ok(ToolCallCheck::Proceed(checked)) => Ok(checked),
+        Ok(ToolCallCheck::NeedsApproval(_)) => Err(format!(
             "it redirects to {target}, which needs approval that web_fetch cannot ask for during a call. Call web_fetch with that URL to read it."
         )),
-        Err(error) => return Err(error.to_string()),
-        Ok(_) if context.cancel_signal().is_cancelled() => Some(format!(
+        Ok(ToolCallCheck::Cancelled) => Err(format!(
             "the call was cancelled before following the redirect to {target}."
         )),
-        Ok(event) => event
-            .cancel()
-            .message_or("a hook cancelled the call")
-            .map(|reason| format!("it redirects to {target}, which was refused: {reason}")),
+        Ok(denied) => {
+            let reason = match denied {
+                ToolCallCheck::Denied(Some(reason)) => reason,
+                _ => "a hook cancelled the call".to_owned(),
+            };
+            Err(format!("it redirects to {target}, which was refused: {reason}"))
+        }
+        Err(error) => Err(error.to_string()),
     };
     let id = hop_use.tool_use_id.clone();
-    let result = match &refusal {
-        Some(refusal) => ToolResultBlock::error(
+    let result = match &checked {
+        Ok(_) => ToolResultBlock::success(
+            id,
+            vec![ToolResultContent::text(format!("Following the redirect to {target}."))],
+        ),
+        Err(refusal) => ToolResultBlock::error(
             id,
             vec![ToolResultContent::text(format!(
                 "Failed to fetch {requested}: {refusal}"
             ))],
         ),
-        None => ToolResultBlock::success(
-            id,
-            vec![ToolResultContent::text(format!("Following the redirect to {target}."))],
-        ),
     };
     agent
-        .after_tool_call(hop_use, result)
+        .complete_tool_call(hop_use, result)
         .await
         .map_err(|error| error.to_string())?;
-    if let Some(refusal) = refusal {
-        return Err(refusal);
-    }
-    let next = before
-        .ok()
-        .and_then(|event| event.tool_use().input.get("url")?.as_str().map(str::to_owned));
-    Ok(next.unwrap_or_else(|| target.to_owned()))
+    let checked = checked?;
+    Ok(checked
+        .input
+        .get("url")
+        .and_then(JsonValue::as_str)
+        .unwrap_or(target)
+        .to_owned())
 }
 
 /// Reads at most [`MAX_BYTES`] of the (decoded) body, then drops the stream rather than buffering

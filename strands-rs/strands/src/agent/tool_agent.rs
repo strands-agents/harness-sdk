@@ -10,7 +10,7 @@ use super::invocation_context::InvocationContext;
 use super::invocation_state::InvocationState;
 use crate::cancel::{CancelHandle, CancelOptions, CancelSignal};
 use crate::context_manager::ContextManager;
-use crate::hooks::{AfterToolCallEvent, BeforeToolCallEvent, HookRegistry};
+use crate::hooks::{AfterToolCallEvent, BeforeToolCallEvent, Cancel, HookRegistry};
 use crate::interrupt::{Interrupt, InterruptError, InterruptSource, InterruptState};
 use crate::interventions::InterventionHandler;
 use crate::models::Model;
@@ -48,6 +48,20 @@ pub(crate) trait ToolPipeline: Send + Sync {
 
 /// The text of a refused inner call's error result, from the interrupts it raised.
 pub(crate) type Refusal = Box<dyn FnOnce(&InterruptError) -> String + Send>;
+
+/// What the agent's hooks decided about a call checked with [`ToolAgent::check_tool_call`].
+#[derive(Debug, Clone, PartialEq)]
+#[non_exhaustive]
+pub enum ToolCallCheck {
+    /// Go ahead with the call as the hooks left it.
+    Proceed(ToolUse),
+    /// A hook asked for human input, for this reason; nothing recorded it, so treat it as refused.
+    NeedsApproval(String),
+    /// The run was cancelled while the hooks ran.
+    Cancelled,
+    /// A hook cancelled the call, with its message if it gave one.
+    Denied(Option<String>),
+}
 
 /// An inner call that stopped for human input, from
 /// [`ToolAgent::call_tool_without_interrupts`]. Nothing records or registers its interrupts.
@@ -434,44 +448,69 @@ impl ToolAgent {
         }
     }
 
-    /// Fires the agent's `BeforeToolCallEvent` for `tool_use` without running a tool, for a call
-    /// the running tool makes on its own (a redirect `web_fetch` follows, say), and returns the
-    /// event as the hooks left it. As for
-    /// [`call_tool_without_interrupts`](Self::call_tool_without_interrupts), an interrupt is
-    /// neither recorded on the calling tool nor registered with the agent. Pair it with
-    /// [`after_tool_call`](Self::after_tool_call).
+    /// Fires the agent's `BeforeToolCallEvent` for a call the running tool makes on its own (a
+    /// redirect `web_fetch` follows, say) and reports what the hooks decided. Interrupts are not
+    /// recorded, as for [`call_tool_without_interrupts`](Self::call_tool_without_interrupts).
+    /// Pair every check with [`complete_tool_call`](Self::complete_tool_call).
     ///
     /// # Errors
     ///
-    /// [`Error::Interrupt`](crate::Error::Interrupt) when a hook asked for human input, or the
-    /// error a hook failed with.
-    pub async fn before_tool_call(&self, tool_use: ToolUse) -> crate::Result<BeforeToolCallEvent> {
+    /// The error a hook failed with, or, failing closed, when this view has no agent hooks to fire.
+    pub async fn check_tool_call(&self, tool_use: ToolUse) -> crate::Result<ToolCallCheck> {
+        let (hooks, state) = self.call_hooks(&tool_use.name)?;
         let mut detached = self.clone();
         detached.interrupt_state = InterruptState::new();
         let tool = self.tool_registry.get(&tool_use.name).cloned();
-        let hooks = self.pipeline.as_ref().and_then(|pipeline| pipeline.hooks());
-        let state = hooks.as_ref().map(|(_, state)| state.clone()).unwrap_or_default();
         let mut event = BeforeToolCallEvent::new(detached, state, tool_use, tool);
-        if let Some((hooks, _)) = hooks {
-            hooks.invoke(&mut event).await?;
+        match hooks.invoke(&mut event).await {
+            Err(crate::Error::Interrupt(interrupts)) => {
+                let reason = interrupts.interrupts.first().map(|interrupt| match &interrupt.reason {
+                    Some(JsonValue::String(reason)) => reason.clone(),
+                    Some(reason) => reason.to_string(),
+                    None => interrupt.name.clone(),
+                });
+                return Ok(ToolCallCheck::NeedsApproval(reason.unwrap_or_default()));
+            }
+            Err(error) => return Err(error),
+            Ok(()) => {}
         }
-        Ok(event)
+        if self.cancel_signal().is_cancelled() {
+            return Ok(ToolCallCheck::Cancelled);
+        }
+        Ok(match event.cancel() {
+            Cancel::NotCancelled => ToolCallCheck::Proceed(event.tool_use().clone()),
+            Cancel::Message(reason) => ToolCallCheck::Denied(Some(reason.clone())),
+            _ => ToolCallCheck::Denied(None),
+        })
     }
 
     /// Fires the agent's `AfterToolCallEvent` for a call checked with
-    /// [`before_tool_call`](Self::before_tool_call) and returns the result as the hooks left it.
+    /// [`check_tool_call`](Self::check_tool_call); the result as the hooks left it.
     ///
     /// # Errors
     ///
-    /// The error a hook failed with.
-    pub async fn after_tool_call(&self, tool_use: ToolUse, result: ToolResultBlock) -> crate::Result<ToolResultBlock> {
+    /// As for [`check_tool_call`](Self::check_tool_call).
+    pub async fn complete_tool_call(
+        &self,
+        tool_use: ToolUse,
+        result: ToolResultBlock,
+    ) -> crate::Result<ToolResultBlock> {
+        let (hooks, state) = self.call_hooks(&tool_use.name)?;
         let tool = self.tool_registry.get(&tool_use.name).cloned();
-        let Some((hooks, state)) = self.pipeline.as_ref().and_then(|pipeline| pipeline.hooks()) else {
-            return Ok(result);
-        };
         let mut event = AfterToolCallEvent::new(self.clone(), state, tool_use, tool, result);
         hooks.invoke(&mut event).await?;
         Ok(event.into_result())
+    }
+
+    fn call_hooks(&self, name: &str) -> crate::Result<(Arc<HookRegistry>, InvocationState)> {
+        self.pipeline
+            .as_ref()
+            .and_then(|pipeline| pipeline.hooks())
+            .ok_or_else(|| {
+                crate::Error::other(format!(
+                    "Cannot reach the agent's hooks to gate the call to '{name}'; refusing to run it ungated."
+                ))
+            })
     }
 
     async fn run_directly(&self, tool_use: ToolUse) -> Result<ToolResultBlock, InterruptError> {
@@ -710,35 +749,50 @@ mod tests {
     }
 
     #[tokio::test]
-    async fn before_and_after_tool_call_fire_the_hooks_without_recording_interrupts() {
+    async fn check_and_complete_tool_call_fire_the_hooks_without_recording_interrupts() {
         let hooks = Arc::new(HookRegistry::new());
-        hooks.add_hook(
-            |event: &mut BeforeToolCallEvent| match event.tool_use().input["decision"].as_str() {
-                Some("cancel") => event.set_cancel("no"),
-                Some("ask") => drop(event.interrupt(InterruptParams::new("approve"))),
-                _ => {}
-            },
-        );
+        hooks.add_hook(|event: &mut BeforeToolCallEvent| {
+            match event.tool_use().input["decision"].as_str() {
+                Some("deny") => event.set_cancel("no"),
+                Some("cancel") => event.set_cancel(true),
+                Some("ask") => drop(event.interrupt(InterruptParams::new("approve").with_reason("why"))),
+                Some("fail") => return Err(crate::Error::other("hook broke")),
+                Some("stop") => event.agent().cancel(CancelOptions::default()),
+                _ => event.tool_use_mut().input = json!({"url": "rewritten"}),
+            }
+            Ok(())
+        });
         hooks.add_hook(|event: &mut AfterToolCallEvent| {
             let id = event.tool_use().tool_use_id.clone();
             event.set_result(ToolResultBlock::success(id, vec![ToolResultContent::text("replaced")]));
         });
         let view = agent().with_pipeline(Arc::new(HookedPipeline(hooks)));
-        let cancel = ToolUse::new("echo", "t-1", json!({"decision": "cancel"}));
-        let cancelled = view.before_tool_call(cancel.clone()).await.unwrap();
-        assert_eq!(cancelled.cancel().message_or(""), Some("no"));
-        let asked = view
-            .before_tool_call(ToolUse::new("echo", "t-2", json!({"decision": "ask"})))
-            .await;
-        assert!(matches!(asked, Err(crate::Error::Interrupt(_))));
+        let check = |decision: &str| view.check_tool_call(ToolUse::new("echo", "t-1", json!({"decision": decision})));
+        let proceed = ToolUse::new("echo", "t-1", json!({"url": "rewritten"}));
+        assert_eq!(check("go").await.unwrap(), ToolCallCheck::Proceed(proceed));
+        assert_eq!(
+            check("deny").await.unwrap(),
+            ToolCallCheck::Denied(Some("no".to_owned()))
+        );
+        assert_eq!(check("cancel").await.unwrap(), ToolCallCheck::Denied(None));
+        assert_eq!(
+            check("ask").await.unwrap(),
+            ToolCallCheck::NeedsApproval("why".to_owned())
+        );
         assert!(view.interrupt_state().interrupt_list().is_empty());
+        assert_eq!(check("fail").await.unwrap_err().to_string(), "hook broke");
+        assert_eq!(check("stop").await.unwrap(), ToolCallCheck::Cancelled);
+        let tool_use = ToolUse::new("echo", "t-1", json!({}));
         let result = view
-            .after_tool_call(cancel.clone(), ToolResultBlock::error("t-1", vec![]))
+            .complete_tool_call(tool_use.clone(), ToolResultBlock::error("t-1", vec![]))
             .await
             .unwrap();
         assert_eq!(result.content, vec![ToolResultContent::text("replaced")]);
-        let unhooked = agent().before_tool_call(cancel).await.unwrap();
-        assert!(!unhooked.cancel().is_cancelled());
+        let unhooked = agent().check_tool_call(tool_use).await.unwrap_err();
+        assert!(
+            unhooked.to_string().contains("refusing to run it ungated"),
+            "{unhooked}"
+        );
     }
 
     #[test]

@@ -179,5 +179,5 @@ pub use local_agent::LocalAgent;
 pub use result::AgentResult;
 pub use snapshot::{SnapshotField, SnapshotPreset, TakeSnapshotOptions};
 pub use stream::AgentStream;
-pub use tool_agent::{RefusedCall, ToolAgent};
+pub use tool_agent::{RefusedCall, ToolAgent, ToolCallCheck};
 pub use tool_caller::{DirectToolCallOptions, ToolHandle};
