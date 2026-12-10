@@ -30,7 +30,7 @@ use futures::StreamExt;
 use reqwest::header::{HeaderMap, HeaderName, HeaderValue};
 
 use super::model::BoxStream;
-use crate::error::BoxError;
+use crate::error::{BoxError, is_connection_refused};
 use crate::retry::{Sleeper, TokioSleeper};
 use crate::types::JsonValue;
 
@@ -158,6 +158,23 @@ impl HttpError {
             message: "Connection error.".to_owned(),
             body: None,
             source: Some(source.into()),
+        }
+    }
+
+    /// A connection failure to a specific `url`, including the sanitized URL in the display message.
+    pub(crate) fn connection_for_url(url: &str, source: impl Into<BoxError>) -> Self {
+        let source = source.into();
+        let display_url = sanitize_url(url);
+        let message = if is_connection_refused(source.as_ref()) {
+            format!("Connection error ({display_url}): connection refused.")
+        } else {
+            format!("Connection error ({display_url}).")
+        };
+        Self {
+            kind: HttpErrorKind::Connection,
+            message,
+            body: None,
+            source: Some(source),
         }
     }
 
@@ -397,7 +414,10 @@ impl HttpTransport {
                     ));
                 }
                 Ok(Err(error)) if error.is_timeout() => HttpError::timeout(),
-                Ok(Err(error)) => HttpError::connection(error),
+                Ok(Err(error)) if is_connection_refused(&error) => {
+                    return Err(HttpError::connection_for_url(&url, error));
+                }
+                Ok(Err(error)) => HttpError::connection_for_url(&url, error),
                 Err(_elapsed) => HttpError::timeout(),
             };
             if retries_remaining == 0 {
@@ -409,6 +429,19 @@ impl HttpTransport {
             retries_remaining -= 1;
         }
     }
+}
+
+/// Strips userinfo, query parameters, and fragments from a URL before including it in an error
+/// message so credentials never leak into display output.
+fn sanitize_url(url: &str) -> String {
+    let Ok(mut parsed) = reqwest::Url::parse(url) else {
+        return url.to_owned();
+    };
+    let _ = parsed.set_username("");
+    let _ = parsed.set_password(None);
+    parsed.set_query(None);
+    parsed.set_fragment(None);
+    parsed.to_string()
 }
 
 /// Checks that `base_url` is an absolute `http` or `https` URL, so a typo fails at construction

@@ -174,7 +174,10 @@ async fn retries_a_dropped_connection_and_reports_a_connection_error() {
 
     assert_eq!(server.requests().len(), 3);
     assert_eq!(error.kind(), HttpErrorKind::Connection);
-    assert_eq!(error.to_string(), "Connection error.");
+    assert_eq!(
+        error.to_string(),
+        format!("Connection error ({}/v1/messages).", server.url())
+    );
     assert!(error.is_network());
     assert_eq!(sleeper.delays().len(), 2);
 }
@@ -400,4 +403,53 @@ fn obeys_a_long_retry_after_unclamped() {
     let mut headers = HeaderMap::new();
     headers.insert("retry-after", HeaderValue::from_static("86400"));
     assert_eq!(retry_delay(Some(&headers), 2, 2, &|| 0.0), Duration::from_secs(86_400));
+}
+
+#[tokio::test]
+async fn fails_fast_on_connection_refused_and_includes_url_in_display() {
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let addr = listener.local_addr().unwrap();
+    drop(listener);
+
+    let sleeper = Arc::new(RecordingSleeper::default());
+    let base_url = format!("http://{addr}/v1");
+    let client = HttpTransport::new(HttpTransportConfig {
+        base_url: base_url.clone(),
+        default_headers: HeaderMap::new(),
+        max_retries: DEFAULT_MAX_RETRIES,
+        timeout: Duration::from_secs(5),
+        error_payload: ErrorPayload::ErrorField,
+    })
+    .unwrap()
+    .with_sleeper(sleeper.clone())
+    .with_random(Arc::new(|| 0.0));
+
+    let error = client
+        .post("/chat/completions", &json!({"model": "m"}), &HeaderMap::new())
+        .await
+        .unwrap_err();
+
+    assert_eq!(error.kind(), HttpErrorKind::Connection);
+    assert!(error.is_network());
+    assert!(
+        is_connection_refused(&error),
+        "expected ConnectionRefused in source chain: {error:?}"
+    );
+    assert!(sleeper.delays().is_empty(), "expected no retries on connection refused");
+    assert_eq!(
+        error.to_string(),
+        format!("Connection error ({base_url}/chat/completions): connection refused.")
+    );
+}
+
+#[test]
+fn sanitizes_credentials_and_query_from_connection_error_url() {
+    let error = HttpError::connection_for_url(
+        "https://user:secret@example.com:8443/v1/chat?api_key=sk-123#frag",
+        "dropped",
+    );
+    assert_eq!(
+        error.to_string(),
+        "Connection error (https://example.com:8443/v1/chat)."
+    );
 }
