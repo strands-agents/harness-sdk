@@ -1,19 +1,30 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { Agent } from '../agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
-import { TextBlock, ToolResultBlock, ToolUseBlock } from '../../types/messages.js'
+import { Message, TextBlock, ToolResultBlock, ToolUseBlock } from '../../types/messages.js'
 import {
   AfterToolCallEvent,
+  BeforeInvocationEvent,
   BeforeToolCallEvent,
   BeforeToolsEvent,
   InterruptEvent,
-  MessageAddedEvent,
 } from '../../hooks/events.js'
 import { FunctionTool } from '../../tools/function-tool.js'
 import { InterruptResponseContent } from '../../types/interrupt.js'
-import type { InterruptState, PendingToolExecution } from '../../interrupt.js'
+import type { InterruptState, InterruptStateData, PendingToolExecution } from '../../interrupt.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+import { MockSnapshotStorage } from '../../__fixtures__/mock-storage-provider.js'
+import { SessionManager } from '../../session/session-manager.js'
+import { SNAPSHOT_SCHEMA_VERSION } from '../../types/snapshot.js'
+import type { Snapshot } from '../../types/snapshot.js'
+import type { JSONValue } from '../../types/json.js'
+import type { Tool } from '../../tools/tool.js'
+
+// A regressed #6903 test would otherwise leak Object.prototype.response into every later test.
+afterEach(() => {
+  delete (Object.prototype as { response?: unknown }).response
+})
 
 /** Access the agent's internal interrupt state for test assertions. */
 function getPendingToolExecution(agent: Agent): PendingToolExecution | undefined {
@@ -45,6 +56,29 @@ describe('Agent interrupt system', () => {
         stopReason: 'interrupt',
         interrupts: [{ name: 'confirm', reason: 'Please confirm' }],
       })
+    })
+
+    // guards against a built-in property name being accepted as an interrupt id on resume (#6903)
+    it('rejects a resume response for a built-in property name and still pauses on later interrupts', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'toolUseBlock', name: 'confirmTool', toolUseId: 'tool-2', input: {} })
+      const tool = new FunctionTool({
+        name: 'confirmTool',
+        description: 'Needs confirmation',
+        inputSchema: { type: 'object', properties: {} },
+        callback: (_input, context) => context.interrupt({ name: 'confirm' }),
+      })
+      const agent = new Agent({ model, tools: [tool], printer: false })
+      expect((await agent.invoke('Go')).stopReason).toBe('interrupt')
+
+      await expect(
+        agent.invoke([new InterruptResponseContent({ interruptId: '__proto__', response: 'approved' })])
+      ).rejects.toThrow('interrupt_id=<__proto__> | no interrupt found')
+      expect(Object.prototype).not.toHaveProperty('response')
+
+      const other = new Agent({ model, tools: [tool], printer: false })
+      expect((await other.invoke('Go')).stopReason).toBe('interrupt')
     })
   })
 
@@ -198,6 +232,38 @@ describe('Agent interrupt system', () => {
       expect(executionLog).toEqual(['A', 'B', 'C'])
       expect(model.callCount).toBe(2)
     })
+
+    // guards against a completed result under a built-in toolUseId being lost from the pending execution (#6903)
+    it('keeps a completed tool result whose toolUseId is a built-in property name', async () => {
+      const model = new MockMessageModel()
+        .addTurn([
+          { type: 'toolUseBlock', name: 'toolA', toolUseId: '__proto__', input: {} },
+          { type: 'toolUseBlock', name: 'toolB', toolUseId: 'tool-b', input: {} },
+        ])
+        .addTurn({ type: 'textBlock', text: 'All done' })
+      const executionLog: string[] = []
+      const toolA = createMockTool('toolA', () => {
+        executionLog.push('A')
+        return 'A result'
+      })
+      const toolB = createMockTool('toolB', () => {
+        executionLog.push('B')
+        return 'B result'
+      })
+      const agent = new Agent({ model, tools: [toolA, toolB], toolExecutor: 'sequential', printer: false })
+      agent.addHook(BeforeToolCallEvent, (event) => {
+        if (event.toolUse.name === 'toolB') event.interrupt({ name: 'approve_b' })
+      })
+
+      const interruptResult = await agent.invoke('Run all')
+      expect(Object.keys(getPendingToolExecution(agent)!.completedToolResults)).toEqual(['__proto__'])
+
+      const finalResult = await agent.invoke([
+        new InterruptResponseContent({ interruptId: interruptResult.interrupts![0]!.id, response: 'approved' }),
+      ])
+      expect(finalResult.stopReason).toBe('endTurn')
+      expect(executionLog).toEqual(['A', 'B'])
+    })
   })
 
   describe('interrupt from BeforeToolsEvent hook', () => {
@@ -297,6 +363,61 @@ describe('Agent interrupt system', () => {
       const toolResult = toolResultMessage?.content.find((b) => b.type === 'toolResultBlock') as
         ToolResultBlock | undefined
       expect(toolResult?.content[0]).toMatchObject({ type: 'textBlock', text: 'Transfer approved' })
+    })
+
+    it('does not append hook messages when resuming an interrupted tool', async () => {
+      const model = new MockMessageModel()
+        .addTurn({
+          type: 'toolUseBlock',
+          name: 'confirmTool',
+          toolUseId: 'tool-1',
+          input: {},
+        })
+        .addTurn({ type: 'textBlock', text: 'finished' })
+      const tool = createMockTool('confirmTool', (context) => {
+        const response = context.interrupt<string>({ name: 'confirm', reason: 'Continue?' })
+        return `confirmed:${response}`
+      })
+      const agent = new Agent({ model, tools: [tool], printer: false })
+      const contextMessage = new Message({ role: 'user', content: [new TextBlock('context')] })
+      agent.addHook(BeforeInvocationEvent, (event) => {
+        event.messages.push(contextMessage)
+      })
+
+      const interruptResult = await agent.invoke('start')
+      const result = await agent.invoke([
+        new InterruptResponseContent({
+          interruptId: interruptResult.interrupts![0]!.id,
+          response: 'yes',
+        }),
+      ])
+
+      expect(result.stopReason).toBe('endTurn')
+      expect(agent.messages).toEqual([
+        new Message({ role: 'user', content: [new TextBlock('start')], trackingId: anyTrackingId }),
+        contextMessage,
+        new Message({
+          role: 'assistant',
+          content: [new ToolUseBlock({ name: 'confirmTool', toolUseId: 'tool-1', input: {} })],
+          trackingId: anyTrackingId,
+        }),
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({
+              toolUseId: 'tool-1',
+              status: 'success',
+              content: [new TextBlock('confirmed:yes')],
+            }),
+          ],
+          trackingId: anyTrackingId,
+        }),
+        new Message({
+          role: 'assistant',
+          content: [new TextBlock('finished')],
+          trackingId: anyTrackingId,
+        }),
+      ])
     })
 
     it('skips already-completed tools when resuming from partial execution', async () => {
@@ -1139,38 +1260,195 @@ describe('Agent interrupt system', () => {
   })
 
   describe('stream break at InterruptEvent', () => {
-    it('does not replay a stored tool cycle when the stream is broken at InterruptEvent', async () => {
-      const model = new MockMessageModel()
+    /** HITL streaming consumer: stops consuming once the interrupt surfaces and returns its id. */
+    async function streamUntilInterrupt(agent: Agent, prompt: string): Promise<string> {
+      for await (const event of agent.stream(prompt)) {
+        if (event instanceof InterruptEvent) return event.interrupt.id
+      }
+      throw new Error('stream ended without an InterruptEvent')
+    }
+
+    function createModel(): MockMessageModel {
+      return new MockMessageModel()
         .addTurn({ type: 'toolUseBlock', name: 'deleteFiles', toolUseId: 'tool-1', input: {} })
         .addTurn({ type: 'textBlock', text: 'Done' })
-        .addTurn({ type: 'textBlock', text: 'Second' })
+    }
 
-      let raised = false
-      let toolRuns = 0
+    it('rejects a new prompt instead of replaying the stored tool cycle', async () => {
+      const model = createModel()
+      const toolRuns: string[] = []
       const tool = createMockTool('deleteFiles', (context) => {
-        if (!raised) {
-          raised = true
-          context.interrupt({ name: 'confirm', reason: 'Delete?' })
-        }
-        toolRuns += 1
+        toolRuns.push(context.interrupt<string>({ name: 'confirm', reason: 'Delete?' }))
         return 'deleted'
       })
-
       const agent = new Agent({ model, tools: [tool], printer: false })
+      await streamUntilInterrupt(agent, 'Delete old files')
 
-      // HITL streaming consumer: stop consuming once the interrupt surfaces.
-      for await (const event of agent.stream('Delete old files')) {
-        if (event instanceof InterruptEvent) break
+      await expect(agent.invoke('anything new')).rejects.toThrow(
+        new TypeError('Agent is in an interrupted state. Resume by invoking with interruptResponse content blocks.')
+      )
+      expect(toolRuns).toEqual([])
+      expect(model.callCount).toBe(1)
+    })
+
+    it('runs a tool-approved call once when resumed', async () => {
+      const model = createModel()
+      const toolRuns: string[] = []
+      const tool = createMockTool('deleteFiles', (context) => {
+        toolRuns.push(context.interrupt<string>({ name: 'confirm', reason: 'Delete?' }))
+        return 'deleted'
+      })
+      const agent = new Agent({ model, tools: [tool], printer: false })
+      const interruptId = await streamUntilInterrupt(agent, 'Delete old files')
+
+      const result = await agent.invoke([new InterruptResponseContent({ interruptId, response: 'yes' })])
+
+      expect(result.stopReason).toBe('endTurn')
+      expect(toolRuns).toEqual(['yes'])
+      expect(model.callCount).toBe(2)
+    })
+
+    it('runs a hook-approved call once when resumed', async () => {
+      const model = createModel()
+      const toolRuns: string[] = []
+      const tool = createMockTool('deleteFiles', (context) => {
+        toolRuns.push(context.toolUse.toolUseId)
+        return 'deleted'
+      })
+      const agent = new Agent({ model, tools: [tool], printer: false })
+      agent.addHook(BeforeToolCallEvent, (event) => {
+        if (event.interrupt<string>({ name: 'approve_delete', reason: 'Delete?' }) !== 'yes') {
+          event.cancel = 'not approved'
+        }
+      })
+      const interruptId = await streamUntilInterrupt(agent, 'Delete old files')
+
+      const result = await agent.invoke([new InterruptResponseContent({ interruptId, response: 'yes' })])
+
+      expect(result.stopReason).toBe('endTurn')
+      expect(toolRuns).toEqual(['tool-1'])
+      expect(model.callCount).toBe(2)
+    })
+  })
+
+  describe('restored interrupt state', () => {
+    async function createAgentFromSession(
+      interrupts: InterruptStateData,
+      model: MockMessageModel,
+      tool: Tool
+    ): Promise<Agent> {
+      const storage = new MockSnapshotStorage()
+      await storage.saveSnapshot({
+        location: { sessionId: 'restored-session', scope: 'agent', scopeId: 'agent-1' },
+        snapshotId: 'latest',
+        isLatest: true,
+        snapshot: {
+          scope: 'agent',
+          schemaVersion: SNAPSHOT_SCHEMA_VERSION,
+          createdAt: new Date().toISOString(),
+          data: { messages: [], interrupts: interrupts as unknown as JSONValue },
+          appData: {},
+        },
+      })
+      const sessionManager = new SessionManager({ sessionId: 'restored-session', storage: { snapshot: storage } })
+      return new Agent({ id: 'agent-1', model, tools: [tool], sessionManager, printer: false })
+    }
+
+    /** Interrupts an approval-gated tool call, then loads a JSON round-trip of the session snapshot into a fresh agent. */
+    async function interruptAndRestore(): Promise<{
+      restoredAgent: Agent
+      resumeModel: MockMessageModel
+      interruptId: string
+      toolInvocations: string[]
+    }> {
+      const toolInvocations: string[] = []
+      const tool = createMockTool('deleteTool', (context) => {
+        toolInvocations.push(context.toolUse.toolUseId)
+        return 'deleted'
+      })
+      const approvalGate = (event: BeforeToolCallEvent): void => {
+        const approval = event.interrupt<string>({ name: 'approve_delete', reason: 'Confirm delete?' })
+        if (approval !== 'yes') {
+          event.cancel = 'not approved'
+        }
       }
 
-      // Kill switch to prevent infinite replay if the bug regresses.
-      agent.addHook(MessageAddedEvent, () => {
-        if (agent.messages.length > 30) agent.cancel()
-      })
+      const interruptModel = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'deleteTool', toolUseId: 'tool-1', input: { key: 'X' } })
+        .addTurn({ type: 'textBlock', text: 'Unused' })
+      const interruptedAgent = new Agent({ model: interruptModel, tools: [tool], printer: false })
+      interruptedAgent.addHook(BeforeToolCallEvent, approvalGate)
+      const interruptResult = await interruptedAgent.invoke('Delete X')
+      expect(interruptResult.stopReason).toBe('interrupt')
 
-      const result = await agent.invoke('anything new')
-      expect(toolRuns).toBe(1)
+      const snapshot = JSON.parse(JSON.stringify(interruptedAgent.takeSnapshot({ preset: 'session' }))) as Snapshot
+      const resumeModel = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'Deleted' })
+        .addTurn({ type: 'textBlock', text: 'Unused' })
+      const restoredAgent = new Agent({ model: resumeModel, tools: [tool], printer: false })
+      restoredAgent.addHook(BeforeToolCallEvent, approvalGate)
+      restoredAgent.loadSnapshot(snapshot)
+
+      return { restoredAgent, resumeModel, interruptId: interruptResult.interrupts![0]!.id, toolInvocations }
+    }
+
+    it('ignores a restored pending tool execution when the interrupt state is not activated', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'Hello back' })
+        .addTurn({ type: 'textBlock', text: 'Unused' })
+      const toolInvocations: string[] = []
+      const tool = createMockTool('recordTool', (context) => {
+        toolInvocations.push(context.toolUse.toolUseId)
+        return 'recorded'
+      })
+      const agent = await createAgentFromSession(
+        {
+          interrupts: {},
+          activated: false,
+          pendingToolExecution: {
+            assistantMessageData: {
+              role: 'assistant',
+              content: [{ toolUse: { name: 'recordTool', toolUseId: 'tool-1', input: {} } }],
+            },
+            completedToolResults: {},
+          },
+        },
+        model,
+        tool
+      )
+
+      const result = await agent.invoke('Hello')
+
       expect(result.stopReason).toBe('endTurn')
+      expect(model.callCount).toBe(1)
+      expect(toolInvocations).toEqual([])
+    })
+
+    it('resumes a pending tool execution restored from a snapshot after an interrupt response', async () => {
+      const { restoredAgent, resumeModel, interruptId, toolInvocations } = await interruptAndRestore()
+
+      const result = await restoredAgent.invoke([new InterruptResponseContent({ interruptId, response: 'yes' })])
+
+      expect(result.stopReason).toBe('endTurn')
+      expect(toolInvocations).toEqual(['tool-1'])
+      expect(resumeModel.callCount).toBe(1)
+      expect(restoredAgent.messages[2]!.content).toMatchObject([
+        {
+          type: 'toolResultBlock',
+          toolUseId: 'tool-1',
+          status: 'success',
+          content: [{ type: 'textBlock', text: 'deleted' }],
+        },
+      ])
+    })
+
+    it('throws TypeError when a restored activated interrupt state receives a new prompt', async () => {
+      const { restoredAgent, resumeModel, toolInvocations } = await interruptAndRestore()
+
+      await expect(restoredAgent.invoke('Something else')).rejects.toThrow(TypeError)
+      await expect(restoredAgent.invoke('Something else')).rejects.toThrow('Agent is in an interrupted state')
+      expect(toolInvocations).toEqual([])
+      expect(resumeModel.callCount).toBe(0)
     })
   })
 })

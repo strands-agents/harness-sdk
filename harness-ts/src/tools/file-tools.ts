@@ -6,34 +6,53 @@
  * candidates to port into the core SDK later; keep them minimal and SDK-idiomatic.
  */
 
+import { posix, win32 } from 'node:path'
+
 import { DocumentBlock, ImageBlock, tool } from '@strands-agents/sdk'
 import type { DocumentFormat, ImageFormat, ToolContext } from '@strands-agents/sdk'
 import { z } from 'zod'
 
 const READ_DEFAULT_LIMIT = 2000
 
-// Media formats the read tool returns as viewable content, keyed by file extension. Detection is
-// by extension because the sandbox seam exposes no MIME metadata. Text-representable document
-// formats (csv, html, txt, md) stay on the numbered-lines path, which supports citing and paging.
-// Video is omitted: the Python SDK's tool results do not accept video content, and the two
-// libraries keep behavior parity.
-const IMAGE_FORMATS: Record<string, ImageFormat> = { png: 'png', jpg: 'jpeg', jpeg: 'jpeg', gif: 'gif', webp: 'webp' }
+// Media formats the read tool returns as viewable content, selected by file extension because the
+// sandbox seam exposes no MIME metadata. Text-representable document formats (csv, html, txt, md)
+// stay on the numbered-lines path, which supports citing and paging. Video is omitted: the Python
+// SDK's tool results do not accept video content, and the two libraries keep behavior parity.
+const IMAGE_EXTENSIONS: readonly string[] = ['png', 'jpg', 'jpeg', 'gif', 'webp']
 const DOCUMENT_FORMATS: readonly string[] = ['pdf', 'doc', 'docx', 'xls', 'xlsx']
 
+// For images the extension only selects the media path; the signature decides the format. A non-image or
+// mislabeled file sent as a success image block poisons history (every later request fails on it).
+const IMAGE_SIGNATURES: readonly [Uint8Array, ImageFormat][] = [
+  [new Uint8Array([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]), 'png'],
+  [new Uint8Array([0xff, 0xd8, 0xff]), 'jpeg'],
+  [new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x37, 0x61]), 'gif'], // GIF87a
+  [new Uint8Array([0x47, 0x49, 0x46, 0x38, 0x39, 0x61]), 'gif'], // GIF89a
+]
+
 function validatePath(path: string): void {
-  if (!path.startsWith('/')) {
-    throw new Error(`The path ${path} is not absolute; it should start with '/'.`)
+  // The path belongs to the sandbox, not the host, so accept either platform's notion of absolute. The two
+  // libraries disagree only on backslash-rooted-without-drive (`\foo`: Node yes, Python 3.13 no); that
+  // divergence is intentional and stdlib-driven, so do not hand-roll the check to make the SDKs agree.
+  if (!posix.isAbsolute(path) && !win32.isAbsolute(path)) {
+    throw new Error(
+      `The path ${path} is not absolute; it should start with '/' (or a drive letter or UNC share on Windows).`
+    )
   }
   if (path.split(/[/\\]/).includes('..')) {
     throw new Error('Invalid path: path traversal is not allowed.')
   }
 }
 
-function numberLines(content: string, start: number): string {
-  return content
-    .split('\n')
-    .map((line, i) => `${String(i + start).padStart(6)}\t${line}`)
-    .join('\n')
+function splitLines(content: string): string[] {
+  // A trailing newline terminates the last line; it does not start another one (`cat -n` semantics).
+  const lines = content.split('\n')
+  if (lines[lines.length - 1] === '') lines.pop()
+  return lines
+}
+
+function numberLines(lines: string[], start: number): string {
+  return lines.map((line, i) => `${String(i + start).padStart(6)}\t${line}`).join('\n')
 }
 
 function extension(path: string): string {
@@ -54,6 +73,18 @@ function documentName(path: string): string {
     .replace(/\s+/g, ' ')
     .trim()
   return sanitized || 'document'
+}
+
+function startsWith(data: Uint8Array, prefix: Uint8Array, offset = 0): boolean {
+  return data.length >= offset + prefix.length && prefix.every((byte, i) => data[offset + i] === byte)
+}
+
+const RIFF = new Uint8Array([0x52, 0x49, 0x46, 0x46])
+const WEBP = new Uint8Array([0x57, 0x45, 0x42, 0x50])
+
+function sniffImageFormat(data: Uint8Array): ImageFormat | undefined {
+  if (startsWith(data, RIFF) && startsWith(data, WEBP, 8)) return 'webp'
+  return IMAGE_SIGNATURES.find(([signature]) => startsWith(data, signature))?.[1]
 }
 
 function mediaPlaceholder(path: string, kind: string, mediaFormat: string, size: number): string {
@@ -84,9 +115,15 @@ function readCallback(media: boolean): (input: ReadInput, context?: ToolContext)
     validatePath(input.path)
     const ext = extension(input.path)
 
-    const imageFormat = IMAGE_FORMATS[ext]
-    if (imageFormat) {
+    if (IMAGE_EXTENSIONS.includes(ext)) {
       const bytes = await context.agent.sandbox.readFile(input.path)
+      const imageFormat = sniffImageFormat(bytes)
+      if (!imageFormat) {
+        throw new Error(
+          `${input.path} has a .${ext} extension but its ${bytes.length} bytes are not a png, jpeg, gif, or webp ` +
+            'image. Identify it with `file`; if it is text, read it with `cat`.'
+        )
+      }
       if (!media) {
         return mediaPlaceholder(input.path, 'Image', imageFormat, bytes.length)
       }
@@ -103,7 +140,10 @@ function readCallback(media: boolean): (input: ReadInput, context?: ToolContext)
 
     const content = await context.agent.sandbox.readText(input.path)
 
-    const lines = content.split('\n')
+    const lines = splitLines(content)
+    if (lines.length === 0) {
+      return `[File ${input.path} is empty.]`
+    }
     const start = Math.max(0, input.offset ? input.offset - 1 : 0)
     const count = input.limit ?? READ_DEFAULT_LIMIT
     const window = lines.slice(start, start + count)
@@ -111,7 +151,7 @@ function readCallback(media: boolean): (input: ReadInput, context?: ToolContext)
       return `[File has ${lines.length} lines; offset ${input.offset} is past the end.]`
     }
 
-    let numbered = numberLines(window.join('\n'), start + 1)
+    let numbered = numberLines(window, start + 1)
     if (start > 0 || start + count < lines.length) {
       const shownEnd = start + window.length
       numbered += `\n[Showing lines ${start + 1}-${shownEnd} of ${lines.length}. Use offset/limit to read more.]`
@@ -158,8 +198,7 @@ export const write = tool({
     if (!context) throw new Error('Tool context is required for write.')
     validatePath(input.path)
     await context.agent.sandbox.writeText(input.path, input.content)
-    const lineCount = input.content === '' ? 0 : input.content.split('\n').length
-    return `Wrote ${lineCount} lines to ${input.path}.`
+    return `Wrote ${splitLines(input.content).length} lines to ${input.path}.`
   },
 })
 
@@ -175,6 +214,9 @@ export const edit = tool({
     if (!context) throw new Error('Tool context is required for edit.')
     validatePath(input.path)
     const sandbox = context.agent.sandbox
+    if (input.old_str === '') {
+      throw new Error('old_str must not be empty.')
+    }
     const content = await sandbox.readText(input.path)
 
     const occurrences = content.split(input.old_str).length - 1
@@ -185,7 +227,11 @@ export const edit = tool({
       throw new Error(`old_str appears ${occurrences} times in ${input.path}; make it unique.`)
     }
 
-    await sandbox.writeText(input.path, content.replace(input.old_str, input.new_str))
+    // Function replacer so `$$`, `$&`, `$``, and `$'` in new_str are inserted literally.
+    await sandbox.writeText(
+      input.path,
+      content.replace(input.old_str, () => input.new_str)
+    )
     return `Edited ${input.path}.`
   },
 })

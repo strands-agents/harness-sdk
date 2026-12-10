@@ -31,11 +31,11 @@
   --nav-toggle-bg: var(--strands-grey-200);
   --nav-toggle-fg: var(--strands-black);
   --terminal-bg: #f4f4f4;
+  --terminal-color-scheme: light;
   --terminal-header-bg: #e5e5e5;
   --terminal-fg: #28292a;
   --terminal-lineno: #666363; /* 5.41:1 on the light terminal bg */
-  --code-string: #007a3d; /* darker green for a11y contrast on light bg */
-  --code-keyword: #b3009e; /* darker pink for a11y contrast on light bg */
+  --terminal-success: #007a3d; /* darker green for a11y contrast on light bg */
   --divider: rgba(0, 0, 0, 0.15);
 
   /* --__sl-font is the internal var Starlight derives from --sl-font; pin both
@@ -83,6 +83,9 @@
   --card-accent-yellow: #946e00; /* amber, 4.68:1 on white (mobile cards shrink to 15px → need 4.5) */
   --card-accent-orange: #b35900; /* darker orange, 4.82:1 on white — /harness */
   --card-accent-teal: #0f766e; /* darker teal, 5.47:1 on white — /harness */
+  --card-accent-purple: #7c3aed; /* violet, 5.7:1 on white — /box */
+  --card-accent-red: #c62832; /* darker red, 5.6:1 on white — /decider */
+  --card-accent-cyan: #0e7490; /* darker cyan, 5.36:1 on white — /stash */
 
   /* CTA link text on white surfaces: darker green clears AA (5.45:1). */
   --cta-green: #007a3d;
@@ -106,8 +109,10 @@
   /* Starlight header tweaks: the strands nav is 84px tall. It breaks out
      of the header container horizontally and cancels the vertical padding
      itself, so --sl-nav-pad-x/y keep their Starlight defaults (the docs
-     footer and other components derive their padding from them). */
-  --sl-nav-height: 84px;
+     footer and other components derive their padding from them).
+     --sl-nav-height is where the header ends, so it includes the visible part
+     of the announcement banner above it (set by overrides/PageFrame.astro). */
+  --sl-nav-height: calc(84px + var(--announcement-offset, 0px));
 }
 
 :root[data-theme='dark'] {
@@ -121,11 +126,11 @@
   --nav-toggle-bg: #ffffff;
   --nav-toggle-fg: #000000;
   --terminal-bg: #28292a;
+  --terminal-color-scheme: dark;
   --terminal-header-bg: #3d3c3c;
   --terminal-fg: #d9d9d9;
   --terminal-lineno: var(--strands-grey-600); /* 4.97:1 on dark terminal bg */
-  --code-string: #00cc60;
-  --code-keyword: #ff70eb;
+  --terminal-success: #00cc60;
   --divider: rgba(255, 255, 255, 0.2);
 
   /* Starlight color tokens (dark). hairline-shade matches --sl-color-hairline
@@ -149,6 +154,13 @@
   --sl-color-text-accent: var(--strands-green);
   --sl-color-text-invert: var(--sl-color-accent-low);
   --sl-color-backdrop-overlay: hsla(223, 13%, 10%, 0.66);
+  /* Inline code chip. Starlight's default (gray-5, #3d3c3c) is 1.91:1 against
+     the black page, so code-dense pages read as rows of grey boxes, and it
+     drops the grey body text to 5.42:1. A faint white tint (#1a1a1a on black,
+     1.20:1, about what GitHub and react.dev use) keeps the text at 8.63:1 and
+     stays faint on raised surfaces too. Light mode's gray-6 chip is already
+     1.10:1 against white. */
+  --sl-color-bg-inline-code: rgba(255, 255, 255, 0.1);
 
   /* Dark-mode values for the light remaps above. */
   --accent-green: var(--strands-green);
@@ -162,6 +174,9 @@
   --card-accent-yellow: var(--strands-yellow); /* #f6bc00 — 12.11:1 on black */
   --card-accent-orange: #ff8a3d; /* warm orange, 8.98:1 on black — /harness */
   --card-accent-teal: #2dd4bf; /* bright teal, 11.3:1 on black — /harness */
+  --card-accent-purple: #a78bfa; /* light violet, 7.72:1 on black — /box */
+  --card-accent-red: var(--strands-red); /* #f7414c — 5.82:1 on black — /decider */
+  --card-accent-cyan: #22d3ee; /* bright cyan, 11.62:1 on black — /stash */
 
   /* CTA link text on black: bright brand green (6.36:1). */
   --cta-green: var(--strands-green);
@@ -214,7 +229,7 @@ site-search button[data-close-modal] {
    docs content column's horizontal padding for more breathing room. */
 @media (max-width: 50rem) {
   :root {
-    --sl-nav-height: 3.75rem;
+    --sl-nav-height: calc(3.75rem + var(--announcement-offset, 0px));
     --sl-content-pad-x: 1.5rem;
   }
 }

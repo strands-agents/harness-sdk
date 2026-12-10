@@ -704,6 +704,38 @@ async def test_agent_stop_hook(agent, agenerator, cleanup_fails):
 
 
 @pytest.mark.asyncio
+async def test_agent_stop_cancelled(agent):
+    # guards against stop() swallowing its cancellation or skipping the model stop (#6980)
+    hooks = MockHookProvider([BidiAgentStopEvent])
+    agent.hooks.add_hook(hooks)
+    event = asyncio.Event()
+    unwinding = asyncio.Event()
+
+    async def receive():
+        try:
+            await event.wait()
+        except asyncio.CancelledError:
+            unwinding.set()
+            await event.wait()  # still unwinding when stop() is cancelled
+        yield
+
+    agent.model.receive = receive
+
+    await agent.start()
+    stop_task = asyncio.create_task(agent.stop())
+    await unwinding.wait()
+    stop_task.cancel()
+
+    with pytest.raises(asyncio.CancelledError):
+        await stop_task
+
+    agent.model.stop.assert_awaited_once()
+    tru_events = hooks.events_received
+    exp_events = [BidiAgentStopEvent(agent=agent)]
+    assert tru_events == exp_events
+
+
+@pytest.mark.asyncio
 async def test_bidi_agent_loop_receive_restart_connection(loop, agent, agenerator):
     timeout_error = ConnectionTimeoutError("test timeout", test_restart_config=1)
     close_event = BidiConnectionStopEvent(connection_id="test", reason="user_request")
@@ -757,7 +789,7 @@ async def test_reactive_restart_failure_yields_event_before_raising(loop, agent,
 
 
 @pytest.mark.asyncio
-async def test_bidi_agent_loop_auto_reconnect_default_on(loop, agent, agenerator):
+async def test_bidi_agent_loop_auto_restart_default_on(loop, agent, agenerator):
     """Auto restart is the default: a timeout triggers restart without any opt-in."""
     # An empty connection config uses the default restart behavior.
     agent.model.get_connection_config.return_value = {}
@@ -777,9 +809,9 @@ async def test_bidi_agent_loop_auto_reconnect_default_on(loop, agent, agenerator
 
 
 @pytest.mark.asyncio
-async def test_bidi_agent_loop_auto_reconnect_opt_out_surfaces_timeout(loop, agent, agenerator):
-    """A provider opting out with auto_reconnect=False surfaces the timeout instead of restarting."""
-    agent.model.get_connection_config.return_value = {"auto_reconnect": False}
+async def test_bidi_agent_loop_auto_restart_opt_out_surfaces_timeout(loop, agent, agenerator):
+    """A provider opting out with auto_restart=False surfaces the timeout instead of restarting."""
+    agent.model.get_connection_config.return_value = {"auto_restart": False}
     timeout_error = ConnectionTimeoutError("test timeout")
     agent.model.receive = unittest.mock.Mock(side_effect=[timeout_error, agenerator([])])
 
@@ -887,9 +919,9 @@ async def test_bidi_agent_loop_no_timer_without_declared_limit(loop, agent, agen
 
 
 @pytest.mark.asyncio
-async def test_bidi_agent_loop_no_timer_when_auto_reconnect_disabled(loop, agent, agenerator):
-    """auto_reconnect=False is the only opt-out: no proactive timer arms."""
-    agent.model.get_connection_config.return_value = {"restart_after_s": 420, "auto_reconnect": False}
+async def test_bidi_agent_loop_no_timer_when_auto_restart_disabled(loop, agent, agenerator):
+    """auto_restart=False is the only opt-out: no proactive timer arms."""
+    agent.model.get_connection_config.return_value = {"restart_after_s": 420, "auto_restart": False}
     agent.model.receive = unittest.mock.Mock(return_value=agenerator([]))
 
     await loop.start()
@@ -1013,7 +1045,6 @@ async def test_restart_fences_superseded_reader_stream_close_error():
 async def test_stale_reader_event_does_not_corrupt_state_across_restart():
     """Usage is recorded before enqueueing and must not be counted again after a restart."""
     model = _StreamModel()
-    model.usage_is_cumulative = True  # like Nova: usage events report a running total
     agent = BidiAgent(model=model, system_prompt="hi")
     loop = agent._loop
 
@@ -1021,10 +1052,10 @@ async def test_stale_reader_event_does_not_corrupt_state_across_restart():
     loop._restart_timer.cancel()
 
     await model.emit(BidiUsageEvent(input_tokens=60, output_tokens=40, total_tokens=100))
-    await model.emit(BidiUsageEvent(input_tokens=90, output_tokens=60, total_tokens=150))
+    await model.emit(BidiUsageEvent(input_tokens=30, output_tokens=20, total_tokens=50))
     for _ in range(30):
         await asyncio.sleep(0)
-    # Both cumulative updates are recorded; put(usage2) is suspended on the full queue.
+    # Both increments are recorded; put(usage2) is suspended on the full queue.
     assert loop._accumulated_total_tokens == 150
 
     swap = asyncio.create_task(loop._restart_connection(None, loop._generation))
@@ -1037,6 +1068,13 @@ async def test_stale_reader_event_does_not_corrupt_state_across_restart():
 
     # Resuming the old reader must not record usage2 onto the new connection a second time.
     assert loop._accumulated_total_tokens == 150
+
+    await model.emit(BidiUsageEvent(input_tokens=5, output_tokens=5, total_tokens=10))
+    for _ in range(30):
+        await asyncio.sleep(0)
+    assert loop._accumulated_input_tokens == 95
+    assert loop._accumulated_output_tokens == 65
+    assert loop._accumulated_total_tokens == 160
 
     await loop.stop()
 
@@ -1731,14 +1769,11 @@ async def test_bidi_agent_loop_proactive_restart_completes_when_restart_suspends
 
 
 @pytest.mark.asyncio
-async def test_bidi_agent_loop_cumulative_usage_not_double_counted(loop, agent, agenerator):
-    """Cumulative providers replace running counts rather than summing successive totals."""
-    from strands.bidi.types import BidiUsageEvent
-
-    agent.model.usage_is_cumulative = True
+async def test_bidi_agent_loop_usage_deltas_accumulate(loop, agent, agenerator):
+    """Each usage event contributes additional tokens to the running totals."""
     events = [
         BidiUsageEvent(input_tokens=100, output_tokens=50, total_tokens=150),
-        BidiUsageEvent(input_tokens=250, output_tokens=120, total_tokens=370),
+        BidiUsageEvent(input_tokens=150, output_tokens=70, total_tokens=220),
     ]
     agent.model.receive = unittest.mock.Mock(return_value=agenerator(events))
 
@@ -1750,7 +1785,6 @@ async def test_bidi_agent_loop_cumulative_usage_not_double_counted(loop, agent, 
         if len(received) >= 2:
             break
 
-    # Latest cumulative total wins (370), not the sum of the two events (520).
     assert loop._accumulated_input_tokens == 250
     assert loop._accumulated_output_tokens == 120
     assert loop._accumulated_total_tokens == 370
