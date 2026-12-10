@@ -6,7 +6,28 @@ import { Message, ToolResultBlock, TextBlock, ToolUseBlock } from '../../types/m
 import { ConcurrentInvocationError, ToolNotFoundError } from '../../errors.js'
 import { ToolStreamEvent } from '../../tools/tool.js'
 import type { ToolContext } from '../../tools/tool.js'
+import { MessageAddedEvent } from '../../hooks/events.js'
 import { anyTrackingId } from '../../__fixtures__/message-helpers.js'
+
+const successResult = (): ToolResultBlock =>
+  new ToolResultBlock({ toolUseId: 'test-id', status: 'success', content: [new TextBlock('done')] })
+
+/** A tool that signals when it starts and finishes only once released, so a test controls the overlap. */
+function createGatedTool(name: string, finish: () => ToolResultBlock = successResult) {
+  let signalStarted!: () => void
+  let release!: () => void
+  const started = new Promise<void>((resolve) => (signalStarted = resolve))
+  const gate = new Promise<void>((resolve) => (release = resolve))
+  const tool = createMockTool(name, () => {
+    // eslint-disable-next-line require-yield
+    return (async function* (): AsyncGenerator<never, ToolResultBlock, never> {
+      signalStarted()
+      await gate
+      return finish()
+    })()
+  })
+  return { tool, started, release }
+}
 
 describe('ToolCaller', () => {
   describe('basic tool calling via .invoke()', () => {
@@ -353,6 +374,135 @@ describe('ToolCaller', () => {
       await stream.next()
       await expect(agent.invoke('Hi')).rejects.toThrow(ConcurrentInvocationError)
       await stream.return(new ToolResultBlock({ toolUseId: 'test-id', status: 'success', content: [] }))
+      await expect(agent.invoke('Hi')).resolves.toMatchObject({ stopReason: 'endTurn' })
+    })
+
+    it('rejects a recorded direct tool call that a tool makes during an invocation', async () => {
+      const calls: { recorded?: unknown; unrecorded?: unknown } = {}
+      const inner = createMockTool('inner', successResult)
+      const outer = createMockTool('outer', () => {
+        // eslint-disable-next-line require-yield
+        return (async function* (): AsyncGenerator<never, ToolResultBlock, never> {
+          calls.recorded = await agent.tool.inner!.invoke().catch((error: unknown) => error)
+          calls.unrecorded = await agent.tool.inner!.invoke({}, { recordDirectToolCall: false })
+          return successResult()
+        })()
+      })
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: 'outer', toolUseId: 'tool-1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'Hello' })
+      const agent = new Agent({ model, tools: [inner, outer], printer: false })
+
+      await agent.invoke('Hi')
+
+      expect(calls.recorded).toStrictEqual(
+        new ConcurrentInvocationError(
+          'Direct tool call cannot be made while the agent is in the middle of an invocation or another recorded direct tool call. ' +
+            'Set recordDirectToolCall: false to allow direct tool calls during agent invocation.'
+        )
+      )
+      expect(calls.unrecorded).toStrictEqual(successResult())
+      // Only the invocation wrote history: prompt, tool use, tool result, answer.
+      expect(agent.messages.map((message) => message.role)).toStrictEqual(['user', 'assistant', 'user', 'assistant'])
+
+      await agent.tool.inner!.invoke()
+      expect(agent.messages).toHaveLength(7)
+    })
+
+    it('runs an unrecorded direct tool call without taking or releasing the reservation', async () => {
+      const recorded = createGatedTool('recorded-tool')
+      const background = createGatedTool('background-tool')
+      const agent = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' }),
+        tools: [recorded.tool, background.tool, createMockTool('unrecorded-tool', successResult)],
+        printer: false,
+      })
+
+      const recordedCall = agent.tool.recorded_tool!.invoke()
+      await recorded.started
+      await expect(agent.tool.unrecorded_tool!.invoke({}, { recordDirectToolCall: false })).resolves.toStrictEqual(
+        successResult()
+      )
+
+      // The recorded call still owns the history after the unrecorded call returned.
+      await expect(agent.invoke('Hi')).rejects.toThrow(ConcurrentInvocationError)
+      expect(agent.messages).toHaveLength(0)
+      recorded.release()
+      await recordedCall
+      expect(agent.messages).toHaveLength(3)
+
+      const backgroundCall = agent.tool.background_tool!.invoke({}, { recordDirectToolCall: false })
+      await background.started
+      await expect(agent.invoke('Hi')).resolves.toMatchObject({ stopReason: 'endTurn' })
+      background.release()
+      await backgroundCall
+      expect(agent.messages).toHaveLength(5)
+    })
+
+    it('keeps the reservation of the first recorded direct tool call when a second one is rejected', async () => {
+      const first = createGatedTool('first-tool')
+      const second = createMockTool('second-tool', successResult)
+      const agent = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' }),
+        tools: [first.tool, second],
+        printer: false,
+      })
+
+      const firstCall = agent.tool.first_tool!.invoke()
+      await first.started
+
+      await expect(agent.tool.second_tool!.invoke()).rejects.toThrow('another recorded direct tool call')
+      await expect(agent.tool.second_tool!.stream().next()).rejects.toThrow(ConcurrentInvocationError)
+      await expect(agent.invoke('Hi')).rejects.toThrow(ConcurrentInvocationError)
+
+      first.release()
+      await firstCall
+      await agent.tool.second_tool!.invoke()
+      const recordedToolNames = agent.messages.flatMap((message) =>
+        message.content.flatMap((block) => (block instanceof ToolUseBlock ? [block.name] : []))
+      )
+      expect(recordedToolNames).toStrictEqual(['first-tool', 'second-tool'])
+      expect(agent.messages).toHaveLength(6)
+    })
+
+    it('releases the reservation when the tool throws or is not found', async () => {
+      const failing = createGatedTool('failing-tool', () => {
+        throw new Error('Boom!')
+      })
+      const agent = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' }),
+        tools: [failing.tool],
+        printer: false,
+      })
+
+      const failingCall = agent.tool.failing_tool!.invoke()
+      await failing.started
+      await expect(agent.invoke('Hi')).rejects.toThrow(ConcurrentInvocationError)
+      failing.release()
+      await expect(failingCall).rejects.toThrow('Boom!')
+      expect(agent.messages).toHaveLength(0)
+      await expect(agent.invoke('Hi')).resolves.toMatchObject({ stopReason: 'endTurn' })
+
+      await expect(agent.tool.missing!.invoke()).rejects.toThrow(ToolNotFoundError)
+      await expect(agent.invoke('Hi')).resolves.toMatchObject({ stopReason: 'endTurn' })
+    })
+
+    it('holds the reservation through the history append and releases it when a hook throws', async () => {
+      const agent = new Agent({
+        model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' }),
+        tools: [createMockTool('calculator', successResult)],
+        printer: false,
+      })
+      let invokeDuringAppend: unknown
+      const removeHook = agent.addHook(MessageAddedEvent, async () => {
+        removeHook()
+        invokeDuringAppend = await agent.invoke('Hi').catch((error: unknown) => error)
+        throw new Error('hook failed')
+      })
+
+      await expect(agent.tool.calculator!.invoke()).rejects.toThrow('hook failed')
+
+      expect(invokeDuringAppend).toBeInstanceOf(ConcurrentInvocationError)
       await expect(agent.invoke('Hi')).resolves.toMatchObject({ stopReason: 'endTurn' })
     })
 
