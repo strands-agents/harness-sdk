@@ -1414,7 +1414,7 @@ export class Agent implements LocalAgent, InvokableAgent {
           // Mirror of _stream()'s guard: responses to an answered or cleared interrupt must not be silently dropped.
           if (!this._interruptState.activated) {
             throw new TypeError(
-              'Agent is not in an interrupted state. The interrupt being answered is no longer active (it was already answered or the interrupt state was cleared). Invoke with a regular prompt to continue.'
+              'Received interrupt responses but agent is not in interrupt state. Ensure the agent instance is preserved between calls, or use session management to persist interrupt state across requests.'
             )
           }
           this._interruptState.resume(interruptResponses)
