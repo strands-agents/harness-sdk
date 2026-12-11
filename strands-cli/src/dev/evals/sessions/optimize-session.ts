@@ -46,7 +46,7 @@ import {
 import { evalsWorkspaceReady } from '../runs/layout-migration.js'
 import { readEvalsExperimentFile, evalsCaseCount, evalsJudgeEvaluatorCount } from '../runs/experiment.js'
 import { EvalsExperiments } from './experiments-session.js'
-import { announce, plural, scoreText, evalsLinkText, type EvalsHost } from '../host.js'
+import { announce, plural, scoreTexts, shownScore, evalsLinkText, type EvalsHost } from '../host.js'
 import { Store, type EvalsTail } from '../jobs.js'
 import {
   readEvalsKnobs,
@@ -103,6 +103,7 @@ export interface EvalsAppliedChange {
   readonly baseline: number
   readonly best: number
   readonly measuredOn: string
+  readonly minimized?: string
   readonly testCheck?: TestCheck
   readonly edits: readonly ProposedEdit[]
   readonly error?: string
@@ -204,8 +205,8 @@ interface RunEnding {
 const scoreChange = (state: OptimizeRunState): string | undefined => {
   if (state.step !== 'review') return undefined
   const { baseline, best, measuredOn, minimized } = state.review
-  const shown = (score: number): string => scoreText(minimized ? -score : score)
-  const scores = best === baseline ? shown(baseline) : `${shown(baseline)} → ${shown(best)}`
+  const [before, after] = scoreTexts(shownScore(baseline, minimized), shownScore(best, minimized))
+  const scores = before === after ? before : `${before} → ${after}`
   return `${minimized ?? 'score'} ${scores} on the ${measuredOn}`
 }
 
@@ -1146,6 +1147,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
       baseline: review.baseline,
       best: review.best,
       measuredOn: review.measuredOn,
+      ...(review.minimized ? { minimized: review.minimized } : {}),
       ...(review.testCheck ? { testCheck: review.testCheck } : {}),
       edits: accepted.map(({ edit }) => edit),
       ...(review.auto ? { auto: true } : {}),
