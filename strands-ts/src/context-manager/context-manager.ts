@@ -14,7 +14,6 @@ import { AfterModelCallEvent, BeforeInvocationEvent, BeforeModelCallEvent, Messa
 import { HookOrder } from '../hooks/types.js'
 import { ContextWindowOverflowError } from '../errors.js'
 import { InMemoryStorage } from '../storage/in-memory-storage.js'
-import { EPHEMERAL } from '../storage/storage.js'
 import type { Storage } from '../storage/storage.js'
 import { logger } from '../logging/logger.js'
 import { warnOnce } from '../logging/warn-once.js'
@@ -51,7 +50,6 @@ const TRUNCATE_PREVIEW_TOKENS = 750
  */
 interface AgentContextState {
   archive: Archive | undefined
-  archiveIsDurable: boolean
   tools: Tool[]
 }
 
@@ -265,7 +263,7 @@ export class ContextManager implements Plugin {
    */
   get archiveIsDurable(): boolean {
     this._warnIfAmbiguous('archiveIsDurable')
-    return this._lastState?.archiveIsDurable ?? false
+    return this._lastState?.archive?.isDurable ?? false
   }
 
   /**
@@ -296,17 +294,6 @@ export class ContextManager implements Plugin {
   }
 
   /**
-   * Whether `agent`'s archive is backed by durable storage that survives process restarts.
-   *
-   * @param agent - The agent whose archive to check
-   * @returns true when that agent's archive storage is not ephemeral
-   * @internal
-   */
-  _archiveIsDurableFor(agent: LocalAgent): boolean {
-    return this._agentState.get(agent)?.archiveIsDurable ?? false
-  }
-
-  /**
    * Builds the agent's archive and records it against the agent.
    *
    * @param agent - The agent being initialized
@@ -314,10 +301,8 @@ export class ContextManager implements Plugin {
    */
   private _initAgentState(agent: LocalAgent): AgentContextState {
     let archive: Archive | undefined
-    let archiveIsDurable = false
     if (this._archiveStorage !== false) {
       const storage = this._archiveStorage ?? agent.storage ?? new InMemoryStorage()
-      archiveIsDurable = !(EPHEMERAL in storage)
       // Only explicit archive storage may be a shared root; agent.storage is shared with other subsystems.
       // Plain (non-namespaced) explicit storage still gets the per-agent prefix. Mirrors strands-py.
       archive = new Archive(storage, agent.sessionId, agent.id, {
@@ -325,7 +310,7 @@ export class ContextManager implements Plugin {
       })
     }
 
-    const state: AgentContextState = { archive, archiveIsDurable, tools: [] }
+    const state: AgentContextState = { archive, tools: [] }
     this._agentState.set(agent, state)
     this._lastState = state
     this._initializedAgents++

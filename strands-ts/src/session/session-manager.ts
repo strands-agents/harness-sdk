@@ -353,12 +353,10 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   // ---------------------------------------------------------------------------
 
   private async _includeArchiveData(agent: LocalAgent, snapshot: Snapshot): Promise<void> {
-    const contextManager = agent.contextManager
-    if (!contextManager) return
-    const archive = contextManager._archiveFor(agent)
+    const archive = agent.contextManager?._archiveFor(agent)
     if (!archive) return
 
-    if (contextManager._archiveIsDurableFor(agent)) {
+    if (archive.isDurable) {
       const storageType = archive.storageTypeName
       snapshot.data.archive = { location: 'external', storageType } satisfies ArchiveSnapshotData
       return
