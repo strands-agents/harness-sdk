@@ -12,6 +12,7 @@
 import { tool } from '../../tools/tool-factory.js'
 import { z } from 'zod'
 import { Sandbox } from '../../sandbox/base.js'
+import { splitLines } from '../lines.js'
 import { validateAbsolutePath } from '../paths.js'
 
 /**
@@ -70,7 +71,7 @@ export function makeWrite(
       const sandbox = boundSandbox ?? context!.agent.sandbox
 
       await sandbox.writeText(input.path, input.content)
-      const lineCount = input.content === '' ? 0 : input.content.split('\n').length
+      const lineCount = splitLines(input.content).length
       const noun = lineCount === 1 ? 'line' : 'lines'
       return `Wrote ${lineCount} ${noun} to ${input.path}.`
     },

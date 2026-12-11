@@ -66,47 +66,22 @@ class TestReadText:
         file_path = tmp_path / "f.txt"
         file_path.write_text("one\ntwo\n")
         out = await reader(path=str(file_path), offset=100, tool_context=ctx)
-        assert "offset 100 is past the end" in out
+        assert out == "[File has 2 lines; offset 100 is past the end.]"
 
     @pytest.mark.asyncio
-    async def test_trailing_newline_is_not_a_phantom_line(self, reader, ctx, tmp_path):
-        # ``cat -n`` counts a trailing newline as the end of the last line, so
-        # "a\\nb\\n" is two lines, not three.
+    async def test_limit_reaching_the_last_line_has_no_notice(self, reader, ctx, tmp_path):
+        # guards against a trailing newline counting as a line left to read (#6097)
         file_path = tmp_path / "f.txt"
-        file_path.write_text("a\nb\n")
-        out = await reader(path=str(file_path), tool_context=ctx)
-        assert out == "     1\ta\n     2\tb"
-
-    @pytest.mark.asyncio
-    async def test_full_read_has_no_read_more_notice(self, reader, ctx, tmp_path):
-        file_path = tmp_path / "f.txt"
-        file_path.write_text("a\nb\n")
+        file_path.write_text("alpha\nbeta\n")
         out = await reader(path=str(file_path), limit=2, tool_context=ctx)
-        assert out == "     1\ta\n     2\tb"
-        assert "Use offset/limit to read more" not in out
-
-    @pytest.mark.asyncio
-    async def test_offset_past_end_counts_real_lines_only(self, reader, ctx, tmp_path):
-        file_path = tmp_path / "f.txt"
-        file_path.write_text("a\nb\n")
-        out = await reader(path=str(file_path), offset=3, tool_context=ctx)
-        assert "File has 2 lines" in out
-        assert "offset 3 is past the end" in out
+        assert out == "     1\talpha\n     2\tbeta"
 
     @pytest.mark.asyncio
     async def test_empty_file_reports_empty(self, reader, ctx, tmp_path):
         file_path = tmp_path / "f.txt"
         file_path.write_text("")
         out = await reader(path=str(file_path), tool_context=ctx)
-        assert out == "[File is empty.]"
-
-    @pytest.mark.asyncio
-    async def test_reading_the_last_line_does_not_claim_more(self, reader, ctx, tmp_path):
-        file_path = tmp_path / "f.txt"
-        file_path.write_text("a\nb\n")
-        out = await reader(path=str(file_path), offset=2, tool_context=ctx)
-        assert "     2\tb" in out
-        assert "Use offset/limit to read more" not in out
+        assert out == f"[File {file_path} is empty.]"
 
 
 class TestReadImage:

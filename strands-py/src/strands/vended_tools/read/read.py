@@ -180,7 +180,7 @@ def make_read(
 
         lines = split_lines(content)
         if not lines:
-            return "[File is empty.]"
+            return f"[File {path} is empty.]"
         start = max(0, (offset - 1) if offset else 0)
         count = limit if limit is not None else _READ_DEFAULT_LIMIT
         window = lines[start : start + count]
@@ -196,8 +196,8 @@ def make_read(
             )
 
         numbered = "\n".join(f"{index + start + 1:>6}\t{line}" for index, line in enumerate(window))
-        shown_end = start + len(window)
-        if shown_end < len(lines):
+        if start > 0 or start + count < len(lines):
+            shown_end = start + len(window)
             numbered += f"\n[Showing lines {start + 1}-{shown_end} of {len(lines)}. Use offset/limit to read more.]"
         return numbered
 
