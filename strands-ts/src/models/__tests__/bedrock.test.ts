@@ -34,6 +34,15 @@ import { logger } from '../../logging/logger.js'
 import { z } from 'zod'
 import { clearStructuredOutputSupport, toNativeOutputSchema } from '../native-output.js'
 import { zodSchemaToJsonSchema } from '../../tools/zod-utils.js'
+import { createRetrievalTool } from '../../context-manager/retrieval-tool.js'
+import { Archive } from '../../context-manager/archive.js'
+import {
+  pinContextTool,
+  summarizeContextTool,
+  truncateContextTool,
+} from '../../context-manager/modes/agentic/agentic-context.js'
+import { ContextOffloader } from '../../vended-plugins/context-offloader/plugin.js'
+import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 
 /**
  * Helper function to mock BedrockRuntimeClient implementation with customizable config.
@@ -1141,7 +1150,7 @@ describe('BedrockModel', () => {
     })
 
     // Covers the strict_tools cases in strands-py test_bedrock.py, plus the TS-only
-    // unsupported-keyword warning.
+    // unsupported-keyword warning and bound moving.
     describe('strictTools', () => {
       const toolSpec = (inputSchema: object) => ({
         name: 'calc',
@@ -1207,18 +1216,79 @@ describe('BedrockModel', () => {
         )
       })
 
-      it('warns with the tool name and keywords when a schema uses bounds', () => {
+      it('moves bounds into the description without warning, and leaves them when strictTools is off', () => {
+        const inputSchema = {
+          type: 'object',
+          properties: { n: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER } },
+        }
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        collectIterator(
+          new BedrockModel({ strictTools: true }).stream(messages, { toolSpecs: [toolSpec(inputSchema)] })
+        )
+        expect(lastTools()[0]!.toolSpec!.inputSchema!.json).toEqual({
+          type: 'object',
+          properties: { n: { type: 'integer', description: '{minimum: 1}' } },
+          additionalProperties: false,
+        })
+        expect(warnOnce).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('strict mode rejects'))
+
+        collectIterator(new BedrockModel().stream(messages, { toolSpecs: [toolSpec(inputSchema)] }))
+        expect(lastTools()[0]!.toolSpec!.inputSchema!.json).toEqual(inputSchema)
+      })
+
+      it('warns with the tool name and keyword when a schema keeps an open additionalProperties', () => {
         const provider = new BedrockModel({ strictTools: true })
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
         collectIterator(
           provider.stream(messages, {
-            toolSpecs: [toolSpec({ type: 'object', properties: { n: { type: 'integer', minimum: 0, maximum: 9 } } })],
+            toolSpecs: [
+              toolSpec({
+                type: 'object',
+                properties: { m: { type: 'object', additionalProperties: { type: 'string' } } },
+              }),
+            ],
           })
         )
 
         expect(warnOnce).toHaveBeenCalledWith(
           expect.anything(),
-          expect.stringContaining('tool=<calc>, keywords=<maximum,minimum> | tool schema uses keywords')
+          expect.stringContaining('tool=<calc>, keywords=<additionalProperties> | tool schema uses keywords')
+        )
+      })
+
+      // Guards https://github.com/strands-agents/harness-sdk/issues/6102: zod's .int() emits bounds on every field.
+      it("sends the SDK's own zod integer tools without bounds or a warning", () => {
+        const tools = [
+          createRetrievalTool(new Archive(new InMemoryStorage(), 'session', 'agent')),
+          summarizeContextTool,
+          truncateContextTool,
+          pinContextTool,
+          ...new ContextOffloader({}).getTools(),
+        ]
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+        collectIterator(
+          new BedrockModel({ strictTools: true }).stream(messages, { toolSpecs: tools.map((tool) => tool.toolSpec) })
+        )
+
+        const sent = JSON.stringify(lastTools().map((entry) => entry.toolSpec!.inputSchema!.json))
+        expect(lastTools()).toHaveLength(5)
+        expect(sent).not.toMatch(
+          /"(minimum|maximum|exclusiveMinimum|exclusiveMaximum|multipleOf|minLength|maxLength)":/
+        )
+        expect(warnOnce).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('strict mode rejects'))
+      })
+
+      it('warns about prefixItems for a zod tuple tool', () => {
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+        const inputSchema = zodSchemaToJsonSchema(z.object({ range: z.tuple([z.number(), z.number()]) }))
+        collectIterator(
+          new BedrockModel({ strictTools: true }).stream(messages, { toolSpecs: [toolSpec(inputSchema)] })
+        )
+
+        expect(warnOnce).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.stringContaining('tool=<calc>, keywords=<prefixItems> | tool schema uses keywords')
         )
       })
 
@@ -1875,6 +1945,31 @@ describe('BedrockModel', () => {
           name: 'ContextWindowOverflowError for OpenAI-style maximum context length (#5739)',
           error: new ValidationException({
             message: "The model returned the following errors: This model's maximum context length is 32768 tokens.",
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
+          name: 'ContextWindowOverflowError for Claude media limit (#6402)',
+          error: new ValidationException({
+            message: 'The model returned the following errors: Too much media: 0 document pages + 101 images > 100',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
+          name: 'ContextWindowOverflowError for Claude images and documents limit (#6402)',
+          error: new ValidationException({
+            message: 'The model returned the following errors: too many images and documents: 601 + 0 > 600',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
+          name: 'ContextWindowOverflowError for OpenAI image input limit (#6402)',
+          error: new ValidationException({
+            message:
+              'The model returned the following errors: Request contains 101 image inputs but this model supports at most 100.',
             $metadata: {},
           }),
           expected: ContextWindowOverflowError,
@@ -6550,6 +6645,50 @@ describe('BedrockModel', () => {
         expect(toolResultContent(modelId, [new JsonBlock({ json: { a: 1 } })])).toEqual([{ json: { a: 1 } }])
       }
     )
+  })
+
+  // guards against Bedrock ValidationException on blank object keys during replay (#5667)
+  describe('blank json keys', () => {
+    const mockConverseStreamCommand = vi.mocked(ConverseStreamCommand)
+
+    const formattedContent = (message: Message) => {
+      collectIterator(new BedrockModel().stream([message]))
+      return mockConverseStreamCommand.mock.lastCall?.[0].messages?.[0]?.content?.[0]
+    }
+
+    it.each([
+      [{ sql: 'SELECT 1', '': null }, { sql: 'SELECT 1' }],
+      [{ email: { content: '<p>Hi</p>', '': null } }, { email: { content: '<p>Hi</p>' } }],
+      [{ a: 1, ' ': 'x', '\t': 'y' }, { a: 1 }],
+      [{ keep: { nested: { ok: true, '': false } } }, { keep: { nested: { ok: true } } }],
+      [{ list: [{ '': 1, v: 2 }, { '  ': 3 }] }, { list: [{ v: 2 }, {}] }],
+    ])('strips blank keys from toolUse input %j without mutating it', (input, expected) => {
+      const original = JSON.parse(JSON.stringify(input))
+      const block = formattedContent(
+        new Message({
+          role: 'assistant',
+          content: [new ToolUseBlock({ toolUseId: 'tool_001', name: 'send_message', input })],
+        })
+      )
+
+      expect(block).toEqual({ toolUse: { toolUseId: 'tool_001', name: 'send_message', input: expected } })
+      expect(input).toEqual(original)
+    })
+
+    it('strips blank keys from tool result json without mutating it', () => {
+      const json = { name: 'widget', '': 'x', items: [{ ' ': 1, id: 2 }] }
+      const block = formattedContent(
+        new Message({
+          role: 'user',
+          content: [
+            new ToolResultBlock({ toolUseId: 'tool_001', status: 'success', content: [new JsonBlock({ json })] }),
+          ],
+        })
+      )
+
+      expect(block?.toolResult?.content).toEqual([{ json: { name: 'widget', items: [{ id: 2 }] } }])
+      expect(json).toHaveProperty([''], 'x')
+    })
   })
 
   describe('region configuration', () => {

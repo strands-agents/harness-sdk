@@ -76,21 +76,23 @@ use super::streaming::{
 use super::thinking_binding::{is_thinking_binding_error, thinking_with_drop_block};
 use super::{
     BaseModelConfig, BoxStream, CacheConfig, CountTokensOptions, Model, ModelCapabilities, ModelInfo, ModelRequest,
-    SummarizeOptions, SummarizeResult, base_model_info, estimate_tokens, resolve_config_metadata, resolve_max_tokens,
-    summarize_client_side,
+    SummarizeOptions, SummarizeResult, base_model_info, estimate_tokens, resolve_cache_sections,
+    resolve_config_metadata, resolve_max_tokens, summarize_client_side,
 };
 use crate::error::{ContextWindowOverflowError, Error, ModelError, ModelNetworkError, ModelThrottledError, Result};
 use crate::logging::warn_once;
 use crate::types::{ContentBlock, JsonObject, JsonValue, Message, StopReason, SummaryBlock, ToolChoice};
 
 /// Phrases of Anthropic context overflow errors, matched case-insensitively.
-const CONTEXT_WINDOW_OVERFLOW_ERRORS: [&str; 6] = [
+const CONTEXT_WINDOW_OVERFLOW_ERRORS: [&str; 8] = [
     "prompt is too long",
     "max_tokens exceeded",
     "input too long",
     "input is too long",
     "input length exceeds context window",
     "input and output tokens exceed your context limit",
+    "too much media",
+    "too many images and documents",
 ];
 
 /// How many times a paused server-side tool turn is resumed within one `stream` call.
@@ -395,8 +397,9 @@ impl AnthropicModel {
     /// # Errors
     ///
     /// Fails when `params` is not a JSON object, when `anthropic_tools` holds anything but server
-    /// tool objects, when there is no API key in the options or `ANTHROPIC_API_KEY`, or when the
-    /// HTTP client cannot be built (an invalid base URL or header).
+    /// tool objects, when `cache_config` sets a longer TTL on a section after a shorter one, when
+    /// there is no API key in the options or `ANTHROPIC_API_KEY`, or when the HTTP client cannot be
+    /// built (an invalid base URL or header).
     pub fn new(options: impl Into<AnthropicModelOptions>) -> Result<Self> {
         Self::with_env(options.into(), &|name| std::env::var(name).ok())
     }
@@ -470,8 +473,9 @@ impl AnthropicModel {
     ///
     /// # Errors
     ///
-    /// Fails, leaving the configuration unchanged, when `params` is not a JSON object or
-    /// `anthropic_tools` holds anything but server tool objects.
+    /// Fails, leaving the configuration unchanged, when `params` is not a JSON object,
+    /// `anthropic_tools` holds anything but server tool objects, or `cache_config` sets a longer
+    /// TTL on a section after a shorter one.
     pub fn update_config(&self, config: impl Into<AnthropicModelConfig>) -> Result<()> {
         let config = config.into();
         validate_json_fields(&config)?;
@@ -498,13 +502,17 @@ fn prepare_config(mut config: AnthropicModelConfig) -> Result<AnthropicModelConf
     Ok(config)
 }
 
-/// Checks that `params` is a JSON object and that `anthropic_tools` holds server tool objects only.
+/// Checks that `params` is a JSON object, that `anthropic_tools` holds server tool objects only and
+/// that `cache_config` keeps its checkpoint TTLs in order.
 fn validate_json_fields(config: &AnthropicModelConfig) -> Result<()> {
     if config.params.as_ref().is_some_and(|params| !params.is_object()) {
         return Err(Error::other("'params' must be a JSON object"));
     }
     if let Some(tools) = &config.anthropic_tools {
         validate_anthropic_tools(tools)?;
+    }
+    if let Some(cache_config) = &config.cache_config {
+        resolve_cache_sections(cache_config)?;
     }
     Ok(())
 }

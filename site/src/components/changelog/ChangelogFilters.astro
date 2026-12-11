@@ -5,7 +5,9 @@ interface Props { areas: AreaCount[] }
 const { areas } = Astro.props
 ---
 <div class="cl-scrim" data-cl-scrim></div>
-<form class="cl-rail" role="search" aria-label="Filter changelog" data-cl-rail onsubmit="return false">
+{/* not-content opts the rail out of Starlight's markdown list spacing, which
+    otherwise adds 1.25rem under each area button (the last child of its <li>). */}
+<form class="cl-rail not-content" role="search" aria-label="Filter changelog" data-cl-rail onsubmit="return false">
   <button class="cl-rail-close" type="button" data-cl-filter-close>Done</button>
   <input class="cl-search" type="search" placeholder="Search titles, authors…" data-cl-search aria-label="Search changelog" />
   <p class="cl-rail-label" id="cl-area-label">Area</p>

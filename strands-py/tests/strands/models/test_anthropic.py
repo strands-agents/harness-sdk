@@ -50,11 +50,6 @@ def model(anthropic_client, model_id, max_tokens):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def thinking_messages():
     return [
         {"role": "user", "content": [{"text": "hi"}]},
@@ -1274,6 +1269,9 @@ async def test_stream_rate_limit_error(anthropic_client, model, alist):
         "...input is too long...",
         "...input length exceeds context window...",
         "...input and output tokens exceed your context limit...",
+        # Media-limit wording (#6402)
+        "Too much media: 0 document pages + 101 images > 100",
+        "too many images and documents: 601 + 0 > 600",
     ],
 )
 @pytest.mark.asyncio

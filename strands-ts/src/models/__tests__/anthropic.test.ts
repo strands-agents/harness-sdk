@@ -689,6 +689,9 @@ describe('AnthropicModel', () => {
       'input is too long',
       'input length exceeds context window',
       'input and output tokens exceed your context limit',
+      // Media-limit wording (#6402)
+      'Too much media: 0 document pages + 101 images > 100',
+      'too many images and documents: 601 + 0 > 600',
     ])('maps overflow phrase %p to ContextWindowOverflowError', async (phrase) => {
       const mockClient = createMockClient(async function* () {
         yield { type: 'ping' }

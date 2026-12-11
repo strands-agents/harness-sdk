@@ -172,8 +172,8 @@ function searchEntries(
 }
 
 /**
- * Resolves a reference to its stored entries. An id (a tool result's `toolUseId`, or
- * `removed-<trackingId>`) resolves to every entry keyed under it, in index order; otherwise the
+ * Resolves a reference to its stored entries. An id (a tool result's `toolUseId`, or a `removed-`
+ * reference) resolves to every entry keyed under it, in index order; otherwise the
  * reference is an exact key and resolves to that entry. Ids take precedence because a placeholder
  * references a tool result by id, and an id may itself end like a key (`tool_1`).
  */
