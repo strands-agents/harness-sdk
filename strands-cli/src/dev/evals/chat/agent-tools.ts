@@ -26,7 +26,7 @@ import type {
 import { uiTools } from './ui-tools.js'
 import { evalsWorkflowSkills } from './workflow-skills.js'
 import { readEvalsExperimentFile } from '../runs/experiment.js'
-import { plural } from '../host.js'
+import { plural, scoreText } from '../host.js'
 import type { EvalsStore } from '../jobs.js'
 import {
   BACKGROUND_COMMANDS,
@@ -1030,7 +1030,7 @@ const applyTool = (applyEdits: NonNullable<EvalsDevChatHost['applyEdits']>): Dev
   },
 })
 
-const signed = (value: number): string => `${value >= 0 ? '+' : ''}${value.toFixed(2)}`
+const signed = (value: number): string => `${value >= 0 ? '+' : ''}${scoreText(value)}`
 
 const changedValue = (text: string): string => JSON.stringify(clip(text) ?? '')
 
@@ -1055,7 +1055,7 @@ const changeSummary = (change: EvalsAppliedChange): string =>
   (change.auto
     ? 'The developer has auto-accept on, so they were not shown these edits before they were written. '
     : '') +
-  `The best candidate scored ${change.baseline.toFixed(2)} → ${change.best.toFixed(2)} on the ${change.measuredOn}.` +
+  `The best candidate scored ${scoreText(change.baseline)} → ${scoreText(change.best)} on the ${change.measuredOn}.` +
   testCheckText(change.testCheck) +
   (change.error ? ` Apply stopped early: ${change.error}` : '')
 

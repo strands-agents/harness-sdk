@@ -57,6 +57,10 @@ export const firstLine = (text: string): string =>
 
 export const plural = (count: number, word: string): string => `${count} ${word}${count === 1 ? '' : 's'}`
 
+/** Two decimals, or two significant digits under 0.1, so a small score such as a cost in dollars shows. */
+export const scoreText = (score: number): string =>
+  score === 0 || Math.abs(score) >= 0.1 ? score.toFixed(2) : score.toPrecision(2)
+
 const FILE_TOOLS: ReadonlySet<string> = new Set(['shell', 'write', 'edit'])
 const listed = new Intl.ListFormat('en', { type: 'conjunction' })
 

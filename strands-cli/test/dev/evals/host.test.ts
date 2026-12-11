@@ -3,6 +3,7 @@ import { describe, expect, it } from 'vitest'
 import {
   evalsLinkText,
   evalsFileChangeWarning,
+  scoreText,
   type EvalsAgentFacts,
   type EvalsSessionHost,
 } from '../../../src/dev/evals/host.js'
@@ -47,5 +48,26 @@ describe('evalsFileChangeWarning', () => {
 
   it.each([[[]], [['read', 'web_search', 'web_fetch']]])('shouldGiveNoWarningWhenTheAgentHas %j', (tools) => {
     expect(evalsFileChangeWarning(withTools(tools))).toBeUndefined()
+  })
+})
+
+describe('scoreText', () => {
+  it.each([
+    [0.8312, '0.83'],
+    [1, '1.00'],
+    [-1040.3, '-1040.30'],
+    [0, '0.00'],
+    [-0, '0.00'],
+  ])('shouldShowTwoDecimalsOfTheScore%s', (score, text) => {
+    expect(scoreText(score)).toBe(text)
+  })
+
+  it.each([
+    [-0.00104, '-0.0010'],
+    [-0.00082, '-0.00082'],
+    [0.0072, '0.0072'],
+    [0.05, '0.050'],
+  ])('shouldShowTwoSignificantDigitsOfTheSmallScore%s', (score, text) => {
+    expect(scoreText(score)).toBe(text)
   })
 })

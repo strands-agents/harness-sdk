@@ -46,7 +46,7 @@ import {
 import { evalsWorkspaceReady } from '../runs/layout-migration.js'
 import { readEvalsExperimentFile, evalsCaseCount, evalsJudgeEvaluatorCount } from '../runs/experiment.js'
 import { EvalsExperiments } from './experiments-session.js'
-import { announce, plural, evalsLinkText, type EvalsHost } from '../host.js'
+import { announce, plural, scoreText, evalsLinkText, type EvalsHost } from '../host.js'
 import { Store, type EvalsTail } from '../jobs.js'
 import {
   readEvalsKnobs,
@@ -198,7 +198,7 @@ interface RunEnding {
 const scoreChange = (state: OptimizeRunState): string | undefined => {
   if (state.step !== 'review') return undefined
   const { baseline, best, measuredOn } = state.review
-  const scores = best === baseline ? baseline.toFixed(2) : `${baseline.toFixed(2)} → ${best.toFixed(2)}`
+  const scores = best === baseline ? scoreText(baseline) : `${scoreText(baseline)} → ${scoreText(best)}`
   return `score ${scores} on the ${measuredOn}`
 }
 

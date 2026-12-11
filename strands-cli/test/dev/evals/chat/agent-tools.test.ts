@@ -362,6 +362,22 @@ describe('dev chat instructions', () => {
     )
   })
 
+  it('shouldTellTheAgentTheScoresOfARunThatLoweredACostInDollars', () => {
+    const { part } = setup([
+      {
+        ...APPLIED,
+        baseline: -0.00104,
+        best: -0.00082,
+        testCheck: { difference: 0.00022, cases: 2, confidence: 0.9, range: [0.00011, 0.00033] },
+      },
+    ])
+
+    expect(part.instructions).toContain(
+      'The best candidate scored -0.0010 → -0.00082 on the test cases. ' +
+        'The test check gave +0.00022 on 2 unseen test cases (90% confidence range +0.00011 to +0.00033).'
+    )
+  })
+
   it('shouldTellTheAgentThatAutoAcceptMadeAChangeTheDeveloperWasNotShown', () => {
     const { part } = setup([{ ...APPLIED, auto: true }])
 
