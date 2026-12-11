@@ -386,7 +386,8 @@ def test_astra_and_6_1_sol_on_bedrock_resolve_effort_without_none(model_id):
 
 
 @pytest.mark.parametrize(
-    "model_id", ["gpt-6.2-sol-healthcare", "gpt-6.2-sol", "gpt-6.1-sol-healthcare", "gpt-6-astra-healthcare"]
+    "model_id",
+    ["gpt-6.3-astra", "gpt-6.2-sol-healthcare", "gpt-6.2-sol", "gpt-6.1-sol-healthcare", "gpt-6-astra-healthcare"],
 )
 def test_gpt6_on_openai_resolves_effort_without_none_or_minimal(model_id):
     # https://github.com/strands-agents/harness-sdk/issues/6557

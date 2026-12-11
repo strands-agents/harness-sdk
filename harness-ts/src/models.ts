@@ -96,7 +96,7 @@ const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
 const GOOGLE_XHIGH_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
 // Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 // Gemma 4 on Mantle only reasons at `high`.
-// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) on OpenAI only accept
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) / 6.3 Astra on OpenAI only accept
 // low/medium/high/xhigh/max; they reject none/minimal.
 const OPENAI_GPT6_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
@@ -113,6 +113,7 @@ const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
     ['gpt-6-astra', OPENAI_GPT6_LEVELS],
     ['gpt-6.1-sol', OPENAI_GPT6_LEVELS],
     ['gpt-6.2-', OPENAI_GPT6_LEVELS],
+    ['gpt-6.3-astra', OPENAI_GPT6_LEVELS],
   ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }
