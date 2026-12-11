@@ -1,6 +1,7 @@
 import { LIMITS_KEYS, type InvokeLimits } from '../types/agent.js'
 import type { StopReason } from '../types/messages.js'
 import { accumulateUsage, createEmptyUsage, type Usage } from '../models/streaming.js'
+import type { LocalAgent } from '../types/agent.js'
 
 declare const invocationContextBrand: unique symbol
 
@@ -53,11 +54,15 @@ export class InvocationContextImpl implements InvocationContext {
    * @param limits - Limits checked against this instance's usage; `undefined` for none
    * @param _parent - The parent instance, which also receives this one's usage, if any
    * @param _auxiliary - Whether this is an auxiliary call: the parent's limits don't apply and its turns don't count toward the parent
+   * @param source - What an auxiliary call is for, such as `'summarization'`; reported on the auxiliary model call events
+   * @param hostAgent - The agent whose hooks receive an auxiliary call's model call events, if any
    */
   constructor(
     readonly limits?: InvokeLimits,
-    private readonly _parent?: InvocationContextImpl,
-    private readonly _auxiliary = false
+    readonly _parent?: InvocationContextImpl,
+    readonly _auxiliary = false,
+    readonly source?: string,
+    readonly hostAgent?: LocalAgent
   ) {}
 
   /** Failed structured output attempts counted under this instance; see {@link recordStructuredOutputFailure}. */
@@ -158,12 +163,31 @@ function validateLimits(limits: InvokeLimits | undefined): void {
  * request, so the call runs standalone.
  *
  * @param parent - The handle of the request the call is made for, if any
+ * @param source - What the call is for, such as `'summarization'`; reported on the auxiliary model call events
+ * @param hostAgent - The agent whose hooks receive the auxiliary model call events; `undefined` fires none
  * @returns A handle whose usage adds to the request's, or `undefined`
  * @internal
  */
-export function createAuxiliaryInvocationContext(parent: InvocationContext | undefined): InvocationContext | undefined {
+export function createAuxiliaryInvocationContext(
+  parent: InvocationContext | undefined,
+  source: string,
+  hostAgent?: LocalAgent
+): InvocationContext | undefined {
   const parentContext = unwrapInvocationContext(parent)
-  return parentContext && new InvocationContextImpl(undefined, parentContext, true)
+  return parentContext && new InvocationContextImpl(undefined, parentContext, true, source, hostAgent)
+}
+
+/**
+ * Returns the nearest auxiliary context at or above `invocationContext`, if any.
+ *
+ * @internal
+ */
+export function auxiliaryAncestor(invocationContext: InvocationContext | undefined): InvocationContextImpl | undefined {
+  let context = unwrapInvocationContext(invocationContext)
+  while (context !== undefined && !context._auxiliary) {
+    context = context._parent
+  }
+  return context
 }
 
 /**

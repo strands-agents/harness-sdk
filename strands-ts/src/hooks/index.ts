@@ -25,6 +25,8 @@ export {
   AfterToolCallEvent,
   BeforeModelCallEvent,
   AfterModelCallEvent,
+  BeforeAuxiliaryModelCallEvent,
+  AfterAuxiliaryModelCallEvent,
   ModelStreamUpdateEvent,
   ContentBlockEvent,
   ModelMessageEvent,

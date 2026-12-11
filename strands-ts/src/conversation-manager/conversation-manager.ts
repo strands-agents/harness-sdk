@@ -184,7 +184,11 @@ export abstract class ConversationManager implements Plugin {
     // Reactive overflow recovery
     agent.addHook(AfterModelCallEvent, async (event) => {
       if (event.error instanceof ContextWindowOverflowError) {
-        const auxiliaryInvocationContext = createAuxiliaryInvocationContext(event.invocationContext)
+        const auxiliaryInvocationContext = createAuxiliaryInvocationContext(
+          event.invocationContext,
+          'summarization',
+          event.agent
+        )
         const reduceOptions: ConversationManagerReduceOptions = {
           agent: event.agent,
           model: event.model,
@@ -213,7 +217,11 @@ export abstract class ConversationManager implements Plugin {
           `projected_tokens=<${event.projectedInputTokens}>, ratio=<${ratio.toFixed(2)}>, compression_threshold=<${this._compressionThreshold}> | compression threshold exceeded, reducing context`
         )
         // Proactive compression is best-effort: swallow errors so the model call can still proceed.
-        const auxiliaryInvocationContext = createAuxiliaryInvocationContext(event.invocationContext)
+        const auxiliaryInvocationContext = createAuxiliaryInvocationContext(
+          event.invocationContext,
+          'summarization',
+          event.agent
+        )
         const reduceOptions: ConversationManagerReduceOptions = {
           agent: event.agent,
           model: event.model,

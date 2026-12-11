@@ -264,7 +264,7 @@ export class ContextManager implements Plugin {
   ): Promise<boolean> {
     const messages = agent.messages
     const inputTokens = precomputedInputTokens ?? (await countRequestTokens(agent, messages))
-    const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext)
+    const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext, 'summarization', agent)
 
     const strategyContext: ContextState = {
       messages,

@@ -227,7 +227,9 @@ export class ModelRouter implements Plugin {
         context.systemPrompt,
         [...context.toolSpecs],
         context.invocationState,
-        context.invocationContext
+        context.invocationContext,
+        [],
+        context.agent
       )
       state = await this._openAndCache(context.agent, context.invocationState, routingContext)
     }
@@ -359,7 +361,8 @@ export class ModelRouter implements Plugin {
         event.agent.toolRegistry.toolSpecs(),
         event.invocationState,
         event.invocationContext,
-        state.attempts
+        state.attempts,
+        event.agent
       )
 
       let candidate: RoutingCandidate | undefined
@@ -420,9 +423,10 @@ export class ModelRouter implements Plugin {
     toolSpecs: readonly ToolSpec[],
     invocationState: InvocationState,
     invocationContext: InvocationContext | undefined,
-    attempts: readonly RoutingAttempt[] = []
+    attempts: readonly RoutingAttempt[] = [],
+    hostAgent?: LocalAgent
   ): RoutingContext {
-    const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext)
+    const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext, 'routing', hostAgent)
     const context: RoutingContext = {
       messages: messages.map((message) => message.clone()),
       ...(systemPrompt !== undefined && { systemPrompt: cloneSystemPrompt(systemPrompt) }),

@@ -3,6 +3,7 @@ import { context, trace } from '@opentelemetry/api'
 import type { MemoryStore } from '../types.js'
 import type { MessageData, ContentBlockData } from '../../types/messages.js'
 import type { Model } from '../../models/model.js'
+import type { LocalAgent } from '../../types/agent.js'
 import { createAuxiliaryInvocationContext, type InvocationContext } from '../../agent/invocation-context.js'
 import { logger } from '../../logging/logger.js'
 import { normalizeError } from '../../errors.js'
@@ -104,6 +105,7 @@ export class ExtractionCoordinator {
   private readonly _storeToExtractionConfig = new Map<MemoryStore, ResolvedExtractionConfig>()
   private readonly _defaultModel: Model
   private readonly _tracer: Tracer
+  private readonly _hostAgent: LocalAgent | undefined
   /** The shared list of messages waiting to be saved, oldest first. Each is tagged with its `seq`. */
   private _pending: BufferedMessage[] = []
   /** The number to give the next message added to the buffer. Only ever increases. */
@@ -121,11 +123,13 @@ export class ExtractionCoordinator {
    * @param stores - The extraction-configured stores this coordinator manages, each with its resolved config
    * @param defaultModel - Model for extractors that don't configure their own (`agent.auxModel > agent.model`)
    * @param tracer - Tracer for extraction spans, shared with the {@link MemoryManager}
+   * @param hostAgent - The agent whose hooks receive the extraction's auxiliary model call events
    */
-  constructor(stores: ExtractionBinding[], defaultModel: Model, tracer: Tracer) {
+  constructor(stores: ExtractionBinding[], defaultModel: Model, tracer: Tracer, hostAgent?: LocalAgent) {
     this._stores = stores.map((s) => s.store)
     this._defaultModel = defaultModel
     this._tracer = tracer
+    this._hostAgent = hostAgent
     for (const { store, config } of stores) {
       this._storeToExtractionConfig.set(store, config)
       this._marks.set(store, -1)
@@ -301,7 +305,11 @@ export class ExtractionCoordinator {
     const messages = buffered.map((buffer) => buffer.message)
 
     if (extractor) {
-      const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext)
+      const auxiliaryInvocationContext = createAuxiliaryInvocationContext(
+        invocationContext,
+        'extraction',
+        this._hostAgent
+      )
       const extractorContext: ExtractorContext = {
         defaultModel: this._defaultModel,
         tracer: this._tracer,

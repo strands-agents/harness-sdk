@@ -124,7 +124,7 @@ export const summarizeContextTool = tool({
         eligible,
         agent.auxModel,
         undefined,
-        createAuxiliaryInvocationContext(context?.invocationContext)
+        createAuxiliaryInvocationContext(context?.invocationContext, 'summarization', agent)
       )
     } catch (err) {
       return `Summarization failed: ${err instanceof Error ? err.message : 'unknown error'}`

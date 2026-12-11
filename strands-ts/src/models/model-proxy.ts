@@ -1,5 +1,8 @@
-import { unwrapInvocationContext, type InvocationContext } from '../agent/invocation-context.js'
-import type { LocalAgent } from '../types/agent.js'
+import { auxiliaryAncestor, unwrapInvocationContext, type InvocationContext } from '../agent/invocation-context.js'
+import type { Agent } from '../agent/agent.js'
+import type { InvocationState, LocalAgent } from '../types/agent.js'
+import { AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent } from '../hooks/events.js'
+import { normalizeError } from '../errors.js'
 import {
   Message,
   ReasoningBlock,
@@ -68,24 +71,74 @@ export class ModelProxy {
   /**
    * Delegates to the wrapped model's `streamAggregated` with the messages the model accepts,
    * passing every event through unchanged, then adds the call's usage to the request. A model without
-   * `serverSideSummary` gets each summary block's text instead of the block.
+   * `serverSideSummary` gets each summary block's text instead of the block. An auxiliary call made for a
+   * host agent also fires the auxiliary model call events on that agent's hooks.
    *
    * @param messages - The conversation history to send to the model
    * @param options - Optional streaming configuration
    * @param invocationContext - The request to add the usage to, or `undefined` to add it nowhere
+   * @param invocationState - State passed to the call, reported on the auxiliary model call events
    * @returns Async generator mirroring {@link Model.streamAggregated}
    */
   async *streamAggregated(
     messages: Message[],
     options?: StreamOptions,
-    invocationContext?: InvocationContext
+    invocationContext?: InvocationContext,
+    invocationState: InvocationState = {}
   ): AsyncGenerator<ModelStreamEvent | ContentBlock, StreamAggregatedResult, undefined> {
     this._recordTools(options)
     const { messages: prepared, dynamicTrailingBlocks } = this._prepare(messages, options?.toolSpecs)
     // The cache point stays ahead of injected text, which the next call no longer sends.
     const keepsCachePoint = dynamicTrailingBlocks > (options?.dynamicTrailingBlocks ?? 0)
-    const sent = this._withStubs(keepsCachePoint ? { ...options, dynamicTrailingBlocks } : options)
-    const stream = this._model.streamAggregated(...wellFormedRequest(prepared, sent))
+    const request = wellFormedRequest(
+      prepared,
+      this._withStubs(keepsCachePoint ? { ...options, dynamicTrailingBlocks } : options)
+    )
+    const stream = this._model.streamAggregated(...request)
+    const auxiliary = auxiliaryAncestor(invocationContext)
+    const host = auxiliary?.hostAgent
+    if (auxiliary?.source === undefined || host === undefined || !('_invokeHooks' in host)) {
+      return yield* this._streamAndRecord(stream, invocationContext)
+    }
+
+    const hostAgent = host as Agent
+    const source = auxiliary.source
+    await hostAgent._invokeHooks(
+      new BeforeAuxiliaryModelCallEvent({
+        agent: hostAgent,
+        source,
+        messages: request[0],
+        systemPrompt: request[1]?.systemPrompt,
+        invocationState,
+      })
+    )
+    let result: StreamAggregatedResult | undefined
+    let error: Error = new Error('auxiliary model call abandoned before it finished')
+    try {
+      result = yield* this._streamAndRecord(stream, invocationContext)
+      return result
+    } catch (caught) {
+      error = normalizeError(caught)
+      throw caught
+    } finally {
+      await hostAgent._invokeHooks(
+        new AfterAuxiliaryModelCallEvent({
+          agent: hostAgent,
+          source,
+          invocationState,
+          ...(result === undefined
+            ? { error }
+            : { stopData: { message: result.message, stopReason: result.stopReason }, usage: result.metadata?.usage }),
+        })
+      )
+    }
+  }
+
+  /** Passes the model's events through and adds the call's usage to the request. */
+  private async *_streamAndRecord(
+    stream: AsyncGenerator<ModelStreamEvent | ContentBlock, StreamAggregatedResult, undefined>,
+    invocationContext: InvocationContext | undefined
+  ): AsyncGenerator<ModelStreamEvent | ContentBlock, StreamAggregatedResult, undefined> {
     let streamedUsage: Usage | undefined
     try {
       let next = await stream.next()

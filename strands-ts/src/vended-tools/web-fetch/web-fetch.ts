@@ -96,7 +96,11 @@ export function makeWebFetch(options: MakeWebFetchOptions = {}): ReturnType<type
       }
 
       const signal = context?.cancelSignal ?? null
-      const auxiliaryInvocationContext = createAuxiliaryInvocationContext(context?.invocationContext)
+      const auxiliaryInvocationContext = createAuxiliaryInvocationContext(
+        context?.invocationContext,
+        'web_fetch',
+        context?.agent
+      )
       const invokeOptions: InvokeOptions = {
         ...(context?.cancelSignal && { cancelSignal: context.cancelSignal }),
         ...(auxiliaryInvocationContext && { invocationContext: auxiliaryInvocationContext }),

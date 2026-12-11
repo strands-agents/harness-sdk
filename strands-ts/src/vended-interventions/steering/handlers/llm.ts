@@ -12,7 +12,7 @@ import type { ToolUse } from '../../../tools/types.js'
 import type { BeforeToolCallEvent } from '../../../hooks/events.js'
 import { createAuxiliaryInvocationContext, type InvocationContext } from '../../../agent/invocation-context.js'
 import { untrustedJsonBlock } from '../../../injection/xml.js'
-import type { InvokeOptions } from '../../../types/agent.js'
+import type { InvokeOptions, LocalAgent } from '../../../types/agent.js'
 import type { SteeringContextData, SteeringContextProvider } from '../providers/context-provider.js'
 import { ToolLedgerProvider } from '../providers/tool-ledger.js'
 import { SteeringHandler } from './handler.js'
@@ -215,7 +215,12 @@ export class LLMSteeringHandler extends SteeringHandler {
   override async beforeToolCall(event: BeforeToolCallEvent): Promise<Proceed | Guide | Confirm> {
     const context = this.getSteeringContext()
     const prompt = this._promptBuilder(context, event.toolUse)
-    const decision = await this._invoke(prompt, this._configuredModel ?? event.agent.auxModel, event.invocationContext)
+    const decision = await this._invoke(
+      prompt,
+      this._configuredModel ?? event.agent.auxModel,
+      event.agent,
+      event.invocationContext
+    )
 
     switch (decision.type) {
       case 'proceed':
@@ -233,6 +238,7 @@ export class LLMSteeringHandler extends SteeringHandler {
   private async _invoke(
     prompt: string | ContentBlock[],
     model: Model,
+    hostAgent: LocalAgent,
     invocationContext?: InvocationContext
   ): Promise<SteeringDecision> {
     const inner = new Agent({
@@ -241,7 +247,7 @@ export class LLMSteeringHandler extends SteeringHandler {
       structuredOutputSchema: STEERING_DECISION,
       printer: false,
     })
-    const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext)
+    const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext, 'steering', hostAgent)
     const invokeOptions: InvokeOptions = {
       ...(auxiliaryInvocationContext && { invocationContext: auxiliaryInvocationContext }),
     }

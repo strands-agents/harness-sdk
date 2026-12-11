@@ -284,6 +284,8 @@ export {
   AfterToolCallEvent,
   BeforeModelCallEvent,
   AfterModelCallEvent,
+  BeforeAuxiliaryModelCallEvent,
+  AfterAuxiliaryModelCallEvent,
   BeforeToolsEvent,
   AfterToolsEvent,
   ContentBlockEvent,

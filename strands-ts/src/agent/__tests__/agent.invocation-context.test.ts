@@ -7,7 +7,15 @@ import {
   InvocationContextImpl,
   unwrapInvocationContext,
 } from '../invocation-context.js'
-import { AfterInvocationEvent, BeforeInvocationEvent, BeforeModelCallEvent } from '../../hooks/events.js'
+import {
+  AfterAuxiliaryModelCallEvent,
+  AfterInvocationEvent,
+  BeforeAuxiliaryModelCallEvent,
+  BeforeInvocationEvent,
+  BeforeModelCallEvent,
+} from '../../hooks/events.js'
+import { Tracer } from '../../telemetry/tracer.js'
+import type { Span } from '@opentelemetry/api'
 import { tool } from '../../tools/tool-factory.js'
 import type { ToolContext } from '../../tools/tool.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
@@ -388,11 +396,67 @@ describe('Agent request-wide limits', () => {
     })
 
     const result = await aux.invoke('go', {
-      invocationContext: createAuxiliaryInvocationContext(parentInvocationContext)!,
+      invocationContext: createAuxiliaryInvocationContext(parentInvocationContext, 'test')!,
     })
 
     expect(result.stopReason).toBe('endTurn')
     expect(parentInvocationContext.usage).toEqual({ turnsTaken: 5, inputTokens: 5, outputTokens: 7, totalTokens: 12 })
+  })
+
+  it('reports the inner agent of an auxiliary call to the host agent and tags its model span', async () => {
+    const host = new Agent({
+      model: new MockMessageModel().addTurn({ type: 'textBlock', text: 'host done' }),
+      printer: false,
+    })
+    const inner = new Agent({
+      model: new MockMessageModel().addTurn(
+        { type: 'textBlock', text: 'aux done' },
+        { usage: { inputTokens: 4, outputTokens: 5, totalTokens: 9 } }
+      ),
+      printer: false,
+    })
+    type AuxiliaryEvent = BeforeAuxiliaryModelCallEvent | AfterAuxiliaryModelCallEvent
+    const hostEvents: AuxiliaryEvent[] = []
+    const innerEvents: AuxiliaryEvent[] = []
+    for (const [agent, events] of [
+      [host, hostEvents],
+      [inner, innerEvents],
+    ] as const) {
+      agent.addHook(BeforeAuxiliaryModelCallEvent, (event) => void events.push(event))
+      agent.addHook(AfterAuxiliaryModelCallEvent, (event) => void events.push(event))
+    }
+    const request = (await host.invoke('go')).invocationContext
+    const startModelInvokeSpan = Tracer.prototype.startModelInvokeSpan
+    const spans: Array<Span | null> = []
+    const spanSpy = vi.spyOn(Tracer.prototype, 'startModelInvokeSpan').mockImplementation(function (
+      this: Tracer,
+      options
+    ) {
+      const span = startModelInvokeSpan.call(this, options)
+      if (span) vi.spyOn(span, 'setAttribute')
+      spans.push(span)
+      return span
+    })
+
+    try {
+      await inner.invoke('classify', {
+        invocationContext: createAuxiliaryInvocationContext(request, 'hitl_classifier', host)!,
+      })
+    } finally {
+      spanSpy.mockRestore()
+    }
+
+    expect(hostEvents.map((event) => [event.constructor, event.source, event.agent])).toEqual([
+      [BeforeAuxiliaryModelCallEvent, 'hitl_classifier', host],
+      [AfterAuxiliaryModelCallEvent, 'hitl_classifier', host],
+    ])
+    expect((hostEvents[1] as AfterAuxiliaryModelCallEvent).usage).toEqual({
+      inputTokens: 4,
+      outputTokens: 5,
+      totalTokens: 9,
+    })
+    expect(innerEvents).toEqual([])
+    expect(spans[0]?.setAttribute).toHaveBeenCalledWith('strands.auxiliary.source', 'hitl_classifier')
   })
 
   it('joins the request when a hand-written tool forwards context.invocationContext', async () => {

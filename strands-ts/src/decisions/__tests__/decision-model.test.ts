@@ -64,7 +64,7 @@ describe('DecisionModel', () => {
         const decision = new StubDecisionModel({ usage: DECISION_USAGE, metadata: { latencyMs: 1 } })
         const parent = new InvocationContextImpl()
 
-        await decision.ask('ls', QUESTIONS, { invocationContext: createAuxiliaryInvocationContext(parent)! })
+        await decision.ask('ls', QUESTIONS, { invocationContext: createAuxiliaryInvocationContext(parent, 'test')! })
 
         expect(parent.usage).toEqual({ turnsTaken: 0, ...DECISION_USAGE })
       })

@@ -1,10 +1,12 @@
 import { describe, expect, it, vi } from 'vitest'
 import {
   InitializedEvent,
+  AfterAuxiliaryModelCallEvent,
   AfterInvocationEvent,
   AfterModelCallEvent,
   AfterToolCallEvent,
   AfterToolsEvent,
+  BeforeAuxiliaryModelCallEvent,
   BeforeInvocationEvent,
   BeforeModelCallEvent,
   BeforeToolCallEvent,
@@ -573,6 +575,60 @@ describe('AfterModelCallEvent', () => {
     const event = new AfterModelCallEvent({ agent, model: agent.model, attemptCount: 1, error, invocationState: {} })
 
     expect(event.retry).toBeUndefined()
+  })
+})
+
+describe('BeforeAuxiliaryModelCallEvent', () => {
+  it('creates instance with correct properties', () => {
+    const agent = new Agent()
+    const messages = [new Message({ role: 'user', content: [new TextBlock('go')] })]
+    const event = new BeforeAuxiliaryModelCallEvent({
+      agent,
+      source: 'summarization',
+      messages,
+      systemPrompt: 'Summarize.',
+      invocationState: {},
+    })
+
+    expect(event).toEqual({
+      type: 'beforeAuxiliaryModelCallEvent',
+      agent,
+      source: 'summarization',
+      messages,
+      systemPrompt: 'Summarize.',
+      invocationState: {},
+    })
+    expect(event._shouldReverseCallbacks()).toBe(false)
+    // @ts-expect-error verifying that property is readonly
+    event.source = 'routing'
+  })
+})
+
+describe('AfterAuxiliaryModelCallEvent', () => {
+  it('creates instance with correct properties', () => {
+    const agent = new Agent()
+    const stopData = {
+      message: new Message({ role: 'assistant', content: [new TextBlock('done')] }),
+      stopReason: 'endTurn' as const,
+    }
+    const usage = { inputTokens: 1, outputTokens: 2, totalTokens: 3 }
+    const event = new AfterAuxiliaryModelCallEvent({
+      agent,
+      source: 'extraction',
+      invocationState: {},
+      stopData,
+      usage,
+    })
+
+    expect(event).toEqual({
+      type: 'afterAuxiliaryModelCallEvent',
+      agent,
+      source: 'extraction',
+      invocationState: {},
+      stopData,
+      usage,
+    })
+    expect(event._shouldReverseCallbacks()).toBe(true)
   })
 })
 
@@ -1313,6 +1369,27 @@ describe('toJSON serialization completeness', () => {
           new AfterModelCallEvent({ agent, model: agent.model, attemptCount: 1, stopData, error, invocationState: {} }),
           { retry: true }
         ),
+      },
+      {
+        name: 'BeforeAuxiliaryModelCallEvent',
+        event: new BeforeAuxiliaryModelCallEvent({
+          agent,
+          source: 'summarization',
+          messages: [message],
+          systemPrompt: 'test',
+          invocationState: {},
+        }),
+      },
+      {
+        name: 'AfterAuxiliaryModelCallEvent',
+        event: new AfterAuxiliaryModelCallEvent({
+          agent,
+          source: 'summarization',
+          invocationState: {},
+          stopData,
+          usage: { inputTokens: 1, outputTokens: 1, totalTokens: 2 },
+          error,
+        }),
       },
       { name: 'MessageAddedEvent', event: new MessageAddedEvent({ agent, message, invocationState: {} }) },
       {

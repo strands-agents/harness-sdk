@@ -436,7 +436,7 @@ export class GoalLoop implements Plugin {
         printer: false,
         systemPrompt: this._judgeSystemPrompt,
       })
-      const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext)
+      const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext, 'goal_judge', hostAgent)
       const invokeOptions: InvokeOptions = {
         structuredOutputSchema: JUDGE_OUTCOME_SCHEMA,
         ...(auxiliaryInvocationContext && { invocationContext: auxiliaryInvocationContext }),

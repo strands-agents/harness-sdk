@@ -38,7 +38,12 @@ import type { BaseModelConfig, StreamAggregatedResult, StreamOptions } from '../
 import type { AgentMetadata } from './agent-metadata.js'
 import { ModelPlugin } from '../plugins/model-plugin.js'
 import { totalPromptTokens, isModelStreamEvent, type ModelMetadataEvent } from '../models/streaming.js'
-import { InvocationContextImpl, reachedLimit, resolveInvocationContext } from './invocation-context.js'
+import {
+  auxiliaryAncestor,
+  InvocationContextImpl,
+  reachedLimit,
+  resolveInvocationContext,
+} from './invocation-context.js'
 import { ToolRegistry } from '../registry/tool-registry.js'
 import { StateStore } from '../state-store.js'
 import { serializeStateSerializable, loadStateSerializable } from '../types/serializable.js'
@@ -1238,6 +1243,16 @@ export class Agent implements LocalAgent, InvokableAgent {
    */
   private get isAborted(): boolean {
     return this._abortSignal.aborted
+  }
+
+  /**
+   * Invokes this agent's hook callbacks for an event fired outside its own loop.
+   *
+   * @param event - The event to invoke callbacks for
+   * @internal
+   */
+  async _invokeHooks<T extends HookableEvent>(event: T): Promise<T> {
+    return this._hooksRegistry.invokeCallbacks(event)
   }
 
   /**
@@ -2853,6 +2868,10 @@ export class Agent implements LocalAgent, InvokableAgent {
           ...(modelId && { modelId }),
           ...(ctx.systemPrompt !== undefined && { systemPrompt: ctx.systemPrompt }),
         })
+        const auxiliarySource = auxiliaryAncestor(invocationContext)?.source
+        if (auxiliarySource !== undefined) {
+          modelSpan?.setAttribute('strands.auxiliary.source', auxiliarySource)
+        }
 
         let gen: AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> | undefined
         let modelSpanEnded = false
@@ -2951,7 +2970,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   ): AsyncGenerator<AgentStreamEvent, StreamAggregatedResult, undefined> {
     messages = fillEmptyAssistantMessages(normalizeToolUseNames(messages))
     const proxy = new ModelProxy(model, this)
-    const streamGenerator = proxy.streamAggregated(messages, streamOptions, invocationContext)
+    const streamGenerator = proxy.streamAggregated(messages, streamOptions, invocationContext, invocationState)
     let streamedMetadata: ModelMetadataEvent | undefined
     try {
       let result = await streamGenerator.next()
