@@ -3,6 +3,8 @@
 import logging
 from typing import TYPE_CHECKING, Any
 
+from typing_extensions import deprecated
+
 if TYPE_CHECKING:
     from ...agent.agent import Agent
 
@@ -12,15 +14,31 @@ from ...types.exceptions import ContextWindowOverflowException
 from ...types.tools import ToolResultContent
 from .compression.context_compression import find_valid_trim_point
 from .compression.pin_message import apply_pin_first, is_pinned
-from .conversation_manager import ConversationManager, ProactiveCompressionConfig
+from .conversation_manager import ConversationManager, ProactiveCompressionConfig, _deprecation_message
 
 logger = logging.getLogger(__name__)
 
 _PRESERVE_CHARS = 200
 
 
+@deprecated(
+    _deprecation_message(
+        "SlidingWindowConversationManager",
+        'Pass context_manager={"strategies": ["overflow_protection"]} to the Agent, or a ContextManager '
+        "built from Offload.drop strategies.",
+    ),
+    # Still the Agent's default when neither context_manager nor conversation_manager is set; see
+    # ConversationManager.
+    category=None,
+)
 class SlidingWindowConversationManager(ConversationManager):
     """Implements a sliding window strategy for managing conversation history.
+
+    Deprecated: This class will be removed in v2.0.0. Pass
+    ``context_manager={"strategies": ["overflow_protection"]}`` to the Agent, or build a
+    ``ContextManager`` from ``Offload.drop`` strategies. See the
+    [migration guide](https://strandsagents.com/docs/user-guide/sdk/context-management/#migrating-to-the-strategy-api)
+    for migration steps.
 
     This class handles the logic of maintaining a conversation window that preserves tool usage pairs and avoids
     invalid window states.
@@ -195,10 +213,10 @@ class SlidingWindowConversationManager(ConversationManager):
         """
         messages = agent.messages
 
-        # Pin first N messages permanently (only on first reduction)
+        # Pin first N messages permanently; keep pinning on later reductions until the history holds N messages.
         if self.pin_first and not self._pin_first_applied:
             apply_pin_first(messages, self.pin_first)
-            self._pin_first_applied = True
+            self._pin_first_applied = len(messages) >= self.pin_first
 
         # window_size=0 means "remove all non-pinned messages"
         if self.window_size == 0:

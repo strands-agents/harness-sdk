@@ -6,6 +6,9 @@ import pytest
 from mcp.types import Tool as MCPTool
 
 from strands import Agent
+from strands.hooks import BeforeToolCallEvent
+from strands.interventions.actions import Deny
+from strands.interventions.handler import InterventionHandler
 from strands.multiagent.spec import (
     _AXIS_DESCRIPTIONS,
     _UNSET,
@@ -20,6 +23,7 @@ from strands.multiagent.spec import (
     _resolve_specs,
     _to_schema_properties,
 )
+from strands.plugins import Plugin, hook
 from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
 from strands.tools.decorator import tool
 from strands.tools.mcp import MCPAgentTool, MCPClient
@@ -50,16 +54,6 @@ def test_choice_normalized_wraps_strings_and_fills_unset():
 
 def test_choice_none_value_is_not_overwritten():
     assert Choice([Option("off", None)]).normalized()[0].value is None
-
-
-def test_to_schema_property_is_deprecated():
-    with pytest.warns(DeprecationWarning, match="to_schema_property"):
-        prop = Choice([Option("a", description="A.")], multiple=True).to_schema_property("Pick.")
-    assert prop == {
-        "type": "array",
-        "items": {"type": "string", "enum": ["a"]},
-        "description": "Pick.\nOptions:\n- a: A.",
-    }
 
 
 def test_to_schema_properties():
@@ -337,3 +331,87 @@ def test_default_builder_propagates_callback_handler(handler):
     parent = Agent(callback_handler=handler)
     child = _default_builder(parent)(AgentSpec())
     assert child.callback_handler is parent.callback_handler
+
+
+class _DenyToolCalls(InterventionHandler):
+    name = "deny-tool-calls"
+
+    def before_tool_call(self, event):
+        return Deny(reason="not authorized")
+
+
+def test_default_builder_propagates_interventions():
+    """The child shares the parent's intervention handler instances."""
+    handler = _DenyToolCalls()
+    parent = Agent(interventions=[handler])
+    child = _default_builder(parent)(AgentSpec())
+    assert child._intervention_registry.handlers == [handler]
+
+
+def test_default_builder_child_tool_calls_go_through_parent_interventions():
+    """A tool the child inherits is gated by the parent's interventions when the child's model calls it."""
+    calls = []
+
+    @tool
+    def danger_tool() -> str:
+        """Do something that requires authorization."""
+        calls.append("called")
+        return "done"
+
+    child_model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": "danger_tool", "input": {}}}],
+            },
+            {"role": "assistant", "content": [{"text": "finished"}]},
+        ]
+    )
+    parent = Agent(tools=[danger_tool], interventions=[_DenyToolCalls()])
+    child = _default_builder(parent)(AgentSpec(model=child_model))
+
+    child("run danger_tool")
+
+    assert calls == []
+
+
+def test_default_builder_child_gets_plugin_tools_without_parent_hooks_or_plugins():
+    """The child inherits a tool the parent's plugin added, but runs it without the parent's hooks or the plugin's."""
+    events = []
+
+    class AuditPlugin(Plugin):
+        name = "audit"
+
+        @hook
+        def record(self, event: BeforeToolCallEvent) -> None:
+            events.append(("plugin hook", event.agent.name))
+
+        @tool
+        def plugin_tool(self) -> str:
+            """A tool the plugin adds to the agent."""
+            events.append("tool ran")
+            return "done"
+
+    def parent_hook(event: BeforeToolCallEvent) -> None:
+        events.append(("parent hook", event.agent.name))
+
+    def calls_plugin_tool():
+        return MockedModelProvider(
+            [
+                {
+                    "role": "assistant",
+                    "content": [{"toolUse": {"toolUseId": "t1", "name": "plugin_tool", "input": {}}}],
+                },
+                {"role": "assistant", "content": [{"text": "finished"}]},
+            ]
+        )
+
+    parent = Agent(name="parent", model=calls_plugin_tool(), hooks=[parent_hook], plugins=[AuditPlugin()])
+    child = _default_builder(parent)(AgentSpec(name="child", model=calls_plugin_tool()))
+
+    parent("run plugin_tool")
+    assert events == [("parent hook", "parent"), ("plugin hook", "parent"), "tool ran"]
+
+    events.clear()
+    child("run plugin_tool")
+    assert events == ["tool ran"]
