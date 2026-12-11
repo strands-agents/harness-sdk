@@ -593,6 +593,7 @@ export class Agent implements LocalAgent, InvokableAgent {
   private _mcpClients: McpClient[]
   private _initialized: boolean
   private _isInvoking: boolean = false
+  private _directToolCalls: number = 0
   private _abortController = new AbortController()
   private _abortSignal: AbortSignal = this._abortController.signal
   private _deferredCancel: boolean = false
@@ -1186,6 +1187,8 @@ export class Agent implements LocalAgent, InvokableAgent {
   /**
    * Cancels the current agent invocation cooperatively. Idempotent; no-op for the
    * invocation when the agent is not invoking (`cancelBackgroundTasks` still applies).
+   * A direct tool call (`agent.tool.X.invoke()`) counts as running, so `cancel()` reaches
+   * it through its `cancelSignal`.
    * The pending `invoke`/`stream` resolves with `stopReason: 'cancelled'`, or with its natural
    * `stopReason` if it had already finished its turn and was only waiting for background tasks.
    *
@@ -1216,7 +1219,7 @@ export class Agent implements LocalAgent, InvokableAgent {
     if (options?.cancelBackgroundTasks && this._initialized) {
       this._backgroundTasks?.cancelAll()
     }
-    if (!this._isInvoking) {
+    if (!this._isInvoking && this._directToolCalls === 0) {
       return
     }
     if (options?.message !== undefined) {
@@ -1250,6 +1253,33 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
+   * Counts a running direct tool call, so {@link Agent.cancel} reaches it.
+   *
+   * @returns Release for this call, which uncounts it and clears cancel state once nothing else is
+   *   running. Repeat calls are ignored, so the count cannot drift.
+   *
+   * @internal
+   */
+  _enterDirectToolCall(): () => void {
+    this._directToolCalls++
+    let released = false
+    return (): void => {
+      if (released) {
+        return
+      }
+      released = true
+      this._directToolCalls--
+      if (
+        !this._isInvoking &&
+        this._directToolCalls === 0 &&
+        (this._cancelRequested || this._cancelMessage !== undefined)
+      ) {
+        this.resetCancelState()
+      }
+    }
+  }
+
+  /**
    * Assistant message carrying the message passed to {@link Agent.cancel},
    * or undefined when the cancellation carried none.
    */
@@ -1261,10 +1291,14 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
-   * Clears cancellation state so it cannot leak into the next invocation.
+   * Clears cancellation state so it cannot leak into the next invocation. While a direct tool call
+   * runs, its unaborted controller is kept so a later `cancel()` still reaches that call.
    */
   private resetCancelState(): void {
-    this._abortController = new AbortController()
+    // A running direct tool call holds the current signal, so keep it unless it already fired.
+    if (this._directToolCalls === 0 || this._abortController.signal.aborted) {
+      this._abortController = new AbortController()
+    }
     this._abortSignal = this._abortController.signal
     this._deferredCancel = false
     this._cancelMessage = undefined
@@ -1402,7 +1436,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       let currentArgs: InvokeArgs = args
 
       while (true) {
-        // Fresh AbortController per iteration, composed with any external signal.
+        // Reset cancel state per iteration, composing the signal with any external one.
         this.resetCancelState()
         if (resolvedOptions?.cancelSignal) {
           this._abortSignal = AbortSignal.any([this._abortController.signal, resolvedOptions.cancelSignal])
