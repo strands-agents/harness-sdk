@@ -82,6 +82,34 @@ def test_json_serializable_values():
         state.set("object", object())
 
 
+@pytest.mark.parametrize(
+    "value",
+    [
+        float("nan"),
+        float("inf"),
+        float("-inf"),
+        {"metrics": {"accuracy": float("nan")}},
+        [float("inf")],
+    ],
+)
+def test_non_finite_floats_are_rejected(value):
+    """NaN and Infinity have no JSON representation, so they must not enter agent state."""
+    state = JSONSerializableDict()
+
+    with pytest.raises(ValueError, match="not JSON serializable"):
+        state.set("value", value)
+
+    # A rejected value leaves the store untouched.
+    assert state.get("value") is None
+    assert state._get_version() == 0
+
+
+def test_initial_state_rejects_non_finite_floats():
+    """An initial state is validated exactly like a value passed to set()."""
+    with pytest.raises(ValueError, match="not JSON serializable"):
+        JSONSerializableDict({"metrics": {"accuracy": float("nan")}})
+
+
 def test_key_validation():
     """Test key validation for set and delete operations."""
     state = JSONSerializableDict()
