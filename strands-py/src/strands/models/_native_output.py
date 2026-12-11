@@ -1,13 +1,15 @@
 """Structured output enforcement for model providers: mechanism order, learned support, and native output schemas.
 
 What a model rejects is learned from its errors and kept for the life of the process, without eviction: support is a
-property of the model, and a stale entry costs at most a weaker mechanism. Records are single set insertions, made
-from the event loop (AnthropicModel) and from a worker thread (BedrockModel); concurrent records can only repeat one.
+property of the model, and a stale entry costs at most a weaker mechanism. A rejected schema is kept for the life of its
+output model. Records are single set insertions, made from the event loop (AnthropicModel) and from a worker thread
+(BedrockModel); concurrent records can only repeat one.
 """
 
 import json
 import logging
 import warnings
+import weakref
 from collections.abc import Set
 from types import NoneType
 from typing import Any, Literal
@@ -26,8 +28,9 @@ STRUCTURED_OUTPUT_MECHANISMS: tuple[StructuredOutputMechanism, ...] = ("forced",
 # Mechanisms each model was learned to reject, keyed by (provider, model_id), so later requests skip them.
 _UNSUPPORTED_MECHANISMS: dict[tuple[str, str], set[StructuredOutputMechanism]] = {}
 
-# Output models whose schema a model's native output rejected, as (provider, model_id, output_model).
-_REJECTED_NATIVE_SCHEMAS: set[tuple[str, str, type[BaseModel]]] = set()
+# Output models whose schema a model's native output rejected, keyed by (provider, model_id), weakly held so a model
+# built per request is released with its last reference.
+_REJECTED_NATIVE_SCHEMAS: dict[tuple[str, str], weakref.WeakSet[type[BaseModel]]] = {}
 
 # String formats native structured output accepts; others are moved into the field description.
 _SUPPORTED_STRING_FORMATS = frozenset(
@@ -71,7 +74,7 @@ def unsupported_mechanisms(
 ) -> Set[StructuredOutputMechanism]:
     """The structured output mechanisms a model was learned to reject for an output model in this process."""
     unsupported = _UNSUPPORTED_MECHANISMS.get((provider, model_id), set())
-    if (provider, model_id, output_model) in _REJECTED_NATIVE_SCHEMAS:
+    if output_model in _REJECTED_NATIVE_SCHEMAS.get((provider, model_id), set()):
         return unsupported | {"native"}
     return unsupported
 
@@ -153,7 +156,7 @@ def handle_rejected_mechanism(
         should surface unchanged.
     """
     if mechanism == "native" and any(signal in message for signal in _NATIVE_OUTPUT_REJECTED_MESSAGES):
-        _REJECTED_NATIVE_SCHEMAS.add((provider, model_id, output_model))
+        _REJECTED_NATIVE_SCHEMAS.setdefault((provider, model_id), weakref.WeakSet()).add(output_model)
         warnings.warn(
             f"Native structured output rejected {output_model.__name__} ({message}); using auto tool choice instead",
             stacklevel=2,
