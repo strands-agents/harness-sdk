@@ -134,6 +134,19 @@ class MessageAddedEvent(HookEvent[_LocalAgentT]):
 
 
 @dataclass
+class MessageUpdatedEvent(HookEvent[_LocalAgentT]):
+    """Event triggered after the framework replaces a message.
+
+    Attributes:
+        tracking_id: Stable identifier of the replaced message.
+        message: Replacement message.
+    """
+
+    tracking_id: str
+    message: Message
+
+
+@dataclass
 class BeforeToolsEvent(HookEvent, _Interruptible):
     """Event triggered before executing tools.
 
@@ -273,11 +286,11 @@ class AfterToolCallEvent(HookEvent[_LocalAgentT]):
         invocation_state: Keyword arguments that were passed to the tool
         result: The result of the tool invocation. Either a ToolResult on success
             or an Exception if the tool execution failed.
-        cancel_message: The cancellation message if the user cancelled the tool call.
+        cancel_message: The cancellation message if the tool call was cancelled before execution,
+            by a BeforeToolCallEvent hook or by an agent cancellation that landed while those hooks ran.
         duration: Elapsed time in seconds spent executing the tool. Starts after
             BeforeToolCallEvent returns and stops before AfterToolCallEvent is constructed.
-            None when the tool call was cancelled by a BeforeToolCallEvent hook
-            before execution.
+            None when the tool call was cancelled before execution.
         retry: Whether to retry the tool invocation. Can be set by hook callbacks
             to trigger a retry. When True, the current result is discarded and the
             tool is called again. Defaults to False.
@@ -362,6 +375,9 @@ class AfterModelCallEvent(HookEvent):
             and dynamic configuration.
         stop_response: The model response data if invocation was successful, None if failed.
         exception: Exception if the model invocation failed, None if successful.
+        attempt_count: 1-based count of model attempts in the current turn, including retries requested by any
+            hook and the event loop's retry of a ``tool_use`` stop with no ``toolUse`` block. Resets to 1 when
+            model routing switches candidates.
         retry: Whether to retry the model invocation. Can be set by hook callbacks
             to trigger a retry. When True, the current response is discarded and the
             model is called again. Defaults to False.
@@ -383,9 +399,19 @@ class AfterModelCallEvent(HookEvent):
     stop_response: ModelStopResponse | None = None
     exception: Exception | None = None
     retry: bool = False
+    attempt_count: int = 1
+    _restart_attempt_count: bool = field(default=False, init=False, repr=False, compare=False)
 
     def _can_write(self, name: str) -> bool:
         return name == "retry"
+
+    def _restart_attempts(self) -> None:
+        """Make the model call that follows a retry of this one start a fresh attempt count."""
+        object.__setattr__(self, "_restart_attempt_count", True)
+
+    def _next_attempt_count(self) -> int:
+        """Attempt count for the model call that follows a retry of this one."""
+        return 1 if self._restart_attempt_count else self.attempt_count + 1
 
     @property
     def should_reverse_callbacks(self) -> bool:

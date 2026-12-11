@@ -1,6 +1,7 @@
 # Web Fetch Tool
 
-Fetches an HTTP(S) URL and returns its relevant content. Distinct from the http-request tool, which returns raw response bodies for API calls.
+Fetches an HTTP(S) URL and returns its relevant content. Distinct from the http-request tool, which returns raw response
+bodies for API calls.
 
 ## ⚠️ Security Warning
 
@@ -65,22 +66,28 @@ The default tool, produced by `makeWebFetch()` with `mode: 'agentic'` and defaul
 
 ### `makeWebFetch(options?)`
 
-| Option            | Type                      | Default       | Description                                                                             |
-| ----------------- | ------------------------- | ------------- | --------------------------------------------------------------------------------------- |
-| `mode`            | `'markdown' \| 'agentic'` | `'agentic'`   | Extraction mode (see below).                                                            |
-| `name`            | `string`                  | `'web_fetch'` | Tool name shown to the model.                                                           |
-| `description`     | `string`                  | (built-in)    | Tool description shown to the model. Defaults to a mode-appropriate description.        |
-| `maxBytes`        | `number`                  | `5242880`     | Maximum response body size in bytes (5 MiB).                                            |
-| `maxContentChars` | `number`                  | `50000`       | Maximum characters of extracted content delivered to the model.                         |
-| `model`           | `Model`                   |               | Analyst model for agentic mode. Falls back to the host agent's model when not provided. |
+| Option            | Type                      | Default       | Description                                                                                  |
+| ----------------- | ------------------------- | ------------- | -------------------------------------------------------------------------------------------- |
+| `mode`            | `'markdown' \| 'agentic'` | `'agentic'`   | Extraction mode (see below).                                                                 |
+| `name`            | `string`                  | `'web_fetch'` | Tool name shown to the model.                                                                |
+| `description`     | `string`                  | (built-in)    | Tool description shown to the model. Defaults to a mode-appropriate description.             |
+| `maxBytes`        | `number`                  | `5242880`     | Maximum response body size in bytes (5 MiB).                                                 |
+| `maxContentChars` | `number`                  | `50000`       | Maximum characters of extracted content delivered to the model.                              |
+| `model`           | `Model`                   |               | Analyst model for agentic mode. Falls back to the host agent's `auxModel` when not provided. |
 
 Throws if `maxBytes` or `maxContentChars` is not a positive number.
 
 ### Modes
 
-**`markdown`** — Fetches the URL and returns the page content as clean markdown directly in the agent's context. HTML is converted with scripts, styles, and noise stripped; other content types are returned as-is.
+**`markdown`** — Fetches the URL and returns the page content as clean markdown directly in the agent's context. HTML is
+converted with scripts, styles, and noise stripped; other content types are returned as-is.
 
-**`agentic`** — Fetches the URL and routes the content through a dedicated analyst agent that answers the `prompt` about the page. The full page content never enters the main agent's context window — only the analyst's answer is returned.
+**`agentic`** — Fetches the URL and routes the content through a dedicated analyst agent that answers the `prompt` about
+the page. The full page content never enters the main agent's context window — only the analyst's answer is returned.
+
+In both modes a body that contains NUL bytes or largely fails to decode (images, PDFs, archives) is not shown: the tool
+returns a short marker such as `[binary image/png, 48,213 bytes; not shown]` (`[undecodable text/...]` for text types)
+without calling the analyst.
 
 ### Input — markdown mode
 
@@ -101,4 +108,7 @@ Both modes return a string. Markdown mode returns the extracted page content; ag
 
 ## What it does not do
 
-This is a one-shot GET: no caching, cookies, or auth handling. JavaScript is not executed, so dynamic pages that build their content from client-side scripts will return only the initial HTML shell; use a headless browser tool if you need the rendered page. There is no robots.txt handling here. That policy belongs at a higher level, in agent hooks or the caller's own gating.
+This is a one-shot GET: no caching, cookies, or auth handling. JavaScript is not executed, so dynamic pages that build
+their content from client-side scripts will return only the initial HTML shell; use a headless browser tool if you need
+the rendered page. There is no robots.txt handling here. That policy belongs at a higher level, in agent hooks or the
+caller's own gating.

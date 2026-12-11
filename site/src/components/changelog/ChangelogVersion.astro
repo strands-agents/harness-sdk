@@ -1,6 +1,7 @@
 ---
 import { render } from 'astro:content'
 import MarkdownIt from 'markdown-it'
+import { packageRegistryLabel } from '../../config/changelog'
 import type { ChangelogRelease } from '../../util/changelog'
 import { groupEntries, formatChangelogDate, releaseSlug } from '../../util/changelog'
 import { pathWithBase } from '../../util/links'
@@ -16,7 +17,7 @@ const { release, detail = false } = Astro.props
 const d = release.data
 const { features, fixes, other } = groupEntries(d.entries)
 const langIcon = d.language ? ICONS[d.language] : undefined
-const isPackagePyPI = d.packageUrl.includes('pypi.org')
+const registryLabel = packageRegistryLabel(d.language, d.packageUrl)
 
 // Readability: on the combined page show the first N entries of a section and
 // tuck the rest behind a native <details> expander so huge releases don't
@@ -33,7 +34,7 @@ const hasEntries = d.entries.length > 0
 // Stable deep-link anchor, e.g. #harness-python-v1.43.0, #evals-v0.2.1
 const anchorId = [d.sdk, d.language, `v${d.version}`].filter(Boolean).join('-')
 
-// Canonical per-release page URL (e.g. /changelog/harness/python-v1.43.0/).
+// Canonical per-release page URL (e.g. /changelog/sdk/python-v1.43.0/).
 const detailUrl = pathWithBase(`/changelog/${releaseSlug(release)}/`)
 
 // Render the optional curated highlights string as inline markdown (code,
@@ -104,14 +105,16 @@ const VersionHeading = detail ? 'h1' : 'h2'
     <div class="cl-version-date">{formatChangelogDate(d.date)}</div>
     <div class="cl-version-links">
       <a href={d.releaseUrl} target="_blank" rel="noopener">GitHub release <span aria-hidden="true">↗</span></a>
-      <a href={d.packageUrl} target="_blank" rel="noopener">
-        {langIcon && (
-          <svg class="cl-icon" width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
-            {langIcon.map((p) => <path fill="currentColor" d={p} />)}
-          </svg>
-        )}
-        {isPackagePyPI ? 'PyPI' : 'npm'} {d.version} <span aria-hidden="true">↗</span>
-      </a>
+      {d.packageUrl !== d.releaseUrl && (
+        <a href={d.packageUrl} target="_blank" rel="noopener">
+          {langIcon && (
+            <svg class="cl-icon" width="11" height="11" viewBox="0 0 24 24" aria-hidden="true">
+              {langIcon.map((p) => <path fill="currentColor" d={p} />)}
+            </svg>
+          )}
+          {registryLabel} {d.version} <span aria-hidden="true">↗</span>
+        </a>
+      )}
     </div>
   </div>
   <div class="cl-rail-line"><span class="cl-dot" /><span class="cl-line" /></div>

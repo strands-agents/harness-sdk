@@ -1,3 +1,6 @@
+import copy
+from functools import wraps
+
 import pytest
 
 import strands
@@ -49,6 +52,15 @@ def identity_tool(request):
         },
         tool_func=identity,
     )
+
+
+@pytest.fixture(scope="module")
+def identity_invoke_wrapped_async(identity_invoke_async):
+    @wraps(identity_invoke_async)
+    def wrapper(*args, **kwargs):
+        return identity_invoke_async(*args, **kwargs)
+
+    return wrapper
 
 
 def test_validate_tool_use_name_valid():
@@ -307,6 +319,62 @@ def test_normalize_tool_spec_raises_value_error_when_too_deeply_nested():
         normalize_tool_spec(tool_spec)
 
 
+def test_normalize_schema_does_not_mutate_input():
+    """Normalization is returned to the caller and never written into the input it was given.
+
+    Guards https://github.com/strands-agents/harness-sdk/issues/3910.
+    """
+    schema = {"type": "object", "properties": {"name": {}, "user": {"type": "object", "properties": {"id": {}}}}}
+    exp_schema = copy.deepcopy(schema)
+
+    tru_normalized = normalize_schema(schema)
+
+    assert schema == exp_schema
+    exp_normalized = {
+        "type": "object",
+        "properties": {
+            "name": {"type": "string", "description": "Property name"},
+            "user": {
+                "type": "object",
+                "properties": {"id": {"type": "string", "description": "Property id"}},
+                "required": [],
+            },
+        },
+        "required": [],
+    }
+    assert tru_normalized == exp_normalized
+
+
+def test_normalize_tool_spec_does_not_mutate_input():
+    """Normalizing a tool spec leaves the caller's spec and its nested schema untouched.
+
+    Guards https://github.com/strands-agents/harness-sdk/issues/3910.
+    """
+    tool_spec = {
+        "name": "test_tool",
+        "description": "A test tool",
+        "inputSchema": {"json": {"type": "object", "properties": {"query": {}}}, "extra": "keep"},
+    }
+    exp_tool_spec = copy.deepcopy(tool_spec)
+
+    tru_normalized = normalize_tool_spec(tool_spec)
+
+    assert tool_spec == exp_tool_spec
+    exp_normalized = {
+        "name": "test_tool",
+        "description": "A test tool",
+        "inputSchema": {
+            "json": {
+                "type": "object",
+                "properties": {"query": {"type": "string", "description": "Property query"}},
+                "required": [],
+            },
+            "extra": "keep",
+        },
+    }
+    assert tru_normalized == exp_normalized
+
+
 def test_normalize_schema_with_const_constraint():
     """Test that const constraints are preserved."""
     schema = {
@@ -529,7 +597,9 @@ def test_get_display_properties(identity_tool):
     assert tru_properties == exp_properties
 
 
-@pytest.mark.parametrize("identity_tool", ["identity_invoke", "identity_invoke_async"], indirect=True)
+@pytest.mark.parametrize(
+    "identity_tool", ["identity_invoke", "identity_invoke_async", "identity_invoke_wrapped_async"], indirect=True
+)
 @pytest.mark.asyncio
 async def test_stream(identity_tool, alist):
     stream = identity_tool.stream({"tool_use": 1}, {"a": 2})
@@ -537,6 +607,30 @@ async def test_stream(identity_tool, alist):
     tru_events = await alist(stream)
     exp_events = [ToolResultEvent(({"tool_use": 1}, 2))]
     assert tru_events == exp_events
+
+
+@pytest.mark.asyncio
+async def test_stream_awaits_coroutine_returned_by_sync_wrapper(alist):
+    """Regression test for #4410: a sync wrapper around an async tool returns a coroutine that must be awaited."""
+    calls = []
+
+    async def lookup(tool_use, **kwargs):
+        calls.append(tool_use["toolUseId"])
+        return {"toolUseId": tool_use["toolUseId"], "status": "success", "content": [{"text": "found"}]}
+
+    def sync_wrapper(tool_use, **kwargs):
+        return lookup(tool_use, **kwargs)
+
+    tool = PythonAgentTool(
+        tool_name="lookup",
+        tool_spec={"name": "lookup", "description": "lookup", "inputSchema": {"type": "object", "properties": {}}},
+        tool_func=sync_wrapper,
+    )
+
+    events = await alist(tool.stream({"toolUseId": "t1", "name": "lookup", "input": {}}, {}))
+
+    assert calls == ["t1"]
+    assert events == [ToolResultEvent({"toolUseId": "t1", "status": "success", "content": [{"text": "found"}]})]
 
 
 def test_normalize_schema_with_anyof():

@@ -26,7 +26,8 @@ from typing import Any, Literal, Optional, cast
 from opentelemetry import trace as trace_api
 
 from .._async import run_async
-from ..agent import Agent
+from ..agent import Agent, AgentResult
+from ..agent.invocation_context import InvocationContext, _create_invocation_context, _resolve_invocation_context
 from ..agent.state import AgentState
 from ..hooks.events import (
     AfterMultiAgentInvocationEvent,
@@ -51,8 +52,9 @@ from ..types._events import (
     MultiAgentNodeStreamEvent,
     MultiAgentResultEvent,
 )
+from ..types.agent import Limits
 from ..types.content import ContentBlock, Messages
-from ..types.event_loop import Metrics, Usage
+from ..types.event_loop import _LIMIT_STOP_REASONS, Metrics, Usage, _limit_stop_message
 from ..types.multiagent import MultiAgentInput
 from ..types.session import decode_bytes_values, encode_bytes_values
 from ..types.traces import AttributeValue
@@ -192,6 +194,9 @@ class SwarmState:
     execution_time: int = 0  # Total execution time in milliseconds
     handoff_node: SwarmNode | None = None  # The agent to execute next
     handoff_message: str | None = None  # Message passed during agent handoff
+    # The request the current run belongs to (None before a run starts). Read-only: the SDK rebinds it
+    # on every run. Not persisted.
+    invocation_context: InvocationContext | None = field(default=None, repr=False, compare=False)
 
     def should_continue(
         self,
@@ -321,6 +326,7 @@ class Swarm(MultiAgentBase):
             completion_status=Status.PENDING,
         )
         self._interrupt_state = _InterruptState()
+        self._current_invocation_context = _create_invocation_context()
 
         self.tracer = get_tracer()
         self.trace_attributes: dict[str, AttributeValue] = self._parse_trace_attributes(trace_attributes)
@@ -361,7 +367,13 @@ class Swarm(MultiAgentBase):
         self.hooks.add_callback(event_type, callback, order=order)
 
     def __call__(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: InvocationContext | None = None,
+        limits: Limits | None = None,
+        **kwargs: Any,
     ) -> SwarmResult:
         """Invoke the swarm synchronously.
 
@@ -369,14 +381,30 @@ class Swarm(MultiAgentBase):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs the swarm as a nested call in the request this handle belongs to,
+                so every node shares its limits and usage.
+            limits: Limits for the request this swarm starts, shared by every node; a node whose agent
+                reaches one fails and the result is ``FAILED``. See ``stream_async``.
             **kwargs: Keyword arguments allowing backward compatible future changes.
+
+        Raises:
+            TypeError: If ``limits`` contains an unrecognized key or a value that is not a positive
+                integer, or ``invocation_context`` was not created by the SDK.
         """
         if invocation_state is None:
             invocation_state = {}
-        return run_async(lambda: self.invoke_async(task, invocation_state))
+        return run_async(
+            lambda: self.invoke_async(task, invocation_state, invocation_context=invocation_context, limits=limits)
+        )
 
     async def invoke_async(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: InvocationContext | None = None,
+        limits: Limits | None = None,
+        **kwargs: Any,
     ) -> SwarmResult:
         """Invoke the swarm asynchronously.
 
@@ -387,9 +415,19 @@ class Swarm(MultiAgentBase):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs the swarm as a nested call in the request this handle belongs to,
+                so every node shares its limits and usage.
+            limits: Limits for the request this swarm starts, shared by every node; a node whose agent
+                reaches one fails and the result is ``FAILED``. See ``stream_async``.
             **kwargs: Keyword arguments allowing backward compatible future changes.
+
+        Raises:
+            TypeError: If ``limits`` contains an unrecognized key or a value that is not a positive
+                integer, or ``invocation_context`` was not created by the SDK.
         """
-        events = self.stream_async(task, invocation_state, **kwargs)
+        events = self.stream_async(
+            task, invocation_state, invocation_context=invocation_context, limits=limits, **kwargs
+        )
         final_event = None
         async for event in events:
             final_event = event
@@ -400,7 +438,13 @@ class Swarm(MultiAgentBase):
         return cast(SwarmResult, final_event["result"])
 
     async def stream_async(
-        self, task: MultiAgentInput, invocation_state: dict[str, Any] | None = None, **kwargs: Any
+        self,
+        task: MultiAgentInput,
+        invocation_state: dict[str, Any] | None = None,
+        *,
+        invocation_context: InvocationContext | None = None,
+        limits: Limits | None = None,
+        **kwargs: Any,
     ) -> AsyncIterator[dict[str, Any]]:
         """Stream events during swarm execution.
 
@@ -408,6 +452,16 @@ class Swarm(MultiAgentBase):
             task: The task to execute
             invocation_state: Additional state/context passed to underlying agents.
                 Defaults to None to avoid mutable default argument issues.
+            invocation_context: Runs the swarm as a nested call in the request this handle belongs to,
+                so every node shares its limits and usage. A fresh request starts when omitted.
+            limits: Limits for the request this swarm starts, shared by every node. Each agent node
+                checks them before each turn, so ``turns`` counts turns across all nodes (node
+                executions are bounded by ``max_iterations``). A node whose agent reaches a limit
+                fails, so the result is ``FAILED`` and no handoff follows. Set alongside
+                ``invocation_context``, they only add stricter limits to the request's. Resuming an
+                interrupted run starts a new request even though the swarm keeps its state; pass the
+                interrupted result's ``invocation_context`` to continue its limits and usage. See
+                :class:`~strands.types.agent.Limits` for what they cover.
             **kwargs: Keyword arguments allowing backward compatible future changes.
 
         Yields:
@@ -417,13 +471,21 @@ class Swarm(MultiAgentBase):
             - multi_agent_handoff: When control is handed off between agents
             - multi_agent_node_stop: When a node stops execution
             - result: Final swarm result
-        """
-        self._interrupt_state.resume(task)
 
+        Raises:
+            TypeError: If ``limits`` contains an unrecognized key or a value that is not a positive
+                integer, or ``invocation_context`` was not created by the SDK.
+        """
         if invocation_state is None:
             invocation_state = {}
 
-        await self.hooks.invoke_callbacks_async(BeforeMultiAgentInvocationEvent(self, invocation_state))
+        self._current_invocation_context = _resolve_invocation_context(limits, invocation_context)
+        self.state.invocation_context = self._current_invocation_context
+
+        await self.hooks.invoke_callbacks_async(
+            BeforeMultiAgentInvocationEvent(self, invocation_state, invocation_context=self._current_invocation_context)
+        )
+        self._interrupt_state.resume(task)
 
         logger.debug("starting swarm execution")
 
@@ -440,6 +502,8 @@ class Swarm(MultiAgentBase):
                 completion_status=Status.EXECUTING,
                 shared_context=self.shared_context,
             )
+        # A fresh run replaces the state above, so bind the context again.
+        self.state.invocation_context = self._current_invocation_context
 
         span = self.tracer.start_multiagent_span(task, "swarm", custom_trace_attributes=self.trace_attributes)
         with trace_api.use_span(span, end_on_exit=True):
@@ -473,8 +537,15 @@ class Swarm(MultiAgentBase):
             finally:
                 # On stream close this finally runs before _execute_swarm's teardown, so roll back here too.
                 self._rollback_uncommitted_turn()
+                # Before AfterMultiAgentInvocationEvent, so session managers persist the cleared state.
+                if self.state.completion_status == Status.FAILED:
+                    self._clear_interrupts()
                 self.state.execution_time = self._commit_active_interval(self.state.execution_time)
-                await self.hooks.invoke_callbacks_async(AfterMultiAgentInvocationEvent(self, invocation_state))
+                await self.hooks.invoke_callbacks_async(
+                    AfterMultiAgentInvocationEvent(
+                        self, invocation_state, invocation_context=self._current_invocation_context
+                    )
+                )
                 self._resume_from_session = False
 
             # Yield final result after execution_time is set
@@ -815,7 +886,12 @@ class Swarm(MultiAgentBase):
                 )
 
                 before_event, interrupts = await self.hooks.invoke_callbacks_async(
-                    BeforeNodeCallEvent(self, current_node.node_id, invocation_state)
+                    BeforeNodeCallEvent(
+                        self,
+                        current_node.node_id,
+                        invocation_state,
+                        invocation_context=self._current_invocation_context,
+                    )
                 )
 
                 # TODO: Implement cancellation token to stop _execute_node from continuing
@@ -869,6 +945,11 @@ class Swarm(MultiAgentBase):
                         self._turn.outcome = "committed"
                         yield interrupt_event
                         break
+                    if node_result.status == Status.FAILED:
+                        # A limit stop fails the node without raising; the request has no budget left to hand off.
+                        self._rollback_uncommitted_turn()
+                        self.state.completion_status = Status.FAILED
+                        break
 
                 except (asyncio.CancelledError, GeneratorExit):
                     self._rollback_uncommitted_turn()
@@ -883,7 +964,12 @@ class Swarm(MultiAgentBase):
                 finally:
                     if self.state.completion_status != Status.INTERRUPTED:
                         await self.hooks.invoke_callbacks_async(
-                            AfterNodeCallEvent(self, current_node.node_id, invocation_state)
+                            AfterNodeCallEvent(
+                                self,
+                                current_node.node_id,
+                                invocation_state,
+                                invocation_context=self._current_invocation_context,
+                            )
                         )
 
                 logger.debug("node=<%s> | node execution completed", current_node.node_id)
@@ -960,7 +1046,9 @@ class Swarm(MultiAgentBase):
 
             # Stream agent events with node context and capture final result
             result = None
-            async for event in node.executor.stream_async(node_input, invocation_state=invocation_state):
+            async for event in node.executor.stream_async(
+                node_input, invocation_state=invocation_state, invocation_context=self._current_invocation_context
+            ):
                 # Forward agent events with node context
                 wrapped_event = MultiAgentNodeStreamEvent(node_name, event)
                 yield wrapped_event
@@ -979,8 +1067,15 @@ class Swarm(MultiAgentBase):
             usage = getattr(result_metrics, "accumulated_usage", Usage(inputTokens=0, outputTokens=0, totalTokens=0))
             metrics = getattr(result_metrics, "accumulated_metrics", Metrics(latencyMs=execution_time))
 
+            # A limit stop fails the node (keeping its usage) so the swarm never treats a
+            # truncated answer as complete.
+            node_outcome: AgentResult | Exception = result
+            if result.stop_reason in _LIMIT_STOP_REASONS:
+                status = Status.FAILED
+                node_outcome = Exception(_limit_stop_message(node_name, result.stop_reason))
+
             node_result = NodeResult(
-                result=result,
+                result=node_outcome,
                 execution_time=execution_time,
                 status=status,
                 accumulated_usage=usage,
@@ -1047,6 +1142,7 @@ class Swarm(MultiAgentBase):
             execution_time=self.state.execution_time,
             node_history=self.state.node_history,
             interrupts=interrupts,
+            invocation_context=self._current_invocation_context,
         )
 
     def serialize_state(self) -> dict[str, Any]:
@@ -1135,6 +1231,12 @@ class Swarm(MultiAgentBase):
 
         self._resume_from_session = True
         self._from_dict(payload)
+
+    def _clear_interrupts(self) -> None:
+        """Drop pending interrupts of this swarm and of its node agents."""
+        for node in self.nodes.values():
+            node.executor._interrupt_state.deactivate()
+        super()._clear_interrupts()
 
     def _reset_for_fresh_run(self) -> None:
         """Discard restored state so the next invocation runs the task from the initial node."""

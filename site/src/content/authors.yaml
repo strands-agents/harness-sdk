@@ -21,7 +21,7 @@
 - id: belle-guttman
   name: Belle Guttman
   role: "Engineering Leader, AWS"
-  bio: Belle Guttman leads the Agentic AI Engineering teams at AWS responsible for the Strands SDK and agentic chat in Q Developer products.
+  bio: Belle Guttman leads the Agentic AI Engineering teams at AWS responsible for the Strands Harness SDK and agentic chat in Q Developer products.
 
 - id: clare-liguori
   name: Clare Liguori
@@ -31,7 +31,7 @@
 - id: joy-chakraborty
   name: Joy Chakraborty
   role: "Senior Technical Program Manager, AWS"
-  bio: Joy Chakraborty is a Senior Technical Program Manager for AWS Agentic AI Foundation. He currently manages the Strands Agents and AgentCore Integration programs.
+  bio: Joy Chakraborty is a Senior Technical Program Manager for AWS Agentic AI Foundation.
 
 - id: ryan-coleman
   name: Ryan Coleman
@@ -40,13 +40,13 @@
 
 - id: james-hood
   name: James Hood
-  role: "Principal Software Engineer, Amazon"
+  role: "Principal Software Engineer, AWS"
   bio: James is a Principal Software Engineer and 16-year Amazon veteran with experience across AWS and Stores. He founded Amazon's internal AI "power user" community and now focuses on integrating AI into internal builder tools as part of the Amazon software builder experience organization.
 
 - id: nicholas-clegg
   name: Nicholas Clegg
   role: "Senior Software Engineer, AWS Agentic AI"
-  bio: Nick is a Senior Software Engineer at AWS Agentic AI, developing the Strands Agents SDK. He combines his experience building agentic coding products with a focus on empowering developers to create the next generation of AI agent applications.
+  bio: Nick is a Senior Software Engineer at AWS Agentic AI, developing the Strands Harness SDK. He combines his experience building agentic coding products with a focus on empowering developers to create the next generation of AI agent applications.
 
 - id: jawhny-cooke
   name: Jawhny Cooke
@@ -60,18 +60,18 @@
 
 - id: vadim-omeltchenko
   name: Vadim Omeltchenko
-  role: "Sr. AI/ML Solutions Architect, AWS"
+  role: "Senior AI/ML Solutions Architect, AWS"
   bio: Vadim Omeltchenko is a Sr. AI/ML Solutions Architect who is passionate about helping AWS customers innovate in the cloud.
 
 - id: albert-zhao
   name: Albert Zhao
   role: "Developer Experience Engineer, AWS"
-  bio: Albert Zhao is a DX Engineer at AWS focused on agentic AI, robotics, and developer experience.
+  bio: Albert Zhao is a DX Engineer at AWS focused on the Strands Harness SDK, robotics, and developer experience.
 
 - id: strands-team
-  name: Strands Agents Team
+  name: Strands Team
   role: Core Team
-  bio: The team behind the Strands Agents SDK.
+  bio: The team behind Strands.
 
 - id: cagatay-cali
   name: Cagatay Cali
@@ -90,12 +90,12 @@
 
 - id: pgrayy
   name: Patrick Gray
-  role: "Software Engineer, AWS Agentic AI"
-  bio: Patrick is a Software Engineer at AWS Agentic AI working on the Strands Agents SDK.
+  role: "Senior Software Engineer, AWS Agentic AI"
+  bio: Patrick is a Senior Software Engineer at AWS Agentic AI working on the Strands Harness SDK.
 
 - id: ishan-singh
   name: Ishan Singh
-  role: "Sr. Applied Scientist, AWS"
+  role: "Senior Applied Scientist, AWS"
   bio: Ishan Singh is a Sr. Applied Scientist at Amazon Web Services, helping customers build generative AI solutions with expertise in building innovative and responsible AI products.
 
 - id: abhishek-kumar
@@ -105,12 +105,12 @@
 
 - id: jonathan-buck
   name: Jonathan Buck
-  role: "Senior Software Engineer, AWS"
-  bio: Jonathan Buck is a Senior Software Engineer at Amazon Web Services focused on building agent environments, evaluation infrastructure, and systems to support productization of agentic AI.
+  role: "Principal Research Engineer, AWS"
+  bio: Jonathan Buck is a Principal Research Engineer at Amazon Web Services focused on building agent environments, evaluation infrastructure, and systems to support productization of agentic AI.
 
 - id: vinayak-arannil
   name: Vinayak Arannil
-  role: "Sr. Applied Scientist, AWS"
+  role: "Senior Applied Scientist, AWS"
   bio: Vinayak Arannil is a Sr. Applied Scientist at Amazon Web Services helping build capabilities on AgentCore and Strands to enable customers to evaluate agentic applications.
 
 - id: akarsha-sehwag
@@ -118,14 +118,29 @@
   role: "Generative AI Data Scientist, AWS"
   bio: Akarsha Sehwag is a Generative AI Data Scientist for the Amazon Bedrock AgentCore team with over 6 years of experience in production AI/ML solutions across enterprise sectors.
 
+- id: noor-randhawa
+  name: Noor Randhawa
+  role: "Senior Software Development Engineer, AWS"
+  bio: Noor Randhawa is a Senior Software Development Engineer at AWS and a contributor to Strands Stash.
+
+- id: saurav-das
+  name: Saurav Das
+  role: "Senior Product Manager, Technical, AWS"
+  bio: Saurav Das is a Senior Product Manager, Technical, at AWS.
+
 - id: po-shin-chen
   name: Po-Shin Chen
   role: "Software Developer, AWS"
   bio: Po-Shin Chen is a Software Developer focusing on agentic AI development and evaluations at Amazon Web Services, responsible for core capabilities in agent frameworks and evaluation.
 
+- id: nhung-van
+  name: Nhung Van
+  role: "Software Engineer, AWS"
+  bio: Nhung Van is a Software Engineer at AWS working on agent evaluation and optimization in Strands Evals.
+
 - id: smeet-dhakecha
   name: Smeet Dhakecha
-  role: "Research Engineer, Amazon"
+  role: "Research Engineer, AWS"
   bio: Smeet Dhakecha is a Research Engineer at Amazon within the Agentic AI Science team, working on agent simulation, evaluation systems, and data transformation pipeline infrastructure.
 
 - id: darren-wang
@@ -145,22 +160,22 @@
 
 - id: sungyeon-kim
   name: Sungyeon Kim
-  role: "Applied Scientist, Amazon"
-  bio: Sungyeon Kim is an Applied Scientist at Amazon Agentic AI with a research background in computer vision, multimodal learning, and retrieval systems, currently focused on multimodal understanding and evaluation frameworks for AI agents.
+  role: "Applied Scientist, AWS"
+  bio: Sungyeon Kim is an Applied Scientist at AWS Agentic AI with a research background in computer vision, multimodal learning, and retrieval systems, currently focused on multimodal understanding and evaluation frameworks for AI agents.
 
 - id: haibo-ding
   name: Haibo Ding
-  role: "Principal Applied Scientist, Amazon"
-  bio: Haibo Ding is a Principal Applied Scientist at Amazon Agentic AI working on agent evaluation, tool optimization, and foundation model evaluation and critic models. He holds a Ph.D. from the University of Utah and has served as an area chair for AAAI and ACL.
+  role: "Principal Applied Scientist, AWS"
+  bio: Haibo Ding is a Principal Applied Scientist at AWS Agentic AI working on agent evaluation, tool optimization, and foundation model evaluation and critic models. He holds a Ph.D. from the University of Utah and has served as an area chair for AAAI and ACL.
 
 - id: ian-holtz
   name: Ian Holtz
-  role: "Sr. GTM Specialist, Agentic Coding, AWS"
+  role: "Senior GTM Specialist, Agentic Coding, AWS"
   bio: Ian Holtz is a Sr. GTM Specialist for Agentic Coding at AWS, helping developers discover and adopt AI-powered development tools and agentic frameworks.
 
 - id: ed-fraga
   name: Ed Fraga
-  role: "Sr. Specialist SA, Bedrock, AWS"
+  role: "Senior Specialist SA, Bedrock, AWS"
   bio: Ed Fraga is a Sr. Specialist Solutions Architect for Amazon Bedrock at AWS, helping customers design and build generative AI solutions with foundation models.
 
 - id: guande-wu
@@ -190,8 +205,13 @@
 
 - id: tim-moreton
   name: Tim Moreton
-  role: "Sr. Technical Content Creator, AWS"
-  bio: Tim Moreton is a Sr. Technical Content Creator at AWS working on Strands Agents and agentic AI.
+  role: "Senior Technical Content Creator, AWS"
+  bio: Tim Moreton is a Sr. Technical Content Creator at AWS working on Strands and agentic AI.
+
+- id: fernando-dingler
+  name: Fernando Dingler
+  role: "Principal Engineer, AWS"
+  bio: Fernando Dingler is a Principal Engineer at AWS working on Strands and Strands Box.
 
 - id: chen-wu
   name: Chen Wu
@@ -201,4 +221,128 @@
 - id: ramon-li
   name: Ramon Li
   role: "Software Engineer, AWS"
-  bio: Ramon Li is a Software Engineer at AWS working on the Strands Agents SDK.
+  bio: Ramon Li is a Software Engineer at AWS working on the Strands Harness SDK.
+
+- id: liz-radway
+  name: Liz Radway
+  role: "Software Engineer, AWS"
+  bio: Liz Radway is a Software Engineer at AWS working on the Strands Harness SDK.
+
+- id: thomas-oosterhuis
+  name: Thomas Oosterhuis
+  role: "Software Engineer, AWS"
+  bio: Thomas Oosterhuis is a Software Engineer at AWS working on the Strands Harness SDK.
+- id: ariel-nabavian
+  name: Ariel Nabavian
+  role: "Software Engineer, AWS Agentic AI"
+  bio: Ariel is a software engineer at AWS Agentic AI working on the Strands Harness SDK.
+
+- id: owen-kaplan
+  name: Owen Kaplan
+  role: "Software Engineer, AWS Agentic AI"
+  bio: Owen is a software engineer at AWS Agentic AI working on the Strands Harness SDK.
+
+- id: murat-kaan-meral
+  name: Murat Kaan Meral
+  role: "Senior Software Engineer, AWS Agentic AI"
+  bio: Murat is a Senior Software Engineer at AWS Agentic AI working on Strands.
+
+- id: gautam-sirdeshmukh
+  name: Gautam Sirdeshmukh
+  role: "Software Engineer, AWS Agentic AI"
+  bio: Gautam is a software engineer at AWS Agentic AI working on the Strands Harness SDK.
+
+- id: marc-brooker
+  name: Marc Brooker
+  role: "VP and Distinguished Engineer, AWS"
+  bio: Marc Brooker is a VP and Distinguished Engineer at AWS in Seattle, working on agentic AI, especially safety and policy for AI agents. He previously worked on EC2, EBS, databases, and serverless.
+
+- id: mike-chambers
+  name: Mike Chambers
+  role: "Senior AI Specialist Developer Advocate, AWS"
+  bio: Mike Chambers is a Senior AI Specialist Developer Advocate at AWS, helping developers build with generative AI and agents.
+
+- id: fabio-nonato-de-paula
+  name: Fabio Nonato de Paula
+  role: "Principal Applied Scientist, AWS"
+  bio: Fabio Nonato de Paula is a Principal Applied Scientist at AWS working on agentic AI.
+
+- id: morgan-willis
+  name: Morgan Willis
+  role: "Principal Developer Advocate, AWS"
+  bio: Morgan Willis is a Principal Developer Advocate at AWS working on agents.
+
+- id: mackenzie-zastrow
+  name: Mackenzie Zastrow
+  role: "Senior Software Engineer, AWS"
+  bio: Mackenzie Zastrow is a Senior Software Engineer at AWS working on Strands Box.
+
+- id: abhishek-padmavathi
+  name: Abhishek Srinivasa Raju Padmavathi
+  role: "Senior Software Engineer, AWS"
+  bio: Abhishek Srinivasa Raju Padmavathi is a Senior Software Engineer at AWS working on Strands Box.
+
+- id: chris-smith
+  name: Chris Smith
+  role: "Senior Solutions Architect, AWS"
+  bio: Chris Smith is a Senior Solutions Architect at AWS focused on agents and helping customers run them in production.
+
+- id: rachit-mehta
+  name: Rachit Mehta
+  role: "Software Engineer, AWS Agentic AI"
+  bio: Rachit is a software engineer at AWS Agentic AI working on the Strands Harness SDK.
+
+- id: spencer-romo
+  name: Spencer Romo
+  role: "Senior Data Scientist, AWS"
+  bio: Spencer Romo is a Senior Data Scientist in AWS Forward Deployed Engineering. He maintains Stickler, the open source AWS library for field-level evaluation of structured output, and built the StructuredOutputSimilarity evaluator in Strands Evals on top of it.
+
+- id: vincil-bishop
+  name: Vincil Bishop
+  role: "Senior Deep Learning Architect, AWS"
+  bio: Vincil Bishop is a Senior Deep Learning Architect in AWS Forward Deployed Engineering and a contributor to Stickler.
+
+- id: diego-galaviz
+  name: Diego Galavíz
+  role: "Deep Learning Architect, AWS"
+  bio: Diego Galavíz is a Deep Learning Architect in AWS Forward Deployed Engineering and a contributor to Stickler.
+
+- id: harry-cavanagh
+  name: Harry Cavanagh
+  role: "Data Scientist, AWS"
+  bio: Harry Cavanagh is a Data Scientist in AWS Forward Deployed Engineering and a contributor to Stickler.
+
+- id: hayley-park
+  name: Hayley Park
+  role: "Applied Scientist, AWS"
+  bio: Hayley Park is an Applied Scientist in AWS Forward Deployed Engineering.
+
+- id: arnaud-jean
+  name: Arnaud Jean
+  role: "Senior Developer Advocate, AWS"
+  bio: Arnaud Jean is a Senior Developer Advocate at AWS working with developers building agents on Strands.
+
+- id: kevin-orellana
+  name: Kevin Orellana
+  role: "Software Developer"
+  bio: Kevin Orellana is a Strands contributor.
+
+- id: carr-onstott
+  name: Carr Onstott
+  role: "Principal Engineer, AWS"
+  bio: Carr Onstott is a Principal Engineer at AWS working on platform services.
+
+- id: mehul-jaiswal
+  name: Mehul Jaiswal
+  role: "Software Engineer, AWS"
+  bio: Mehul Jaiswal is a Software Engineer at AWS working on platform services.
+
+- id: kang-zhou
+  name: Kang Zhou
+  role: "Senior Applied Scientist, AWS"
+  bio: Kang Zhou is a Senior Applied Scientist at AWS.
+
+- id: xiangyi-chen
+  name: Xiangyi Chen
+  role: "Senior Applied Scientist, AWS"
+  bio: Xiangyi Chen is a Senior Applied Scientist at AWS.

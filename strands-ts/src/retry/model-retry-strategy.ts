@@ -76,7 +76,7 @@ export abstract class ModelRetryStrategy implements Plugin {
     const decision = await this.computeRetryDecision(event)
     if (!decision.retry) return
 
-    await sleep(decision.waitMs)
+    await sleep(decision.waitMs, event.agent.cancelSignal)
     event.retry = true
   }
 
@@ -105,6 +105,28 @@ export abstract class ModelRetryStrategy implements Plugin {
   }
 }
 
-function sleep(ms: number): Promise<void> {
-  return new Promise((resolve) => globalThis.setTimeout(resolve, ms))
+/**
+ * Largest delay `setTimeout` accepts. It resets a larger delay to 1 ms, which would retry with no backoff,
+ * so `sleep` waits at most this long (about 24.8 days).
+ */
+const MAX_TIMER_MS = 2 ** 31 - 1
+
+function sleep(ms: number, signal?: AbortSignal): Promise<void> {
+  if (signal?.aborted) return Promise.resolve()
+
+  return new Promise((resolve) => {
+    const onAbort = (): void => {
+      globalThis.clearTimeout(timer)
+      // Resolve so the retry loop can re-check cancellation before another model attempt.
+      resolve()
+    }
+    const timer = globalThis.setTimeout(
+      () => {
+        signal?.removeEventListener('abort', onAbort)
+        resolve()
+      },
+      Math.min(ms, MAX_TIMER_MS)
+    )
+    signal?.addEventListener('abort', onAbort, { once: true })
+  })
 }
