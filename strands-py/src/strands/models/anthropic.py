@@ -221,7 +221,8 @@ def _with_strands_user_agent(client_args: dict[str, Any]) -> dict[str, Any]:
         r"^\s*user-agent\s*:", custom_headers, re.IGNORECASE | re.MULTILINE
     ):
         return client_args
-    # A default User-Agent header replaces the SDK's own, so it starts with the SDK's AsyncAnthropic value.
+    # A default User-Agent header replaces the SDK's own, so this repeats AsyncAnthropic.user_agent on purpose.
+    # A unit test compares the two, so an SDK release that changes the format fails it.
     headers["User-Agent"] = f"AsyncAnthropic/Python {anthropic.__version__} strands-agents/{version('strands-agents')}"
     return {**client_args, "default_headers": headers}
 

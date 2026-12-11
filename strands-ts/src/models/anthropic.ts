@@ -266,7 +266,8 @@ function withStrandsUserAgent(headers: ClientOptions['defaultHeaders']): ClientO
   ) {
     return headers
   }
-  // A default User-Agent header replaces the SDK's own, so it starts with the SDK's Anthropic value.
+  // A default User-Agent header replaces the SDK's own, so this repeats the SDK's private getUserAgent() on purpose.
+  // A unit test compares the two, so an SDK release that changes the format fails it.
   return { ...headers, 'User-Agent': `Anthropic/JS ${ANTHROPIC_SDK_VERSION} strands-agents-ts-sdk` }
 }
 
