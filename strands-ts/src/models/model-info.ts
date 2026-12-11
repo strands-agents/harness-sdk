@@ -154,6 +154,7 @@ export const SERVER_SIDE_SUMMARY_OFF: ModelInfo = Object.freeze({ capabilities: 
 
 interface ModelInfoData {
   readonly defaults: { readonly limits: { readonly contextWindow: number } }
+  readonly families: Readonly<Record<string, ModelInfo>>
   readonly models: Readonly<Record<string, ModelInfo>>
 }
 
@@ -197,8 +198,17 @@ function knownFields(entry: ModelInfo): ModelInfo {
   return { ...(capabilities ? { capabilities } : {}), ...(limits ? { limits } : {}) } as ModelInfo
 }
 
+// Family patterns share the maps with exact ids; `*` never appears in a real model id.
+const ENTRIES: Readonly<Record<string, ModelInfo>> = { ...data.families, ...data.models }
+
 const MODELS: Readonly<Record<string, ModelInfo>> = Object.fromEntries(
-  Object.entries(data.models).map(([id, entry]) => [id, Object.freeze(knownFields(entry))])
+  Object.entries(ENTRIES).map(([id, entry]) => [id, Object.freeze(knownFields(entry))])
+)
+
+// Family patterns (`gpt-6*`), where `*` matches any run of characters.
+const escapeRegExp = (text: string): string => text.replace(/[.*+?^${}()|[\]\\]/g, '\\$&')
+const FAMILIES = Object.keys(data.families).map(
+  (key) => [key, new RegExp(`^${key.split('*').map(escapeRegExp).join('.*')}$`)] as const
 )
 
 /**
@@ -207,31 +217,44 @@ const MODELS: Readonly<Record<string, ModelInfo>> = Object.fromEntries(
  * (`openai/gpt-5.6` → `gpt-5.6`), then with each leading dot-separated segment removed in turn
  * (`us.anthropic.claude-x` → `anthropic.claude-x` → `claude-x`), the same rule the Python SDK
  * applies. One entry therefore serves a model across providers and snapshots: `claude-opus-5-5`
- * answers for `anthropic.claude-opus-5-5-20260401-v1:0` too.
+ * answers for `anthropic.claude-opus-5-5-20260401-v1:0` too. Every family pattern (`gpt-6*`) and entry
+ * that matches one of those ids is merged, the more specific winning: families by literal characters,
+ * then entries from the shortest id to the id as given.
  *
  * @internal
  * @param modelId - The model id to look up
- * @returns The entry, or undefined when the id is not in the data
+ * @returns The merged entry, or undefined when nothing in the data matches the id
  */
 export function lookupModel(modelId: string): ModelInfo | undefined {
-  const key = lookupKey(modelId)
-  return key === undefined ? undefined : MODELS[key]
+  const keys = lookupKeys(modelId)
+  return keys.length === 0 ? undefined : ModelInfo.merge(...keys.map((key) => MODELS[key]))
 }
 
-// Finds the key of the entry for a model id, by the rule `lookupModel` documents.
-function lookupKey(modelId: string): string | undefined {
+// Finds the keys of the entries for a model id, broadest first, by the rule `lookupModel` documents.
+function lookupKeys(modelId: string): string[] {
+  const candidates: string[] = []
   let candidate = modelId
   for (;;) {
     const unversioned = candidate.replace(VERSION_SUFFIX, '')
-    for (const key of [candidate, unversioned, unversioned.replace(DATE_SUFFIX, '')]) {
-      if (Object.hasOwn(MODELS, key)) return key
-    }
+    candidates.push(candidate, unversioned, unversioned.replace(DATE_SUFFIX, ''))
     // A `provider/` prefix goes before any dot, so the dot in `openai/gpt-5.6` does not split the model name.
     const slashIndex = candidate.indexOf('/')
     const cut = slashIndex === -1 ? candidate.indexOf('.') : slashIndex
-    if (cut === -1) return undefined
+    if (cut === -1) break
     candidate = candidate.substring(cut + 1)
   }
+  const families = FAMILIES.filter(([, pattern]) => candidates.some((id) => pattern.test(id))).map(([key]) => key)
+  families.sort((a, b) => a.replaceAll('*', '').length - b.replaceAll('*', '').length)
+  const exact = [...new Set(candidates.reverse())].filter((key) => Object.hasOwn(MODELS, key))
+  return [...families, ...exact]
+}
+
+// The most specific value of a `capabilities` field that `ModelCapabilities` does not carry.
+function lookupExtraCapability(modelId: string, field: string): unknown {
+  const keys = lookupKeys(modelId).reverse()
+  return keys
+    .map((key) => (ENTRIES[key]?.capabilities as Record<string, unknown> | undefined)?.[field])
+    .find((value) => value !== undefined)
 }
 
 /**
@@ -251,10 +274,7 @@ export type ChatCompletionsTools = 'reasoningOff' | 'unsupported'
  *   does not say
  */
 export function lookupChatCompletionsTools(modelId: string): ChatCompletionsTools | undefined {
-  const key = lookupKey(modelId)
-  if (key === undefined) return undefined
-  return (data.models[key]?.capabilities as { chatCompletionsTools?: ChatCompletionsTools } | undefined)
-    ?.chatCompletionsTools
+  return lookupExtraCapability(modelId, 'chatCompletionsTools') as ChatCompletionsTools | undefined
 }
 
 /**
@@ -273,10 +293,7 @@ export type SystemPromptPlacement = 'message'
  * @returns `'message'` when it goes at the start of the messages, undefined when the data does not say
  */
 export function lookupSystemPromptPlacement(modelId: string): SystemPromptPlacement | undefined {
-  const key = lookupKey(modelId)
-  if (key === undefined) return undefined
-  return (data.models[key]?.capabilities as { systemPromptPlacement?: SystemPromptPlacement } | undefined)
-    ?.systemPromptPlacement
+  return lookupExtraCapability(modelId, 'systemPromptPlacement') as SystemPromptPlacement | undefined
 }
 
 /**
