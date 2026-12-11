@@ -8,6 +8,7 @@ import unittest.mock
 
 import pytest
 
+from strands.agent.agent_result import AgentResult
 from strands.handlers.callback_handler import CompositeCallbackHandler, PrintingCallbackHandler
 
 
@@ -74,9 +75,16 @@ def test_call_with_data_complete(handler, mock_print):
 
 def test_call_with_result_prints_newline(handler, mock_print):
     """Test that the final result ends the output with a newline."""
-    handler(result=unittest.mock.Mock())
+    handler(result=unittest.mock.Mock(spec=AgentResult))
 
     mock_print.assert_called_once_with()
+
+
+def test_call_with_non_agent_result_prints_no_newline(handler, mock_print):
+    """Test that a caller's invocation_state "result" key merged into an event does not print a newline."""
+    handler(data="Test output", result="caller-data")
+
+    mock_print.assert_called_once_with("Test output", end="")
 
 
 def test_call_with_tool_uses(handler, mock_print):

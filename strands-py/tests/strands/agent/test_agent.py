@@ -1240,6 +1240,15 @@ def test_agent_default_callback_handler_ends_response_with_newline(capsys):
     assert capsys.readouterr().out == "Hello there.\nnext\n"
 
 
+def test_agent_default_callback_handler_ignores_result_key_in_invocation_state(capsys):
+    agent = Agent(model=MockedModelProvider([{"role": "assistant", "content": [{"text": "Hello there."}]}]))
+
+    agent("hi", invocation_state={"result": "caller-data"})
+    print("next")
+
+    assert capsys.readouterr().out == "Hello there.\nnext\n"
+
+
 def test_agent_callback_handler_explicit_none_uses_null_handler():
     """Test that when callback_handler is explicitly set to None, null_callback_handler is used."""
     agent = Agent(callback_handler=None)
