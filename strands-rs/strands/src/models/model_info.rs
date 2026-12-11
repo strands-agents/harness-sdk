@@ -314,6 +314,11 @@ pub(crate) fn lookup_model(model_id: &str) -> Option<ModelInfo> {
     (!keys.is_empty()).then(|| ModelInfo::merge(entries))
 }
 
+/// Whether the data has an entry of its own for `model_id`, not just a family pattern that matches it.
+pub(crate) fn is_listed(model_id: &str) -> bool {
+    lookup_keys(model_id).iter().any(|key| !key.contains('*'))
+}
+
 /// Whether `text` matches `pattern` in full, where `*` matches any run of characters.
 fn glob_matches(pattern: &str, text: &str) -> bool {
     let mut parts = pattern.split('*');

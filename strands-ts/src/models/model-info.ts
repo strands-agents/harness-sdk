@@ -231,6 +231,15 @@ export function lookupModel(modelId: string): ModelInfo | undefined {
 }
 
 // Finds the keys of the entries for a model id, broadest first, by the rule `lookupModel` documents.
+/**
+ * Whether the data has an entry of its own for the model id, not just a family pattern that matches it.
+ *
+ * @internal
+ */
+export function isListedModel(modelId: string): boolean {
+  return lookupKeys(modelId).some((key) => !key.includes('*'))
+}
+
 function lookupKeys(modelId: string): string[] {
   const candidates: string[] = []
   let candidate = modelId
