@@ -2130,6 +2130,139 @@ describe('BedrockModel', () => {
       })
     })
 
+    describe('when Bedrock blocks output with its content filter mid-stream', () => {
+      const contentFilterMessage =
+        'The model returned the following errors: Mantle streaming error for requestId ' +
+        '00000000-0000-0000-0000-000000000000: Output blocked by content filtering policy'
+      const contentFilterError = (): Error => new ValidationException({ message: contentFilterMessage, $metadata: {} })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+      it('ends the stream with contentFiltered', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'partial' } } }
+          throw contentFilterError()
+        })
+
+        const events = await collectIterator(new BedrockModel().stream(messages))
+
+        expect(events).toEqual([
+          { type: 'modelMessageStartEvent', role: 'assistant' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'partial' } },
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' },
+        ])
+      })
+
+      it('ends the stream with contentFiltered when the error arrives as a stream event', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'partial' } } }
+          yield { validationException: contentFilterError() }
+        })
+
+        const events = await collectIterator(new BedrockModel().stream(messages))
+
+        expect(events.slice(-2)).toEqual([
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' },
+        ])
+      })
+
+      it('keeps the partial text', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'first ' } } }
+          yield { contentBlockDelta: { delta: { text: 'second' } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [new TextBlock('first second')],
+        })
+      })
+
+      it('drops an unfinished tool use block', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'Let me check.' } } }
+          yield { contentBlockStop: {} }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 't1', name: 'lookup' } } } }
+          yield { contentBlockDelta: { delta: { toolUse: { input: '{"query": "par' } } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [new TextBlock('Let me check.')],
+        })
+      })
+
+      it('keeps cited text', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'cited ' } } }
+          yield {
+            contentBlockDelta: {
+              delta: { citation: { location: { documentChar: { documentIndex: 0, start: 0, end: 5 } }, title: 'Doc' } },
+            },
+          }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [
+            new CitationsBlock({
+              citations: [
+                {
+                  location: { type: 'documentChar', documentIndex: 0, start: 0, end: 5 },
+                  sourceContent: [],
+                  source: '',
+                  title: 'Doc',
+                },
+              ],
+              content: [{ text: 'cited ' }],
+            }),
+          ],
+        })
+      })
+
+      it('drops a tool use block that was only started', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'Let me check.' } } }
+          yield { contentBlockStop: {} }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 't1', name: 'lookup' } } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [new TextBlock('Let me check.')],
+        })
+      })
+
+      it('rethrows any other validationException', async () => {
+        const error = new ValidationException({ message: 'Malformed input request', $metadata: {} })
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          throw error
+        })
+
+        await expect(collectIterator(new BedrockModel().stream(messages))).rejects.toBe(error)
+      })
+    })
+
     // Guards against https://github.com/strands-agents/harness-sdk/issues/5498.
     describe('when Bedrock streams two signed reasoning blocks under one content block index', () => {
       it('sends both blocks with their own signatures on the next request', async () => {
