@@ -369,6 +369,7 @@ function limitBedrockCachePoints(request: ConverseStreamCommandInput): void {
     [tools, system, ...messages.map((message) => message.content ?? [])],
     2,
     (block) => 'cachePoint' in block && block.cachePoint !== undefined,
+    (block) => (block as { cachePoint: BedrockCachePointBlock }).cachePoint.ttl,
     () => undefined
   )
   if (!limited) return

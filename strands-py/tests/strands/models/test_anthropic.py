@@ -2291,6 +2291,26 @@ class TestPromptCaching:
             ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
         ]
 
+    def test_keeps_the_1h_tools_cache_point_over_the_limit(self, model, messages, tool_specs):
+        """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the first system point goes."""
+        model.update_config(cache_config=CacheConfig(tools_ttl="1h"))
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt_content=system))
+
+        assert [section for section, _, _ in breakpoints] == ["tools", "system", "system", "messages"]
+        assert breakpoints[0][2] == {"type": "ephemeral", "ttl": "1h"}
+
+    def test_drops_message_cache_points_over_the_limit_without_tools_or_system(self, model):
+        point = {"cachePoint": {"type": "default"}}
+        messages = [{"role": "user", "content": [{"text": str(index)}, point]} for index in range(5)]
+
+        request = model.format_request(messages, system_prompt="plain")
+
+        assert request["system"] == "plain"
+        assert [index for section, index, _ in self._breakpoints(request)] == [1, 2, 3, 4]
+
     def test_drops_the_tools_cache_point_over_the_limit(self, model, messages, tool_specs, caplog):
         """Three caller-placed system points plus the tools and message points make five; the API accepts four."""
         model.update_config(cache_config=CacheConfig(tools_ttl=True))

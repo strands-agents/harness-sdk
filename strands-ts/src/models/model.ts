@@ -282,11 +282,14 @@ export const MAX_CACHE_POINTS = 4
  *
  * A point caches everything ahead of it, so a dropped point's content stays in the prefix a later point caches.
  * The last point ahead of the conversation (covering tools and system, which every call reads) and the last point
- * in the conversation are always kept. Dropping points keeps the TTLs of the rest in order. Parts are never changed.
+ * in the conversation are always kept. So is the last `'1h'` point, which is often the earliest, so that a 1h TTL the
+ * caller set still caches its prefix for an hour. Dropping points keeps the TTLs of the rest in order. Parts are never
+ * changed.
  *
  * @param sections - The request's parts in request order: tools, then system, then each message.
  * @param conversationStart - The index of the first section that belongs to the conversation.
  * @param isPoint - Whether a part carries a cache point.
+ * @param pointTTL - The TTL of a part's cache point, or `undefined` when it has none.
  * @param withoutPoint - The part without its cache point, or `undefined` to drop the whole part.
  * @returns The sections with the extra points dropped, or `undefined` when the request is within the limit.
  *
@@ -296,10 +299,11 @@ export function limitCachePoints<T>(
   sections: readonly (readonly T[])[],
   conversationStart: number,
   isPoint: (part: T) => boolean,
+  pointTTL: (part: T) => string | undefined,
   withoutPoint: (part: T) => T | undefined
 ): T[][] | undefined {
   const points = sections.flatMap((parts, index) =>
-    parts.flatMap((part, partIndex) => (isPoint(part) ? [[index, partIndex] as const] : []))
+    parts.flatMap((part, partIndex) => (isPoint(part) ? [[index, partIndex, pointTTL(part)] as const] : []))
   )
   const excess = points.length - MAX_CACHE_POINTS
   if (excess <= 0) return undefined
@@ -307,6 +311,7 @@ export function limitCachePoints<T>(
   const kept = [
     points.filter(([index]) => index < conversationStart).at(-1),
     points.filter(([index]) => index >= conversationStart).at(-1),
+    points.filter(([, , ttl]) => ttl === '1h').at(-1),
   ]
   const dropped = new Set(
     points

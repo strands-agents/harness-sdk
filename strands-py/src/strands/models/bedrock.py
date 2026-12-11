@@ -431,6 +431,7 @@ def _limit_cache_points(request: dict[str, Any]) -> None:
         [list(tool_config.get("tools") or []), list(request.get("system") or []), *(m["content"] for m in messages)],
         2,
         lambda block: "cachePoint" in block,
+        lambda block: block["cachePoint"].get("ttl"),
         lambda block: None,
     )
     if limited is None:

@@ -2041,6 +2041,7 @@ describe('resolveCacheSections', () => {
 
 describe('limitCachePoints', () => {
   const isPoint = (part: string): boolean => part.startsWith('P')
+  const pointTTL = (part: string): string | undefined => (part.endsWith('h') ? '1h' : undefined)
   const points = (sections: string[][] | undefined): string[][] | undefined =>
     sections?.map((parts) => parts.filter(isPoint))
 
@@ -2063,14 +2064,28 @@ describe('limitCachePoints', () => {
     const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
     const original = sections.map((parts) => [...parts])
 
-    expect(points(limitCachePoints(sections, 2, isPoint, () => undefined))).toStrictEqual(expected)
+    expect(points(limitCachePoints(sections, 2, isPoint, pointTTL, () => undefined))).toStrictEqual(expected)
     expect(sections).toStrictEqual(original)
     expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('dropped the earliest cache points over the limit'))
     warnSpy.mockRestore()
   })
 
+  it('keeps the last 1h point, so a 1h TTL is not lost to the 5m points after it', () => {
+    const sections = [
+      ['t', 'P1h'],
+      ['s', 'P2', 's', 'P3', 's', 'P4'],
+      ['m', 'P5'],
+    ]
+
+    expect(points(limitCachePoints(sections, 2, isPoint, pointTTL, () => undefined))).toStrictEqual([
+      ['P1h'],
+      ['P3', 'P4'],
+      ['P5'],
+    ])
+  })
+
   it('leaves a request within the limit alone', () => {
-    expect(limitCachePoints([['P1'], ['P2', 'P3'], ['P4']], 2, isPoint, () => undefined)).toBeUndefined()
+    expect(limitCachePoints([['P1'], ['P2', 'P3'], ['P4']], 2, isPoint, pointTTL, () => undefined)).toBeUndefined()
   })
 
   it('keeps a part without its point', () => {
@@ -2080,6 +2095,7 @@ describe('limitCachePoints', () => {
       sections,
       2,
       (part) => part.p !== undefined,
+      () => undefined,
       (part) => ({ stripped: part.p! })
     )
 

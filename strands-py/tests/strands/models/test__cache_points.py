@@ -226,6 +226,10 @@ def _points(sections):
     return [[part for part in parts if part.startswith("P")] for parts in sections]
 
 
+def _ttl(part):
+    return "1h" if part.endswith("h") else None
+
+
 @pytest.mark.parametrize(
     ("sections", "exp_points"),
     [
@@ -233,12 +237,14 @@ def _points(sections):
         ([["t", "P1"], ["s", "P2", "s", "P3", "s", "P4"], ["m", "P5"]], [[], ["P2", "P3", "P4"], ["P5"]]),
         # The last point ahead of the conversation and the last in it stay, even when the earliest are messages.
         ([["P1"], ["P2"], ["P3"], ["P4"], ["P5"], ["P6"]], [[], ["P2"], [], ["P4"], ["P5"], ["P6"]]),
+        # The last 1h point stays too, so a 1h tools TTL is not lost to the 5m points after it.
+        ([["t", "P1h"], ["s", "P2", "s", "P3", "s", "P4"], ["m", "P5"]], [["P1h"], ["P3", "P4"], ["P5"]]),
     ],
 )
 def test_limit_cache_points_drops_the_earliest_points_over_the_limit(sections, exp_points, caplog):
     original = copy.deepcopy(sections)
 
-    limited = limit_cache_points(sections, 2, lambda part: part.startswith("P"), lambda part: None)
+    limited = limit_cache_points(sections, 2, lambda part: part.startswith("P"), _ttl, lambda part: None)
 
     assert _points(limited) == exp_points
     assert sections == original
@@ -248,12 +254,14 @@ def test_limit_cache_points_drops_the_earliest_points_over_the_limit(sections, e
 def test_limit_cache_points_leaves_a_request_within_the_limit_alone():
     sections = [["P1"], ["P2", "P3"], ["P4"]]
 
-    assert limit_cache_points(sections, 2, lambda part: part.startswith("P"), lambda part: None) is None
+    assert limit_cache_points(sections, 2, lambda part: part.startswith("P"), _ttl, lambda part: None) is None
 
 
 def test_limit_cache_points_keeps_a_part_without_its_point():
     sections = [[{"p": 1}], [{"p": 2}, {"p": 3}, {"p": 4}], [{"p": 5}]]
 
-    limited = limit_cache_points(sections, 2, lambda part: "p" in part, lambda part: {"stripped": part["p"]})
+    limited = limit_cache_points(
+        sections, 2, lambda part: "p" in part, lambda part: None, lambda part: {"stripped": part["p"]}
+    )
 
     assert limited == [[{"stripped": 1}], [{"p": 2}, {"p": 3}, {"p": 4}], [{"p": 5}]]

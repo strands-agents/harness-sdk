@@ -1481,6 +1481,24 @@ def test_format_request_keeps_cache_points_within_the_limit_dropping_the_earlies
     assert tru_messages == exp_messages
 
 
+def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit():
+    """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the earliest system points go."""
+    model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig(tools_ttl="1h"))
+    point = {"cachePoint": {"type": "default"}}
+    system_prompt_content = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point, {"text": "d"}, point]
+    tool_spec = {"name": "calc", "description": "Calculator", "inputSchema": {"json": {"type": "object"}}}
+
+    request = model.format_request(
+        [{"role": "user", "content": [{"text": "q"}, point]}],
+        tool_specs=[tool_spec],
+        system_prompt_content=system_prompt_content,
+    )
+
+    assert request["tools"][-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert ["cache_control" in part for part in request["messages"][0]["content"]] == [False, False, True, True]
+    assert "cache_control" in request["messages"][1]["content"][-1]
+
+
 def test_format_request_drops_message_cache_points_for_a_backend_without_them():
     model = LiteLLMModel(model_id="openai/gpt-6-luna", cache_config=CacheConfig())
     messages = [{"role": "user", "content": [{"text": "q"}, {"cachePoint": {"type": "default"}}]}]

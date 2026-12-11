@@ -127,18 +127,22 @@ def limit_cache_points(
     sections: Sequence[list[_PartT]],
     conversation_start: int,
     is_point: Callable[[_PartT], bool],
+    point_ttl: Callable[[_PartT], str | None],
     without_point: Callable[[_PartT], _PartT | None],
 ) -> list[list[_PartT]] | None:
     """The sections with the cache points over ``MAX_CACHE_POINTS`` dropped, the earliest first.
 
     A point caches everything ahead of it, so a dropped point's content stays in the prefix a later point caches.
     The last point ahead of the conversation (covering tools and system, which every call reads) and the last point
-    in the conversation are always kept. Dropping points keeps the TTLs of the rest in order. Parts are never changed.
+    in the conversation are always kept. So is the last ``"1h"`` point, which is often the earliest, so that a 1h TTL
+    the caller set still caches its prefix for an hour. Dropping points keeps the TTLs of the rest in order. Parts are
+    never changed.
 
     Args:
         sections: The request's parts in request order: tools, then system, then each message.
         conversation_start: The index of the first section that belongs to the conversation.
         is_point: Whether a part carries a cache point.
+        point_ttl: The TTL of a part's cache point, or None when it has none.
         without_point: The part without its cache point, or None to drop the whole part.
 
     Returns:
@@ -155,7 +159,8 @@ def limit_cache_points(
         return None
     prefix = [point for point in points if point[0] < conversation_start]
     conversation = [point for point in points if point[0] >= conversation_start]
-    kept = {*prefix[-1:], *conversation[-1:]}
+    long_lived = [(index, part_index) for index, part_index in points if point_ttl(sections[index][part_index]) == "1h"]
+    kept = {*prefix[-1:], *conversation[-1:], *long_lived[-1:]}
     dropped = {point for point in points if point not in kept}
     dropped = set(sorted(dropped)[:excess])
     logger.warning(

@@ -237,6 +237,7 @@ function limitAnthropicCachePoints(request: Anthropic.MessageStreamParams): void
     [(request.tools ?? []) as Part[], system as Part[], ...(contents as Part[][])],
     2,
     (part) => part.cache_control !== undefined && part.cache_control !== null,
+    (part) => (part.cache_control as { ttl?: string }).ttl,
     ({ cache_control: _dropped, ...rest }) => rest
   )
   if (!limited) return
