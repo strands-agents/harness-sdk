@@ -1,6 +1,10 @@
+import asyncio
+import warnings
+
 import pytest
 
 from strands.agent import AgentResult
+from strands.agent.invocation_context import _create_invocation_context
 from strands.multiagent.base import MultiAgentBase, MultiAgentResult, NodeResult, Status, _parse_usage
 
 
@@ -191,6 +195,42 @@ def test_multi_agent_base_call_method():
     assert agent.received_invocation_state == {"param1": "value1", "param2": "value2", "value3": "value4"}
     assert isinstance(result, MultiAgentResult)
     assert result.status == Status.COMPLETED
+
+
+def test_multi_agent_base_forwards_invocation_context_and_limits_to_invoke_async():
+    class RecordingMultiAgent(MultiAgentBase):
+        def __init__(self):
+            self.calls = []
+
+        async def invoke_async(self, task, invocation_state=None, **kwargs):
+            self.calls.append((invocation_state, kwargs))
+            return MultiAgentResult(status=Status.COMPLETED)
+
+        def serialize_state(self) -> dict:
+            return {}
+
+        def deserialize_state(self, payload: dict) -> None:
+            pass
+
+    orchestrator = RecordingMultiAgent()
+    context = _create_invocation_context()
+    limits = {"turns": 3}
+
+    with warnings.catch_warnings():
+        warnings.simplefilter("error")
+        orchestrator("task", {"k": "v"}, invocation_context=context, limits=limits)
+
+        async def stream():
+            return [
+                event
+                async for event in orchestrator.stream_async(
+                    "task", {"k": "v"}, invocation_context=context, limits=limits
+                )
+            ]
+
+        asyncio.run(stream())
+
+    assert orchestrator.calls == [({"k": "v"}, {"invocation_context": context, "limits": limits})] * 2
 
 
 def test_node_result_to_dict(agent_result):

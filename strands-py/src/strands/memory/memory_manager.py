@@ -4,11 +4,11 @@ from __future__ import annotations
 
 import asyncio
 import logging
-from collections.abc import Callable
 from typing import TYPE_CHECKING, Any, Literal
 
 from opentelemetry import trace as trace_api
 
+from .._async import track_run_async_task, wait_for_tasks
 from ..hooks.events import MessageAddedEvent
 from ..injection._message_injection import _create_injection_middleware, _is_user_turn
 from ..injection._xml import _escape_xml_attr, _escape_xml_text
@@ -20,7 +20,7 @@ from ..types.exceptions import AggregateMemoryError
 from ..types.tools import AgentTool
 from .extraction.coordinator import ExtractionCoordinator, _ExtractionBinding
 from .extraction.resolve_extraction_config import _resolve_extraction_config
-from .extraction.types import ExtractionTriggerContext
+from .extraction.types import ExtractionTriggerContext, _FireExtraction
 from .types import (
     InjectionFormatContext,
     InjectionQueryContext,
@@ -37,6 +37,7 @@ from .types import (
 
 if TYPE_CHECKING:
     from ..agent.agent import Agent
+    from ..agent.invocation_context import InvocationContext
     from ..types.content import Messages
 
 logger = logging.getLogger(__name__)
@@ -577,10 +578,14 @@ class MemoryManager(Plugin):
             pass
 
     def _schedule_background(self, coroutine: Any) -> None:
-        """Schedule a coroutine as a tracked background task."""
+        """Schedule a coroutine as a tracked background task.
+
+        A synchronous entry point's temporary event loop waits for the task before closing.
+        """
         task = asyncio.ensure_future(coroutine)
         self._background_tasks.add(task)
         task.add_done_callback(self._background_tasks.discard)
+        track_run_async_task(task)
 
     async def init_agent(self, agent: Agent) -> None:
         """Initialize the plugin with the agent.
@@ -756,20 +761,22 @@ class MemoryManager(Plugin):
         return f"<memory>\n{joined}\n</memory>"
 
     @staticmethod
-    def _make_fire(coordinator: ExtractionCoordinator, store: MemoryStore) -> Callable[[], None]:
-        """Build a zero-arg ``fire`` callback bound to a specific store."""
+    def _make_fire(coordinator: ExtractionCoordinator, store: MemoryStore) -> _FireExtraction:
+        """Build a ``fire`` callback bound to a specific store."""
 
-        def fire() -> None:
-            coordinator.schedule(store)
+        def fire(invocation_context: InvocationContext | None = None) -> None:
+            coordinator.schedule(store, invocation_context)
 
         return fire
 
     async def flush(self) -> None:
-        """Save every store's remaining messages and wait for all saves to finish.
+        """Save every store's remaining messages and wait for all writes to finish.
 
-        A no-op when no store has extraction configured. Drains automatic
-        extraction only; ``add_memory`` fire-and-forget writes are not awaited
-        here.
+        Waits for automatic extraction and for ``add_memory`` fire-and-forget
+        writes started on the current event loop, including writes started while
+        waiting. A no-op when nothing is pending.
         """
         if self._coordinator is not None:
             await self._coordinator.flush()
+
+        await wait_for_tasks(self._background_tasks)

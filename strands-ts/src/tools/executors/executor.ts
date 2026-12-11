@@ -1,12 +1,14 @@
 import { normalizeError } from '../../errors.js'
 import { AfterToolCallEvent, BeforeToolCallEvent, ToolStreamUpdateEvent } from '../../hooks/events.js'
 import { InterruptError, interruptFromAgent } from '../../interrupt.js'
+import { logger } from '../../logging/logger.js'
 import { createMiddlewareInterrupt } from '../../middleware/interrupt.js'
 import { ExecuteToolStage } from '../../middleware/index.js'
 import { deepCopy } from '../../types/json.js'
-import { TextBlock, ToolResultBlock } from '../../types/messages.js'
+import { TextBlock, ToolResultBlock, ToolUseBlock } from '../../types/messages.js'
 
 import type { Agent } from '../../agent/agent.js'
+import type { InvocationContext } from '../../agent/invocation-context.js'
 import type { BackgroundTasks } from '../../background-tasks/background-tasks.js'
 import type { ToolUseData } from '../../hooks/events.js'
 import type { ExecuteToolContext, ExecuteToolResult, MiddlewareRegistry } from '../../middleware/index.js'
@@ -15,8 +17,8 @@ import type { Tracer } from '../../telemetry/tracer.js'
 import type { AgentStreamEvent, InvocationState } from '../../types/agent.js'
 import type { InterruptParams } from '../../types/interrupt.js'
 import type { JSONValue } from '../../types/json.js'
-import type { Message, ToolResultBlockData, ToolUseBlock } from '../../types/messages.js'
-import type { Tool, ToolContext } from '../tool.js'
+import type { Message, ToolResultBlockData } from '../../types/messages.js'
+import type { Tool, ToolContext, ToolStreamEvent } from '../tool.js'
 
 /**
  * Dependencies supplied for one tool-executor invocation.
@@ -34,6 +36,10 @@ export interface ToolExecutorOptions {
   readonly meter: Meter
   /** Cancellation signal scoped to this executor invocation. */
   readonly cancelSignal: AbortSignal
+  /** The request, set on each {@link ToolContext} so nested and auxiliary calls a tool makes join it. */
+  readonly invocationContext?: InvocationContext | undefined
+  /** Answers an interrupt a `BeforeToolCallEvent` hook raises, instead of pausing the agent. */
+  readonly hookInterrupt?: ToolContext['interrupt']
   readonly toolInterrupt?: ToolContext['interrupt']
   readonly middlewareInterrupt?: ExecuteToolContext['interrupt']
   readonly toolGuard?: (tool: Tool | undefined) => void
@@ -102,6 +108,36 @@ export abstract class ToolExecutor {
     }
   }
 
+  /**
+   * Executes one tool call outside a model turn, with the hooks, middleware and retry of a model-issued call.
+   *
+   * @param options - Agent dependencies used to execute the tool
+   * @param toolUse - Tool call to execute
+   * @param invocationState - State the call runs with
+   * @param onEvent - Receives each lifecycle event before execution continues
+   * @returns The tool result
+   * @throws The error `onEvent` or tool middleware throws, and any `InterruptError` the tool raises
+   * @internal
+   */
+  async executeDirect(
+    options: ToolExecutorOptions,
+    toolUse: ToolUseData,
+    invocationState: InvocationState,
+    onEvent: (event: AgentStreamEvent) => Promise<unknown>
+  ): Promise<ToolResultBlock> {
+    const generator = this.executeTool(options, new ToolUseBlock(toolUse), invocationState)
+    try {
+      let next = await generator.next()
+      while (!next.done) {
+        await onEvent(next.value)
+        next = await generator.next()
+      }
+      return next.value
+    } finally {
+      await generator.return(undefined as never)
+    }
+  }
+
   // Tool lookup and tool-body failures become ToolResultBlocks so the model can
   // respond to them; lifecycle and middleware failures may still propagate.
   protected async *executeTool(
@@ -120,10 +156,12 @@ export abstract class ToolExecutor {
 
     while (true) {
       const beforeToolCallEvent = new BeforeToolCallEvent({
+        invocationContext: options.invocationContext,
         agent: options.agent,
         toolUse,
         tool: registryTool,
         invocationState,
+        interrupt: options.hookInterrupt,
       })
       yield beforeToolCallEvent
 
@@ -138,15 +176,15 @@ export abstract class ToolExecutor {
         beforeToolCallEvent.selectedTool ??
         (toolUse.name !== toolUseBlock.name ? options.agent.toolRegistry.get(toolUse.name) : registryTool)
 
-      if (beforeToolCallEvent.cancel) {
-        const cancelMessage =
-          typeof beforeToolCallEvent.cancel === 'string' ? beforeToolCallEvent.cancel : 'Tool cancelled by hook'
+      const cancelMessage = this._beforeToolCancelMessage(beforeToolCallEvent, options.cancelSignal)
+      if (cancelMessage) {
         const cancelResult = new ToolResultBlock({
           toolUseId: toolUse.toolUseId,
           status: 'error',
           content: [new TextBlock(cancelMessage)],
         })
         const afterToolCallEvent = new AfterToolCallEvent({
+          invocationContext: options.invocationContext,
           agent: options.agent,
           toolUse,
           tool: effectiveTool,
@@ -170,7 +208,8 @@ export abstract class ToolExecutor {
             toolUse,
             invocationState,
             options.backgroundTaskPassId!,
-            effectiveTool!
+            effectiveTool!,
+            options.invocationContext
           ),
           toolUseBlock.toolUseId
         )
@@ -205,6 +244,7 @@ export abstract class ToolExecutor {
       toolUse.toolUseId
     )
     const event = new AfterToolCallEvent({
+      invocationContext: options.invocationContext,
       agent: options.agent,
       toolUse,
       tool,
@@ -214,6 +254,18 @@ export abstract class ToolExecutor {
     })
     yield event
     return event
+  }
+
+  // A cancellation that lands while the hooks run skips the tool like a hook's cancel.
+  private _beforeToolCancelMessage(
+    beforeToolCallEvent: BeforeToolCallEvent,
+    cancelSignal: AbortSignal
+  ): string | undefined {
+    const hookCancel = beforeToolCallEvent.cancel
+    if (hookCancel) {
+      return typeof hookCancel === 'string' ? hookCancel : 'Tool cancelled by hook'
+    }
+    return cancelSignal.aborted ? 'Tool execution cancelled' : undefined
   }
 
   private _shouldRetry(afterToolCallEvent: AfterToolCallEvent, cancelSignal: AbortSignal): boolean {
@@ -240,10 +292,9 @@ export abstract class ToolExecutor {
     assistantMessage: Message,
     completedToolResults: ReadonlyMap<string, ToolResultBlock>
   ): void {
-    const serializedResults: Record<string, { toolResult: ToolResultBlockData }> = {}
-    for (const [toolUseId, result] of completedToolResults) {
-      serializedResults[toolUseId] = result.toJSON()
-    }
+    const serializedResults: Record<string, { toolResult: ToolResultBlockData }> = Object.fromEntries(
+      [...completedToolResults].map(([toolUseId, result]) => [toolUseId, result.toJSON()])
+    )
     options.agent._interruptState.setPendingToolExecution({
       assistantMessageData: assistantMessage.toJSON(),
       completedToolResults: serializedResults,
@@ -326,15 +377,39 @@ export abstract class ToolExecutor {
             options.toolInterrupt
               ? options.toolInterrupt<T>(params)
               : interruptFromAgent<T>(options.agent, `tool:${toolUse.toolUseId}:${params.name}`, params, 'tool'),
+          ...(options.invocationContext && { invocationContext: options.invocationContext }),
         }
 
         // Iterate manually to wrap raw tool events at the agent boundary and
         // re-enter the tool span for every asynchronous step.
         const toolGenerator = options.tracer.withSpanContext(toolSpan, () => effectiveTool.stream(toolContext))
-        let toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
-        while (!toolNext.done) {
-          yield new ToolStreamUpdateEvent({ agent: options.agent, event: toolNext.value, invocationState })
+        let toolNext: IteratorResult<ToolStreamEvent, ToolResultBlock>
+        try {
           toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
+          while (!toolNext.done) {
+            yield new ToolStreamUpdateEvent({
+              agent: options.agent,
+              invocationContext: options.invocationContext,
+              event: toolNext.value,
+              invocationState,
+            })
+            toolNext = await options.tracer.withSpanContext(toolSpan, () => toolGenerator.next())
+          }
+        } finally {
+          // A consumer that stops early closes the tool's stream too, so the tool can stop its work. Not
+          // awaited: the agent's cancel signal has not fired, so cleanup that waits on it would block the consumer.
+          const logCleanupError = (cleanupError: unknown): void =>
+            logger.warn(
+              `tool=<${toolUse.name}>, error=<${normalizeError(cleanupError).message}> | tool stream cleanup failed after early close`
+            )
+          // A FunctionTool reports a failing cleanup as an error result; another tool rejects.
+          void options.tracer
+            .withSpanContext(toolSpan, () => toolGenerator.return(undefined as never))
+            .then((closed) => {
+              if (closed.value instanceof ToolResultBlock && closed.value.error) {
+                logCleanupError(closed.value.error)
+              }
+            }, logCleanupError)
         }
 
         toolResult =
