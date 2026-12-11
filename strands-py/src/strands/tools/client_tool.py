@@ -6,8 +6,9 @@ The caller runs the tool and resumes the agent with an ``interruptResponse``; th
 the tool result.
 """
 
+import base64
 import json
-from typing import Any
+from typing import Any, cast
 
 from pydantic import BaseModel, ValidationError
 from pydantic_core import PydanticSerializationError
@@ -15,13 +16,20 @@ from typing_extensions import override
 
 from ..interrupt import Interrupt, InterruptException
 from ..types._events import ToolInterruptEvent, ToolResultEvent
-from ..types.tools import AgentTool, JSONSchema, ToolContext, ToolGenerator, ToolResult, ToolSpec, ToolUse
+from ..types.tools import (
+    AgentTool,
+    JSONSchema,
+    ToolContext,
+    ToolGenerator,
+    ToolResult,
+    ToolResultContent,
+    ToolSpec,
+    ToolUse,
+)
 from .decorator import FunctionToolMetadata
 
 CLIENT_TOOL_INTERRUPT_NAME = "strands:client-tool"
 """Default ``Interrupt.name`` of the interrupts a client tool raises."""
-
-_CONTENT_KEYS = {"text", "json", "image", "document"}
 
 
 class ClientTool(AgentTool):
@@ -150,8 +158,9 @@ class ClientTool(AgentTool):
 
 
 def _to_tool_result(tool_use_id: str, response: Any) -> ToolResult:
-    if _is_tool_result(response):
-        return {"toolUseId": tool_use_id, "status": response["status"], "content": response["content"]}
+    content = _tool_result_content(response)
+    if content is not None:
+        return {"toolUseId": tool_use_id, "status": response["status"], "content": content}
     if isinstance(response, str):
         text = response
     elif isinstance(response, BaseModel):
@@ -167,12 +176,38 @@ def _to_tool_result(tool_use_id: str, response: Any) -> ToolResult:
     return {"toolUseId": tool_use_id, "status": "success", "content": [{"text": text}]}
 
 
-def _is_tool_result(value: Any) -> bool:
+def _tool_result_content(value: Any) -> list[ToolResultContent] | None:
+    """Normalized blocks of a ``{status, content}`` response, or None for any other value."""
     if not isinstance(value, dict) or value.get("status") not in ("success", "error"):
-        return False
+        return None
     content = value.get("content")
-    return (
-        isinstance(content, list)
-        and len(content) > 0
-        and all(isinstance(item, dict) and item.keys() & _CONTENT_KEYS for item in content)
-    )
+    if not isinstance(content, list) or not content:
+        return None
+    blocks = [_content_block(item) for item in content]
+    return None if any(block is None for block in blocks) else cast(list[ToolResultContent], blocks)
+
+
+def _content_block(item: Any) -> ToolResultContent | None:
+    if not isinstance(item, dict):
+        return None
+    if "text" in item:
+        return {"text": item["text"]} if isinstance(item["text"], str) else None
+    if "json" in item:
+        return {"json": item["json"]}
+    for key in ("image", "document"):
+        if key not in item:
+            continue
+        media = item[key]
+        if not isinstance(media, dict) or not isinstance(media.get("source"), dict):
+            return None
+        source = dict(media["source"])
+        # Clients send JSON, so bytes arrive base64-encoded.
+        if isinstance(source.get("bytes"), str):
+            try:
+                source["bytes"] = base64.b64decode(source["bytes"], validate=True)
+            except ValueError:
+                return None
+        elif "bytes" in source and not isinstance(source["bytes"], bytes):
+            return None
+        return cast(ToolResultContent, {key: {**media, "source": source}})
+    return None

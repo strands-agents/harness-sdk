@@ -1,4 +1,5 @@
 import datetime
+import json
 import unittest.mock
 
 import pytest
@@ -132,14 +133,55 @@ def test_stream_wraps_non_tool_result_response(tool, response, exp_content):
     assert tru_result == exp_result
 
 
-def test_stream_passes_tool_result_response_through(tool):
+@pytest.mark.parametrize(
+    ("response", "exp_status", "exp_content"),
+    [
+        ({"status": "error", "content": [{"text": "denied"}], "extra": 1}, "error", [{"text": "denied"}]),
+        ({"status": "success", "content": [{"text": "x", "extra": 1}]}, "success", [{"text": "x"}]),
+        ({"status": "success", "content": [{"json": {"a": 1}}]}, "success", [{"json": {"a": 1}}]),
+        (
+            {"status": "success", "content": [{"image": {"format": "png", "source": {"bytes": "aGVsbG8="}}}]},
+            "success",
+            [{"image": {"format": "png", "source": {"bytes": b"hello"}}}],
+        ),
+        (
+            {
+                "status": "success",
+                "content": [{"document": {"format": "txt", "name": "a", "source": {"bytes": b"hi"}}}],
+            },
+            "success",
+            [{"document": {"format": "txt", "name": "a", "source": {"bytes": b"hi"}}}],
+        ),
+    ],
+)
+def test_stream_passes_tool_result_response_through(tool, response, exp_status, exp_content):
     agent = _agent(tool, ("t1", {}))
-    response = {"status": "error", "content": [{"text": "permission denied"}], "extra": 1}
 
     _respond(agent, response)
 
     tru_result = _tool_results(agent)[0]
-    exp_result = {"toolUseId": "t1", "status": "error", "content": [{"text": "permission denied"}]}
+    exp_result = {"toolUseId": "t1", "status": exp_status, "content": exp_content}
+    assert tru_result == exp_result
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [{"text": {"a": 1}}],
+        [{"image": {"format": "png", "source": {"bytes": "not base64!"}}}],
+        [{"image": "aGVsbG8="}],
+        [{"document": {"format": "txt", "name": "a", "source": {"bytes": [104, 105]}}}],
+        [{"text": "ok"}, {"id": 1}],
+    ],
+)
+def test_stream_wraps_malformed_tool_result_response(tool, content):
+    agent = _agent(tool, ("t1", {}))
+    response = {"status": "success", "content": content}
+
+    _respond(agent, response)
+
+    tru_result = _tool_results(agent)[0]
+    exp_result = {"toolUseId": "t1", "status": "success", "content": [{"text": json.dumps(response)}]}
     assert tru_result == exp_result
 
 
