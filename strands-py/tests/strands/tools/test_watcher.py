@@ -3,7 +3,6 @@ Tests for the SDK tool watcher module.
 """
 
 import gc
-import weakref
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -19,18 +18,29 @@ def test_tool_watcher_initialization():
     assert watcher.tool_registry == tool_registry
 
 
-def test_tool_watcher_releases_tool_registry_when_dropped(tmp_path, monkeypatch):
-    """Test that a dropped watcher releases its tool registry."""
-    (tmp_path / "tools").mkdir()
+def test_master_change_handler_skips_dropped_watcher(tmp_path, monkeypatch):
+    """Test that a save reloads tools only for the watchers still in use."""
+    monkeypatch.setattr(ToolWatcher, "_shared_observer", MagicMock())
+    monkeypatch.setattr(ToolWatcher, "_watched_dirs", set())
+    monkeypatch.setattr(ToolWatcher, "_observer_started", True)
+    monkeypatch.setattr(ToolWatcher, "_registry_handlers", {})
+    tools_dir = tmp_path / "tools"
+    tools_dir.mkdir()
     monkeypatch.chdir(tmp_path)
     tool_registry = ToolRegistry()
-    tool_registry_ref = weakref.ref(tool_registry)
     watcher = ToolWatcher(tool_registry)
+    dropped_watcher = ToolWatcher(ToolRegistry())
 
-    del watcher, tool_registry
+    del dropped_watcher
     gc.collect()
 
-    assert tool_registry_ref() is None
+    event = MagicMock()
+    event.src_path = str(tools_dir / "test_tool.py")
+    with patch.object(ToolRegistry, "reload_tool", autospec=True) as mock_reload_tool:
+        ToolWatcher.MasterChangeHandler(str(tools_dir)).on_modified(event)
+
+    assert list(ToolWatcher._registry_handlers[str(tools_dir)].values()) == [watcher.tool_change_handler]
+    mock_reload_tool.assert_called_once_with(tool_registry, "test_tool")
 
 
 @pytest.mark.parametrize(
