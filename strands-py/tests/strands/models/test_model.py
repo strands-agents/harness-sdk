@@ -986,17 +986,18 @@ async def test_summarize_base_returns_an_empty_summary_for_an_unfinished_reply(s
 
 
 class ToolCallingModel(RecordingModel):
-    """Answers with a tool call the first time and with text the second."""
+    """Answers with a tool call for the first ``tool_calling_attempts`` streams and with text after that."""
 
-    def __init__(self):
+    def __init__(self, tool_calling_attempts=1):
         super().__init__()
+        self.tool_calling_attempts = tool_calling_attempts
         self.attempt = 0
 
     async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
         self.calls.append({"messages": messages, "tool_specs": tool_specs, "system_prompt": system_prompt, **kwargs})
         self.attempt += 1
         yield {"messageStart": {"role": "assistant"}}
-        if self.attempt == 1:
+        if self.attempt <= self.tool_calling_attempts:
             yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "lookup"}}}}
             yield {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"q": "x"}'}}}}
             yield {"contentBlockStop": {}}
@@ -1015,10 +1016,7 @@ async def test_summarize_base_asks_again_without_the_tool_specs_when_the_reply_c
     """A summarizer that answers with a tool call still gives the summary, and the tool is never run."""
     model = ToolCallingModel()
 
-    result = await model.summarize(
-        HISTORY[:2],
-        tool_specs=tool_specs,
-    )
+    result = await model.summarize(HISTORY, tool_specs=tool_specs)
 
     assert result == SummarizeResult(
         content=[{"summary": {"provider": None, "text": "the summary"}}],
@@ -1041,14 +1039,30 @@ async def test_summarize_base_keeps_the_first_reply_when_the_retry_fails(tool_sp
             async for event in original_stream(messages, tool_specs=tool_specs, system_prompt=system_prompt, **kwargs):
                 yield event
             return
+        model.calls.append({"messages": messages, "tool_specs": tool_specs, "system_prompt": system_prompt, **kwargs})
         raise RuntimeError("provider is down")
         yield  # pragma: no cover
 
     model.stream = failing_stream
 
-    result = await model.summarize(HISTORY[:2], tool_specs=tool_specs)
+    result = await model.summarize(HISTORY, tool_specs=tool_specs)
 
     assert result == SummarizeResult(content=[], usage={"inputTokens": 10, "outputTokens": 1, "totalTokens": 11})
+    assert len(model.calls) == 2
+    assert model.calls[0]["tool_specs"] == tool_specs
+    assert not model.calls[1]["tool_specs"]
+
+
+@pytest.mark.asyncio
+async def test_summarize_base_returns_an_empty_summary_when_the_retry_calls_a_tool_too(tool_specs):
+    """A retry that calls a tool again leaves the summary empty, with both calls counted."""
+    model = ToolCallingModel(tool_calling_attempts=2)
+
+    result = await model.summarize(HISTORY, tool_specs=tool_specs)
+
+    assert result == SummarizeResult(content=[], usage={"inputTokens": 20, "outputTokens": 2, "totalTokens": 22})
+    assert len(model.calls) == 2
+    assert not model.calls[1]["tool_specs"]
 
 
 @pytest.mark.asyncio
