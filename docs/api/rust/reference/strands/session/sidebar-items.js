@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["SaveLatestStrategy"],"struct":["SessionManager","SessionManagerBuilder","SessionManagerConfig","SnapshotManifest","SnapshotTriggerCallback","SnapshotTriggerParams"]};

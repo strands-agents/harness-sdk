@@ -1,0 +1,25 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="The normalized input schema of `T`, generated with schemars."><title>schema_for in strands::tools - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="strands" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0 (0ef1bc386 2026-11-09)" data-channel="1.100.0" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc fn"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">schema_for</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../strands/index.html">strands</a><span class="version">0.0.0</span></h2></div><div class="sidebar-elems"><div id="rustdoc-modnav"><h2><a href="index.html">In strands::<wbr>tools</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">strands</a>::<wbr><a href="index.html">tools</a></div><h1>Function <span class="fn">schema_<wbr>for</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/strands/tools/schema.rs.html#89-91">Source</a> </span></div><pre class="rust item-decl"><code>pub fn schema_for&lt;T: SchemarsJsonSchema&gt;() -&gt; <a class="type" href="../types/type.JsonSchema.html" title="type strands::types::JsonSchema">JsonSchema</a></code></pre><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>The normalized input schema of <code>T</code>, generated with schemars.</p>
+<p><code>T</code> derives <code>schemars::JsonSchema</code>, so the crate that defines it depends on <code>schemars = "1"</code>,
+the major version strands uses (a type deriving another major’s trait does not satisfy the
+bound). Typed structured output schemas and <code>#[tool]</code> parameter types of your own follow the
+same rule.</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="attr">#[derive(schemars::JsonSchema)]
+</span><span class="kw">struct </span>Input {
+    <span class="doccomment">/// City name.
+    </span>city: String,
+    days: u32,
+}
+
+<span class="kw">let </span>schema = strands::tools::schema_for::&lt;Input&gt;();
+<span class="macro">assert_eq!</span>(
+    serde_json::to_string(<span class="kw-2">&amp;</span>schema)<span class="question-mark">?</span>,
+    serde_json::to_string(<span class="kw-2">&amp;</span><span class="macro">serde_json::json!</span>({
+        <span class="string">"type"</span>: <span class="string">"object"</span>,
+        <span class="string">"properties"</span>: {
+            <span class="string">"city"</span>: {<span class="string">"type"</span>: <span class="string">"string"</span>, <span class="string">"description"</span>: <span class="string">"City name."</span>},
+            <span class="string">"days"</span>: {<span class="string">"type"</span>: <span class="string">"integer"</span>, <span class="string">"minimum"</span>: <span class="number">0</span>}
+        },
+        <span class="string">"required"</span>: [<span class="string">"city"</span>, <span class="string">"days"</span>]
+    }))<span class="question-mark">?
+</span>);</code></pre></div></div></details></section></div></main></body></html>

@@ -1,0 +1,54 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Box changelog</title><description>Box releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Box v0.4.1</title><link>https://strandsagents.com/changelog/box/v0.4.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.4.1/</guid><description>• report pull requests ready for human review
+• warn about a like pattern rooted above the operator home
+• pass two more settings and protect the 1Password SSH agent folder on Linux
+• clarify change types and design trade-offs in pull requests
+• let Chromium run in the Linux and macOS sandboxes</description><pubDate>Thu, 10 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.4.0</title><link>https://strandsagents.com/changelog/box/v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.4.0/</guid><description>• refresh credsd tokens in the background, back off on failure, and keep the failure kind
+• permit Linux identity queries
+• keep the WebSocket handshake rules in one module
+• add case-insensitive and negated tool grammar patterns
+• fix the broken main build after #435 moved like into patterns</description><pubDate>Fri, 04 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.3.3</title><link>https://strandsagents.com/changelog/box/v0.3.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.3/</guid><description>• read an access token from credsd with secret.type
+• let the readiness fixture&apos;s workload outlive its ready timeout
+• leave out an MCP tool whose schema does not generate, not its whole server
+• add box explain to look up a message code
+• import - run the CLI&apos;s test corpus, its workloads, and its launch checks</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.3.2</title><link>https://strandsagents.com/changelog/box/v0.3.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.2/</guid><description>• let a cloudwatch_traces target name its log group and stream
+• name each agent&apos;s project files that run code outside the box
+• add box-wide log-only mode
+• count records a full queue refuses
+• keep the npm, go, and cargo caches in tool storage</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.3.1</title><link>https://strandsagents.com/changelog/box/v0.3.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.1/</guid><description>• add the egress WebSocket design
+• add log-only mode to the policy engine
+• set TCP_NODELAY on the ingress relay and the OTLP receiver
+• always ask a detected starter question at a terminal
+• send User-Agent box/&lt;version&gt; on every telemetry request</description><pubDate>Tue, 24 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.3.0</title><link>https://strandsagents.com/changelog/box/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.0/</guid><description>• name what a file needs of box in one [requires] table
+• use one ownership rule for box runs list &lt;name&gt; and box profile clean &lt;name&gt;
+• remove box clean, now that box profile clean removes boxes
+• show the welcome on updates too
+• save run logs and preview errors on exit</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.3.0-preview.1</title><link>https://strandsagents.com/changelog/box/v0.3.0-preview.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.0-preview.1/</guid><description>• give a library caller each policy decision as it is made
+• allow executable memory on Linux so JIT runtimes run
+• batch history writes by default
+• let policy alone decide the removal or replacement of a mount point
+• write each grammar action input inline in the schema</description><pubDate>Sat, 21 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.2.4</title><link>https://strandsagents.com/changelog/box/v0.2.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.4/</guid><description>• permit fchdir in the Linux workload filter
+• pin the transport of a plain-HTTP response through the real proxy
+• state the full FSEvents reach in the file-watching warning
+• pick up upstream touch and decide its time change by policy
+• send box telemetry to Langfuse, LangSmith and CloudWatch</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.2.3</title><link>https://strandsagents.com/changelog/box/v0.2.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.3/</guid><description>• support absolute executable commands
+• run a tool&apos;s own file for the bare name the agent types
+• ingress relay for agent tcp communication
+• preserve ordinary program execution beside MCP aliases
+• preserve empty HTTP resource queries</description><pubDate>Tue, 17 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.2.2</title><link>https://strandsagents.com/changelog/box/v0.2.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.2/</guid><description>• connect the shell to tool grammars
+• unslop docs/design and docs/dev
+• verify ::response events for tool grammar actions
+• add LOG_ONLY mode design doc
+• fix the tool grammar fixtures for git, cargo and aws</description><pubDate>Tue, 10 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.2.1</title><link>https://strandsagents.com/changelog/box/v0.2.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.1/</guid><description>• add Linux cloud deployment profiles
+• refuse Linux root sandbox directory writes
+• remove the startup opt-in requirement
+• demonstrate deployment retry cooldowns with Claude Code
+• enable the tool packs feature behind a feature flag</description><pubDate>Fri, 06 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.2.0</title><link>https://strandsagents.com/changelog/box/v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.0/</guid><description>• follow the redirect when resolving the latest release
+• give each box its own alias image inode
+• measure fresh workload startup
+• port the jailbreak test from bash to rust
+• run the workload suite nightly on a pinned model</description><pubDate>Thu, 05 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.1.0</title><link>https://strandsagents.com/changelog/box/v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.1.0/</guid><description>First release of Strands Box: run AI agents in a sandbox that restricts what
+they can execute, read, write, and reach on the network. Box combines OS
+isolation with default-deny Dogwood policies and credential injection that
+keeps secrets outside the agent. Supports macOS on Apple silicon. See the
+[Box docs](https://strandsagents.com/docs/user-guide/box/).
+</description><pubDate>Wed, 07 Oct 2026 00:00:00 GMT</pubDate></item></channel></rss>

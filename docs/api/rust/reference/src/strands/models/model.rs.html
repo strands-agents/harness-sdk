@@ -1,0 +1,1126 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `strands-rs/strands/src/models/model.rs`."><title>model.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="strands" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0 (0ef1bc386 2026-11-09)" data-channel="1.100.0" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">strands/models/</div>model.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-4"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! The [`Model`] trait, its request and result types, and stream aggregation.
+<a href=#2 id=2 data-nosnippet>2</a>
+<a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">use </span>std::collections::HashSet;
+<a href=#4 id=4 data-nosnippet>4</a><span class="kw">use </span>std::pin::Pin;
+<a href=#5 id=5 data-nosnippet>5</a>
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>async_trait::async_trait;
+<a href=#7 id=7 data-nosnippet>7</a><span class="kw">use </span>futures::{Stream, StreamExt};
+<a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span>serde::{Deserialize, Serialize};
+<a href=#9 id=9 data-nosnippet>9</a>
+<a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span><span class="kw">super</span>::model_info::lookup_model_info;
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">super</span>::model_info::{DeferredToolLoading, ModelCapabilities, ModelInfo, ModelLimits, default_context_window_limit};
+<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">super</span>::streaming::{
+<a href=#13 id=13 data-nosnippet>13</a>    ContentBlockDelta, ContentBlockStart, ModelContentBlockStartEvent, ModelMetadataEvent, ModelRedactionEvent,
+<a href=#14 id=14 data-nosnippet>14</a>    ModelStreamEvent, ReasoningContentDelta,
+<a href=#15 id=15 data-nosnippet>15</a>};
+<a href=#16 id=16 data-nosnippet>16</a><span class="kw">use </span><span class="kw">super</span>::summarize::{SummarizeResult, summarize_client_side};
+<a href=#17 id=17 data-nosnippet>17</a><span class="kw">use </span><span class="kw">crate</span>::cancel::CancelSignal;
+<a href=#18 id=18 data-nosnippet>18</a><span class="kw">use </span><span class="kw">crate</span>::error::{Error, MaxTokensError, ModelError, <span class="prelude-ty">Result</span>};
+<a href=#19 id=19 data-nosnippet>19</a><span class="kw">use </span><span class="kw">crate</span>::logging::warn_once;
+<a href=#20 id=20 data-nosnippet>20</a><span class="kw">use </span><span class="kw">crate</span>::state_store::StateStore;
+<a href=#21 id=21 data-nosnippet>21</a><span class="kw">use </span><span class="kw">crate</span>::types::{
+<a href=#22 id=22 data-nosnippet>22</a>    AgentMetadata, Citation, CitationGeneratedContent, CitationsBlock, ContentBlock, JsonValue, Message,
+<a href=#23 id=23 data-nosnippet>23</a>    MessageMetadata, ReasoningBlock, Role, StopReason, SystemContentBlock, SystemPrompt, TextBlock, ToolChoice,
+<a href=#24 id=24 data-nosnippet>24</a>    ToolResultContent, ToolSpec, ToolUseBlock,
+<a href=#25 id=25 data-nosnippet>25</a>};
+<a href=#26 id=26 data-nosnippet>26</a>
+<a href=#27 id=27 data-nosnippet>27</a><span class="doccomment">/// A pinned, boxed, `Send` stream, as returned by [`Model::stream`].
+<a href=#28 id=28 data-nosnippet>28</a></span><span class="kw">pub type </span>BoxStream&lt;<span class="lifetime">'a</span>, T&gt; = Pin&lt;Box&lt;<span class="kw">dyn </span>Stream&lt;Item = T&gt; + Send + <span class="lifetime">'a</span>&gt;&gt;;
+<a href=#29 id=29 data-nosnippet>29</a>
+<a href=#30 id=30 data-nosnippet>30</a><span class="doccomment">/// Configuration every model provider supports (`BaseModelConfig`).
+<a href=#31 id=31 data-nosnippet>31</a>///
+<a href=#32 id=32 data-nosnippet>32</a>/// Providers have their own typed configuration as well; this is the common view returned by
+<a href=#33 id=33 data-nosnippet>33</a>/// [`Model::get_config`].
+<a href=#34 id=34 data-nosnippet>34</a></span><span class="attr">#[derive(Debug, Clone, Default, PartialEq, bon::Builder)]
+<a href=#35 id=35 data-nosnippet>35</a></span><span class="kw">pub struct </span>BaseModelConfig {
+<a href=#36 id=36 data-nosnippet>36</a>    <span class="doccomment">/// The model identifier in the provider's catalog.
+<a href=#37 id=37 data-nosnippet>37</a>    </span><span class="attr">#[builder(into)]
+<a href=#38 id=38 data-nosnippet>38</a>    </span><span class="kw">pub </span>model_id: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#39 id=39 data-nosnippet>39</a>    <span class="doccomment">/// Maximum number of tokens to generate in the response.
+<a href=#40 id=40 data-nosnippet>40</a>    </span><span class="kw">pub </span>max_tokens: <span class="prelude-ty">Option</span>&lt;u64&gt;,
+<a href=#41 id=41 data-nosnippet>41</a>    <span class="doccomment">/// Controls randomness in generation.
+<a href=#42 id=42 data-nosnippet>42</a>    </span><span class="kw">pub </span>temperature: <span class="prelude-ty">Option</span>&lt;f64&gt;,
+<a href=#43 id=43 data-nosnippet>43</a>    <span class="doccomment">/// Controls diversity via nucleus sampling.
+<a href=#44 id=44 data-nosnippet>44</a>    </span><span class="kw">pub </span>top_p: <span class="prelude-ty">Option</span>&lt;f64&gt;,
+<a href=#45 id=45 data-nosnippet>45</a>    <span class="doccomment">/// Context window size in tokens. The same fact as `model_info.limits.context_window`: it wins
+<a href=#46 id=46 data-nosnippet>46</a>    /// over the shared model info, and `model_info` wins over it. Vended providers fill it from the
+<a href=#47 id=47 data-nosnippet>47</a>    /// shared model info when unset; [`Model::model_info`] is the resolved view to read.
+<a href=#48 id=48 data-nosnippet>48</a>    </span><span class="kw">pub </span>context_window_limit: <span class="prelude-ty">Option</span>&lt;u64&gt;,
+<a href=#49 id=49 data-nosnippet>49</a>    <span class="doccomment">/// Overrides for what the SDK knows about the model. Fields set here win over the shared model
+<a href=#50 id=50 data-nosnippet>50</a>    /// info and the provider. An update that sets it replaces the previous override entirely.
+<a href=#51 id=51 data-nosnippet>51</a>    </span><span class="kw">pub </span>model_info: <span class="prelude-ty">Option</span>&lt;ModelInfo&gt;,
+<a href=#52 id=52 data-nosnippet>52</a>}
+<a href=#53 id=53 data-nosnippet>53</a>
+<a href=#54 id=54 data-nosnippet>54</a><span class="kw">impl </span>BaseModelConfig {
+<a href=#55 id=55 data-nosnippet>55</a>    <span class="doccomment">/// Shallow-merges `update` into `self`: every field `update` sets replaces the current value.
+<a href=#56 id=56 data-nosnippet>56</a>    /// Providers implement [`Model::update_config`] with it.
+<a href=#57 id=57 data-nosnippet>57</a>    </span><span class="kw">pub fn </span>merge(<span class="kw-2">&amp;mut </span><span class="self">self</span>, update: <span class="self">Self</span>) {
+<a href=#58 id=58 data-nosnippet>58</a>        <span class="kw">let </span><span class="self">Self </span>{
+<a href=#59 id=59 data-nosnippet>59</a>            model_id,
+<a href=#60 id=60 data-nosnippet>60</a>            max_tokens,
+<a href=#61 id=61 data-nosnippet>61</a>            temperature,
+<a href=#62 id=62 data-nosnippet>62</a>            top_p,
+<a href=#63 id=63 data-nosnippet>63</a>            context_window_limit,
+<a href=#64 id=64 data-nosnippet>64</a>            model_info,
+<a href=#65 id=65 data-nosnippet>65</a>        } = update;
+<a href=#66 id=66 data-nosnippet>66</a>        <span class="self">self</span>.model_id = model_id.or(<span class="self">self</span>.model_id.take());
+<a href=#67 id=67 data-nosnippet>67</a>        <span class="self">self</span>.max_tokens = max_tokens.or(<span class="self">self</span>.max_tokens);
+<a href=#68 id=68 data-nosnippet>68</a>        <span class="self">self</span>.temperature = temperature.or(<span class="self">self</span>.temperature);
+<a href=#69 id=69 data-nosnippet>69</a>        <span class="self">self</span>.top_p = top_p.or(<span class="self">self</span>.top_p);
+<a href=#70 id=70 data-nosnippet>70</a>        <span class="self">self</span>.context_window_limit = context_window_limit.or(<span class="self">self</span>.context_window_limit);
+<a href=#71 id=71 data-nosnippet>71</a>        <span class="self">self</span>.model_info = model_info.or(<span class="self">self</span>.model_info.take());
+<a href=#72 id=72 data-nosnippet>72</a>    }
+<a href=#73 id=73 data-nosnippet>73</a>}
+<a href=#74 id=74 data-nosnippet>74</a>
+<a href=#75 id=75 data-nosnippet>75</a><span class="doccomment">/// One request to a model: the conversation and its options.
+<a href=#76 id=76 data-nosnippet>76</a>///
+<a href=#77 id=77 data-nosnippet>77</a>/// The request is owned, so a provider can move it into a spawned task.
+<a href=#78 id=78 data-nosnippet>78</a></span><span class="attr">#[derive(Debug, Clone, Default, bon::Builder)]
+<a href=#79 id=79 data-nosnippet>79</a></span><span class="kw">pub struct </span>ModelRequest {
+<a href=#80 id=80 data-nosnippet>80</a>    <span class="doccomment">/// The conversation to send.
+<a href=#81 id=81 data-nosnippet>81</a>    </span><span class="attr">#[builder(default)]
+<a href=#82 id=82 data-nosnippet>82</a>    </span><span class="kw">pub </span>messages: Vec&lt;Message&gt;,
+<a href=#83 id=83 data-nosnippet>83</a>    <span class="doccomment">/// System prompt guiding the model's behavior.
+<a href=#84 id=84 data-nosnippet>84</a>    </span><span class="attr">#[builder(into)]
+<a href=#85 id=85 data-nosnippet>85</a>    </span><span class="kw">pub </span>system_prompt: <span class="prelude-ty">Option</span>&lt;SystemPrompt&gt;,
+<a href=#86 id=86 data-nosnippet>86</a>    <span class="doccomment">/// Tools the model may call.
+<a href=#87 id=87 data-nosnippet>87</a>    </span><span class="attr">#[builder(default)]
+<a href=#88 id=88 data-nosnippet>88</a>    </span><span class="kw">pub </span>tool_specs: Vec&lt;ToolSpec&gt;,
+<a href=#89 id=89 data-nosnippet>89</a>    <span class="doccomment">/// How the model selects tools.
+<a href=#90 id=90 data-nosnippet>90</a>    </span><span class="kw">pub </span>tool_choice: <span class="prelude-ty">Option</span>&lt;ToolChoice&gt;,
+<a href=#91 id=91 data-nosnippet>91</a>    <span class="doccomment">/// State for providers that keep conversation state server-side, such as a response id for
+<a href=#92 id=92 data-nosnippet>92</a>    /// chaining. The agent passes a copy and keeps the provider's changes only when the call
+<a href=#93 id=93 data-nosnippet>93</a>    /// succeeds.
+<a href=#94 id=94 data-nosnippet>94</a>    </span><span class="attr">#[builder(default)]
+<a href=#95 id=95 data-nosnippet>95</a>    </span><span class="kw">pub </span>model_state: StateStore,
+<a href=#96 id=96 data-nosnippet>96</a>    <span class="doccomment">/// How many trailing blocks of the last user message are rebuilt on every call.
+<a href=#97 id=97 data-nosnippet>97</a>    </span><span class="kw">pub </span>dynamic_trailing_blocks: <span class="prelude-ty">Option</span>&lt;usize&gt;,
+<a href=#98 id=98 data-nosnippet>98</a>    <span class="doccomment">/// Metadata of the invoking agent.
+<a href=#99 id=99 data-nosnippet>99</a>    </span><span class="kw">pub </span>agent_metadata: <span class="prelude-ty">Option</span>&lt;AgentMetadata&gt;,
+<a href=#100 id=100 data-nosnippet>100</a>    <span class="doccomment">/// JSON schema this call must produce, set by the agent on its structured output retry. The
+<a href=#101 id=101 data-nosnippet>101</a>    /// response must then call the tool named in `tool_choice`, or be a final text response that is
+<a href=#102 id=102 data-nosnippet>102</a>    /// exactly one JSON object valid against this schema.
+<a href=#103 id=103 data-nosnippet>103</a>    </span><span class="kw">pub </span>structured_output_schema: <span class="prelude-ty">Option</span>&lt;JsonValue&gt;,
+<a href=#104 id=104 data-nosnippet>104</a>    <span class="doccomment">/// Signal a provider can forward to abort the in-flight request. Support is provider-dependent.
+<a href=#105 id=105 data-nosnippet>105</a>    </span><span class="kw">pub </span>cancel_signal: <span class="prelude-ty">Option</span>&lt;CancelSignal&gt;,
+<a href=#106 id=106 data-nosnippet>106</a>    <span class="doccomment">/// Names of the tools in `tool_specs` this call defers; empty when it defers none. A provider
+<a href=#107 id=107 data-nosnippet>107</a>    /// whose model defers tools natively (`ModelCapabilities::deferred_tool_loading` is
+<a href=#108 id=108 data-nosnippet>108</a>    /// [`DeferredToolLoading::Native`](super::DeferredToolLoading::Native)) keeps their input
+<a href=#109 id=109 data-nosnippet>109</a>    /// schemas out of the model's context until the model loads them; every other provider
+<a href=#110 id=110 data-nosnippet>110</a>    /// ignores it.
+<a href=#111 id=111 data-nosnippet>111</a>    </span><span class="attr">#[builder(default)]
+<a href=#112 id=112 data-nosnippet>112</a>    </span><span class="kw">pub </span>deferred_tools: HashSet&lt;String&gt;,
+<a href=#113 id=113 data-nosnippet>113</a>}
+<a href=#114 id=114 data-nosnippet>114</a>
+<a href=#115 id=115 data-nosnippet>115</a><span class="doccomment">/// Options for [`Model::count_tokens`] (`CountTokensOptions`).
+<a href=#116 id=116 data-nosnippet>116</a></span><span class="attr">#[derive(Debug, Clone, Default, PartialEq, bon::Builder)]
+<a href=#117 id=117 data-nosnippet>117</a></span><span class="kw">pub struct </span>CountTokensOptions {
+<a href=#118 id=118 data-nosnippet>118</a>    <span class="doccomment">/// System prompt to include in the count.
+<a href=#119 id=119 data-nosnippet>119</a>    </span><span class="attr">#[builder(into)]
+<a href=#120 id=120 data-nosnippet>120</a>    </span><span class="kw">pub </span>system_prompt: <span class="prelude-ty">Option</span>&lt;SystemPrompt&gt;,
+<a href=#121 id=121 data-nosnippet>121</a>    <span class="doccomment">/// Tool specifications to include in the count.
+<a href=#122 id=122 data-nosnippet>122</a>    </span><span class="attr">#[builder(default)]
+<a href=#123 id=123 data-nosnippet>123</a>    </span><span class="kw">pub </span>tool_specs: Vec&lt;ToolSpec&gt;,
+<a href=#124 id=124 data-nosnippet>124</a>}
+<a href=#125 id=125 data-nosnippet>125</a>
+<a href=#126 id=126 data-nosnippet>126</a><span class="doccomment">/// Options for [`Model::summarize`] (`SummarizeOptions`).
+<a href=#127 id=127 data-nosnippet>127</a></span><span class="attr">#[derive(Debug, Clone, Default, bon::Builder)]
+<a href=#128 id=128 data-nosnippet>128</a></span><span class="kw">pub struct </span>SummarizeOptions {
+<a href=#129 id=129 data-nosnippet>129</a>    <span class="doccomment">/// The request's system prompt.
+<a href=#130 id=130 data-nosnippet>130</a>    </span><span class="attr">#[builder(into)]
+<a href=#131 id=131 data-nosnippet>131</a>    </span><span class="kw">pub </span>system_prompt: <span class="prelude-ty">Option</span>&lt;SystemPrompt&gt;,
+<a href=#132 id=132 data-nosnippet>132</a>    <span class="doccomment">/// The request's tool specifications.
+<a href=#133 id=133 data-nosnippet>133</a>    </span><span class="attr">#[builder(default)]
+<a href=#134 id=134 data-nosnippet>134</a>    </span><span class="kw">pub </span>tool_specs: Vec&lt;ToolSpec&gt;,
+<a href=#135 id=135 data-nosnippet>135</a>    <span class="doccomment">/// Instructions replacing the default ones; `None` or an empty string keeps them. The base
+<a href=#136 id=136 data-nosnippet>136</a>    /// implementation's instruction not to act on the request or call tools is always sent.
+<a href=#137 id=137 data-nosnippet>137</a>    </span><span class="attr">#[builder(into)]
+<a href=#138 id=138 data-nosnippet>138</a>    </span><span class="kw">pub </span>instructions: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#139 id=139 data-nosnippet>139</a>    <span class="doccomment">/// Signal that aborts the call.
+<a href=#140 id=140 data-nosnippet>140</a>    </span><span class="kw">pub </span>cancel_signal: <span class="prelude-ty">Option</span>&lt;CancelSignal&gt;,
+<a href=#141 id=141 data-nosnippet>141</a>    <span class="doccomment">/// Metadata of the invoking agent, as passed to [`Model::stream`]. A provider may derive a
+<a href=#142 id=142 data-nosnippet>142</a>    /// prompt-cache routing key from it, so a replay can share the agent's cache.
+<a href=#143 id=143 data-nosnippet>143</a>    </span><span class="kw">pub </span>agent_metadata: <span class="prelude-ty">Option</span>&lt;AgentMetadata&gt;,
+<a href=#144 id=144 data-nosnippet>144</a>    <span class="doccomment">/// Names of the tools in `tool_specs` the request defers, as in
+<a href=#145 id=145 data-nosnippet>145</a>    /// [`ModelRequest::deferred_tools`].
+<a href=#146 id=146 data-nosnippet>146</a>    </span><span class="attr">#[builder(default)]
+<a href=#147 id=147 data-nosnippet>147</a>    </span><span class="kw">pub </span>deferred_tools: HashSet&lt;String&gt;,
+<a href=#148 id=148 data-nosnippet>148</a>}
+<a href=#149 id=149 data-nosnippet>149</a>
+<a href=#150 id=150 data-nosnippet>150</a><span class="doccomment">/// Redaction of the user's input when a guardrail blocked it (`Redaction`).
+<a href=#151 id=151 data-nosnippet>151</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+<a href=#152 id=152 data-nosnippet>152</a>#[serde(rename_all = <span class="string">"camelCase"</span>)]
+<a href=#153 id=153 data-nosnippet>153</a>#[non_exhaustive]
+<a href=#154 id=154 data-nosnippet>154</a></span><span class="kw">pub struct </span>Redaction {
+<a href=#155 id=155 data-nosnippet>155</a>    <span class="doccomment">/// The text to replace the last user message with.
+<a href=#156 id=156 data-nosnippet>156</a>    </span><span class="kw">pub </span>user_message: String,
+<a href=#157 id=157 data-nosnippet>157</a>}
+<a href=#158 id=158 data-nosnippet>158</a>
+<a href=#159 id=159 data-nosnippet>159</a><span class="kw">impl </span>Redaction {
+<a href=#160 id=160 data-nosnippet>160</a>    <span class="doccomment">/// Creates the redaction.
+<a href=#161 id=161 data-nosnippet>161</a>    </span><span class="kw">pub fn </span>new(user_message: <span class="kw">impl </span>Into&lt;String&gt;) -&gt; <span class="self">Self </span>{
+<a href=#162 id=162 data-nosnippet>162</a>        <span class="self">Self </span>{
+<a href=#163 id=163 data-nosnippet>163</a>            user_message: user_message.into(),
+<a href=#164 id=164 data-nosnippet>164</a>        }
+<a href=#165 id=165 data-nosnippet>165</a>    }
+<a href=#166 id=166 data-nosnippet>166</a>}
+<a href=#167 id=167 data-nosnippet>167</a>
+<a href=#168 id=168 data-nosnippet>168</a><span class="doccomment">/// The final value of [`Model::stream_aggregated`] (`StreamAggregatedResult`).
+<a href=#169 id=169 data-nosnippet>169</a></span><span class="attr">#[derive(Debug, Clone, PartialEq)]
+<a href=#170 id=170 data-nosnippet>170</a>#[non_exhaustive]
+<a href=#171 id=171 data-nosnippet>171</a></span><span class="kw">pub struct </span>StreamAggregatedResult {
+<a href=#172 id=172 data-nosnippet>172</a>    <span class="doccomment">/// The complete message from the model.
+<a href=#173 id=173 data-nosnippet>173</a>    </span><span class="kw">pub </span>message: Message,
+<a href=#174 id=174 data-nosnippet>174</a>    <span class="doccomment">/// Why the model stopped generating.
+<a href=#175 id=175 data-nosnippet>175</a>    </span><span class="kw">pub </span>stop_reason: StopReason,
+<a href=#176 id=176 data-nosnippet>176</a>    <span class="doccomment">/// The last metadata event, with usage and metrics, if the provider sent one.
+<a href=#177 id=177 data-nosnippet>177</a>    </span><span class="kw">pub </span>metadata: <span class="prelude-ty">Option</span>&lt;ModelMetadataEvent&gt;,
+<a href=#178 id=178 data-nosnippet>178</a>    <span class="doccomment">/// Input redaction when a guardrail blocked the input. Output redaction replaces the message.
+<a href=#179 id=179 data-nosnippet>179</a>    </span><span class="kw">pub </span>redaction: <span class="prelude-ty">Option</span>&lt;Redaction&gt;,
+<a href=#180 id=180 data-nosnippet>180</a>}
+<a href=#181 id=181 data-nosnippet>181</a>
+<a href=#182 id=182 data-nosnippet>182</a><span class="kw">impl </span>StreamAggregatedResult {
+<a href=#183 id=183 data-nosnippet>183</a>    <span class="doccomment">/// Creates a result without metadata or redaction.
+<a href=#184 id=184 data-nosnippet>184</a>    </span><span class="kw">pub fn </span>new(message: Message, stop_reason: StopReason) -&gt; <span class="self">Self </span>{
+<a href=#185 id=185 data-nosnippet>185</a>        <span class="self">Self </span>{
+<a href=#186 id=186 data-nosnippet>186</a>            message,
+<a href=#187 id=187 data-nosnippet>187</a>            stop_reason,
+<a href=#188 id=188 data-nosnippet>188</a>            metadata: <span class="prelude-val">None</span>,
+<a href=#189 id=189 data-nosnippet>189</a>            redaction: <span class="prelude-val">None</span>,
+<a href=#190 id=190 data-nosnippet>190</a>        }
+<a href=#191 id=191 data-nosnippet>191</a>    }
+<a href=#192 id=192 data-nosnippet>192</a>
+<a href=#193 id=193 data-nosnippet>193</a>    <span class="doccomment">/// Sets the metadata event.
+<a href=#194 id=194 data-nosnippet>194</a>    </span><span class="attr">#[must_use]
+<a href=#195 id=195 data-nosnippet>195</a>    </span><span class="kw">pub fn </span>with_metadata(<span class="kw-2">mut </span><span class="self">self</span>, metadata: ModelMetadataEvent) -&gt; <span class="self">Self </span>{
+<a href=#196 id=196 data-nosnippet>196</a>        <span class="self">self</span>.metadata = <span class="prelude-val">Some</span>(metadata);
+<a href=#197 id=197 data-nosnippet>197</a>        <span class="self">self
+<a href=#198 id=198 data-nosnippet>198</a>    </span>}
+<a href=#199 id=199 data-nosnippet>199</a>
+<a href=#200 id=200 data-nosnippet>200</a>    <span class="doccomment">/// Sets the input redaction.
+<a href=#201 id=201 data-nosnippet>201</a>    </span><span class="attr">#[must_use]
+<a href=#202 id=202 data-nosnippet>202</a>    </span><span class="kw">pub fn </span>with_redaction(<span class="kw-2">mut </span><span class="self">self</span>, redaction: Redaction) -&gt; <span class="self">Self </span>{
+<a href=#203 id=203 data-nosnippet>203</a>        <span class="self">self</span>.redaction = <span class="prelude-val">Some</span>(redaction);
+<a href=#204 id=204 data-nosnippet>204</a>        <span class="self">self
+<a href=#205 id=205 data-nosnippet>205</a>    </span>}
+<a href=#206 id=206 data-nosnippet>206</a>}
+<a href=#207 id=207 data-nosnippet>207</a>
+<a href=#208 id=208 data-nosnippet>208</a><span class="doccomment">/// An item of [`Model::stream_aggregated`]: a raw event, a completed block, or the final result.
+<a href=#209 id=209 data-nosnippet>209</a></span><span class="attr">#[derive(Debug, Clone, PartialEq)]
+<a href=#210 id=210 data-nosnippet>210</a>#[non_exhaustive]
+<a href=#211 id=211 data-nosnippet>211</a>#[allow(clippy::large_enum_variant, reason = <span class="string">"`Done` is the single last item of each stream"</span>)]
+<a href=#212 id=212 data-nosnippet>212</a></span><span class="kw">pub enum </span>AggregatedEvent {
+<a href=#213 id=213 data-nosnippet>213</a>    <span class="doccomment">/// A provider event, passed through unchanged.
+<a href=#214 id=214 data-nosnippet>214</a>    </span>ModelStreamEvent(ModelStreamEvent),
+<a href=#215 id=215 data-nosnippet>215</a>    <span class="doccomment">/// A content block, emitted when the block completes.
+<a href=#216 id=216 data-nosnippet>216</a>    </span>ContentBlock(ContentBlock),
+<a href=#217 id=217 data-nosnippet>217</a>    <span class="doccomment">/// The final message, always the last item of a successful stream.
+<a href=#218 id=218 data-nosnippet>218</a>    </span>Done(StreamAggregatedResult),
+<a href=#219 id=219 data-nosnippet>219</a>}
+<a href=#220 id=220 data-nosnippet>220</a>
+<a href=#221 id=221 data-nosnippet>221</a><span class="doccomment">/// A model provider (`Model`).
+<a href=#222 id=222 data-nosnippet>222</a>///
+<a href=#223 id=223 data-nosnippet>223</a>/// Implement [`stream`](Model::stream), [`get_config`](Model::get_config) and
+<a href=#224 id=224 data-nosnippet>224</a>/// [`update_config`](Model::update_config); everything else has a default. Agents hold models as
+<a href=#225 id=225 data-nosnippet>225</a>/// `Arc&lt;dyn Model&gt;`, so a provider keeps its configuration behind interior locking. A provider that
+<a href=#226 id=226 data-nosnippet>226</a>/// overrides a default and still needs it calls the free function behind it:
+<a href=#227 id=227 data-nosnippet>227</a>/// [`base_model_info`] with [`ModelInfo::merge`](crate::models::ModelInfo::merge) for
+<a href=#228 id=228 data-nosnippet>228</a>/// [`model_info`](Model::model_info), [`estimate_tokens`] for [`count_tokens`](Model::count_tokens)
+<a href=#229 id=229 data-nosnippet>229</a>/// and [`summarize_client_side`](crate::models::summarize_client_side) for
+<a href=#230 id=230 data-nosnippet>230</a>/// [`summarize`](Model::summarize). Use [`macro@crate::async_trait`] on the impl when overriding
+<a href=#231 id=231 data-nosnippet>231</a>/// the async methods.
+<a href=#232 id=232 data-nosnippet>232</a>///
+<a href=#233 id=233 data-nosnippet>233</a>/// ```
+<a href=#234 id=234 data-nosnippet>234</a>/// use std::sync::RwLock;
+<a href=#235 id=235 data-nosnippet>235</a>///
+<a href=#236 id=236 data-nosnippet>236</a>/// use futures::StreamExt;
+<a href=#237 id=237 data-nosnippet>237</a>/// use strands::models::streaming::{
+<a href=#238 id=238 data-nosnippet>238</a>///     ModelContentBlockDeltaEvent, ModelContentBlockStartEvent, ModelContentBlockStopEvent,
+<a href=#239 id=239 data-nosnippet>239</a>///     ModelMessageStartEvent, ModelMessageStopEvent, ModelStreamEvent, TextDelta,
+<a href=#240 id=240 data-nosnippet>240</a>/// };
+<a href=#241 id=241 data-nosnippet>241</a>/// use strands::models::{AggregatedEvent, BaseModelConfig, BoxStream, Model, ModelRequest};
+<a href=#242 id=242 data-nosnippet>242</a>/// use strands::{Message, Role, StopReason};
+<a href=#243 id=243 data-nosnippet>243</a>///
+<a href=#244 id=244 data-nosnippet>244</a>/// /// Replies with the text of the last message.
+<a href=#245 id=245 data-nosnippet>245</a>/// #[derive(Default)]
+<a href=#246 id=246 data-nosnippet>246</a>/// struct EchoModel {
+<a href=#247 id=247 data-nosnippet>247</a>///     config: RwLock&lt;BaseModelConfig&gt;,
+<a href=#248 id=248 data-nosnippet>248</a>/// }
+<a href=#249 id=249 data-nosnippet>249</a>///
+<a href=#250 id=250 data-nosnippet>250</a>/// #[strands::async_trait]
+<a href=#251 id=251 data-nosnippet>251</a>/// impl Model for EchoModel {
+<a href=#252 id=252 data-nosnippet>252</a>///     fn stream(&amp;self, request: ModelRequest) -&gt; BoxStream&lt;'static, strands::Result&lt;ModelStreamEvent&gt;&gt; {
+<a href=#253 id=253 data-nosnippet>253</a>///         let text = request.messages.last().map(Message::text).unwrap_or_default();
+<a href=#254 id=254 data-nosnippet>254</a>///         let events: Vec&lt;ModelStreamEvent&gt; = vec![
+<a href=#255 id=255 data-nosnippet>255</a>///             ModelMessageStartEvent::new(Role::Assistant).into(),
+<a href=#256 id=256 data-nosnippet>256</a>///             ModelContentBlockStartEvent::new().into(),
+<a href=#257 id=257 data-nosnippet>257</a>///             ModelContentBlockDeltaEvent::new(TextDelta::new(text)).into(),
+<a href=#258 id=258 data-nosnippet>258</a>///             ModelContentBlockStopEvent::new().into(),
+<a href=#259 id=259 data-nosnippet>259</a>///             ModelMessageStopEvent::new(StopReason::EndTurn).into(),
+<a href=#260 id=260 data-nosnippet>260</a>///         ];
+<a href=#261 id=261 data-nosnippet>261</a>///         Box::pin(futures::stream::iter(events.into_iter().map(Ok)))
+<a href=#262 id=262 data-nosnippet>262</a>///     }
+<a href=#263 id=263 data-nosnippet>263</a>///
+<a href=#264 id=264 data-nosnippet>264</a>///     fn get_config(&amp;self) -&gt; BaseModelConfig {
+<a href=#265 id=265 data-nosnippet>265</a>///         self.config.read().unwrap().clone()
+<a href=#266 id=266 data-nosnippet>266</a>///     }
+<a href=#267 id=267 data-nosnippet>267</a>///
+<a href=#268 id=268 data-nosnippet>268</a>///     fn update_config(&amp;self, config: BaseModelConfig) -&gt; strands::Result&lt;()&gt; {
+<a href=#269 id=269 data-nosnippet>269</a>///         self.config.write().unwrap().merge(config);
+<a href=#270 id=270 data-nosnippet>270</a>///         Ok(())
+<a href=#271 id=271 data-nosnippet>271</a>///     }
+<a href=#272 id=272 data-nosnippet>272</a>/// }
+<a href=#273 id=273 data-nosnippet>273</a>///
+<a href=#274 id=274 data-nosnippet>274</a>/// let model = EchoModel::default();
+<a href=#275 id=275 data-nosnippet>275</a>/// let request = ModelRequest::builder().messages(vec![Message::user("ping")]).build();
+<a href=#276 id=276 data-nosnippet>276</a>/// futures::executor::block_on(async {
+<a href=#277 id=277 data-nosnippet>277</a>///     let mut stream = model.stream_aggregated(request);
+<a href=#278 id=278 data-nosnippet>278</a>///     while let Some(item) = stream.next().await {
+<a href=#279 id=279 data-nosnippet>279</a>///         if let AggregatedEvent::Done(result) = item.unwrap() {
+<a href=#280 id=280 data-nosnippet>280</a>///             assert_eq!(result.message.text(), "ping");
+<a href=#281 id=281 data-nosnippet>281</a>///         }
+<a href=#282 id=282 data-nosnippet>282</a>///     }
+<a href=#283 id=283 data-nosnippet>283</a>/// });
+<a href=#284 id=284 data-nosnippet>284</a>/// ```
+<a href=#285 id=285 data-nosnippet>285</a></span><span class="attr">#[async_trait]
+<a href=#286 id=286 data-nosnippet>286</a></span><span class="kw">pub trait </span>Model: Send + Sync + <span class="lifetime">'static </span>{
+<a href=#287 id=287 data-nosnippet>287</a>    <span class="doccomment">/// Streams the model's response to `request` as raw events.
+<a href=#288 id=288 data-nosnippet>288</a>    ///
+<a href=#289 id=289 data-nosnippet>289</a>    /// The stream is `'static` so the call can be spawned: clone what the stream needs (a config
+<a href=#290 id=290 data-nosnippet>290</a>    /// snapshot, a client handle) out of `&amp;self`.
+<a href=#291 id=291 data-nosnippet>291</a>    ///
+<a href=#292 id=292 data-nosnippet>292</a>    /// # Errors
+<a href=#293 id=293 data-nosnippet>293</a>    ///
+<a href=#294 id=294 data-nosnippet>294</a>    /// Report failures as stream items, translating provider errors to the SDK's model errors so
+<a href=#295 id=295 data-nosnippet>295</a>    /// the agent can react: [`ModelThrottledError`](crate::ModelThrottledError) and
+<a href=#296 id=296 data-nosnippet>296</a>    /// [`ModelNetworkError`](crate::ModelNetworkError) are retried by the default retry strategy,
+<a href=#297 id=297 data-nosnippet>297</a>    /// and [`ContextWindowOverflowError`](crate::ContextWindowOverflowError) makes the
+<a href=#298 id=298 data-nosnippet>298</a>    /// conversation manager reduce the context. Keep the provider's error as the source.
+<a href=#299 id=299 data-nosnippet>299</a>    </span><span class="kw">fn </span>stream(<span class="kw-2">&amp;</span><span class="self">self</span>, request: ModelRequest) -&gt; BoxStream&lt;<span class="lifetime">'static</span>, <span class="prelude-ty">Result</span>&lt;ModelStreamEvent&gt;&gt;;
+<a href=#300 id=300 data-nosnippet>300</a>
+<a href=#301 id=301 data-nosnippet>301</a>    <span class="doccomment">/// Streams the response with content blocks and the final message assembled.
+<a href=#302 id=302 data-nosnippet>302</a>    ///
+<a href=#303 id=303 data-nosnippet>303</a>    /// Yields every raw event, then each completed [`ContentBlock`], and ends with
+<a href=#304 id=304 data-nosnippet>304</a>    /// [`AggregatedEvent::Done`]. Errors that are not model errors are wrapped in [`ModelError`];
+<a href=#305 id=305 data-nosnippet>305</a>    /// model errors such as [`ContextWindowOverflowError`](crate::ContextWindowOverflowError),
+<a href=#306 id=306 data-nosnippet>306</a>    /// [`ModelThrottledError`](crate::ModelThrottledError) and [`MaxTokensError`] (which carries the
+<a href=#307 id=307 data-nosnippet>307</a>    /// partial message) pass through.
+<a href=#308 id=308 data-nosnippet>308</a>    </span><span class="kw">fn </span>stream_aggregated(<span class="kw-2">&amp;</span><span class="self">self</span>, request: ModelRequest) -&gt; BoxStream&lt;<span class="lifetime">'static</span>, <span class="prelude-ty">Result</span>&lt;AggregatedEvent&gt;&gt; {
+<a href=#309 id=309 data-nosnippet>309</a>        aggregate(<span class="self">self</span>.stream(request))
+<a href=#310 id=310 data-nosnippet>310</a>    }
+<a href=#311 id=311 data-nosnippet>311</a>
+<a href=#312 id=312 data-nosnippet>312</a>    <span class="doccomment">/// The current configuration.
+<a href=#313 id=313 data-nosnippet>313</a>    </span><span class="kw">fn </span>get_config(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; BaseModelConfig;
+<a href=#314 id=314 data-nosnippet>314</a>
+<a href=#315 id=315 data-nosnippet>315</a>    <span class="doccomment">/// Merges `config` into the configuration: every field it sets replaces the current value
+<a href=#316 id=316 data-nosnippet>316</a>    /// ([`BaseModelConfig::merge`]).
+<a href=#317 id=317 data-nosnippet>317</a>    ///
+<a href=#318 id=318 data-nosnippet>318</a>    /// # Errors
+<a href=#319 id=319 data-nosnippet>319</a>    ///
+<a href=#320 id=320 data-nosnippet>320</a>    /// The provider rejects the update (for example a model id its client cannot be rebuilt
+<a href=#321 id=321 data-nosnippet>321</a>    /// for); the configuration is left unchanged.
+<a href=#322 id=322 data-nosnippet>322</a>    </span><span class="kw">fn </span>update_config(<span class="kw-2">&amp;</span><span class="self">self</span>, config: BaseModelConfig) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt;;
+<a href=#323 id=323 data-nosnippet>323</a>
+<a href=#324 id=324 data-nosnippet>324</a>    <span class="doccomment">/// The configured model id.
+<a href=#325 id=325 data-nosnippet>325</a>    </span><span class="kw">fn </span>model_id(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;String&gt; {
+<a href=#326 id=326 data-nosnippet>326</a>        <span class="self">self</span>.get_config().model_id
+<a href=#327 id=327 data-nosnippet>327</a>    }
+<a href=#328 id=328 data-nosnippet>328</a>
+<a href=#329 id=329 data-nosnippet>329</a>    <span class="doccomment">/// Everything the SDK knows about the configured model, resolved on each call.
+<a href=#330 id=330 data-nosnippet>330</a>    ///
+<a href=#331 id=331 data-nosnippet>331</a>    /// Layers, later ones winning: the shared model info for the model id, `temporary_messages`
+<a href=#332 id=332 data-nosnippet>332</a>    /// off (a provider that supports them turns them back on), `deferred_tool_loading` as `Stubs`
+<a href=#333 id=333 data-nosnippet>333</a>    /// unless the shared info says `Unsupported` (a provider that defers natively says `Native`),
+<a href=#334 id=334 data-nosnippet>334</a>    /// the `context_window_limit` config value, and the `model_info` config override
+<a href=#335 id=335 data-nosnippet>335</a>    /// ([`base_model_info`]). A provider that knows
+<a href=#336 id=336 data-nosnippet>336</a>    /// better overrides this method, layering its facts over [`base_model_info`] and the user's
+<a href=#337 id=337 data-nosnippet>337</a>    /// override on top with [`ModelInfo::merge`](crate::models::ModelInfo::merge); it must not call
+<a href=#338 id=338 data-nosnippet>338</a>    /// [`stateful`](Model::stateful), which reads this method.
+<a href=#339 id=339 data-nosnippet>339</a>    </span><span class="kw">fn </span>model_info(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; ModelInfo {
+<a href=#340 id=340 data-nosnippet>340</a>        base_model_info(<span class="kw-2">&amp;</span><span class="self">self</span>.get_config())
+<a href=#341 id=341 data-nosnippet>341</a>    }
+<a href=#342 id=342 data-nosnippet>342</a>
+<a href=#343 id=343 data-nosnippet>343</a>    <span class="doccomment">/// Whether the model keeps conversation state server-side (`stateful`), from
+<a href=#344 id=344 data-nosnippet>344</a>    /// `model_info().capabilities.stateful`; `false` when unknown.
+<a href=#345 id=345 data-nosnippet>345</a>    ///
+<a href=#346 id=346 data-nosnippet>346</a>    /// When `true`, the agent sends only the latest message and clears its local history after each
+<a href=#347 id=347 data-nosnippet>347</a>    /// invocation.
+<a href=#348 id=348 data-nosnippet>348</a>    </span><span class="kw">fn </span>stateful(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#349 id=349 data-nosnippet>349</a>        <span class="self">self</span>.model_info().capabilities.stateful.unwrap_or(<span class="bool-val">false</span>)
+<a href=#350 id=350 data-nosnippet>350</a>    }
+<a href=#351 id=351 data-nosnippet>351</a>
+<a href=#352 id=352 data-nosnippet>352</a>    <span class="doccomment">/// Estimates the input tokens of a request before sending it.
+<a href=#353 id=353 data-nosnippet>353</a>    ///
+<a href=#354 id=354 data-nosnippet>354</a>    /// The default is [`estimate_tokens`], a character heuristic (text length / 4, JSON length / 2)
+<a href=#355 id=355 data-nosnippet>355</a>    /// that counts only the latest user message's injected blocks, the ones a model reads.
+<a href=#356 id=356 data-nosnippet>356</a>    /// Providers with a native counting API override it and fall back to [`estimate_tokens`] on
+<a href=#357 id=357 data-nosnippet>357</a>    /// failure.
+<a href=#358 id=358 data-nosnippet>358</a>    </span><span class="kw">async fn </span>count_tokens(<span class="kw-2">&amp;</span><span class="self">self</span>, messages: <span class="kw-2">&amp;</span>[Message], options: CountTokensOptions) -&gt; <span class="prelude-ty">Result</span>&lt;u64&gt; {
+<a href=#359 id=359 data-nosnippet>359</a>        <span class="prelude-val">Ok</span>(estimate_tokens(messages, <span class="kw-2">&amp;</span>options))
+<a href=#360 id=360 data-nosnippet>360</a>    }
+<a href=#361 id=361 data-nosnippet>361</a>
+<a href=#362 id=362 data-nosnippet>362</a>    <span class="doccomment">/// Summarizes `messages`, a request as the caller would send it to [`stream`](Model::stream)
+<a href=#363 id=363 data-nosnippet>363</a>    /// (`summarize`).
+<a href=#364 id=364 data-nosnippet>364</a>    ///
+<a href=#365 id=365 data-nosnippet>365</a>    /// The default sends that request closed by an instruction not to act on it or call tools,
+<a href=#366 id=366 data-nosnippet>366</a>    /// followed by `instructions` (or the default ones), so a caller replaying its own conversation
+<a href=#367 id=367 data-nosnippet>367</a>    /// can share its prompt cache. The summary is the reply's text, including a reply cut off at the
+<a href=#368 id=368 data-nosnippet>368</a>    /// output limit or a stop sequence; a reply that ends for another reason (a tool call, a
+<a href=#369 id=369 data-nosnippet>369</a>    /// cancellation, a guardrail) or holds no text gives an empty result. Every summary is a
+<a href=#370 id=370 data-nosnippet>370</a>    /// `SummaryBlock`; the default leaves its `provider` unset. A provider whose model info reports
+<a href=#371 id=371 data-nosnippet>371</a>    /// `server_side_summary` overrides this to summarize server-side and sets `provider`, falling
+<a href=#372 id=372 data-nosnippet>372</a>    /// back to [`summarize_client_side`](crate::models::summarize_client_side).
+<a href=#373 id=373 data-nosnippet>373</a>    </span><span class="kw">async fn </span>summarize(<span class="kw-2">&amp;</span><span class="self">self</span>, messages: Vec&lt;Message&gt;, options: SummarizeOptions) -&gt; <span class="prelude-ty">Result</span>&lt;SummarizeResult&gt; {
+<a href=#374 id=374 data-nosnippet>374</a>        summarize_client_side(<span class="self">self</span>, messages, options).<span class="kw">await
+<a href=#375 id=375 data-nosnippet>375</a>    </span>}
+<a href=#376 id=376 data-nosnippet>376</a>
+<a href=#377 id=377 data-nosnippet>377</a>    <span class="doccomment">/// The fraction of the context window that `input_tokens` fills; above 1.0 means overflow.
+<a href=#378 id=378 data-nosnippet>378</a>    ///
+<a href=#379 id=379 data-nosnippet>379</a>    /// Uses `model_info().limits.context_window`, or the default limit with a one-time warning when
+<a href=#380 id=380 data-nosnippet>380</a>    /// it is unknown.
+<a href=#381 id=381 data-nosnippet>381</a>    </span><span class="kw">fn </span>estimate_utilization(<span class="kw-2">&amp;</span><span class="self">self</span>, input_tokens: u64) -&gt; f64 {
+<a href=#382 id=382 data-nosnippet>382</a>        <span class="kw">let </span>limit = <span class="self">self
+<a href=#383 id=383 data-nosnippet>383</a>            </span>.model_info()
+<a href=#384 id=384 data-nosnippet>384</a>            .limits
+<a href=#385 id=385 data-nosnippet>385</a>            .context_window
+<a href=#386 id=386 data-nosnippet>386</a>            .filter(|limit| <span class="kw-2">*</span>limit &gt; <span class="number">0</span>)
+<a href=#387 id=387 data-nosnippet>387</a>            .unwrap_or_else(|| {
+<a href=#388 id=388 data-nosnippet>388</a>                <span class="kw">let </span>default = default_context_window_limit();
+<a href=#389 id=389 data-nosnippet>389</a>                warn_once(<span class="kw-2">&amp;</span>default_context_window_warning(default));
+<a href=#390 id=390 data-nosnippet>390</a>                default
+<a href=#391 id=391 data-nosnippet>391</a>            });
+<a href=#392 id=392 data-nosnippet>392</a>        input_tokens <span class="kw">as </span>f64 / limit <span class="kw">as </span>f64
+<a href=#393 id=393 data-nosnippet>393</a>    }
+<a href=#394 id=394 data-nosnippet>394</a>}
+<a href=#395 id=395 data-nosnippet>395</a>
+<a href=#396 id=396 data-nosnippet>396</a><span class="kw">fn </span>default_context_window_warning(default: u64) -&gt; String {
+<a href=#397 id=397 data-nosnippet>397</a>    <span class="macro">format!</span>(
+<a href=#398 id=398 data-nosnippet>398</a>        <span class="string">"contextWindowLimit is not set on the model, using default of {default} for utilization estimate | set contextWindowLimit in your model config for accurate results"
+<a href=#399 id=399 data-nosnippet>399</a>    </span>)
+<a href=#400 id=400 data-nosnippet>400</a>}
+<a href=#401 id=401 data-nosnippet>401</a>
+<a href=#402 id=402 data-nosnippet>402</a><span class="doccomment">/// The default [`Model::model_info`] for a configuration, before any provider facts: the shared model
+<a href=#403 id=403 data-nosnippet>403</a>/// info for the model id, `temporary_messages` off, `deferred_tool_loading` as `Stubs` unless the
+<a href=#404 id=404 data-nosnippet>404</a>/// shared info says `Unsupported`, the `context_window_limit` and the `model_info` override. A provider that overrides [`Model::model_info`] starts from it (see
+<a href=#405 id=405 data-nosnippet>405</a>/// [`ModelInfo::merge`](crate::models::ModelInfo::merge)).
+<a href=#406 id=406 data-nosnippet>406</a></span><span class="attr">#[must_use]
+<a href=#407 id=407 data-nosnippet>407</a></span><span class="kw">pub fn </span>base_model_info(config: <span class="kw-2">&amp;</span>BaseModelConfig) -&gt; ModelInfo {
+<a href=#408 id=408 data-nosnippet>408</a>    <span class="kw">let </span>shared = lookup_model_info(config.model_id.as_deref().unwrap_or_default());
+<a href=#409 id=409 data-nosnippet>409</a>    <span class="kw">let </span>deferred_tool_loading = <span class="kw">match </span>shared.capabilities.deferred_tool_loading {
+<a href=#410 id=410 data-nosnippet>410</a>        <span class="prelude-val">Some</span>(DeferredToolLoading::Unsupported) =&gt; DeferredToolLoading::Unsupported,
+<a href=#411 id=411 data-nosnippet>411</a>        <span class="kw">_ </span>=&gt; DeferredToolLoading::Stubs,
+<a href=#412 id=412 data-nosnippet>412</a>    };
+<a href=#413 id=413 data-nosnippet>413</a>    <span class="kw">let </span>defaults = ModelInfo {
+<a href=#414 id=414 data-nosnippet>414</a>        capabilities: ModelCapabilities {
+<a href=#415 id=415 data-nosnippet>415</a>            temporary_messages: <span class="prelude-val">Some</span>(<span class="bool-val">false</span>),
+<a href=#416 id=416 data-nosnippet>416</a>            deferred_tool_loading: <span class="prelude-val">Some</span>(deferred_tool_loading),
+<a href=#417 id=417 data-nosnippet>417</a>            ..ModelCapabilities::default()
+<a href=#418 id=418 data-nosnippet>418</a>        },
+<a href=#419 id=419 data-nosnippet>419</a>        limits: ModelLimits {
+<a href=#420 id=420 data-nosnippet>420</a>            context_window: config.context_window_limit,
+<a href=#421 id=421 data-nosnippet>421</a>            ..ModelLimits::default()
+<a href=#422 id=422 data-nosnippet>422</a>        },
+<a href=#423 id=423 data-nosnippet>423</a>    };
+<a href=#424 id=424 data-nosnippet>424</a>    ModelInfo::merge([<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>shared), <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>defaults), config.model_info.as_ref()])
+<a href=#425 id=425 data-nosnippet>425</a>}
+<a href=#426 id=426 data-nosnippet>426</a>
+<a href=#427 id=427 data-nosnippet>427</a><span class="doccomment">/// Fills `context_window_limit` from the model info when it is unset.
+<a href=#428 id=428 data-nosnippet>428</a></span><span class="attr">#[allow(dead_code, reason = <span class="string">"providers fill the context window of `get_config` with it"</span>)]
+<a href=#429 id=429 data-nosnippet>429</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resolve_config_metadata(<span class="kw-2">mut </span>config: BaseModelConfig, model_id: <span class="kw-2">&amp;</span>str) -&gt; BaseModelConfig {
+<a href=#430 id=430 data-nosnippet>430</a>    <span class="kw">if </span>config.context_window_limit.is_some() {
+<a href=#431 id=431 data-nosnippet>431</a>        <span class="kw">return </span>config;
+<a href=#432 id=432 data-nosnippet>432</a>    }
+<a href=#433 id=433 data-nosnippet>433</a>    <span class="kw">let </span>info = ModelInfo::merge([<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>lookup_model_info(model_id)), config.model_info.as_ref()]);
+<a href=#434 id=434 data-nosnippet>434</a>    config.context_window_limit = info.limits.context_window;
+<a href=#435 id=435 data-nosnippet>435</a>    config
+<a href=#436 id=436 data-nosnippet>436</a>}
+<a href=#437 id=437 data-nosnippet>437</a>
+<a href=#438 id=438 data-nosnippet>438</a><span class="doccomment">/// The `max_tokens` to send: the configured value, else the model's output ceiling from the
+<a href=#439 id=439 data-nosnippet>439</a>/// shared model info with the override applied.
+<a href=#440 id=440 data-nosnippet>440</a></span><span class="attr">#[allow(dead_code, reason = <span class="string">"providers that need a max_tokens resolve it with this"</span>)]
+<a href=#441 id=441 data-nosnippet>441</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resolve_max_tokens(config: <span class="kw-2">&amp;</span>BaseModelConfig, model_id: <span class="kw-2">&amp;</span>str) -&gt; <span class="prelude-ty">Option</span>&lt;u64&gt; {
+<a href=#442 id=442 data-nosnippet>442</a>    config.max_tokens.or_else(|| {
+<a href=#443 id=443 data-nosnippet>443</a>        ModelInfo::merge([<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>lookup_model_info(model_id)), config.model_info.as_ref()])
+<a href=#444 id=444 data-nosnippet>444</a>            .limits
+<a href=#445 id=445 data-nosnippet>445</a>            .max_output_tokens
+<a href=#446 id=446 data-nosnippet>446</a>    })
+<a href=#447 id=447 data-nosnippet>447</a>}
+<a href=#448 id=448 data-nosnippet>448</a>
+<a href=#449 id=449 data-nosnippet>449</a><span class="doccomment">/// Index of the latest user message, `None` when there is none.
+<a href=#450 id=450 data-nosnippet>450</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>latest_user_index(messages: <span class="kw-2">&amp;</span>[Message]) -&gt; <span class="prelude-ty">Option</span>&lt;usize&gt; {
+<a href=#451 id=451 data-nosnippet>451</a>    messages.iter().rposition(|message| message.role == Role::User)
+<a href=#452 id=452 data-nosnippet>452</a>}
+<a href=#453 id=453 data-nosnippet>453</a>
+<a href=#454 id=454 data-nosnippet>454</a><span class="doccomment">/// Whether caching skips models that are not known to support it (`CacheConfig.strategy`).
+<a href=#455 id=455 data-nosnippet>455</a></span><span class="attr">#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+<a href=#456 id=456 data-nosnippet>456</a>#[non_exhaustive]
+<a href=#457 id=457 data-nosnippet>457</a></span><span class="kw">pub enum </span>CacheStrategy {
+<a href=#458 id=458 data-nosnippet>458</a>    <span class="doccomment">/// Cache only when the model is known to support it.
+<a href=#459 id=459 data-nosnippet>459</a>    </span><span class="attr">#[default]
+<a href=#460 id=460 data-nosnippet>460</a>    </span>Auto,
+<a href=#461 id=461 data-nosnippet>461</a>    <span class="doccomment">/// Cache without that check, for model identifiers the SDK cannot inspect (an application
+<a href=#462 id=462 data-nosnippet>462</a>    /// inference profile, for example).
+<a href=#463 id=463 data-nosnippet>463</a>    </span>Anthropic,
+<a href=#464 id=464 data-nosnippet>464</a>}
+<a href=#465 id=465 data-nosnippet>465</a>
+<a href=#466 id=466 data-nosnippet>466</a><span class="doccomment">/// TTL of a cache entry (`CacheTTL`), such as `"5m"` or `"1h"`. Providers validate it server-side.
+<a href=#467 id=467 data-nosnippet>467</a></span><span class="kw">pub type </span>CacheTtl = String;
+<a href=#468 id=468 data-nosnippet>468</a>
+<a href=#469 id=469 data-nosnippet>469</a><span class="doccomment">/// Whether a cache section is cached, and for how long.
+<a href=#470 id=470 data-nosnippet>470</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq)]
+<a href=#471 id=471 data-nosnippet>471</a>#[non_exhaustive]
+<a href=#472 id=472 data-nosnippet>472</a></span><span class="kw">pub enum </span>CacheSectionSetting {
+<a href=#473 id=473 data-nosnippet>473</a>    <span class="doccomment">/// `true` caches the section with the shared TTL; `false` disables it.
+<a href=#474 id=474 data-nosnippet>474</a>    </span>Enabled(bool),
+<a href=#475 id=475 data-nosnippet>475</a>    <span class="doccomment">/// Caches the section with this TTL.
+<a href=#476 id=476 data-nosnippet>476</a>    </span>Ttl(CacheTtl),
+<a href=#477 id=477 data-nosnippet>477</a>}
+<a href=#478 id=478 data-nosnippet>478</a>
+<a href=#479 id=479 data-nosnippet>479</a><span class="kw">impl </span>From&lt;bool&gt; <span class="kw">for </span>CacheSectionSetting {
+<a href=#480 id=480 data-nosnippet>480</a>    <span class="kw">fn </span>from(enabled: bool) -&gt; <span class="self">Self </span>{
+<a href=#481 id=481 data-nosnippet>481</a>        <span class="self">Self</span>::Enabled(enabled)
+<a href=#482 id=482 data-nosnippet>482</a>    }
+<a href=#483 id=483 data-nosnippet>483</a>}
+<a href=#484 id=484 data-nosnippet>484</a>
+<a href=#485 id=485 data-nosnippet>485</a><span class="kw">impl </span>From&lt;<span class="kw-2">&amp;</span>str&gt; <span class="kw">for </span>CacheSectionSetting {
+<a href=#486 id=486 data-nosnippet>486</a>    <span class="kw">fn </span>from(ttl: <span class="kw-2">&amp;</span>str) -&gt; <span class="self">Self </span>{
+<a href=#487 id=487 data-nosnippet>487</a>        <span class="self">Self</span>::Ttl(ttl.to_owned())
+<a href=#488 id=488 data-nosnippet>488</a>    }
+<a href=#489 id=489 data-nosnippet>489</a>}
+<a href=#490 id=490 data-nosnippet>490</a>
+<a href=#491 id=491 data-nosnippet>491</a><span class="kw">impl </span>From&lt;String&gt; <span class="kw">for </span>CacheSectionSetting {
+<a href=#492 id=492 data-nosnippet>492</a>    <span class="kw">fn </span>from(ttl: String) -&gt; <span class="self">Self </span>{
+<a href=#493 id=493 data-nosnippet>493</a>        <span class="self">Self</span>::Ttl(ttl)
+<a href=#494 id=494 data-nosnippet>494</a>    }
+<a href=#495 id=495 data-nosnippet>495</a>}
+<a href=#496 id=496 data-nosnippet>496</a>
+<a href=#497 id=497 data-nosnippet>497</a><span class="doccomment">/// The prompt-cache routing key for providers that route by key.
+<a href=#498 id=498 data-nosnippet>498</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq)]
+<a href=#499 id=499 data-nosnippet>499</a>#[non_exhaustive]
+<a href=#500 id=500 data-nosnippet>500</a></span><span class="kw">pub enum </span>CacheKey {
+<a href=#501 id=501 data-nosnippet>501</a>    <span class="doccomment">/// Use this key.
+<a href=#502 id=502 data-nosnippet>502</a>    </span>Key(String),
+<a href=#503 id=503 data-nosnippet>503</a>    <span class="doccomment">/// Opt out of routing.
+<a href=#504 id=504 data-nosnippet>504</a>    </span>Disabled,
+<a href=#505 id=505 data-nosnippet>505</a>}
+<a href=#506 id=506 data-nosnippet>506</a>
+<a href=#507 id=507 data-nosnippet>507</a><span class="kw">impl </span>From&lt;<span class="kw-2">&amp;</span>str&gt; <span class="kw">for </span>CacheKey {
+<a href=#508 id=508 data-nosnippet>508</a>    <span class="kw">fn </span>from(key: <span class="kw-2">&amp;</span>str) -&gt; <span class="self">Self </span>{
+<a href=#509 id=509 data-nosnippet>509</a>        <span class="self">Self</span>::Key(key.to_owned())
+<a href=#510 id=510 data-nosnippet>510</a>    }
+<a href=#511 id=511 data-nosnippet>511</a>}
+<a href=#512 id=512 data-nosnippet>512</a>
+<a href=#513 id=513 data-nosnippet>513</a><span class="kw">impl </span>From&lt;String&gt; <span class="kw">for </span>CacheKey {
+<a href=#514 id=514 data-nosnippet>514</a>    <span class="kw">fn </span>from(key: String) -&gt; <span class="self">Self </span>{
+<a href=#515 id=515 data-nosnippet>515</a>        <span class="self">Self</span>::Key(key)
+<a href=#516 id=516 data-nosnippet>516</a>    }
+<a href=#517 id=517 data-nosnippet>517</a>}
+<a href=#518 id=518 data-nosnippet>518</a>
+<a href=#519 id=519 data-nosnippet>519</a><span class="doccomment">/// Prompt caching configuration (`CacheConfig`). Providers consume only the fields they support.
+<a href=#520 id=520 data-nosnippet>520</a></span><span class="attr">#[derive(Debug, Clone, Default, PartialEq, Eq, bon::Builder)]
+<a href=#521 id=521 data-nosnippet>521</a></span><span class="kw">pub struct </span>CacheConfig {
+<a href=#522 id=522 data-nosnippet>522</a>    <span class="doccomment">/// Whether to skip caching for models that do not support it. Default [`CacheStrategy::Auto`].
+<a href=#523 id=523 data-nosnippet>523</a>    </span><span class="kw">pub </span>strategy: <span class="prelude-ty">Option</span>&lt;CacheStrategy&gt;,
+<a href=#524 id=524 data-nosnippet>524</a>    <span class="doccomment">/// TTL for every cache point, overridden by a per-section TTL; the provider default when unset.
+<a href=#525 id=525 data-nosnippet>525</a>    ///
+<a href=#526 id=526 data-nosnippet>526</a>    /// Anthropic and Bedrock read checkpoints in the order tools, system prompt, messages, and
+<a href=#527 id=527 data-nosnippet>527</a>    /// reject a longer TTL that follows a shorter one. A section that inherits this TTL (or the
+<a href=#528 id=528 data-nosnippet>528</a>    /// provider default) therefore bends to fit the TTLs set on other sections, with a warning:
+<a href=#529 id=529 data-nosnippet>529</a>    /// `messages_ttl("1h")` sends `"1h"` on the tools and system prompt checkpoints too, and
+<a href=#530 id=530 data-nosnippet>530</a>    /// `ttl("1h")` with `tools_ttl("5m")` sends `"5m"` on every checkpoint. TTLs set on two
+<a href=#531 id=531 data-nosnippet>531</a>    /// sections that put a longer one after a shorter one, such as `tools_ttl("5m")` with
+<a href=#532 id=532 data-nosnippet>532</a>    /// `messages_ttl("1h")`, are an error when the model is configured: the Anthropic provider's
+<a href=#533 id=533 data-nosnippet>533</a>    /// constructor and each provider's `update_config` return it, and a Bedrock provider built
+<a href=#534 id=534 data-nosnippet>534</a>    /// with them logs it and fails every request with it before sending anything.
+<a href=#535 id=535 data-nosnippet>535</a>    ///
+<a href=#536 id=536 data-nosnippet>536</a>    /// The system prompt section's TTL also fills in for a cache point placed by hand in the
+<a href=#537 id=537 data-nosnippet>537</a>    /// system prompt that carries none of its own. A TTL written on such a point is left as
+<a href=#538 id=538 data-nosnippet>538</a>    /// written.
+<a href=#539 id=539 data-nosnippet>539</a>    </span><span class="attr">#[builder(into)]
+<a href=#540 id=540 data-nosnippet>540</a>    </span><span class="kw">pub </span>ttl: <span class="prelude-ty">Option</span>&lt;CacheTtl&gt;,
+<a href=#541 id=541 data-nosnippet>541</a>    <span class="doccomment">/// Cache the tool definitions. A TTL sets this section's duration; `false` disables it.
+<a href=#542 id=542 data-nosnippet>542</a>    /// Default `true`.
+<a href=#543 id=543 data-nosnippet>543</a>    </span><span class="attr">#[builder(into)]
+<a href=#544 id=544 data-nosnippet>544</a>    </span><span class="kw">pub </span>tools_ttl: <span class="prelude-ty">Option</span>&lt;CacheSectionSetting&gt;,
+<a href=#545 id=545 data-nosnippet>545</a>    <span class="doccomment">/// Cache the system prompt, adding a cache point at its end. A TTL sets this section's
+<a href=#546 id=546 data-nosnippet>546</a>    /// duration; `true` uses `ttl`; `false` disables it. Default `true`.
+<a href=#547 id=547 data-nosnippet>547</a>    </span><span class="attr">#[builder(into)]
+<a href=#548 id=548 data-nosnippet>548</a>    </span><span class="kw">pub </span>system_prompt_ttl: <span class="prelude-ty">Option</span>&lt;CacheSectionSetting&gt;,
+<a href=#549 id=549 data-nosnippet>549</a>    <span class="doccomment">/// Cache the conversation prefix, on the last user message. A TTL sets this section's
+<a href=#550 id=550 data-nosnippet>550</a>    /// duration; `false` disables it. Default `true`.
+<a href=#551 id=551 data-nosnippet>551</a>    </span><span class="attr">#[builder(into)]
+<a href=#552 id=552 data-nosnippet>552</a>    </span><span class="kw">pub </span>messages_ttl: <span class="prelude-ty">Option</span>&lt;CacheSectionSetting&gt;,
+<a href=#553 id=553 data-nosnippet>553</a>    <span class="doccomment">/// Stable identity a prompt-cache-routing provider (OpenAI) uses as its cache key. Unset, it
+<a href=#554 id=554 data-nosnippet>554</a>    /// is derived per request as `strands-&lt;sessionId&gt;` when the agent has a session manager. The
+<a href=#555 id=555 data-nosnippet>555</a>    /// resolved key is sent to the provider.
+<a href=#556 id=556 data-nosnippet>556</a>    </span><span class="attr">#[builder(into)]
+<a href=#557 id=557 data-nosnippet>557</a>    </span><span class="kw">pub </span>cache_key: <span class="prelude-ty">Option</span>&lt;CacheKey&gt;,
+<a href=#558 id=558 data-nosnippet>558</a>}
+<a href=#559 id=559 data-nosnippet>559</a>
+<a href=#560 id=560 data-nosnippet>560</a><span class="doccomment">/// A cache section resolved to the values a provider emits (`ResolvedCacheSection`).
+<a href=#561 id=561 data-nosnippet>561</a></span><span class="attr">#[derive(Debug, Clone, PartialEq, Eq)]
+<a href=#562 id=562 data-nosnippet>562</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">struct </span>ResolvedCacheSection {
+<a href=#563 id=563 data-nosnippet>563</a>    <span class="doccomment">/// Whether this section carries a cache point.
+<a href=#564 id=564 data-nosnippet>564</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) enabled: bool,
+<a href=#565 id=565 data-nosnippet>565</a>    <span class="doccomment">/// The TTL to emit, absent when no TTL applies.
+<a href=#566 id=566 data-nosnippet>566</a>    </span><span class="kw">pub</span>(<span class="kw">crate</span>) ttl: <span class="prelude-ty">Option</span>&lt;CacheTtl&gt;,
+<a href=#567 id=567 data-nosnippet>567</a>}
+<a href=#568 id=568 data-nosnippet>568</a>
+<a href=#569 id=569 data-nosnippet>569</a><span class="doccomment">/// Resolves whether a cache section is enabled and which TTL it carries.
+<a href=#570 id=570 data-nosnippet>570</a>///
+<a href=#571 id=571 data-nosnippet>571</a>/// `ttl_fallbacks` are tried in order after the section's own TTL; an empty TTL counts as unset.
+<a href=#572 id=572 data-nosnippet>572</a></span><span class="attr">#[allow(dead_code, reason = <span class="string">"providers place cache points with it"</span>)]
+<a href=#573 id=573 data-nosnippet>573</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resolve_cache_section(
+<a href=#574 id=574 data-nosnippet>574</a>    section: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>CacheSectionSetting&gt;,
+<a href=#575 id=575 data-nosnippet>575</a>    ttl_fallbacks: <span class="kw-2">&amp;</span>[<span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;],
+<a href=#576 id=576 data-nosnippet>576</a>) -&gt; ResolvedCacheSection {
+<a href=#577 id=577 data-nosnippet>577</a>    <span class="kw">let </span>enabled = !<span class="macro">matches!</span>(section, <span class="prelude-val">Some</span>(CacheSectionSetting::Enabled(<span class="bool-val">false</span>)));
+<a href=#578 id=578 data-nosnippet>578</a>    <span class="kw">let </span>section_ttl = <span class="kw">match </span>section {
+<a href=#579 id=579 data-nosnippet>579</a>        <span class="prelude-val">Some</span>(CacheSectionSetting::Ttl(ttl)) =&gt; <span class="prelude-val">Some</span>(ttl.as_str()),
+<a href=#580 id=580 data-nosnippet>580</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#581 id=581 data-nosnippet>581</a>    };
+<a href=#582 id=582 data-nosnippet>582</a>    <span class="kw">let </span>ttl = std::iter::once(section_ttl)
+<a href=#583 id=583 data-nosnippet>583</a>        .chain(ttl_fallbacks.iter().copied())
+<a href=#584 id=584 data-nosnippet>584</a>        .flatten()
+<a href=#585 id=585 data-nosnippet>585</a>        .find(|ttl| !ttl.is_empty())
+<a href=#586 id=586 data-nosnippet>586</a>        .map(str::to_owned);
+<a href=#587 id=587 data-nosnippet>587</a>    ResolvedCacheSection { enabled, ttl }
+<a href=#588 id=588 data-nosnippet>588</a>}
+<a href=#589 id=589 data-nosnippet>589</a>
+<a href=#590 id=590 data-nosnippet>590</a><span class="doccomment">/// A cache section of a [`CacheConfig`] (`CacheSection`), in the order providers read their
+<a href=#591 id=591 data-nosnippet>591</a>/// checkpoints.
+<a href=#592 id=592 data-nosnippet>592</a></span><span class="attr">#[allow(dead_code, reason = <span class="string">"providers place cache points with it"</span>)]
+<a href=#593 id=593 data-nosnippet>593</a>#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+<a href=#594 id=594 data-nosnippet>594</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">enum </span>CacheSection {
+<a href=#595 id=595 data-nosnippet>595</a>    <span class="doccomment">/// The tool definitions.
+<a href=#596 id=596 data-nosnippet>596</a>    </span>Tools,
+<a href=#597 id=597 data-nosnippet>597</a>    <span class="doccomment">/// The system prompt.
+<a href=#598 id=598 data-nosnippet>598</a>    </span>SystemPrompt,
+<a href=#599 id=599 data-nosnippet>599</a>    <span class="doccomment">/// The conversation prefix.
+<a href=#600 id=600 data-nosnippet>600</a>    </span>Messages,
+<a href=#601 id=601 data-nosnippet>601</a>}
+<a href=#602 id=602 data-nosnippet>602</a>
+<a href=#603 id=603 data-nosnippet>603</a><span class="attr">#[allow(dead_code, reason = <span class="string">"providers place cache points with it"</span>)]
+<a href=#604 id=604 data-nosnippet>604</a></span><span class="kw">impl </span>CacheSection {
+<a href=#605 id=605 data-nosnippet>605</a>    <span class="doccomment">/// Every section, in checkpoint order.
+<a href=#606 id=606 data-nosnippet>606</a>    </span><span class="kw">const </span>ALL: [<span class="self">Self</span>; <span class="number">3</span>] = [<span class="self">Self</span>::Tools, <span class="self">Self</span>::SystemPrompt, <span class="self">Self</span>::Messages];
+<a href=#607 id=607 data-nosnippet>607</a>
+<a href=#608 id=608 data-nosnippet>608</a>    <span class="doccomment">/// The section's field on [`CacheConfig`].
+<a href=#609 id=609 data-nosnippet>609</a>    </span><span class="kw">fn </span>field(<span class="self">self</span>) -&gt; <span class="kw-2">&amp;</span><span class="lifetime">'static </span>str {
+<a href=#610 id=610 data-nosnippet>610</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#611 id=611 data-nosnippet>611</a>            <span class="self">Self</span>::Tools =&gt; <span class="string">"tools_ttl"</span>,
+<a href=#612 id=612 data-nosnippet>612</a>            <span class="self">Self</span>::SystemPrompt =&gt; <span class="string">"system_prompt_ttl"</span>,
+<a href=#613 id=613 data-nosnippet>613</a>            <span class="self">Self</span>::Messages =&gt; <span class="string">"messages_ttl"</span>,
+<a href=#614 id=614 data-nosnippet>614</a>        }
+<a href=#615 id=615 data-nosnippet>615</a>    }
+<a href=#616 id=616 data-nosnippet>616</a>
+<a href=#617 id=617 data-nosnippet>617</a>    <span class="kw">fn </span>setting(<span class="self">self</span>, config: <span class="kw-2">&amp;</span>CacheConfig) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>CacheSectionSetting&gt; {
+<a href=#618 id=618 data-nosnippet>618</a>        <span class="kw">match </span><span class="self">self </span>{
+<a href=#619 id=619 data-nosnippet>619</a>            <span class="self">Self</span>::Tools =&gt; config.tools_ttl.as_ref(),
+<a href=#620 id=620 data-nosnippet>620</a>            <span class="self">Self</span>::SystemPrompt =&gt; config.system_prompt_ttl.as_ref(),
+<a href=#621 id=621 data-nosnippet>621</a>            <span class="self">Self</span>::Messages =&gt; config.messages_ttl.as_ref(),
+<a href=#622 id=622 data-nosnippet>622</a>        }
+<a href=#623 id=623 data-nosnippet>623</a>    }
+<a href=#624 id=624 data-nosnippet>624</a>}
+<a href=#625 id=625 data-nosnippet>625</a>
+<a href=#626 id=626 data-nosnippet>626</a><span class="doccomment">/// The rank of a TTL with a known duration, shortest first; `None` for any other TTL. A point
+<a href=#627 id=627 data-nosnippet>627</a>/// with no TTL takes the five-minute default.
+<a href=#628 id=628 data-nosnippet>628</a></span><span class="attr">#[allow(dead_code, reason = <span class="string">"providers place cache points with it"</span>)]
+<a href=#629 id=629 data-nosnippet>629</a></span><span class="kw">fn </span>cache_ttl_rank(ttl: <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;) -&gt; <span class="prelude-ty">Option</span>&lt;u8&gt; {
+<a href=#630 id=630 data-nosnippet>630</a>    <span class="kw">match </span>ttl.unwrap_or(<span class="string">"5m"</span>) {
+<a href=#631 id=631 data-nosnippet>631</a>        <span class="string">"5m" </span>=&gt; <span class="prelude-val">Some</span>(<span class="number">0</span>),
+<a href=#632 id=632 data-nosnippet>632</a>        <span class="string">"1h" </span>=&gt; <span class="prelude-val">Some</span>(<span class="number">1</span>),
+<a href=#633 id=633 data-nosnippet>633</a>        <span class="kw">_ </span>=&gt; <span class="prelude-val">None</span>,
+<a href=#634 id=634 data-nosnippet>634</a>    }
+<a href=#635 id=635 data-nosnippet>635</a>}
+<a href=#636 id=636 data-nosnippet>636</a>
+<a href=#637 id=637 data-nosnippet>637</a><span class="doccomment">/// Resolves every cache section so that no checkpoint carries a longer TTL than one ahead of it
+<a href=#638 id=638 data-nosnippet>638</a>/// (`resolveCacheSections`).
+<a href=#639 id=639 data-nosnippet>639</a>///
+<a href=#640 id=640 data-nosnippet>640</a>/// Checkpoints are read in the order tools, system prompt, messages, and Anthropic and Bedrock
+<a href=#641 id=641 data-nosnippet>641</a>/// reject a longer TTL after a shorter one. A TTL set on a section itself is kept as written. A
+<a href=#642 id=642 data-nosnippet>642</a>/// section that only inherits `ttl` or the provider default bends to fit: it is raised to a longer
+<a href=#643 id=643 data-nosnippet>643</a>/// TTL set on a later section, or lowered to a shorter TTL set on an earlier one, with a warning
+<a href=#644 id=644 data-nosnippet>644</a>/// either way. TTLs other than `"5m"` and `"1h"` take no part in the ordering, and neither does a
+<a href=#645 id=645 data-nosnippet>645</a>/// disabled section.
+<a href=#646 id=646 data-nosnippet>646</a>///
+<a href=#647 id=647 data-nosnippet>647</a>/// # Errors
+<a href=#648 id=648 data-nosnippet>648</a>///
+<a href=#649 id=649 data-nosnippet>649</a>/// Fails when TTLs set on two sections put a longer one after a shorter one.
+<a href=#650 id=650 data-nosnippet>650</a></span><span class="attr">#[allow(dead_code, reason = <span class="string">"providers place cache points with it"</span>)]
+<a href=#651 id=651 data-nosnippet>651</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resolve_cache_sections(config: <span class="kw-2">&amp;</span>CacheConfig) -&gt; <span class="prelude-ty">Result</span>&lt;[ResolvedCacheSection; <span class="number">3</span>]&gt; {
+<a href=#652 id=652 data-nosnippet>652</a>    <span class="kw">let </span>shared_ttl = config.ttl.as_deref();
+<a href=#653 id=653 data-nosnippet>653</a>    <span class="kw">let </span><span class="kw-2">mut </span>resolved = CacheSection::ALL.map(|section| resolve_cache_section(section.setting(config), <span class="kw-2">&amp;</span>[shared_ttl]));
+<a href=#654 id=654 data-nosnippet>654</a>    <span class="comment">// An empty TTL is no TTL of the section's own, so it inherits like an unset one.
+<a href=#655 id=655 data-nosnippet>655</a>    </span><span class="kw">let </span>own = CacheSection::ALL
+<a href=#656 id=656 data-nosnippet>656</a>        .map(|section| <span class="macro">matches!</span>(section.setting(config), <span class="prelude-val">Some</span>(CacheSectionSetting::Ttl(ttl)) <span class="kw">if </span>!ttl.is_empty()));
+<a href=#657 id=657 data-nosnippet>657</a>    <span class="kw">let </span>ranks = resolved.each_ref().map(|section| {
+<a href=#658 id=658 data-nosnippet>658</a>        <span class="kw">if </span>section.enabled {
+<a href=#659 id=659 data-nosnippet>659</a>            cache_ttl_rank(section.ttl.as_deref())
+<a href=#660 id=660 data-nosnippet>660</a>        } <span class="kw">else </span>{
+<a href=#661 id=661 data-nosnippet>661</a>            <span class="prelude-val">None
+<a href=#662 id=662 data-nosnippet>662</a>        </span>}
+<a href=#663 id=663 data-nosnippet>663</a>    });
+<a href=#664 id=664 data-nosnippet>664</a>    <span class="kw">let </span>ranked: Vec&lt;(usize, u8)&gt; = ranks
+<a href=#665 id=665 data-nosnippet>665</a>        .iter()
+<a href=#666 id=666 data-nosnippet>666</a>        .enumerate()
+<a href=#667 id=667 data-nosnippet>667</a>        .filter_map(|(index, rank)| rank.filter(|<span class="kw">_</span>| own[index]).map(|rank| (index, rank)))
+<a href=#668 id=668 data-nosnippet>668</a>        .collect();
+<a href=#669 id=669 data-nosnippet>669</a>    <span class="kw">let </span>ttl_of = |index: usize, resolved: <span class="kw-2">&amp;</span>[ResolvedCacheSection; <span class="number">3</span>]| {
+<a href=#670 id=670 data-nosnippet>670</a>        resolved[index].ttl.clone().unwrap_or_else(|| <span class="string">"default"</span>.to_owned())
+<a href=#671 id=671 data-nosnippet>671</a>    };
+<a href=#672 id=672 data-nosnippet>672</a>
+<a href=#673 id=673 data-nosnippet>673</a>    <span class="kw">for </span>(position, <span class="kw-2">&amp;</span>(later, later_rank)) <span class="kw">in </span>ranked.iter().enumerate() {
+<a href=#674 id=674 data-nosnippet>674</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>(earlier, <span class="kw">_</span>)) = ranked[..position].iter().find(|(<span class="kw">_</span>, rank)| <span class="kw-2">*</span>rank &lt; later_rank) {
+<a href=#675 id=675 data-nosnippet>675</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(Error::other(<span class="macro">format!</span>(
+<a href=#676 id=676 data-nosnippet>676</a>                <span class="string">"cache_config.{}=&lt;{}&gt; is shorter than cache_config.{}=&lt;{}&gt; | cache checkpoints are read as tools, system prompt, messages, and a longer ttl may not follow a shorter one"</span>,
+<a href=#677 id=677 data-nosnippet>677</a>                CacheSection::ALL[earlier].field(),
+<a href=#678 id=678 data-nosnippet>678</a>                ttl_of(earlier, <span class="kw-2">&amp;</span>resolved),
+<a href=#679 id=679 data-nosnippet>679</a>                CacheSection::ALL[later].field(),
+<a href=#680 id=680 data-nosnippet>680</a>                ttl_of(later, <span class="kw-2">&amp;</span>resolved),
+<a href=#681 id=681 data-nosnippet>681</a>            )));
+<a href=#682 id=682 data-nosnippet>682</a>        }
+<a href=#683 id=683 data-nosnippet>683</a>    }
+<a href=#684 id=684 data-nosnippet>684</a>
+<a href=#685 id=685 data-nosnippet>685</a>    <span class="kw">for </span>(index, rank) <span class="kw">in </span>ranks.into_iter().enumerate() {
+<a href=#686 id=686 data-nosnippet>686</a>        <span class="kw">let </span><span class="prelude-val">Some</span>(rank) = rank.filter(|<span class="kw">_</span>| !own[index]) <span class="kw">else </span>{
+<a href=#687 id=687 data-nosnippet>687</a>            <span class="kw">continue</span>;
+<a href=#688 id=688 data-nosnippet>688</a>        };
+<a href=#689 id=689 data-nosnippet>689</a>        <span class="kw">let </span>floor = ranked
+<a href=#690 id=690 data-nosnippet>690</a>            .iter()
+<a href=#691 id=691 data-nosnippet>691</a>            .find(|&amp;&amp;(other, other_rank)| other &gt; index &amp;&amp; other_rank &gt; rank);
+<a href=#692 id=692 data-nosnippet>692</a>        <span class="kw">let </span>cap = ranked
+<a href=#693 id=693 data-nosnippet>693</a>            .iter()
+<a href=#694 id=694 data-nosnippet>694</a>            .rev()
+<a href=#695 id=695 data-nosnippet>695</a>            .find(|&amp;&amp;(other, other_rank)| other &lt; index &amp;&amp; other_rank &lt; rank);
+<a href=#696 id=696 data-nosnippet>696</a>        <span class="kw">let </span>(other, change) = <span class="kw">match </span>(floor, cap) {
+<a href=#697 id=697 data-nosnippet>697</a>            (<span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>(other, <span class="kw">_</span>)), <span class="kw">_</span>) =&gt; (other, <span class="string">"raised"</span>),
+<a href=#698 id=698 data-nosnippet>698</a>            (<span class="prelude-val">None</span>, <span class="prelude-val">Some</span>(<span class="kw-2">&amp;</span>(other, <span class="kw">_</span>))) =&gt; (other, <span class="string">"lowered"</span>),
+<a href=#699 id=699 data-nosnippet>699</a>            (<span class="prelude-val">None</span>, <span class="prelude-val">None</span>) =&gt; <span class="kw">continue</span>,
+<a href=#700 id=700 data-nosnippet>700</a>        };
+<a href=#701 id=701 data-nosnippet>701</a>        warn_once(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
+<a href=#702 id=702 data-nosnippet>702</a>            <span class="string">"section=&lt;{}&gt;, ttl=&lt;{}&gt;, {}=&lt;{}&gt; | {change} the inherited cache ttl, a longer ttl may not follow a shorter one"</span>,
+<a href=#703 id=703 data-nosnippet>703</a>            CacheSection::ALL[index].field(),
+<a href=#704 id=704 data-nosnippet>704</a>            ttl_of(index, <span class="kw-2">&amp;</span>resolved),
+<a href=#705 id=705 data-nosnippet>705</a>            CacheSection::ALL[other].field(),
+<a href=#706 id=706 data-nosnippet>706</a>            ttl_of(other, <span class="kw-2">&amp;</span>resolved),
+<a href=#707 id=707 data-nosnippet>707</a>        ));
+<a href=#708 id=708 data-nosnippet>708</a>        resolved[index] = ResolvedCacheSection {
+<a href=#709 id=709 data-nosnippet>709</a>            enabled: <span class="bool-val">true</span>,
+<a href=#710 id=710 data-nosnippet>710</a>            ttl: resolved[other].ttl.clone(),
+<a href=#711 id=711 data-nosnippet>711</a>        };
+<a href=#712 id=712 data-nosnippet>712</a>    }
+<a href=#713 id=713 data-nosnippet>713</a>
+<a href=#714 id=714 data-nosnippet>714</a>    <span class="prelude-val">Ok</span>(resolved)
+<a href=#715 id=715 data-nosnippet>715</a>}
+<a href=#716 id=716 data-nosnippet>716</a>
+<a href=#717 id=717 data-nosnippet>717</a><span class="doccomment">/// Resolves one cache section of `config` with [`resolve_cache_sections`].
+<a href=#718 id=718 data-nosnippet>718</a>///
+<a href=#719 id=719 data-nosnippet>719</a>/// # Errors
+<a href=#720 id=720 data-nosnippet>720</a>///
+<a href=#721 id=721 data-nosnippet>721</a>/// Fails when TTLs set on two sections put a longer one after a shorter one.
+<a href=#722 id=722 data-nosnippet>722</a></span><span class="attr">#[allow(dead_code, reason = <span class="string">"providers place cache points with it"</span>)]
+<a href=#723 id=723 data-nosnippet>723</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>resolve_cache_section_of(config: <span class="kw-2">&amp;</span>CacheConfig, section: CacheSection) -&gt; <span class="prelude-ty">Result</span>&lt;ResolvedCacheSection&gt; {
+<a href=#724 id=724 data-nosnippet>724</a>    <span class="kw">let </span>[tools, system_prompt, messages] = resolve_cache_sections(config)<span class="question-mark">?</span>;
+<a href=#725 id=725 data-nosnippet>725</a>    <span class="prelude-val">Ok</span>(<span class="kw">match </span>section {
+<a href=#726 id=726 data-nosnippet>726</a>        CacheSection::Tools =&gt; tools,
+<a href=#727 id=727 data-nosnippet>727</a>        CacheSection::SystemPrompt =&gt; system_prompt,
+<a href=#728 id=728 data-nosnippet>728</a>        CacheSection::Messages =&gt; messages,
+<a href=#729 id=729 data-nosnippet>729</a>    })
+<a href=#730 id=730 data-nosnippet>730</a>}
+<a href=#731 id=731 data-nosnippet>731</a>
+<a href=#732 id=732 data-nosnippet>732</a><span class="doccomment">/// The most cache points Anthropic and Bedrock accept in one request, across tools, system and messages.
+<a href=#733 id=733 data-nosnippet>733</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">const </span>MAX_CACHE_POINTS: usize = <span class="number">4</span>;
+<a href=#734 id=734 data-nosnippet>734</a>
+<a href=#735 id=735 data-nosnippet>735</a><span class="doccomment">/// Drops the cache points over [`MAX_CACHE_POINTS`], the earliest first, with a one-time warning.
+<a href=#736 id=736 data-nosnippet>736</a>///
+<a href=#737 id=737 data-nosnippet>737</a>/// A point caches everything ahead of it, so a dropped point's content stays in the prefix a later
+<a href=#738 id=738 data-nosnippet>738</a>/// point caches. The last point ahead of the conversation (covering tools and system, which every
+<a href=#739 id=739 data-nosnippet>739</a>/// call reads) and the last point in the conversation are always kept. So is the last `"1h"` point,
+<a href=#740 id=740 data-nosnippet>740</a>/// which is often the earliest, so that a 1h TTL the caller set still caches its prefix for an hour.
+<a href=#741 id=741 data-nosnippet>741</a>///
+<a href=#742 id=742 data-nosnippet>742</a>/// `sections` are the request's parts in request order: tools, then system, then each message;
+<a href=#743 id=743 data-nosnippet>743</a>/// those from `conversation_start` on belong to the conversation. `without_point` removes a part's
+<a href=#744 id=744 data-nosnippet>744</a>/// point in place, returning `false` to drop the whole part instead.
+<a href=#745 id=745 data-nosnippet>745</a></span><span class="attr">#[allow(dead_code, reason = <span class="string">"providers limit cache points with it"</span>)]
+<a href=#746 id=746 data-nosnippet>746</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>limit_cache_points&lt;T&gt;(
+<a href=#747 id=747 data-nosnippet>747</a>    sections: <span class="kw-2">&amp;mut </span>[<span class="kw-2">&amp;mut </span>Vec&lt;T&gt;],
+<a href=#748 id=748 data-nosnippet>748</a>    conversation_start: usize,
+<a href=#749 id=749 data-nosnippet>749</a>    is_point: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>T) -&gt; bool,
+<a href=#750 id=750 data-nosnippet>750</a>    point_ttl: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;</span>T) -&gt; <span class="prelude-ty">Option</span>&lt;<span class="kw-2">&amp;</span>str&gt;,
+<a href=#751 id=751 data-nosnippet>751</a>    without_point: <span class="kw">impl </span>Fn(<span class="kw-2">&amp;mut </span>T) -&gt; bool,
+<a href=#752 id=752 data-nosnippet>752</a>) {
+<a href=#753 id=753 data-nosnippet>753</a>    <span class="kw">let </span>points: Vec&lt;(usize, usize)&gt; = sections
+<a href=#754 id=754 data-nosnippet>754</a>        .iter()
+<a href=#755 id=755 data-nosnippet>755</a>        .enumerate()
+<a href=#756 id=756 data-nosnippet>756</a>        .flat_map(|(index, parts)| {
+<a href=#757 id=757 data-nosnippet>757</a>            <span class="kw">let </span>is_point = <span class="kw-2">&amp;</span>is_point;
+<a href=#758 id=758 data-nosnippet>758</a>            parts
+<a href=#759 id=759 data-nosnippet>759</a>                .iter()
+<a href=#760 id=760 data-nosnippet>760</a>                .enumerate()
+<a href=#761 id=761 data-nosnippet>761</a>                .filter(<span class="kw">move </span>|(<span class="kw">_</span>, part)| is_point(part))
+<a href=#762 id=762 data-nosnippet>762</a>                .map(<span class="kw">move </span>|(part_index, <span class="kw">_</span>)| (index, part_index))
+<a href=#763 id=763 data-nosnippet>763</a>        })
+<a href=#764 id=764 data-nosnippet>764</a>        .collect();
+<a href=#765 id=765 data-nosnippet>765</a>    <span class="kw">let </span>excess = points.len().saturating_sub(MAX_CACHE_POINTS);
+<a href=#766 id=766 data-nosnippet>766</a>    <span class="kw">if </span>excess == <span class="number">0 </span>{
+<a href=#767 id=767 data-nosnippet>767</a>        <span class="kw">return</span>;
+<a href=#768 id=768 data-nosnippet>768</a>    }
+<a href=#769 id=769 data-nosnippet>769</a>    <span class="kw">let </span>kept = [
+<a href=#770 id=770 data-nosnippet>770</a>        points.iter().rfind(|(index, <span class="kw">_</span>)| <span class="kw-2">*</span>index &lt; conversation_start),
+<a href=#771 id=771 data-nosnippet>771</a>        points.iter().rfind(|(index, <span class="kw">_</span>)| <span class="kw-2">*</span>index &gt;= conversation_start),
+<a href=#772 id=772 data-nosnippet>772</a>        points
+<a href=#773 id=773 data-nosnippet>773</a>            .iter()
+<a href=#774 id=774 data-nosnippet>774</a>            .rfind(|&amp;&amp;(index, part_index)| point_ttl(<span class="kw-2">&amp;</span>sections[index][part_index]) == <span class="prelude-val">Some</span>(<span class="string">"1h"</span>)),
+<a href=#775 id=775 data-nosnippet>775</a>    ];
+<a href=#776 id=776 data-nosnippet>776</a>    <span class="kw">let </span>dropped: Vec&lt;(usize, usize)&gt; = points
+<a href=#777 id=777 data-nosnippet>777</a>        .iter()
+<a href=#778 id=778 data-nosnippet>778</a>        .filter(|point| !kept.contains(<span class="kw-2">&amp;</span><span class="prelude-val">Some</span>(point)))
+<a href=#779 id=779 data-nosnippet>779</a>        .take(excess)
+<a href=#780 id=780 data-nosnippet>780</a>        .copied()
+<a href=#781 id=781 data-nosnippet>781</a>        .collect();
+<a href=#782 id=782 data-nosnippet>782</a>    warn_once(<span class="kw-2">&amp;</span><span class="macro">format!</span>(
+<a href=#783 id=783 data-nosnippet>783</a>        <span class="string">"count=&lt;{excess}&gt;, limit=&lt;{MAX_CACHE_POINTS}&gt; | dropped the earliest cache points over the limit, a later point caches their content"
+<a href=#784 id=784 data-nosnippet>784</a>    </span>));
+<a href=#785 id=785 data-nosnippet>785</a>    <span class="comment">// In reverse, so removing a part leaves the indices of the earlier ones valid.
+<a href=#786 id=786 data-nosnippet>786</a>    </span><span class="kw">for </span><span class="kw-2">&amp;</span>(index, part_index) <span class="kw">in </span>dropped.iter().rev() {
+<a href=#787 id=787 data-nosnippet>787</a>        <span class="kw">if </span>!without_point(<span class="kw-2">&amp;mut </span>sections[index][part_index]) {
+<a href=#788 id=788 data-nosnippet>788</a>            sections[index].remove(part_index);
+<a href=#789 id=789 data-nosnippet>789</a>        }
+<a href=#790 id=790 data-nosnippet>790</a>    }
+<a href=#791 id=791 data-nosnippet>791</a>}
+<a href=#792 id=792 data-nosnippet>792</a>
+<a href=#793 id=793 data-nosnippet>793</a><span class="doccomment">/// Wraps an error that is not a model error in a [`ModelError`] carrying it as the source.
+<a href=#794 id=794 data-nosnippet>794</a></span><span class="kw">fn </span>into_model_error(error: Error) -&gt; Error {
+<a href=#795 id=795 data-nosnippet>795</a>    <span class="kw">if </span>error.is_model_error() {
+<a href=#796 id=796 data-nosnippet>796</a>        <span class="kw">return </span>error;
+<a href=#797 id=797 data-nosnippet>797</a>    }
+<a href=#798 id=798 data-nosnippet>798</a>    ModelError::new(error.to_string()).with_source(error).into()
+<a href=#799 id=799 data-nosnippet>799</a>}
+<a href=#800 id=800 data-nosnippet>800</a>
+<a href=#801 id=801 data-nosnippet>801</a><span class="doccomment">/// Turns a raw event stream into the [`Model::stream_aggregated`] stream.
+<a href=#802 id=802 data-nosnippet>802</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>aggregate(
+<a href=#803 id=803 data-nosnippet>803</a>    <span class="kw-2">mut </span>events: BoxStream&lt;<span class="lifetime">'static</span>, <span class="prelude-ty">Result</span>&lt;ModelStreamEvent&gt;&gt;,
+<a href=#804 id=804 data-nosnippet>804</a>) -&gt; BoxStream&lt;<span class="lifetime">'static</span>, <span class="prelude-ty">Result</span>&lt;AggregatedEvent&gt;&gt; {
+<a href=#805 id=805 data-nosnippet>805</a>    Box::pin(<span class="macro">async_stream::stream!</span> {
+<a href=#806 id=806 data-nosnippet>806</a>        <span class="kw">let </span><span class="kw-2">mut </span>aggregator = Aggregator::default();
+<a href=#807 id=807 data-nosnippet>807</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(event) = events.next().<span class="kw">await </span>{
+<a href=#808 id=808 data-nosnippet>808</a>            <span class="kw">let </span>event = <span class="kw">match </span>event {
+<a href=#809 id=809 data-nosnippet>809</a>                <span class="prelude-val">Ok</span>(event) =&gt; event,
+<a href=#810 id=810 data-nosnippet>810</a>                <span class="prelude-val">Err</span>(error) =&gt; {
+<a href=#811 id=811 data-nosnippet>811</a>                    <span class="kw">yield </span><span class="prelude-val">Err</span>(into_model_error(error));
+<a href=#812 id=812 data-nosnippet>812</a>                    <span class="kw">return</span>;
+<a href=#813 id=813 data-nosnippet>813</a>                }
+<a href=#814 id=814 data-nosnippet>814</a>            };
+<a href=#815 id=815 data-nosnippet>815</a>            <span class="kw">let </span>block = aggregator.apply(<span class="kw-2">&amp;</span>event);
+<a href=#816 id=816 data-nosnippet>816</a>            <span class="kw">yield </span><span class="prelude-val">Ok</span>(AggregatedEvent::ModelStreamEvent(event));
+<a href=#817 id=817 data-nosnippet>817</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(block) = block {
+<a href=#818 id=818 data-nosnippet>818</a>                <span class="kw">yield </span><span class="prelude-val">Ok</span>(AggregatedEvent::ContentBlock(block));
+<a href=#819 id=819 data-nosnippet>819</a>            }
+<a href=#820 id=820 data-nosnippet>820</a>        }
+<a href=#821 id=821 data-nosnippet>821</a>        <span class="kw">yield </span>aggregator.finish().map(AggregatedEvent::Done);
+<a href=#822 id=822 data-nosnippet>822</a>    })
+<a href=#823 id=823 data-nosnippet>823</a>}
+<a href=#824 id=824 data-nosnippet>824</a>
+<a href=#825 id=825 data-nosnippet>825</a><span class="doccomment">/// Whitespace for trimming: Unicode `White_Space` without U+0085 (next line), plus the byte order mark.
+<a href=#826 id=826 data-nosnippet>826</a></span><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>is_js_whitespace(c: char) -&gt; bool {
+<a href=#827 id=827 data-nosnippet>827</a>    (c.is_whitespace() &amp;&amp; c != <span class="string">'\u{85}'</span>) || c == <span class="string">'\u{feff}'
+<a href=#828 id=828 data-nosnippet>828</a></span>}
+<a href=#829 id=829 data-nosnippet>829</a>
+<a href=#830 id=830 data-nosnippet>830</a><span class="attr">#[derive(Default)]
+<a href=#831 id=831 data-nosnippet>831</a></span><span class="kw">struct </span>Aggregator {
+<a href=#832 id=832 data-nosnippet>832</a>    role: <span class="prelude-ty">Option</span>&lt;Role&gt;,
+<a href=#833 id=833 data-nosnippet>833</a>    blocks: Vec&lt;ContentBlock&gt;,
+<a href=#834 id=834 data-nosnippet>834</a>    text: String,
+<a href=#835 id=835 data-nosnippet>835</a>    tool_input: String,
+<a href=#836 id=836 data-nosnippet>836</a>    tool_name: String,
+<a href=#837 id=837 data-nosnippet>837</a>    tool_use_id: String,
+<a href=#838 id=838 data-nosnippet>838</a>    tool_signature: String,
+<a href=#839 id=839 data-nosnippet>839</a>    reasoning: ReasoningBlock,
+<a href=#840 id=840 data-nosnippet>840</a>    citations: Vec&lt;Citation&gt;,
+<a href=#841 id=841 data-nosnippet>841</a>    citation_content: Vec&lt;CitationGeneratedContent&gt;,
+<a href=#842 id=842 data-nosnippet>842</a>    stopped: <span class="prelude-ty">Option</span>&lt;Message&gt;,
+<a href=#843 id=843 data-nosnippet>843</a>    stop_reason: <span class="prelude-ty">Option</span>&lt;StopReason&gt;,
+<a href=#844 id=844 data-nosnippet>844</a>    metadata: <span class="prelude-ty">Option</span>&lt;ModelMetadataEvent&gt;,
+<a href=#845 id=845 data-nosnippet>845</a>    redaction: <span class="prelude-ty">Option</span>&lt;String&gt;,
+<a href=#846 id=846 data-nosnippet>846</a>    parse_error: <span class="prelude-ty">Option</span>&lt;serde_json::Error&gt;,
+<a href=#847 id=847 data-nosnippet>847</a>}
+<a href=#848 id=848 data-nosnippet>848</a>
+<a href=#849 id=849 data-nosnippet>849</a><span class="kw">impl </span>Aggregator {
+<a href=#850 id=850 data-nosnippet>850</a>    <span class="kw">fn </span>apply(<span class="kw-2">&amp;mut </span><span class="self">self</span>, event: <span class="kw-2">&amp;</span>ModelStreamEvent) -&gt; <span class="prelude-ty">Option</span>&lt;ContentBlock&gt; {
+<a href=#851 id=851 data-nosnippet>851</a>        <span class="kw">match </span>event {
+<a href=#852 id=852 data-nosnippet>852</a>            ModelStreamEvent::MessageStart(start) =&gt; {
+<a href=#853 id=853 data-nosnippet>853</a>                <span class="self">self</span>.role = <span class="prelude-val">Some</span>(start.role);
+<a href=#854 id=854 data-nosnippet>854</a>                <span class="self">self</span>.blocks.clear();
+<a href=#855 id=855 data-nosnippet>855</a>            }
+<a href=#856 id=856 data-nosnippet>856</a>            ModelStreamEvent::ContentBlockStart(start) =&gt; <span class="self">self</span>.start_block(start),
+<a href=#857 id=857 data-nosnippet>857</a>            ModelStreamEvent::ContentBlockDelta(delta) =&gt; <span class="self">self</span>.add_delta(<span class="kw-2">&amp;</span>delta.delta),
+<a href=#858 id=858 data-nosnippet>858</a>            ModelStreamEvent::ContentBlockStop(<span class="kw">_</span>) =&gt; <span class="kw">return </span><span class="self">self</span>.finish_block(),
+<a href=#859 id=859 data-nosnippet>859</a>            ModelStreamEvent::MessageStop(stop) =&gt; {
+<a href=#860 id=860 data-nosnippet>860</a>                <span class="kw">let </span>content = <span class="self">self
+<a href=#861 id=861 data-nosnippet>861</a>                    </span>.blocks
+<a href=#862 id=862 data-nosnippet>862</a>                    .iter()
+<a href=#863 id=863 data-nosnippet>863</a>                    .filter(|block| !<span class="macro">matches!</span>(block, ContentBlock::Text(text) <span class="kw">if </span>text.text.trim_matches(is_js_whitespace).is_empty()))
+<a href=#864 id=864 data-nosnippet>864</a>                    .cloned()
+<a href=#865 id=865 data-nosnippet>865</a>                    .collect();
+<a href=#866 id=866 data-nosnippet>866</a>                <span class="self">self</span>.stopped = <span class="prelude-val">Some</span>(Message::new(<span class="self">self</span>.role.unwrap_or(Role::Assistant), content));
+<a href=#867 id=867 data-nosnippet>867</a>                <span class="self">self</span>.stop_reason = <span class="prelude-val">Some</span>(stop.stop_reason.clone());
+<a href=#868 id=868 data-nosnippet>868</a>            }
+<a href=#869 id=869 data-nosnippet>869</a>            ModelStreamEvent::Metadata(metadata) =&gt; <span class="self">self</span>.metadata = <span class="prelude-val">Some</span>(metadata.clone()),
+<a href=#870 id=870 data-nosnippet>870</a>            ModelStreamEvent::Redaction(redaction) =&gt; <span class="self">self</span>.redact(redaction),
+<a href=#871 id=871 data-nosnippet>871</a>        }
+<a href=#872 id=872 data-nosnippet>872</a>        <span class="prelude-val">None
+<a href=#873 id=873 data-nosnippet>873</a>    </span>}
+<a href=#874 id=874 data-nosnippet>874</a>
+<a href=#875 id=875 data-nosnippet>875</a>    <span class="kw">fn </span>start_block(<span class="kw-2">&amp;mut </span><span class="self">self</span>, start: <span class="kw-2">&amp;</span>ModelContentBlockStartEvent) {
+<a href=#876 id=876 data-nosnippet>876</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(ContentBlockStart::ToolUse(tool_use)) = <span class="kw-2">&amp;</span>start.start {
+<a href=#877 id=877 data-nosnippet>877</a>            <span class="self">self</span>.tool_name.clone_from(<span class="kw-2">&amp;</span>tool_use.name);
+<a href=#878 id=878 data-nosnippet>878</a>            <span class="self">self</span>.tool_use_id.clone_from(<span class="kw-2">&amp;</span>tool_use.tool_use_id);
+<a href=#879 id=879 data-nosnippet>879</a>            <span class="self">self</span>.tool_signature = tool_use.reasoning_signature.clone().unwrap_or_default();
+<a href=#880 id=880 data-nosnippet>880</a>        }
+<a href=#881 id=881 data-nosnippet>881</a>        <span class="self">self</span>.tool_input.clear();
+<a href=#882 id=882 data-nosnippet>882</a>        <span class="self">self</span>.text.clear();
+<a href=#883 id=883 data-nosnippet>883</a>        <span class="self">self</span>.reasoning = ReasoningBlock::default();
+<a href=#884 id=884 data-nosnippet>884</a>        <span class="self">self</span>.reset_citations();
+<a href=#885 id=885 data-nosnippet>885</a>    }
+<a href=#886 id=886 data-nosnippet>886</a>
+<a href=#887 id=887 data-nosnippet>887</a>    <span class="kw">fn </span>add_delta(<span class="kw-2">&amp;mut </span><span class="self">self</span>, delta: <span class="kw-2">&amp;</span>ContentBlockDelta) {
+<a href=#888 id=888 data-nosnippet>888</a>        <span class="kw">match </span>delta {
+<a href=#889 id=889 data-nosnippet>889</a>            ContentBlockDelta::Text(text) =&gt; <span class="self">self</span>.text.push_str(<span class="kw-2">&amp;</span>text.text),
+<a href=#890 id=890 data-nosnippet>890</a>            ContentBlockDelta::ToolUseInput(input) =&gt; <span class="self">self</span>.tool_input.push_str(<span class="kw-2">&amp;</span>input.input),
+<a href=#891 id=891 data-nosnippet>891</a>            ContentBlockDelta::ReasoningContent(reasoning) =&gt; <span class="self">self</span>.add_reasoning(reasoning),
+<a href=#892 id=892 data-nosnippet>892</a>            ContentBlockDelta::Citations(citations) =&gt; {
+<a href=#893 id=893 data-nosnippet>893</a>                <span class="self">self</span>.citations.extend(citations.citations.iter().cloned());
+<a href=#894 id=894 data-nosnippet>894</a>                <span class="self">self</span>.citation_content.extend(citations.content.iter().cloned());
+<a href=#895 id=895 data-nosnippet>895</a>            }
+<a href=#896 id=896 data-nosnippet>896</a>        }
+<a href=#897 id=897 data-nosnippet>897</a>    }
+<a href=#898 id=898 data-nosnippet>898</a>
+<a href=#899 id=899 data-nosnippet>899</a>    <span class="kw">fn </span>add_reasoning(<span class="kw-2">&amp;mut </span><span class="self">self</span>, delta: <span class="kw-2">&amp;</span>ReasoningContentDelta) {
+<a href=#900 id=900 data-nosnippet>900</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(text) = delta.text.as_deref().filter(|text| !text.is_empty()) {
+<a href=#901 id=901 data-nosnippet>901</a>            <span class="self">self</span>.reasoning.text.get_or_insert_with(String::new).push_str(text);
+<a href=#902 id=902 data-nosnippet>902</a>        }
+<a href=#903 id=903 data-nosnippet>903</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(signature) = delta.signature.as_deref().filter(|signature| !signature.is_empty()) {
+<a href=#904 id=904 data-nosnippet>904</a>            <span class="self">self</span>.reasoning.signature = <span class="prelude-val">Some</span>(signature.to_owned());
+<a href=#905 id=905 data-nosnippet>905</a>        }
+<a href=#906 id=906 data-nosnippet>906</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(redacted) = <span class="kw-2">&amp;</span>delta.redacted_content {
+<a href=#907 id=907 data-nosnippet>907</a>            <span class="self">self</span>.reasoning.redacted_content = <span class="prelude-val">Some</span>(redacted.clone());
+<a href=#908 id=908 data-nosnippet>908</a>        }
+<a href=#909 id=909 data-nosnippet>909</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(provider_data) = <span class="kw-2">&amp;</span>delta.provider_data {
+<a href=#910 id=910 data-nosnippet>910</a>            <span class="self">self</span>.reasoning.provider_data = <span class="prelude-val">Some</span>(provider_data.clone());
+<a href=#911 id=911 data-nosnippet>911</a>        }
+<a href=#912 id=912 data-nosnippet>912</a>    }
+<a href=#913 id=913 data-nosnippet>913</a>
+<a href=#914 id=914 data-nosnippet>914</a>    <span class="kw">fn </span>has_reasoning(<span class="kw-2">&amp;</span><span class="self">self</span>) -&gt; bool {
+<a href=#915 id=915 data-nosnippet>915</a>        <span class="self">self</span>.reasoning.text.is_some()
+<a href=#916 id=916 data-nosnippet>916</a>            || <span class="self">self</span>.reasoning.signature.is_some()
+<a href=#917 id=917 data-nosnippet>917</a>            || <span class="self">self</span>.reasoning.redacted_content.is_some()
+<a href=#918 id=918 data-nosnippet>918</a>            || <span class="self">self</span>.reasoning.provider_data.is_some()
+<a href=#919 id=919 data-nosnippet>919</a>    }
+<a href=#920 id=920 data-nosnippet>920</a>
+<a href=#921 id=921 data-nosnippet>921</a>    <span class="kw">fn </span>reset_citations(<span class="kw-2">&amp;mut </span><span class="self">self</span>) {
+<a href=#922 id=922 data-nosnippet>922</a>        <span class="self">self</span>.citations.clear();
+<a href=#923 id=923 data-nosnippet>923</a>        <span class="self">self</span>.citation_content.clear();
+<a href=#924 id=924 data-nosnippet>924</a>    }
+<a href=#925 id=925 data-nosnippet>925</a>
+<a href=#926 id=926 data-nosnippet>926</a>    <span class="doccomment">/// Completes the current block; `None` when its tool input is not valid JSON.
+<a href=#927 id=927 data-nosnippet>927</a>    </span><span class="kw">fn </span>finish_block(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;ContentBlock&gt; {
+<a href=#928 id=928 data-nosnippet>928</a>        <span class="kw">let </span>block = <span class="kw">if </span>!<span class="self">self</span>.tool_use_id.is_empty() {
+<a href=#929 id=929 data-nosnippet>929</a>            <span class="self">self</span>.finish_tool_use()<span class="question-mark">?
+<a href=#930 id=930 data-nosnippet>930</a>        </span>} <span class="kw">else if </span><span class="self">self</span>.has_reasoning() {
+<a href=#931 id=931 data-nosnippet>931</a>            ContentBlock::Reasoning(std::mem::take(<span class="kw-2">&amp;mut </span><span class="self">self</span>.reasoning))
+<a href=#932 id=932 data-nosnippet>932</a>        } <span class="kw">else if </span>!<span class="self">self</span>.citations.is_empty() {
+<a href=#933 id=933 data-nosnippet>933</a>            <span class="self">self</span>.finish_citations()
+<a href=#934 id=934 data-nosnippet>934</a>        } <span class="kw">else </span>{
+<a href=#935 id=935 data-nosnippet>935</a>            ContentBlock::Text(TextBlock::new(std::mem::take(<span class="kw-2">&amp;mut </span><span class="self">self</span>.text)))
+<a href=#936 id=936 data-nosnippet>936</a>        };
+<a href=#937 id=937 data-nosnippet>937</a>        <span class="self">self</span>.blocks.push(block.clone());
+<a href=#938 id=938 data-nosnippet>938</a>        <span class="prelude-val">Some</span>(block)
+<a href=#939 id=939 data-nosnippet>939</a>    }
+<a href=#940 id=940 data-nosnippet>940</a>
+<a href=#941 id=941 data-nosnippet>941</a>    <span class="kw">fn </span>finish_tool_use(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; <span class="prelude-ty">Option</span>&lt;ContentBlock&gt; {
+<a href=#942 id=942 data-nosnippet>942</a>        <span class="kw">let </span>name = std::mem::take(<span class="kw-2">&amp;mut </span><span class="self">self</span>.tool_name);
+<a href=#943 id=943 data-nosnippet>943</a>        <span class="kw">let </span>tool_use_id = std::mem::take(<span class="kw-2">&amp;mut </span><span class="self">self</span>.tool_use_id);
+<a href=#944 id=944 data-nosnippet>944</a>        <span class="kw">let </span>signature = std::mem::take(<span class="kw-2">&amp;mut </span><span class="self">self</span>.tool_signature);
+<a href=#945 id=945 data-nosnippet>945</a>        <span class="kw">let </span>input = <span class="kw">if </span><span class="self">self</span>.tool_input.is_empty() {
+<a href=#946 id=946 data-nosnippet>946</a>            <span class="prelude-val">Ok</span>(JsonValue::Object(serde_json::Map::new()))
+<a href=#947 id=947 data-nosnippet>947</a>        } <span class="kw">else </span>{
+<a href=#948 id=948 data-nosnippet>948</a>            serde_json::from_str(<span class="kw-2">&amp;</span><span class="self">self</span>.tool_input)
+<a href=#949 id=949 data-nosnippet>949</a>        };
+<a href=#950 id=950 data-nosnippet>950</a>        <span class="kw">let </span>input = <span class="kw">match </span>input {
+<a href=#951 id=951 data-nosnippet>951</a>            <span class="prelude-val">Ok</span>(input) =&gt; input,
+<a href=#952 id=952 data-nosnippet>952</a>            <span class="prelude-val">Err</span>(error) =&gt; {
+<a href=#953 id=953 data-nosnippet>953</a>                <span class="macro">tracing::error!</span>(<span class="string">"error=&lt;{error}&gt; | unable to parse tool input JSON"</span>);
+<a href=#954 id=954 data-nosnippet>954</a>                <span class="self">self</span>.parse_error = <span class="prelude-val">Some</span>(error);
+<a href=#955 id=955 data-nosnippet>955</a>                <span class="kw">return </span><span class="prelude-val">None</span>;
+<a href=#956 id=956 data-nosnippet>956</a>            }
+<a href=#957 id=957 data-nosnippet>957</a>        };
+<a href=#958 id=958 data-nosnippet>958</a>        <span class="kw">let </span><span class="kw-2">mut </span>block = ToolUseBlock::new(name, tool_use_id, input);
+<a href=#959 id=959 data-nosnippet>959</a>        <span class="kw">if </span>!signature.is_empty() {
+<a href=#960 id=960 data-nosnippet>960</a>            block = block.with_reasoning_signature(signature);
+<a href=#961 id=961 data-nosnippet>961</a>        }
+<a href=#962 id=962 data-nosnippet>962</a>        <span class="prelude-val">Some</span>(ContentBlock::ToolUse(block))
+<a href=#963 id=963 data-nosnippet>963</a>    }
+<a href=#964 id=964 data-nosnippet>964</a>
+<a href=#965 id=965 data-nosnippet>965</a>    <span class="kw">fn </span>finish_citations(<span class="kw-2">&amp;mut </span><span class="self">self</span>) -&gt; ContentBlock {
+<a href=#966 id=966 data-nosnippet>966</a>        <span class="kw">let </span>text = std::mem::take(<span class="kw-2">&amp;mut </span><span class="self">self</span>.text);
+<a href=#967 id=967 data-nosnippet>967</a>        <span class="kw">let </span><span class="kw-2">mut </span>content = std::mem::take(<span class="kw-2">&amp;mut </span><span class="self">self</span>.citation_content);
+<a href=#968 id=968 data-nosnippet>968</a>        <span class="kw">if </span>content.is_empty() &amp;&amp; !text.is_empty() {
+<a href=#969 id=969 data-nosnippet>969</a>            content.push(CitationGeneratedContent::new(text));
+<a href=#970 id=970 data-nosnippet>970</a>        }
+<a href=#971 id=971 data-nosnippet>971</a>        <span class="kw">let </span>citations = std::mem::take(<span class="kw-2">&amp;mut </span><span class="self">self</span>.citations);
+<a href=#972 id=972 data-nosnippet>972</a>        ContentBlock::Citations(CitationsBlock::new(citations, content))
+<a href=#973 id=973 data-nosnippet>973</a>    }
+<a href=#974 id=974 data-nosnippet>974</a>
+<a href=#975 id=975 data-nosnippet>975</a>    <span class="kw">fn </span>redact(<span class="kw-2">&amp;mut </span><span class="self">self</span>, redaction: <span class="kw-2">&amp;</span>ModelRedactionEvent) {
+<a href=#976 id=976 data-nosnippet>976</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(input) = <span class="kw-2">&amp;</span>redaction.input_redaction {
+<a href=#977 id=977 data-nosnippet>977</a>            <span class="self">self</span>.redaction = <span class="prelude-val">Some</span>(input.replace_content.clone());
+<a href=#978 id=978 data-nosnippet>978</a>        }
+<a href=#979 id=979 data-nosnippet>979</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(output) = <span class="kw-2">&amp;</span>redaction.output_redaction {
+<a href=#980 id=980 data-nosnippet>980</a>            <span class="self">self</span>.stopped = <span class="prelude-val">Some</span>(Message::assistant(output.replace_content.clone()));
+<a href=#981 id=981 data-nosnippet>981</a>        }
+<a href=#982 id=982 data-nosnippet>982</a>    }
+<a href=#983 id=983 data-nosnippet>983</a>
+<a href=#984 id=984 data-nosnippet>984</a>    <span class="kw">fn </span>finish(<span class="self">self</span>) -&gt; <span class="prelude-ty">Result</span>&lt;StreamAggregatedResult&gt; {
+<a href=#985 id=985 data-nosnippet>985</a>        <span class="kw">let </span>(<span class="prelude-val">Some</span>(<span class="kw-2">mut </span>message), <span class="prelude-val">Some</span>(stop_reason)) = (<span class="self">self</span>.stopped, <span class="self">self</span>.stop_reason) <span class="kw">else </span>{
+<a href=#986 id=986 data-nosnippet>986</a>            <span class="kw">let </span><span class="kw-2">mut </span>error = ModelError::new(<span class="string">"Stream ended without completing a message"</span>);
+<a href=#987 id=987 data-nosnippet>987</a>            <span class="kw">if let </span><span class="prelude-val">Some</span>(parse_error) = <span class="self">self</span>.parse_error {
+<a href=#988 id=988 data-nosnippet>988</a>                error = error.with_source(parse_error);
+<a href=#989 id=989 data-nosnippet>989</a>            }
+<a href=#990 id=990 data-nosnippet>990</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(error.into());
+<a href=#991 id=991 data-nosnippet>991</a>        };
+<a href=#992 id=992 data-nosnippet>992</a>        <span class="kw">let </span>usage = <span class="self">self</span>.metadata.as_ref().and_then(|metadata| metadata.usage);
+<a href=#993 id=993 data-nosnippet>993</a>        <span class="kw">let </span>metrics = <span class="self">self</span>.metadata.as_ref().and_then(|metadata| metadata.metrics);
+<a href=#994 id=994 data-nosnippet>994</a>        <span class="kw">if </span>usage.is_some() || metrics.is_some() {
+<a href=#995 id=995 data-nosnippet>995</a>            message = message.with_metadata(MessageMetadata {
+<a href=#996 id=996 data-nosnippet>996</a>                usage,
+<a href=#997 id=997 data-nosnippet>997</a>                metrics,
+<a href=#998 id=998 data-nosnippet>998</a>                ..MessageMetadata::default()
+<a href=#999 id=999 data-nosnippet>999</a>            });
+<a href=#1000 id=1000 data-nosnippet>1000</a>        }
+<a href=#1001 id=1001 data-nosnippet>1001</a>        <span class="kw">if </span>stop_reason == StopReason::MaxTokens {
+<a href=#1002 id=1002 data-nosnippet>1002</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(MaxTokensError::new(
+<a href=#1003 id=1003 data-nosnippet>1003</a>                <span class="string">"Model reached maximum token limit. This is an unrecoverable state that requires intervention."</span>,
+<a href=#1004 id=1004 data-nosnippet>1004</a>                message,
+<a href=#1005 id=1005 data-nosnippet>1005</a>            )
+<a href=#1006 id=1006 data-nosnippet>1006</a>            .into());
+<a href=#1007 id=1007 data-nosnippet>1007</a>        }
+<a href=#1008 id=1008 data-nosnippet>1008</a>        <span class="kw">if let </span><span class="prelude-val">Some</span>(parse_error) = <span class="self">self</span>.parse_error {
+<a href=#1009 id=1009 data-nosnippet>1009</a>            <span class="kw">return </span><span class="prelude-val">Err</span>(ModelError::new(<span class="string">"unable to parse tool input JSON"</span>)
+<a href=#1010 id=1010 data-nosnippet>1010</a>                .with_source(parse_error)
+<a href=#1011 id=1011 data-nosnippet>1011</a>                .into());
+<a href=#1012 id=1012 data-nosnippet>1012</a>        }
+<a href=#1013 id=1013 data-nosnippet>1013</a>        <span class="prelude-val">Ok</span>(StreamAggregatedResult {
+<a href=#1014 id=1014 data-nosnippet>1014</a>            message,
+<a href=#1015 id=1015 data-nosnippet>1015</a>            stop_reason,
+<a href=#1016 id=1016 data-nosnippet>1016</a>            metadata: <span class="self">self</span>.metadata,
+<a href=#1017 id=1017 data-nosnippet>1017</a>            redaction: <span class="self">self</span>.redaction.map(Redaction::new),
+<a href=#1018 id=1018 data-nosnippet>1018</a>        })
+<a href=#1019 id=1019 data-nosnippet>1019</a>    }
+<a href=#1020 id=1020 data-nosnippet>1020</a>}
+<a href=#1021 id=1021 data-nosnippet>1021</a>
+<a href=#1022 id=1022 data-nosnippet>1022</a><span class="kw">fn </span>utf16_len(text: <span class="kw-2">&amp;</span>str) -&gt; u64 {
+<a href=#1023 id=1023 data-nosnippet>1023</a>    text.encode_utf16().count() <span class="kw">as </span>u64
+<a href=#1024 id=1024 data-nosnippet>1024</a>}
+<a href=#1025 id=1025 data-nosnippet>1025</a>
+<a href=#1026 id=1026 data-nosnippet>1026</a><span class="kw">fn </span>heuristic_text(text: <span class="kw-2">&amp;</span>str) -&gt; u64 {
+<a href=#1027 id=1027 data-nosnippet>1027</a>    utf16_len(text).div_ceil(<span class="number">4</span>)
+<a href=#1028 id=1028 data-nosnippet>1028</a>}
+<a href=#1029 id=1029 data-nosnippet>1029</a>
+<a href=#1030 id=1030 data-nosnippet>1030</a><span class="doccomment">/// Rewrites whole-number floats as integers, so `1.0` counts as `1`.
+<a href=#1031 id=1031 data-nosnippet>1031</a></span><span class="kw">fn </span>normalize_js_numbers(value: <span class="kw-2">&amp;mut </span>JsonValue) {
+<a href=#1032 id=1032 data-nosnippet>1032</a>    <span class="kw">match </span>value {
+<a href=#1033 id=1033 data-nosnippet>1033</a>        JsonValue::Number(number) =&gt; {
+<a href=#1034 id=1034 data-nosnippet>1034</a>            <span class="kw">let </span><span class="prelude-val">Some</span>(float) = number.as_f64().filter(|<span class="kw">_</span>| number.is_f64()) <span class="kw">else </span>{
+<a href=#1035 id=1035 data-nosnippet>1035</a>                <span class="kw">return</span>;
+<a href=#1036 id=1036 data-nosnippet>1036</a>            };
+<a href=#1037 id=1037 data-nosnippet>1037</a>            <span class="kw">if </span>float.fract() == <span class="number">0.0 </span>&amp;&amp; float.abs() &lt;= MAX_SAFE_INTEGER {
+<a href=#1038 id=1038 data-nosnippet>1038</a>                <span class="kw-2">*</span>value = JsonValue::from(float <span class="kw">as </span>i64);
+<a href=#1039 id=1039 data-nosnippet>1039</a>            }
+<a href=#1040 id=1040 data-nosnippet>1040</a>        }
+<a href=#1041 id=1041 data-nosnippet>1041</a>        JsonValue::Array(items) =&gt; items.iter_mut().for_each(normalize_js_numbers),
+<a href=#1042 id=1042 data-nosnippet>1042</a>        JsonValue::Object(map) =&gt; map.values_mut().for_each(normalize_js_numbers),
+<a href=#1043 id=1043 data-nosnippet>1043</a>        <span class="kw">_ </span>=&gt; {}
+<a href=#1044 id=1044 data-nosnippet>1044</a>    }
+<a href=#1045 id=1045 data-nosnippet>1045</a>}
+<a href=#1046 id=1046 data-nosnippet>1046</a>
+<a href=#1047 id=1047 data-nosnippet>1047</a><span class="doccomment">/// 2^53 - 1, the largest integer below which a 64-bit float holds every integer exactly.
+<a href=#1048 id=1048 data-nosnippet>1048</a></span><span class="kw">const </span>MAX_SAFE_INTEGER: f64 = <span class="number">9_007_199_254_740_991.0</span>;
+<a href=#1049 id=1049 data-nosnippet>1049</a>
+<a href=#1050 id=1050 data-nosnippet>1050</a><span class="kw">pub</span>(<span class="kw">crate</span>) <span class="kw">fn </span>heuristic_json(value: <span class="kw-2">&amp;</span><span class="kw">impl </span>Serialize) -&gt; u64 {
+<a href=#1051 id=1051 data-nosnippet>1051</a>    <span class="kw">let </span><span class="prelude-val">Ok</span>(<span class="kw-2">mut </span>json) = serde_json::to_value(value) <span class="kw">else </span>{
+<a href=#1052 id=1052 data-nosnippet>1052</a>        <span class="macro">tracing::debug!</span>(<span class="string">"unable to serialize object for token estimation, skipping"</span>);
+<a href=#1053 id=1053 data-nosnippet>1053</a>        <span class="kw">return </span><span class="number">0</span>;
+<a href=#1054 id=1054 data-nosnippet>1054</a>    };
+<a href=#1055 id=1055 data-nosnippet>1055</a>    normalize_js_numbers(<span class="kw-2">&amp;mut </span>json);
+<a href=#1056 id=1056 data-nosnippet>1056</a>    utf16_len(<span class="kw-2">&amp;</span>json.to_string()).div_ceil(<span class="number">2</span>)
+<a href=#1057 id=1057 data-nosnippet>1057</a>}
+<a href=#1058 id=1058 data-nosnippet>1058</a>
+<a href=#1059 id=1059 data-nosnippet>1059</a><span class="kw">fn </span>estimate_content_block_tokens(block: <span class="kw-2">&amp;</span>ContentBlock) -&gt; u64 {
+<a href=#1060 id=1060 data-nosnippet>1060</a>    <span class="kw">match </span>block {
+<a href=#1061 id=1061 data-nosnippet>1061</a>        ContentBlock::Text(text) =&gt; heuristic_text(<span class="kw-2">&amp;</span>text.text),
+<a href=#1062 id=1062 data-nosnippet>1062</a>        ContentBlock::ToolUse(tool_use) =&gt; heuristic_text(<span class="kw-2">&amp;</span>tool_use.name) + heuristic_json(<span class="kw-2">&amp;</span>tool_use.input),
+<a href=#1063 id=1063 data-nosnippet>1063</a>        ContentBlock::ToolResult(result) =&gt; result
+<a href=#1064 id=1064 data-nosnippet>1064</a>            .content
+<a href=#1065 id=1065 data-nosnippet>1065</a>            .iter()
+<a href=#1066 id=1066 data-nosnippet>1066</a>            .map(|item| <span class="kw">match </span>item {
+<a href=#1067 id=1067 data-nosnippet>1067</a>                ToolResultContent::Text(text) =&gt; heuristic_text(<span class="kw-2">&amp;</span>text.text),
+<a href=#1068 id=1068 data-nosnippet>1068</a>                ToolResultContent::Json(json) =&gt; heuristic_json(<span class="kw-2">&amp;</span>json.json),
+<a href=#1069 id=1069 data-nosnippet>1069</a>                <span class="kw">_ </span>=&gt; <span class="number">0</span>,
+<a href=#1070 id=1070 data-nosnippet>1070</a>            })
+<a href=#1071 id=1071 data-nosnippet>1071</a>            .sum(),
+<a href=#1072 id=1072 data-nosnippet>1072</a>        ContentBlock::Reasoning(reasoning) =&gt; reasoning.text.as_deref().map_or(<span class="number">0</span>, heuristic_text),
+<a href=#1073 id=1073 data-nosnippet>1073</a>        ContentBlock::GuardContent(guard) =&gt; guard.text().map_or(<span class="number">0</span>, |text| heuristic_text(<span class="kw-2">&amp;</span>text.text)),
+<a href=#1074 id=1074 data-nosnippet>1074</a>        ContentBlock::Citations(citations) =&gt; citations.content.iter().map(|item| heuristic_text(<span class="kw-2">&amp;</span>item.text)).sum(),
+<a href=#1075 id=1075 data-nosnippet>1075</a>        ContentBlock::Injected(injected) =&gt; heuristic_text(<span class="kw-2">&amp;</span>injected.text),
+<a href=#1076 id=1076 data-nosnippet>1076</a>        ContentBlock::Summary(summary) =&gt; heuristic_text(<span class="kw-2">&amp;</span>summary.text),
+<a href=#1077 id=1077 data-nosnippet>1077</a>        <span class="kw">_ </span>=&gt; <span class="number">0</span>,
+<a href=#1078 id=1078 data-nosnippet>1078</a>    }
+<a href=#1079 id=1079 data-nosnippet>1079</a>}
+<a href=#1080 id=1080 data-nosnippet>1080</a>
+<a href=#1081 id=1081 data-nosnippet>1081</a><span class="kw">fn </span>estimate_system_prompt_tokens(system_prompt: <span class="kw-2">&amp;</span>SystemPrompt) -&gt; u64 {
+<a href=#1082 id=1082 data-nosnippet>1082</a>    <span class="kw">match </span>system_prompt {
+<a href=#1083 id=1083 data-nosnippet>1083</a>        SystemPrompt::Text(text) =&gt; heuristic_text(text),
+<a href=#1084 id=1084 data-nosnippet>1084</a>        SystemPrompt::Blocks(blocks) =&gt; blocks
+<a href=#1085 id=1085 data-nosnippet>1085</a>            .iter()
+<a href=#1086 id=1086 data-nosnippet>1086</a>            .map(|block| <span class="kw">match </span>block {
+<a href=#1087 id=1087 data-nosnippet>1087</a>                SystemContentBlock::Text(text) =&gt; heuristic_text(<span class="kw-2">&amp;</span>text.text),
+<a href=#1088 id=1088 data-nosnippet>1088</a>                SystemContentBlock::GuardContent(guard) =&gt; guard.text().map_or(<span class="number">0</span>, |text| heuristic_text(<span class="kw-2">&amp;</span>text.text)),
+<a href=#1089 id=1089 data-nosnippet>1089</a>                <span class="kw">_ </span>=&gt; <span class="number">0</span>,
+<a href=#1090 id=1090 data-nosnippet>1090</a>            })
+<a href=#1091 id=1091 data-nosnippet>1091</a>            .sum(),
+<a href=#1092 id=1092 data-nosnippet>1092</a>    }
+<a href=#1093 id=1093 data-nosnippet>1093</a>}
+<a href=#1094 id=1094 data-nosnippet>1094</a>
+<a href=#1095 id=1095 data-nosnippet>1095</a><span class="doccomment">/// Counts the messages, with only the latest user message's injected blocks, the ones a model reads.
+<a href=#1096 id=1096 data-nosnippet>1096</a></span><span class="kw">fn </span>estimate_message_tokens(messages: <span class="kw-2">&amp;</span>[Message]) -&gt; u64 {
+<a href=#1097 id=1097 data-nosnippet>1097</a>    <span class="kw">let </span>latest_user = latest_user_index(messages);
+<a href=#1098 id=1098 data-nosnippet>1098</a>    messages
+<a href=#1099 id=1099 data-nosnippet>1099</a>        .iter()
+<a href=#1100 id=1100 data-nosnippet>1100</a>        .enumerate()
+<a href=#1101 id=1101 data-nosnippet>1101</a>        .flat_map(|(index, message)| {
+<a href=#1102 id=1102 data-nosnippet>1102</a>            <span class="kw">let </span>keep_injected = <span class="prelude-val">Some</span>(index) == latest_user;
+<a href=#1103 id=1103 data-nosnippet>1103</a>            message
+<a href=#1104 id=1104 data-nosnippet>1104</a>                .content
+<a href=#1105 id=1105 data-nosnippet>1105</a>                .iter()
+<a href=#1106 id=1106 data-nosnippet>1106</a>                .filter(<span class="kw">move </span>|block| keep_injected || !<span class="macro">matches!</span>(block, ContentBlock::Injected(<span class="kw">_</span>)))
+<a href=#1107 id=1107 data-nosnippet>1107</a>        })
+<a href=#1108 id=1108 data-nosnippet>1108</a>        .map(estimate_content_block_tokens)
+<a href=#1109 id=1109 data-nosnippet>1109</a>        .sum()
+<a href=#1110 id=1110 data-nosnippet>1110</a>}
+<a href=#1111 id=1111 data-nosnippet>1111</a>
+<a href=#1112 id=1112 data-nosnippet>1112</a><span class="doccomment">/// The default [`Model::count_tokens`] estimate: text length / 4 and JSON length / 2, in UTF-16 code
+<a href=#1113 id=1113 data-nosnippet>1113</a>/// units, with only the latest user message's injected blocks.
+<a href=#1114 id=1114 data-nosnippet>1114</a>///
+<a href=#1115 id=1115 data-nosnippet>1115</a>/// Providers with a native counting API fall back to it on failure.
+<a href=#1116 id=1116 data-nosnippet>1116</a></span><span class="attr">#[must_use]
+<a href=#1117 id=1117 data-nosnippet>1117</a></span><span class="kw">pub fn </span>estimate_tokens(messages: <span class="kw-2">&amp;</span>[Message], options: <span class="kw-2">&amp;</span>CountTokensOptions) -&gt; u64 {
+<a href=#1118 id=1118 data-nosnippet>1118</a>    <span class="kw">let </span>system = options.system_prompt.as_ref().map_or(<span class="number">0</span>, estimate_system_prompt_tokens);
+<a href=#1119 id=1119 data-nosnippet>1119</a>    <span class="kw">let </span>tools: u64 = options.tool_specs.iter().map(heuristic_json).sum();
+<a href=#1120 id=1120 data-nosnippet>1120</a>    system + estimate_message_tokens(messages) + tools
+<a href=#1121 id=1121 data-nosnippet>1121</a>}
+<a href=#1122 id=1122 data-nosnippet>1122</a>
+<a href=#1123 id=1123 data-nosnippet>1123</a><span class="doccomment">/// Tests the provider-independent model behaviour, including cache config portability.
+<a href=#1124 id=1124 data-nosnippet>1124</a></span><span class="attr">#[cfg(test)]
+<a href=#1125 id=1125 data-nosnippet>1125</a></span><span class="kw">mod </span>tests;
+</code></pre></div></section></main></body></html>

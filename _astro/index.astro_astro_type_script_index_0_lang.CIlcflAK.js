@@ -1,0 +1,1 @@
+import{t as e}from"./changelog-page.CMQmp5Re.js";e(window,null),window.addEventListener(`hashchange`,()=>e(window,null));

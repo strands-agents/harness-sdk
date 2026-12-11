@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents SDK Rust changelog</title><description>SDK Rust releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>SDK Rust v0.1.0</title><link>https://strandsagents.com/changelog/sdk/rust-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/rust-v0.1.0/</guid><description>First release of the Strands Harness SDK for Rust, a developer preview
+published to crates.io as `strands`, with its `#[tool]` macros in
+`strands-macros`. See the
+[Rust SDK quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/rust/).
+</description><pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item></channel></rss>

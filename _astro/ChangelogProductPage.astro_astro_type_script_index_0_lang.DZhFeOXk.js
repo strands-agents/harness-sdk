@@ -1,0 +1,1 @@
+import{r as e}from"./changelog-page.CMQmp5Re.js";e(window);

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["CandidateModel"],"struct":["ClassifierStrategy","ClassifierStrategyOptions","FallbackStrategy","ModelRouter","ModelRouterOptions","RoutingAttempt","RoutingCandidate","RoutingCandidateOptions","RoutingContext","RoutingFailure"],"trait":["RoutingStrategy"]};

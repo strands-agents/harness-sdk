@@ -1,0 +1,111 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Evals changelog</title><description>Evals releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Evals v1.13.2</title><link>https://strandsagents.com/changelog/evals/v1.13.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.13.2/</guid><description>• add ContextUtilizationEvaluator
+• set a constraint&apos;s bound from the baseline
+• warn about small experiments and limits the current agent misses in optimize
+• refuse a judge&apos;s calls to tools it doesn&apos;t have</description><pubDate>Mon, 30 Nov 2026 00:00:00 GMT</pubDate><category>evaluators</category><category>cli</category><category>core</category></item><item><title>Evals v1.13.1</title><link>https://strandsagents.com/changelog/evals/v1.13.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.13.1/</guid><description>• report one anonymous event per invocation
+• save runs under optimization/runs in the working directory
+• ask for the max rollouts and leave steps unlimited by default in optimize
+• show optimizer runs&apos; real status, and keep the Runs tab in a folder with none
+• count every rollout of an optimization run, the baseline and the end phase included</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>cli</category><category>core</category><category>devx</category></item><item><title>Evals v1.13.0</title><link>https://strandsagents.com/changelog/evals/v1.13.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.13.0/</guid><description>• detect OpenInference spans by span.kind attribute
+• cancel the function when an interrupt lands during thread startup
+• compare a resumed run&apos;s effects with a float tolerance
+• renamed sections
+• tune skills and wrap Python agents in a tunable factory in optimize</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>tracing</category><category>core</category><category>chaos</category><category>cli</category></item><item><title>Evals v1.12.1</title><link>https://strandsagents.com/changelog/evals/v1.12.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.12.1/</guid><description>• size the Reflection overflow tests&apos; window from the task message
+• added evals UI and strands-evals ui CLI</description><pubDate>Tue, 24 Nov 2026 00:00:00 GMT</pubDate><category>core</category></item><item><title>Evals v1.12.0</title><link>https://strandsagents.com/changelog/evals/v1.12.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.12.0/</guid><description>• sync from main
+• add the skeleton for optimization
+• markers, tunable and space for the declaration layer
+• add metrics, objectives, constraints, and scoring (#454)
+• add the split, the budget reserves, and the paired comparison</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate><category>core</category><category>evaluators</category><category>generators</category><category>cli</category><category>chaos</category><category>devx</category><category>detectors</category><category>tracing</category><category>redteam</category><category>simulation</category></item><item><title>Evals v1.11.0</title><link>https://strandsagents.com/changelog/evals/v1.11.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.11.0/</guid><description>• add multi-turn bridge and actor-case groupings
+• make difficulty distribution configurable and surface worker errors
+• report judge context overflow as could-not-evaluate, not score-0
+• add Cascade and Band for LLM fallback
+• discriminate user/assistant messages on role</description><pubDate>Fri, 20 Nov 2026 00:00:00 GMT</pubDate><category>generators</category><category>devx</category><category>core</category><category>evaluators</category><category>tracing</category></item><item><title>Evals v1.10.0</title><link>https://strandsagents.com/changelog/evals/v1.10.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.10.0/</guid><description>• add integration tests for output-level judge evaluators
+• make EvaluationReport.to_file() reject non-strict JSON
+• cancel the workers when run_evaluations_async is cancelled
+• add context backfilling to session-converter
+• add TypedRubricEvaluator for decision-model rubrics</description><pubDate>Mon, 16 Nov 2026 00:00:00 GMT</pubDate><category>evaluators</category><category>core</category><category>devx</category><category>generators</category><category>tracing</category><category>multimodal</category></item><item><title>Evals v1.9.0</title><link>https://strandsagents.com/changelog/evals/v1.9.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.9.0/</guid><description>• add --case selector to run command
+• add extraction steps to session-converter skill
+• relax CI gate on workstream/optimizer-workflow branch
+• suggest evaluators and write experiment file in session-converter</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate><category>cli</category><category>generators</category><category>tracing</category></item><item><title>Evals v1.8.0</title><link>https://strandsagents.com/changelog/evals/v1.8.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.8.0/</guid><description>• update ruff requirement from &lt;0.17.0,&gt;=0.13.0 to &gt;=0.13.0,&lt;0.18.0
+• add CrescendoStrategy(stop_on_tool_call=)
+• run a case&apos;s evaluators concurrently
+• bump pypa/gh-action-pypi-publish from 1.14.2 to 1.14.3
+• drop unused strands-agents-tools dependency</description><pubDate>Fri, 30 Oct 2026 00:00:00 GMT</pubDate><category>redteam</category><category>core</category><category>evaluators</category></item><item><title>Evals v1.7.0</title><link>https://strandsagents.com/changelog/evals/v1.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.7.0/</guid><description>• replace retired Sonnet 4 model ID in integ tests
+• judge EventLoopException by its original cause
+• graduate red teaming out of experimental</description><pubDate>Wed, 21 Oct 2026 00:00:00 GMT</pubDate><category>core</category><category>redteam</category></item><item><title>Evals v1.6.0</title><link>https://strandsagents.com/changelog/evals/v1.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.6.0/</guid><description>• move rich pin to &gt;=15.0.0,&lt;16.0.0
+• add StructuredOutputSimilarity evaluator (stickler extra)
+• separate errored attacks from breaches in ASR
+• reframe attacker prompts to survive aligned attacker models</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>evaluators</category><category>redteam</category></item><item><title>Evals v1.5.0</title><link>https://strandsagents.com/changelog/evals/v1.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.5.0/</guid><description>• improve root cause detector parsing returned json
+• blank user query in CorrectnessEvaluator reference mode
+• support ReportT
+• skip ADK relayed agent messages when extracting user_pr…</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>detectors</category><category>evaluators</category><category>cli</category><category>tracing</category></item><item><title>Evals v1.4.0</title><link>https://strandsagents.com/changelog/evals/v1.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.4.0/</guid><description>• add model-output corruption effects
+• pin strands command runs to the commit the command was issued against</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>chaos</category></item><item><title>Evals v1.3.0</title><link>https://strandsagents.com/changelog/evals/v1.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.3.0/</guid><description>• add OpenAI Agents support to GenAI session mapper
+• ensure parse_timestamp always returns timezone-aware UTC datetime
+• skip non-serializable tools in OutputEvaluator serialization
+• make Experiment.to_file() reject non-strict JSON instead of writing invalid files
+• clarify tool-selection prompt in flaky Claude integration test</description><pubDate>Tue, 15 Sep 2026 00:00:00 GMT</pubDate><category>tracing</category><category>core</category><category>devx</category><category>evaluators</category></item><item><title>Evals v1.2.0</title><link>https://strandsagents.com/changelog/evals/v1.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.2.0/</guid><description>• add Claude Agents OpenInference integration tests
+• update mypy requirement from &lt;2.0.0 to &lt;3.0.0
+• update opentelemetry-instrumentation-langchain requirement from &lt;0.62.0,&gt;=0.40.0 to &gt;=0.40.0,&lt;0.63.0
+• select root agent span by earliest start_time in multi-agent traces
+• reduce flakiness for integration tests targeting new session mappers</description><pubDate>Fri, 21 Aug 2026 00:00:00 GMT</pubDate><category>tracing</category><category>evaluators</category></item><item><title>Evals v1.1.1</title><link>https://strandsagents.com/changelog/evals/v1.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.1.1/</guid><description>• add GenericGenAISessionMapper for dict spans with unrecognized scope
+• add support for Claude agents to OpenInference mapper
+• update pre-commit requirement from &lt;4.6.0,&gt;=3.2.0 to &gt;=3.2.0,&lt;4.7.0
+• bump pypa/gh-action-pypi-publish from 1.14.0 to 1.14.2</description><pubDate>Wed, 12 Aug 2026 00:00:00 GMT</pubDate><category>tracing</category></item><item><title>Evals v1.1.0</title><link>https://strandsagents.com/changelog/evals/v1.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.1.0/</guid><description>• update ruff requirement from &lt;0.16.0,&gt;=0.13.0 to &gt;=0.13.0,&lt;0.17.0
+• allow custom tools on judge-based evaluators (Trajectory, Output, Multimodal)
+• add ADK mapper
+• include prior tool results in session_history for tool-level evaluators
+• add integration tests for ADK mapper</description><pubDate>Fri, 07 Aug 2026 00:00:00 GMT</pubDate><category>evaluators</category><category>tracing</category><category>redteam</category></item><item><title>Evals v1.0.3</title><link>https://strandsagents.com/changelog/evals/v1.0.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.0.3/</guid><description>• add CODEOWNERS
+• sha-pin third-party GitHub Actions
+• map type labels to native issue type
+• added pyproject classifiers
+• deflake async concurrency test by tracking in-flight tasks</description><pubDate>Thu, 23 Jul 2026 00:00:00 GMT</pubDate><category>core</category><category>tracing</category></item><item><title>Evals v1.0.2</title><link>https://strandsagents.com/changelog/evals/v1.0.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.0.2/</guid><description>• rename structured-output models off leading underscore
+• added evals full release workflow
+• add aggregate CI Gate status check</description><pubDate>Thu, 09 Jul 2026 00:00:00 GMT</pubDate><category>redteam</category></item><item><title>Evals v1.0.1</title><link>https://strandsagents.com/changelog/evals/v1.0.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.0.1/</guid><description>• bump actions/github-script from 8 to 9
+• added fetch command to pull traces from different sources
+• bump actions/checkout from 6 to 7
+• update opentelemetry-instrumentation-langchain requirement from &lt;0.50.0,&gt;=0.40.0 to &gt;=0.40.0,&lt;0.62.0
+• provide tool parameters in evaluation prompt, update refusal and helpfulness prompts</description><pubDate>Thu, 25 Jun 2026 00:00:00 GMT</pubDate><category>cli</category><category>tracing</category><category>evaluators</category></item><item><title>Evals v1.0.0</title><link>https://strandsagents.com/changelog/evals/v1.0.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.0.0/</guid><description>• add GOAT multi-turn attack strategy
+• add PAIR single-stream multi-turn attack strategy
+• added RedTeamExperiment round-trips
+• redteam multi-agent session
+• per-call judge lifecycle + per-risk-category judge rubric + minor strategy improvements</description><pubDate>Tue, 16 Jun 2026 00:00:00 GMT</pubDate><category>redteam</category><category>simulation</category><category>devx</category></item><item><title>Evals v0.3.0</title><link>https://strandsagents.com/changelog/evals/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.3.0/</guid><description>• add built-in red teaming support
+• allow importing EvaluationReport from root
+• added trace-based evaluators into defaults
+• always return flattened report
+• add chaos resilience evaluators (failure communication, partial completion, recovery strategy)</description><pubDate>Fri, 12 Jun 2026 00:00:00 GMT</pubDate><category>redteam</category><category>cli</category></item><item><title>Evals v0.2.1</title><link>https://strandsagents.com/changelog/evals/v0.2.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.2.1/</guid><description>• add chaos testing module for fault injection</description><pubDate>Fri, 29 May 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.2.0</title><link>https://strandsagents.com/changelog/evals/v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.2.0/</guid><description>• update import to include DiagnosisTrigger
+• structured_output for ActorSimulator
+• added strands-reviewer workflow into evals</description><pubDate>Thu, 14 May 2026 00:00:00 GMT</pubDate><category>detectors</category><category>structured-output</category></item><item><title>Evals v0.1.17</title><link>https://strandsagents.com/changelog/evals/v0.1.17/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.17/</guid><description>• add multimodal evaluators and prompt templates for image-to-text evaluation
+• added analyze_root_cause
+• integrated rca into evaluation workflow
+• included more fields to the RCAItem
+• updated confidencelevel and diagnose_trigger to enum</description><pubDate>Fri, 08 May 2026 00:00:00 GMT</pubDate><category>detectors</category><category>evaluators</category><category>tool</category></item><item><title>Evals v0.1.16</title><link>https://strandsagents.com/changelog/evals/v0.1.16/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.16/</guid><description>• simplify devx by adding @eval_task decorator and handlers for wrapping task functions
+• detectors interface and failure_detector implementation
+• use PEP 604 union syntax and add Model type to HarmfulnessEvaluator</description><pubDate>Thu, 30 Apr 2026 00:00:00 GMT</pubDate><category>detectors</category><category>evaluators</category></item><item><title>Evals v0.1.15</title><link>https://strandsagents.com/changelog/evals/v0.1.15/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.15/</guid><description>• updated simulators README
+• add correctness evaluator, trace-based and reference-based
+• add OpenSearchProvider and OpenSearchSessionMapper</description><pubDate>Fri, 17 Apr 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.14</title><link>https://strandsagents.com/changelog/evals/v0.1.14/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.14/</guid><description>• devx to allow for passing the Provider directly to evaluations with creating a wrapper task
+• add ground truth assertion support to Goal Success Rate evaluator</description><pubDate>Wed, 08 Apr 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.13</title><link>https://strandsagents.com/changelog/evals/v0.1.13/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.13/</guid><description>• add LocalFileTaskResultStore for caching task results locally
+• langfuse provider changes to support newer version of langfuse</description><pubDate>Tue, 31 Mar 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.12</title><link>https://strandsagents.com/changelog/evals/v0.1.12/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.12/</guid><description>• added framework detection for traces from CloudWatch
+• unify sync/async evaluation by defaulting aevaluate to asyncio.to_thread
+• add TaskResultStore for caching and replaying task execution results
+• cloudwatch change for openinference</description><pubDate>Thu, 26 Mar 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.11</title><link>https://strandsagents.com/changelog/evals/v0.1.11/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.11/</guid><description>• allow flattened report
+• add environment state evaluation support
+• added Langchain mappers
+• add environment state support to OutputEvaluator
+• hatch run test-lint</description><pubDate>Thu, 19 Mar 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.10</title><link>https://strandsagents.com/changelog/evals/v0.1.10/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.10/</guid><description>• add deterministic evaluators for output and trajectory checks</description><pubDate>Wed, 11 Mar 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.9</title><link>https://strandsagents.com/changelog/evals/v0.1.9/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.9/</guid><description>• add CloudWatchProvider to pull remote cloudwatch traces and run evals against them.
+• add ToolSimulator for tool response simulation</description><pubDate>Wed, 04 Mar 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>Evals v0.1.8</title><link>https://strandsagents.com/changelog/evals/v0.1.8/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.8/</guid><description>• handle parallel tool calls during tool extraction
+• trace provider interface
+• add LangfuseProvider for remote trace evaluation
+• bump amannn/action-semantic-pull-request from 5 to 6</description><pubDate>Wed, 25 Feb 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>Evals v0.1.7</title><link>https://strandsagents.com/changelog/evals/v0.1.7/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.7/</guid><description>• retrieve multiple text contentBlock in messageConent
+• add conventional commit workflow in PR
+• add tool info to concisenss, harmfulness, helpfulness and response relevance evaluators
+• update output variable name in workflow
+• update finalize condition for workflow execution</description><pubDate>Thu, 19 Feb 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>Evals v0.1.6</title><link>https://strandsagents.com/changelog/evals/v0.1.6/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.6/</guid><description>• centralized InputT and OutputT
+• Added CoherenceEvaluator</description><pubDate>Wed, 11 Feb 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.5</title><link>https://strandsagents.com/changelog/evals/v0.1.5/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.5/</guid><description>• replace deprecated structured_output methods with new API
+• Feat/retry throttled tenacity
+• added ResponseRelevanceEvaluator
+• bump aws-actions/configure-aws-credentials from 5 to 6
+• added ConcisenessEvaluator</description><pubDate>Thu, 05 Feb 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.4</title><link>https://strandsagents.com/changelog/evals/v0.1.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.4/</guid><description>• include tool executions in _extract_trace_level</description><pubDate>Thu, 29 Jan 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>Evals v0.1.3</title><link>https://strandsagents.com/changelog/evals/v0.1.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.3/</guid><description>• Multiple Tool Usage Not Detected in tools_use_extractor.py</description><pubDate>Wed, 21 Jan 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>Evals v0.1.2</title><link>https://strandsagents.com/changelog/evals/v0.1.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.2/</guid><description>• Isolate evaluator errors in run_evaluations
+• Add null check for toolResult in message extraction</description><pubDate>Tue, 13 Jan 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.1</title><link>https://strandsagents.com/changelog/evals/v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.1/</guid><description>• Extract whether tool result was an error
+• preserve non-ASCII characters in JSON file output
+• bump actions/download-artifact from 4 to 7
+• bump actions/upload-artifact from 5 to 6
+• us VCS for versioning and remove hardcoded</description><pubDate>Mon, 15 Dec 2025 00:00:00 GMT</pubDate><category>tool</category></item><item><title>Evals v0.1.0</title><link>https://strandsagents.com/changelog/evals/v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.0/</guid><description>Release 0.1.0</description><pubDate>Wed, 03 Dec 2025 00:00:00 GMT</pubDate></item></channel></rss>

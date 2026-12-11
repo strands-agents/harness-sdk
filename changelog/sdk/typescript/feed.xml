@@ -1,0 +1,196 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents SDK TypeScript changelog</title><description>SDK TypeScript releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>SDK TypeScript v1.28.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.28.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.28.0/</guid><description>• retry a 503 UNAVAILABLE as throttling (typescript)
+• move integration tests off gemini-2.5-flash (py + ts)
+• add the Rust SDK and harness documentation
+• test releases on Linux only
+• preserve A2A audio MIME round trips</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>language</category><category>a2a</category></item><item><title>SDK TypeScript v1.27.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.27.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.27.0/</guid><description>• place the Vercel conversation cache point on tool-result turns in a tool loop
+• cache the system prompt on GPT-6.2 through the Responses API
+• resolve removal spans by identity after awaiting (py + ts)
+• add opt-in cancel_background_tasks / cancelBackgroundTasks to agent.cancel()
+• add dynamic tool loading</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>async</category><category>context</category><category>agent</category><category>tool</category><category>server</category><category>devx</category><category>mcp</category><category>otel</category><category>decisions</category><category>harness</category></item><item><title>SDK TypeScript v1.26.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.26.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.26.0/</guid><description>• bump mistral-large-latest context window to 1,048,576
+• async agent builders; report content-filtered and refused children as tool errors
+• expect the new mistral-large-latest context window
+• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>async</category><category>multiagent</category><category>cli</category><category>context</category><category>persistence</category><category>harness</category><category>catalog</category><category>hooks</category><category>tool</category><category>interventions</category><category>structured-output</category><category>skills</category><category>otel</category><category>agent</category><category>decisions</category></item><item><title>SDK TypeScript v1.25.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.25.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.25.0/</guid><description>• add glama.json to claim the MCP server on Glama
+• snapshot upstream content at deploy
+• clarify that inputTokens may include cached tokens depending on provider
+• map HTTP 503 from System One providers to ModelThrottledError (TypeScript)
+• organize sample guides by user goal</description><pubDate>Fri, 13 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>decisions</category><category>context</category><category>server</category><category>devx</category><category>tool</category><category>persistence</category><category>sessions</category><category>otel</category><category>hil</category><category>structured-output</category></item><item><title>SDK TypeScript v1.24.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.24.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.24.0/</guid><description>• load samples in documentation previews
+• send toolResult status to Amazon Nova models (TypeScript)
+• load @modelcontextprotocol/ext-tasks lazily so CommonJS loaders can import the SDK
+• expose messages to BeforeInvocationEvent
+• add S3VectorSearchStrategy integration test (TypeScript)</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>mcp</category><category>hooks</category><category>language</category><category>persistence</category><category>multiagent</category><category>context</category></item><item><title>SDK TypeScript v1.23.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.23.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.23.0/</guid><description>• bump re-actors/alls-green from 1.2.2 to 1.3.0
+• bump hono from 4.13.8 to 4.13.13
+• apply area-catalog label to PRs touching catalog entries
+• bump actions/upload-artifact from 7.0.1 to 7.0.2
+• bump actions/download-artifact from 8.0.1 to 8.0.2</description><pubDate>Fri, 30 Oct 2026 00:00:00 GMT</pubDate><category>context</category><category>model</category><category>devx</category><category>agent</category><category>hil</category><category>interventions</category><category>structured-output</category><category>async</category><category>tool</category><category>multiagent</category><category>server</category><category>persistence</category><category>language</category></item><item><title>SDK TypeScript v1.22.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.22.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.22.0/</guid><description>• redraw docs diagrams as theme-aware SVGs
+• return portable filename from TS FileStorage.store
+• keep removal markers and summaries out of message 0
+• add context window limits for GPT-6 Sol, Luna and 6.1 Sol (py + ts)
+• port baggage propagation to TypeScript</description><pubDate>Wed, 21 Oct 2026 00:00:00 GMT</pubDate><category>persistence</category><category>context</category><category>model</category><category>otel</category><category>language</category><category>devx</category><category>hooks</category><category>hil</category><category>agent</category><category>server</category><category>multiagent</category><category>tool</category><category>interventions</category></item><item><title>SDK TypeScript v1.21.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.21.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.21.0/</guid><description>• decision model primitive (TS-first rework of 0020)
+• reject non-finite web fetch size limits
+• add context window limit for Haiku 5.5 (py + ts)
+• port vended subagent tool to TypeScript
+• bump source-map-js from 1.2.1 to 1.2.2</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>tool</category><category>context</category><category>model</category><category>multiagent</category><category>language</category><category>agent</category><category>mcp</category><category>sessions</category><category>devx</category><category>persistence</category><category>structured-output</category></item><item><title>SDK TypeScript v1.20.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.20.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.20.0/</guid><description>• add Agent.shutdown() for scope-based cleanup
+• swap to @modelcontextprotocol/client 2.0
+• simplify and clarify CLI UX; fix bugs
+• include cache tokens in totalTokens
+• surface prompt-cache write tokens on TS OpenAI and Bedrock paths</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>devx</category><category>agent</category><category>mcp</category><category>context</category><category>model</category><category>hil</category><category>language</category><category>tool</category><category>a2a</category><category>otel</category><category>multiagent</category><category>sessions</category><category>config</category></item><item><title>SDK TypeScript v1.19.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.19.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.19.0/</guid><description>• non-clobbering seam for Anthropic-direct server-side tools (web search)
+• deliver background results through the registered management tool
+• reject unrecognized limits keys instead of silently applying no cap
+• interrupt retry backoff on cancellation
+• Rename file number appropriately for design doc 0018-shared-agent-model-types.md</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>devx</category><category>model</category><category>async</category><category>tool</category><category>agent</category><category>hil</category><category>interventions</category><category>context</category><category>server</category></item><item><title>SDK TypeScript v1.18.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.18.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.18.0/</guid><description>• emit tool results before user text to preserve tool_use/tool_result adjacency
+• fix various context manager parity items
+• include exit_code in shell tool result
+• route Bedrock Mantle openai.gpt-6-* to /openai/v1
+• automatically use openAI prompt-cache keys from session id</description><pubDate>Tue, 15 Sep 2026 00:00:00 GMT</pubDate><category>model</category><category>context</category><category>tool</category><category>server</category><category>sessions</category><category>language</category><category>persistence</category></item><item><title>SDK TypeScript v1.17.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.17.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.17.0/</guid><description>• porting classifier routing strategy from python
+• add L1 stash for durable storage of offloaded content
+• include cached tokens in input_tokens
+• design: propose shared agent and model types
+• reject backslashes in storage keys</description><pubDate>Tue, 08 Sep 2026 00:00:00 GMT</pubDate><category>model</category><category>language</category><category>context</category><category>persistence</category><category>devx</category><category>agent</category><category>otel</category><category>sessions</category><category>mcp</category></item><item><title>SDK TypeScript v1.16.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.16.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.16.0/</guid><description>• add internal BackgroundTaskManager interface + InProcessTaskManager impl
+• stop str_replace and insert from rewriting untouched bytes
+• add QmdSearchStrategy with BM25 full-text search
+• align 0016 with shipped ClassifierStrategy
+• add backgroundTasks to Agent</description><pubDate>Mon, 31 Aug 2026 00:00:00 GMT</pubDate><category>async</category><category>multiagent</category><category>tool</category><category>persistence</category><category>agent</category><category>otel</category></item><item><title>SDK TypeScript v1.15.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.15.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.15.0/</guid><description>• bump dorny/paths-filter from 3.0.2 to 4.0.3
+• count Gemini tool-use tokens as input and thinking tokens as output
+• bump the production-minor group across 1 directory with 2 updates
+• export key-aware extractor and make it model-configurable
+• redact blocked content when guardrail trace is disabled</description><pubDate>Thu, 27 Aug 2026 00:00:00 GMT</pubDate><category>model</category><category>language</category><category>interventions</category><category>bidirectional-streaming</category><category>otel</category><category>async</category><category>devx</category><category>sessions</category><category>multiagent</category><category>hooks</category><category>context</category></item><item><title>SDK TypeScript v1.14.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.14.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.14.0/</guid><description>• enable prompt caching via cache_config and cache_tools
+• surface tool annotations in ToolSpec
+• throw on undeliverable document blocks instead of silently dropping them
+• deliver url-source images instead of silently dropping them
+• require both decorator and log when deprecating a tool</description><pubDate>Fri, 21 Aug 2026 00:00:00 GMT</pubDate><category>model</category><category>mcp</category><category>tool</category><category>devx</category><category>persistence</category><category>hooks</category><category>agent</category><category>language</category><category>context</category></item><item><title>SDK TypeScript v1.13.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.13.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.13.0/</guid><description>• support appending to notebooks
+• bump dorny/paths-filter from 4.0.2 to 4.0.3
+• honor a cache point placed in the last user message
+• retry inconclusive Mantle routing probes
+• keep the pre-rename name on the deprecated bash aliases</description><pubDate>Wed, 12 Aug 2026 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>devx</category><category>context</category><category>agent</category></item><item><title>SDK TypeScript v1.12.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.12.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.12.0/</guid><description>• update design doc template to uncover key information early
+• mark agentic context management mode as experimental
+• bump postcss from 8.5.15 to 8.5.25
+• exclude bootstrap tools from MCP audit
+• remove reference to agent builder after archival</description><pubDate>Fri, 07 Aug 2026 00:00:00 GMT</pubDate><category>context</category><category>persistence</category><category>tool</category><category>server</category><category>hil</category><category>interventions</category><category>mcp</category><category>model</category><category>otel</category><category>multiagent</category><category>agent</category><category>sessions</category><category>devx</category></item><item><title>SDK TypeScript v1.11.2</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.11.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.11.2/</guid><description>• add agent-as-tool delegation
+• add context manager class design doc
+• update context offloader comments to deprecate legacy storage</description><pubDate>Mon, 27 Jul 2026 00:00:00 GMT</pubDate><category>multiagent</category><category>agent</category><category>context</category><category>persistence</category></item><item><title>SDK TypeScript v1.11.1</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.11.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.11.1/</guid><description>• persist message strategy after invocation
+• move stop tool to experimental
+• bump hono from 4.12.25 to 4.12.32
+• add model routing design doc (0016)
+• run the sync backstop every 2 hours</description><pubDate>Fri, 24 Jul 2026 00:00:00 GMT</pubDate><category>persistence</category><category>sessions</category><category>devx</category><category>tool</category><category>model</category><category>mcp</category><category>hil</category></item><item><title>SDK TypeScript v1.11.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.11.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.11.0/</guid><description>• merge strands-agents/mcp-server into monorepo
+• make the release pip-audit step actually run
+• extract shared registerNodeDefaults() to prevent src/test drift
+• detect tool use from streamed content when finish_reason is non-tool
+• replace duplicated examples guide with reference pointer</description><pubDate>Fri, 24 Jul 2026 00:00:00 GMT</pubDate><category>mcp</category><category>devx</category><category>model</category><category>language</category><category>tool</category><category>bidirectional-streaming</category><category>persistence</category><category>agent</category></item><item><title>SDK TypeScript v1.10.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.10.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.10.0/</guid><description>• sync bot fork with upstream before opening PRs
+• trigger changelog sync directly from the release workflows
+• add unified storage interface
+• added gen_ai_span_attributes_only var to skip event attributes
+• place cache point before non-PDF document blocks</description><pubDate>Fri, 17 Jul 2026 00:00:00 GMT</pubDate><category>hooks</category><category>persistence</category><category>otel</category><category>model</category><category>context</category><category>async</category><category>multiagent</category></item><item><title>SDK TypeScript v1.9.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.9.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.9.0/</guid><description>• expose metrics getter on LocalAgent
+• add changelog generator and sync workflow
+• fixed typescript release-workflow not running integ tests
+• map labels to native issue type and language field
+• harden npm lifecycle scripts for best practices</description><pubDate>Fri, 10 Jul 2026 00:00:00 GMT</pubDate><category>devx</category><category>agent</category><category>sessions</category><category>language</category><category>persistence</category></item><item><title>SDK TypeScript v1.8.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.8.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.8.0/</guid><description>• result handling, model-state isolation, and system-prompt fidelity
+• add local memory store
+• add Strandslator design doc
+• improve agent guidance
+• change-based selective integration testing</description><pubDate>Wed, 08 Jul 2026 00:00:00 GMT</pubDate><category>hooks</category><category>model</category><category>persistence</category><category>language</category><category>tool</category><category>mcp</category><category>config</category><category>async</category><category>multiagent</category><category>context</category></item><item><title>SDK TypeScript v1.7.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.7.0/</guid><description>• add memory manager docs
+• require 2 maintainer reviews on bot/agent PRs
+• add pre-push skill mirroring the CI merge gate locally
+• raise timeout for sandbox isolation test
+• add SSH sandbox integration tests for Py and TS</description><pubDate>Thu, 25 Jun 2026 00:00:00 GMT</pubDate><category>devx</category><category>server</category><category>otel</category><category>model</category><category>interventions</category><category>tool</category><category>agent</category><category>multiagent</category></item><item><title>SDK TypeScript v1.6.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.6.0/</guid><description>• add turn-based eviction to InMemoryStorage
+• memory injection
+• copy middleware context inputs to prevent accidental mutation
+• add message pinning section to conversation management page
+• design: add context management presets design doc</description><pubDate>Tue, 16 Jun 2026 00:00:00 GMT</pubDate><category>context</category><category>agent</category><category>hooks</category><category>devx</category><category>documentation</category><category>model</category><category>interventions</category><category>tool</category><category>persistence</category><category>server</category></item><item><title>SDK TypeScript v1.5.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.5.0/</guid><description>• sync strands-agents/docs and strands-agents/sdk-typescript into monorepo
+• commit LICENSE and NOTICE directly into package directories
+• resolve dependabot alerts and bump CI actions
+• add python wasm release workflow
+• workflow_dispatch step for python wasm release</description><pubDate>Fri, 12 Jun 2026 00:00:00 GMT</pubDate><category>memory</category><category>server</category><category>tool</category><category>documentation</category><category>model</category><category>context</category><category>persistence</category><category>devx</category><category>agent</category><category>a2a</category><category>sessions</category><category>hooks</category></item><item><title>SDK TypeScript v1.4.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.4.0/</guid><description>First TypeScript release cut from the unified harness-sdk monorepo. The
+itemized change list was omitted during the repository merge — see the
+[release on GitHub](https://github.com/strands-agents/harness-sdk/releases/tag/typescript/v1.4.0)
+for the full compare. Earlier TypeScript history continues below from the
+original sdk-typescript repository.
+</description><pubDate>Mon, 01 Jun 2026 00:00:00 GMT</pubDate></item><item><title>SDK TypeScript v1.3.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.3.0/</guid><description>• add interventions primitive
+• add search results tool
+• added bedrock-mantle support
+• add confirm action with built-in approve/deny semantics
+• defer tool announcement until after hooks resolve</description><pubDate>Thu, 21 May 2026 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>interventions</category></item><item><title>SDK TypeScript v1.2.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.2.0/</guid><description>• refine sliding window coversation manager logic
+• add npm-pack test to ci-cd
+• cache AccessDenied error for count tokens
+• npm security audit fix
+• serialized interrupts and structuredOutput as JSON and citationsBlock</description><pubDate>Thu, 14 May 2026 00:00:00 GMT</pubDate><category>mcp</category><category>agent</category><category>context</category><category>tool</category><category>model</category><category>multiagent</category></item><item><title>SDK TypeScript v1.1.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.1.0/</guid><description>• migrate LifecycleBridge from deleted HookProvider to Plugin
+• format entry.ts
+• add hook fields on Before/After Tool Call Event and AfterInvocationEvent
+• fix stale imports and ToolRegistry API in WASM bridge
+• add missing root script delegations</description><pubDate>Fri, 08 May 2026 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>agent</category><category>mcp</category><category>context</category><category>structured-output</category><category>hooks</category></item><item><title>SDK TypeScript v1.0.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0/</guid><description>• add prepack script so git installs build dist/
+• add version field to root package.json so downstream file: insta…
+• add mcp tool result multimodal support
+• add concise inline comments in the wit contract
+• update wasm content with guides</description><pubDate>Thu, 30 Apr 2026 00:00:00 GMT</pubDate><category>mcp</category><category>tool</category><category>model</category></item><item><title>SDK TypeScript v1.0.0-rc.5</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.5/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.5/</guid><description>• remove preview status from README
+• move TS package into strands-ts/ for monorepo structure
+• add strands-wasm, strands-py, strands-dev, and wit from wasm monorepo
+• update AGENTS.md and CONTRIBUTING.md for strands-ts workspace layout
+• update setuptools requirement from &gt;=68.0 to &gt;=82.0.1 in /strands-py</description><pubDate>Wed, 22 Apr 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>otel</category></item><item><title>SDK TypeScript v1.0.0-rc.4</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.4/</guid><description>• evaluate all incoming edge handlers in Graph._findReady
+• add swarm+session manager resume logic,unit tests, integration test
+• support custom ClientFactory in A2AAgent for authenticated requests
+• track agent.messages token size
+• added function replacer for notebook_tool replace</description><pubDate>Fri, 17 Apr 2026 00:00:00 GMT</pubDate><category>multiagent</category><category>a2a</category><category>context</category><category>tool</category><category>agent</category><category>otel</category></item><item><title>SDK TypeScript v1.0.0-rc.3</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.3/</guid><description>• add browser-based agent example
+• add multiagent snapshot
+• sync BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES with Python SDK
+• update browser-agent example for current SDK API
+• add AgentAsTool internal class</description><pubDate>Wed, 08 Apr 2026 00:00:00 GMT</pubDate></item><item><title>SDK TypeScript v1.0.0-rc.2</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.2/</guid><description>• make multiagent state implements stateSerializable
+• add VercelModel adapter for Language Model Specification v3 providers
+• rename VercelModelOptions.model to provider
+• add SummarizationConversationManager
+• mark LocalAgent interface as internal-only</description><pubDate>Tue, 31 Mar 2026 00:00:00 GMT</pubDate><category>multiagent</category></item><item><title>SDK TypeScript v1.0.0-rc.1</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.1/</guid><description>• remove top level telemetry export</description><pubDate>Thu, 26 Mar 2026 00:00:00 GMT</pubDate><category>otel</category></item><item><title>SDK TypeScript v1.0.0-rc.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.0/</guid><description>• gemini model should handle throttling correctly
+• prevent self-handoffs in Swarm
+• use logger instead of console log that bypass logging system
+• update default model to Claude Sonnet 4 (claude-sonnet-4-6)
+• remove vi.restoreAllMocks() breaking Anthropic mock in browser tests</description><pubDate>Thu, 26 Mar 2026 00:00:00 GMT</pubDate><category>model</category><category>multiagent</category><category>hooks</category><category>otel</category><category>agent</category><category>structured-output</category><category>tool</category><category>bidirectional-streaming</category></item><item><title>SDK TypeScript v0.7.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.7.0/</guid><description>• add guardLatestUserMessage guardrail option
+• implement Plugin system to replace HookProvider
+• delete package-lock.json
+• add concrete metric assertions and usage support to MockMessageModel
+• add multi-agent orchestration documentation and examples</description><pubDate>Thu, 19 Mar 2026 00:00:00 GMT</pubDate><category>model</category><category>multiagent</category><category>a2a</category><category>otel</category><category>tool</category><category>agent</category></item><item><title>SDK TypeScript v0.6.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.6.0/</guid><description>• add CitationsBlock for document citation support
+• remove circular import of barrel index.js in agent.ts
+• bump express-rate-limit from 8.2.1 to 8.3.0
+• add session manager implementation and related tests
+• remove color assertions from image/video integ tests</description><pubDate>Wed, 11 Mar 2026 00:00:00 GMT</pubDate><category>agent</category><category>sessions</category><category>mcp</category><category>multiagent</category><category>otel</category><category>tool</category><category>model</category></item><item><title>SDK TypeScript v0.5.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.5.0/</guid><description>• auto-approve strands command and review workflows
+• multiagents - components
+• rename event loop to agent loop
+• remove rollup pin
+• add rebased telemetry implementation</description><pubDate>Wed, 04 Mar 2026 00:00:00 GMT</pubDate><category>agent</category><category>otel</category><category>mcp</category><category>structured-output</category></item><item><title>SDK TypeScript v0.4.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.4.0/</guid><description>• add structured output support with Zod schema validation
+• sessionManager - Interface Design &amp; Storage Implementation
+• add serialization/deserialization support for Message &amp; ContentBlocks
+• implement low-level snapshot API
+• wrap raw data objects in event wrappers for agent stream</description><pubDate>Wed, 25 Feb 2026 00:00:00 GMT</pubDate><category>structured-output</category><category>agent</category><category>bidirectional-streaming</category><category>multiagent</category></item><item><title>SDK TypeScript v0.3.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.3.0/</guid><description>• auto run review workflow on maintainer PR
+• add conventional commit workflow in PR
+• bump qs from 6.14.1 to 6.14.2
+• add tool calling support
+• correct output reference for approval-env in integration test</description><pubDate>Thu, 19 Feb 2026 00:00:00 GMT</pubDate><category>model</category></item><item><title>SDK TypeScript v0.2.2</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.2.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.2.2/</guid><description>• run npm clean install
+• Support Anthropic as a model provider
+• add ModelThrottledError for rate limiting
+• add dependency management guidelines to AGENTS.md
+• add apiKey option to BedrockModel for bearer token authentication</description><pubDate>Wed, 11 Feb 2026 00:00:00 GMT</pubDate><category>model</category><category>hooks</category></item><item><title>SDK TypeScript v0.2.1</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.2.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.2.1/</guid><description>• add sqs arn from secret
+• Add always condition to finalize step, fix audit, and update bash test to use real path
+• Add sqs arn
+• add text only implementation of gemini model
+• add retry property to AfterToolCallEvent</description><pubDate>Thu, 05 Feb 2026 00:00:00 GMT</pubDate></item><item><title>SDK TypeScript v0.2.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.2.0/</guid><description>• Update to use shared auth check
+• Create v1 issue template for feature requests
+• Add condition to authorization-check job
+• Update issue template for v1 release
+• Rename issue template from &apos;v1&apos; to &apos;V1 Release&apos;</description><pubDate>Thu, 29 Jan 2026 00:00:00 GMT</pubDate><category>model</category><category>mcp</category></item><item><title>SDK TypeScript v0.1.6</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.6/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.6/</guid><description>• add support for task-augmented MCP tools
+• Test multiple node versions
+• bump the production-minor group with 3 updates
+• Add PR review agent - rebased
+• bump the production-minor group with 2 updates</description><pubDate>Wed, 21 Jan 2026 00:00:00 GMT</pubDate><category>mcp</category><category>agent</category></item><item><title>SDK TypeScript v0.1.5</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.5/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.5/</guid><description>• Fix audit issue
+• Fix audit errors + split out audit to a separate workflow
+• Update model to opus 4.5</description><pubDate>Tue, 13 Jan 2026 00:00:00 GMT</pubDate></item><item><title>SDK TypeScript v0.1.4</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.4/</guid><description>• Add release-notes SOP for generating release notes
+• bump the development-dependencies group across 1 directory with 4 updates
+• bump the production-minor group with 2 updates
+• bump actions/upload-artifact from 5 to 6
+• reset accumulatedReasoning state to prevent corrupting ReasoningBlock with accumulated content</description><pubDate>Fri, 02 Jan 2026 00:00:00 GMT</pubDate><category>model</category></item><item><title>SDK TypeScript v0.1.3</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.3/</guid><description>• missing export entry for vended_tools/bash
+• Allow OpenAI apiKey to accept function for dynamic key loading
+• Enable vitest test reports + upload artifacts
+• Update TypeScript configurations for tests &amp; source
+• Tweak agent runner to be more general-purpose</description><pubDate>Mon, 15 Dec 2025 00:00:00 GMT</pubDate><category>model</category><category>agent</category><category>mcp</category></item><item><title>SDK TypeScript v0.1.2</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.2/</guid><description>• Update repository url for TypeDoc
+• fix broken API reference link in README
+• Update exports to account for CJS</description><pubDate>Thu, 04 Dec 2025 00:00:00 GMT</pubDate></item><item><title>SDK TypeScript v0.1.1</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.1/</guid><description>• bump @aws-sdk/client-bedrock-runtime from 3.941.0 to 3.943.0
+• bump actions/upload-artifact from 4 to 5
+• bump the development-dependencies group with 10 updates
+• Update mcp version
+• Update MCP example in readme</description><pubDate>Wed, 03 Dec 2025 00:00:00 GMT</pubDate><category>model</category><category>mcp</category></item><item><title>SDK TypeScript v0.1.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.0/</guid><description>Release 0.1.0</description><pubDate>Wed, 03 Dec 2025 00:00:00 GMT</pubDate></item></channel></rss>

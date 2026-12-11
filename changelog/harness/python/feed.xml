@@ -1,0 +1,46 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Harness Python changelog</title><description>Harness Python releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Harness Python v0.7.0</title><link>https://strandsagents.com/changelog/harness/python-v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.7.0/</guid><description>• restore dated model SDK parity
+• support pydantic-monty 1.x to unblock py315 support
+• add the Rust SDK and harness documentation
+• test releases on Linux only
+• add amazon.ergo-1.0 model info and harness effort levels</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category><category>language</category></item><item><title>Harness Python v0.6.0</title><link>https://strandsagents.com/changelog/harness/python-v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.6.0/</guid><description>• use the SDK&apos;s vended subagent tool
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• resolve OpenAI dated snapshot ids to their model
+• drop the dated OpenAI id from the SDK parity tests, with a TODO
+• click to zoom docs images</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>tool</category><category>harness</category><category>model</category><category>context</category><category>async</category></item><item><title>Harness Python v0.5.0</title><link>https://strandsagents.com/changelog/harness/python-v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.5.0/</guid><description>• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures
+• give the sandbox shell probe 30 seconds
+• split the Windows test leg into two shards
+• vend the todos plugin in the SDK and deprecate the harness built-in</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate><category>cli</category><category>server</category><category>harness</category><category>context</category><category>catalog</category><category>model</category><category>tool</category></item><item><title>Harness Python v0.4.0</title><link>https://strandsagents.com/changelog/harness/python-v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.4.0/</guid><description>• add glama.json to claim the MCP server on Glama
+• snapshot upstream content at deploy
+• organize sample guides by user goal
+• pass the caching setting to OpenAI and Bedrock Mantle as an SDK cache config
+• report Platform and Shell for a PowerShell sandbox</description><pubDate>Thu, 12 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>harness</category><category>server</category><category>cli</category><category>context</category><category>memory</category></item><item><title>Harness Python v0.3.4</title><link>https://strandsagents.com/changelog/harness/python-v0.3.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.4/</guid><description>• load samples in documentation previews
+• render samples as documentation guides
+• add a product-aware docs footer and last-updated dates
+• link box discussions and the box repo from the issue chooser
+• bump astral-sh/setup-uv from 10.3.2 to 10.3.3</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Harness Python v0.3.3</title><link>https://strandsagents.com/changelog/harness/python-v0.3.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.3/</guid><description>• run harness tests against the local SDK on SDK changes
+• enforce TypeScript formatting
+• report the real working directory on Windows
+• make Gemini effort levels per model; Argon and 3.8 Flash reject minimal (py + ts + cli)
+• grant the integ role the new smoke-test Bedrock models</description><pubDate>Thu, 29 Oct 2026 00:00:00 GMT</pubDate><category>server</category><category>model</category><category>otel</category></item><item><title>Harness Python v0.3.2</title><link>https://strandsagents.com/changelog/harness/python-v0.3.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.2/</guid><description>• make the file tools work on Windows and run Windows CI for harness-ts, harness-py and strands-cli
+• enable Bedrock Mantle web search for GPT-6.1 Sol
+• add harness, CLI, and box release streams
+• backfill harness, CLI, and box releases
+• add 0021 cache-friendly tool management</description><pubDate>Thu, 22 Oct 2026 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>context</category><category>server</category></item><item><title>Harness Python v0.3.1</title><link>https://strandsagents.com/changelog/harness/python-v0.3.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.1/</guid><description>• redraw docs diagrams as theme-aware SVGs
+• send adaptive thinking to Claude Haiku 5.5
+• surface the child&apos;s stop reason instead of masking blocked runs as success</description><pubDate>Thu, 15 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>multiagent</category><category>interventions</category></item><item><title>Harness Python v0.3.0</title><link>https://strandsagents.com/changelog/harness/python-v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.0/</guid><description>• decision model primitive (TS-first rework of 0020)
+• map Bedrock families to small web_fetch summarizers; enable Nova 2 thinking
+• support Anthropic native web search in TypeScript
+• bump codecov/codecov-action from 7.0.0 to 7.1.1
+• package Strands for Claude, Codex, and Cursor</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>devx</category></item><item><title>Harness Python v0.2.0</title><link>https://strandsagents.com/changelog/harness/python-v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.2.0/</guid><description>• add Agent.shutdown() for scope-based cleanup
+• add versioning policy for Strands harness and the CLI
+• add Python lint/format gate to pre-commit hook
+• reject caching values other than &apos;auto&apos;, a bool, or None
+• update default model</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>devx</category><category>agent</category><category>model</category><category>otel</category><category>server</category><category>tool</category><category>persistence</category><category>sessions</category></item><item><title>Harness Python v0.1.2</title><link>https://strandsagents.com/changelog/harness/python-v0.1.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.1.2/</guid><description>• default effort back to &apos;auto&apos; so no-reasoning models resolve
+• let an explicit web_search: &apos;exa&apos; win over native search
+• use Strands wordmarks in package READMEs</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>model</category><category>tool</category></item><item><title>Harness Python v0.1.1</title><link>https://strandsagents.com/changelog/harness/python-v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.1.1/</guid><description>• add @strands-agents/harness (harness-ts) npm release pipeline
+• opus 5 and high thinking by default</description><pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate><category>model</category></item><item><title>Harness Python v0.1.0</title><link>https://strandsagents.com/changelog/harness/python-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.1.0/</guid><description>First release of Strands harness for Python, published to PyPI as
+`strands-harness`: a fully assembled agent harness built on the Strands
+Harness SDK, with benchmarked defaults. See the
+[Strands harness docs](https://strandsagents.com/docs/user-guide/harness/).
+</description><pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate></item></channel></rss>

@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"enum":["ProactiveCompression"],"struct":["ConversationManagerReduceOptions","NullConversationManager","SlidingWindowConversationManager","SlidingWindowConversationManagerConfig","SummarizingConversationManager","SummarizingConversationManagerConfig"],"trait":["ConversationManager"]};

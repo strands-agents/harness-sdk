@@ -1,0 +1,172 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Source of the Rust file `strands-rs/strands/src/agent/tool_caller.rs`."><title>tool_caller.rs - source</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../../" data-static-root-path="../../../static.files/" data-current-crate="strands" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0 (0ef1bc386 2026-11-09)" data-channel="1.100.0" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../../static.files/storage-41dd4d93.js"></script><script defer src="../../../static.files/src-script-813739b1.js"></script><script defer src="../../../src-files.js"></script><script defer src="../../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../../static.files/favicon-044be391.svg"></head><body class="rustdoc src"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><nav class="sidebar"><div class="src-sidebar-title"><h2>Files</h2></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><h1><div class="sub-heading">strands/agent/</div>tool_caller.rs</h1><rustdoc-toolbar></rustdoc-toolbar></div><div class="example-wrap digits-3"><pre class="rust"><code><a href=#1 id=1 data-nosnippet>1</a><span class="doccomment">//! Direct tool calls: `agent.tool("name").invoke(input)`.
+<a href=#2 id=2 data-nosnippet>2</a>
+<a href=#3 id=3 data-nosnippet>3</a></span><span class="kw">use </span>std::collections::VecDeque;
+<a href=#4 id=4 data-nosnippet>4</a><span class="kw">use </span>std::sync::Arc;
+<a href=#5 id=5 data-nosnippet>5</a>
+<a href=#6 id=6 data-nosnippet>6</a><span class="kw">use </span>futures::StreamExt;
+<a href=#7 id=7 data-nosnippet>7</a>
+<a href=#8 id=8 data-nosnippet>8</a><span class="kw">use </span><span class="kw">super</span>::agent::{Agent, PendingCleanup};
+<a href=#9 id=9 data-nosnippet>9</a><span class="kw">use </span><span class="kw">super</span>::invocation_state::InvocationState;
+<a href=#10 id=10 data-nosnippet>10</a><span class="kw">use </span><span class="kw">super</span>::tool_pipeline::ToolCallPipeline;
+<a href=#11 id=11 data-nosnippet>11</a><span class="kw">use </span><span class="kw">crate</span>::error::Result;
+<a href=#12 id=12 data-nosnippet>12</a><span class="kw">use </span><span class="kw">crate</span>::interrupt::Interrupt;
+<a href=#13 id=13 data-nosnippet>13</a><span class="kw">use </span><span class="kw">crate</span>::models::BoxStream;
+<a href=#14 id=14 data-nosnippet>14</a><span class="kw">use </span><span class="kw">crate</span>::tools::{ToolContext, ToolOutcome, ToolStreamItem, create_error_result};
+<a href=#15 id=15 data-nosnippet>15</a><span class="kw">use </span><span class="kw">crate</span>::types::{ContentBlock, JsonValue, Message, Role, ToolResultBlock, ToolUse, ToolUseBlock};
+<a href=#16 id=16 data-nosnippet>16</a>
+<a href=#17 id=17 data-nosnippet>17</a><span class="doccomment">/// Options for a direct tool call (`DirectToolCallOptions`).
+<a href=#18 id=18 data-nosnippet>18</a></span><span class="attr">#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, bon::Builder)]
+<a href=#19 id=19 data-nosnippet>19</a></span><span class="kw">pub struct </span>DirectToolCallOptions {
+<a href=#20 id=20 data-nosnippet>20</a>    <span class="doccomment">/// Record the call and its result in the agent's history. Defaults to `true`.
+<a href=#21 id=21 data-nosnippet>21</a>    </span><span class="kw">pub </span>record_direct_tool_call: <span class="prelude-ty">Option</span>&lt;bool&gt;,
+<a href=#22 id=22 data-nosnippet>22</a>}
+<a href=#23 id=23 data-nosnippet>23</a>
+<a href=#24 id=24 data-nosnippet>24</a><span class="doccomment">/// A registered tool, called directly rather than by the model (`ToolHandle`).
+<a href=#25 id=25 data-nosnippet>25</a>///
+<a href=#26 id=26 data-nosnippet>26</a>/// The name resolves like the model's tool names: an exact match, then `_` for `-`, then
+<a href=#27 id=27 data-nosnippet>27</a>/// case-insensitively. A recorded call appends the tool use, its result and
+<a href=#28 id=28 data-nosnippet>28</a>/// `agent.tool.&lt;name&gt; was called.` to history and fires `MessageAddedEvent` for each. Direct
+<a href=#29 id=29 data-nosnippet>29</a>/// calls run the tool alone: no tool hooks fire, and an interrupt becomes an error result.
+<a href=#30 id=30 data-nosnippet>30</a>///
+<a href=#31 id=31 data-nosnippet>31</a>/// ```
+<a href=#32 id=32 data-nosnippet>32</a>/// use serde_json::json;
+<a href=#33 id=33 data-nosnippet>33</a>/// use strands::Agent;
+<a href=#34 id=34 data-nosnippet>34</a>/// use strands::testing::MockModel;
+<a href=#35 id=35 data-nosnippet>35</a>/// use strands::tools::FunctionTool;
+<a href=#36 id=36 data-nosnippet>36</a>///
+<a href=#37 id=37 data-nosnippet>37</a>/// # tokio::runtime::Builder::new_current_thread().build().unwrap().block_on(async {
+<a href=#38 id=38 data-nosnippet>38</a>/// let add = FunctionTool::builder("add", "Adds two numbers").callback(|input, _ctx| async move {
+<a href=#39 id=39 data-nosnippet>39</a>///     Ok(json!(input["a"].as_i64().unwrap_or(0) + input["b"].as_i64().unwrap_or(0)))
+<a href=#40 id=40 data-nosnippet>40</a>/// });
+<a href=#41 id=41 data-nosnippet>41</a>/// let mut agent = Agent::builder().model(MockModel::new()).tools([add]).printer(false).build()?;
+<a href=#42 id=42 data-nosnippet>42</a>/// let result = agent.tool("add").invoke(json!({"a": 5, "b": 3})).await?;
+<a href=#43 id=43 data-nosnippet>43</a>/// assert_eq!(serde_json::to_value(&amp;result.content)?, json!([{"text": "8"}]));
+<a href=#44 id=44 data-nosnippet>44</a>/// assert_eq!(agent.messages().len(), 3);
+<a href=#45 id=45 data-nosnippet>45</a>/// # Ok::&lt;(), strands::Error&gt;(())
+<a href=#46 id=46 data-nosnippet>46</a>/// # }).unwrap();
+<a href=#47 id=47 data-nosnippet>47</a>/// ```
+<a href=#48 id=48 data-nosnippet>48</a></span><span class="attr">#[derive(Debug)]
+<a href=#49 id=49 data-nosnippet>49</a></span><span class="kw">pub struct </span>ToolHandle&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#50 id=50 data-nosnippet>50</a>    agent: <span class="kw-2">&amp;</span><span class="lifetime">'a </span><span class="kw-2">mut </span>Agent,
+<a href=#51 id=51 data-nosnippet>51</a>    name: String,
+<a href=#52 id=52 data-nosnippet>52</a>}
+<a href=#53 id=53 data-nosnippet>53</a>
+<a href=#54 id=54 data-nosnippet>54</a><span class="kw">impl </span>Agent {
+<a href=#55 id=55 data-nosnippet>55</a>    <span class="doccomment">/// A handle that calls the named tool directly (`agent.tool.&lt;name&gt;`).
+<a href=#56 id=56 data-nosnippet>56</a>    </span><span class="kw">pub fn </span>tool(<span class="kw-2">&amp;mut </span><span class="self">self</span>, name: <span class="kw">impl </span>Into&lt;String&gt;) -&gt; ToolHandle&lt;<span class="lifetime">'_</span>&gt; {
+<a href=#57 id=57 data-nosnippet>57</a>        ToolHandle {
+<a href=#58 id=58 data-nosnippet>58</a>            agent: <span class="self">self</span>,
+<a href=#59 id=59 data-nosnippet>59</a>            name: name.into(),
+<a href=#60 id=60 data-nosnippet>60</a>        }
+<a href=#61 id=61 data-nosnippet>61</a>    }
+<a href=#62 id=62 data-nosnippet>62</a>}
+<a href=#63 id=63 data-nosnippet>63</a>
+<a href=#64 id=64 data-nosnippet>64</a><span class="kw">impl</span>&lt;<span class="lifetime">'a</span>&gt; ToolHandle&lt;<span class="lifetime">'a</span>&gt; {
+<a href=#65 id=65 data-nosnippet>65</a>    <span class="doccomment">/// Calls the tool and returns its result (`invoke`).
+<a href=#66 id=66 data-nosnippet>66</a>    ///
+<a href=#67 id=67 data-nosnippet>67</a>    /// # Errors
+<a href=#68 id=68 data-nosnippet>68</a>    ///
+<a href=#69 id=69 data-nosnippet>69</a>    /// [`ToolNotFoundError`](crate::ToolNotFoundError) when no tool matches the name.
+<a href=#70 id=70 data-nosnippet>70</a>    </span><span class="kw">pub async fn </span>invoke(<span class="self">self</span>, input: JsonValue) -&gt; <span class="prelude-ty">Result</span>&lt;ToolResultBlock&gt; {
+<a href=#71 id=71 data-nosnippet>71</a>        <span class="self">self</span>.invoke_with(input, DirectToolCallOptions::default()).<span class="kw">await
+<a href=#72 id=72 data-nosnippet>72</a>    </span>}
+<a href=#73 id=73 data-nosnippet>73</a>
+<a href=#74 id=74 data-nosnippet>74</a>    <span class="doccomment">/// Calls the tool with options.
+<a href=#75 id=75 data-nosnippet>75</a>    ///
+<a href=#76 id=76 data-nosnippet>76</a>    /// # Errors
+<a href=#77 id=77 data-nosnippet>77</a>    ///
+<a href=#78 id=78 data-nosnippet>78</a>    /// The same as [`invoke`](Self::invoke).
+<a href=#79 id=79 data-nosnippet>79</a>    </span><span class="kw">pub async fn </span>invoke_with(<span class="self">self</span>, input: JsonValue, options: DirectToolCallOptions) -&gt; <span class="prelude-ty">Result</span>&lt;ToolResultBlock&gt; {
+<a href=#80 id=80 data-nosnippet>80</a>        <span class="kw">let </span><span class="kw-2">mut </span>stream = <span class="self">self</span>.stream_with(input, options);
+<a href=#81 id=81 data-nosnippet>81</a>        <span class="kw">let </span><span class="kw-2">mut </span>result = <span class="prelude-val">None</span>;
+<a href=#82 id=82 data-nosnippet>82</a>        <span class="kw">while let </span><span class="prelude-val">Some</span>(item) = stream.next().<span class="kw">await </span>{
+<a href=#83 id=83 data-nosnippet>83</a>            <span class="kw">if let </span>ToolStreamItem::Outcome(ToolOutcome::Result(block)) = item<span class="question-mark">? </span>{
+<a href=#84 id=84 data-nosnippet>84</a>                result = <span class="prelude-val">Some</span>(block);
+<a href=#85 id=85 data-nosnippet>85</a>            }
+<a href=#86 id=86 data-nosnippet>86</a>        }
+<a href=#87 id=87 data-nosnippet>87</a>        result.ok_or_else(|| <span class="kw">crate</span>::Error::other(<span class="string">"direct tool call ended without a result"</span>))
+<a href=#88 id=88 data-nosnippet>88</a>    }
+<a href=#89 id=89 data-nosnippet>89</a>
+<a href=#90 id=90 data-nosnippet>90</a>    <span class="doccomment">/// Streams the tool's progress events, ending with its result (`stream`).
+<a href=#91 id=91 data-nosnippet>91</a>    </span><span class="kw">pub fn </span>stream(<span class="self">self</span>, input: JsonValue) -&gt; BoxStream&lt;<span class="lifetime">'a</span>, <span class="prelude-ty">Result</span>&lt;ToolStreamItem&gt;&gt; {
+<a href=#92 id=92 data-nosnippet>92</a>        <span class="self">self</span>.stream_with(input, DirectToolCallOptions::default())
+<a href=#93 id=93 data-nosnippet>93</a>    }
+<a href=#94 id=94 data-nosnippet>94</a>
+<a href=#95 id=95 data-nosnippet>95</a>    <span class="doccomment">/// Streams the tool with options.
+<a href=#96 id=96 data-nosnippet>96</a>    </span><span class="kw">pub fn </span>stream_with(
+<a href=#97 id=97 data-nosnippet>97</a>        <span class="self">self</span>,
+<a href=#98 id=98 data-nosnippet>98</a>        input: JsonValue,
+<a href=#99 id=99 data-nosnippet>99</a>        options: DirectToolCallOptions,
+<a href=#100 id=100 data-nosnippet>100</a>    ) -&gt; BoxStream&lt;<span class="lifetime">'a</span>, <span class="prelude-ty">Result</span>&lt;ToolStreamItem&gt;&gt; {
+<a href=#101 id=101 data-nosnippet>101</a>        <span class="kw">let </span>ToolHandle { agent, name } = <span class="self">self</span>;
+<a href=#102 id=102 data-nosnippet>102</a>        Box::pin(<span class="macro">async_stream::try_stream!</span> {
+<a href=#103 id=103 data-nosnippet>103</a>            <span class="kw">let </span>tool = agent.local.tool_registry().resolve(<span class="kw-2">&amp;</span>name)<span class="question-mark">?</span>.clone();
+<a href=#104 id=104 data-nosnippet>104</a>            <span class="kw">let </span>tool_use_id = <span class="macro">format!</span>(<span class="string">"tooluse_{}"</span>, uuid::Uuid::new_v4());
+<a href=#105 id=105 data-nosnippet>105</a>            <span class="kw">let </span>tool_use = ToolUse::new(tool.name(), tool_use_id.clone(), input);
+<a href=#106 id=106 data-nosnippet>106</a>            <span class="kw">let </span>pipeline = ToolCallPipeline::new(
+<a href=#107 id=107 data-nosnippet>107</a>                agent.local.hooks().clone(),
+<a href=#108 id=108 data-nosnippet>108</a>                agent.local.middleware().clone(),
+<a href=#109 id=109 data-nosnippet>109</a>                InvocationState::new(),
+<a href=#110 id=110 data-nosnippet>110</a>                agent.local.meter().clone(),
+<a href=#111 id=111 data-nosnippet>111</a>                agent.local.tracer().clone(),
+<a href=#112 id=112 data-nosnippet>112</a>            );
+<a href=#113 id=113 data-nosnippet>113</a>            <span class="kw">let </span>view = agent.local.tool_agent().with_pipeline(Arc::new(pipeline));
+<a href=#114 id=114 data-nosnippet>114</a>            <span class="kw">let </span>context = ToolContext::new(tool_use.clone(), view, InvocationState::new())
+<a href=#115 id=115 data-nosnippet>115</a>                .with_interrupt(Arc::new(|params: <span class="kw-2">&amp;</span><span class="kw">crate</span>::types::InterruptParams| {
+<a href=#116 id=116 data-nosnippet>116</a>                    <span class="prelude-val">Err</span>(Interrupt::new(<span class="string">"direct"</span>, params.name.clone()).into())
+<a href=#117 id=117 data-nosnippet>117</a>                }));
+<a href=#118 id=118 data-nosnippet>118</a>            <span class="kw">let </span><span class="kw-2">mut </span>tool_stream = tool.stream(context);
+<a href=#119 id=119 data-nosnippet>119</a>            <span class="kw">let </span><span class="kw-2">mut </span>result = <span class="prelude-val">None</span>;
+<a href=#120 id=120 data-nosnippet>120</a>            <span class="kw">while let </span><span class="prelude-val">Some</span>(item) = tool_stream.next().<span class="kw">await </span>{
+<a href=#121 id=121 data-nosnippet>121</a>                <span class="kw">match </span>item {
+<a href=#122 id=122 data-nosnippet>122</a>                    ToolStreamItem::Event(event) =&gt; <span class="kw">yield </span>ToolStreamItem::Event(event),
+<a href=#123 id=123 data-nosnippet>123</a>                    ToolStreamItem::Outcome(ToolOutcome::Result(block)) =&gt; {
+<a href=#124 id=124 data-nosnippet>124</a>                        result = <span class="prelude-val">Some</span>(block);
+<a href=#125 id=125 data-nosnippet>125</a>                        <span class="kw">break</span>;
+<a href=#126 id=126 data-nosnippet>126</a>                    }
+<a href=#127 id=127 data-nosnippet>127</a>                    ToolStreamItem::Outcome(ToolOutcome::Interrupt(<span class="kw">_</span>)) =&gt; {
+<a href=#128 id=128 data-nosnippet>128</a>                        result = <span class="prelude-val">Some</span>(create_error_result(
+<a href=#129 id=129 data-nosnippet>129</a>                            <span class="string">"Interrupts are not supported in direct tool calls"</span>,
+<a href=#130 id=130 data-nosnippet>130</a>                            tool_use_id.clone(),
+<a href=#131 id=131 data-nosnippet>131</a>                        ));
+<a href=#132 id=132 data-nosnippet>132</a>                        <span class="kw">break</span>;
+<a href=#133 id=133 data-nosnippet>133</a>                    }
+<a href=#134 id=134 data-nosnippet>134</a>                }
+<a href=#135 id=135 data-nosnippet>135</a>            }
+<a href=#136 id=136 data-nosnippet>136</a>            <span class="kw">let </span>result = result.unwrap_or_else(|| <span class="kw">super</span>::tool_agent::no_result(<span class="kw-2">&amp;</span>tool_use));
+<a href=#137 id=137 data-nosnippet>137</a>            <span class="kw">if </span>options.record_direct_tool_call.unwrap_or(<span class="bool-val">true</span>) {
+<a href=#138 id=138 data-nosnippet>138</a>                agent.record_direct_tool_call(<span class="kw-2">&amp;</span>tool_use, <span class="kw-2">&amp;</span>result).<span class="kw">await</span><span class="question-mark">?</span>;
+<a href=#139 id=139 data-nosnippet>139</a>            }
+<a href=#140 id=140 data-nosnippet>140</a>            <span class="kw">yield </span>ToolStreamItem::Outcome(ToolOutcome::Result(result));
+<a href=#141 id=141 data-nosnippet>141</a>        })
+<a href=#142 id=142 data-nosnippet>142</a>    }
+<a href=#143 id=143 data-nosnippet>143</a>}
+<a href=#144 id=144 data-nosnippet>144</a>
+<a href=#145 id=145 data-nosnippet>145</a><span class="kw">impl </span>Agent {
+<a href=#146 id=146 data-nosnippet>146</a>    <span class="kw">async fn </span>record_direct_tool_call(<span class="kw-2">&amp;mut </span><span class="self">self</span>, tool_use: <span class="kw-2">&amp;</span>ToolUse, result: <span class="kw-2">&amp;</span>ToolResultBlock) -&gt; <span class="prelude-ty">Result</span>&lt;()&gt; {
+<a href=#147 id=147 data-nosnippet>147</a>        <span class="kw">let </span>block = ToolUseBlock::new(
+<a href=#148 id=148 data-nosnippet>148</a>            tool_use.name.clone(),
+<a href=#149 id=149 data-nosnippet>149</a>            tool_use.tool_use_id.clone(),
+<a href=#150 id=150 data-nosnippet>150</a>            tool_use.input.clone(),
+<a href=#151 id=151 data-nosnippet>151</a>        );
+<a href=#152 id=152 data-nosnippet>152</a>        <span class="kw">let </span>messages = VecDeque::from([
+<a href=#153 id=153 data-nosnippet>153</a>            Message::new(Role::Assistant, <span class="macro">vec!</span>[ContentBlock::ToolUse(block)]),
+<a href=#154 id=154 data-nosnippet>154</a>            Message::new(Role::User, <span class="macro">vec!</span>[ContentBlock::ToolResult(result.clone())]),
+<a href=#155 id=155 data-nosnippet>155</a>            Message::new(
+<a href=#156 id=156 data-nosnippet>156</a>                Role::Assistant,
+<a href=#157 id=157 data-nosnippet>157</a>                <span class="macro">vec!</span>[ContentBlock::text(<span class="macro">format!</span>(<span class="string">"agent.tool.{} was called."</span>, tool_use.name))],
+<a href=#158 id=158 data-nosnippet>158</a>            ),
+<a href=#159 id=159 data-nosnippet>159</a>        ]);
+<a href=#160 id=160 data-nosnippet>160</a>        <span class="self">self</span>.run_pending_cleanup().<span class="kw">await</span>;
+<a href=#161 id=161 data-nosnippet>161</a>        <span class="self">self</span>.local.messages_mut().extend(messages.iter().cloned());
+<a href=#162 id=162 data-nosnippet>162</a>        <span class="self">self</span>.pending_cleanup = <span class="prelude-val">Some</span>(PendingCleanup {
+<a href=#163 id=163 data-nosnippet>163</a>            messages,
+<a href=#164 id=164 data-nosnippet>164</a>            message_progress: Arc::default(),
+<a href=#165 id=165 data-nosnippet>165</a>            after_invocation: <span class="prelude-val">None</span>,
+<a href=#166 id=166 data-nosnippet>166</a>            invocation_state: InvocationState::new(),
+<a href=#167 id=167 data-nosnippet>167</a>            invocation_context: <span class="prelude-val">None</span>,
+<a href=#168 id=168 data-nosnippet>168</a>        });
+<a href=#169 id=169 data-nosnippet>169</a>        <span class="self">self</span>.drain_pending_cleanup().<span class="kw">await
+<a href=#170 id=170 data-nosnippet>170</a>    </span>}
+<a href=#171 id=171 data-nosnippet>171</a>}
+</code></pre></div></section></main></body></html>

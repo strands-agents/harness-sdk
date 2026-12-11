@@ -1,0 +1,75 @@
+<!DOCTYPE html><html lang="en"><head><meta charset="utf-8"><meta name="viewport" content="width=device-width, initial-scale=1.0"><meta name="generator" content="rustdoc"><meta name="description" content="Middleware: handlers that wrap the model call (`InvokeModelStage`) and each tool execution (`ExecuteToolStage`)."><title>strands::middleware - Rust</title><script>if(window.location.protocol!=="file:")document.head.insertAdjacentHTML("beforeend","SourceSerif4-Regular-6b053e98.ttf.woff2,FiraSans-Italic-81dc35de.woff2,FiraSans-Regular-0fe48ade.woff2,FiraSans-MediumItalic-ccf7e434.woff2,FiraSans-Medium-e1aa3f0a.woff2,SourceCodePro-Regular-8badfe75.ttf.woff2,SourceCodePro-Semibold-aa29a496.ttf.woff2".split(",").map(f=>`<link rel="preload" as="font" type="font/woff2"href="../../static.files/${f}">`).join(""))</script><link rel="stylesheet" href="../../static.files/normalize-9960930a.css"><link rel="stylesheet" href="../../static.files/rustdoc-203241e4.css"><meta name="rustdoc-vars" data-root-path="../../" data-static-root-path="../../static.files/" data-current-crate="strands" data-themes="" data-resource-suffix="" data-rustdoc-version="1.100.0 (0ef1bc386 2026-11-09)" data-channel="1.100.0" data-search-js="search-b167f383.js" data-stringdex-js="stringdex-b5109af9.js" data-settings-js="settings-170eb4bf.js" ><script src="../../static.files/storage-41dd4d93.js"></script><script defer src="../sidebar-items.js"></script><script defer src="../../static.files/main-1814ead3.js"></script><noscript><link rel="stylesheet" href="../../static.files/noscript-9f56287d.css"></noscript><link rel="alternate icon" type="image/png" href="../../static.files/favicon-32x32-eab170b8.png"><link rel="icon" type="image/svg+xml" href="../../static.files/favicon-044be391.svg"></head><body class="rustdoc mod"><a class="skip-main-content" href="#main-content">Skip to main content</a><!--[if lte IE 11]><div class="warning">This old browser is unsupported and will most likely display funky things.</div><![endif]--><rustdoc-topbar><h2><a href="#">Module middleware</a></h2></rustdoc-topbar><nav class="sidebar"><div class="sidebar-crate"><h2><a href="../../strands/index.html">strands</a><span class="version">0.0.0</span></h2></div><div class="sidebar-elems"><section id="rustdoc-toc"><h2 class="location"><a href="#">Module middleware</a></h2><h3><a href="#structs">Module Items</a></h3><ul class="block"><li><a href="#structs" title="Structs">Structs</a></li><li><a href="#enums" title="Enums">Enums</a></li><li><a href="#traits" title="Traits">Traits</a></li><li><a href="#types" title="Type Aliases">Type Aliases</a></li></ul></section><div id="rustdoc-modnav"><h2 class="in-crate"><a href="../index.html">In crate strands</a></h2></div></div></nav><div class="sidebar-resizer" title="Drag to resize sidebar"></div><main><div class="width-limiter"><section id="main-content" class="content" tabindex="-1"><div class="main-heading"><div class="rustdoc-breadcrumbs"><a href="../index.html">strands</a></div><h1>Module <span>middleware</span>&nbsp;<button id="copy-path" title="Copy item path to clipboard">Copy item path</button></h1><rustdoc-toolbar></rustdoc-toolbar><span class="sub-heading"><a class="src" href="../../src/strands/middleware/mod.rs.html#1-95">Source</a> </span></div><details class="toggle top-doc" open><summary class="hideme"><span>Expand description</span></summary><div class="docblock"><p>Middleware: handlers that wrap the model call
+(<a href="struct.InvokeModelStage.html" title="struct strands::middleware::InvokeModelStage"><code>InvokeModelStage</code></a>) and each tool execution (<a href="struct.ExecuteToolStage.html" title="struct strands::middleware::ExecuteToolStage"><code>ExecuteToolStage</code></a>).</p>
+<p>Register a handler with <a href="../agent/struct.Agent.html#method.add_middleware" title="method strands::agent::Agent::add_middleware"><code>Agent::add_middleware</code></a> (or
+<a href="../agent/struct.LocalAgent.html#method.add_middleware" title="method strands::agent::LocalAgent::add_middleware"><code>LocalAgent::add_middleware</code></a> from a plugin). Three
+phases exist:</p>
+<ul>
+<li><strong>Input</strong> handlers transform the context: <code>InvokeModelStage::input(|context| async move { .. })</code>.</li>
+<li><strong>Output</strong> handlers transform the result: <code>InvokeModelStage::output(|result| async move { .. })</code>.</li>
+<li><strong>Wrap</strong> handlers get the context and <code>next</code> and return the stage’s <a href="struct.StageStream.html" title="struct strands::middleware::StageStream"><code>StageStream</code></a>: events,
+then the outcome, the same shape as a tool’s stream. They may short-circuit, retry, filter
+or inject events.</li>
+</ul>
+<p>Handlers run Input, then Wrap, then Output, each phase in registration order, whatever order
+they were added in. Hooks fire outside the chain, so they see one call per stage even when a
+handler short-circuits or retries. Events a handler suppresses never reach hooks or the
+agent’s stream; events it injects do.</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>std::sync::Arc;
+<span class="kw">use </span>std::sync::atomic::{AtomicUsize, Ordering};
+<span class="kw">use </span>strands::Agent;
+<span class="kw">use </span>strands::middleware::{InvokeModelStage, StageStream};
+<span class="kw">use </span>strands::testing::MockModel;
+
+<span class="kw">let </span><span class="kw-2">mut </span>agent = Agent::builder().model(MockModel::new().with_turn(<span class="string">"Hello"</span>)).printer(<span class="bool-val">false</span>).build()<span class="question-mark">?</span>;
+<span class="kw">let </span>calls = Arc::new(AtomicUsize::new(<span class="number">0</span>));
+<span class="kw">let </span>counter = calls.clone();
+<span class="kw">let </span>cleanup = agent.add_middleware(InvokeModelStage::wrap(<span class="kw">move </span>|context, next| {
+    counter.fetch_add(<span class="number">1</span>, Ordering::Relaxed);
+    next.call(context)
+}));
+agent.invoke(<span class="string">"Hi"</span>).<span class="kw">await</span><span class="question-mark">?</span>;
+<span class="macro">assert_eq!</span>(calls.load(Ordering::Relaxed), <span class="number">1</span>);
+cleanup.remove();</code></pre></div>
+<p>A Wrap handler that does more than pass through builds its stream by hand; forward the events of
+<code>next</code> so hooks and the agent’s stream still see them (<a href="struct.StageStream.html#method.result" title="method strands::middleware::StageStream::result"><code>StageStream::result</code></a> and
+<a href="struct.StageStream.html#method.from_future" title="associated function strands::middleware::StageStream::from_future"><code>StageStream::from_future</code></a> drop them). <a href="struct.StageStream.html#method.from_stream_future" title="associated function strands::middleware::StageStream::from_stream_future"><code>StageStream::from_stream_future</code></a> covers async work
+before <code>next</code>; for anything else, <code>async_stream::stream!</code> (add <code>async-stream = "0.3"</code> to your
+dependencies) writes the stream as straight-line async code. A handler that retries a failed
+model call once:</p>
+
+<div class="example-wrap"><pre class="rust rust-example-rendered"><code><span class="kw">use </span>futures::StreamExt;
+<span class="kw">use </span>strands::Agent;
+<span class="kw">use </span>strands::middleware::{InvokeModelStage, StageItem, StageStream};
+<span class="kw">use </span>strands::testing::{MockModel, MockTurn};
+
+<span class="kw">let </span>model = MockModel::from_turns([MockTurn::error(|| strands::Error::other(<span class="string">"flaky"</span>)), MockTurn::text(<span class="string">"Hello"</span>)]);
+<span class="kw">let </span><span class="kw-2">mut </span>agent = Agent::builder().model(model).printer(<span class="bool-val">false</span>).build()<span class="question-mark">?</span>;
+agent.add_middleware(InvokeModelStage::wrap(|context, next| {
+    StageStream::new(<span class="macro">async_stream::stream!</span> {
+        <span class="kw">for </span>attempt <span class="kw">in </span><span class="number">1</span>..=<span class="number">2 </span>{
+            <span class="kw">let </span><span class="kw-2">mut </span>stream = next.call(context.clone());
+            <span class="kw">while let </span><span class="prelude-val">Some</span>(item) = stream.next().<span class="kw">await </span>{
+                <span class="kw">if </span>attempt == <span class="number">1 </span>&amp;&amp; <span class="macro">matches!</span>(item, StageItem::Done(<span class="prelude-val">Err</span>(<span class="kw">_</span>))) {
+                    <span class="kw">break</span>;
+                }
+                <span class="kw">let </span>done = <span class="macro">matches!</span>(item, StageItem::Done(<span class="kw">_</span>));
+                <span class="kw">yield </span>item;
+                <span class="kw">if </span>done {
+                    <span class="kw">return</span>;
+                }
+            }
+        }
+    })
+}));
+<span class="macro">assert_eq!</span>(agent.invoke(<span class="string">"Hi"</span>).<span class="kw">await</span><span class="question-mark">?</span>.to_string(), <span class="string">"Hello"</span>);</code></pre></div></div></details><h2 id="structs" class="section-header">Structs<a href="#structs" class="anchor">§</a></h2><dl class="item-table"><dt><a class="struct" href="struct.ExecuteToolContext.html" title="struct strands::middleware::ExecuteToolContext">Execute<wbr>Tool<wbr>Context</a></dt><dd>What tool-stage handlers receive (<code>ExecuteToolContext</code>). <code>tool_use</code> is a copy of the model’s
+request; <code>invocation_state</code> is shared.</dd><dt><a class="struct" href="struct.ExecuteToolResult.html" title="struct strands::middleware::ExecuteToolResult">Execute<wbr>Tool<wbr>Result</a></dt><dd>What the tool stage produces (<code>ExecuteToolResult</code>).</dd><dt><a class="struct" href="struct.ExecuteToolStage.html" title="struct strands::middleware::ExecuteToolStage">Execute<wbr>Tool<wbr>Stage</a></dt><dd>One tool execution (<code>ExecuteToolStage</code>): add telemetry, validate inputs, mock or cache results.</dd><dt><a class="struct" href="struct.InvokeModelContext.html" title="struct strands::middleware::InvokeModelContext">Invoke<wbr>Model<wbr>Context</a></dt><dd>What model-stage handlers receive (<code>InvokeModelContext</code>). Collections are copies of the
+agent’s; <code>invocation_state</code> is shared with hooks, tools and the result.</dd><dt><a class="struct" href="struct.InvokeModelResult.html" title="struct strands::middleware::InvokeModelResult">Invoke<wbr>Model<wbr>Result</a></dt><dd>What the model stage produces (<code>InvokeModelResult</code>).</dd><dt><a class="struct" href="struct.InvokeModelStage.html" title="struct strands::middleware::InvokeModelStage">Invoke<wbr>Model<wbr>Stage</a></dt><dd>The model call (<code>InvokeModelStage</code>): rate-limit, cache, route or transform model inputs.</dd><dt><a class="struct" href="struct.Middleware.html" title="struct strands::middleware::Middleware">Middleware</a></dt><dd>A middleware handler for the stage <code>S</code>, ready for
+<a href="../agent/struct.Agent.html#method.add_middleware" title="method strands::agent::Agent::add_middleware"><code>Agent::add_middleware</code></a>. Build one with the stage’s <code>input</code>,
+<code>output</code> or <code>wrap</code>, for example <a href="struct.InvokeModelStage.html#method.input" title="associated function strands::middleware::InvokeModelStage::input"><code>InvokeModelStage::input</code></a>.</dd><dt><a class="struct" href="struct.MiddlewareCleanup.html" title="struct strands::middleware::MiddlewareCleanup">Middleware<wbr>Cleanup</a></dt><dd>Removes a registered middleware handler; <a href="../agent/struct.Agent.html#method.add_middleware" title="method strands::agent::Agent::add_middleware"><code>Agent::add_middleware</code></a>
+returns it.</dd><dt><a class="struct" href="struct.MiddlewareInterruptResult.html" title="struct strands::middleware::MiddlewareInterruptResult">Middleware<wbr>Interrupt<wbr>Result</a></dt><dd>What a middleware interrupt returns on resume (<code>MiddlewareInterruptResult</code>); an object so it
+can grow without breaking callers.</dd><dt><a class="struct" href="struct.MiddlewareNext.html" title="struct strands::middleware::MiddlewareNext">Middleware<wbr>Next</a></dt><dd>The rest of the chain a Wrap handler calls (<code>MiddlewareNext</code>). Cheap to clone; call it more
+than once to retry.</dd><dt><a class="struct" href="struct.StageStream.html" title="struct strands::middleware::StageStream">Stage<wbr>Stream</a></dt><dd>The stream a Wrap handler and <code>next</code> return: events, then one <a href="enum.StageItem.html#variant.Done" title="variant strands::middleware::StageItem::Done"><code>StageItem::Done</code></a>. A stream that
+ends without one is a stage error.</dd></dl><h2 id="enums" class="section-header">Enums<a href="#enums" class="anchor">§</a></h2><dl class="item-table"><dt><a class="enum" href="enum.MiddlewareError.html" title="enum strands::middleware::MiddlewareError">Middleware<wbr>Error</a></dt><dd>Why a stage did not produce a result.</dd><dt><a class="enum" href="enum.MiddlewarePhase.html" title="enum strands::middleware::MiddlewarePhase">Middleware<wbr>Phase</a></dt><dd>The phase a handler runs in (<code>MiddlewarePhaseKind</code>). The chain composes Input outermost, then
+Output, then Wrap next to the stage, so handlers run Input, Wrap, Output.</dd><dt><a class="enum" href="enum.StageItem.html" title="enum strands::middleware::StageItem">Stage<wbr>Item</a></dt><dd>One item of a stage stream: an event, or the stage outcome that ends the stream.</dd></dl><h2 id="traits" class="section-header">Traits<a href="#traits" class="anchor">§</a></h2><dl class="item-table"><dt><a class="trait" href="trait.MiddlewareStage.html" title="trait strands::middleware::MiddlewareStage">Middleware<wbr>Stage</a></dt><dd>A middleware interception point (<code>MiddlewareStage</code>), sealed to the SDK’s stages:
+<a href="struct.InvokeModelStage.html" title="struct strands::middleware::InvokeModelStage"><code>InvokeModelStage</code></a> and <a href="struct.ExecuteToolStage.html" title="struct strands::middleware::ExecuteToolStage"><code>ExecuteToolStage</code></a>.</dd></dl><h2 id="types" class="section-header">Type Aliases<a href="#types" class="anchor">§</a></h2><dl class="item-table"><dt><a class="type" href="type.StageResult.html" title="type strands::middleware::StageResult">Stage<wbr>Result</a></dt><dd>The outcome of a stage.</dd></dl></section></div></main></body></html>

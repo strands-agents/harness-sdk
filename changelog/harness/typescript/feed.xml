@@ -1,0 +1,45 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Harness TypeScript changelog</title><description>Harness TypeScript releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Harness TypeScript v0.7.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.7.0/</guid><description>• restore dated model SDK parity
+• add the Rust SDK and harness documentation
+• test releases on Linux only
+• add amazon.ergo-1.0 model info and harness effort levels
+• cache builds and drop debug info in the Rust test job</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category><category>language</category></item><item><title>Harness TypeScript v0.6.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.6.0/</guid><description>• stop defaulting to Llama 3.2, which reached end of life on Bedrock
+• graduate out of experimental and rename stash to archive (TS)
+• use the SDK&apos;s vended subagent tool
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• resolve OpenAI dated snapshot ids to their model</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category><category>context</category><category>devx</category><category>tool</category><category>async</category></item><item><title>Harness TypeScript v0.5.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.5.0/</guid><description>• give real-shell tests room for a slow PowerShell start
+• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures
+• give the sandbox shell probe 30 seconds
+• split the Windows test leg into two shards</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>cli</category><category>server</category><category>context</category><category>catalog</category><category>model</category><category>tool</category></item><item><title>Harness TypeScript v0.4.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.4.0/</guid><description>• add glama.json to claim the MCP server on Glama
+• snapshot upstream content at deploy
+• organize sample guides by user goal
+• pass the caching setting to OpenAI and Bedrock Mantle as an SDK cache config
+• report Platform and Shell for a PowerShell sandbox</description><pubDate>Thu, 12 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>harness</category><category>server</category><category>context</category></item><item><title>Harness TypeScript v0.3.4</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.4/</guid><description>• load samples in documentation previews
+• render samples as documentation guides
+• add a product-aware docs footer and last-updated dates
+• link box discussions and the box repo from the issue chooser
+• bump astral-sh/setup-uv from 10.3.2 to 10.3.3</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Harness TypeScript v0.3.3</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.3/</guid><description>• default Bedrock maxTokens to the model info output limit (Python + TypeScript)
+• stop the legacy claude 3 max tokens test depending on an unreleased SDK</description><pubDate>Fri, 30 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category></item><item><title>Harness TypeScript v0.3.2</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.2/</guid><description>• bump re-actors/alls-green from 1.2.2 to 1.3.0
+• apply area-catalog label to PRs touching catalog entries
+• bump actions/upload-artifact from 7.0.1 to 7.0.2
+• bump actions/download-artifact from 8.0.1 to 8.0.2
+• bump astral-sh/setup-uv from 10.0.1 to 10.3.0</description><pubDate>Thu, 29 Oct 2026 00:00:00 GMT</pubDate><category>tool</category><category>server</category><category>model</category></item><item><title>Harness TypeScript v0.3.1</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.1/</guid><description>• redraw docs diagrams as theme-aware SVGs
+• send adaptive thinking to Claude Haiku 5.5
+• surface the child&apos;s stop reason instead of masking blocked runs as success
+• make the file tools work on Windows and run Windows CI for harness-ts, harness-py and strands-cli
+• enable Bedrock Mantle web search for GPT-6.1 Sol</description><pubDate>Wed, 21 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>multiagent</category><category>interventions</category><category>tool</category><category>context</category></item><item><title>Harness TypeScript v0.3.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.0/</guid><description>• decision model primitive (TS-first rework of 0020)
+• support Anthropic native web search in TypeScript
+• bump codecov/codecov-action from 7.0.0 to 7.1.1
+• package Strands for Claude, Codex, and Cursor</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>devx</category></item><item><title>Harness TypeScript v0.2.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.2.0/</guid><description>• add Agent.shutdown() for scope-based cleanup
+• add versioning policy for Strands harness and the CLI
+• add Human Overview sections to templates per AI usage reflection
+• remove context offloader plugin from harness in favor of context manager&apos;s stash
+• add Observability catalog type</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>devx</category><category>agent</category><category>otel</category><category>server</category><category>tool</category></item><item><title>Harness TypeScript v0.1.1</title><link>https://strandsagents.com/changelog/harness/typescript-v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.1.1/</guid><description>• align Node requirement and default model docs
+• default effort back to &apos;auto&apos; so no-reasoning models resolve
+• let an explicit web_search: &apos;exa&apos; win over native search
+• use Strands wordmarks in package READMEs
+• lift the @strands-agents/sdk &lt;1.18.0 cap</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>devx</category><category>model</category><category>tool</category></item><item><title>Harness TypeScript v0.1.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.1.0/</guid><description>First release of Strands harness for TypeScript, published to npm as
+`@strands-agents/harness`: a fully assembled agent harness built on the
+Strands Harness SDK, with benchmarked defaults. See the
+[Strands harness docs](https://strandsagents.com/docs/user-guide/harness/).
+</description><pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate></item></channel></rss>

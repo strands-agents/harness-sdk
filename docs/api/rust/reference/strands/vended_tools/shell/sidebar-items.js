@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["SANDBOX_SHELL_DESCRIPTION"],"fn":["make_shell"],"struct":["MakeShellOptions","MakeShellOptionsBuilder","ShellExecutionError","ShellOutput","ShellTimeoutError"]};

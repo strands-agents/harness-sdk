@@ -1,0 +1,1 @@
+import{n as e}from"./languages.BNqQOPAN.js";var t=`starlight-synced-tabs__jarkqt`,n=e.typescript;export{t as n,n as t};

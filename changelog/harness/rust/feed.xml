@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Harness Rust changelog</title><description>Harness Rust releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Harness Rust v0.1.0</title><link>https://strandsagents.com/changelog/harness/rust-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/rust-v0.1.0/</guid><description>First release of Strands harness for Rust, a developer preview published to
+crates.io as `strands-harness`: a fully assembled agent harness built on the
+Strands Harness SDK for Rust, with benchmarked defaults. See the
+[Strands harness docs](https://strandsagents.com/docs/user-guide/harness/).
+</description><pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item></channel></rss>

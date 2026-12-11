@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["WEB_SEARCH_DESCRIPTION"],"enum":["WebSearchSetting"],"fn":["anthropic_web_search_tool","bedrock_mantle_web_search_tool","make_agent_core_web_search","openai_web_search_tool","search_tool","web_search_tool"],"struct":["AgentCoreBackend","ExaBackend","MakeAgentCoreWebSearchOptions","SearchResult","WebSearchError"],"trait":["SearchBackend"]};

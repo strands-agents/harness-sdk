@@ -1,0 +1,1 @@
+window.SIDEBAR_ITEMS = {"constant":["MCP_ROUTER_DESCRIPTION"],"enum":["McpRouterCommand"],"fn":["make_mcp_router"],"struct":["MakeMcpRouterOptions","MakeMcpRouterOptionsBuilder","McpRouterInput","McpRouterToolError"]};

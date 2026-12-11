@@ -1,0 +1,882 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Changelog</title><description>Releases across Strands Agents products.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Box v0.4.1</title><link>https://strandsagents.com/changelog/box/v0.4.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.4.1/</guid><description>• report pull requests ready for human review
+• warn about a like pattern rooted above the operator home
+• pass two more settings and protect the 1Password SSH agent folder on Linux
+• clarify change types and design trade-offs in pull requests
+• let Chromium run in the Linux and macOS sandboxes</description><pubDate>Thu, 10 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Harness CLI v0.7.0</title><link>https://strandsagents.com/changelog/cli/v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.7.0/</guid><description>• add the Rust SDK and harness documentation
+• test releases on Linux only
+• cache builds and drop debug info in the Rust test job
+• adopt harness 0.7</description><pubDate>Fri, 04 Dec 2026 00:00:00 GMT</pubDate><category>language</category><category>harness</category><category>cli</category></item><item><title>Box v0.4.0</title><link>https://strandsagents.com/changelog/box/v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.4.0/</guid><description>• refresh credsd tokens in the background, back off on failure, and keep the failure kind
+• permit Linux identity queries
+• keep the WebSocket handshake rules in one module
+• add case-insensitive and negated tool grammar patterns
+• fix the broken main build after #435 moved like into patterns</description><pubDate>Fri, 04 Dec 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.69.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.69.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.69.0/</guid><description>• map structured_output 429s to ModelThrottledException
+• report max_tokens for a non-streamed tool call cut off by the token limit
+• move integration tests off gemini-2.5-flash (py + ts)
+• add the Rust SDK and harness documentation
+• test releases on Linux only</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>language</category><category>agent</category><category>context</category></item><item><title>SDK TypeScript v1.28.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.28.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.28.0/</guid><description>• retry a 503 UNAVAILABLE as throttling (typescript)
+• move integration tests off gemini-2.5-flash (py + ts)
+• add the Rust SDK and harness documentation
+• test releases on Linux only
+• preserve A2A audio MIME round trips</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>language</category><category>a2a</category></item><item><title>Harness Python v0.7.0</title><link>https://strandsagents.com/changelog/harness/python-v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.7.0/</guid><description>• restore dated model SDK parity
+• support pydantic-monty 1.x to unblock py315 support
+• add the Rust SDK and harness documentation
+• test releases on Linux only
+• add amazon.ergo-1.0 model info and harness effort levels</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category><category>language</category></item><item><title>Harness TypeScript v0.7.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.7.0/</guid><description>• restore dated model SDK parity
+• add the Rust SDK and harness documentation
+• test releases on Linux only
+• add amazon.ergo-1.0 model info and harness effort levels
+• cache builds and drop debug info in the Rust test job</description><pubDate>Thu, 03 Dec 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category><category>language</category></item><item><title>Shell v0.7.2</title><link>https://strandsagents.com/changelog/shell/v0.7.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.2/</guid><description>• follow relative redirects from a URL with no path
+• honor redirects on command -v and command -V
+• reject an unparseable -n count and accept a leading -
+• match quoted parts of a pattern literally
+• decode \x, \e and \u escapes and write octal escapes as bytes</description><pubDate>Wed, 02 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Harness Rust v0.1.0</title><link>https://strandsagents.com/changelog/harness/rust-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/rust-v0.1.0/</guid><description>First release of Strands harness for Rust, a developer preview published to
+crates.io as `strands-harness`: a fully assembled agent harness built on the
+Strands Harness SDK for Rust, with benchmarked defaults. See the
+[Strands harness docs](https://strandsagents.com/docs/user-guide/harness/).
+</description><pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item><item><title>SDK Rust v0.1.0</title><link>https://strandsagents.com/changelog/sdk/rust-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/rust-v0.1.0/</guid><description>First release of the Strands Harness SDK for Rust, a developer preview
+published to crates.io as `strands`, with its `#[tool]` macros in
+`strands-macros`. See the
+[Rust SDK quickstart](https://strandsagents.com/docs/user-guide/sdk/quickstart/rust/).
+</description><pubDate>Tue, 01 Dec 2026 00:00:00 GMT</pubDate></item><item><title>Evals v1.13.2</title><link>https://strandsagents.com/changelog/evals/v1.13.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.13.2/</guid><description>• add ContextUtilizationEvaluator
+• set a constraint&apos;s bound from the baseline
+• warn about small experiments and limits the current agent misses in optimize
+• refuse a judge&apos;s calls to tools it doesn&apos;t have</description><pubDate>Mon, 30 Nov 2026 00:00:00 GMT</pubDate><category>evaluators</category><category>cli</category><category>core</category></item><item><title>Harness CLI v0.6.1</title><link>https://strandsagents.com/changelog/cli/v0.6.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.6.1/</guid><description>• accept constraints relative to the baseline, ask max rollouts in the strands dev budget, and move to strands-agents-evals 1.13.2</description><pubDate>Mon, 30 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>cli</category></item><item><title>SDK Python v1.68.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.68.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.68.0/</guid><description>• document SDK lifecycle and harness defaults
+• interrupt retry backoff on cancellation
+• add DEFAULTS.md, the bar for changing default behavior
+• cache the conversation when a non-PDF document leads the last user message
+• add acceptedMimeTypes to model info and omit unaccepted media in ModelProxy</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>model</category><category>agent</category><category>interventions</category><category>devx</category></item><item><title>SDK TypeScript v1.27.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.27.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.27.0/</guid><description>• place the Vercel conversation cache point on tool-result turns in a tool loop
+• cache the system prompt on GPT-6.2 through the Responses API
+• resolve removal spans by identity after awaiting (py + ts)
+• add opt-in cancel_background_tasks / cancelBackgroundTasks to agent.cancel()
+• add dynamic tool loading</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>async</category><category>context</category><category>agent</category><category>tool</category><category>server</category><category>devx</category><category>mcp</category><category>otel</category><category>decisions</category><category>harness</category></item><item><title>Harness CLI v0.6.0</title><link>https://strandsagents.com/changelog/cli/v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.6.0/</guid><description>• document SDK lifecycle and harness defaults
+• add DEFAULTS.md, the bar for changing default behavior
+• depend on @strands-agents/harness 0.6</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>cli</category></item><item><title>Harness Python v0.6.0</title><link>https://strandsagents.com/changelog/harness/python-v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.6.0/</guid><description>• use the SDK&apos;s vended subagent tool
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• resolve OpenAI dated snapshot ids to their model
+• drop the dated OpenAI id from the SDK parity tests, with a TODO
+• click to zoom docs images</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>tool</category><category>harness</category><category>model</category><category>context</category><category>async</category></item><item><title>Harness TypeScript v0.6.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.6.0/</guid><description>• stop defaulting to Llama 3.2, which reached end of life on Bedrock
+• graduate out of experimental and rename stash to archive (TS)
+• use the SDK&apos;s vended subagent tool
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• resolve OpenAI dated snapshot ids to their model</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category><category>context</category><category>devx</category><category>tool</category><category>async</category></item><item><title>Box v0.3.3</title><link>https://strandsagents.com/changelog/box/v0.3.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.3/</guid><description>• read an access token from credsd with secret.type
+• let the readiness fixture&apos;s workload outlive its ready timeout
+• leave out an MCP tool whose schema does not generate, not its whole server
+• add box explain to look up a message code
+• import - run the CLI&apos;s test corpus, its workloads, and its launch checks</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Shell v0.7.1</title><link>https://strandsagents.com/changelog/shell/v0.7.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.1/</guid><description>• handle `..;` segments, forwarded host headers, empty headers, and fragments</description><pubDate>Thu, 26 Nov 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.67.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.67.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.67.0/</guid><description>• summarize with the agent&apos;s model instead of aux_model
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• place cache points through the litellm provider and stop sending rejected prompt_cache_key
+• per-model usage and a plugin that streams cost estimates (python)
+• resolve OpenAI dated snapshot ids to their model</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>context</category><category>model</category><category>hooks</category><category>catalog</category><category>devx</category><category>middleware</category><category>skills</category><category>otel</category></item><item><title>Evals v1.13.1</title><link>https://strandsagents.com/changelog/evals/v1.13.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.13.1/</guid><description>• report one anonymous event per invocation
+• save runs under optimization/runs in the working directory
+• ask for the max rollouts and leave steps unlimited by default in optimize
+• show optimizer runs&apos; real status, and keep the Runs tab in a folder with none
+• count every rollout of an optimization run, the baseline and the end phase included</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>cli</category><category>core</category><category>devx</category></item><item><title>Evals v1.13.0</title><link>https://strandsagents.com/changelog/evals/v1.13.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.13.0/</guid><description>• detect OpenInference spans by span.kind attribute
+• cancel the function when an interrupt lands during thread startup
+• compare a resumed run&apos;s effects with a float tolerance
+• renamed sections
+• tune skills and wrap Python agents in a tunable factory in optimize</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>tracing</category><category>core</category><category>chaos</category><category>cli</category></item><item><title>Shell v0.7.0</title><link>https://strandsagents.com/changelog/shell/v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.7.0/</guid><description>• change host file modes on direct binds
+• report the first syntax error in multiline input
+• send builtin errors through the builtin&apos;s stderr redirect
+• wait for direct-bind writes before reporting a command&apos;s status
+• honor redirects on eval, source and .</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Harness CLI v0.5.0</title><link>https://strandsagents.com/changelog/cli/v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.5.0/</guid><description>• graduate out of experimental and rename stash to archive (TS)
+• use the SDK&apos;s vended subagent tool
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• click to zoom docs images
+• fix flaky ACP, roster, and TUI tests</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>context</category><category>devx</category><category>tool</category><category>harness</category><category>cli</category><category>sessions</category><category>server</category></item><item><title>Box v0.3.2</title><link>https://strandsagents.com/changelog/box/v0.3.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.2/</guid><description>• let a cloudwatch_traces target name its log group and stream
+• name each agent&apos;s project files that run code outside the box
+• add box-wide log-only mode
+• count records a full queue refuses
+• keep the npm, go, and cargo caches in tool storage</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Evals v1.12.1</title><link>https://strandsagents.com/changelog/evals/v1.12.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.12.1/</guid><description>• size the Reflection overflow tests&apos; window from the task message
+• added evals UI and strands-evals ui CLI</description><pubDate>Tue, 24 Nov 2026 00:00:00 GMT</pubDate><category>core</category></item><item><title>Box v0.3.1</title><link>https://strandsagents.com/changelog/box/v0.3.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.1/</guid><description>• add the egress WebSocket design
+• add log-only mode to the policy engine
+• set TCP_NODELAY on the ingress relay and the OTLP receiver
+• always ask a detected starter question at a terminal
+• send User-Agent box/&lt;version&gt; on every telemetry request</description><pubDate>Tue, 24 Nov 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.66.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.66.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.66.0/</guid><description>• add auto_reconnect to MCPClient for dropped sessions
+• split the Windows test leg into two shards
+• default Anthropic max_tokens to the model info output limit; raise when it has none (Python)
+• persist results that contain bytes
+• add Gemini 4 Hydrogen context window (py + ts)</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>cli</category><category>model</category><category>async</category><category>persistence</category><category>context</category><category>harness</category><category>catalog</category><category>structured-output</category><category>decisions</category><category>agent</category><category>hooks</category><category>tool</category><category>interventions</category><category>multiagent</category><category>skills</category><category>otel</category><category>server</category></item><item><title>Evals v1.12.0</title><link>https://strandsagents.com/changelog/evals/v1.12.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.12.0/</guid><description>• sync from main
+• add the skeleton for optimization
+• markers, tunable and space for the declaration layer
+• add metrics, objectives, constraints, and scoring (#454)
+• add the split, the budget reserves, and the paired comparison</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate><category>core</category><category>evaluators</category><category>generators</category><category>cli</category><category>chaos</category><category>devx</category><category>detectors</category><category>tracing</category><category>redteam</category><category>simulation</category></item><item><title>Harness Python v0.5.0</title><link>https://strandsagents.com/changelog/harness/python-v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.5.0/</guid><description>• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures
+• give the sandbox shell probe 30 seconds
+• split the Windows test leg into two shards
+• vend the todos plugin in the SDK and deprecate the harness built-in</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate><category>cli</category><category>server</category><category>harness</category><category>context</category><category>catalog</category><category>model</category><category>tool</category></item><item><title>Box v0.3.0</title><link>https://strandsagents.com/changelog/box/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.0/</guid><description>• name what a file needs of box in one [requires] table
+• use one ownership rule for box runs list &lt;name&gt; and box profile clean &lt;name&gt;
+• remove box clean, now that box profile clean removes boxes
+• show the welcome on updates too
+• save run logs and preview errors on exit</description><pubDate>Mon, 23 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.3.0-preview.1</title><link>https://strandsagents.com/changelog/box/v0.3.0-preview.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.3.0-preview.1/</guid><description>• give a library caller each policy decision as it is made
+• allow executable memory on Linux so JIT runtimes run
+• batch history writes by default
+• let policy alone decide the removal or replacement of a mount point
+• write each grammar action input inline in the schema</description><pubDate>Sat, 21 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Evals v1.11.0</title><link>https://strandsagents.com/changelog/evals/v1.11.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.11.0/</guid><description>• add multi-turn bridge and actor-case groupings
+• make difficulty distribution configurable and surface worker errors
+• report judge context overflow as could-not-evaluate, not score-0
+• add Cascade and Band for LLM fallback
+• discriminate user/assistant messages on role</description><pubDate>Fri, 20 Nov 2026 00:00:00 GMT</pubDate><category>generators</category><category>devx</category><category>core</category><category>evaluators</category><category>tracing</category></item><item><title>SDK TypeScript v1.26.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.26.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.26.0/</guid><description>• bump mistral-large-latest context window to 1,048,576
+• async agent builders; report content-filtered and refused children as tool errors
+• expect the new mistral-large-latest context window
+• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>async</category><category>multiagent</category><category>cli</category><category>context</category><category>persistence</category><category>harness</category><category>catalog</category><category>hooks</category><category>tool</category><category>interventions</category><category>structured-output</category><category>skills</category><category>otel</category><category>agent</category><category>decisions</category></item><item><title>Harness TypeScript v0.5.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.5.0/</guid><description>• give real-shell tests room for a slow PowerShell start
+• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures
+• give the sandbox shell probe 30 seconds
+• split the Windows test leg into two shards</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>cli</category><category>server</category><category>context</category><category>catalog</category><category>model</category><category>tool</category></item><item><title>Harness CLI v0.4.0</title><link>https://strandsagents.com/changelog/cli/v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.4.0/</guid><description>• bump actions/setup-python from 7.0.0 to 7.1.0
+• bump mistral-large-latest context window to 1,048,576
+• give the subagent follow-up test 20 seconds
+• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>cli</category></item><item><title>Box v0.2.4</title><link>https://strandsagents.com/changelog/box/v0.2.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.4/</guid><description>• permit fchdir in the Linux workload filter
+• pin the transport of a plain-HTTP response through the real proxy
+• state the full FSEvents reach in the file-watching warning
+• pick up upstream touch and decide its time change by policy
+• send box telemetry to Langfuse, LangSmith and CloudWatch</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.2.3</title><link>https://strandsagents.com/changelog/box/v0.2.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.3/</guid><description>• support absolute executable commands
+• run a tool&apos;s own file for the bare name the agent types
+• ingress relay for agent tcp communication
+• preserve ordinary program execution beside MCP aliases
+• preserve empty HTTP resource queries</description><pubDate>Tue, 17 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Evals v1.10.0</title><link>https://strandsagents.com/changelog/evals/v1.10.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.10.0/</guid><description>• add integration tests for output-level judge evaluators
+• make EvaluationReport.to_file() reject non-strict JSON
+• cancel the workers when run_evaluations_async is cancelled
+• add context backfilling to session-converter
+• add TypedRubricEvaluator for decision-model rubrics</description><pubDate>Mon, 16 Nov 2026 00:00:00 GMT</pubDate><category>evaluators</category><category>core</category><category>devx</category><category>generators</category><category>tracing</category><category>multimodal</category></item><item><title>SDK Python v1.65.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.65.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.65.0/</guid><description>• add glama.json to claim the MCP server on Glama
+• snapshot upstream content at deploy
+• accumulate metrics for hook retries
+• support anthropic SDK 1.x and 2.x in AnthropicModel
+• clarify that inputTokens may include cached tokens depending on provider</description><pubDate>Fri, 13 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>otel</category><category>hooks</category><category>model</category><category>hil</category><category>persistence</category><category>context</category><category>server</category><category>devx</category><category>structured-output</category><category>tool</category><category>decisions</category><category>multiagent</category><category>memory</category><category>async</category><category>cli</category></item><item><title>SDK TypeScript v1.25.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.25.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.25.0/</guid><description>• add glama.json to claim the MCP server on Glama
+• snapshot upstream content at deploy
+• clarify that inputTokens may include cached tokens depending on provider
+• map HTTP 503 from System One providers to ModelThrottledError (TypeScript)
+• organize sample guides by user goal</description><pubDate>Fri, 13 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>decisions</category><category>context</category><category>server</category><category>devx</category><category>tool</category><category>persistence</category><category>sessions</category><category>otel</category><category>hil</category><category>structured-output</category></item><item><title>Harness Python v0.4.0</title><link>https://strandsagents.com/changelog/harness/python-v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.4.0/</guid><description>• add glama.json to claim the MCP server on Glama
+• snapshot upstream content at deploy
+• organize sample guides by user goal
+• pass the caching setting to OpenAI and Bedrock Mantle as an SDK cache config
+• report Platform and Shell for a PowerShell sandbox</description><pubDate>Thu, 12 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>harness</category><category>server</category><category>cli</category><category>context</category><category>memory</category></item><item><title>Harness TypeScript v0.4.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.4.0/</guid><description>• add glama.json to claim the MCP server on Glama
+• snapshot upstream content at deploy
+• organize sample guides by user goal
+• pass the caching setting to OpenAI and Bedrock Mantle as an SDK cache config
+• report Platform and Shell for a PowerShell sandbox</description><pubDate>Thu, 12 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>harness</category><category>server</category><category>context</category></item><item><title>Harness CLI v0.3.0</title><link>https://strandsagents.com/changelog/cli/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.3.0/</guid><description>• add glama.json to claim the MCP server on Glama
+• snapshot upstream content at deploy
+• organize sample guides by user goal
+• add GPT-6 Cyber context window (py + ts + cli)
+• never take the system prompt or agent definition from session files</description><pubDate>Tue, 10 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>sessions</category><category>cli</category><category>server</category></item><item><title>Box v0.2.2</title><link>https://strandsagents.com/changelog/box/v0.2.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.2/</guid><description>• connect the shell to tool grammars
+• unslop docs/design and docs/dev
+• verify ::response events for tool grammar actions
+• add LOG_ONLY mode design doc
+• fix the tool grammar fixtures for git, cargo and aws</description><pubDate>Tue, 10 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.2.1</title><link>https://strandsagents.com/changelog/box/v0.2.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.1/</guid><description>• add Linux cloud deployment profiles
+• refuse Linux root sandbox directory writes
+• remove the startup opt-in requirement
+• demonstrate deployment retry cooldowns with Claude Code
+• enable the tool packs feature behind a feature flag</description><pubDate>Fri, 06 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Box v0.2.0</title><link>https://strandsagents.com/changelog/box/v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.2.0/</guid><description>• follow the redirect when resolving the latest release
+• give each box its own alias image inode
+• measure fresh workload startup
+• port the jailbreak test from bash to rust
+• run the workload suite nightly on a pinned model</description><pubDate>Thu, 05 Nov 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.64.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.64.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.64.0/</guid><description>• load samples in documentation previews
+• add S3 Vectors search strategy for S3Storage in Python
+• send toolResult status to Amazon Nova models (Python)
+• render samples as documentation guides
+• add SystemOneDecisionModel for Jev and decisionapi.net</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate><category>persistence</category><category>model</category><category>context</category></item><item><title>SDK TypeScript v1.24.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.24.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.24.0/</guid><description>• load samples in documentation previews
+• send toolResult status to Amazon Nova models (TypeScript)
+• load @modelcontextprotocol/ext-tasks lazily so CommonJS loaders can import the SDK
+• expose messages to BeforeInvocationEvent
+• add S3VectorSearchStrategy integration test (TypeScript)</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>mcp</category><category>hooks</category><category>language</category><category>persistence</category><category>multiagent</category><category>context</category></item><item><title>Evals v1.9.0</title><link>https://strandsagents.com/changelog/evals/v1.9.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.9.0/</guid><description>• add --case selector to run command
+• add extraction steps to session-converter skill
+• relax CI gate on workstream/optimizer-workflow branch
+• suggest evaluators and write experiment file in session-converter</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate><category>cli</category><category>generators</category><category>tracing</category></item><item><title>Shell v0.6.0</title><link>https://strandsagents.com/changelog/shell/v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.6.0/</guid><description>• bump pyo3 from 0.29.2 to 0.29.3
+• bump syn from 3.0.2 to 3.0.9
+• register empty_pipeline_stage_no_panic
+• give each test its own temporary directory
+• bump pyo3 from 0.29.3 to 0.30.1</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Harness Python v0.3.4</title><link>https://strandsagents.com/changelog/harness/python-v0.3.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.4/</guid><description>• load samples in documentation previews
+• render samples as documentation guides
+• add a product-aware docs footer and last-updated dates
+• link box discussions and the box repo from the issue chooser
+• bump astral-sh/setup-uv from 10.3.2 to 10.3.3</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Harness TypeScript v0.3.4</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.4/</guid><description>• load samples in documentation previews
+• render samples as documentation guides
+• add a product-aware docs footer and last-updated dates
+• link box discussions and the box repo from the issue chooser
+• bump astral-sh/setup-uv from 10.3.2 to 10.3.3</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Harness CLI v0.2.4</title><link>https://strandsagents.com/changelog/cli/v0.2.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.4/</guid><description>• load samples in documentation previews
+• render samples as documentation guides
+• add a product-aware docs footer and last-updated dates
+• link box discussions and the box repo from the issue chooser
+• bump astral-sh/setup-uv from 10.3.2 to 10.3.3</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.63.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.63.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.63.0/</guid><description>• log unsupported-block skips once per request
+• bump re-actors/alls-green from 1.2.2 to 1.3.0
+• apply area-catalog label to PRs touching catalog entries
+• bump actions/upload-artifact from 7.0.1 to 7.0.2
+• bump actions/download-artifact from 8.0.1 to 8.0.2</description><pubDate>Fri, 30 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>hil</category><category>persistence</category><category>async</category><category>agent</category><category>context</category><category>devx</category><category>multiagent</category><category>sessions</category><category>tool</category><category>structured-output</category><category>server</category><category>interventions</category><category>hooks</category></item><item><title>SDK TypeScript v1.23.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.23.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.23.0/</guid><description>• bump re-actors/alls-green from 1.2.2 to 1.3.0
+• bump hono from 4.13.8 to 4.13.13
+• apply area-catalog label to PRs touching catalog entries
+• bump actions/upload-artifact from 7.0.1 to 7.0.2
+• bump actions/download-artifact from 8.0.1 to 8.0.2</description><pubDate>Fri, 30 Oct 2026 00:00:00 GMT</pubDate><category>context</category><category>model</category><category>devx</category><category>agent</category><category>hil</category><category>interventions</category><category>structured-output</category><category>async</category><category>tool</category><category>multiagent</category><category>server</category><category>persistence</category><category>language</category></item><item><title>Evals v1.8.0</title><link>https://strandsagents.com/changelog/evals/v1.8.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.8.0/</guid><description>• update ruff requirement from &lt;0.17.0,&gt;=0.13.0 to &gt;=0.13.0,&lt;0.18.0
+• add CrescendoStrategy(stop_on_tool_call=)
+• run a case&apos;s evaluators concurrently
+• bump pypa/gh-action-pypi-publish from 1.14.2 to 1.14.3
+• drop unused strands-agents-tools dependency</description><pubDate>Fri, 30 Oct 2026 00:00:00 GMT</pubDate><category>redteam</category><category>core</category><category>evaluators</category></item><item><title>Harness TypeScript v0.3.3</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.3/</guid><description>• default Bedrock maxTokens to the model info output limit (Python + TypeScript)
+• stop the legacy claude 3 max tokens test depending on an unreleased SDK</description><pubDate>Fri, 30 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>harness</category></item><item><title>Harness Python v0.3.3</title><link>https://strandsagents.com/changelog/harness/python-v0.3.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.3/</guid><description>• run harness tests against the local SDK on SDK changes
+• enforce TypeScript formatting
+• report the real working directory on Windows
+• make Gemini effort levels per model; Argon and 3.8 Flash reject minimal (py + ts + cli)
+• grant the integ role the new smoke-test Bedrock models</description><pubDate>Thu, 29 Oct 2026 00:00:00 GMT</pubDate><category>server</category><category>model</category><category>otel</category></item><item><title>Harness TypeScript v0.3.2</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.2/</guid><description>• bump re-actors/alls-green from 1.2.2 to 1.3.0
+• apply area-catalog label to PRs touching catalog entries
+• bump actions/upload-artifact from 7.0.1 to 7.0.2
+• bump actions/download-artifact from 8.0.1 to 8.0.2
+• bump astral-sh/setup-uv from 10.0.1 to 10.3.0</description><pubDate>Thu, 29 Oct 2026 00:00:00 GMT</pubDate><category>tool</category><category>server</category><category>model</category></item><item><title>Harness CLI v0.2.3</title><link>https://strandsagents.com/changelog/cli/v0.2.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.3/</guid><description>• bump re-actors/alls-green from 1.2.2 to 1.3.0
+• apply area-catalog label to PRs touching catalog entries
+• bump actions/upload-artifact from 7.0.1 to 7.0.2
+• bump actions/download-artifact from 8.0.1 to 8.0.2
+• bump astral-sh/setup-uv from 10.0.1 to 10.3.0</description><pubDate>Thu, 29 Oct 2026 00:00:00 GMT</pubDate><category>context</category><category>model</category><category>devx</category><category>bidirectional-streaming</category></item><item><title>Harness Python v0.3.2</title><link>https://strandsagents.com/changelog/harness/python-v0.3.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.2/</guid><description>• make the file tools work on Windows and run Windows CI for harness-ts, harness-py and strands-cli
+• enable Bedrock Mantle web search for GPT-6.1 Sol
+• add harness, CLI, and box release streams
+• backfill harness, CLI, and box releases
+• add 0021 cache-friendly tool management</description><pubDate>Thu, 22 Oct 2026 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>context</category><category>server</category></item><item><title>Harness CLI v0.2.2</title><link>https://strandsagents.com/changelog/cli/v0.2.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.2/</guid><description>• redraw docs diagrams as theme-aware SVGs
+• trim comma-separated flag values
+• make the file tools work on Windows and run Windows CI for harness-ts, harness-py and strands-cli
+• add harness, CLI, and box release streams
+• backfill harness, CLI, and box releases</description><pubDate>Thu, 22 Oct 2026 00:00:00 GMT</pubDate><category>devx</category><category>tool</category><category>model</category><category>context</category></item><item><title>SDK Python v1.62.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.62.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.62.0/</guid><description>• add context window limits for GPT-6 Sol, Luna and 6.1 Sol (py + ts)
+• fix typos in comments and docstrings
+• invoke endpoints off the event loop
+• keep assistant text that sits beside tool calls
+• make the Python middleware system public</description><pubDate>Wed, 21 Oct 2026 00:00:00 GMT</pubDate><category>context</category><category>model</category><category>async</category><category>devx</category><category>hooks</category><category>multiagent</category><category>tool</category><category>hil</category><category>agent</category><category>persistence</category><category>server</category><category>structured-output</category><category>interventions</category><category>otel</category><category>bidirectional-streaming</category></item><item><title>SDK TypeScript v1.22.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.22.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.22.0/</guid><description>• redraw docs diagrams as theme-aware SVGs
+• return portable filename from TS FileStorage.store
+• keep removal markers and summaries out of message 0
+• add context window limits for GPT-6 Sol, Luna and 6.1 Sol (py + ts)
+• port baggage propagation to TypeScript</description><pubDate>Wed, 21 Oct 2026 00:00:00 GMT</pubDate><category>persistence</category><category>context</category><category>model</category><category>otel</category><category>language</category><category>devx</category><category>hooks</category><category>hil</category><category>agent</category><category>server</category><category>multiagent</category><category>tool</category><category>interventions</category></item><item><title>Evals v1.7.0</title><link>https://strandsagents.com/changelog/evals/v1.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.7.0/</guid><description>• replace retired Sonnet 4 model ID in integ tests
+• judge EventLoopException by its original cause
+• graduate red teaming out of experimental</description><pubDate>Wed, 21 Oct 2026 00:00:00 GMT</pubDate><category>core</category><category>redteam</category></item><item><title>Harness TypeScript v0.3.1</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.1/</guid><description>• redraw docs diagrams as theme-aware SVGs
+• send adaptive thinking to Claude Haiku 5.5
+• surface the child&apos;s stop reason instead of masking blocked runs as success
+• make the file tools work on Windows and run Windows CI for harness-ts, harness-py and strands-cli
+• enable Bedrock Mantle web search for GPT-6.1 Sol</description><pubDate>Wed, 21 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>multiagent</category><category>interventions</category><category>tool</category><category>context</category></item><item><title>SDK Python v1.61.1</title><link>https://strandsagents.com/changelog/sdk/python-v1.61.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.61.1/</guid><description>• redraw docs diagrams as theme-aware SVGs
+• text content block is silently dropped when a toolUse is pending in the same content block stop (#4004)
+• preserve tool result adjacency with injected context
+• keep removal markers and summaries out of message 0
+• drop reasoning blocks the target model rejects when history crosses model families</description><pubDate>Thu, 15 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>context</category></item><item><title>Harness Python v0.3.1</title><link>https://strandsagents.com/changelog/harness/python-v0.3.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.1/</guid><description>• redraw docs diagrams as theme-aware SVGs
+• send adaptive thinking to Claude Haiku 5.5
+• surface the child&apos;s stop reason instead of masking blocked runs as success</description><pubDate>Thu, 15 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>multiagent</category><category>interventions</category></item><item><title>SDK Python v1.61.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.61.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.61.0/</guid><description>• support client-level request metadata (_meta) on tool calls
+• map content_filter finish reason to content_filtered
+• map a content-filtered Responses API run to content_filtered
+• serialize multi-agent snapshot saves
+• map cancelled agent results to FAILED and stop downstream routing</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>interventions</category><category>multiagent</category><category>persistence</category><category>devx</category></item><item><title>SDK TypeScript v1.21.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.21.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.21.0/</guid><description>• decision model primitive (TS-first rework of 0020)
+• reject non-finite web fetch size limits
+• add context window limit for Haiku 5.5 (py + ts)
+• port vended subagent tool to TypeScript
+• bump source-map-js from 1.2.1 to 1.2.2</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>tool</category><category>context</category><category>model</category><category>multiagent</category><category>language</category><category>agent</category><category>mcp</category><category>sessions</category><category>devx</category><category>persistence</category><category>structured-output</category></item><item><title>Evals v1.6.0</title><link>https://strandsagents.com/changelog/evals/v1.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.6.0/</guid><description>• move rich pin to &gt;=15.0.0,&lt;16.0.0
+• add StructuredOutputSimilarity evaluator (stickler extra)
+• separate errored attacks from breaches in ASR
+• reframe attacker prompts to survive aligned attacker models</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>evaluators</category><category>redteam</category></item><item><title>Shell v0.5.0</title><link>https://strandsagents.com/changelog/shell/v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.5.0/</guid><description>• bump napi from 3.12.2 to 3.14.1
+• bump napi-derive from 3.6.9 to 3.6.11
+• bump napi from 3.14.1 to 3.14.2
+• skip binary and non-UTF-8 input instead of aborting
+• bump mlua from 0.12.1 to 0.12.2</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate></item><item><title>Harness Python v0.3.0</title><link>https://strandsagents.com/changelog/harness/python-v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.3.0/</guid><description>• decision model primitive (TS-first rework of 0020)
+• map Bedrock families to small web_fetch summarizers; enable Nova 2 thinking
+• support Anthropic native web search in TypeScript
+• bump codecov/codecov-action from 7.0.0 to 7.1.1
+• package Strands for Claude, Codex, and Cursor</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>devx</category></item><item><title>Harness TypeScript v0.3.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.3.0/</guid><description>• decision model primitive (TS-first rework of 0020)
+• support Anthropic native web search in TypeScript
+• bump codecov/codecov-action from 7.0.0 to 7.1.1
+• package Strands for Claude, Codex, and Cursor</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>devx</category></item><item><title>Harness CLI v0.2.1</title><link>https://strandsagents.com/changelog/cli/v0.2.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.1/</guid><description>• bump codecov/codecov-action from 7.0.0 to 7.1.1
+• package Strands for Claude, Codex, and Cursor</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>devx</category></item><item><title>SDK Python v1.60.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.60.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.60.0/</guid><description>• format video content blocks as inline data
+• add context window limit for Haiku 5.5 (py + ts)
+• port vended subagent tool to TypeScript
+• share the stash across agents through a caller-scoped storage view
+• add python_repl vended tool</description><pubDate>Mon, 12 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>context</category><category>multiagent</category><category>language</category><category>tool</category><category>server</category><category>devx</category><category>otel</category><category>sessions</category></item><item><title>SDK Python v1.59.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.59.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.59.0/</guid><description>• map RECITATION finish reason to content_filtered
+• add vended subagent tool
+• resume nested agent-as-tool interrupts across rehydration
+• decision model primitive (TS-first rework of 0020)
+• classify every 429 as throttling regardless of body format</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>multiagent</category><category>tool</category><category>hil</category><category>model</category><category>interventions</category></item><item><title>SDK TypeScript v1.20.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.20.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.20.0/</guid><description>• add Agent.shutdown() for scope-based cleanup
+• swap to @modelcontextprotocol/client 2.0
+• simplify and clarify CLI UX; fix bugs
+• include cache tokens in totalTokens
+• surface prompt-cache write tokens on TS OpenAI and Bedrock paths</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>devx</category><category>agent</category><category>mcp</category><category>context</category><category>model</category><category>hil</category><category>language</category><category>tool</category><category>a2a</category><category>otel</category><category>multiagent</category><category>sessions</category><category>config</category></item><item><title>Evals v1.5.0</title><link>https://strandsagents.com/changelog/evals/v1.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.5.0/</guid><description>• improve root cause detector parsing returned json
+• blank user query in CorrectnessEvaluator reference mode
+• support ReportT
+• skip ADK relayed agent messages when extracting user_pr…</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>detectors</category><category>evaluators</category><category>cli</category><category>tracing</category></item><item><title>Shell v0.4.0</title><link>https://strandsagents.com/changelog/shell/v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.4.0/</guid><description>• bump clap from 4.6.5 to 4.6.6
+• bump serde from 1.0.228 to 1.0.229
+• bump syn from 2.0.117 to 3.0.2
+• bump async-trait from 0.1.91 to 0.1.92
+• bump pyo3 from 0.29.0 to 0.29.2</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate></item><item><title>Harness CLI v0.2.0</title><link>https://strandsagents.com/changelog/cli/v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.0/</guid><description>• update default model
+• add Human Overview sections to templates per AI usage reflection
+• remove context offloader plugin from harness in favor of context manager&apos;s stash
+• add Observability catalog type
+• polish terminal layout and startup experience</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>otel</category><category>devx</category><category>config</category><category>agent</category><category>tool</category><category>bidirectional-streaming</category><category>server</category></item><item><title>Harness Python v0.2.0</title><link>https://strandsagents.com/changelog/harness/python-v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.2.0/</guid><description>• add Agent.shutdown() for scope-based cleanup
+• add versioning policy for Strands harness and the CLI
+• add Python lint/format gate to pre-commit hook
+• reject caching values other than &apos;auto&apos;, a bool, or None
+• update default model</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>devx</category><category>agent</category><category>model</category><category>otel</category><category>server</category><category>tool</category><category>persistence</category><category>sessions</category></item><item><title>Harness TypeScript v0.2.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.2.0/</guid><description>• add Agent.shutdown() for scope-based cleanup
+• add versioning policy for Strands harness and the CLI
+• add Human Overview sections to templates per AI usage reflection
+• remove context offloader plugin from harness in favor of context manager&apos;s stash
+• add Observability catalog type</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>devx</category><category>agent</category><category>otel</category><category>server</category><category>tool</category></item><item><title>Box v0.1.0</title><link>https://strandsagents.com/changelog/box/v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/box/v0.1.0/</guid><description>First release of Strands Box: run AI agents in a sandbox that restricts what
+they can execute, read, write, and reach on the network. Box combines OS
+isolation with default-deny Dogwood policies and credential injection that
+keeps secrets outside the agent. Supports macOS on Apple silicon. See the
+[Box docs](https://strandsagents.com/docs/user-guide/box/).
+</description><pubDate>Wed, 07 Oct 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.58.1</title><link>https://strandsagents.com/changelog/sdk/python-v1.58.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.58.1/</guid><description>• preserve reported cache token usage</description><pubDate>Tue, 06 Oct 2026 00:00:00 GMT</pubDate><category>model</category></item><item><title>SDK Python v1.58.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.58.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.58.0/</guid><description>• skip guardContent wrap for blank text
+• remove directory tool watching
+• tolerate missing usage metadata on final response
+• support BidiAgent in SnapshotSessionManager
+• add note on invocation state</description><pubDate>Mon, 05 Oct 2026 00:00:00 GMT</pubDate><category>model</category><category>interventions</category><category>devx</category><category>bidirectional-streaming</category><category>persistence</category><category>agent</category><category>context</category><category>otel</category><category>multiagent</category><category>sessions</category><category>structured-output</category><category>async</category><category>mcp</category><category>tool</category><category>config</category></item><item><title>SDK Python v1.57.2</title><link>https://strandsagents.com/changelog/sdk/python-v1.57.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.57.2/</guid><description>• support grouped content messages
+• include cache tokens in totalTokens
+• map cache_write_tokens to cacheWriteInputTokens
+• add agent-level storage to BidiAgent
+• bump cedar-policy-mcp-schema-generator from 0.6.0 to 0.6.1 in /strands-py</description><pubDate>Thu, 01 Oct 2026 00:00:00 GMT</pubDate><category>bidirectional-streaming</category><category>context</category><category>model</category><category>persistence</category><category>devx</category><category>agent</category><category>tool</category><category>sessions</category><category>a2a</category></item><item><title>SDK Python v1.57.1</title><link>https://strandsagents.com/changelog/sdk/python-v1.57.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.57.1/</guid><description>• enforce formatting checks
+• add Agent.shutdown() for scope-based cleanup
+• require explicit model IDs for providers
+• add Python lint/format gate to pre-commit hook
+• reject non-boolean classifier decisions</description><pubDate>Fri, 25 Sep 2026 00:00:00 GMT</pubDate><category>devx</category><category>agent</category><category>model</category><category>bidirectional-streaming</category><category>hil</category><category>context</category><category>hooks</category><category>tool</category><category>a2a</category><category>persistence</category><category>multiagent</category><category>interventions</category></item><item><title>Harness CLI v0.1.4</title><link>https://strandsagents.com/changelog/cli/v0.1.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.4/</guid><description>• add strands update and polish compact, skills, rename, and setup flows</description><pubDate>Fri, 25 Sep 2026 00:00:00 GMT</pubDate><category>context</category><category>devx</category></item><item><title>Harness CLI v0.1.3</title><link>https://strandsagents.com/changelog/cli/v0.1.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.3/</guid><description>• replace setup Q&amp;A with Quickstart, Customize, and Export, and add /tools
+• depend on harness ~0.1.1</description><pubDate>Thu, 24 Sep 2026 00:00:00 GMT</pubDate><category>devx</category><category>mcp</category></item><item><title>Harness CLI v0.1.2</title><link>https://strandsagents.com/changelog/cli/v0.1.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.2/</guid><description>• add versioning policy for Strands harness and the CLI
+• simplify and clarify CLI UX; fix bugs</description><pubDate>Wed, 23 Sep 2026 00:00:00 GMT</pubDate><category>context</category><category>devx</category></item><item><title>SDK Python v1.57.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.57.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.57.0/</guid><description>• separate audio buffering and processing modules
+• accept shared content blocks as input
+• select the bedrock-runtime endpoint from bedrock_mantle_config
+• reject unrecognized limits keys instead of silently applying no cap
+• standardize owner-package imports</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>bidirectional-streaming</category><category>model</category><category>devx</category><category>agent</category><category>hil</category><category>tool</category><category>hooks</category><category>interventions</category><category>multiagent</category><category>persistence</category><category>context</category><category>mcp</category></item><item><title>SDK TypeScript v1.19.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.19.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.19.0/</guid><description>• non-clobbering seam for Anthropic-direct server-side tools (web search)
+• deliver background results through the registered management tool
+• reject unrecognized limits keys instead of silently applying no cap
+• interrupt retry backoff on cancellation
+• Rename file number appropriately for design doc 0018-shared-agent-model-types.md</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>devx</category><category>model</category><category>async</category><category>tool</category><category>agent</category><category>hil</category><category>interventions</category><category>context</category><category>server</category></item><item><title>Evals v1.4.0</title><link>https://strandsagents.com/changelog/evals/v1.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.4.0/</guid><description>• add model-output corruption effects
+• pin strands command runs to the commit the command was issued against</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>chaos</category></item><item><title>Harness Python v0.1.2</title><link>https://strandsagents.com/changelog/harness/python-v0.1.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.1.2/</guid><description>• default effort back to &apos;auto&apos; so no-reasoning models resolve
+• let an explicit web_search: &apos;exa&apos; win over native search
+• use Strands wordmarks in package READMEs</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>model</category><category>tool</category></item><item><title>Harness CLI v0.1.1</title><link>https://strandsagents.com/changelog/cli/v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.1/</guid><description>• use Strands wordmarks in package READMEs
+• install provider SDKs with the CLI
+• improve onboarding and terminal responsiveness
+• align @strands-agents/sdk range with harness (fixes interventions instanceof crash)</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>devx</category><category>model</category><category>interventions</category></item><item><title>Harness TypeScript v0.1.1</title><link>https://strandsagents.com/changelog/harness/typescript-v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.1.1/</guid><description>• align Node requirement and default model docs
+• default effort back to &apos;auto&apos; so no-reasoning models resolve
+• let an explicit web_search: &apos;exa&apos; win over native search
+• use Strands wordmarks in package READMEs
+• lift the @strands-agents/sdk &lt;1.18.0 cap</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>devx</category><category>model</category><category>tool</category></item><item><title>Harness Python v0.1.1</title><link>https://strandsagents.com/changelog/harness/python-v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.1.1/</guid><description>• add @strands-agents/harness (harness-ts) npm release pipeline
+• opus 5 and high thinking by default</description><pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate><category>model</category></item><item><title>Harness CLI v0.1.0</title><link>https://strandsagents.com/changelog/cli/v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.0/</guid><description>First release of the Strands CLI, published to npm as `@strands-agents/cli`:
+run a Strands harness agent from the terminal. See the
+[Strands harness quickstart](https://strandsagents.com/docs/user-guide/harness/quickstart/).
+</description><pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate></item><item><title>Harness Python v0.1.0</title><link>https://strandsagents.com/changelog/harness/python-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/python-v0.1.0/</guid><description>First release of Strands harness for Python, published to PyPI as
+`strands-harness`: a fully assembled agent harness built on the Strands
+Harness SDK, with benchmarked defaults. See the
+[Strands harness docs](https://strandsagents.com/docs/user-guide/harness/).
+</description><pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate></item><item><title>Harness TypeScript v0.1.0</title><link>https://strandsagents.com/changelog/harness/typescript-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/harness/typescript-v0.1.0/</guid><description>First release of Strands harness for TypeScript, published to npm as
+`@strands-agents/harness`: a fully assembled agent harness built on the
+Strands Harness SDK, with benchmarked defaults. See the
+[Strands harness docs](https://strandsagents.com/docs/user-guide/harness/).
+</description><pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.56.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.56.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.56.0/</guid><description>• include exit_code in shell tool result
+• share repository session methods through LocalAgent
+• route Bedrock Mantle openai.gpt-6-* to /openai/v1
+• align model configuration and parameter overrides
+• automatically use openAI prompt-cache keys from session id</description><pubDate>Tue, 15 Sep 2026 00:00:00 GMT</pubDate><category>tool</category><category>server</category><category>bidirectional-streaming</category><category>sessions</category><category>model</category><category>hooks</category><category>config</category><category>context</category><category>agent</category><category>mcp</category><category>otel</category><category>structured-output</category><category>persistence</category><category>devx</category><category>async</category></item><item><title>SDK TypeScript v1.18.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.18.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.18.0/</guid><description>• emit tool results before user text to preserve tool_use/tool_result adjacency
+• fix various context manager parity items
+• include exit_code in shell tool result
+• route Bedrock Mantle openai.gpt-6-* to /openai/v1
+• automatically use openAI prompt-cache keys from session id</description><pubDate>Tue, 15 Sep 2026 00:00:00 GMT</pubDate><category>model</category><category>context</category><category>tool</category><category>server</category><category>sessions</category><category>language</category><category>persistence</category></item><item><title>Evals v1.3.0</title><link>https://strandsagents.com/changelog/evals/v1.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.3.0/</guid><description>• add OpenAI Agents support to GenAI session mapper
+• ensure parse_timestamp always returns timezone-aware UTC datetime
+• skip non-serializable tools in OutputEvaluator serialization
+• make Experiment.to_file() reject non-strict JSON instead of writing invalid files
+• clarify tool-selection prompt in flaky Claude integration test</description><pubDate>Tue, 15 Sep 2026 00:00:00 GMT</pubDate><category>tracing</category><category>core</category><category>devx</category><category>evaluators</category></item><item><title>SDK Python v1.55.1</title><link>https://strandsagents.com/changelog/sdk/python-v1.55.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.55.1/</guid><description>• fix various context manager parity items
+• resolve nested Bedrock model prefixes
+• add backgroundTasks to Agent
+• simplify Google and OpenAI model configs
+• use semantic system instructions for agent spans</description><pubDate>Wed, 09 Sep 2026 00:00:00 GMT</pubDate><category>context</category><category>model</category><category>async</category><category>agent</category><category>bidirectional-streaming</category><category>otel</category><category>persistence</category><category>tool</category></item><item><title>SDK Python v1.55.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.55.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.55.0/</guid><description>• support API key authentication
+• proactive session reconnect for bidi session
+• add cache_config to Mistral
+• close agent trace span on BaseException cancellation
+• mcp v2 compatible changes under a flag</description><pubDate>Tue, 08 Sep 2026 00:00:00 GMT</pubDate><category>model</category><category>bidirectional-streaming</category><category>sessions</category><category>async</category><category>otel</category><category>mcp</category><category>hil</category><category>persistence</category><category>hooks</category><category>agent</category><category>devx</category><category>tool</category><category>context</category></item><item><title>SDK TypeScript v1.17.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.17.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.17.0/</guid><description>• porting classifier routing strategy from python
+• add L1 stash for durable storage of offloaded content
+• include cached tokens in input_tokens
+• design: propose shared agent and model types
+• reject backslashes in storage keys</description><pubDate>Tue, 08 Sep 2026 00:00:00 GMT</pubDate><category>model</category><category>language</category><category>context</category><category>persistence</category><category>devx</category><category>agent</category><category>otel</category><category>sessions</category><category>mcp</category></item><item><title>SDK TypeScript v1.16.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.16.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.16.0/</guid><description>• add internal BackgroundTaskManager interface + InProcessTaskManager impl
+• stop str_replace and insert from rewriting untouched bytes
+• add QmdSearchStrategy with BM25 full-text search
+• align 0016 with shipped ClassifierStrategy
+• add backgroundTasks to Agent</description><pubDate>Mon, 31 Aug 2026 00:00:00 GMT</pubDate><category>async</category><category>multiagent</category><category>tool</category><category>persistence</category><category>agent</category><category>otel</category></item><item><title>SDK Python v1.54.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.54.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.54.0/</guid><description>• bump dorny/paths-filter from 3.0.2 to 4.0.3
+• count Gemini tool-use tokens as input and thinking tokens as output
+• warn and skip cachePoint message blocks instead of raising
+• harden bedrock kb integ tests
+• redact blocked content when guardrail trace is disabled</description><pubDate>Thu, 27 Aug 2026 00:00:00 GMT</pubDate><category>model</category><category>persistence</category><category>interventions</category><category>bidirectional-streaming</category><category>context</category><category>agent</category><category>otel</category><category>multiagent</category><category>hooks</category><category>async</category><category>sessions</category></item><item><title>SDK TypeScript v1.15.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.15.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.15.0/</guid><description>• bump dorny/paths-filter from 3.0.2 to 4.0.3
+• count Gemini tool-use tokens as input and thinking tokens as output
+• bump the production-minor group across 1 directory with 2 updates
+• export key-aware extractor and make it model-configurable
+• redact blocked content when guardrail trace is disabled</description><pubDate>Thu, 27 Aug 2026 00:00:00 GMT</pubDate><category>model</category><category>language</category><category>interventions</category><category>bidirectional-streaming</category><category>otel</category><category>async</category><category>devx</category><category>sessions</category><category>multiagent</category><category>hooks</category><category>context</category></item><item><title>SDK Python v1.53.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.53.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.53.0/</guid><description>• re-enable anthropic integration tests
+• update litellm requirement from &lt;=1.95.0,&gt;=1.75.9 to &gt;=1.75.9,&lt;=1.96.0 in /strands-py
+• enable prompt caching via cache_config and cache_tools
+• surface tool annotations in ToolSpec
+• require both decorator and log when deprecating a tool</description><pubDate>Fri, 21 Aug 2026 00:00:00 GMT</pubDate><category>model</category><category>mcp</category><category>tool</category><category>multiagent</category><category>agent</category><category>context</category><category>hooks</category><category>persistence</category><category>bidirectional-streaming</category></item><item><title>SDK TypeScript v1.14.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.14.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.14.0/</guid><description>• enable prompt caching via cache_config and cache_tools
+• surface tool annotations in ToolSpec
+• throw on undeliverable document blocks instead of silently dropping them
+• deliver url-source images instead of silently dropping them
+• require both decorator and log when deprecating a tool</description><pubDate>Fri, 21 Aug 2026 00:00:00 GMT</pubDate><category>model</category><category>mcp</category><category>tool</category><category>devx</category><category>persistence</category><category>hooks</category><category>agent</category><category>language</category><category>context</category></item><item><title>Evals v1.2.0</title><link>https://strandsagents.com/changelog/evals/v1.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.2.0/</guid><description>• add Claude Agents OpenInference integration tests
+• update mypy requirement from &lt;2.0.0 to &lt;3.0.0
+• update opentelemetry-instrumentation-langchain requirement from &lt;0.62.0,&gt;=0.40.0 to &gt;=0.40.0,&lt;0.63.0
+• select root agent span by earliest start_time in multi-agent traces
+• reduce flakiness for integration tests targeting new session mappers</description><pubDate>Fri, 21 Aug 2026 00:00:00 GMT</pubDate><category>tracing</category><category>evaluators</category></item><item><title>SDK Python v1.52.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.52.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.52.0/</guid><description>• bump actions/upload-artifact from 6.0.0 to 7.0.1
+• bump actions/setup-python from 6.3.0 to 7.0.0
+• bump actions/download-artifact from 6.0.0 to 8.0.1
+• bump dorny/paths-filter from 4.0.2 to 4.0.3
+• skipped mcp otel instrumentation for mcp v2</description><pubDate>Wed, 12 Aug 2026 00:00:00 GMT</pubDate><category>mcp</category><category>otel</category><category>model</category><category>hooks</category><category>hil</category><category>bidirectional-streaming</category><category>persistence</category><category>agent</category><category>devx</category><category>tool</category></item><item><title>SDK TypeScript v1.13.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.13.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.13.0/</guid><description>• support appending to notebooks
+• bump dorny/paths-filter from 4.0.2 to 4.0.3
+• honor a cache point placed in the last user message
+• retry inconclusive Mantle routing probes
+• keep the pre-rename name on the deprecated bash aliases</description><pubDate>Wed, 12 Aug 2026 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>devx</category><category>context</category><category>agent</category></item><item><title>Evals v1.1.1</title><link>https://strandsagents.com/changelog/evals/v1.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.1.1/</guid><description>• add GenericGenAISessionMapper for dict spans with unrecognized scope
+• add support for Claude agents to OpenInference mapper
+• update pre-commit requirement from &lt;4.6.0,&gt;=3.2.0 to &gt;=3.2.0,&lt;4.7.0
+• bump pypa/gh-action-pypi-publish from 1.14.0 to 1.14.2</description><pubDate>Wed, 12 Aug 2026 00:00:00 GMT</pubDate><category>tracing</category></item><item><title>SDK Python v1.51.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.51.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.51.0/</guid><description>• refresh eviction cycle on retrieve for unified Storage backends
+• update design doc template to uncover key information early
+• bump cedarpy from 4.8.6 to 4.8.7 in /strands-py
+• support the interrupt round trip over A2A
+• mark agentic context management mode as experimental</description><pubDate>Fri, 07 Aug 2026 00:00:00 GMT</pubDate><category>context</category><category>hil</category><category>a2a</category><category>hooks</category><category>tool</category><category>server</category><category>devx</category><category>otel</category><category>bidirectional-streaming</category><category>model</category><category>interventions</category><category>multiagent</category><category>persistence</category><category>sessions</category><category>async</category><category>mcp</category></item><item><title>SDK TypeScript v1.12.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.12.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.12.0/</guid><description>• update design doc template to uncover key information early
+• mark agentic context management mode as experimental
+• bump postcss from 8.5.15 to 8.5.25
+• exclude bootstrap tools from MCP audit
+• remove reference to agent builder after archival</description><pubDate>Fri, 07 Aug 2026 00:00:00 GMT</pubDate><category>context</category><category>persistence</category><category>tool</category><category>server</category><category>hil</category><category>interventions</category><category>mcp</category><category>model</category><category>otel</category><category>multiagent</category><category>agent</category><category>sessions</category><category>devx</category></item><item><title>Evals v1.1.0</title><link>https://strandsagents.com/changelog/evals/v1.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.1.0/</guid><description>• update ruff requirement from &lt;0.16.0,&gt;=0.13.0 to &gt;=0.13.0,&lt;0.17.0
+• allow custom tools on judge-based evaluators (Trajectory, Output, Multimodal)
+• add ADK mapper
+• include prior tool results in session_history for tool-level evaluators
+• add integration tests for ADK mapper</description><pubDate>Fri, 07 Aug 2026 00:00:00 GMT</pubDate><category>evaluators</category><category>tracing</category><category>redteam</category></item><item><title>Shell v0.3.3</title><link>https://strandsagents.com/changelog/shell/v0.3.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.3.3/</guid><description>• bump napi from 3.11.0 to 3.12.0
+• bump actions/setup-node from 6 to 7
+• bump clap from 4.6.2 to 4.6.4
+• bump napi-derive from 3.6.0 to 3.6.1
+• bump serde_json from 1.0.150 to 1.0.151</description><pubDate>Fri, 07 Aug 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.50.2</title><link>https://strandsagents.com/changelog/sdk/python-v1.50.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.50.2/</guid><description>• add per-call MCP tool cancellation
+• bump google-genai floor to &gt;=1.67.0
+• gemini live mp to use updated api
+• consume reasoning signature per content block
+• add context manager class design doc</description><pubDate>Mon, 27 Jul 2026 00:00:00 GMT</pubDate><category>mcp</category><category>hil</category><category>model</category><category>bidirectional-streaming</category><category>agent</category><category>context</category><category>persistence</category><category>devx</category><category>tool</category></item><item><title>SDK TypeScript v1.11.2</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.11.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.11.2/</guid><description>• add agent-as-tool delegation
+• add context manager class design doc
+• update context offloader comments to deprecate legacy storage</description><pubDate>Mon, 27 Jul 2026 00:00:00 GMT</pubDate><category>multiagent</category><category>agent</category><category>context</category><category>persistence</category></item><item><title>SDK Python v1.50.1</title><link>https://strandsagents.com/changelog/sdk/python-v1.50.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.50.1/</guid><description>• thread per-call model through InvokeModelStage
+• move stop tool to experimental
+• update ruff requirement from &lt;0.16.0,&gt;=0.13.0 to &gt;=0.13.0,&lt;0.17.0 in /strands-py
+• add model routing design doc (0016)
+• run the sync backstop every 2 hours</description><pubDate>Fri, 24 Jul 2026 00:00:00 GMT</pubDate><category>hooks</category><category>model</category><category>devx</category><category>tool</category></item><item><title>SDK Python v1.50.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.50.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.50.0/</guid><description>• merge strands-agents/mcp-server into monorepo
+• make the release pip-audit step actually run
+• replace duplicated examples guide with reference pointer
+• refactor TestMemoryStore to use the unified storage interface
+• add ExecuteToolStage with middleware-initiated interrupts</description><pubDate>Fri, 24 Jul 2026 00:00:00 GMT</pubDate><category>mcp</category><category>hooks</category><category>tool</category><category>devx</category><category>model</category><category>agent</category><category>multiagent</category><category>bidirectional-streaming</category><category>persistence</category><category>context</category></item><item><title>SDK TypeScript v1.11.1</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.11.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.11.1/</guid><description>• persist message strategy after invocation
+• move stop tool to experimental
+• bump hono from 4.12.25 to 4.12.32
+• add model routing design doc (0016)
+• run the sync backstop every 2 hours</description><pubDate>Fri, 24 Jul 2026 00:00:00 GMT</pubDate><category>persistence</category><category>sessions</category><category>devx</category><category>tool</category><category>model</category><category>mcp</category><category>hil</category></item><item><title>SDK TypeScript v1.11.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.11.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.11.0/</guid><description>• merge strands-agents/mcp-server into monorepo
+• make the release pip-audit step actually run
+• extract shared registerNodeDefaults() to prevent src/test drift
+• detect tool use from streamed content when finish_reason is non-tool
+• replace duplicated examples guide with reference pointer</description><pubDate>Fri, 24 Jul 2026 00:00:00 GMT</pubDate><category>mcp</category><category>devx</category><category>model</category><category>language</category><category>tool</category><category>bidirectional-streaming</category><category>persistence</category><category>agent</category></item><item><title>Evals v1.0.3</title><link>https://strandsagents.com/changelog/evals/v1.0.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.0.3/</guid><description>• add CODEOWNERS
+• sha-pin third-party GitHub Actions
+• map type labels to native issue type
+• added pyproject classifiers
+• deflake async concurrency test by tracking in-flight tasks</description><pubDate>Thu, 23 Jul 2026 00:00:00 GMT</pubDate><category>core</category><category>tracing</category></item><item><title>Shell v0.3.2</title><link>https://strandsagents.com/changelog/shell/v0.3.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.3.2/</guid><description>• bump quinn-proto to 0.11.15 (RUSTSEC-2026-0185)
+• bump proc-macro2 from 1.0.106 to 1.0.107
+• bump tokio from 1.52.3 to 1.53.1
+• bump async-trait from 0.1.89 to 0.1.91
+• bump quote from 1.0.45 to 1.0.47</description><pubDate>Thu, 23 Jul 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.48.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.48.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.48.0/</guid><description>• allow ports in either direction
+• bump actions/checkout from 6 to 7
+• group Python dev tooling by name pattern
+• scale description length to diff size
+• upgrade ts release workflow to npm 12</description><pubDate>Fri, 17 Jul 2026 00:00:00 GMT</pubDate><category>devx</category><category>mcp</category><category>tool</category><category>otel</category><category>bidirectional-streaming</category><category>model</category><category>persistence</category></item><item><title>SDK TypeScript v1.10.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.10.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.10.0/</guid><description>• sync bot fork with upstream before opening PRs
+• trigger changelog sync directly from the release workflows
+• add unified storage interface
+• added gen_ai_span_attributes_only var to skip event attributes
+• place cache point before non-PDF document blocks</description><pubDate>Fri, 17 Jul 2026 00:00:00 GMT</pubDate><category>hooks</category><category>persistence</category><category>otel</category><category>model</category><category>context</category><category>async</category><category>multiagent</category></item><item><title>Shell v0.3.1</title><link>https://strandsagents.com/changelog/shell/v0.3.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.3.1/</guid><description>• bump npm publish jobs to Node 24 (npm@latest EBADENGINE)</description><pubDate>Fri, 17 Jul 2026 00:00:00 GMT</pubDate></item><item><title>Shell v0.3.0</title><link>https://strandsagents.com/changelog/shell/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.3.0/</guid><description>• add Windows support
+• added full release workflow
+• add CODEOWNERS
+• bump clap from 4.6.1 to 4.6.2
+• bump regex from 1.12.4 to 1.13.1</description><pubDate>Fri, 17 Jul 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.47.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.47.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.47.0/</guid><description>• validate the AWS region before building the Nova Sonic endpoint URL
+• add changelog generator and sync workflow
+• remove duplicate client creation in Nova Sonic start()
+• fix typo and inconsistent error messages across model providers
+• declarative rebuild for _fix_broken_tool_use</description><pubDate>Fri, 10 Jul 2026 00:00:00 GMT</pubDate><category>model</category><category>bidirectional-streaming</category><category>devx</category><category>context</category><category>sessions</category><category>persistence</category><category>agent</category><category>mcp</category><category>tool</category><category>otel</category></item><item><title>SDK TypeScript v1.9.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.9.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.9.0/</guid><description>• expose metrics getter on LocalAgent
+• add changelog generator and sync workflow
+• fixed typescript release-workflow not running integ tests
+• map labels to native issue type and language field
+• harden npm lifecycle scripts for best practices</description><pubDate>Fri, 10 Jul 2026 00:00:00 GMT</pubDate><category>devx</category><category>agent</category><category>sessions</category><category>language</category><category>persistence</category></item><item><title>Evals v1.0.2</title><link>https://strandsagents.com/changelog/evals/v1.0.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.0.2/</guid><description>• rename structured-output models off leading underscore
+• added evals full release workflow
+• add aggregate CI Gate status check</description><pubDate>Thu, 09 Jul 2026 00:00:00 GMT</pubDate><category>redteam</category></item><item><title>SDK TypeScript v1.8.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.8.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.8.0/</guid><description>• result handling, model-state isolation, and system-prompt fidelity
+• add local memory store
+• add Strandslator design doc
+• improve agent guidance
+• change-based selective integration testing</description><pubDate>Wed, 08 Jul 2026 00:00:00 GMT</pubDate><category>hooks</category><category>model</category><category>persistence</category><category>language</category><category>tool</category><category>mcp</category><category>config</category><category>async</category><category>multiagent</category><category>context</category></item><item><title>SDK Python v1.46.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.46.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.46.0/</guid><description>• update litellm requirement from &lt;=1.89.3,&gt;=1.75.9 to &gt;=1.75.9,&lt;=1.89.4 in /strands-py
+• revert pinning virtualenv now that hatch 1.16.5 is out
+• telemetry for memory manager
+• raise specific error for interrupt responses without active interrupt state
+• result handling, model-state isolation, and system-prompt fidelity</description><pubDate>Tue, 07 Jul 2026 00:00:00 GMT</pubDate><category>otel</category><category>devx</category><category>hil</category><category>hooks</category><category>model</category><category>persistence</category><category>language</category><category>multiagent</category><category>context</category><category>interventions</category><category>agent</category><category>mcp</category><category>config</category><category>sessions</category><category>bidirectional-streaming</category></item><item><title>SDK Python v1.45.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.45.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.45.0/</guid><description>• type the Bedrock KB store&apos;s S3 client via boto3-stubs
+• add memory manager docs
+• bound tool schema normalization recursion depth
+• add sandbox docs
+• require 2 maintainer reviews on bot/agent PRs</description><pubDate>Thu, 25 Jun 2026 00:00:00 GMT</pubDate><category>model</category><category>persistence</category><category>mcp</category><category>tool</category><category>server</category><category>devx</category><category>bidirectional-streaming</category><category>interventions</category><category>multiagent</category><category>agent</category><category>context</category><category>structured-output</category><category>async</category></item><item><title>SDK TypeScript v1.7.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.7.0/</guid><description>• add memory manager docs
+• require 2 maintainer reviews on bot/agent PRs
+• add pre-push skill mirroring the CI merge gate locally
+• raise timeout for sandbox isolation test
+• add SSH sandbox integration tests for Py and TS</description><pubDate>Thu, 25 Jun 2026 00:00:00 GMT</pubDate><category>devx</category><category>server</category><category>otel</category><category>model</category><category>interventions</category><category>tool</category><category>agent</category><category>multiagent</category></item><item><title>Evals v1.0.1</title><link>https://strandsagents.com/changelog/evals/v1.0.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.0.1/</guid><description>• bump actions/github-script from 8 to 9
+• added fetch command to pull traces from different sources
+• bump actions/checkout from 6 to 7
+• update opentelemetry-instrumentation-langchain requirement from &lt;0.50.0,&gt;=0.40.0 to &gt;=0.40.0,&lt;0.62.0
+• provide tool parameters in evaluation prompt, update refusal and helpfulness prompts</description><pubDate>Thu, 25 Jun 2026 00:00:00 GMT</pubDate><category>cli</category><category>tracing</category><category>evaluators</category></item><item><title>Shell v0.2.0</title><link>https://strandsagents.com/changelog/shell/v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.2.0/</guid><description>• add aggregate CI Gate as the single required status check
+• expose read-only config snapshot via Shell.config</description><pubDate>Thu, 25 Jun 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.44.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.44.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.44.0/</guid><description>• add turn-based eviction to InMemoryStorage
+• add message pinning section to conversation management page
+• design: add context management presets design doc
+• remove pin messaging barrel export
+• reduce workflow noise from deployment history and label churn</description><pubDate>Tue, 16 Jun 2026 00:00:00 GMT</pubDate><category>context</category><category>devx</category><category>documentation</category><category>hooks</category><category>model</category><category>multiagent</category><category>hil</category><category>async</category><category>persistence</category><category>structured-output</category><category>agent</category><category>interventions</category><category>server</category><category>tool</category></item><item><title>SDK TypeScript v1.6.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.6.0/</guid><description>• add turn-based eviction to InMemoryStorage
+• memory injection
+• copy middleware context inputs to prevent accidental mutation
+• add message pinning section to conversation management page
+• design: add context management presets design doc</description><pubDate>Tue, 16 Jun 2026 00:00:00 GMT</pubDate><category>context</category><category>agent</category><category>hooks</category><category>devx</category><category>documentation</category><category>model</category><category>interventions</category><category>tool</category><category>persistence</category><category>server</category></item><item><title>Evals v1.0.0</title><link>https://strandsagents.com/changelog/evals/v1.0.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v1.0.0/</guid><description>• add GOAT multi-turn attack strategy
+• add PAIR single-stream multi-turn attack strategy
+• added RedTeamExperiment round-trips
+• redteam multi-agent session
+• per-call judge lifecycle + per-risk-category judge rubric + minor strategy improvements</description><pubDate>Tue, 16 Jun 2026 00:00:00 GMT</pubDate><category>redteam</category><category>simulation</category><category>devx</category></item><item><title>Shell v0.1.0</title><link>https://strandsagents.com/changelog/shell/v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/shell/v0.1.0/</guid><description>Release 0.1.0</description><pubDate>Tue, 16 Jun 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.43.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.43.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.43.0/</guid><description>• commit LICENSE and NOTICE directly into package directories
+• resolve dependabot alerts and bump CI actions
+• add python wasm release workflow
+• workflow_dispatch step for python wasm release
+• add optional hook order</description><pubDate>Fri, 12 Jun 2026 00:00:00 GMT</pubDate><category>hooks</category><category>persistence</category><category>server</category><category>context</category><category>documentation</category><category>a2a</category><category>devx</category><category>sessions</category><category>interventions</category><category>multiagent</category></item><item><title>SDK TypeScript v1.5.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.5.0/</guid><description>• sync strands-agents/docs and strands-agents/sdk-typescript into monorepo
+• commit LICENSE and NOTICE directly into package directories
+• resolve dependabot alerts and bump CI actions
+• add python wasm release workflow
+• workflow_dispatch step for python wasm release</description><pubDate>Fri, 12 Jun 2026 00:00:00 GMT</pubDate><category>memory</category><category>server</category><category>tool</category><category>documentation</category><category>model</category><category>context</category><category>persistence</category><category>devx</category><category>agent</category><category>a2a</category><category>sessions</category><category>hooks</category></item><item><title>Evals v0.3.0</title><link>https://strandsagents.com/changelog/evals/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.3.0/</guid><description>• add built-in red teaming support
+• allow importing EvaluationReport from root
+• added trace-based evaluators into defaults
+• always return flattened report
+• add chaos resilience evaluators (failure communication, partial completion, recovery strategy)</description><pubDate>Fri, 12 Jun 2026 00:00:00 GMT</pubDate><category>redteam</category><category>cli</category></item><item><title>SDK Python v1.42.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.42.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.42.0/</guid><description>• merge strands-agents/docs into monorepo
+• fix flaky tests to accept string or number
+• prepare directory layout for monorepo convergence
+• add endpoint_url parameter to S3SessionManager
+• plumb through cache tokens in metadata events</description><pubDate>Mon, 01 Jun 2026 00:00:00 GMT</pubDate><category>model</category><category>otel</category><category>a2a</category><category>bidirectional-streaming</category><category>multiagent</category><category>hooks</category><category>structured-output</category><category>devx</category><category>mcp</category><category>tool</category></item><item><title>SDK TypeScript v1.4.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.4.0/</guid><description>First TypeScript release cut from the unified harness-sdk monorepo. The
+itemized change list was omitted during the repository merge — see the
+[release on GitHub](https://github.com/strands-agents/harness-sdk/releases/tag/typescript/v1.4.0)
+for the full compare. Earlier TypeScript history continues below from the
+original sdk-typescript repository.
+</description><pubDate>Mon, 01 Jun 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.2.1</title><link>https://strandsagents.com/changelog/evals/v0.2.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.2.1/</guid><description>• add chaos testing module for fault injection</description><pubDate>Fri, 29 May 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.41.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.41.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.41.0/</guid><description>• add MultiAgentPlugin for Swarm and Graph orchestrators
+• bump starlette dependency to 1.x
+• add TTL support to auto-injected tool and system/user cache points
+• add use_native_token_count=True when expected</description><pubDate>Thu, 21 May 2026 00:00:00 GMT</pubDate><category>multiagent</category><category>model</category></item><item><title>SDK TypeScript v1.3.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.3.0/</guid><description>• add interventions primitive
+• add search results tool
+• added bedrock-mantle support
+• add confirm action with built-in approve/deny semantics
+• defer tool announcement until after hooks resolve</description><pubDate>Thu, 21 May 2026 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>interventions</category></item><item><title>SDK Python v1.40.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.40.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.40.0/</guid><description>• add proactive context compression to conversation managers
+• cache AccessDenied error for count tokens
+• update return type of latencyMs metric for ollama model provider
+• set use_native_token_count default to false
+• swarm bug &quot;Failed to detach context&quot; with opentelemetry</description><pubDate>Thu, 14 May 2026 00:00:00 GMT</pubDate><category>context</category><category>model</category><category>multiagent</category></item><item><title>SDK TypeScript v1.2.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.2.0/</guid><description>• refine sliding window coversation manager logic
+• add npm-pack test to ci-cd
+• cache AccessDenied error for count tokens
+• npm security audit fix
+• serialized interrupts and structuredOutput as JSON and citationsBlock</description><pubDate>Thu, 14 May 2026 00:00:00 GMT</pubDate><category>mcp</category><category>agent</category><category>context</category><category>tool</category><category>model</category><category>multiagent</category></item><item><title>Evals v0.2.0</title><link>https://strandsagents.com/changelog/evals/v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.2.0/</guid><description>• update import to include DiagnosisTrigger
+• structured_output for ActorSimulator
+• added strands-reviewer workflow into evals</description><pubDate>Thu, 14 May 2026 00:00:00 GMT</pubDate><category>detectors</category><category>structured-output</category></item><item><title>SDK Python v1.39.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.39.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.39.0/</guid><description>• enable openai provider use aws profile
+• include root cause in MCPClientInitializationError message
+• add context window limit lookup table
+• fix count tokens for bedrock models
+• cache unsupported models for bedrocks token counting</description><pubDate>Fri, 08 May 2026 00:00:00 GMT</pubDate><category>model</category><category>context</category><category>a2a</category></item><item><title>SDK TypeScript v1.1.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.1.0/</guid><description>• migrate LifecycleBridge from deleted HookProvider to Plugin
+• format entry.ts
+• add hook fields on Before/After Tool Call Event and AfterInvocationEvent
+• fix stale imports and ToolRegistry API in WASM bridge
+• add missing root script delegations</description><pubDate>Fri, 08 May 2026 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>agent</category><category>mcp</category><category>context</category><category>structured-output</category><category>hooks</category></item><item><title>Evals v0.1.17</title><link>https://strandsagents.com/changelog/evals/v0.1.17/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.17/</guid><description>• add multimodal evaluators and prompt templates for image-to-text evaluation
+• added analyze_root_cause
+• integrated rca into evaluation workflow
+• included more fields to the RCAItem
+• updated confidencelevel and diagnose_trigger to enum</description><pubDate>Fri, 08 May 2026 00:00:00 GMT</pubDate><category>detectors</category><category>evaluators</category><category>tool</category></item><item><title>SDK Python v1.38.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.38.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.38.0/</guid><description>• preserve CallToolResult.isError flag in MCPToolResult
+• add `count_token` method to model with naive estimation using tiktoken
+• added warning for default model awareness and is subject to change
+• forward ttl field from CachePoint in _format_system_messages
+• preserve cache points in system prompt during skills inj…</description><pubDate>Thu, 30 Apr 2026 00:00:00 GMT</pubDate><category>mcp</category><category>context</category><category>model</category><category>tool</category></item><item><title>SDK TypeScript v1.0.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0/</guid><description>• add prepack script so git installs build dist/
+• add version field to root package.json so downstream file: insta…
+• add mcp tool result multimodal support
+• add concise inline comments in the wit contract
+• update wasm content with guides</description><pubDate>Thu, 30 Apr 2026 00:00:00 GMT</pubDate><category>mcp</category><category>tool</category><category>model</category></item><item><title>Evals v0.1.16</title><link>https://strandsagents.com/changelog/evals/v0.1.16/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.16/</guid><description>• simplify devx by adding @eval_task decorator and handlers for wrapping task functions
+• detectors interface and failure_detector implementation
+• use PEP 604 union syntax and add Model type to HarmfulnessEvaluator</description><pubDate>Thu, 30 Apr 2026 00:00:00 GMT</pubDate><category>detectors</category><category>evaluators</category></item><item><title>SDK Python v1.37.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.37.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.37.0/</guid><description>• add fallback trim point for tool-heavy conversations in SlidingWindowConversationManager
+• introduce checkpoint in experimental
+• add context_window_limit to model configs
+• skip MCPClient cleanup during interpreter finalization
+• update retired claude-3-haiku model in integration tests</description><pubDate>Wed, 22 Apr 2026 00:00:00 GMT</pubDate><category>tool</category><category>persistence</category><category>mcp</category></item><item><title>SDK TypeScript v1.0.0-rc.5</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.5/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.5/</guid><description>• remove preview status from README
+• move TS package into strands-ts/ for monorepo structure
+• add strands-wasm, strands-py, strands-dev, and wit from wasm monorepo
+• update AGENTS.md and CONTRIBUTING.md for strands-ts workspace layout
+• update setuptools requirement from &gt;=68.0 to &gt;=82.0.1 in /strands-py</description><pubDate>Wed, 22 Apr 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>otel</category></item><item><title>SDK Python v1.36.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.36.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.36.0/</guid><description>• accept callable hook callbacks in Agent constructor
+• handle missing optional fields in non-streaming citation conversion
+• add common gen_ai attributes to event loop cycle spans
+• use per-invocation usage in agent span attributes
+• add client_config param and deprecate a2a_client_factory</description><pubDate>Fri, 17 Apr 2026 00:00:00 GMT</pubDate><category>hooks</category><category>bidirectional-streaming</category><category>otel</category><category>a2a</category><category>mcp</category><category>model</category><category>agent</category><category>context</category></item><item><title>SDK TypeScript v1.0.0-rc.4</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.4/</guid><description>• evaluate all incoming edge handlers in Graph._findReady
+• add swarm+session manager resume logic,unit tests, integration test
+• support custom ClientFactory in A2AAgent for authenticated requests
+• track agent.messages token size
+• added function replacer for notebook_tool replace</description><pubDate>Fri, 17 Apr 2026 00:00:00 GMT</pubDate><category>multiagent</category><category>a2a</category><category>context</category><category>tool</category><category>agent</category><category>otel</category></item><item><title>Evals v0.1.15</title><link>https://strandsagents.com/changelog/evals/v0.1.15/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.15/</guid><description>• updated simulators README
+• add correctness evaluator, trace-based and reference-based
+• add OpenSearchProvider and OpenSearchSessionMapper</description><pubDate>Fri, 17 Apr 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.35.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.35.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.35.0/</guid><description>• add service_tier support to BedrockModel
+• forward _meta to MCP tool calls and fix model_dump alias seriali…
+• avoid Pydantic warnings for message_stop events
+• propagate tool exceptions to spans so StatusCode.ERROR is set correctly
+• enforce that the first message is a user message in the sliding window conversation manager</description><pubDate>Wed, 08 Apr 2026 00:00:00 GMT</pubDate></item><item><title>SDK TypeScript v1.0.0-rc.3</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.3/</guid><description>• add browser-based agent example
+• add multiagent snapshot
+• sync BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES with Python SDK
+• update browser-agent example for current SDK API
+• add AgentAsTool internal class</description><pubDate>Wed, 08 Apr 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.14</title><link>https://strandsagents.com/changelog/evals/v0.1.14/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.14/</guid><description>• devx to allow for passing the Provider directly to evaluations with creating a wrapper task
+• add ground truth assertion support to Goal Success Rate evaluator</description><pubDate>Wed, 08 Apr 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.34.1</title><link>https://strandsagents.com/changelog/sdk/python-v1.34.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.34.1/</guid><description>• fix type imcompatible
+• isolate langfuse env vars
+• restore explicit span.end() to fix span end_time regression
+• track context tokens</description><pubDate>Wed, 01 Apr 2026 00:00:00 GMT</pubDate><category>otel</category><category>context</category></item><item><title>SDK Python v1.34.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.34.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.34.0/</guid><description>• remove Cohere from required integ test providers
+• add AgentAsTool
+• auto-wrap Agent instances passed in tools list
+• emit system prompt on chat spans per GenAI semconv
+• add support for MCP elicitation -32042 error handling</description><pubDate>Tue, 31 Mar 2026 00:00:00 GMT</pubDate><category>tool</category><category>otel</category><category>mcp</category><category>model</category></item><item><title>SDK TypeScript v1.0.0-rc.2</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.2/</guid><description>• make multiagent state implements stateSerializable
+• add VercelModel adapter for Language Model Specification v3 providers
+• rename VercelModelOptions.model to provider
+• add SummarizationConversationManager
+• mark LocalAgent interface as internal-only</description><pubDate>Tue, 31 Mar 2026 00:00:00 GMT</pubDate><category>multiagent</category></item><item><title>Evals v0.1.13</title><link>https://strandsagents.com/changelog/evals/v0.1.13/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.13/</guid><description>• add LocalFileTaskResultStore for caching task results locally
+• langfuse provider changes to support newer version of langfuse</description><pubDate>Tue, 31 Mar 2026 00:00:00 GMT</pubDate></item><item><title>SDK TypeScript v1.0.0-rc.1</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.1/</guid><description>• remove top level telemetry export</description><pubDate>Thu, 26 Mar 2026 00:00:00 GMT</pubDate><category>otel</category></item><item><title>SDK TypeScript v1.0.0-rc.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v1.0.0-rc.0/</guid><description>• gemini model should handle throttling correctly
+• prevent self-handoffs in Swarm
+• use logger instead of console log that bypass logging system
+• update default model to Claude Sonnet 4 (claude-sonnet-4-6)
+• remove vi.restoreAllMocks() breaking Anthropic mock in browser tests</description><pubDate>Thu, 26 Mar 2026 00:00:00 GMT</pubDate><category>model</category><category>multiagent</category><category>hooks</category><category>otel</category><category>agent</category><category>structured-output</category><category>tool</category><category>bidirectional-streaming</category></item><item><title>Evals v0.1.12</title><link>https://strandsagents.com/changelog/evals/v0.1.12/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.12/</guid><description>• added framework detection for traces from CloudWatch
+• unify sync/async evaluation by defaulting aevaluate to asyncio.to_thread
+• add TaskResultStore for caching and replaying task execution results
+• cloudwatch change for openinference</description><pubDate>Thu, 26 Mar 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.33.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.33.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.33.0/</guid><description>• summarization conversation manager sometimes returns empty response
+• remove agent from swarm test to get more consistency out of it
+• CRITICAL: Hard pin `litellm&lt;=1.82.6` to mitigate supply chain attack</description><pubDate>Tue, 24 Mar 2026 00:00:00 GMT</pubDate><category>multiagent</category><category>model</category></item><item><title>SDK Python v1.32.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.32.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.32.0/</guid><description>• ensure all cycle metrics include end time and duration
+• pin upper bound for mistralai dependency
+• override end_turn stop reason when streaming response contains toolUse blocks</description><pubDate>Fri, 20 Mar 2026 00:00:00 GMT</pubDate><category>otel</category><category>bidirectional-streaming</category></item><item><title>SDK Python v1.31.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.31.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.31.0/</guid><description>• pass A2A request context metadata as invocation state
+• s3session manager bug
+• only evaluate outbound edges from completed nodes
+• always use string content for tool messages
+• widen openai dependency to support 2.x for litellm compatibility</description><pubDate>Thu, 19 Mar 2026 00:00:00 GMT</pubDate><category>a2a</category><category>sessions</category><category>multiagent</category><category>model</category></item><item><title>SDK TypeScript v0.7.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.7.0/</guid><description>• add guardLatestUserMessage guardrail option
+• implement Plugin system to replace HookProvider
+• delete package-lock.json
+• add concrete metric assertions and usage support to MockMessageModel
+• add multi-agent orchestration documentation and examples</description><pubDate>Thu, 19 Mar 2026 00:00:00 GMT</pubDate><category>model</category><category>multiagent</category><category>a2a</category><category>otel</category><category>tool</category><category>agent</category></item><item><title>Evals v0.1.11</title><link>https://strandsagents.com/changelog/evals/v0.1.11/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.11/</guid><description>• allow flattened report
+• add environment state evaluation support
+• added Langchain mappers
+• add environment state support to OutputEvaluator
+• hatch run test-lint</description><pubDate>Thu, 19 Mar 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.30.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.30.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.30.0/</guid><description>• add &quot;anthropic&quot; cache strategy to bypass model ID check
+• serialize tool results as JSON when possible
+• summary manager using structured output
+• expose server instructions from InitializeResult on MCPClient
+• added LANGFUSE_BASE_URL check for additinoal attribute</description><pubDate>Wed, 11 Mar 2026 00:00:00 GMT</pubDate><category>model</category><category>tool</category><category>structured-output</category><category>mcp</category><category>sessions</category><category>agent</category><category>hooks</category></item><item><title>SDK TypeScript v0.6.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.6.0/</guid><description>• add CitationsBlock for document citation support
+• remove circular import of barrel index.js in agent.ts
+• bump express-rate-limit from 8.2.1 to 8.3.0
+• add session manager implementation and related tests
+• remove color assertions from image/video integ tests</description><pubDate>Wed, 11 Mar 2026 00:00:00 GMT</pubDate><category>agent</category><category>sessions</category><category>mcp</category><category>multiagent</category><category>otel</category><category>tool</category><category>model</category></item><item><title>Evals v0.1.10</title><link>https://strandsagents.com/changelog/evals/v0.1.10/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.10/</guid><description>• add deterministic evaluators for output and trajectory checks</description><pubDate>Wed, 11 Mar 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.29.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.29.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.29.0/</guid><description>• pin virtualenv to &lt;21 for hatch bug
+• added latest semantic conventions as span attributes for langfuse
+• preserve guardrail_latest_message wrapping after tool execution
+• improve tool result truncation strategy
+• improve plugin creation devex with @hook and @tool decorators</description><pubDate>Wed, 04 Mar 2026 00:00:00 GMT</pubDate><category>otel</category><category>tool</category><category>model</category></item><item><title>SDK TypeScript v0.5.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.5.0/</guid><description>• auto-approve strands command and review workflows
+• multiagents - components
+• rename event loop to agent loop
+• remove rollup pin
+• add rebased telemetry implementation</description><pubDate>Wed, 04 Mar 2026 00:00:00 GMT</pubDate><category>agent</category><category>otel</category><category>mcp</category><category>structured-output</category></item><item><title>Evals v0.1.9</title><link>https://strandsagents.com/changelog/evals/v0.1.9/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.9/</guid><description>• add CloudWatchProvider to pull remote cloudwatch traces and run evals against them.
+• add ToolSimulator for tool response simulation</description><pubDate>Wed, 04 Mar 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>SDK Python v1.28.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.28.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.28.0/</guid><description>• update region for agentcore in our new account
+• remove test that fails for python 3.14
+• support union types and list of types for add_hook
+• make pyaudio an optional dependency by lazy loading
+• add Plugin Protocol for agent extensibility</description><pubDate>Wed, 25 Feb 2026 00:00:00 GMT</pubDate><category>hooks</category><category>agent</category><category>model</category></item><item><title>SDK TypeScript v0.4.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.4.0/</guid><description>• add structured output support with Zod schema validation
+• sessionManager - Interface Design &amp; Storage Implementation
+• add serialization/deserialization support for Message &amp; ContentBlocks
+• implement low-level snapshot API
+• wrap raw data objects in event wrappers for agent stream</description><pubDate>Wed, 25 Feb 2026 00:00:00 GMT</pubDate><category>structured-output</category><category>agent</category><category>bidirectional-streaming</category><category>multiagent</category></item><item><title>Evals v0.1.8</title><link>https://strandsagents.com/changelog/evals/v0.1.8/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.8/</guid><description>• handle parallel tool calls during tool extraction
+• trace provider interface
+• add LangfuseProvider for remote trace evaluation
+• bump amannn/action-semantic-pull-request from 5 to 6</description><pubDate>Wed, 25 Feb 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>SDK Python v1.27.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.27.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.27.0/</guid><description>• Propagate exceptions to AfterToolCallEvent for decorated tools (#1565)
+• add conventional commit workflow in PR
+• the A2AAgent returns empty AgentResult content
+• auto run review workflow on maintainer PR
+• correct output reference for approval-env in integration test</description><pubDate>Thu, 19 Feb 2026 00:00:00 GMT</pubDate><category>tool</category><category>agent</category><category>model</category><category>mcp</category></item><item><title>SDK TypeScript v0.3.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.3.0/</guid><description>• auto run review workflow on maintainer PR
+• add conventional commit workflow in PR
+• bump qs from 6.14.1 to 6.14.2
+• add tool calling support
+• correct output reference for approval-env in integration test</description><pubDate>Thu, 19 Feb 2026 00:00:00 GMT</pubDate><category>model</category></item><item><title>Evals v0.1.7</title><link>https://strandsagents.com/changelog/evals/v0.1.7/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.7/</guid><description>• retrieve multiple text contentBlock in messageConent
+• add conventional commit workflow in PR
+• add tool info to concisenss, harmfulness, helpfulness and response relevance evaluators
+• update output variable name in workflow
+• update finalize condition for workflow execution</description><pubDate>Thu, 19 Feb 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>SDK Python v1.26.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.26.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.26.0/</guid><description>• bump aws-actions/configure-aws-credentials from 5 to 6
+• Implement basic support for Tasks
+• set empty text part data in `parts` for `Artifact`
+• use model stream to generate summary
+• add &apos;prompt is too long&apos; to context window overflow mes…</description><pubDate>Wed, 11 Feb 2026 00:00:00 GMT</pubDate><category>mcp</category><category>multiagent</category><category>bidirectional-streaming</category><category>model</category></item><item><title>SDK TypeScript v0.2.2</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.2.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.2.2/</guid><description>• run npm clean install
+• Support Anthropic as a model provider
+• add ModelThrottledError for rate limiting
+• add dependency management guidelines to AGENTS.md
+• add apiKey option to BedrockModel for bearer token authentication</description><pubDate>Wed, 11 Feb 2026 00:00:00 GMT</pubDate><category>model</category><category>hooks</category></item><item><title>Evals v0.1.6</title><link>https://strandsagents.com/changelog/evals/v0.1.6/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.6/</guid><description>• centralized InputT and OutputT
+• Added CoherenceEvaluator</description><pubDate>Wed, 11 Feb 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.25.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.25.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.25.0/</guid><description>• Increase pytest timeout to 45 seconds
+• Publish integ tests results to cloudwatch
+• add A2AAgent class
+• preserve nullable semantics for required Union[T, None] params
+• Feature: Allow s3Location as Document, Image, and Video location source</description><pubDate>Thu, 05 Feb 2026 00:00:00 GMT</pubDate></item><item><title>SDK TypeScript v0.2.1</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.2.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.2.1/</guid><description>• add sqs arn from secret
+• Add always condition to finalize step, fix audit, and update bash test to use real path
+• Add sqs arn
+• add text only implementation of gemini model
+• add retry property to AfterToolCallEvent</description><pubDate>Thu, 05 Feb 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.5</title><link>https://strandsagents.com/changelog/evals/v0.1.5/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.5/</guid><description>• replace deprecated structured_output methods with new API
+• Feat/retry throttled tenacity
+• added ResponseRelevanceEvaluator
+• bump aws-actions/configure-aws-credentials from 5 to 6
+• added ConcisenessEvaluator</description><pubDate>Thu, 05 Feb 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.24.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.24.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.24.0/</guid><description>• fix flaky openai structured output test by adding Field guidance
+• interrupts - multiagent - do not emit AfterNodeCallEvent on interrupt
+• add workflow for lambda layer publish
+• Populate tool_args correctly for steering
+• interrupts - graph - agent based</description><pubDate>Thu, 29 Jan 2026 00:00:00 GMT</pubDate><category>model</category><category>multiagent</category><category>hooks</category><category>tool</category><category>agent</category></item><item><title>SDK TypeScript v0.2.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.2.0/</guid><description>• Update to use shared auth check
+• Create v1 issue template for feature requests
+• Add condition to authorization-check job
+• Update issue template for v1 release
+• Rename issue template from &apos;v1&apos; to &apos;V1 Release&apos;</description><pubDate>Thu, 29 Jan 2026 00:00:00 GMT</pubDate><category>model</category><category>mcp</category></item><item><title>Evals v0.1.4</title><link>https://strandsagents.com/changelog/evals/v0.1.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.4/</guid><description>• include tool executions in _extract_trace_level</description><pubDate>Thu, 29 Jan 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>SDK Python v1.23.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.23.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.23.0/</guid><description>• prevent agent hang by checking session closure state
+• update sphinx-rtd-theme requirement from &lt;2.0.0,&gt;=1.0.0 to &gt;=1.0.0,&lt;4.0.0
+• update websockets requirement from &lt;16.0.0,&gt;=15.0.0 to &gt;=15.0.0,&lt;17.0.0
+• Update ruff configuration to apply pyupgrade to modernize python syntax
+• extract text from citationsContent in AgentResult.__str__</description><pubDate>Wed, 21 Jan 2026 00:00:00 GMT</pubDate><category>mcp</category><category>agent</category><category>hooks</category><category>multiagent</category><category>tool</category><category>model</category><category>a2a</category></item><item><title>SDK TypeScript v0.1.6</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.6/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.6/</guid><description>• add support for task-augmented MCP tools
+• Test multiple node versions
+• bump the production-minor group with 3 updates
+• Add PR review agent - rebased
+• bump the production-minor group with 2 updates</description><pubDate>Wed, 21 Jan 2026 00:00:00 GMT</pubDate><category>mcp</category><category>agent</category></item><item><title>Evals v0.1.3</title><link>https://strandsagents.com/changelog/evals/v0.1.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.3/</guid><description>• Multiple Tool Usage Not Detected in tools_use_extractor.py</description><pubDate>Wed, 21 Jan 2026 00:00:00 GMT</pubDate><category>tool</category></item><item><title>SDK Python v1.22.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.22.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.22.0/</guid><description>• update github agent action to reference S3_SESSION_BUCKET
+• provide extra command content as the the prompt to the agent
+• [FEATURE] add MCP resource operations in MCP Tools
+• import errors for models with optional imports
+• add BidiGeminiLiveModel and BidiOpenAIRealtimeModel to the init</description><pubDate>Tue, 13 Jan 2026 00:00:00 GMT</pubDate><category>agent</category><category>mcp</category><category>model</category><category>tool</category></item><item><title>SDK TypeScript v0.1.5</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.5/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.5/</guid><description>• Fix audit issue
+• Fix audit errors + split out audit to a separate workflow
+• Update model to opus 4.5</description><pubDate>Tue, 13 Jan 2026 00:00:00 GMT</pubDate></item><item><title>Evals v0.1.2</title><link>https://strandsagents.com/changelog/evals/v0.1.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.2/</guid><description>• Isolate evaluator errors in run_evaluations
+• Add null check for toolResult in message extraction</description><pubDate>Tue, 13 Jan 2026 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.21.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.21.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.21.0/</guid><description>• Add issue-responder action agent
+• support passing additional keyword arguments to FastAPI and Starlette constructors
+• add replace method to ToolRegistry
+• add meta field support to MCP tool results
+• remove unnecessary None from dict.get() calls</description><pubDate>Fri, 02 Jan 2026 00:00:00 GMT</pubDate><category>agent</category><category>a2a</category><category>tool</category><category>mcp</category><category>bidirectional-streaming</category><category>otel</category><category>model</category><category>hooks</category></item><item><title>SDK TypeScript v0.1.4</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.4/</guid><description>• Add release-notes SOP for generating release notes
+• bump the development-dependencies group across 1 directory with 4 updates
+• bump the production-minor group with 2 updates
+• bump actions/upload-artifact from 5 to 6
+• reset accumulatedReasoning state to prevent corrupting ReasoningBlock with accumulated content</description><pubDate>Fri, 02 Jan 2026 00:00:00 GMT</pubDate><category>model</category></item><item><title>SDK Python v1.20.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.20.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.20.0/</guid><description>• Remove toolResult message when toolUse is missing due to pagination in session management
+• interrupts - swarm
+• Return structured output JSON when AgentResult has no text
+• bidi - fix record direct tool call
+• Update doc strings to eliminate warnings in doc build</description><pubDate>Mon, 15 Dec 2025 00:00:00 GMT</pubDate><category>sessions</category><category>multiagent</category><category>agent</category><category>tool</category><category>hooks</category><category>mcp</category></item><item><title>SDK TypeScript v0.1.3</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.3/</guid><description>• missing export entry for vended_tools/bash
+• Allow OpenAI apiKey to accept function for dynamic key loading
+• Enable vitest test reports + upload artifacts
+• Update TypeScript configurations for tests &amp; source
+• Tweak agent runner to be more general-purpose</description><pubDate>Mon, 15 Dec 2025 00:00:00 GMT</pubDate><category>model</category><category>agent</category><category>mcp</category></item><item><title>Evals v0.1.1</title><link>https://strandsagents.com/changelog/evals/v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.1/</guid><description>• Extract whether tool result was an error
+• preserve non-ASCII characters in JSON file output
+• bump actions/download-artifact from 4 to 7
+• bump actions/upload-artifact from 5 to 6
+• us VCS for versioning and remove hardcoded</description><pubDate>Mon, 15 Dec 2025 00:00:00 GMT</pubDate><category>tool</category></item><item><title>SDK TypeScript v0.1.2</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.2/</guid><description>• Update repository url for TypeDoc
+• fix broken API reference link in README
+• Update exports to account for CJS</description><pubDate>Thu, 04 Dec 2025 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.19.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.19.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.19.0/</guid><description>• avoid KeyError in direct tool calls with context
+• attached custom attributes to all spans
+• hooks - before node call - cancel node
+• interrupts - support falsey responses
+• Bidirectional Streaming Agent</description><pubDate>Wed, 03 Dec 2025 00:00:00 GMT</pubDate><category>tool</category><category>hooks</category><category>bidirectional-streaming</category><category>mcp</category></item><item><title>SDK TypeScript v0.1.1</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.1/</guid><description>• bump @aws-sdk/client-bedrock-runtime from 3.941.0 to 3.943.0
+• bump actions/upload-artifact from 4 to 5
+• bump the development-dependencies group with 10 updates
+• Update mcp version
+• Update MCP example in readme</description><pubDate>Wed, 03 Dec 2025 00:00:00 GMT</pubDate><category>model</category><category>mcp</category></item><item><title>Evals v0.1.0</title><link>https://strandsagents.com/changelog/evals/v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/evals/v0.1.0/</guid><description>Release 0.1.0</description><pubDate>Wed, 03 Dec 2025 00:00:00 GMT</pubDate></item><item><title>SDK TypeScript v0.1.0</title><link>https://strandsagents.com/changelog/sdk/typescript-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/typescript-v0.1.0/</guid><description>Release 0.1.0</description><pubDate>Wed, 03 Dec 2025 00:00:00 GMT</pubDate></item><item><title>SDK Python v1.18.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.18.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.18.0/</guid><description>• multi agent input
+• interrupt - activate - set context separately
+• In PrintingCallbackHandler, make the verbose description and counting…
+• fix swarm session management integ test.
+• move tool caller definition out of agent module</description><pubDate>Fri, 21 Nov 2025 00:00:00 GMT</pubDate><category>agent</category><category>context</category><category>multiagent</category><category>tool</category><category>hooks</category><category>mcp</category><category>model</category></item><item><title>SDK Python v1.17.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.17.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.17.0/</guid><description>• allow setting a timeout when creating MCPAgentTool
+• add validation for stream parameter in LiteLLM
+• handle MetadataEvents without optional usage and metrics
+• swarm - switch to handoff node only after current node stops
+• base64 decode byte data before placing in ContentBlocks</description><pubDate>Tue, 18 Nov 2025 00:00:00 GMT</pubDate><category>model</category><category>otel</category><category>multiagent</category><category>a2a</category></item><item><title>SDK Python v1.16.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.16.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.16.0/</guid><description>• handle non-JSON error messages from Gemini API
+• Handle &quot;prompt is too long&quot; from Anthropic
+• Add tool definitions to traces via semconv opt-in
+• Strip argument sections out of inputSpec top-level description
+• share thread context</description><pubDate>Wed, 12 Nov 2025 00:00:00 GMT</pubDate><category>model</category><category>otel</category><category>context</category><category>hooks</category><category>tool</category><category>mcp</category></item><item><title>SDK Python v1.15.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.15.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.15.0/</guid><description>• (bug): Drop reasoningContent from request
+• Dont initialize an agent on swarm init
+• add multiagent session/repository management.
+• Add stream_async
+• Fix #1077: properly redact toolResult blocks to avoid corrupting the conversation</description><pubDate>Tue, 04 Nov 2025 00:00:00 GMT</pubDate><category>multiagent</category><category>structured-output</category><category>model</category></item><item><title>SDK Python v1.14.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.14.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.14.0/</guid><description>• models - litellm - start and stop reasoning
+• add experimental AgentConfig with comprehensive tool management
+• make strands agent invoke_agent span as INTERNAL spanKind
+• add multiagent hooks, add serialize &amp; deserialize function to multiagent base &amp; agent result
+• Add Structured Output as part of the agent loop</description><pubDate>Wed, 29 Oct 2025 00:00:00 GMT</pubDate><category>model</category><category>tool</category><category>otel</category><category>multiagent</category><category>structured-output</category><category>mcp</category></item><item><title>SDK Python v1.13.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.13.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.13.0/</guid><description>• replace kwargs with invocation_state in agent APIs
+• updated semantic conventions, added timeToFirstByteMs into spans and metrics
+• added gen_ai.tool.description and gen_ai.tool.json_schema
+• validate ToolContext parameter name and raise clear error
+• integ tests - fix flaky structured output test</description><pubDate>Fri, 17 Oct 2025 00:00:00 GMT</pubDate><category>agent</category><category>otel</category><category>structured-output</category><category>tool</category></item><item><title>SDK Python v1.12.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.12.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.12.0/</guid><description>• Refactor and update tool loading to support modules
+• Revert &quot;feat: implement concurrent message reading for session managers (#897)&quot;
+• use tool for litellm structured_output when supports_response_schema=false
+• Add EmbeddedResource support to mcp (read GitHub file contents blocker)
+• conversation manager - summarization - noop tool</description><pubDate>Fri, 10 Oct 2025 00:00:00 GMT</pubDate><category>tool</category><category>sessions</category><category>model</category><category>mcp</category></item><item><title>SDK Python v1.11.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.11.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.11.0/</guid><description>• tool - executors - concurrent - remove no-op gather
+• updated traces to match OTEL v1.37 semantic conventions
+• event loop - handle model execution
+• implement concurrent message reading for session managers
+• hooks - before tool call event - cancel tool</description><pubDate>Wed, 08 Oct 2025 00:00:00 GMT</pubDate><category>tool</category><category>otel</category><category>sessions</category><category>model</category></item><item><title>SDK Python v1.10.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.10.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.10.0/</guid><description>• add optional outputSchema support for tool specifications
+• add Gemini model provider
+• Improve OpenAI error handling
+• update sphinx-autodoc-typehints requirement from &lt;2.0.0,&gt;=1.12.0 to &gt;=1.12.0,&lt;4.0.0
+• update sphinx requirement from &lt;6.0.0,&gt;=5.0.0 to &gt;=5.0.0,&lt;9.0.0</description><pubDate>Mon, 29 Sep 2025 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>mcp</category><category>hooks</category><category>multiagent</category></item><item><title>SDK Python v1.9.1</title><link>https://strandsagents.com/changelog/sdk/python-v1.9.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.9.1/</guid><description>• decouple Strands ContentBlock and BedrockModel
+• Invoke callback handler for structured_output
+• Update prepare to use format instead of test-format
+• add explicit permissions to auto-close workflow
+• make mcp_instrumentation idempotent to prevent recursion errors</description><pubDate>Fri, 19 Sep 2025 00:00:00 GMT</pubDate><category>structured-output</category><category>model</category></item><item><title>SDK Python v1.9.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.9.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.9.0/</guid><description>• add cache usage metrics to OpenTelemetry spans
+• improve docstring formatting
+• bump actions/setup-python from 5 to 6
+• bump actions/github-script from 7 to 8
+• bump aws-actions/configure-aws-credentials from 4 to 5</description><pubDate>Wed, 17 Sep 2025 00:00:00 GMT</pubDate><category>otel</category><category>multiagent</category><category>model</category><category>tool</category><category>mcp</category></item><item><title>SDK Python v1.8.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.8.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.8.0/</guid><description>• Moved tool_spec retrieval to after the before model invocation callback
+• fix cyclic graph behavior
+• filter reasoningContent in Bedrock requests using DeepSeek
+• cleanup docs so the yields section renders correctly
+• Warn on unknown model configuration properties</description><pubDate>Wed, 10 Sep 2025 00:00:00 GMT</pubDate><category>multiagent</category><category>model</category><category>structured-output</category><category>tool</category></item><item><title>SDK Python v1.7.1</title><link>https://strandsagents.com/changelog/sdk/python-v1.7.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.7.1/</guid><description>• don&apos;t emit ToolStream events for non generator functions
+• adjust test_bedrock_guardrails to account for async behavior
+• replace invalid Hook names in doc comment with BeforeInvocationEvent &amp; AfterInvocationEvent
+• Remove status field from toolResult for non-claude 3 models in Bedrock model provider
+• filter &apos;SDK_UNKNOWN_MEMBER&apos; from response content</description><pubDate>Fri, 05 Sep 2025 00:00:00 GMT</pubDate><category>hooks</category><category>model</category><category>tool</category></item><item><title>SDK Python v1.7.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.7.0/</guid><description>• Implement typed events internally
+• summarization manager - add summary prompt to messages
+• Use TypedEvent inheritance for callback behavior
+• claude citation support with BedrockModel
+• Enable hooks for MultiAgents</description><pubDate>Tue, 02 Sep 2025 00:00:00 GMT</pubDate><category>model</category><category>hooks</category><category>tool</category></item><item><title>SDK Python v1.6.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.6.0/</guid><description>• fix non-serializable parameter of agent from toolUse block
+• Add .DS_Store to .gitignore
+• support A2A FileParts and DataParts
+• update pre-commit requirement from &lt;4.2.0,&gt;=3.2.0 to &gt;=3.2.0,&lt;4.4.0
+• update ruff requirement from &lt;0.5.0,&gt;=0.4.4 to &gt;=0.4.4,&lt;0.13.0</description><pubDate>Tue, 26 Aug 2025 00:00:00 GMT</pubDate><category>agent</category><category>a2a</category><category>multiagent</category><category>tool</category></item><item><title>SDK Python v1.5.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.5.0/</guid><description>• feature(graph): Allow cyclic graphs
+• request to include code snippet section
+• Add configuration option to MCP Client for server init timeout
+• Properly handle prompt=None &amp; avoid agent hanging
+• add structured_output_span</description><pubDate>Tue, 19 Aug 2025 00:00:00 GMT</pubDate><category>multiagent</category><category>mcp</category><category>agent</category><category>model</category><category>tool</category><category>sessions</category></item><item><title>SDK Python v1.4.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.4.0/</guid><description>• added mcp tracing context propagation
+• Change max_tokens type to int to match Anthropic API
+• configurable request handler
+• update host per AppSec recommendation
+• ensure tool_use content blocks are valid after max_tokens to prevent unrecoverable state</description><pubDate>Fri, 08 Aug 2025 00:00:00 GMT</pubDate><category>otel</category><category>model</category><category>a2a</category><category>structured-output</category></item><item><title>SDK Python v1.3.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.3.0/</guid><description>• pin a2a-sdk&gt;=0.2.16 to resolve #572
+• pin a2a to a minor version while it is still in beta
+• sessions code fence, a2a tests &amp; lint
+• raise dedicated exception when encountering max toke…</description><pubDate>Mon, 04 Aug 2025 00:00:00 GMT</pubDate><category>a2a</category></item><item><title>SDK Python v1.2.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.2.0/</guid><description>• Support for Amazon SageMaker AI endpoints as Model Provider
+• Remove leftover print statement from sagemaker model provider
+• [Feat] Update structured output error message
+• retain structured content in the AgentTool response
+• Add list_prompts, get_prompt methods</description><pubDate>Wed, 30 Jul 2025 00:00:00 GMT</pubDate><category>model</category><category>structured-output</category><category>mcp</category></item><item><title>SDK Python v1.1.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.1.0/</guid><description>• deps(a2a): address interface changes and bump min version
+• expose STRANDS_TEST_API_KEYS_SECRET_NAME to integration tests
+• Don&apos;t re-run workflows on un/approvals
+• Doc fixes: suppressing some typos in various texts
+• enable integ tests for anthropic, cohere, mistral, openai, writer</description><pubDate>Thu, 24 Jul 2025 00:00:00 GMT</pubDate><category>a2a</category><category>model</category><category>tool</category></item><item><title>SDK Python v1.0.1</title><link>https://strandsagents.com/changelog/sdk/python-v1.0.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.0.1/</guid><description>• update development status classifier
+• enable parallel execution in graph workflow
+• prevent JSON serialization errors with non-serializable direct tool parameters
+• group traces when using agent as tool in an agent</description><pubDate>Fri, 18 Jul 2025 00:00:00 GMT</pubDate><category>multiagent</category><category>agent</category><category>otel</category></item><item><title>SDK Python v1.0.0</title><link>https://strandsagents.com/changelog/sdk/python-v1.0.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v1.0.0/</guid><description>• configurable host and port and remove excessive logging
+• models - bedrock - remove signaling
+• Graph - support multi-modal inputs
+• deps(a2a): upper bound a2a sdk dep
+• models - ollama - init async client per request</description><pubDate>Tue, 15 Jul 2025 00:00:00 GMT</pubDate><category>a2a</category><category>model</category><category>multiagent</category><category>sessions</category><category>otel</category><category>structured-output</category></item><item><title>SDK Python v0.3.0</title><link>https://strandsagents.com/changelog/sdk/python-v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.3.0/</guid><description>• Implement the core system of typed hooks &amp; callbacks
+• iterative tool handler process
+• remove thread pool wrapper
+• updated scope name, enable setting up meter
+• async model stream interface</description><pubDate>Fri, 11 Jul 2025 00:00:00 GMT</pubDate><category>hooks</category><category>tool</category><category>bidirectional-streaming</category><category>agent</category><category>model</category><category>a2a</category><category>multiagent</category><category>structured-output</category><category>async</category></item><item><title>SDK Python v0.2.1</title><link>https://strandsagents.com/changelog/sdk/python-v0.2.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.2.1/</guid><description>• tools - parallel execution - sleep</description><pubDate>Fri, 04 Jul 2025 00:00:00 GMT</pubDate><category>tool</category></item><item><title>SDK Python v0.2.0</title><link>https://strandsagents.com/changelog/sdk/python-v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.2.0/</guid><description>• iterative event loop
+• Add additional exception information for common bedrock errors
+• iterative structured output
+• correcting incorrect docstring in tracer.py - non-existing argument documented
+• tools - do not remove $defs</description><pubDate>Wed, 02 Jul 2025 00:00:00 GMT</pubDate><category>model</category><category>structured-output</category><category>tool</category><category>agent</category><category>a2a</category><category>sessions</category></item><item><title>SDK Python v0.1.9</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.9/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.9/</guid><description>• add meter
+• models - openai - images - b64 validate
+• Inline event loop helper functions
+• add structured output support using Pydantic models
+• Emit warning that default region behavior will be changing</description><pubDate>Tue, 24 Jun 2025 00:00:00 GMT</pubDate><category>model</category><category>structured-output</category><category>otel</category><category>bidirectional-streaming</category><category>a2a</category><category>tool</category></item><item><title>SDK Python v0.1.8</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.8/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.8/</guid><description>• Enable underscores in direct method invocations to match hyphens
+• implement summarizing conversation manager
+• moved truncation logic to conversation manager and added should_truncate_results
+• Disallow similar tool names in the tool registry
+• add integration test workflow</description><pubDate>Wed, 18 Jun 2025 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>agent</category><category>a2a</category><category>otel</category></item><item><title>SDK Python v0.1.7</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.7/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.7/</guid><description>• models - unsupported content types
+• Add CachePoint type definition to ContentBlock
+• [Docs] add meta copyright header
+• Update conversation manager interface
+• models - correct tool result content</description><pubDate>Mon, 09 Jun 2025 00:00:00 GMT</pubDate><category>tool</category><category>agent</category><category>model</category><category>mcp</category></item><item><title>SDK Python v0.1.6</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.6/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.6/</guid><description>• fix docstring for PrintingCallbackHandler.__call__
+• Add unit tests for user agent changes
+• Increasing Coverage Message Processor : From 79% to 94%
+• Add non-streaming support to BedrockModel
+• Added hyphen to allowed characters in tool name validation</description><pubDate>Fri, 30 May 2025 00:00:00 GMT</pubDate><category>agent</category><category>bidirectional-streaming</category><category>tool</category><category>model</category><category>otel</category></item><item><title>SDK Python v0.1.5</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.5/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.5/</guid><description>• models - openai - argument none
+• add open PRs badge + link to samples repo + change &apos;Docs&apos; to &apos;Documentation&apos;
+• add logo
+• add logo, title, badges, links to other repos, standardize headings
+• use dark logo for clearer visibility when system is using light color scheme</description><pubDate>Mon, 26 May 2025 00:00:00 GMT</pubDate><category>model</category><category>otel</category></item><item><title>SDK Python v0.1.4</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.4/</guid><description>• Updated GitHub Action to use GitHub native approvals
+• models - litellm - capture usage
+• fixing various typos in markdowns and scripts
+• add missing quotation marks in pip install commands
+• Merge strands-agents user agent into existing botocore config</description><pubDate>Fri, 23 May 2025 00:00:00 GMT</pubDate><category>model</category><category>agent</category><category>otel</category></item><item><title>SDK Python v0.1.3</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.3/</guid><description>• update direct tool call references
+• Update README.md - corrected spelling of &quot;model&quot;
+• style guide
+• Update version to 0.1.3</description><pubDate>Wed, 21 May 2025 00:00:00 GMT</pubDate><category>tool</category></item><item><title>SDK Python v0.1.2</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.2/</guid><description>• Update README.md mention of tools repo
+• Update README to mention Meta Llama API as a supported model provider
+• tracing of non-serializable values, e.g. bytes
+• use the AWS_REGION environment variable for the Bedrock model provider region if set and boto_session is not passed
+• v0.1.2</description><pubDate>Sun, 18 May 2025 00:00:00 GMT</pubDate><category>tool</category><category>model</category><category>otel</category></item><item><title>SDK Python v0.1.1</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.1/</guid><description>• Update the PyPI package description
+• update README with LlamaAPI
+• Update readme to include badges
+• actions: fix docs dispatch
+• actions: remove dispatch docs</description><pubDate>Sat, 17 May 2025 00:00:00 GMT</pubDate><category>model</category></item><item><title>SDK Python v0.1.0</title><link>https://strandsagents.com/changelog/sdk/python-v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/sdk/python-v0.1.0/</guid><description>Release 0.1.0</description><pubDate>Fri, 16 May 2025 00:00:00 GMT</pubDate></item></channel></rss>

@@ -1,0 +1,1 @@
+import{n as e}from"./changelog-page.CMQmp5Re.js";e(window,document.body.dataset.clForward);

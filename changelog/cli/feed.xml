@@ -1,0 +1,43 @@
+<?xml version="1.0" encoding="UTF-8"?><rss version="2.0"><channel><title>Strands Agents Harness CLI changelog</title><description>Harness CLI releases of Strands Agents.</description><link>https://strandsagents.com/</link><language>en-us</language><item><title>Harness CLI v0.7.0</title><link>https://strandsagents.com/changelog/cli/v0.7.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.7.0/</guid><description>• add the Rust SDK and harness documentation
+• test releases on Linux only
+• cache builds and drop debug info in the Rust test job
+• adopt harness 0.7</description><pubDate>Fri, 04 Dec 2026 00:00:00 GMT</pubDate><category>language</category><category>harness</category><category>cli</category></item><item><title>Harness CLI v0.6.1</title><link>https://strandsagents.com/changelog/cli/v0.6.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.6.1/</guid><description>• accept constraints relative to the baseline, ask max rollouts in the strands dev budget, and move to strands-agents-evals 1.13.2</description><pubDate>Mon, 30 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>cli</category></item><item><title>Harness CLI v0.6.0</title><link>https://strandsagents.com/changelog/cli/v0.6.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.6.0/</guid><description>• document SDK lifecycle and harness defaults
+• add DEFAULTS.md, the bar for changing default behavior
+• depend on @strands-agents/harness 0.6</description><pubDate>Fri, 27 Nov 2026 00:00:00 GMT</pubDate><category>harness</category><category>cli</category></item><item><title>Harness CLI v0.5.0</title><link>https://strandsagents.com/changelog/cli/v0.5.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.5.0/</guid><description>• graduate out of experimental and rename stash to archive (TS)
+• use the SDK&apos;s vended subagent tool
+• bump astral-sh/setup-uv from 10.0.1 to 10.4.0
+• click to zoom docs images
+• fix flaky ACP, roster, and TUI tests</description><pubDate>Wed, 25 Nov 2026 00:00:00 GMT</pubDate><category>context</category><category>devx</category><category>tool</category><category>harness</category><category>cli</category><category>sessions</category><category>server</category></item><item><title>Harness CLI v0.4.0</title><link>https://strandsagents.com/changelog/cli/v0.4.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.4.0/</guid><description>• bump actions/setup-python from 7.0.0 to 7.1.0
+• bump mistral-large-latest context window to 1,048,576
+• give the subagent follow-up test 20 seconds
+• record the process list before a hung Windows test run is killed
+• cap the test job at 30 minutes and tolerate artifact upload failures</description><pubDate>Thu, 19 Nov 2026 00:00:00 GMT</pubDate><category>model</category><category>cli</category></item><item><title>Harness CLI v0.3.0</title><link>https://strandsagents.com/changelog/cli/v0.3.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.3.0/</guid><description>• add glama.json to claim the MCP server on Glama
+• snapshot upstream content at deploy
+• organize sample guides by user goal
+• add GPT-6 Cyber context window (py + ts + cli)
+• never take the system prompt or agent definition from session files</description><pubDate>Tue, 10 Nov 2026 00:00:00 GMT</pubDate><category>mcp</category><category>model</category><category>sessions</category><category>cli</category><category>server</category></item><item><title>Harness CLI v0.2.4</title><link>https://strandsagents.com/changelog/cli/v0.2.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.4/</guid><description>• load samples in documentation previews
+• render samples as documentation guides
+• add a product-aware docs footer and last-updated dates
+• link box discussions and the box repo from the issue chooser
+• bump astral-sh/setup-uv from 10.3.2 to 10.3.3</description><pubDate>Wed, 04 Nov 2026 00:00:00 GMT</pubDate></item><item><title>Harness CLI v0.2.3</title><link>https://strandsagents.com/changelog/cli/v0.2.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.3/</guid><description>• bump re-actors/alls-green from 1.2.2 to 1.3.0
+• apply area-catalog label to PRs touching catalog entries
+• bump actions/upload-artifact from 7.0.1 to 7.0.2
+• bump actions/download-artifact from 8.0.1 to 8.0.2
+• bump astral-sh/setup-uv from 10.0.1 to 10.3.0</description><pubDate>Thu, 29 Oct 2026 00:00:00 GMT</pubDate><category>context</category><category>model</category><category>devx</category><category>bidirectional-streaming</category></item><item><title>Harness CLI v0.2.2</title><link>https://strandsagents.com/changelog/cli/v0.2.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.2/</guid><description>• redraw docs diagrams as theme-aware SVGs
+• trim comma-separated flag values
+• make the file tools work on Windows and run Windows CI for harness-ts, harness-py and strands-cli
+• add harness, CLI, and box release streams
+• backfill harness, CLI, and box releases</description><pubDate>Thu, 22 Oct 2026 00:00:00 GMT</pubDate><category>devx</category><category>tool</category><category>model</category><category>context</category></item><item><title>Harness CLI v0.2.1</title><link>https://strandsagents.com/changelog/cli/v0.2.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.1/</guid><description>• bump codecov/codecov-action from 7.0.0 to 7.1.1
+• package Strands for Claude, Codex, and Cursor</description><pubDate>Wed, 14 Oct 2026 00:00:00 GMT</pubDate><category>devx</category></item><item><title>Harness CLI v0.2.0</title><link>https://strandsagents.com/changelog/cli/v0.2.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.2.0/</guid><description>• update default model
+• add Human Overview sections to templates per AI usage reflection
+• remove context offloader plugin from harness in favor of context manager&apos;s stash
+• add Observability catalog type
+• polish terminal layout and startup experience</description><pubDate>Thu, 08 Oct 2026 00:00:00 GMT</pubDate><category>otel</category><category>devx</category><category>config</category><category>agent</category><category>tool</category><category>bidirectional-streaming</category><category>server</category></item><item><title>Harness CLI v0.1.4</title><link>https://strandsagents.com/changelog/cli/v0.1.4/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.4/</guid><description>• add strands update and polish compact, skills, rename, and setup flows</description><pubDate>Fri, 25 Sep 2026 00:00:00 GMT</pubDate><category>context</category><category>devx</category></item><item><title>Harness CLI v0.1.3</title><link>https://strandsagents.com/changelog/cli/v0.1.3/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.3/</guid><description>• replace setup Q&amp;A with Quickstart, Customize, and Export, and add /tools
+• depend on harness ~0.1.1</description><pubDate>Thu, 24 Sep 2026 00:00:00 GMT</pubDate><category>devx</category><category>mcp</category></item><item><title>Harness CLI v0.1.2</title><link>https://strandsagents.com/changelog/cli/v0.1.2/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.2/</guid><description>• add versioning policy for Strands harness and the CLI
+• simplify and clarify CLI UX; fix bugs</description><pubDate>Wed, 23 Sep 2026 00:00:00 GMT</pubDate><category>context</category><category>devx</category></item><item><title>Harness CLI v0.1.1</title><link>https://strandsagents.com/changelog/cli/v0.1.1/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.1/</guid><description>• use Strands wordmarks in package READMEs
+• install provider SDKs with the CLI
+• improve onboarding and terminal responsiveness
+• align @strands-agents/sdk range with harness (fixes interventions instanceof crash)</description><pubDate>Tue, 22 Sep 2026 00:00:00 GMT</pubDate><category>devx</category><category>model</category><category>interventions</category></item><item><title>Harness CLI v0.1.0</title><link>https://strandsagents.com/changelog/cli/v0.1.0/</link><guid isPermaLink="true">https://strandsagents.com/changelog/cli/v0.1.0/</guid><description>First release of the Strands CLI, published to npm as `@strands-agents/cli`:
+run a Strands harness agent from the terminal. See the
+[Strands harness quickstart](https://strandsagents.com/docs/user-guide/harness/quickstart/).
+</description><pubDate>Mon, 21 Sep 2026 00:00:00 GMT</pubDate></item></channel></rss>

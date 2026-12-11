@@ -1,0 +1,7 @@
+```ts
+type BedrockCacheConfig = CacheConfig;
+```
+
+Defined in: [src/models/bedrock.ts:274](https://github.com/strands-agents/harness-sdk/blob/main/strands-ts/src/models/bedrock.ts#L274)
+
+Prompt-caching configuration for the Bedrock provider.
