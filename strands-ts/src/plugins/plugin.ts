@@ -71,11 +71,19 @@ export interface Plugin {
    * Returns tools provided by this plugin for auto-registration.
    * Called after {@link initAgent} resolves; may depend on state set there.
    *
-   * A plugin that builds a tool per agent reads `agent` so that a single instance shared by several agents gives
-   * each one its own; a plugin whose tools are the same for every agent can leave it out.
-   *
-   * @param agent - The agent the tools are being registered with
    * @returns Array of tools to register with the agent
    */
-  getTools?(agent?: LocalAgent): Tool[]
+  getTools?(): Tool[]
+
+  /**
+   * The tools to register with one agent, taken in place of {@link getTools} when present.
+   *
+   * A plugin that builds a tool per agent implements this so that a single instance shared by several agents
+   * gives each one its own.
+   *
+   * @param agent - The agent the tools are being registered with
+   * @returns Array of tools to register with that agent
+   * @internal
+   */
+  _toolsFor?(agent: LocalAgent): Tool[]
 }

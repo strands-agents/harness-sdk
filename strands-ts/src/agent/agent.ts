@@ -3141,7 +3141,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       return
     }
     const lastUserMessage = this.messages[lastUserIndex]!
-    const archive = this.contextManager?.archiveFor(this)
+    const archive = this.contextManager?._archiveFor(this)
     const ownerIds = archive?.ownerIdsOf(lastUserMessage) ?? []
 
     // Collect only tool result blocks with redacted content

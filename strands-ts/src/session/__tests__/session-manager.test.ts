@@ -79,8 +79,8 @@ function createMockAgent(id = 'agent'): Agent {
 /** Stands in for a ContextManager, exposing only the per-agent archive surface SessionManager reads. */
 function createMockContextManager(archive: Archive, isDurable = false): ContextManager {
   return {
-    archiveFor: () => archive,
-    archiveIsDurableFor: () => isDurable,
+    _archiveFor: () => archive,
+    _archiveIsDurableFor: () => isDurable,
   } as unknown as ContextManager
 }
 

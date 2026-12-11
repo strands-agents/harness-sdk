@@ -47,7 +47,7 @@ export class PluginRegistry {
 
     await plugin.initAgent(agent)
 
-    const tools = plugin.getTools?.(agent) ?? []
+    const tools = plugin._toolsFor?.(agent) ?? plugin.getTools?.() ?? []
     if (tools.length > 0) {
       agent.toolRegistry.add(tools)
     }

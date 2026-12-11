@@ -70,9 +70,9 @@ describe('ContextManager shared by several agents', () => {
     await manager.initAgent(first)
     await manager.initAgent(second)
 
-    await manager.archiveFor(first)!.store('tool-1', 0, new TextEncoder().encode('{}'))
+    await manager._archiveFor(first)!.store('tool-1', 0, new TextEncoder().encode('{}'))
 
-    expect(manager.archiveFor(first)).not.toBe(manager.archiveFor(second))
+    expect(manager._archiveFor(first)).not.toBe(manager._archiveFor(second))
     expect(await storage.list('')).toStrictEqual(['context/test-ses/scopes/agent/a1/tool-1_0'])
   })
 
@@ -85,8 +85,8 @@ describe('ContextManager shared by several agents', () => {
 
     await invokeTrackedHook(first, messageAdded(first, textMessageWithId('hello', 'm1')))
 
-    expect(await manager.archiveFor(first)!.retrieve('m1_0')).toStrictEqual({ data: { text: 'hello' } })
-    expect(await manager.archiveFor(second)!.retrieve('m1_0')).toBeNull()
+    expect(await manager._archiveFor(first)!.retrieve('m1_0')).toStrictEqual({ data: { text: 'hello' } })
+    expect(await manager._archiveFor(second)!.retrieve('m1_0')).toBeNull()
   })
 
   it('backfills each agent into its own archive', async () => {
@@ -97,9 +97,9 @@ describe('ContextManager shared by several agents', () => {
     await manager.initAgent(first)
     await manager.initAgent(second)
 
-    expect(await manager.archiveFor(first)!.retrieve('m1_0')).toStrictEqual({ data: { text: 'first' } })
-    expect(await manager.archiveFor(second)!.retrieve('m2_0')).toStrictEqual({ data: { text: 'second' } })
-    expect(await manager.archiveFor(second)!.retrieve('m1_0')).toBeNull()
+    expect(await manager._archiveFor(first)!.retrieve('m1_0')).toStrictEqual({ data: { text: 'first' } })
+    expect(await manager._archiveFor(second)!.retrieve('m2_0')).toStrictEqual({ data: { text: 'second' } })
+    expect(await manager._archiveFor(second)!.retrieve('m1_0')).toBeNull()
   })
 
   it('runs strategies against the archive of the agent they run for', async () => {
@@ -120,7 +120,7 @@ describe('ContextManager shared by several agents', () => {
     await invokeTrackedHook(first, beforeModelCall(first))
     await invokeTrackedHook(second, beforeModelCall(second))
 
-    expect(archives).toStrictEqual([manager.archiveFor(first), manager.archiveFor(second)])
+    expect(archives).toStrictEqual([manager._archiveFor(first), manager._archiveFor(second)])
   })
 
   it('offloads eagerly into the archive of the agent the message arrived on', async () => {
@@ -149,12 +149,12 @@ describe('ContextManager shared by several agents', () => {
     await manager.initAgent(first)
     await manager.initAgent(second)
 
-    const [firstRetrieve] = manager.getTools(first)
-    const [secondRetrieve] = manager.getTools(second)
+    const [firstRetrieve] = manager._toolsFor(first)
+    const [secondRetrieve] = manager._toolsFor(second)
     expect([firstRetrieve?.name, secondRetrieve?.name]).toStrictEqual([RETRIEVAL_TOOL_NAME, RETRIEVAL_TOOL_NAME])
 
     const reference = await manager
-      .archiveFor(first)!
+      ._archiveFor(first)!
       .store('tool-1', 0, new TextEncoder().encode(JSON.stringify({ text: 'first secret' })))
 
     expect(await invokeTool(firstRetrieve!, { reference })).toStrictEqual(new TextBlock('first secret'))
@@ -168,8 +168,8 @@ describe('ContextManager shared by several agents', () => {
     await manager.initAgent(first)
     await manager.initAgent(second)
 
-    expect(manager.archive).toBe(manager.archiveFor(second))
-    expect(manager.archive).not.toBe(manager.archiveFor(first))
+    expect(manager.archive).toBe(manager._archiveFor(second))
+    expect(manager.archive).not.toBe(manager._archiveFor(first))
     expect(warnOnce).toHaveBeenCalledWith(expect.anything(), AMBIGUOUS_WARNING)
   })
 
@@ -178,7 +178,7 @@ describe('ContextManager shared by several agents', () => {
     const agent = makeAgent('a1')
     await manager.initAgent(agent)
 
-    expect(manager.archive).toBe(manager.archiveFor(agent))
+    expect(manager.archive).toBe(manager._archiveFor(agent))
     expect(manager.archiveIsDurable).toBe(false)
     expect(warnOnce).not.toHaveBeenCalledWith(expect.anything(), AMBIGUOUS_WARNING)
   })

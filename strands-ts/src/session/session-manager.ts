@@ -182,7 +182,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
       }
       this._storage = { snapshot: this._resolveSnapshotStorage(agent.storage) }
     }
-    this._agentArchive = agent.contextManager?.archiveFor(agent)
+    this._agentArchive = agent.contextManager?._archiveFor(agent)
     agent.addHook(InitializedEvent, async (event) => {
       await this._onAgentInitialized(event)
     })
@@ -355,10 +355,10 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
   private async _includeArchiveData(agent: LocalAgent, snapshot: Snapshot): Promise<void> {
     const contextManager = agent.contextManager
     if (!contextManager) return
-    const archive = contextManager.archiveFor(agent)
+    const archive = contextManager._archiveFor(agent)
     if (!archive) return
 
-    if (contextManager.archiveIsDurableFor(agent)) {
+    if (contextManager._archiveIsDurableFor(agent)) {
       const storageType = archive.storageTypeName
       snapshot.data.archive = { location: 'external', storageType } satisfies ArchiveSnapshotData
       return
@@ -375,7 +375,7 @@ export class SessionManager implements Plugin, MultiAgentPlugin {
     // agent had already offloaded, so a read falls back to it; writes only ever go to `archive`.
     const raw = snapshot.data.archive ?? snapshot.data.stash
     if (!raw) return
-    const archive = agent.contextManager?.archiveFor(agent)
+    const archive = agent.contextManager?._archiveFor(agent)
     if (!archive) return
 
     const archiveData = raw as ArchiveSnapshotData

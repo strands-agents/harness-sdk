@@ -147,15 +147,25 @@ export class ContextManager implements Plugin {
   }
 
   /**
+   * The tools registered with the most recently initialized agent: its retrieval tool, and `load_tools` when a
+   * strategy defers tools.
+   *
+   * @returns That agent's tools, or none when `initAgent` has not run
+   */
+  getTools(): Tool[] {
+    return [...(this._lastState?.tools ?? [])]
+  }
+
+  /**
    * The tools to register with one agent: the retrieval tool bound to that agent's own archive, and `load_tools`
    * when a strategy defers tools.
    *
-   * @param agent - The agent the tools are registered with; defaults to the most recently initialized one
+   * @param agent - The agent the tools are registered with
    * @returns The tools for that agent, or none when `initAgent` has not run for it
+   * @internal
    */
-  getTools(agent?: LocalAgent): Tool[] {
-    const state = agent ? this._agentState.get(agent) : this._lastState
-    return [...(state?.tools ?? [])]
+  _toolsFor(agent: LocalAgent): Tool[] {
+    return [...(this._agentState.get(agent)?.tools ?? [])]
   }
 
   /**
@@ -281,7 +291,7 @@ export class ContextManager implements Plugin {
    * @returns The archive, or undefined when the archive is disabled or `initAgent` has not run for this agent
    * @internal
    */
-  archiveFor(agent: LocalAgent): Archive | undefined {
+  _archiveFor(agent: LocalAgent): Archive | undefined {
     return this._agentState.get(agent)?.archive
   }
 
@@ -292,7 +302,7 @@ export class ContextManager implements Plugin {
    * @returns true when that agent's archive storage is not ephemeral
    * @internal
    */
-  archiveIsDurableFor(agent: LocalAgent): boolean {
+  _archiveIsDurableFor(agent: LocalAgent): boolean {
     return this._agentState.get(agent)?.archiveIsDurable ?? false
   }
 
@@ -342,7 +352,7 @@ export class ContextManager implements Plugin {
     const messages = agent.messages
     const inputTokens = precomputedInputTokens ?? (await countRequestTokens(agent, messages))
     const auxiliaryInvocationContext = createAuxiliaryInvocationContext(invocationContext)
-    const archive = this.archiveFor(agent)
+    const archive = this._archiveFor(agent)
 
     const strategyContext: ContextState = {
       messages,
