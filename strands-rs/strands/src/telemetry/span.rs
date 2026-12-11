@@ -276,8 +276,16 @@ mod tests {
         assert_eq!(SpanError::from(&crate::agent::cancelled_error()).name, "CancelledError");
     }
 
+    #[cfg(feature = "mcp")]
     #[test]
-    fn names_a_foreign_error_error() {
+    fn names_a_bare_mcp_error_as_error_name_does() {
+        let error = crate::mcp::McpError::protocol(-32600, "bad request", None);
+        assert_eq!(name_of(&error), Error::Mcp(error.clone()).name());
+        assert_eq!(name_of(&error), "ProtocolError");
+    }
+
+    #[test]
+    fn names_a_foreign_error_as_error() {
         assert_eq!(name_of(&std::fmt::Error), "Error");
         assert_eq!(
             SpanError::from(&Error::from(std::io::Error::other("disk"))).name,
