@@ -3,7 +3,7 @@
 This document provides guidance for AI agents working on the Strands Agents documentation site (the `site/` directory). For human contributor guidelines, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 ## Purpose and Scope
-This directory contains the documentation site for Strands Agents, providing guides on how to develop with the SDK in both Python and TypeScript.
+This directory contains the documentation site for Strands Agents, providing guides for the Python, TypeScript, and Rust SDKs.
 
 **AGENTS.md** contains agent-specific repository information including:
 - Directory structure with summaries of what is included in each directory
@@ -36,6 +36,7 @@ On Windows, these symlinks require Developer Mode or `git config core.symlinks t
 │   ├── docs-writer/      # Draft or rewrite doc pages
 │   ├── docs-reviewer/    # Review drafts before PR submission
 │   ├── docs-audit/       # Assess published pages for quality
+│   ├── docs-verifier/    # Verify every claim and example against source
 │   └── docs-planner/     # Prioritize the docs backlog
 └── references/
     ├── voice-guide.md       # Five-layer voice stack
@@ -49,6 +50,7 @@ On Windows, these symlinks require Developer Mode or `git config core.symlinks t
 | `docs-writer`   | Draft or rewrite doc pages          | "write a doc", "draft a page", "rewrite the quickstart" |
 | `docs-reviewer` | Review drafts before PR submission  | "review this draft", "is this ready to ship" |
 | `docs-audit`    | Assess published pages for quality  | "audit this page", "check docs quality" |
+| `docs-verifier` | Verify every claim and example against source | "verify this page", "fact-check the docs" |
 | `docs-planner`  | Prioritize the docs backlog         | "plan docs work", "what docs need writing" |
 
 When authoring or reviewing documentation pages, follow the voice guide and the terminology lock. When verifying code examples in docs, follow the tiered procedure in `.agents/references/code-verification.md`.
@@ -59,21 +61,51 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── AGENTS.md
 ├── CODE_OF_CONDUCT.md
 ├── CONTRIBUTING.md
+├── external-docs.config.json    # Upstream refs plus site-owned routes and navigation
 ├── SITE-ARCHITECTURE.md          # Detailed Astro/Starlight customizations
+├── .build/
+│   ├── api-docs/                 # Generated Python and TypeScript API references
+│   ├── changelog/                # Release files read by the changelog collection: data/changelog branch plus curation (not committed)
+│   ├── changelog-data/           # Fetched checkout of the data/changelog branch (not committed)
+│   ├── external-docs/
+│   │   ├── strands-box/          # Generated imported Box docs (not committed)
+│   │   ├── strands-decider/      # Generated imported Decider docs (not committed)
+│   │   └── strands-stash/        # Generated imported Stash docs (not committed)
+│   ├── rustdoc-target/           # Cargo target for Rust API generation
+│   └── samples/pages/            # Generated sample guides (not committed)
 ├── src/                          # Astro source files
 │   ├── components/               # Custom Astro components
+│   │   ├── CommandPill.astro     # Copyable command block for standalone product pages
+│   │   ├── CourseNotice.astro    # Course recording and example update notices
+│   │   ├── FaqAnswer.astro       # Shared renderer for structured FAQ answers
+│   │   ├── HarnessLandingPage.astro  # Shared landing page design for Harness and Harness SDK
+│   │   ├── HomeFaq.astro         # Five-question homepage FAQ preview
+│   │   ├── ProductContent.astro  # Project-filtered video and blog cards for product pages
+│   │   ├── ProductContentPlaceholder.astro # Accent-aware fallback artwork for product article cards
+│   │   ├── ProductLanding.astro  # Shared hero, example layout, and capability cards
+│   │   ├── SingleExampleLanding.astro # Product landing page with one highlighted example
+│   │   ├── SiteHead.astro        # Shared metadata, scripts, and analytics for standalone pages
+│   │   ├── SocialMeta.astro      # Shared Open Graph and Twitter preview tags
+│   │   ├── box/                  # Sections of the standalone /box/ product landing page
+│   │   ├── decider/              # Sections of the standalone /decider/ product landing page
 │   │   ├── community/            # Sections of the /community/ hub page (hero, courses, events, blog)
 │   │   ├── overrides/            # Starlight component overrides
+│   │   ├── samples/              # Native Starlight page wrapper for generated sample guides
 │   │   └── ...
-│   ├── config/                   # Site configuration
+│   ├── config/                   # Site, product landing, and standalone-page configuration
+│   │   └── product-landings/     # Copy, examples, and links for single-example product pages
 │   ├── content/                  # Content collections
+│   │   ├── announcements/        # Site-wide announcement banner entries (one YAML each, auto-expire after 14 days)
 │   │   ├── catalog/              # Community catalog entries (one YAML per integration, zod-validated)
+│   │   ├── changelog-curated/    # Hand-written release highlights and notes; generated release files live on the data/changelog branch (see .github/workflows/CHANGELOG-SYNC.md)
 │   │   ├── courses/              # Course metadata (one YAML per course, zod-validated)
 │   │   ├── events/               # Community event entries (one YAML per event, zod-validated)
 │   │   └── docs/                 # Documentation content (Markdown/MDX)
 │   │       ├── api/
 │   │       │   ├── python/
 │   │       │   │   └── _generated/   # Symlink to .build/api-docs/python
+│   │       │   ├── rust/
+│   │       │   │   └── index.mdx     # Landing page for the embedded rustdoc reference
 │   │       │   └── typescript/
 │   │       │       └── _generated/   # Symlink to .build/api-docs/typescript
 │   │       ├── assets/
@@ -81,15 +113,36 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 │   │       ├── examples/
 │   │       ├── integrations/
 │   │       ├── labs/
+│   │       │   └── strands-decider # Symlink to .build/external-docs/strands-decider/content
 │   │       ├── learning/         # Course lesson pages
 │   │       └── user-guide/
-│   ├── data/                     # Bot-maintained data (catalog-stats.json — updated by the
-│   │                             #   catalog-stats workflow; do not hand-edit)
-│   ├── layouts/                  # Custom layouts
-│   ├── pages/                    # Astro pages (incl. integrations.astro — the /integrations page)
+│   │           ├── box           # Symlink to .build/external-docs/strands-box/content
+│   │           └── stash         # Symlink to .build/external-docs/strands-stash/content
+│   ├── data/                     # Workflow-maintained catalog-stats.json (do not hand-edit)
+│   ├── layouts/                  # Custom layouts, including the shared standalone product shell
+│   ├── pages/                    # Astro pages, including generated /examples routes
+│   │   ├── box.astro             # Standalone Box product landing page
+│   │   ├── box/index.md.ts       # Machine-readable Box landing endpoint
+│   │   ├── decider.astro         # Standalone Decider product landing page
+│   │   ├── decider/index.md.ts   # Machine-readable Decider landing endpoint
+│   │   ├── evals.astro            # Standalone Strands Evals landing page
+│   │   ├── evals/index.md.ts      # Machine-readable Evals landing endpoint
+│   │   ├── faq.astro             # Standalone FAQ page
+│   │   ├── faq/index.md.ts       # Machine-readable FAQ endpoint
+│   │   ├── shell.astro            # Standalone Strands Shell landing page
+│   │   ├── shell/index.md.ts      # Machine-readable Shell landing endpoint
+│   │   ├── harness.astro         # Standalone Strands harness landing page
+│   │   ├── harness/index.md.ts   # Machine-readable Harness landing endpoint
+│   │   ├── harness-sdk.astro     # Standalone Strands Harness SDK landing page
+│   │   ├── harness-sdk/index.md.ts # Machine-readable Harness SDK landing endpoint
+│   │   ├── stash.astro            # Standalone Strands Stash landing page
+│   │   ├── stash/index.md.ts      # Machine-readable Stash landing endpoint
+│   │   └── openapi.json.ts       # OpenAPI description of public website data feeds
 │   ├── plugins/                  # Remark/Rehype plugins
 │   ├── styles/                   # Global styles
 │   └── util/                     # Utility functions
+├── public/
+│   └── docs/api/rust/reference/  # Generated rustdoc HTML (not committed)
 ├── astro.config.mjs              # Astro configuration
 ├── package.json                  # Node.js dependencies and scripts
 ├── tsconfig.json                 # TypeScript configuration
@@ -97,8 +150,15 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 ├── NOTICE
 ├── README.md
 ├── overrides/                    # Legacy MkDocs overrides (being migrated)
-├── scripts/                      # Build and utility scripts (scripts/catalog/ — stats refresh
-│                                 #   run by the weekly catalog-stats workflow)
+├── rust-snippets/                # Cargo crate that compiles page-adjacent Rust snippets
+├── scripts/                      # Build and utility scripts
+│   ├── content-ref-overrides.ts  # Validate production source overrides and split them by importer
+│   ├── api-generation-rust.ts    # Generate the embedded rustdoc API reference
+│   ├── rust-api-links.ts         # Validate Rust API links against rustdoc output
+│   ├── catalog/                  # Catalog stats refresh
+│   ├── changelog/                # Generate release files (sync) and fetch them for the build (fetch)
+│   ├── external-docs/            # External Markdown import
+│   └── samples/                  # Import samples metadata and guides at build time
 ├── test/                         # Test files
 └── test-snippets/                # TypeScript snippet test files
 ```
@@ -114,11 +174,16 @@ When authoring or reviewing documentation pages, follow the voice guide and the 
 
 - Python 3.10+
 - Node.js 22+, npm
+- Rust 1.96+ for validating Rust documentation snippets and generating the
+  embedded API reference
 
 #### Setup and Installation
 
+From the repository root:
+
 ```bash
-npm install
+cd site
+npm ci
 ```
 
 #### Building and Previewing
@@ -139,18 +204,31 @@ npm run dev
 
 1. **Create feature branch**: `git checkout -b agent-tasks/{ISSUE_NUMBER}`
 2. **Implement changes** following the patterns below
-3. **Run quality checks** before committing (pre-commit hooks will run automatically)
+3. **Run quality checks** before committing
 4. **Commit with conventional commits**: `feat:`, `fix:`, `refactor:`, `docs:`, etc.
 5. **Push to remote**: `git push origin agent-tasks/{ISSUE_NUMBER}`
 
 ### 3. Quality Gates
 
-Pre-commit hooks automatically run:
-- Unit tests (via npm test)
-- Format checking (via npm run format:check)
-- Type checking (via npm run typecheck)
+From `site/`:
 
-All checks must pass before commit is allowed.
+```bash
+npm run format        # apply formatting fixes
+npm run check         # check formatting, build, check types, and run tests
+npm run typecheck:snippets # validate TypeScript and Rust documentation snippets
+```
+
+CI enforces these checks.
+
+When a Rust workspace dependency or a dependency in `rust-snippets/Cargo.toml`
+changes, refresh and commit the site-owned lockfile:
+
+```bash
+cargo update --manifest-path rust-snippets/Cargo.toml
+```
+
+A normal local build can omit the embedded Rust reference when `cargo` is not
+installed. Run `npm run build:all` to generate and validate every SDK reference.
 
 ## Coding Patterns and Best Practices
 
@@ -172,7 +250,7 @@ For the underlying Astro/Starlight implementation (the snippets plugin, custom c
 
 1. **Read task requirements** carefully from the GitHub issue
 2. **Use existing patterns** as reference
-3. **Run all checks** before committing (pre-commit hooks will enforce this)
+3. **Run quality checks** before committing
 
 
 ### Integration with Other Files
@@ -186,7 +264,9 @@ For the underlying Astro/Starlight implementation (the snippets plugin, custom c
 ## Additional Resources
 
 - [TypeScript Handbook](https://www.typescriptlang.org/docs/handbook/intro.html)
+- [The Rust Programming Language](https://doc.rust-lang.org/book/)
 - [TSDoc Reference](https://tsdoc.org/)
 - [Conventional Commits](https://www.conventionalcommits.org/)
 - [Strands Agents Documentation](https://strandsagents.com/)
 - [TypeScript SDK](../strands-ts/)
+- [Rust SDK](../strands-rs/)

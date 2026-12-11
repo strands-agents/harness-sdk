@@ -1,6 +1,7 @@
 ---
 title: Context Offloader
 description: 'Prevent large tool results from consuming the context window. ContextOffloader stores oversized results externally and leaves retrievable references.'
+unsupportedLanguages: Rust
 tags: [conversation-management, hooks, token-management]
 sourceLinks:
   - path: strands-py/src/strands/vended_plugins/context_offloader/plugin.py
@@ -9,6 +10,29 @@ addedDate: 2026-04-24
 ---
 
 The `ContextOffloader` plugin prevents large tool results from consuming your agent's context window. When a tool returns a result that exceeds a configurable token threshold, the plugin stores each content block individually in an external storage backend and replaces it in the conversation with a truncated preview plus per-block references. Each offloaded result includes inline guidance telling the agent to use its available tools to selectively access the data it needs.
+
+<Tabs>
+<Tab label="Python">
+
+:::caution[Deprecated]
+`ContextOffloader` is deprecated and is removed in v2.0.0. Pass
+`context_manager={"strategies": ["large_tool_offloading"]}` to the agent instead, or
+a `ContextManager` built from `Offload.truncate` strategies. See
+[Migrating to the strategy API](../context-management#migrating-to-the-strategy-api).
+:::
+
+</Tab>
+<Tab label="TypeScript">
+
+:::caution[Deprecated]
+`ContextOffloader` is deprecated and is removed in v2.0.0. Pass
+`contextManager: { strategies: ["largeToolOffloading"] }` to the agent instead, or a
+`ContextManager` built from `Offload.truncate` strategies. See
+[Migrating to the strategy API](../context-management#migrating-to-the-strategy-api).
+:::
+
+</Tab>
+</Tabs>
 
 ## The Problem
 
@@ -52,7 +76,7 @@ For non-text content, the plugin replaces the result with a descriptive placehol
 
 :::tip[Quick setup]
 The [ContextManager](../context-management) includes
-built-in offloading strategies with stash and retrieval.
+built-in offloading strategies with archive and retrieval.
 For most agents, pass
 <Syntax
   py='context_manager="auto"'
@@ -76,7 +100,7 @@ this plugin is not needed.
 :::
 
 Pass a `ContextOffloader` instance to your agent's `plugins` list
-with a [Storage](../storage.mdx) backend:
+with a [Storage](../storage/index.mdx) backend:
 
 <Tabs>
 <Tab label="Python">
@@ -131,7 +155,7 @@ agent = Agent(plugins=[
 
 ### Storage Backends
 
-`ContextOffloader` accepts any [Storage](../storage.mdx) backend.
+`ContextOffloader` accepts any [Storage](../storage/index.mdx) backend.
 Choose one based on your durability needs:
 
 | Backend | Persistence | Best for |
@@ -140,7 +164,7 @@ Choose one based on your durability needs:
 | `LocalFileStorage` | Local disk | Development, debugging, inspecting stored artifacts |
 | `S3Storage` | Amazon S3 | Production workloads, shared or durable artifact retention |
 
-See [Storage](../storage.mdx) for full details on each backend
+See [Storage](../storage/index.mdx) for full details on each backend
 and how to implement a custom one.
 
 **Eviction**: offloaded entries are automatically deleted after
