@@ -502,11 +502,6 @@ impl InterruptState {
         self.lock().pending_tool_execution = Some(pending);
     }
 
-    /// Drops the stored tool batch.
-    pub(crate) fn clear_pending_tool_execution(&self) {
-        self.lock().pending_tool_execution = None;
-    }
-
     /// A value of the free-form context that subsystems keep with the interrupt state.
     pub(crate) fn context_value(&self, key: &str) -> Option<JsonValue> {
         self.lock()
@@ -1019,8 +1014,6 @@ mod tests {
             execution.completed_tool_results["t-0"],
             ToolResultBlock::success("t-0", Vec::new())
         );
-        state.clear_pending_tool_execution();
-        assert!(!state.has_pending_tool_execution());
     }
 
     #[test]

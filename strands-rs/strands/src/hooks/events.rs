@@ -421,7 +421,8 @@ impl<'a> MessageAddedEvent<'a> {
     }
 }
 
-/// A model call is about to start (`BeforeModelCallEvent`).
+/// A model call is about to start (`BeforeModelCallEvent`). Fires before each attempt, including
+/// retries.
 #[non_exhaustive]
 pub struct BeforeModelCallEvent<'a> {
     base: Sequential<'a>,
@@ -429,7 +430,7 @@ pub struct BeforeModelCallEvent<'a> {
     projected_input_tokens: Option<u64>,
     cancel: Cancel,
     continuation_inputs: Vec<ContinuationInput>,
-    raised_interrupts: Vec<Interrupt>,
+    interrupts: Vec<Interrupt>,
 }
 
 sequential_accessors!(BeforeModelCallEvent);
@@ -442,7 +443,7 @@ impl<'a> BeforeModelCallEvent<'a> {
             projected_input_tokens: None,
             cancel: Cancel::NotCancelled,
             continuation_inputs: Vec::new(),
-            raised_interrupts: Vec::new(),
+            interrupts: Vec::new(),
         }
     }
 
@@ -454,11 +455,11 @@ impl<'a> BeforeModelCallEvent<'a> {
     /// Stops the invocation for interrupts raised elsewhere, such as by background tasks that
     /// need input.
     pub(crate) fn raise_interrupts(&mut self, interrupts: Vec<Interrupt>) {
-        self.raised_interrupts.extend(interrupts);
+        self.interrupts.extend(interrupts);
     }
 
-    pub(crate) fn take_raised_interrupts(&mut self) -> Vec<Interrupt> {
-        std::mem::take(&mut self.raised_interrupts)
+    pub(crate) fn take_interrupts(&mut self) -> Vec<Interrupt> {
+        std::mem::take(&mut self.interrupts)
     }
 
     pub(crate) fn take_continuation_inputs(&mut self) -> Vec<ContinuationInput> {
@@ -493,6 +494,28 @@ impl<'a> BeforeModelCallEvent<'a> {
     /// response.
     pub fn set_cancel(&mut self, cancel: impl Into<Cancel>) {
         self.cancel = cancel.into();
+    }
+
+    /// Raises an interrupt for human input (`interrupt`), with the id `hook:beforeModelCall:<name>`.
+    ///
+    /// Returns the response when the agent resumed with one (or `params` carries a preemptive
+    /// response); retries of the call get the same response. Otherwise the interrupt is recorded
+    /// on the event and the agent stops before calling the model once every callback has run, and
+    /// resuming re-enters the same model call. Return the [`InterruptError`] with `?` (it does not
+    /// fail the invocation) or simply return from the callback.
+    ///
+    /// # Errors
+    ///
+    /// The unanswered interrupt.
+    pub fn interrupt(&mut self, params: impl Into<InterruptParams>) -> Result<JsonValue, InterruptError> {
+        let params = params.into();
+        let id = format!("hook:beforeModelCall:{}", params.name);
+        let raised = self
+            .base
+            .agent
+            .interrupt_state()
+            .raise(&id, &params, InterruptSource::Hook);
+        raised.inspect_err(|error| self.interrupts.extend(error.interrupts.iter().cloned()))
     }
 }
 

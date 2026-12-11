@@ -237,7 +237,11 @@ impl Agent {
             self.local.tool_registry_mut().remove(STRUCTURED_OUTPUT_TOOL_NAME);
         }
         let mut messages = std::mem::take(&mut self.hook_progress.unfired);
-        let awaiting_resume = self.local.interrupt_state().activated();
+        let interrupt_state = self.local.interrupt_state();
+        if in_flight.clear_interrupts_on_drop && !interrupt_state.has_pending_tool_execution() {
+            interrupt_state.deactivate();
+        }
+        let awaiting_resume = interrupt_state.activated();
         if !awaiting_resume && self.has_open_user_turn() {
             let message = self.cancel_result_message();
             self.local.messages_mut().push(message.clone());
@@ -314,6 +318,12 @@ impl Agent {
         }
     }
 
+    fn set_clear_interrupts_on_drop(&mut self, clear: bool) {
+        if let Some(in_flight) = &mut self.in_flight {
+            in_flight.clear_interrupts_on_drop = clear;
+        }
+    }
+
     async fn emit(&mut self, run: &Run<'_>, record: AgentStreamEvent, cancelled: bool) {
         if let Some(printer) = &mut self.printer {
             printer.process_event(&record, cancelled);
@@ -347,6 +357,7 @@ impl Agent {
             invocation_context: invocation_context.clone(),
             after_invocation_due: false,
             structured_output_registered: false,
+            clear_interrupts_on_drop: false,
         });
         let run = Run {
             emitter,
@@ -460,12 +471,7 @@ impl Agent {
         } else {
             None
         };
-        let result = self.stream_core(run, args, input_messages, options, pending).await?;
-        let state = self.local.interrupt_state();
-        if state.activated() && result.stop_reason() != StopReason::Interrupt && !state.has_pending_tool_execution() {
-            state.deactivate();
-        }
-        Ok(result)
+        self.stream_core(run, args, input_messages, options, pending).await
     }
 
     /// One pass of the loop (`_stream`).
@@ -510,6 +516,7 @@ impl Agent {
             .unwrap_or_else(PoisonError::into_inner)
             .start_new_invocation();
         let agent_span = self.start_agent_span(pending_input.as_ref());
+        self.set_clear_interrupts_on_drop(true);
 
         let outcome = match &structured_output_tool {
             Some(tool) => match self.local.tool_registry_mut().add(tool.clone()) {
@@ -530,7 +537,16 @@ impl Agent {
             }
         };
 
+        // A pass that did not stop for interrupts ends the request: its approvals must not carry
+        // over to the next one, unless a tool batch is stored for resume.
+        let interrupted = matches!(outcome, Err(Halt::Interrupt(_)));
+        self.set_clear_interrupts_on_drop(!interrupted);
         let result = self.finish_pass(run, outcome).await;
+        let interrupt_state = self.local.interrupt_state();
+        if !interrupted && !interrupt_state.has_pending_tool_execution() {
+            interrupt_state.deactivate();
+        }
+        self.set_clear_interrupts_on_drop(false);
         let ok = result.as_ref().ok();
         agent_span.end(EndAgentSpanOptions {
             response: ok.map(AgentResult::last_message),
@@ -730,11 +746,9 @@ impl Agent {
             structured_output_tool.and_then(|_| extract_structured_output(&assistant_message, &tools.message));
         self.append_messages(run, vec![assistant_message.clone(), tools.message])
             .await?;
-        let interrupt_state = self.local.interrupt_state();
-        interrupt_state.clear_pending_tool_execution();
-        if interrupt_state.activated() {
-            interrupt_state.deactivate();
-        }
+        // Both messages are in history: the stored batch and any approval, preemptive or not, are
+        // spent, so the next cycle raises its interrupts again.
+        self.local.interrupt_state().deactivate();
         self.close_cycle(cycle);
         if structured_output_tool.is_some()
             && structured_output.is_none()
@@ -908,10 +922,6 @@ impl Agent {
                 before = before.with_projected_input_tokens(tokens);
             }
             hooks.invoke(&mut before).await?;
-            let raised = before.take_raised_interrupts();
-            if !raised.is_empty() {
-                return Err(Halt::Interrupt(raised));
-            }
             let cancel = before
                 .cancel()
                 .message_or("model call denied by hook")

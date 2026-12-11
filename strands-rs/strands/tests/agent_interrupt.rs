@@ -254,6 +254,255 @@ async fn returns_stop_reason_interrupt_when_before_tools_hook_calls_interrupt() 
     assert_eq!(result.interrupts()[0].reason, Some(json!("Approve all tools?")));
 }
 
+mod interrupt_from_before_model_call_event_hook {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    use strands::hooks::{AfterModelCallEvent, BeforeModelCallEvent, ModelStreamUpdateEvent};
+    use strands::testing::MockTurn;
+    use strands::types::Snapshot;
+    use strands::{Error, Interrupt, InvokeLimits, InvokeOptions, TakeSnapshotOptions};
+
+    use super::*;
+
+    const APPROVE: &str = "hook:beforeModelCall:approve";
+
+    fn approval_gate(agent: &Agent) {
+        agent.add_hook(|event: &mut BeforeModelCallEvent<'_>| {
+            let _ = event.interrupt("approve");
+        });
+    }
+
+    /// A first turn that fails with `model failed` when `fail`, otherwise answers `Approved`.
+    fn first_turn(fail: bool) -> MockTurn {
+        if fail {
+            MockTurn::error(|| Error::other("model failed"))
+        } else {
+            MockTurn::text("Approved")
+        }
+    }
+
+    #[tokio::test]
+    async fn keeps_waiting_for_the_approval_when_invalid_resume_limits_reject_the_invocation() {
+        let model = MockModel::new().with_turn("Approved");
+        let mut agent = agent(&model, vec![]);
+        approval_gate(&agent);
+        let interrupted = agent.invoke("First request").await.unwrap();
+        assert_eq!(interrupted.stop_reason(), StopReason::Interrupt);
+        let approval = respond(&interrupted.interrupts()[0].id, json!("yes"));
+        let zero_turns = InvokeOptions {
+            limits: Some(InvokeLimits {
+                turns: Some(0),
+                ..InvokeLimits::default()
+            }),
+            ..InvokeOptions::default()
+        };
+
+        let error = agent.invoke_with(approval.clone(), zero_turns).await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "limits.turns must be a positive finite number, got 0"
+        );
+
+        let error = agent.invoke("Fresh request").await.unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "Agent is in an interrupted state. Resume by invoking with interruptResponse content blocks."
+        );
+        assert_eq!(agent.invoke(approval).await.unwrap().stop_reason(), StopReason::EndTurn);
+    }
+
+    #[derive(Debug, Clone, Copy)]
+    enum ResumeOutcome {
+        Success,
+        ModelError,
+        StreamDropped,
+        HookError,
+    }
+
+    #[tokio::test]
+    async fn clears_obsolete_interrupts_after_resume() {
+        use ResumeOutcome::{HookError, ModelError, StreamDropped, Success};
+        for outcome in [Success, ModelError, StreamDropped, HookError] {
+            let model = MockModel::new()
+                .with_turn(first_turn(matches!(outcome, ModelError)))
+                .with_turn("Must require a new approval");
+            let mut agent = agent(&model, vec![]);
+            approval_gate(&agent);
+            let require_budget = Arc::new(AtomicBool::new(true));
+            let budget = require_budget.clone();
+            agent.add_hook(move |event: &mut BeforeModelCallEvent<'_>| {
+                if budget.load(Ordering::SeqCst) {
+                    let _ = event.interrupt("budget");
+                }
+            });
+
+            let interrupted = agent.invoke("do something").await.unwrap();
+            assert_eq!(
+                interrupted.interrupts(),
+                [
+                    Interrupt::new(APPROVE, "approve"),
+                    Interrupt::new("hook:beforeModelCall:budget", "budget"),
+                ],
+                "{outcome:?}"
+            );
+
+            require_budget.store(false, Ordering::SeqCst);
+            if matches!(outcome, HookError) {
+                agent
+                    .add_hook(|_: &mut ModelStreamUpdateEvent<'_>| Err::<(), _>(Error::other("streaming hook failed")));
+            }
+            let responses = respond(APPROVE, json!("yes"));
+            match outcome {
+                Success => {
+                    let result = agent.invoke(responses).await.unwrap();
+                    assert_eq!(result.stop_reason(), StopReason::EndTurn);
+                }
+                ModelError | HookError => {
+                    let error = agent.invoke(responses).await.unwrap_err();
+                    let expected = if matches!(outcome, ModelError) {
+                        "model failed"
+                    } else {
+                        "streaming hook failed"
+                    };
+                    assert!(error.to_string().contains(expected), "{outcome:?}: {error}");
+                }
+                StreamDropped => {
+                    let mut stream = agent.stream(responses);
+                    while let Some(event) = stream.next().await {
+                        if matches!(event.unwrap(), AgentStreamEvent::ModelStreamUpdate(_)) {
+                            break;
+                        }
+                    }
+                }
+            }
+
+            let next = agent.invoke("request requiring approval").await.unwrap();
+            assert_eq!(next.stop_reason(), StopReason::Interrupt, "{outcome:?}");
+            assert_eq!(next.interrupts(), [Interrupt::new(APPROVE, "approve")], "{outcome:?}");
+            assert_eq!(model.call_count(), 1, "{outcome:?}");
+        }
+    }
+
+    #[tokio::test]
+    async fn preserves_a_streamed_interrupt_through_resume_and_model_retries() {
+        let model = MockModel::new().with_turn("Retry this response").with_turn("Approved");
+        let responses_seen: Arc<Mutex<Vec<JsonValue>>> = Arc::default();
+        let mut agent = agent(&model, vec![]);
+        let seen = responses_seen.clone();
+        agent.add_hook(move |event: &mut BeforeModelCallEvent<'_>| {
+            let params = InterruptParams::new("approve").with_reason("Approve the model call?");
+            if let Ok(response) = event.interrupt(params) {
+                seen.lock().unwrap().push(response);
+            }
+        });
+        let calls = model.clone();
+        agent.add_hook(move |event: &mut AfterModelCallEvent<'_>| event.set_retry(calls.call_count() == 1));
+
+        let mut stream = agent.stream("do something");
+        let mut interrupt = None;
+        while let Some(event) = stream.next().await {
+            if let AgentStreamEvent::Interrupt(data) = event.unwrap() {
+                interrupt = Some(data.interrupt);
+                break;
+            }
+        }
+        drop(stream);
+
+        assert_eq!(
+            interrupt,
+            Some(Interrupt::new(APPROVE, "approve").with_reason("Approve the model call?"))
+        );
+        assert_eq!(model.call_count(), 0);
+        assert_eq!(agent.messages().len(), 1);
+        assert!(responses_seen.lock().unwrap().is_empty());
+
+        let result = agent.invoke(respond(APPROVE, json!("yes"))).await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::EndTurn);
+        assert_eq!(result.last_message().content, [ContentBlock::text("Approved")]);
+        assert_eq!(model.call_count(), 2);
+        assert_eq!(*responses_seen.lock().unwrap(), [json!("yes"), json!("yes")]);
+        let next = agent.invoke("request requiring approval").await.unwrap();
+        assert_eq!(next.stop_reason(), StopReason::Interrupt);
+    }
+
+    #[tokio::test]
+    async fn clears_preemptive_approvals_after_a_request() {
+        for fail_model in [false, true] {
+            let model = MockModel::new()
+                .with_turn(first_turn(fail_model))
+                .with_turn("Must require a new approval");
+            let preapprove = Arc::new(AtomicBool::new(true));
+            let gate_model_call = |agent: &Agent| {
+                let preapprove = preapprove.clone();
+                agent.add_hook(move |event: &mut BeforeModelCallEvent<'_>| {
+                    let params = InterruptParams::new("approve");
+                    let params = if preapprove.load(Ordering::SeqCst) {
+                        params.with_response("yes")
+                    } else {
+                        params
+                    };
+                    let _ = event.interrupt(params);
+                });
+            };
+            let mut original = agent(&model, vec![]);
+            gate_model_call(&original);
+
+            let first = original.invoke("preapproved request").await;
+            if fail_model {
+                assert!(first.unwrap_err().to_string().contains("model failed"));
+            } else {
+                assert_eq!(first.unwrap().stop_reason(), StopReason::EndTurn);
+            }
+            preapprove.store(false, Ordering::SeqCst);
+
+            let json = serde_json::to_string(&original.take_snapshot(TakeSnapshotOptions::session()).unwrap()).unwrap();
+            let mut restored = agent(&model, vec![]);
+            gate_model_call(&restored);
+            restored
+                .load_snapshot(&serde_json::from_str::<Snapshot>(&json).unwrap())
+                .unwrap();
+
+            for next in [&mut original, &mut restored] {
+                let result = next.invoke("request requiring approval").await.unwrap();
+                assert_eq!(result.stop_reason(), StopReason::Interrupt, "fail_model={fail_model}");
+                assert_eq!(
+                    result.interrupts(),
+                    [Interrupt::new(APPROVE, "approve")],
+                    "fail_model={fail_model}"
+                );
+            }
+            assert_eq!(model.call_count(), 1, "fail_model={fail_model}");
+        }
+    }
+
+    #[tokio::test]
+    async fn requires_a_new_approval_after_a_preapproved_model_call_executes_tools() {
+        let model = MockModel::new()
+            .with_turn(tool_use_turn("work", "tool-1", json!({})))
+            .with_turn("Must require a new approval");
+        let runs = log();
+        let mut agent = agent(&model, vec![logging_tool("work", &runs).into()]);
+        let calls = model.clone();
+        agent.add_hook(move |event: &mut BeforeModelCallEvent<'_>| {
+            let params = InterruptParams::new("approve");
+            let params = if calls.call_count() == 0 {
+                params.with_response("yes")
+            } else {
+                params
+            };
+            let _ = event.interrupt(params);
+        });
+
+        let result = agent.invoke("do work").await.unwrap();
+
+        assert_eq!(result.stop_reason(), StopReason::Interrupt);
+        assert_eq!(result.interrupts(), [Interrupt::new(APPROVE, "approve")]);
+        assert_eq!(model.call_count(), 1);
+        assert_eq!(entries(&runs), ["work"]);
+    }
+}
+
 mod resume_flow {
     use super::*;
 

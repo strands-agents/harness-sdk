@@ -385,7 +385,7 @@ hook_events! {
         BeforeInvocationEvent => before_invocation;
         AfterInvocationEvent => after_invocation, reverse;
         MessageAddedEvent => message_added;
-        BeforeModelCallEvent => before_model_call;
+        BeforeModelCallEvent => before_model_call, interruptible;
         AfterModelCallEvent => after_model_call, reverse;
         ModelStreamUpdateEvent => model_stream_update;
         ContentBlockEvent => content_block;
