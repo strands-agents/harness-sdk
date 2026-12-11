@@ -234,9 +234,14 @@ describe('blog index markup', () => {
     }
   })
 
-  it('does not repeat the product slug beside a generated cover', () => {
-    expect(document.querySelector('.blog-featured-cover--generated')).not.toBeNull()
-    expect(document.querySelector('.blog-featured .blog-featured-body .blog-product-slug')).toBeNull()
+  it('names the featured post products once, where screen readers can reach them', () => {
+    const featuredCard = document.querySelector<HTMLElement>('[data-blog-card][data-in-featured]')
+    const severalProducts = (featuredCard?.dataset.products ?? '').split(' ').length > 1
+    const cover = document.querySelector('.blog-featured-cover--generated')
+
+    expect(cover).not.toBeNull()
+    expect(document.querySelector('.blog-featured-body .blog-product-slug') !== null).toBe(severalProducts)
+    expect(cover?.hasAttribute('aria-hidden')).toBe(severalProducts)
   })
 
   it('lists the also-new posts as plain links under the featured box', () => {

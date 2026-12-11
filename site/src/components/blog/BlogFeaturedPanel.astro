@@ -15,6 +15,8 @@ const { featured, featuredAuthors, alsoNew } = Astro.props
 const { title, description, date, coverImage } = featured.data
 const products = postProducts(featured)
 const lead = products[0]
+// A generated cover names only the lead product, so it stands in for the slug row just for single-product posts.
+const showSlugs = Boolean(coverImage) || products.length > 1
 const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
 ---
 
@@ -23,12 +25,12 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
     {coverImage ? (
       <img src={coverImage} alt="" class="blog-featured-cover" />
     ) : (
-      <div class="blog-featured-cover blog-featured-cover--generated" aria-hidden="true">
+      <div class="blog-featured-cover blog-featured-cover--generated" aria-hidden={showSlugs ? 'true' : undefined}>
         <span>{lead?.slug}</span>
       </div>
     )}
     <div class="blog-featured-body">
-      {coverImage && <BlogProductSlugs products={products} />}
+      {showSlugs && <BlogProductSlugs products={products} />}
       <h2 class="blog-featured-title">{title}</h2>
       <p class="blog-featured-description">{description}</p>
       <p class="blog-featured-meta">
