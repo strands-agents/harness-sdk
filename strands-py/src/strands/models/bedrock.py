@@ -48,6 +48,7 @@ from ._cache_points import (
     SectionTTLs,
     cache_point,
     check_section_ttls,
+    limit_cache_points,
     section_ttls,
     step_back_over_documents,
 )
@@ -444,6 +445,31 @@ def _add_cache_write_tokens_by_ttl(event: StreamEvent) -> None:
         usage["cacheWriteInputTokensByTtl"] = tokens_by_ttl
 
 
+def _limit_cache_points(request: dict[str, Any]) -> None:
+    """Drop cache point blocks over the request's limit, the earliest first.
+
+    Each point is a block of its own, so dropping one removes the block. The lists are replaced, never changed.
+    """
+    tool_config = request.get("toolConfig") or {}
+    messages = request["messages"]
+    limited = limit_cache_points(
+        [list(tool_config.get("tools") or []), list(request.get("system") or []), *(m["content"] for m in messages)],
+        2,
+        lambda block: "cachePoint" in block,
+        lambda block: block["cachePoint"].get("ttl"),
+        lambda block: None,
+    )
+    if limited is None:
+        return
+    if tool_config.get("tools"):
+        request["toolConfig"] = {**tool_config, "tools": limited[0]}
+    if request.get("system"):
+        request["system"] = limited[1]
+    request["messages"] = [
+        {**message, "content": content} for message, content in zip(messages, limited[2:], strict=True)
+    ]
+
+
 class BedrockModel(Model):
     """AWS Bedrock model provider implementation.
 
@@ -490,6 +516,9 @@ class BedrockModel(Model):
             model_id: The Bedrock model ID (e.g., "global.anthropic.claude-sonnet-4-6")
             include_tool_result_status: Flag to include status field in tool results.
                 True includes status, False removes status, "auto" determines based on model_id. Defaults to "auto".
+            request_metadata: Key-value metadata to attach to the request for cost tracking and attribution.
+                Appears in model invocation logs when invocation logging is enabled.
+                See https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
             service_tier: Service tier for the request, controlling the trade-off between latency and cost.
                 Valid values: "default" (standard), "priority" (faster, premium), "flex" (cheaper, slower).
                 Please check https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html for
@@ -530,6 +559,7 @@ class BedrockModel(Model):
         max_tokens: int | None
         model_id: str
         include_tool_result_status: Literal["auto"] | bool | None
+        request_metadata: dict[str, str] | None
         service_tier: str | None
         stop_sequences: list[str] | None
         streaming: bool | None
@@ -798,6 +828,7 @@ class BedrockModel(Model):
             "messages": formatted_messages,
             "system": self._apply_system_cache_ttl(system_blocks),
             **({"serviceTier": {"type": self.config["service_tier"]}} if self.config.get("service_tier") else {}),
+            **({"requestMetadata": self.config["request_metadata"]} if self.config.get("request_metadata") else {}),
             **(
                 {
                     "toolConfig": {
@@ -849,6 +880,8 @@ class BedrockModel(Model):
             ),
             "inferenceConfig": inference_config,
         }
+        # Before additional_args, whose objects belong to the caller and are sent as written.
+        _limit_cache_points(request)
         request.update(additional_args)
         request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
         return request

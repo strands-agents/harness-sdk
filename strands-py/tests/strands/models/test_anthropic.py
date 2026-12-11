@@ -1452,6 +1452,15 @@ def _mid_stream_error(error_type, message="Too many requests"):
     [
         (_mid_stream_error("throttlingException"), ModelThrottledException),
         (_mid_stream_error("serviceUnavailableException"), ModelThrottledException),
+        (_mid_stream_error("overloaded_error", "Overloaded"), ModelThrottledException),
+        (
+            anthropic.InternalServerError(
+                "Overloaded",
+                response=httpx.Response(529, request=httpx.Request("POST", "https://api.anthropic.com")),
+                body=None,
+            ),
+            ModelThrottledException,
+        ),
         (
             _mid_stream_error("validationException", "Input is too long for requested model."),
             ContextWindowOverflowException,
@@ -1464,9 +1473,7 @@ def _mid_stream_error(error_type, message="Too many requests"):
     ],
 )
 @pytest.mark.asyncio
-async def test_stream_maps_a_mid_stream_bedrock_error_to_sdk_exception(
-    anthropic_client, alist, messages, error, exp_exception
-):
+async def test_stream_maps_a_status_error_to_sdk_exception(anthropic_client, alist, messages, error, exp_exception):
     anthropic_client.messages.stream.side_effect = error
     model = AnthropicModel(model_id="m1", max_tokens=1)
 
@@ -2316,6 +2323,54 @@ class TestPromptCaching:
             ("tools", "t2", {"type": "ephemeral", "ttl": "1h"}),
             ("messages", 0, {"type": "ephemeral", "ttl": "1h"}),
         ]
+
+    def test_keeps_the_1h_tools_cache_point_over_the_limit(self, model, messages, tool_specs):
+        """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the first system point goes."""
+        model.update_config(cache_config=CacheConfig(tools_ttl="1h"))
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+        breakpoints = self._breakpoints(model.format_request(messages, tool_specs, system_prompt_content=system))
+
+        assert [section for section, _, _ in breakpoints] == ["tools", "system", "system", "messages"]
+        assert breakpoints[0][2] == {"type": "ephemeral", "ttl": "1h"}
+
+    def test_does_not_count_a_null_cache_control_as_a_cache_point(self, model):
+        from strands.models.anthropic import _limit_cache_points
+
+        point = {"cachePoint": {"type": "default"}}
+        messages = [{"role": "user", "content": [{"text": str(index)}, point]} for index in range(4)]
+        null_mark = {"type": "text", "text": "x", "cache_control": None}
+
+        request = model.format_request(messages, system_prompt="plain")
+        request["messages"][-1]["content"].append(null_mark)
+        _limit_cache_points(request)
+
+        assert [index for _, index, mark in self._breakpoints(request) if mark is not None] == [0, 1, 2, 3]
+
+    def test_drops_message_cache_points_over_the_limit_without_tools_or_system(self, model):
+        point = {"cachePoint": {"type": "default"}}
+        messages = [{"role": "user", "content": [{"text": str(index)}, point]} for index in range(5)]
+
+        request = model.format_request(messages, system_prompt="plain")
+
+        assert request["system"] == "plain"
+        assert [index for section, index, _ in self._breakpoints(request)] == [1, 2, 3, 4]
+
+    def test_drops_the_tools_cache_point_over_the_limit(self, model, messages, tool_specs):
+        """Three caller-placed system points plus the tools and message points make five; the API accepts four."""
+        model.update_config(cache_config=CacheConfig(tools_ttl=True))
+        point = {"cachePoint": {"type": "default"}}
+        system = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+        with pytest.warns(
+            UserWarning, match=r"count=<1>, limit=<4> \| dropped the earliest cache points over the limit"
+        ):
+            request = model.format_request(messages, tool_specs, system_prompt_content=system)
+        breakpoints = self._breakpoints(request)
+
+        assert len(breakpoints) == self.MAX_BREAKPOINTS
+        assert [section for section, _, _ in breakpoints] == ["system", "system", "system", "messages"]
 
     def test_messages_ttl_raises_the_inherited_tools_and_system_ttls(self, model, messages, tool_specs):
         """A longer messages_ttl lifts the earlier checkpoints: the API rejects a longer TTL after a shorter one."""

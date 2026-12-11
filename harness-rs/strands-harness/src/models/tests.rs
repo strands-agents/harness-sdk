@@ -443,6 +443,60 @@ mod resolve_model {
     }
 
     #[test]
+    fn sends_no_reasoning_field_to_non_reasoning_openai_models() {
+        for name in [
+            "gpt-4.1-mini",
+            "gpt-4.1-2025-04-14",
+            "gpt-4o",
+            "gpt-4o-mini",
+            "gpt-4o-2024-08-06",
+            "gpt-4",
+            "gpt-4-turbo",
+            "gpt-4.5-preview",
+            "gpt-3.5-turbo",
+            "chatgpt-4o-latest",
+            "gpt-5-chat-latest",
+            "chat-latest",
+            "o1-mini",
+            "o1-mini-2024-09-12",
+            "o1-preview",
+            "o1-preview-2024-09-12",
+        ] {
+            let spec = format!("openai/{name}");
+            assert_eq!(plan(&spec, Effort::Auto).params, None, "{spec}");
+            assert_eq!(plan(&spec, Effort::Off).params, None, "{spec}");
+            assert!(
+                error(&spec, Effort::High).contains(&format!(
+                    "not supported by model {name}. It supports no reasoning levels"
+                )),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
+    fn sends_only_the_web_search_tool_to_non_reasoning_openai_models() {
+        for effort in [Effort::Auto, Effort::Off] {
+            assert_eq!(
+                plan_with("openai/gpt-4o", effort, true, false, false).unwrap().params,
+                Some(json!({ "tools": [{ "type": "web_search" }] }))
+            );
+        }
+    }
+
+    #[test]
+    fn keeps_reasoning_for_openai_models_that_share_a_non_reasoning_prefix() {
+        for name in ["o1", "gpt-5-mini"] {
+            let spec = format!("openai/{name}");
+            assert_eq!(
+                plan(&spec, Effort::High).params,
+                Some(json!({ "reasoning": { "effort": "high" } })),
+                "{spec}"
+            );
+        }
+    }
+
+    #[test]
     fn maps_openai_to_reasoning_effort() {
         let resolved = plan("openai/gpt-5.6-sol", Effort::High);
         assert_eq!(resolved.provider, Provider::OpenAI);
@@ -1044,6 +1098,15 @@ mod supports_thinking {
         assert!(!thinks("anthropic/claude-3-haiku-20240307"));
         assert!(!thinks("ollama/llama3"));
         assert!(supports_thinking(None));
+    }
+
+    #[test]
+    fn is_false_for_non_reasoning_openai_models() {
+        assert!(!thinks("openai/gpt-4.1-mini"));
+        assert!(!thinks("openai/gpt-4o"));
+        assert!(!thinks("openai/chatgpt-4o-latest"));
+        assert!(thinks("openai/gpt-5-mini"));
+        assert!(thinks("openai/o3"));
     }
 
     #[test]

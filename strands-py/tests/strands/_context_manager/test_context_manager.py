@@ -1,9 +1,11 @@
 """Tests for the ContextManager plugin."""
 
+import gc
 import sys
 import textwrap
 import unittest.mock
 import warnings
+import weakref
 
 import pytest
 
@@ -19,6 +21,20 @@ from strands.storage.in_memory_storage import InMemoryStorage
 from strands.types.content import ContentBlock, Message
 from strands.types.exceptions import ContextWindowOverflowException
 from strands.types.tools import ToolResult, ToolSpec, ToolUse
+
+
+def _mock_agent(agent_id: str) -> unittest.mock.MagicMock:
+    """A mock agent with a real hook registry, for the tests that need more than one of them."""
+    agent = unittest.mock.MagicMock()
+    agent.agent_id = agent_id
+    agent.session_id = "test-session"
+    agent.storage = None
+    agent.hooks = HookRegistry()
+    agent.messages = []
+    agent.model = unittest.mock.AsyncMock()
+    agent.model.count_tokens = unittest.mock.AsyncMock(return_value=100)
+    agent.model.estimate_utilization = unittest.mock.MagicMock(return_value=0.1)
+    return agent
 
 
 @pytest.fixture
@@ -459,7 +475,7 @@ class TestContextManagerArchiveHook:
         event = MessageAddedEvent(agent=mock_agent, message=message)
         await mock_agent.hooks.invoke_callbacks_async(event)
 
-        result = await cm._archive.retrieve("tu-1_0")
+        result = await cm.archive.retrieve("tu-1_0")
         assert result is not None
         assert result["text"] == "data"
 
@@ -481,7 +497,7 @@ class TestContextManagerArchiveHook:
         for message in mock_agent.messages:
             await mock_agent.hooks.invoke_callbacks_async(MessageAddedEvent(agent=mock_agent, message=message))
 
-        assert await cm._archive.keys_of("tu-ret") == []
+        assert await cm.archive.keys_of("tu-ret") == []
 
 
 class TestArchiveBackfill:
@@ -519,7 +535,7 @@ class TestArchiveBackfill:
         event = BeforeModelCallEvent(agent=agent, projected_input_tokens=100)
         await agent.hooks.invoke_callbacks_async(event)
 
-        result = await cm._archive.retrieve("pre-tu-1_0")
+        result = await cm.archive.retrieve("pre-tu-1_0")
         assert result is not None
         assert result["text"] == "pre-existing result"
 
@@ -596,9 +612,9 @@ class TestArchiveBackfill:
 
         event = BeforeModelCallEvent(agent=agent, projected_input_tokens=100)
         await agent.hooks.invoke_callbacks_async(event)
-        assert cm._backfill_done is True
+        assert cm._agent_state[agent].backfill_done is True
 
-        with unittest.mock.patch.object(cm._archive, "store_message") as mock_store:
+        with unittest.mock.patch.object(cm.archive, "store_message") as mock_store:
             event = BeforeModelCallEvent(agent=agent, projected_input_tokens=100)
             await agent.hooks.invoke_callbacks_async(event)
             mock_store.assert_not_called()
@@ -622,7 +638,7 @@ class TestArchiveBackfill:
 
         event = BeforeModelCallEvent(agent=agent, projected_input_tokens=100)
         await agent.hooks.invoke_callbacks_async(event)
-        assert cm._archive is None
+        assert cm.archive is None
 
 
 class TestStrategyInit:
@@ -817,6 +833,131 @@ class TestArchiveRoot:
         await context_manager.archive.store("tool-1", 0, b"{}")
 
         assert await storage.list("") == ["tenant/context/s1/scopes/agent/test-agent/tool-1_0"]
+
+
+class TestSharedManagerIsolation:
+    """Tests that one manager shared by several agents keeps each agent's context to itself (issue #6431)."""
+
+    @pytest.mark.asyncio
+    async def test_each_agent_archives_under_its_own_root(self):
+        storage = InMemoryStorage()
+        first, second = _mock_agent("a1"), _mock_agent("a2")
+        first.storage = second.storage = storage
+        context_manager = ContextManager(strategies=[])
+        context_manager.init_agent(first)
+        context_manager.init_agent(second)
+
+        await context_manager._archive_for(first).store("tool-1", 0, b"{}")
+
+        assert context_manager._archive_for(first) is not context_manager._archive_for(second)
+        assert await storage.list("") == ["context/test-session/scopes/agent/a1/tool-1_0"]
+
+    @pytest.mark.asyncio
+    async def test_the_message_hook_keeps_writing_to_the_agent_it_was_registered_for(self):
+        first, second = _mock_agent("a1"), _mock_agent("a2")
+        context_manager = ContextManager(strategies=[])
+        context_manager.init_agent(first)
+        context_manager.init_agent(second)
+
+        message = Message(role="user", content=[ContentBlock(text="hello")], tracking_id="m1")
+        await first.hooks.invoke_callbacks_async(MessageAddedEvent(agent=first, message=message))
+
+        assert await context_manager._archive_for(first).retrieve("m1_0") == {"text": "hello"}
+        assert await context_manager._archive_for(second).retrieve("m1_0") is None
+
+    @pytest.mark.asyncio
+    async def test_each_agent_is_backfilled_into_its_own_archive(self):
+        first, second = _mock_agent("a1"), _mock_agent("a2")
+        first.messages = [Message(role="user", content=[ContentBlock(text="first")], tracking_id="m1")]
+        second.messages = [Message(role="user", content=[ContentBlock(text="second")], tracking_id="m2")]
+        context_manager = ContextManager(strategies=[])
+        context_manager.init_agent(first)
+        context_manager.init_agent(second)
+
+        await context_manager._run_strategies(first, 100)
+        await context_manager._run_strategies(second, 100)
+
+        assert await context_manager._archive_for(first).retrieve("m1_0") == {"text": "first"}
+        assert await context_manager._archive_for(second).retrieve("m2_0") == {"text": "second"}
+        assert await context_manager._archive_for(second).retrieve("m1_0") is None
+
+    @pytest.mark.asyncio
+    async def test_strategies_run_against_the_archive_of_the_agent_they_run_for(self):
+        archives = []
+
+        class RecordingStrategy:
+            name = "recording"
+
+            async def apply(self, context):
+                archives.append(context.archive)
+                return False
+
+        first, second = _mock_agent("a1"), _mock_agent("a2")
+        context_manager = ContextManager(strategies=[RecordingStrategy()])
+        context_manager.init_agent(first)
+        context_manager.init_agent(second)
+
+        await context_manager._run_strategies(first, 100)
+        await context_manager._run_strategies(second, 100)
+
+        assert archives == [context_manager._archive_for(first), context_manager._archive_for(second)]
+
+    def test_the_archive_property_warns_and_returns_the_last_initialized_agents_archive(self):
+        first, second = _mock_agent("a1"), _mock_agent("a2")
+        context_manager = ContextManager(strategies=[])
+        context_manager.init_agent(first)
+        context_manager.init_agent(second)
+
+        with pytest.warns(UserWarning, match="most recently initialized agent"):
+            assert context_manager.archive is context_manager._archive_for(second)
+
+    def test_the_archive_properties_do_not_warn_for_a_single_agent(self):
+        agent = _mock_agent("a1")
+        context_manager = ContextManager(strategies=[])
+        context_manager.init_agent(agent)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert context_manager.archive is context_manager._archive_for(agent)
+            assert context_manager.archive_is_durable is False
+
+    def test_a_collected_agent_leaves_no_state_behind(self):
+        """The per-agent state is weakly keyed, so a shared manager does not pin agents for the process's life."""
+
+        class StubAgent:
+            agent_id = "a1"
+            session_id = "test-session"
+            storage = None
+
+            def __init__(self):
+                self.hooks = HookRegistry()
+
+        context_manager = ContextManager(strategies=[])
+        agent = StubAgent()
+        context_manager.init_agent(agent)
+        reference = weakref.ref(agent)
+
+        del agent
+        gc.collect()
+
+        assert reference() is None
+        assert len(context_manager._agent_state) == 0
+
+        survivor = StubAgent()
+        context_manager.init_agent(survivor)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert context_manager.archive is context_manager._archive_for(survivor)
+
+    def test_reinitializing_the_same_agent_does_not_warn(self):
+        agent = _mock_agent("a1")
+        context_manager = ContextManager(strategies=[])
+        context_manager.init_agent(agent)
+        context_manager.init_agent(agent)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert context_manager.archive is context_manager._archive_for(agent)
 
 
 class TestContextManagerRequestUsage:

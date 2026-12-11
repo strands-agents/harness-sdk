@@ -1,6 +1,8 @@
 import datetime
 import enum
+import gc
 import re
+import weakref
 from typing import Any, Literal
 
 import anthropic
@@ -137,6 +139,18 @@ def test_handle_rejected_mechanism_remembers_rejected_schema_per_output_model(si
     assert tru_handled is True
     assert unsupported_mechanisms("p", "m", Person) == {"native"}
     assert unsupported_mechanisms("p", "m", WithDict) == set()
+
+
+def test_handle_rejected_mechanism_releases_dynamic_output_model():
+    output_model = pydantic.create_model("DynamicModel", name=(str, ...))
+    output_model_ref = weakref.ref(output_model)
+    with pytest.warns(UserWarning):
+        handle_rejected_mechanism("p", "m", "native", output_model, _NATIVE_OUTPUT_REJECTED_MESSAGES[0])
+
+    del output_model
+    gc.collect()
+
+    assert output_model_ref() is None
 
 
 @pytest.mark.parametrize(

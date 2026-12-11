@@ -16,6 +16,7 @@ import {
   UnknownBlock,
 } from '../../../types/messages.js'
 import type { SystemContentBlock } from '../../../types/messages.js'
+import type { ModelStreamEvent } from '../../streaming.js'
 import type { OpenAIChatConfig } from '../types.js'
 import { ImageBlock, DocumentBlock, VideoBlock } from '../../../types/media.js'
 import { warnOnce } from '../../../logging/warn-once.js'
@@ -1287,6 +1288,173 @@ describe('OpenAIModel', () => {
         expect(result.message.content).toEqual([
           new TextBlock('Let me check the weather for you.'),
           new ToolUseBlock({ name: 'get_weather', toolUseId: 'call_1', input: { city: 'Seattle' } }),
+        ])
+      })
+    })
+
+    describe('inline tool streaming', () => {
+      const toolCallChunk = (toolCalls: unknown[], finishReason?: string): unknown => ({
+        choices: [{ delta: { tool_calls: toolCalls }, finish_reason: finishReason, index: 0 }],
+      })
+
+      // Mirrors how streamAggregated accumulates tool input: deltas join the most recently started block.
+      const assembleToolUses = (events: ModelStreamEvent[]): [string, string][] => {
+        const toolUses: [string, string][] = []
+        for (const event of events) {
+          if (event.type === 'modelContentBlockStartEvent' && event.start?.type === 'toolUseStart') {
+            toolUses.push([event.start.toolUseId, ''])
+          } else if (event.type === 'modelContentBlockDeltaEvent' && event.delta.type === 'toolUseInputDelta') {
+            toolUses[toolUses.length - 1]![1] += event.delta.input
+          }
+        }
+        return toolUses
+      }
+
+      const consumedAtFirstInputDelta = async (
+        chunks: unknown[]
+      ): Promise<[number | undefined, ModelStreamEvent[]]> => {
+        let consumed = 0
+        const mockClient = createMockClient(async function* () {
+          for (const chunk of chunks) {
+            consumed++
+            yield chunk
+          }
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Calculate 2+2')] })]
+
+        let consumedAtDelta: number | undefined
+        const events: ModelStreamEvent[] = []
+        for await (const event of provider.stream(messages)) {
+          events.push(event)
+          if (
+            consumedAtDelta === undefined &&
+            event.type === 'modelContentBlockDeltaEvent' &&
+            event.delta.type === 'toolUseInputDelta'
+          ) {
+            consumedAtDelta = consumed
+          }
+        }
+        return [consumedAtDelta, events]
+      }
+
+      // guards against tool argument fragments only becoming observable after finish_reason (#6972)
+      it('yields tool input deltas while the turn is in flight', async () => {
+        const [consumedAtDelta, events] = await consumedAtFirstInputDelta([
+          toolCallChunk([{ index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression"' } }]),
+          toolCallChunk([{ index: 0, function: { arguments: ': "2+2"}' } }]),
+          toolCallChunk([], 'tool_calls'),
+        ])
+
+        expect(consumedAtDelta).toBe(1)
+        expect(assembleToolUses(events)).toEqual([['c1', '{"expression": "2+2"}']])
+      })
+
+      // guards against starting a tool block from a fragment that carries no tool id or name (#6972)
+      it('buffers tool fragments when the opening fragment has no identity', async () => {
+        const chunks = [
+          toolCallChunk([{ index: 0, function: { arguments: '{"expression"' } }]),
+          toolCallChunk([{ index: 0, id: 'c1', function: { name: 'calculator', arguments: ': "2+2"}' } }]),
+          toolCallChunk([], 'tool_calls'),
+        ]
+        const [consumedAtDelta, events] = await consumedAtFirstInputDelta(chunks)
+
+        expect(consumedAtDelta).toBe(chunks.length)
+        // Fragments before the id and name arrive are dropped, as in the buffered path.
+        expect(assembleToolUses(events)).toEqual([['c1', ': "2+2"}']])
+      })
+
+      // guards against an inline tool block being left open when no finish_reason arrives (#6972)
+      it('closes the tool block when the stream ends without finish_reason', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield toolCallChunk([{ index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression"' } }])
+          yield toolCallChunk([{ index: 0, function: { arguments: ': "2+2"}' } }])
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Calculate 2+2')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect([
+          events.filter((e) => e.type === 'modelContentBlockStartEvent').length,
+          events.filter((e) => e.type === 'modelContentBlockStopEvent').length,
+        ]).toEqual([1, 1])
+        expect(assembleToolUses(events)).toEqual([['c1', '{"expression": "2+2"}']])
+      })
+
+      // guards against buffered parallel tool calls being dropped when no finish_reason arrives (#6972)
+      it('replays buffered parallel tool calls when the stream ends without finish_reason', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield toolCallChunk([
+            { index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression": "2+2"}' } },
+            { index: 1, id: 'c2', function: { name: 'weather', arguments: '{"city": "Paris"}' } },
+          ])
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Do both')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(assembleToolUses(events)).toEqual([
+          ['c1', '{"expression": "2+2"}'],
+          ['c2', '{"city": "Paris"}'],
+        ])
+      })
+
+      // guards against interleaved parallel tool call fragments merging into one input (#6972)
+      it('keeps interleaved parallel tool call inputs separate', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield toolCallChunk([
+            { index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression"' } },
+            { index: 1, id: 'c2', function: { name: 'weather', arguments: '{"city"' } },
+          ])
+          yield toolCallChunk([
+            { index: 0, function: { arguments: ': "2+2"}' } },
+            { index: 1, function: { arguments: ': "Paris"}' } },
+          ])
+          yield toolCallChunk([], 'tool_calls')
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Calculate 2+2')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(assembleToolUses(events)).toEqual([
+          ['c1', '{"expression": "2+2"}'],
+          ['c2', '{"city": "Paris"}'],
+        ])
+      })
+
+      // guards against text interleaving into an open tool block (#6972)
+      it('holds text that arrives while a tool block is open until the block closes', async () => {
+        const mockClient = createMockClient(async function* () {
+          yield { choices: [{ delta: { role: 'assistant', content: "I'll calculate" }, index: 0 }] }
+          yield toolCallChunk([{ index: 0, id: 'c1', function: { name: 'calculator', arguments: '{"expression"' } }])
+          yield { choices: [{ delta: { content: 'that for you' }, index: 0 }] }
+          yield toolCallChunk([{ index: 0, function: { arguments: ': "2+2"}' } }])
+          yield toolCallChunk([], 'tool_calls')
+        })
+        const provider = new OpenAIModel({ api: 'chat', client: mockClient })
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Calculate 2+2')] })]
+
+        const events = await collectIterator(provider.stream(messages))
+
+        expect(events).toEqual([
+          { type: 'modelMessageStartEvent', role: 'assistant' },
+          { type: 'modelContentBlockStartEvent' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: "I'll calculate" } },
+          { type: 'modelContentBlockStopEvent' },
+          {
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', name: 'calculator', toolUseId: 'c1' },
+          },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: '{"expression"' } },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'toolUseInputDelta', input: ': "2+2"}' } },
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelContentBlockStartEvent' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'that for you' } },
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelMessageStopEvent', stopReason: 'toolUse' },
         ])
       })
     })

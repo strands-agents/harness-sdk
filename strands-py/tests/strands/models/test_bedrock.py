@@ -593,6 +593,25 @@ def test_format_request_with_service_tier(model, messages, model_id):
     assert tru_request == exp_request
 
 
+def test_format_request_with_request_metadata(model, messages, model_id):
+    model.update_config(request_metadata={"team": "orchestrator", "environment": "prod"})
+    tru_request = model.format_request(messages)
+    exp_request = {
+        "inferenceConfig": {},
+        "modelId": model_id,
+        "messages": messages,
+        "requestMetadata": {"team": "orchestrator", "environment": "prod"},
+        "system": [],
+    }
+
+    assert tru_request == exp_request
+
+
+def test_format_request_without_request_metadata(model, messages, model_id):
+    tru_request = model.format_request(messages)
+    assert "requestMetadata" not in tru_request
+
+
 def test_format_request_inference_config(model, messages, model_id, inference_config):
     model.update_config(**inference_config)
     tru_request = model.format_request(messages)
@@ -7578,6 +7597,64 @@ def test_format_request_tools_ttl_string_sets_the_section_duration(bedrock_clien
     tru_point = model.format_request(messages, tool_specs=[tool_spec])["toolConfig"]["tools"][-1]
 
     assert tru_point == {"cachePoint": {"type": "default", "ttl": "5m"}}
+
+
+def test_format_request_drops_the_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
+    """Three caller-placed system points plus the tools and message points make five; Bedrock accepts four."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+    system_blocks = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with pytest.warns(UserWarning, match=r"count=<1>, limit=<4> \| dropped the earliest cache points over the limit"):
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
+
+    assert [tool for tool in request["toolConfig"]["tools"] if "cachePoint" in tool] == []
+    assert request["system"] == system_blocks
+    assert sum("cachePoint" in block for message in request["messages"] for block in message["content"]) == 1
+    assert system_blocks == [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+
+def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
+    """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the first system point goes."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl="1h"))
+    point = {"cachePoint": {"type": "default"}}
+    system_blocks = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
+
+    assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    assert request["system"] == [{"text": "a"}, {"text": "b"}, point, {"text": "c"}, point]
+    assert sum("cachePoint" in block for message in request["messages"] for block in message["content"]) == 1
+
+
+def test_format_request_drops_message_cache_points_over_the_limit_without_tools_or_system(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6")
+    point = {"cachePoint": {"type": "default"}}
+    messages = [{"role": "user", "content": [{"text": str(index)}, point]} for index in range(5)]
+
+    request = model.format_request(messages)
+
+    assert request["system"] == []
+    assert [message["content"] for message in request["messages"]] == [
+        [{"text": "0"}],
+        *([{"text": str(index)}, point] for index in range(1, 5)),
+    ]
+
+
+def test_format_request_keeps_four_cache_points(bedrock_client, messages, tool_spec, captured_warnings):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+
+    request = model.format_request(
+        messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "a"}, point, {"text": "b"}, point]
+    )
+
+    assert request["toolConfig"]["tools"][-1] == point
+    assert not any("over the limit" in str(warning.message) for warning in captured_warnings)
 
 
 def test_format_request_messages_ttl_raises_the_system_point_without_tools(bedrock_client, messages):

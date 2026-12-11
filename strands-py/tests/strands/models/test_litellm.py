@@ -1455,7 +1455,8 @@ def test_format_request_marks_the_last_tool_when_tools_ttl_asks(model_id, tools_
     assert request["tools"][-1].get("cache_control") == exp_cache_control
 
 
-def test_format_request_keeps_cache_points_within_the_limit_keeping_the_first_and_the_last():
+def test_format_request_keeps_cache_points_within_the_limit_dropping_the_earliest():
+    """The last system point caches the whole system prompt, so the earlier ones go first."""
     model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig())
     point = {"cachePoint": {"type": "default"}}
     system_prompt_content = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point, {"text": "d"}, point]
@@ -1469,15 +1470,52 @@ def test_format_request_keeps_cache_points_within_the_limit_keeping_the_first_an
         {
             "role": "system",
             "content": [
-                {"type": "text", "text": "a", **marked},
+                {"type": "text", "text": "a"},
                 {"type": "text", "text": "b", **marked},
                 {"type": "text", "text": "c", **marked},
-                {"type": "text", "text": "d"},
+                {"type": "text", "text": "d", **marked},
             ],
         },
         {"role": "user", "content": [{"text": "q", "type": "text", **marked}]},
     ]
     assert tru_messages == exp_messages
+
+
+def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit():
+    """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the earliest system points go."""
+    model = LiteLLMModel(model_id="anthropic/claude-haiku-4-5", cache_config=CacheConfig(tools_ttl="1h"))
+    point = {"cachePoint": {"type": "default"}}
+    system_prompt_content = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point, {"text": "d"}, point]
+    tool_spec = {"name": "calc", "description": "Calculator", "inputSchema": {"json": {"type": "object"}}}
+
+    request = model.format_request(
+        [{"role": "user", "content": [{"text": "q"}, point]}],
+        tool_specs=[tool_spec],
+        system_prompt_content=system_prompt_content,
+    )
+
+    assert request["tools"][-1]["cache_control"] == {"type": "ephemeral", "ttl": "1h"}
+    assert ["cache_control" in part for part in request["messages"][0]["content"]] == [False, False, True, True]
+    assert "cache_control" in request["messages"][1]["content"][-1]
+
+
+def test_limit_cache_points_does_not_count_a_null_cache_control_as_a_cache_point():
+    from strands.models.litellm import _limit_cache_points
+
+    marked = {"cache_control": {"type": "ephemeral"}}
+    request = {
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": str(index), **marked}]} for index in range(4)
+        ]
+    }
+    request["messages"][-1]["content"].append({"type": "text", "text": "x", "cache_control": None})
+
+    _limit_cache_points(request)
+
+    assert [part.get("cache_control") for m in request["messages"] for part in m["content"]] == [
+        *[{"type": "ephemeral"}] * 4,
+        None,
+    ]
 
 
 def test_format_request_drops_message_cache_points_for_a_backend_without_them():

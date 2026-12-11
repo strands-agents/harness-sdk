@@ -1016,6 +1016,9 @@ async def test_structured_output_success(mistral_client, model, test_output_mode
     exp_result = {"output": test_output_model_cls(name="John", age=30)}
     assert tru_result == exp_result
 
+    _, call_kwargs = mistral_client.chat.complete_async.call_args
+    assert call_kwargs["stream"] is False
+
 
 @pytest.mark.asyncio
 async def test_structured_output_no_tool_calls(mistral_client, model, test_output_model_cls):
