@@ -10,7 +10,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import httpx
 import pytest
 import pytest_asyncio
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel
 
 from strands.event_loop.streaming import process_stream
 from strands.models.llamacpp import LlamaCppModel
@@ -620,6 +620,41 @@ async def test_stream_basic(
         assert "usage" in metadata_chunks[0]["metadata"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_key", ["reasoning_content", "reasoning"])
+async def test_stream_reasoning_content(reasoning_key) -> None:
+    """Reasoning deltas are streamed as their own content block before the answer text."""
+    model = LlamaCppModel()
+
+    mock_response_lines = [
+        f'data: {{"choices": [{{"delta": {{"{reasoning_key}": "Let me"}}}}]}}',
+        f'data: {{"choices": [{{"delta": {{"{reasoning_key}": " think"}}}}]}}',
+        'data: {"choices": [{"delta": {"content": "Hello"}, "finish_reason": "stop"}]}',
+        "data: [DONE]",
+    ]
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text="\n".join(mock_response_lines)))
+    async with httpx.AsyncClient(base_url=model.base_url, transport=transport) as model.client:
+        chunks = [chunk async for chunk in model.stream([{"role": "user", "content": [{"text": "Hi"}]}])]
+
+    block_events = [
+        next(iter(chunk)) if "contentBlockDelta" not in chunk else chunk["contentBlockDelta"]["delta"]
+        for chunk in chunks
+        if {"contentBlockStart", "contentBlockDelta", "contentBlockStop"} & chunk.keys()
+    ]
+    assert block_events == [
+        "contentBlockStart",
+        "contentBlockStop",
+        "contentBlockStart",
+        {"reasoningContent": {"text": "Let me"}},
+        {"reasoningContent": {"text": " think"}},
+        "contentBlockStop",
+        "contentBlockStart",
+        {"text": "Hello"},
+        "contentBlockStop",
+    ]
+
+
 @pytest.mark.parametrize(
     ("arguments", "finish_reason", "expected_stop_reason"),
     [
@@ -901,6 +936,23 @@ async def test_structured_output_with_json_schema() -> None:
         assert output_event is not None
         assert output_event["output"].answer == "yes"
         assert output_event["output"].confidence == 0.95
+
+
+@pytest.mark.asyncio
+async def test_structured_output_root_model() -> None:
+    class TestOutput(RootModel[list[int]]):
+        pass
+
+    model = LlamaCppModel()
+
+    async def mock_stream(*_args, **_kwargs):
+        yield {"contentBlockDelta": {"delta": {"text": "[1, 2]"}}}
+
+    messages = [{"role": "user", "content": [{"text": "hi"}]}]
+    with patch.object(model, "stream", side_effect=mock_stream):
+        events = [event async for event in model.structured_output(TestOutput, messages)]
+
+    assert events[-1] == {"output": TestOutput([1, 2])}
 
 
 @pytest.mark.asyncio

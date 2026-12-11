@@ -11,6 +11,7 @@ import type { BlogPost, Author } from '../util/blog'
 import { formatDate } from '../util/blog'
 import { pathWithBase } from '../util/links'
 import { organizationRef } from '../util/structured-data'
+import { hasSdkLanguageTabs } from '../util/language-toggle-visibility'
 
 interface Props {
   post: BlogPost
@@ -20,6 +21,8 @@ interface Props {
 
 const { post, authors, readingTime } = Astro.props
 const { title, date, description, tags, coverImage, canonicalUrl } = post.data
+// Posts with Python/TypeScript code tabs keep the language toggle the blog otherwise hides.
+const languageToggle = hasSdkLanguageTabs(post.body ?? '')
 
 const ogImageUrl = new URL(pathWithBase(`/blog/og/${post.id}.png`), Astro.site).href
 const pageUrl = new URL(Astro.url.pathname, Astro.site).href
@@ -65,6 +68,7 @@ const extraHead: HeadEntry[] = [
   ogImageAlt={title}
   canonicalUrl={canonicalUrl}
   extraHead={extraHead}
+  languageToggle={languageToggle}
 >
 
   <div class="reading-progress" aria-hidden="true">
@@ -167,8 +171,10 @@ const extraHead: HeadEntry[] = [
     display: none;
   }
 
+  /* Same text column and body text as the docs (--docs-content-width, 16px, 1.75 line height),
+     so a post reads like the rest of the site. */
   .blog-wrapper {
-    max-width: 820px;
+    max-width: calc(var(--docs-content-width) + 3rem);
     margin: 0 auto;
     padding: 1rem 1.5rem 4rem;
   }
@@ -251,9 +257,42 @@ const extraHead: HeadEntry[] = [
 
   .blog-post-content {
     font-family: var(--sl-font);
-    font-size: 1.0625rem;
-    line-height: 1.7;
+    font-size: var(--sl-text-body);
+    line-height: var(--sl-line-height);
     color: var(--sl-color-white);
+    /* Wide tables and images, as on docs pages (see "Wide tables and images" in
+       src/styles/custom.css). A top-level table or image that doesn't fit the text column grows
+       into the spare room on both sides, staying centred on the text, up to --wide-max in total.
+       Anything that fits keeps its width, and code blocks keep the column width. cqw is this
+       column; the room per side is half the space beside it less the wrapper's 1.5rem gutter,
+       so nothing reaches the window edge. Below 50rem (phones) there is no spare room, so
+       nothing widens. */
+    container-type: inline-size;
+    --wide-grow: max(0px, min((100vw - 100cqw) / 2 - 1.5rem, (var(--wide-max) - 100cqw) / 2));
+  }
+
+  @media (min-width: 50rem) {
+    .blog-post-content :global(> table:not(.not-content)) {
+      width: max-content;
+      min-width: 100%;
+      max-width: calc(100cqw + 2 * var(--wide-grow));
+      transform: translateX(min(0px, 50cqw - 50%));
+    }
+
+    /* Markdown images sit in a <p>, inside the zoom control that image zoom wraps them in; an
+       MDX <img> on its own line is wrapped by the zoom control alone. */
+    .blog-post-content :global(> :is(p, starlight-image-zoom-zoomable) > img),
+    .blog-post-content :global(> p > starlight-image-zoom-zoomable > img),
+    .blog-post-content :global(> img) {
+      max-width: calc(100cqw + 2 * var(--wide-grow));
+      transform: translateX(min(0px, 50cqw - 50%));
+    }
+  }
+
+  /* The container makes this column its own formatting context, so the first child's top
+     margin no longer collapses through it. Drop it to keep the spacing under the header. */
+  .blog-post-content :global(> :first-child) {
+    margin-block-start: 0;
   }
 
   .blog-post-content :global(h2) {

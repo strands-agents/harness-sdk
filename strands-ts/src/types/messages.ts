@@ -1048,7 +1048,7 @@ export class JsonBlock implements JsonBlockData, JSONSerializable<JsonBlockData>
  * - `refusal` - A streaming classifier intervened to handle a potential policy violation
  * - `stopSequence` - A stop sequence was encountered
  * - `toolUse` - Model wants to use a tool
- * - `modelContextWindowExceeded` - Input exceeded the model's context window
+ * - `modelContextWindowExceeded` - The response filled the model's context window
  */
 export type StopReason =
   | 'cancelled'

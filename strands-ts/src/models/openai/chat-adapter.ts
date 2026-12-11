@@ -511,7 +511,9 @@ export function mapChatChunkToEvents(chunk: { choices: unknown[] }, state: ChatS
     events.push({ type: 'modelMessageStartEvent', role: delta.role as 'user' | 'assistant' })
   }
 
-  if (delta?.content && delta.content.length > 0) {
+  if (delta?.content && delta.content.length > 0 && state.inlineToolIndex !== undefined) {
+    state.deferredText.push(delta.content)
+  } else if (delta?.content && delta.content.length > 0) {
     if (!state.textContentBlockStarted) {
       state.textContentBlockStarted = true
       events.push({ type: 'modelContentBlockStartEvent' })
@@ -526,6 +528,33 @@ export function mapChatChunkToEvents(chunk: { choices: unknown[] }, state: ChatS
     for (const toolCall of delta.tool_calls) {
       if (toolCall.index === undefined || typeof toolCall.index !== 'number') {
         logger.warn(`tool_call=<${JSON.stringify(toolCall)}> | received tool call with invalid index`)
+        continue
+      }
+
+      // Blocks accumulate one at a time in streamAggregated, so only the first call streams inline.
+      if (state.inlineToolIndex === undefined && !state.inlineToolBlocked) {
+        if (toolCall.id && toolCall.function?.name) {
+          if (state.textContentBlockStarted) {
+            events.push({ type: 'modelContentBlockStopEvent' })
+            state.textContentBlockStarted = false
+          }
+          events.push({
+            type: 'modelContentBlockStartEvent',
+            start: { type: 'toolUseStart', name: toolCall.function.name, toolUseId: toolCall.id },
+          })
+          state.inlineToolIndex = toolCall.index
+        } else {
+          state.inlineToolBlocked = true
+        }
+      }
+
+      if (state.inlineToolIndex === toolCall.index) {
+        if (toolCall.function?.arguments) {
+          events.push({
+            type: 'modelContentBlockDeltaEvent',
+            delta: { type: 'toolUseInputDelta', input: toolCall.function.arguments },
+          })
+        }
         continue
       }
 
@@ -545,27 +574,7 @@ export function mapChatChunkToEvents(chunk: { choices: unknown[] }, state: ChatS
   }
 
   if (typedChoice.finish_reason) {
-    if (state.textContentBlockStarted) {
-      events.push({ type: 'modelContentBlockStopEvent' })
-      state.textContentBlockStarted = false
-    }
-
-    // Blocks accumulate one at a time in streamAggregated, so buffered parallel
-    // tool calls flush as sequential start/deltas/stop sequences.
-    for (const [, toolCall] of state.toolCalls) {
-      events.push({
-        type: 'modelContentBlockStartEvent',
-        start: { type: 'toolUseStart', name: toolCall.name, toolUseId: toolCall.toolUseId },
-      })
-      for (const input of toolCall.inputDeltas) {
-        events.push({
-          type: 'modelContentBlockDeltaEvent',
-          delta: { type: 'toolUseInputDelta', input },
-        })
-      }
-      events.push({ type: 'modelContentBlockStopEvent' })
-    }
-    state.toolCalls.clear()
+    events.push(...closeChatContentBlocks(state))
 
     const stopReasonMap: Record<string, StopReason> = {
       stop: 'endTurn',
@@ -582,6 +591,52 @@ export function mapChatChunkToEvents(chunk: { choices: unknown[] }, state: ChatS
 
     events.push({ type: 'modelMessageStopEvent', stopReason })
   }
+
+  return events
+}
+
+/**
+ * Closes the open text or inline tool block, flushes text deferred while the tool block was open,
+ * then replays the buffered parallel tool calls.
+ * Mutates `state` as a side effect.
+ *
+ * @internal
+ */
+export function closeChatContentBlocks(state: ChatStreamState): ModelStreamEvent[] {
+  const events: ModelStreamEvent[] = []
+
+  if (state.textContentBlockStarted || state.inlineToolIndex !== undefined) {
+    events.push({ type: 'modelContentBlockStopEvent' })
+    state.textContentBlockStarted = false
+    state.inlineToolIndex = undefined
+  }
+
+  if (state.deferredText.length > 0) {
+    events.push({ type: 'modelContentBlockStartEvent' })
+    for (const text of state.deferredText) {
+      events.push({ type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text } })
+    }
+    events.push({ type: 'modelContentBlockStopEvent' })
+    state.deferredText = []
+  }
+
+  // Blocks accumulate one at a time in streamAggregated, so buffered parallel
+  // tool calls flush as sequential start/deltas/stop sequences.
+  for (const [, toolCall] of state.toolCalls) {
+    events.push({
+      type: 'modelContentBlockStartEvent',
+      start: { type: 'toolUseStart', name: toolCall.name, toolUseId: toolCall.toolUseId },
+    })
+    for (const input of toolCall.inputDeltas) {
+      events.push({
+        type: 'modelContentBlockDeltaEvent',
+        delta: { type: 'toolUseInputDelta', input },
+      })
+    }
+    events.push({ type: 'modelContentBlockStopEvent' })
+  }
+  state.toolCalls.clear()
+  state.inlineToolBlocked = false
 
   return events
 }

@@ -261,3 +261,25 @@ describe('footerReleasesForProduct', () => {
     expect(footerReleasesForProduct(releases, null)).toEqual([])
   })
 })
+
+describe('changelog URLs', () => {
+  const base = {
+    sdk: 'evals',
+    version: '0.2.1',
+    tag: 'v0.2.1',
+    date: '2026-06-01',
+    releaseUrl: 'https://github.com/strands-agents/evals/releases/tag/v0.2.1',
+    packageUrl: 'https://pypi.org/project/strands-agents-evals/0.2.1/',
+  }
+
+  it('rejects a non-https link, since release files are not reviewed', () => {
+    expect(() => changelogFrontmatterSchema.parse({ ...base, packageUrl: 'javascript:alert(1)' })).toThrow(/https/)
+    expect(() => changelogEntrySchema.parse({ type: 'fix', title: 't', prUrl: 'http://example.com/pull/1' })).toThrow(
+      /https/
+    )
+  })
+
+  it('accepts https links', () => {
+    expect(changelogFrontmatterSchema.parse(base).packageUrl).toBe(base.packageUrl)
+  })
+})

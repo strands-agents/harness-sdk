@@ -60,7 +60,7 @@ use self::anthropic_model_options_builder::IsComplete;
 #[cfg(feature = "bedrock")]
 pub use self::bedrock::AnthropicBedrockConfig;
 use self::client::{
-    AnthropicClient, ApiVersion, ClientRequest, HttpAnthropicClient, header_values, resolve_api_version,
+    AnthropicClient, ApiVersion, ClientRequest, Credential, HttpAnthropicClient, header_values, resolve_api_version,
 };
 use self::format::{FormatOptions, Formatter, from_last_compaction, is_tool_forced, validate_anthropic_tools};
 use self::stream::{MessageAccumulator, ResponseState, UsageCounters, format_compaction_usage, stream_usage};
@@ -272,9 +272,16 @@ pub struct AnthropicModelOptions {
     pub use_native_token_count: Option<bool>,
     /// See [`AnthropicModelConfig::cache_config`].
     pub cache_config: Option<CacheConfig>,
-    /// The API key. Defaults to `ANTHROPIC_API_KEY`.
+    /// The API key, sent as `x-api-key`. Cannot be combined with `auth_token`. When neither is
+    /// set, defaults to `ANTHROPIC_API_KEY`.
     #[builder(into)]
     pub api_key: Option<String>,
+    /// A bearer token, sent as `Authorization: Bearer`, such as an OAuth access token or one from
+    /// Workload Identity Federation. Cannot be combined with `api_key`. When neither is set,
+    /// defaults to `ANTHROPIC_AUTH_TOKEN`; if `ANTHROPIC_API_KEY` is also set, the API key is
+    /// used and a warning is logged once.
+    #[builder(into)]
+    pub auth_token: Option<String>,
     /// How the client reaches the API.
     pub client_config: Option<AnthropicClientConfig>,
 }
@@ -284,6 +291,7 @@ impl fmt::Debug for AnthropicModelOptions {
         f.debug_struct("AnthropicModelOptions")
             .field("config", &self.clone().into_parts().0)
             .field("api_key", &self.api_key.as_ref().map(|_| "<redacted>"))
+            .field("auth_token", &self.auth_token.as_ref().map(|_| "<redacted>"))
             .field("client_config", &self.client_config)
             .finish()
     }
@@ -398,27 +406,26 @@ impl AnthropicModel {
     ///
     /// Fails when `params` is not a JSON object, when `anthropic_tools` holds anything but server
     /// tool objects, when `cache_config` sets a longer TTL on a section after a shorter one, when
-    /// there is no API key in the options or `ANTHROPIC_API_KEY`, or when the HTTP client cannot be
-    /// built (an invalid base URL or header).
+    /// both `api_key` and `auth_token` are set, when there is no API key or bearer token in the
+    /// options or the environment (`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`), or when the HTTP
+    /// client cannot be built (an invalid base URL or header).
     pub fn new(options: impl Into<AnthropicModelOptions>) -> Result<Self> {
         Self::with_env(options.into(), &|name| std::env::var(name).ok())
     }
 
-    fn with_env(options: AnthropicModelOptions, env: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
+    fn with_env(mut options: AnthropicModelOptions, env: &dyn Fn(&str) -> Option<String>) -> Result<Self> {
         let env = |name: &str| read_env(env, name);
+        let auth_token = options.auth_token.take();
         let (config, api_key, client_config) = options.into_parts();
         let config = prepare_config(config)?;
-        let api_key = api_key
-            .filter(|key| !key.is_empty())
-            .or_else(|| env("ANTHROPIC_API_KEY"))
-            .ok_or_else(|| {
-                Error::other(
-                    "Anthropic API key is required. Provide it via the 'api_key' option or set the ANTHROPIC_API_KEY environment variable.",
-                )
-            })?;
+        let credential = resolve_credential(
+            api_key.filter(|key| !key.is_empty()),
+            auth_token.filter(|token| !token.is_empty()),
+            &env,
+        )?;
         let custom_headers = env("ANTHROPIC_CUSTOM_HEADERS");
         let client = HttpAnthropicClient::new(
-            &api_key,
+            &credential,
             &client_config,
             env("ANTHROPIC_BASE_URL"),
             custom_headers.as_deref(),
@@ -500,6 +507,39 @@ fn prepare_config(mut config: AnthropicModelConfig) -> Result<AnthropicModelConf
         warn_once(&default_max_tokens_warning_message(resolved_max_tokens(&config)));
     }
     Ok(config)
+}
+
+/// The warning logged once when both credential variables are set and the API key is used.
+const BOTH_CREDENTIALS_IN_ENV_WARNING: &str =
+    "ANTHROPIC_API_KEY and ANTHROPIC_AUTH_TOKEN are both set. Using ANTHROPIC_API_KEY.";
+
+/// Picks the one credential a built client sends, as the Anthropic SDKs do: `api_key` and
+/// `auth_token` are exclusive, an option stops the environment from being read, and in the
+/// environment `ANTHROPIC_API_KEY` wins over `ANTHROPIC_AUTH_TOKEN` with a one-time warning.
+fn resolve_credential(
+    api_key: Option<String>,
+    auth_token: Option<String>,
+    env: &dyn Fn(&str) -> Option<String>,
+) -> Result<Credential> {
+    match (api_key, auth_token) {
+        (Some(_), Some(_)) => Err(Error::other(
+            "'api_key' and 'auth_token' cannot be combined: pass one of them.",
+        )),
+        (Some(key), None) => Ok(Credential::ApiKey(key)),
+        (None, Some(token)) => Ok(Credential::AuthToken(token)),
+        (None, None) => match (env("ANTHROPIC_API_KEY"), env("ANTHROPIC_AUTH_TOKEN")) {
+            (Some(key), token) => {
+                if token.is_some() {
+                    warn_once(BOTH_CREDENTIALS_IN_ENV_WARNING);
+                }
+                Ok(Credential::ApiKey(key))
+            }
+            (None, Some(token)) => Ok(Credential::AuthToken(token)),
+            (None, None) => Err(Error::other(
+                "Anthropic API key is required. Provide it via the 'api_key' option or set the ANTHROPIC_API_KEY environment variable, or give a bearer token via the 'auth_token' option or ANTHROPIC_AUTH_TOKEN.",
+            )),
+        },
+    }
 }
 
 /// Checks that `params` is a JSON object, that `anthropic_tools` holds server tool objects only and
@@ -649,13 +689,24 @@ impl AttemptError {
 /// Exception frames Bedrock sends for a throttle that arrives mid-stream, which have no status.
 const BEDROCK_THROTTLING_EVENTS: [&str; 2] = ["throttlingException", "serviceUnavailableException"];
 
+/// HTTP 429 is a rate limit and 529 an overloaded API.
+const THROTTLING_STATUSES: [u16; 2] = [429, 529];
+
+/// The error type of an Anthropic error event that reports an overloaded API mid-stream.
+const OVERLOADED_ERROR: &str = "overloaded_error";
+
 fn is_throttle(error: &HttpError) -> bool {
-    error.status_code() == Some(429)
-        || error
-            .body()
-            .and_then(|body| body.get("type"))
-            .and_then(JsonValue::as_str)
-            .is_some_and(|kind| BEDROCK_THROTTLING_EVENTS.contains(&kind))
+    let body = error.body();
+    let event = body.and_then(|body| body.get("type")).and_then(JsonValue::as_str);
+    let error_type = body
+        .and_then(|body| body.get("error"))
+        .and_then(|error| error.get("type"))
+        .and_then(JsonValue::as_str);
+    error
+        .status_code()
+        .is_some_and(|status| THROTTLING_STATUSES.contains(&status))
+        || event.is_some_and(|event| BEDROCK_THROTTLING_EVENTS.contains(&event))
+        || error_type == Some(OVERLOADED_ERROR)
 }
 
 /// Maps a context overflow, a throttle and a transport failure to the SDK's error types.

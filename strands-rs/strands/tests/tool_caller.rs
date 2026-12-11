@@ -51,6 +51,11 @@ fn message_json(message: &Message) -> JsonValue {
     json!({"role": message.role, "content": message.content})
 }
 
+#[test]
+fn is_invoking_is_false_on_a_fresh_agent() {
+    assert!(!agent_with(vec![]).cancel_handle().is_invoking());
+}
+
 #[tokio::test]
 async fn calls_a_tool_by_name_and_returns_the_result() {
     let mut agent = agent_with(vec![fixed("calculator", "8")]);

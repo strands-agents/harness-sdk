@@ -26,6 +26,7 @@ from ..event_loop import streaming
 from ..tools import convert_pydantic_to_tool_spec
 from ..tools._tool_helpers import noop_tool
 from ..tools.structured_output._structured_output_context import json_object_from_message
+from ..tools.structured_output.structured_output_utils import _output_json_schema
 from ..types.content import (
     CachePoint,
     ContentBlock,
@@ -47,6 +48,7 @@ from ._cache_points import (
     SectionTTLs,
     cache_point,
     check_section_ttls,
+    limit_cache_points,
     section_ttls,
     step_back_over_documents,
 )
@@ -98,6 +100,10 @@ BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
 
 # Bedrock reports this exact substring for the Converse incompatibility tracked in #1223.
 _TOOL_RESULT_TURN_VALIDATION_MESSAGE = "Conversation blocks and tool result blocks cannot be provided in the same turn."
+
+# Bedrock reports this substring when a model rejects tool use over streaming Converse
+# but accepts it over unary Converse (e.g. Llama), tracked in #4857 / #5445.
+_STREAMING_TOOL_USE_UNSUPPORTED_MESSAGE = "doesn't support tool use in streaming mode"
 
 # Bedrock reports an output content-filter block mid-stream as a validationException carrying this substring.
 _CONTENT_FILTER_STREAM_ERROR_MESSAGE = "Output blocked by content filtering policy"
@@ -272,7 +278,7 @@ def _clear_skip_count_tokens_cache() -> None:
 
 def _native_output_config(structured_output_model: type[BaseModel]) -> dict[str, Any]:
     """Build the Converse outputConfig that constrains the response to the output model's schema."""
-    schema = to_native_output_schema(structured_output_model.model_json_schema())
+    schema = to_native_output_schema(_output_json_schema(structured_output_model))
     return {
         "textFormat": {
             "type": "json_schema",
@@ -419,6 +425,31 @@ def _request_without_cache_points(request: dict[str, Any]) -> dict[str, Any] | N
     return stripped
 
 
+def _limit_cache_points(request: dict[str, Any]) -> None:
+    """Drop cache point blocks over the request's limit, the earliest first.
+
+    Each point is a block of its own, so dropping one removes the block. The lists are replaced, never changed.
+    """
+    tool_config = request.get("toolConfig") or {}
+    messages = request["messages"]
+    limited = limit_cache_points(
+        [list(tool_config.get("tools") or []), list(request.get("system") or []), *(m["content"] for m in messages)],
+        2,
+        lambda block: "cachePoint" in block,
+        lambda block: block["cachePoint"].get("ttl"),
+        lambda block: None,
+    )
+    if limited is None:
+        return
+    if tool_config.get("tools"):
+        request["toolConfig"] = {**tool_config, "tools": limited[0]}
+    if request.get("system"):
+        request["system"] = limited[1]
+    request["messages"] = [
+        {**message, "content": content} for message, content in zip(messages, limited[2:], strict=True)
+    ]
+
+
 class BedrockModel(Model):
     """AWS Bedrock model provider implementation.
 
@@ -465,6 +496,9 @@ class BedrockModel(Model):
             model_id: The Bedrock model ID (e.g., "global.anthropic.claude-sonnet-4-6")
             include_tool_result_status: Flag to include status field in tool results.
                 True includes status, False removes status, "auto" determines based on model_id. Defaults to "auto".
+            request_metadata: Key-value metadata to attach to the request for cost tracking and attribution.
+                Appears in model invocation logs when invocation logging is enabled.
+                See https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
             service_tier: Service tier for the request, controlling the trade-off between latency and cost.
                 Valid values: "default" (standard), "priority" (faster, premium), "flex" (cheaper, slower).
                 Please check https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html for
@@ -505,6 +539,7 @@ class BedrockModel(Model):
         max_tokens: int | None
         model_id: str
         include_tool_result_status: Literal["auto"] | bool | None
+        request_metadata: dict[str, str] | None
         service_tier: str | None
         stop_sequences: list[str] | None
         streaming: bool | None
@@ -528,6 +563,7 @@ class BedrockModel(Model):
         Args:
             boto_session: Boto Session to use when calling the Bedrock Model.
             boto_client_config: Configuration to use when creating the Bedrock-Runtime Boto Client.
+                A `read_timeout` left unset falls back to the SDK default of 120 seconds.
             region_name: AWS region to use for the Bedrock service.
                 Defaults to the AWS_REGION environment variable if set, or "us-west-2" if not set.
             endpoint_url: Custom endpoint URL for VPC endpoints (PrivateLink)
@@ -545,6 +581,7 @@ class BedrockModel(Model):
             include_tool_result_status="auto",
         )
         self._tool_result_turn_separation_model_id: str | None = None
+        self._streaming_tool_use_unsupported_model_id: str | None = None
         self._stale_thinking: StaleThinking = {}
         self.update_config(**model_config)
 
@@ -560,10 +597,15 @@ class BedrockModel(Model):
             else:
                 new_user_agent = "strands-agents"
 
-            client_config = boto_client_config.merge(
-                BotocoreConfig(
-                    user_agent_extra=new_user_agent,
-                    **({"signature_version": UNSIGNED} if api_key else {}),
+            # merge() only carries over options the caller set, so an explicit read_timeout (None included) wins.
+            client_config = (
+                BotocoreConfig(read_timeout=DEFAULT_READ_TIMEOUT)
+                .merge(boto_client_config)
+                .merge(
+                    BotocoreConfig(
+                        user_agent_extra=new_user_agent,
+                        **({"signature_version": UNSIGNED} if api_key else {}),
+                    )
                 )
             )
         else:
@@ -773,6 +815,7 @@ class BedrockModel(Model):
             "messages": formatted_messages,
             "system": self._apply_system_cache_ttl(system_blocks),
             **({"serviceTier": {"type": self.config["service_tier"]}} if self.config.get("service_tier") else {}),
+            **({"requestMetadata": self.config["request_metadata"]} if self.config.get("request_metadata") else {}),
             **(
                 {
                     "toolConfig": {
@@ -824,6 +867,8 @@ class BedrockModel(Model):
             ),
             "inferenceConfig": inference_config,
         }
+        # Before additional_args, whose objects belong to the caller and are sent as written.
+        _limit_cache_points(request)
         request.update(additional_args)
         request["inferenceConfig"] = {**inference_config, **(additional_args.get("inferenceConfig") or {})}
         return request
@@ -892,6 +937,17 @@ class BedrockModel(Model):
         # Latched only once the retry is accepted, so a rejected retry does not alter later requests.
         record_stale_thinking(self._stale_thinking, replayed)
         return response
+
+    def _send_request(
+        self,
+        converse_method: Callable[..., Any],
+        request: dict[str, Any],
+        structured_output_model: type[BaseModel] | None,
+    ) -> Any:
+        """Send the request, routing structured output through its mechanism fallback."""
+        if structured_output_model is None:
+            return self._converse(converse_method, request)
+        return self._converse_structured_output(converse_method, request, structured_output_model)
 
     def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
         """Send the request, resending it once without cache points when Converse refuses every cache point.
@@ -2063,12 +2119,35 @@ class BedrockModel(Model):
 
             logger.debug("invoking model")
             streaming = self.config.get("streaming", True)
-            converse_method = self.client.converse_stream if streaming else self.client.converse
+            if streaming and self._streaming_tool_use_unsupported_model_id == model_id:
+                logger.debug(
+                    "model_id=<%s> | streaming tool use previously rejected, using unary converse",
+                    model_id,
+                )
+                streaming = False
 
             def send(request: dict[str, Any]) -> Any:
-                if structured_output_model is None:
-                    return self._converse(converse_method, request)
-                return self._converse_structured_output(converse_method, request, structured_output_model)
+                nonlocal streaming
+                converse_method = self.client.converse_stream if streaming else self.client.converse
+                try:
+                    return self._send_request(converse_method, request, structured_output_model)
+                except ClientError as error:
+                    error_details = error.response.get("Error", {})
+                    if not (
+                        streaming
+                        and error_details.get("Code") == "ValidationException"
+                        and _STREAMING_TOOL_USE_UNSUPPORTED_MESSAGE in error_details.get("Message", "")
+                    ):
+                        raise
+
+                logger.warning(
+                    "model_id=<%s> | streaming tool use unsupported, falling back to unary converse",
+                    model_id,
+                )
+                # The rejection itself shows streaming tool use is unsupported, so remember it before the retry.
+                self._streaming_tool_use_unsupported_model_id = model_id
+                streaming = False
+                return self._send_request(self.client.converse, request, structured_output_model)
 
             try:
                 response = send(request)

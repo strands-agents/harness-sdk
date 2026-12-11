@@ -822,13 +822,21 @@ class Agent(AgentBase, LocalAgent):
         self._cancel_message = None
 
     @property
+    def is_invoking(self) -> bool:
+        """Whether an agent invocation is running.
+
+        A direct tool call (``agent.tool.X()``) does not count.
+        """
+        return self._invoking_depth > 0
+
+    @property
     def cancel_signal(self) -> threading.Event:
         """The cancellation signal for the current invocation.
 
         Set by :meth:`cancel` and by a ``cancel_signal`` passed into the invocation. SDK-built tool
         contexts receive this same event as ``tool_context.cancel_signal``, and hooks can check
-        ``event.agent.cancel_signal.is_set()``. Cleared when an invocation completes, so the agent
-        stays reusable.
+        ``event.agent.cancel_signal.is_set()``. Cleared when the last running invocation completes, so
+        the agent stays reusable.
 
         Treat as read-only: call :meth:`cancel` to trigger cancellation. Setting or clearing this
         event directly is unsupported.
@@ -1867,14 +1875,6 @@ class Agent(AgentBase, LocalAgent):
                             agent_result.invocation_context = invocation_context
                         yield event
 
-                    # A resumed AgentStreamStage interrupt that finished without tool execution
-                    # never hits the tool path's deactivate(), so clear the interrupt state here.
-                    if (
-                        self._interrupt_state.activated
-                        and (agent_result is None or agent_result.stop_reason != "interrupt")
-                        and self._interrupt_state.pending_tool_execution is None
-                    ):
-                        self._interrupt_state.deactivate()
                 except InterruptException as interrupt_exception:
                     # Refuse a late interrupt — resuming would re-call the model
                     # and corrupt history.
@@ -1920,7 +1920,13 @@ class Agent(AgentBase, LocalAgent):
                 caught_error = error
                 raise
             finally:
-                if not self._interrupt_state.activated:
+                if (
+                    (self._interrupt_state.activated or self._interrupt_state.interrupts)
+                    and (agent_result is None or agent_result.stop_reason != "interrupt")
+                    and self._interrupt_state.pending_tool_execution is None
+                ):
+                    self._interrupt_state.deactivate()
+                elif not self._interrupt_state.activated:
                     self._interrupt_state.end_interrupt_cycle()
 
                 self.conversation_manager.apply_management(
@@ -2392,7 +2398,7 @@ class Agent(AgentBase, LocalAgent):
             logger.warning("no user message found to redact | guardrail redaction skipped")
             return
 
-        archive = self._context_manager.archive if self._context_manager is not None else None
+        archive = self._context_manager._archive_for(self) if self._context_manager is not None else None
         owner_ids = archive.owner_ids_of(last_user_message) if archive is not None else []
         last_user_message["content"] = self._redact_user_content(last_user_message["content"], redact_message)
         if archive is not None:

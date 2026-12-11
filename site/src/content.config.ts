@@ -145,6 +145,13 @@ export const externalDocsSchema = z.object({
 })
 export type ExternalDocsProvenance = z.infer<typeof externalDocsSchema>
 
+// Release files come from the unreviewed data/changelog branch, so links must be
+// https: a javascript: or data: URL would otherwise reach the page.
+const httpsUrl = z
+  .string()
+  .url()
+  .refine((u) => u.startsWith('https://'), { message: 'must be an https:// URL' })
+
 export const changelogEntrySchema = z.object({
   type: z.enum(['feat', 'fix', 'breaking', 'chore', 'docs', 'perf', 'refactor', 'test', 'other']),
   breaking: z.boolean().default(false),
@@ -152,9 +159,9 @@ export const changelogEntrySchema = z.object({
   areas: z.array(z.string()).default([]),
   title: z.string(),
   pr: z.number().nullable().default(null),
-  prUrl: z.string().url().nullable().default(null),
+  prUrl: httpsUrl.nullable().default(null),
   commit: z.string().nullable().default(null),
-  commitUrl: z.string().url().nullable().default(null),
+  commitUrl: httpsUrl.nullable().default(null),
   author: z.string().nullable().default(null),
 })
 export type ChangelogEntry = z.infer<typeof changelogEntrySchema>
@@ -166,8 +173,8 @@ export const changelogFrontmatterSchema = z
     version: z.string(),
     tag: z.string(),
     date: z.coerce.date(),
-    releaseUrl: z.string().url(),
-    packageUrl: z.string().url(),
+    releaseUrl: httpsUrl,
+    packageUrl: httpsUrl,
     highlights: z.string().optional(),
     entries: z.array(changelogEntrySchema).default([]),
     newContributors: z.array(z.object({ login: z.string(), pr: z.number() })).default([]),
@@ -474,9 +481,11 @@ export const collections = {
     }),
     schema: catalogEntrySchema,
   }),
+  // Generated release notes, fetched from the changelog-data branch with
+  // curation applied (scripts/changelog/fetch.ts, run by prebuild/predev).
   changelog: defineCollection({
     loader: glob({
-      base: 'src/content/changelog',
+      base: '.build/changelog',
       pattern: '**/*.{md,mdx}',
     }),
     schema: changelogFrontmatterSchema,
@@ -551,6 +560,9 @@ export const collections = {
         .object({
           languages: docsLanguagesSchema,
           unsupportedLanguages: docsUnsupportedLanguagesSchema,
+          // Shows (true) or hides (false) the header language toggle on this page,
+          // overriding the path rules in util/language-toggle-visibility.ts.
+          languageToggle: z.boolean().optional(),
           community: z.boolean().default(false),
           experimental: z.boolean().default(false),
           // Drives the derived "New" sidebar badge for NEW_BADGE_DAYS after this

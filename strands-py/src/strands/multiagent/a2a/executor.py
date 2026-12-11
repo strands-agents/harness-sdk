@@ -240,7 +240,7 @@ class StrandsA2AExecutor(AgentExecutor):
 
     def _capture_state(self, agent: SAAgent) -> Snapshot:
         """Snapshot an agent's session state."""
-        return agent.take_snapshot(preset="session")
+        return agent.take_snapshot(preset="session", include=["system_prompt"])
 
     def _restore_state(self, agent: SAAgent, snapshot: Snapshot) -> None:
         """Load a snapshot into an agent, restoring its session state."""

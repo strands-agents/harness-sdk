@@ -341,6 +341,30 @@ def test__init__with_custom_boto_client_config_with_user_agent(session_cls, bedr
     assert kwargs["config"].read_timeout == 900
 
 
+def test__init__with_custom_boto_client_config_without_read_timeout(session_cls, bedrock_client):
+    """Apply the default read timeout when boto_client_config does not set one (#4394)."""
+    custom_config = BotocoreConfig(retries={"max_attempts": 3, "mode": "standard"})
+
+    _ = BedrockModel(boto_client_config=custom_config)
+
+    client = session_cls.return_value.client
+    _, kwargs = client.call_args
+    assert kwargs["config"].read_timeout == DEFAULT_READ_TIMEOUT
+    assert kwargs["config"].retries == {"max_attempts": 3, "mode": "standard"}
+    assert kwargs["config"].user_agent_extra == "strands-agents"
+
+
+def test__init__with_custom_boto_client_config_explicit_none_read_timeout(session_cls, bedrock_client):
+    """Keep an explicit read_timeout of None so the caller can disable the timeout."""
+    custom_config = BotocoreConfig(read_timeout=None)
+
+    _ = BedrockModel(boto_client_config=custom_config)
+
+    client = session_cls.return_value.client
+    _, kwargs = client.call_args
+    assert kwargs["config"].read_timeout is None
+
+
 def test__init__with_api_key_configures_bearer_auth(session_cls, bedrock_client):
     """Use unsigned requests and a bearer authorization hook for an API key (#1238)."""
     model = BedrockModel(
@@ -591,6 +615,25 @@ def test_format_request_with_service_tier(model, messages, model_id):
     }
 
     assert tru_request == exp_request
+
+
+def test_format_request_with_request_metadata(model, messages, model_id):
+    model.update_config(request_metadata={"team": "orchestrator", "environment": "prod"})
+    tru_request = model.format_request(messages)
+    exp_request = {
+        "inferenceConfig": {},
+        "modelId": model_id,
+        "messages": messages,
+        "requestMetadata": {"team": "orchestrator", "environment": "prod"},
+        "system": [],
+    }
+
+    assert tru_request == exp_request
+
+
+def test_format_request_without_request_metadata(model, messages, model_id):
+    tru_request = model.format_request(messages)
+    assert "requestMetadata" not in tru_request
 
 
 def test_format_request_inference_config(model, messages, model_id, inference_config):
@@ -1428,6 +1471,263 @@ async def test_stream_retries_with_separated_tool_result_turns(
     tru_retry_messages = converse_method.call_args_list[1].kwargs["messages"]
     assert tru_retry_messages == separated_tool_result_turn_messages
     assert model._tool_result_turn_separation_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+
+
+@pytest.mark.asyncio
+async def test_stream_falls_back_to_unary_converse_when_streaming_rejects_tool_use(
+    bedrock_client, alist, messages, test_output_model_cls
+):
+    """Streaming tool-use rejections fall back to unary Converse with the same structured output request.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445.
+    """
+    validation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    bedrock_client.converse_stream.side_effect = validation_error
+    bedrock_client.converse.return_value = {
+        "output": {
+            "message": {
+                "role": "assistant",
+                "content": [
+                    {
+                        "toolUse": {
+                            "toolUseId": "tool123",
+                            "name": "test_tool",
+                            "input": {"input": "value"},
+                        }
+                    }
+                ],
+            }
+        },
+        "stopReason": "tool_use",
+    }
+
+    # Auto rewrites the forced request, so a retry that drops structured output sends a different request.
+    model = BedrockModel(
+        model_id="us.meta.llama4-scout-17b-instruct-v1:0",
+        model_info=ModelInfo(capabilities=ModelCapabilities(forced_tool_choice=False, native_structured_output=False)),
+    )
+    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
+
+    tru_events = await alist(
+        model.stream(
+            messages,
+            [tool_spec],
+            tool_choice={"tool": {"name": tool_spec["name"]}},
+            structured_output_model=test_output_model_cls,
+        )
+    )
+
+    bedrock_client.converse_stream.assert_called_once()
+    bedrock_client.converse.assert_called_once()
+    assert bedrock_client.converse.call_args.kwargs == bedrock_client.converse_stream.call_args.kwargs
+    assert _mechanism(bedrock_client.converse.call_args.kwargs) == "auto"
+    exp_events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "tool123", "name": "test_tool"}}}},
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"input": "value"}'}}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "tool_use", "additionalModelResponseFields": None}},
+    ]
+    assert tru_events == exp_events
+
+
+@pytest.mark.asyncio
+async def test_stream_does_not_fall_back_on_other_validation_errors(bedrock_client, alist, messages):
+    """Only the streaming tool-use rejection triggers the unary fallback."""
+    validation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "Some other validation problem.",
+            }
+        },
+        "ConverseStream",
+    )
+    bedrock_client.converse_stream.side_effect = validation_error
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0")
+    with pytest.raises(ClientError):
+        await alist(model.stream(messages))
+
+    bedrock_client.converse_stream.assert_called_once()
+    bedrock_client.converse.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_does_not_retry_streaming_tool_use_rejection_from_unary_converse(bedrock_client, alist, messages):
+    """A unary request rejected for streaming tool use propagates instead of retrying forever."""
+    bedrock_client.converse.side_effect = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "Converse",
+    )
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0", streaming=False)
+    with pytest.raises(ClientError):
+        await alist(model.stream(messages))
+
+    bedrock_client.converse.assert_called_once()
+    bedrock_client.converse_stream.assert_not_called()
+
+
+@pytest.mark.asyncio
+async def test_stream_remembers_streaming_tool_use_rejection_per_model(bedrock_client, alist, messages):
+    """After one fallback, later turns on the same model skip streaming.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445 —
+    every turn on an affected model paid one failed streamed call before this.
+    """
+    validation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    bedrock_client.converse_stream.side_effect = validation_error
+    bedrock_client.converse.return_value = {
+        "output": {
+            "message": {
+                "role": "assistant",
+                "content": [{"text": "done"}],
+            }
+        },
+        "stopReason": "end_turn",
+    }
+
+    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0")
+
+    await alist(model.stream(messages))
+    assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-scout-17b-instruct-v1:0"
+
+    await alist(model.stream(messages))
+
+    bedrock_client.converse_stream.assert_called_once()
+    assert bedrock_client.converse.call_count == 2
+
+
+@pytest.mark.parametrize("first_rejection", ["streaming_tool_use", "turn_separation"])
+@pytest.mark.asyncio
+async def test_stream_composes_streaming_and_turn_separation_fallbacks(
+    bedrock_client,
+    alist,
+    first_rejection,
+    tool_result_turn_messages,
+    separated_tool_result_turn_messages,
+):
+    """Both ValidationException fallbacks compose within a single call, in either order.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445 and
+    https://github.com/strands-agents/harness-sdk/issues/1223 applying to the same
+    model: the first fallback's retry can surface the second rejection, and both
+    memos must still be recorded.
+    """
+    streaming_tool_use_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    turn_separation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": (
+                    "messages.3.content: "
+                    "Conversation blocks and tool result blocks cannot be provided in the same turn."
+                ),
+            }
+        },
+        "ConverseStream",
+    )
+    unary_response = {
+        "output": {"message": {"role": "assistant", "content": [{"text": "Done"}]}},
+        "stopReason": "end_turn",
+    }
+    if first_rejection == "streaming_tool_use":
+        bedrock_client.converse_stream.side_effect = [streaming_tool_use_error]
+        bedrock_client.converse.side_effect = [turn_separation_error, unary_response]
+    else:
+        bedrock_client.converse_stream.side_effect = [turn_separation_error, streaming_tool_use_error]
+        bedrock_client.converse.side_effect = [unary_response]
+    model = BedrockModel(model_id="us.meta.llama4-maverick-17b-instruct-v1:0")
+
+    await alist(model.stream(tool_result_turn_messages))
+
+    assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    assert model._tool_result_turn_separation_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    if first_rejection == "streaming_tool_use":
+        bedrock_client.converse_stream.assert_called_once()
+        assert bedrock_client.converse.call_count == 2
+    else:
+        assert bedrock_client.converse_stream.call_count == 2
+        bedrock_client.converse.assert_called_once()
+    tru_final_messages = bedrock_client.converse.call_args.kwargs["messages"]
+    assert tru_final_messages == separated_tool_result_turn_messages
+
+
+@pytest.mark.asyncio
+async def test_stream_propagates_rejection_after_both_fallbacks_are_spent(
+    bedrock_client,
+    alist,
+    tool_result_turn_messages,
+):
+    """A rejection neither fallback can fix propagates, and the failed separation is not remembered.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/5445 and
+    https://github.com/strands-agents/harness-sdk/issues/1223: once streaming has
+    flipped to unary and the turns are already separated, a further rejection has
+    no fallback left and must surface.
+    """
+    streaming_tool_use_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": "This model doesn't support tool use in streaming mode.",
+            }
+        },
+        "ConverseStream",
+    )
+    turn_separation_error = ClientError(
+        {
+            "Error": {
+                "Code": "ValidationException",
+                "Message": (
+                    "messages.3.content: "
+                    "Conversation blocks and tool result blocks cannot be provided in the same turn."
+                ),
+            }
+        },
+        "Converse",
+    )
+    bedrock_client.converse_stream.side_effect = [streaming_tool_use_error]
+    bedrock_client.converse.side_effect = [turn_separation_error, turn_separation_error]
+    model = BedrockModel(model_id="us.meta.llama4-maverick-17b-instruct-v1:0")
+
+    with pytest.raises(ClientError):
+        await alist(model.stream(tool_result_turn_messages))
+
+    assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    assert model._tool_result_turn_separation_model_id is None
+    bedrock_client.converse_stream.assert_called_once()
+    assert bedrock_client.converse.call_count == 2
 
 
 def test_format_request_separates_tool_result_turns_for_remembered_model(
@@ -3023,6 +3323,27 @@ def test_structured_output_request_native_keeps_output_config(bedrock_client, me
         "required": ["name", "age"],
     }
     assert tru_output_config == exp_output_config
+    assert tru_schema == exp_schema
+
+
+def test_structured_output_request_native_wraps_root_model(bedrock_client, messages):
+    class Tags(pydantic.RootModel[list[str]]):
+        """Tags for the page."""
+
+    model = BedrockModel(model_id="m1")
+    tool_spec = convert_pydantic_to_tool_spec(Tags)
+    forced_request = model.format_request(messages, [tool_spec], tool_choice={"tool": {"name": tool_spec["name"]}})
+
+    tru_output_config = model._structured_output_request(forced_request, "native", Tags)["outputConfig"]
+    tru_schema = json.loads(tru_output_config["textFormat"]["structure"]["jsonSchema"]["schema"])
+    exp_schema = {
+        "type": "object",
+        "description": "Tags for the page.",
+        "title": "Tags",
+        "properties": {"root": {"type": "array", "items": {"type": "string"}}},
+        "additionalProperties": False,
+        "required": ["root"],
+    }
     assert tru_schema == exp_schema
 
 
@@ -7472,6 +7793,64 @@ def test_format_request_tools_ttl_string_sets_the_section_duration(bedrock_clien
     tru_point = model.format_request(messages, tool_specs=[tool_spec])["toolConfig"]["tools"][-1]
 
     assert tru_point == {"cachePoint": {"type": "default", "ttl": "5m"}}
+
+
+def test_format_request_drops_the_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
+    """Three caller-placed system points plus the tools and message points make five; Bedrock accepts four."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+    system_blocks = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    with pytest.warns(UserWarning, match=r"count=<1>, limit=<4> \| dropped the earliest cache points over the limit"):
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
+
+    assert [tool for tool in request["toolConfig"]["tools"] if "cachePoint" in tool] == []
+    assert request["system"] == system_blocks
+    assert sum("cachePoint" in block for message in request["messages"] for block in message["content"]) == 1
+    assert system_blocks == [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+
+def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
+    """The 1h tools point comes first, but dropping it would lose the 1h TTL, so the first system point goes."""
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl="1h"))
+    point = {"cachePoint": {"type": "default"}}
+    system_blocks = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
+
+    request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
+
+    assert request["toolConfig"]["tools"][-1] == {"cachePoint": {"type": "default", "ttl": "1h"}}
+    assert request["system"] == [{"text": "a"}, {"text": "b"}, point, {"text": "c"}, point]
+    assert sum("cachePoint" in block for message in request["messages"] for block in message["content"]) == 1
+
+
+def test_format_request_drops_message_cache_points_over_the_limit_without_tools_or_system(bedrock_client):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6")
+    point = {"cachePoint": {"type": "default"}}
+    messages = [{"role": "user", "content": [{"text": str(index)}, point]} for index in range(5)]
+
+    request = model.format_request(messages)
+
+    assert request["system"] == []
+    assert [message["content"] for message in request["messages"]] == [
+        [{"text": "0"}],
+        *([{"text": str(index)}, point] for index in range(1, 5)),
+    ]
+
+
+def test_format_request_keeps_four_cache_points(bedrock_client, messages, tool_spec, captured_warnings):
+    _ = bedrock_client
+    model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
+    point = {"cachePoint": {"type": "default"}}
+
+    request = model.format_request(
+        messages, tool_specs=[tool_spec], system_prompt_content=[{"text": "a"}, point, {"text": "b"}, point]
+    )
+
+    assert request["toolConfig"]["tools"][-1] == point
+    assert not any("over the limit" in str(warning.message) for warning in captured_warnings)
 
 
 def test_format_request_messages_ttl_raises_the_system_point_without_tools(bedrock_client, messages):
