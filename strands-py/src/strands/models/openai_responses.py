@@ -197,6 +197,12 @@ def _audio_skip_reason(content: ContentBlock) -> str | None:
 def _format_input_audio(audio: AudioContent) -> dict[str, Any]:
     """Format a byte-source audio block in a format the Responses API takes as an input_audio part.
 
+    Args:
+        audio: Audio content block.
+
+    Returns:
+        Responses API input_audio part.
+
     Raises:
         ValueError: If the audio size exceeds the maximum allowed size.
     """
