@@ -526,10 +526,42 @@ Set `detail` (`ImageDetail::Low`, `High`, or `Auto`) on an image block with
 
 ### Audio input
 
-On models that take audio, such as GPT-6.3 Astra, the Python and TypeScript providers send an audio block
-with `bytes` in `wav`, `mp3`, `m4a`, `mp4`, `ogg`, or `webm` format as Responses `input_audio`. Python also
-sends one in a tool result. Other formats and S3 sources are skipped with a warning, and an agent sends a model
-without audio input a text placeholder instead. The Rust provider does not send audio yet.
+<Tabs>
+<Tab label="Python">
+
+```python
+model = OpenAIResponsesModel(
+    model_id="gpt-6.3-astra",
+    client_args={"api_key": "<KEY>"},
+)
+agent = Agent(model=model)
+
+with open("path/to/question.mp3", "rb") as fp:
+    audio_bytes = fp.read()
+
+response = agent([
+    {"text": "Answer the question in this recording."},
+    {"audio": {"format": "mp3", "source": {"bytes": audio_bytes}}},
+])
+```
+</Tab>
+<Tab label="TypeScript">
+
+```typescript
+--8<-- "user-guide/sdk/model-providers/openai-responses.ts:audio_input"
+```
+</Tab>
+<Tab label="Rust">
+
+The Rust provider does not send audio yet; an agent sends the model a text placeholder in place of each audio block.
+</Tab>
+</Tabs>
+
+On models that take audio, such as GPT-6.3 Astra, the Python and TypeScript providers send an audio block with
+`bytes` in `wav`, `mp3`, `m4a`, `mp4`, `ogg`, or `webm` format as Responses `input_audio`. On those models an agent
+replaces audio in another format, such as `flac` or `opus`, with a text placeholder, as it does all audio for a model
+without audio input. Audio the provider is still handed in such a format, for example under a `model_info` override
+or for a model the SDK does not know, is skipped with a warning, as are S3 sources.
 
 ## References
 
