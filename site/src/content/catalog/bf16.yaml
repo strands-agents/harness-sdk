@@ -1,0 +1,9 @@
+name: bf16.ai
+description: Run Strands agents on 1M-context open-weight models (DeepSeek, Kimi, Qwen, GLM) and auto routers through bf16.ai's OpenAI-compatible API.
+integrationType: model-provider
+languages:
+  python: {}
+  typescript: {}
+github: https://github.com/BF16-AI/bf16-openapi
+docsUrl: https://github.com/BF16-AI/bf16-openapi/blob/main/docs/strands-agents.md
+addedDate: 2026-12-11
