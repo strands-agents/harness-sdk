@@ -1266,6 +1266,8 @@ async def _handle_tool_execution(
                 agent._interrupt_state.activate()
             if interrupts or not tool_batch_completed:
                 raise
+            # Completed batch: defer the hook error until the ToolResult is appended, so resuming
+            # doesn't re-run tools with side effects (#4338).
             after_tools_exception = exception
 
     invocation_state["event_loop_parent_cycle_id"] = invocation_state["event_loop_cycle_id"]
@@ -1294,7 +1296,12 @@ async def _handle_tool_execution(
     elif cancel_message is None:
         agent._interrupt_state.set_pending_tool_results(tool_results)
 
-    await agent._append_messages(tool_result_message, invocation_context=invocation_context)
+    try:
+        await agent._append_messages(tool_result_message, invocation_context=invocation_context)
+    except Exception as append_error:
+        if after_tools_exception is not None:
+            raise append_error from after_tools_exception
+        raise
 
     if after_tools_exception is not None:
         raise after_tools_exception

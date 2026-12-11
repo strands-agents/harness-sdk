@@ -1592,31 +1592,116 @@ async def test_event_loop_cycle_after_tools_error_persists_completed_results():
     def mutate_in_after_tools(event):
         event.message["content"][0]["toolResult"]["content"] = [{"text": "mutated"}]
 
+    # AfterToolsEvent runs callbacks in reverse order, so the mutation runs before the raise.
     agent.hooks.add_callback(AfterToolsEvent, raise_in_after_tools)
     agent.hooks.add_callback(AfterToolsEvent, mutate_in_after_tools)
 
     with pytest.raises(EventLoopException, match="after tools hook failed"):
         await agent.invoke_async("run the tool")
 
-    tru_tool_result_messages = [
-        message
-        for message in agent.messages
-        if message["role"] == "user" and any("toolResult" in content for content in message["content"])
+    exp_messages = [
+        {"role": "user", "content": [{"text": "run the tool"}], "tracking_id": ANY},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "t1", "name": "side_effect_tool", "input": {}}}],
+            "metadata": ANY,
+            "tracking_id": ANY,
+        },
+        {
+            "role": "user",
+            "content": [{"toolResult": {"toolUseId": "t1", "status": "success", "content": [{"text": "mutated"}]}}],
+            "tracking_id": ANY,
+        },
     ]
-    assert len(tru_tool_result_messages) == 1
-    assert tru_tool_result_messages[0]["content"][0]["toolResult"]["content"] == [{"text": "mutated"}]
+    assert agent.messages == exp_messages
     assert tool_calls == 1
 
     tru_result = await agent.invoke_async(None)
     assert str(tru_result).strip() == "done"
     assert tool_calls == 1
-    assert (
-        sum(
-            message["role"] == "user" and any("toolResult" in content for content in message["content"])
-            for message in agent.messages
-        )
-        == 1
+    assert agent.messages == [
+        *exp_messages,
+        {"role": "assistant", "content": [{"text": "done"}], "metadata": ANY, "tracking_id": ANY},
+    ]
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_after_tools_error_raises_immediately_on_incomplete_batch():
+    """An AfterToolsEvent error is not deferred when the tool batch itself failed."""
+
+    @strands.tool
+    def side_effect_tool() -> str:
+        """Perform a side effect."""
+        return "completed"
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": side_effect_tool.tool_name, "input": {}}}],
+            },
+        ]
     )
+    agent = Agent(model=model, tools=[side_effect_tool], callback_handler=None)
+
+    def raise_in_after_tool(event):
+        raise RuntimeError("after tool hook failed")
+
+    def raise_in_after_tools(event):
+        raise RuntimeError("after tools hook failed")
+
+    agent.hooks.add_callback(AfterToolCallEvent, raise_in_after_tool)
+    agent.hooks.add_callback(AfterToolsEvent, raise_in_after_tools)
+
+    with pytest.raises(EventLoopException, match="after tools hook failed"):
+        await agent.invoke_async("run the tool")
+
+    assert agent.messages == [
+        {"role": "user", "content": [{"text": "run the tool"}], "tracking_id": ANY},
+        {
+            "role": "assistant",
+            "content": [{"toolUse": {"toolUseId": "t1", "name": "side_effect_tool", "input": {}}}],
+            "metadata": ANY,
+            "tracking_id": ANY,
+        },
+    ]
+
+
+@pytest.mark.asyncio
+async def test_event_loop_cycle_after_tools_error_chained_when_append_fails():
+    """If appending the deferred ToolResult also fails, the AfterToolsEvent error stays visible."""
+
+    @strands.tool
+    def side_effect_tool() -> str:
+        """Perform a side effect."""
+        return "completed"
+
+    model = MockedModelProvider(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"toolUseId": "t1", "name": side_effect_tool.tool_name, "input": {}}}],
+            },
+        ]
+    )
+    agent = Agent(model=model, tools=[side_effect_tool], callback_handler=None)
+
+    def raise_in_after_tools(event):
+        raise RuntimeError("after tools hook failed")
+
+    def raise_on_tool_result(event):
+        if any("toolResult" in content for content in event.message["content"]):
+            raise RuntimeError("message added hook failed")
+
+    agent.hooks.add_callback(AfterToolsEvent, raise_in_after_tools)
+    agent.hooks.add_callback(MessageAddedEvent, raise_on_tool_result)
+
+    with pytest.raises(EventLoopException, match="message added hook failed") as exc_info:
+        await agent.invoke_async("run the tool")
+
+    tru_cause = exc_info.value.__cause__
+    assert isinstance(tru_cause, RuntimeError) and str(tru_cause) == "message added hook failed"
+    assert isinstance(tru_cause.__cause__, RuntimeError) and str(tru_cause.__cause__) == "after tools hook failed"
 
 
 @pytest.mark.asyncio
