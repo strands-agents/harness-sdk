@@ -73,9 +73,10 @@ Astro.locals.pageActions = [{ label: 'RSS feed', href: feedHref, icon: 'rss', ty
       <p class="cl-sr-status" role="status" aria-live="polite" data-cl-sr-status></p>
       <ol class="cl-feed-list" role="list">
         {
-          releases.map((release) => (
+          releases.map((release, i) => (
             <li class="cl-version-item">
-              <ChangelogVersion release={release} />
+              {/* Newest first (getReleases), matching the page script's versions[0]. */}
+              <ChangelogVersion release={release} latest={i === 0} />
             </li>
           ))
         }
