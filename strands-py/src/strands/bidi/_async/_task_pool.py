@@ -24,6 +24,9 @@ class _TaskPool:
 
         Adds a clean up callback to run after task completes.
 
+        Args:
+            coro: Coroutine to run as a task in the pool.
+
         Returns:
             The created task.
         """
@@ -38,7 +41,7 @@ class _TaskPool:
         for task in self._tasks:
             task.cancel()
 
-        try:
-            await asyncio.gather(*self._tasks)
-        except asyncio.CancelledError:
-            pass
+        # Task cancellations come back as results, so a CancelledError raised here is the caller's.
+        for result in await asyncio.gather(*self._tasks, return_exceptions=True):
+            if isinstance(result, Exception):
+                raise result

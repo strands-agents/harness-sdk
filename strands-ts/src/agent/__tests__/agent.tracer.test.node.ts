@@ -1,4 +1,6 @@
-import { describe, expect, it, vi, beforeEach, type MockInstance } from 'vitest'
+import { afterAll, beforeAll, describe, expect, it, vi, beforeEach, type MockInstance } from 'vitest'
+import { context, propagation, trace, type Span } from '@opentelemetry/api'
+import { AsyncLocalStorageContextManager } from '@opentelemetry/context-async-hooks'
 import { Agent } from '../agent.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
@@ -10,9 +12,11 @@ import {
   StructuredOutputError,
   Message,
 } from '../../index.js'
-import { AfterToolsEvent, BeforeToolsEvent } from '../../hooks/events.js'
+import { AfterInvocationEvent, AfterToolsEvent, BeforeToolsEvent } from '../../hooks/events.js'
+import type { Tool } from '../../tools/tool.js'
 import { InvokeModelStage } from '../../middleware/stages.js'
 import { Tracer } from '../../telemetry/tracer.js'
+import type { StreamOptions } from '../../models/model.js'
 import { z } from 'zod'
 
 interface MockTracerInstance {
@@ -197,6 +201,21 @@ describe('Agent tracer integration', () => {
       expect(tracer.startAgentSpan).toHaveBeenCalledWith(
         expect.objectContaining({
           tools: expect.arrayContaining([expect.objectContaining({ name: 'myTool' })]),
+          toolsConfig: { myTool: tool.toolSpec },
+        })
+      )
+    })
+
+    it('omits toolsConfig from agent span when agent has no tools', async () => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
+      const agent = new Agent({ model })
+      const tracer = getLatestTracer()
+
+      await agent.invoke('Hi')
+
+      expect(tracer.startAgentSpan).toHaveBeenCalledWith(
+        expect.not.objectContaining({
+          toolsConfig: expect.anything(),
         })
       )
     })
@@ -683,6 +702,31 @@ describe('Agent tracer integration', () => {
         })
       )
     })
+
+    it('passes the usage of each invocation to endAgentSpan alongside the accumulated usage', async () => {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'textBlock', text: 'One' }, { usage: { inputTokens: 10, outputTokens: 5, totalTokens: 15 } })
+        .addTurn({ type: 'textBlock', text: 'Two' }, { usage: { inputTokens: 20, outputTokens: 7, totalTokens: 27 } })
+      const agent = new Agent({ model })
+      const tracer = getLatestTracer()
+      // The meter hands out its live accumulated usage, so copy the options at call time.
+      const endOptions: unknown[] = []
+      tracer.endAgentSpan.mockImplementation((_span, options) => endOptions.push(JSON.parse(JSON.stringify(options))))
+
+      await agent.invoke('First')
+      await agent.invoke('Second')
+
+      expect(endOptions).toStrictEqual([
+        expect.objectContaining({
+          accumulatedUsage: expect.objectContaining({ inputTokens: 10, outputTokens: 5, totalTokens: 15 }),
+          latestInvocationUsage: expect.objectContaining({ inputTokens: 10, outputTokens: 5, totalTokens: 15 }),
+        }),
+        expect.objectContaining({
+          accumulatedUsage: expect.objectContaining({ inputTokens: 30, outputTokens: 12, totalTokens: 42 }),
+          latestInvocationUsage: expect.objectContaining({ inputTokens: 20, outputTokens: 7, totalTokens: 27 }),
+        }),
+      ])
+    })
   })
 
   describe('null span handling', () => {
@@ -937,6 +981,185 @@ describe('Agent tracer integration', () => {
         { mock: 'loopSpan' },
         expect.objectContaining({ error: expect.any(MaxTokensError) })
       )
+    })
+  })
+  describe('baggage propagation', () => {
+    const contextManager = new AsyncLocalStorageContextManager()
+
+    beforeAll(() => {
+      context.setGlobalContextManager(contextManager.enable())
+    })
+
+    afterAll(() => {
+      context.disable()
+    })
+
+    const tenant = (): string | undefined => propagation.getActiveBaggage()?.getEntry('tenant.id')?.value
+
+    // Tool that awaits `body` before returning an empty success result.
+    function asyncTool(name: string, body: () => Promise<void>): Tool {
+      return createMockTool(name, (ctx) =>
+        // eslint-disable-next-line require-yield
+        (async function* () {
+          await body()
+          return new ToolResultBlock({ toolUseId: ctx.toolUse.toolUseId, status: 'success', content: [] })
+        })()
+      )
+    }
+
+    // Agent that calls `tool` once and then ends its turn.
+    function toolAgent(tool: Tool, baggageAttributes?: Record<string, string>): Agent {
+      const model = new MockMessageModel()
+        .addTurn({ type: 'toolUseBlock', name: tool.name, toolUseId: 't1', input: {} })
+        .addTurn({ type: 'textBlock', text: 'done' })
+      return new Agent({ model, tools: [tool], printer: false, ...(baggageAttributes && { baggageAttributes }) })
+    }
+
+    it('defaults to an empty map and leaves the active baggage untouched', async () => {
+      let seen: string | undefined = 'unset'
+      const agent = toolAgent(createMockTool('probe', () => void (seen = tenant())))
+
+      await agent.invoke('Hi')
+
+      expect(agent.baggageAttributes).toStrictEqual({})
+      expect(seen).toBeUndefined()
+    })
+
+    it('is current inside tools and when the agent span starts, merged with ambient baggage', async () => {
+      let seen: Record<string, string | undefined> = {}
+      let atSpanStart: string | undefined
+      const agent = toolAgent(
+        createMockTool('probe', () => {
+          const baggage = propagation.getActiveBaggage()
+          seen = { tenant: baggage?.getEntry('tenant.id')?.value, ambient: baggage?.getEntry('ambient')?.value }
+        }),
+        { 'tenant.id': 'acme' }
+      )
+      // BaggageSpanProcessor copies the baggage active at span start onto the span.
+      getLatestTracer().startAgentSpan.mockImplementation(() => {
+        atSpanStart = tenant()
+        return { mock: 'agentSpan' }
+      })
+      const ambient = propagation.setBaggage(context.active(), propagation.createBaggage({ ambient: { value: 'up' } }))
+
+      await context.with(ambient, () => agent.invoke('Hi'))
+
+      expect(seen).toStrictEqual({ tenant: 'acme', ambient: 'up' })
+      expect(atSpanStart).toBe('acme')
+      expect(tenant()).toBeUndefined()
+    })
+
+    it('isolates baggage between interleaved concurrent agents', async () => {
+      const seen: Record<string, (string | undefined)[]> = { a: [], b: [] }
+      // Each tool samples baggage before and after yielding to the other agent.
+      const sampler = (name: 'a' | 'b'): Tool =>
+        asyncTool(`tool_${name}`, async () => {
+          seen[name]!.push(tenant())
+          await new Promise((resolve) => setTimeout(resolve, 5))
+          seen[name]!.push(tenant())
+        })
+
+      await Promise.all([
+        toolAgent(sampler('a'), { 'tenant.id': 'acme' }).invoke('Hi'),
+        toolAgent(sampler('b'), { 'tenant.id': 'globex' }).invoke('Hi'),
+      ])
+
+      expect(seen).toStrictEqual({ a: ['acme', 'acme'], b: ['globex', 'globex'] })
+    })
+
+    it('lets a nested agent override baggage for its scope and restores the outer value after', async () => {
+      const seen: (string | undefined)[] = []
+      const inner = toolAgent(
+        createMockTool('inner_probe', () => void seen.push(tenant())),
+        { 'tenant.id': 'inner-corp' }
+      )
+      const outer = toolAgent(
+        asyncTool('outer_probe', async () => {
+          seen.push(tenant())
+          await inner.invoke('Hi')
+          seen.push(tenant())
+        }),
+        { 'tenant.id': 'outer-corp' }
+      )
+
+      await outer.invoke('Hi')
+
+      expect(seen).toStrictEqual(['outer-corp', 'inner-corp', 'outer-corp'])
+    })
+
+    it.each([
+      ['consumer throws', (stream: AsyncGenerator) => stream.throw(new Error('boom')).catch(() => {})],
+      ['consumer breaks early', (stream: AsyncGenerator) => stream.return(undefined)],
+    ])('keeps baggage current for invocation cleanup when the %s', async (_, stop) => {
+      let seen: string | undefined
+      const agent = toolAgent(
+        createMockTool('probe', () => {}),
+        { 'tenant.id': 'acme' }
+      )
+      agent.addHook(AfterInvocationEvent, () => void (seen = tenant()))
+
+      // Stop inside the model call so the invocation's cleanup (and AfterInvocationEvent) runs.
+      const stream = agent.stream('Hi')
+      while ((await stream.next()).value?.type !== 'beforeModelCallEvent');
+      await stop(stream)
+
+      expect(seen).toBe('acme')
+    })
+  })
+  describe('model span context', () => {
+    const contextManager = new AsyncLocalStorageContextManager()
+    let realTracer: Tracer
+    const chatSpan = trace.wrapSpanContext({ traceId: '1'.repeat(32), spanId: '2'.repeat(16), traceFlags: 1 })
+
+    beforeAll(async () => {
+      context.setGlobalContextManager(contextManager.enable())
+      const actual = await vi.importActual<typeof import('../../telemetry/tracer.js')>('../../telemetry/tracer.js')
+      realTracer = new actual.Tracer()
+    })
+
+    afterAll(() => {
+      context.disable()
+    })
+
+    function probeAgent(seen: (Span | undefined)[], error?: Error): Agent {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'Hello' })
+      const stream = model.stream.bind(model)
+      model.stream = async function* (messages: Message[], options?: StreamOptions) {
+        for await (const event of stream(messages, options)) {
+          seen.push(trace.getActiveSpan())
+          yield event
+          seen.push(trace.getActiveSpan())
+          await new Promise((resolve) => setTimeout(resolve, 0))
+          seen.push(trace.getActiveSpan())
+          if (error) throw error
+        }
+      }
+      const agent = new Agent({ model, printer: false })
+      const tracer = getLatestTracer()
+      tracer.startModelInvokeSpan.mockReturnValue(chatSpan)
+      tracer.withSpanContext.mockImplementation((span: Span | null, fn: () => unknown) =>
+        realTracer.withSpanContext(span, fn)
+      )
+      return agent
+    }
+
+    it('keeps the chat span active across every step of the model stream', async () => {
+      const seen: (Span | undefined)[] = []
+
+      await probeAgent(seen).invoke('Hi')
+
+      expect(seen.length).toBeGreaterThan(3)
+      expect(seen.every((span) => span === chatSpan)).toBe(true)
+      expect(trace.getActiveSpan()).toBeUndefined()
+    })
+
+    it('keeps the chat span active when the model stream throws', async () => {
+      const seen: (Span | undefined)[] = []
+
+      await expect(probeAgent(seen, new Error('boom')).invoke('Hi')).rejects.toThrow('boom')
+
+      expect(seen).toStrictEqual([chatSpan, chatSpan, chatSpan])
+      expect(trace.getActiveSpan()).toBeUndefined()
     })
   })
 })
