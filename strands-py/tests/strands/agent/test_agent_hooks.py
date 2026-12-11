@@ -1,3 +1,4 @@
+import json
 from unittest.mock import ANY, AsyncMock, MagicMock, Mock, patch
 
 import pytest
@@ -15,6 +16,8 @@ from strands.hooks import (
     BeforeToolCallEvent,
     MessageAddedEvent,
 )
+from strands.interrupt import Interrupt
+from strands.types._snapshot import Snapshot
 from strands.types.content import Messages
 from strands.types.exceptions import ModelThrottledException
 from strands.types.tools import ToolResult, ToolUse
@@ -104,7 +107,7 @@ def user():
 
 @pytest.fixture
 def mock_sleep():
-    with patch.object(strands.event_loop._retry.asyncio, "sleep", new_callable=AsyncMock) as mock:
+    with patch("strands.retry.model_retry_strategy.asyncio.sleep", new_callable=AsyncMock) as mock:
         yield mock
 
 
@@ -373,6 +376,10 @@ async def test_hook_retry_on_successful_call():
             {"inputTokens": 1000, "outputTokens": 1000, "totalTokens": 2000},
             {"inputTokens": 7, "outputTokens": 7, "totalTokens": 14},
         ],
+        metrics=[
+            {"latencyMs": 1000},
+            {"latencyMs": 200},
+        ],
     )
 
     # Hook that retries if response is too short
@@ -410,6 +417,11 @@ async def test_hook_retry_on_successful_call():
     tru_usage = agent.event_loop_metrics.accumulated_usage
     exp_usage = {"inputTokens": 1007, "outputTokens": 1007, "totalTokens": 2014}
     assert tru_usage == exp_usage
+
+    # https://github.com/strands-agents/harness-sdk/issues/4333: retried calls still incur model latency.
+    tru_metrics = agent.event_loop_metrics.accumulated_metrics
+    exp_metrics = {"latencyMs": 1200}
+    assert tru_metrics == exp_metrics
 
 
 @pytest.mark.asyncio
@@ -1117,3 +1129,114 @@ def test_hooks_param_callable_invoked_during_lifecycle():
 
     assert len(before_events) == 1
     assert isinstance(before_events[0], BeforeInvocationEvent)
+
+
+def test_before_model_call_hook_reuses_approval_on_resume_and_retry():
+    responses_seen = []
+
+    def gate_model_call(event: BeforeModelCallEvent):
+        responses_seen.append(event.interrupt("approve", reason="Approve the model call?"))
+
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"text": "Retry this response"}]},
+            {"role": "assistant", "content": [{"text": "Approved"}]},
+        ]
+    )
+
+    def retry_model_call(event: AfterModelCallEvent):
+        event.retry = model.index == 1
+
+    agent = Agent(model=model, callback_handler=None)
+    agent.hooks.add_callback(BeforeModelCallEvent, gate_model_call)
+    agent.hooks.add_callback(AfterModelCallEvent, retry_model_call)
+
+    interrupted = agent("do something")
+
+    tru_interrupts = interrupted.interrupts
+    exp_interrupts = [
+        Interrupt(
+            id="v1:before_model_call:5cf56bed-067e-5438-a1ef-dbfa3405e45d",
+            name="approve",
+            reason="Approve the model call?",
+        )
+    ]
+    assert interrupted.stop_reason == "interrupt"
+    assert model.index == 0
+    assert tru_interrupts == exp_interrupts
+    assert len(agent.messages) == 1
+    assert responses_seen == []
+
+    result = agent([{"interruptResponse": {"interruptId": exp_interrupts[0].id, "response": "yes"}}])
+
+    assert result.stop_reason == "end_turn"
+    assert result.message["content"][0]["text"] == "Approved"
+    assert model.index == 2
+    assert responses_seen == ["yes", "yes"]
+    assert agent._interrupt_state.activated is False
+
+    assert agent("request requiring approval").stop_reason == "interrupt"
+
+
+@pytest.mark.parametrize("fail_model", [False, True])
+def test_before_model_call_hook_clears_preemptive_approval_after_request(fail_model):
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"text": "Approved"}]},
+            {"role": "assistant", "content": [{"text": "Must require a new approval"}]},
+        ]
+    )
+    preapprove = True
+
+    def gate_model_call(event: BeforeModelCallEvent):
+        event.interrupt("approve", response="yes" if preapprove else None)
+
+    agent = Agent(model=model, callback_handler=None)
+    agent.hooks.add_callback(BeforeModelCallEvent, gate_model_call)
+    if fail_model:
+        with patch.object(model, "stream", side_effect=RuntimeError("model failed")):
+            with pytest.raises(RuntimeError, match="model failed"):
+                agent("preapproved request")
+    else:
+        assert agent("preapproved request").stop_reason == "end_turn"
+    preapprove = False
+
+    restored = Agent(model=model, callback_handler=None)
+    restored.hooks.add_callback(BeforeModelCallEvent, gate_model_call)
+    snapshot = json.loads(json.dumps(agent.take_snapshot(preset="session").to_dict()))
+    restored.load_snapshot(Snapshot.from_dict(snapshot))
+
+    for next_agent in [agent, restored]:
+        result = next_agent("request requiring approval")
+        assert result.stop_reason == "interrupt"
+        tru_interrupts = result.interrupts
+        exp_interrupts = [Interrupt(id="v1:before_model_call:5cf56bed-067e-5438-a1ef-dbfa3405e45d", name="approve")]
+        assert tru_interrupts == exp_interrupts
+    assert model.index == (0 if fail_model else 1)
+
+
+def test_before_model_call_hook_requires_new_approval_after_tools():
+    @strands.tool
+    def work():
+        return "done"
+
+    model = MockedModelProvider(
+        [
+            {"role": "assistant", "content": [{"toolUse": {"name": "work", "toolUseId": "tool-1", "input": {}}}]},
+            {"role": "assistant", "content": [{"text": "Must require a new approval"}]},
+        ]
+    )
+    agent = Agent(model=model, tools=[work], callback_handler=None)
+
+    def gate_model_call(event: BeforeModelCallEvent):
+        event.interrupt("approve", response="yes" if model.index == 0 else None)
+
+    agent.hooks.add_callback(BeforeModelCallEvent, gate_model_call)
+    result = agent("do work")
+
+    assert result.stop_reason == "interrupt"
+    tru_interrupts = result.interrupts
+    exp_interrupts = [Interrupt(id="v1:before_model_call:5cf56bed-067e-5438-a1ef-dbfa3405e45d", name="approve")]
+    assert tru_interrupts == exp_interrupts
+    assert model.index == 1
+    assert agent.messages[-1]["content"][0]["toolResult"]["content"] == [{"text": "done"}]

@@ -1,16 +1,16 @@
-"""IO channel implementations for bidirectional streaming."""
+"""Deprecated alias for :mod:`strands.bidi.io`."""
 
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
-from .text import BidiTextIO
+from strands.bidi import io as _real
+from strands.bidi.io import AudioIOConfig, AudioProcessorConfig, ConsoleIOConfig
 
-__all__ = ["BidiAudioIO", "BidiTextIO"]
+if TYPE_CHECKING:
+    from strands.bidi.io import AudioIO, ConsoleIO
+
+__all__ = ["AudioIO", "AudioIOConfig", "AudioProcessorConfig", "ConsoleIO", "ConsoleIOConfig"]
 
 
 def __getattr__(name: str) -> Any:
-    """Lazy load the audio IO implementation only when accessed."""
-    if name == "BidiAudioIO":
-        from .audio import BidiAudioIO
-
-        return BidiAudioIO
-    raise AttributeError(f"cannot import name '{name}' from '{__name__}' ({__file__})")
+    """Forward attribute access to :mod:`strands.bidi.io`."""
+    return getattr(_real, name)

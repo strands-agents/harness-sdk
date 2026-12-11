@@ -13,6 +13,8 @@ from unittest.mock import MagicMock, patch
 import pytest
 from botocore.exceptions import ClientError
 
+from strands.sandbox.not_a_sandbox_local_environment import NotASandboxLocalEnvironment
+from strands.types.exceptions import StorageError
 from strands.vended_plugins.context_offloader import (
     FileStorage,
     InMemoryStorage,
@@ -299,18 +301,19 @@ class TestFileStorage:
         assert "/" not in Path(ref).name
 
     @pytest.mark.asyncio
-    async def test_reference_includes_artifact_dir(self, tmp_path):
+    async def test_reference_is_bare_filename(self, tmp_path):
         artifact_dir = str(tmp_path / "artifacts")
         storage = FileStorage(artifact_dir=artifact_dir)
         ref = await storage.store("key_1", b"content")
-        assert Path(ref).parent == Path(artifact_dir)
+        assert "/" not in ref and "\\" not in ref
+        assert ref == Path(ref).name
 
     @pytest.mark.asyncio
-    async def test_relative_artifact_dir_gives_relative_reference(self, tmp_path, monkeypatch):
+    async def test_relative_artifact_dir_round_trips(self, tmp_path, monkeypatch):
         monkeypatch.chdir(tmp_path)
         storage = FileStorage(artifact_dir="./artifacts")
         ref = await storage.store("key_1", b"content")
-        assert Path(ref).parent == Path("artifacts")
+        assert "/" not in ref and "\\" not in ref
         content, content_type = await storage.retrieve(ref)
         assert content == b"content"
         assert content_type == "text/plain"
@@ -319,8 +322,7 @@ class TestFileStorage:
     async def test_retrieve_accepts_bare_filename(self, tmp_path):
         storage = FileStorage(artifact_dir=str(tmp_path))
         ref = await storage.store("key_1", b"hello world")
-        filename = Path(ref).name
-        content, content_type = await storage.retrieve(filename)
+        content, content_type = await storage.retrieve(ref)
         assert content == b"hello world"
         assert content_type == "text/plain"
 
@@ -331,6 +333,15 @@ class TestFileStorage:
         stem = Path(ref).stem
         content, content_type = await storage.retrieve(stem)
         assert content == b"hello world"
+        assert content_type == "text/plain"
+
+    @pytest.mark.asyncio
+    async def test_retrieve_accepts_full_path_for_backward_compat(self, tmp_path):
+        storage = FileStorage(artifact_dir=str(tmp_path))
+        ref = await storage.store("key_1", b"content")
+        full_path = str(tmp_path / ref)
+        content, content_type = await storage.retrieve(full_path)
+        assert content == b"content"
         assert content_type == "text/plain"
 
     @pytest.mark.asyncio
@@ -363,6 +374,26 @@ class TestFileStorage:
         storage = FileStorage(artifact_dir=str(tmp_path))
         with pytest.raises(KeyError, match="Reference not found"):
             await storage.retrieve("../../etc/passwd")
+
+    def test_refuses_to_read_metadata_through_symlink(self, tmp_path):
+        target = tmp_path / "target.json"
+        target.write_text('{"secret": "x"}')
+        (tmp_path / "artifacts").mkdir()
+        (tmp_path / "artifacts" / ".metadata.json").symlink_to(target)
+        with pytest.raises(StorageError, match="symbolic link"):
+            FileStorage(artifact_dir=str(tmp_path / "artifacts"))
+
+    @pytest.mark.asyncio
+    async def test_refuses_to_write_metadata_through_symlink(self, tmp_path):
+        target = tmp_path / "target.txt"
+        target.write_text("original")
+        storage = FileStorage(artifact_dir=str(tmp_path / "artifacts"))
+        (tmp_path / "artifacts").mkdir()
+        (tmp_path / "artifacts" / ".metadata.json").symlink_to(target)
+        with pytest.raises(StorageError, match="symbolic link"):
+            await storage.store("key_1", b"content")
+        assert target.read_text() == "original"
+        assert storage._content_types == {}
 
 
 class TestS3Storage:
@@ -520,23 +551,22 @@ class TestFileStorageWithSandbox:
         assert content_type == "image/png"
 
     @pytest.mark.asyncio
-    async def test_reference_under_artifact_dir(self, storage, tmp_path):
+    async def test_reference_is_bare_filename(self, storage, tmp_path):
         ref = await storage.store("key_1", b"data")
-        assert ref.startswith(f"{tmp_path / 'artifacts'}/")
+        assert "/" not in ref and "\\" not in ref
+        assert ref == Path(ref).name
 
     @pytest.mark.asyncio
     async def test_retrieve_accepts_bare_filename(self, storage):
         ref = await storage.store("key_1", b"hello sandbox", "text/plain")
-        filename = ref.split("/")[-1]
-        content, content_type = await storage.retrieve(filename)
+        content, content_type = await storage.retrieve(ref)
         assert content == b"hello sandbox"
         assert content_type == "text/plain"
 
     @pytest.mark.asyncio
     async def test_retrieve_accepts_stem_without_extension(self, storage):
         ref = await storage.store("key_1", b"hello sandbox", "text/plain")
-        filename = ref.split("/")[-1]
-        stem = filename.rsplit(".", 1)[0]
+        stem = Path(ref).stem
         content, content_type = await storage.retrieve(stem)
         assert content == b"hello sandbox"
         assert content_type == "text/plain"
@@ -576,6 +606,50 @@ class TestFileStorageWithSandbox:
         storage._content_types.clear()
         _, content_type = await storage.retrieve(ref)
         assert content_type == "application/octet-stream"
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("make_sandbox", [TestSandbox, lambda _: NotASandboxLocalEnvironment()])
+    async def test_refuses_metadata_symlink_through_sandbox(self, tmp_path, make_sandbox):
+        target = tmp_path / "target.txt"
+        target.write_text("original")
+        artifacts = tmp_path / "artifacts"
+        artifacts.mkdir()
+        (artifacts / ".metadata.json").symlink_to(target)
+        sandbox = make_sandbox(str(tmp_path))
+
+        # First use loads (reads) the sidecar.
+        with pytest.raises(StorageError, match="symbolic link"):
+            await FileStorage(artifact_dir=str(artifacts), sandbox=sandbox).retrieve("missing")
+
+        # A link that appears after the sidecar was loaded is refused on write.
+        (artifacts / ".metadata.json").unlink()
+        storage = FileStorage(artifact_dir=str(artifacts), sandbox=sandbox)
+        await storage.store("key_1", b"content")
+        (artifacts / ".metadata.json").unlink()
+        (artifacts / ".metadata.json").symlink_to(target)
+        with pytest.raises(StorageError, match="symbolic link"):
+            await storage.store("key_2", b"content")
+        assert target.read_text() == "original"
+        assert len(storage._content_types) == 1
+
+        # The instance recovers once the link is gone.
+        (artifacts / ".metadata.json").unlink()
+        await storage.store("key_3", b"content")
+
+    @pytest.mark.asyncio
+    async def test_skips_symlink_check_when_sandbox_cannot_execute(self, tmp_path):
+        sandbox = TestSandbox(str(tmp_path))
+        execute = sandbox.execute
+
+        async def execute_without_test(command, **kwargs):
+            if command.startswith("test -L"):
+                raise NotImplementedError
+            return await execute(command, **kwargs)
+
+        with patch.object(sandbox, "execute", side_effect=execute_without_test):
+            storage = FileStorage(artifact_dir=str(tmp_path / "artifacts"), sandbox=sandbox)
+            ref = await storage.store("key_1", b"content")
+            assert await storage.retrieve(ref) == (b"content", "text/plain")
 
     def test_for_sandbox_keeps_explicit_sandbox(self, tmp_path):
         # An instance constructed with a sandbox is returned unchanged by for_sandbox.

@@ -5,6 +5,8 @@ from unittest.mock import AsyncMock, patch
 import pytest
 
 from strands.storage.in_memory_storage import InMemoryStorage
+from strands.storage.search import StorageSearchResult
+from strands.types.exceptions import StorageError
 from strands.vended_memory_stores.file_memory_store import FileMemoryStore
 
 
@@ -87,9 +89,7 @@ class TestAdd:
 
     @pytest.mark.asyncio
     async def test_truncates_slug_at_50_chars(self, store, storage):
-        long_content = (
-            "this is a very long sentence that should be truncated when used as a filename slug for storage"
-        )
+        long_content = "this is a very long sentence that should be truncated when used as a filename slug for storage"
         await store.add(long_content)
         scoped = storage.namespace("memory/test-store")
         keys = await scoped.list("")
@@ -241,6 +241,66 @@ class TestSearch:
         results = await custom_store.search("fact")
         assert len(results) == 2
 
+    @pytest.mark.asyncio
+    async def test_skips_results_whose_read_fails(self):
+        class KeysOnlyStorage:
+            """Custom backend whose search() returns keys without data."""
+
+            async def write(self, key, data):
+                pass
+
+            async def read(self, key):
+                if key.endswith("locked.md"):
+                    raise StorageError(f"Failed to read '{key}'")
+                return b"good entry"
+
+            async def delete(self, key):
+                pass
+
+            async def list(self, query=""):
+                return []
+
+            async def search(self, query):
+                return [
+                    StorageSearchResult(key="memory/keys-only/locked.md", score=2),
+                    StorageSearchResult(key="memory/keys-only/good.md", score=1),
+                ]
+
+        keys_only_store = FileMemoryStore(name="keys-only", storage=KeysOnlyStorage())
+        results = await keys_only_store.search("anything")
+        assert [result.content for result in results] == ["good entry"]
+
+    @pytest.mark.asyncio
+    async def test_fills_max_search_results_when_a_higher_ranked_read_fails(self):
+        class KeysOnlyStorage:
+            """Custom backend whose search() returns keys without data."""
+
+            async def write(self, key, data):
+                pass
+
+            async def read(self, key):
+                if key.endswith("locked.md"):
+                    raise StorageError(f"Failed to read '{key}'")
+                return f"{key} entry".encode()
+
+            async def delete(self, key):
+                pass
+
+            async def list(self, query=""):
+                return []
+
+            async def search(self, query):
+                return [
+                    StorageSearchResult(key="memory/fill/locked.md", score=3),
+                    StorageSearchResult(key="memory/fill/a.md", score=2),
+                    StorageSearchResult(key="memory/fill/b.md", score=1),
+                    StorageSearchResult(key="memory/fill/c.md", score=0.5),
+                ]
+
+        fill_store = FileMemoryStore(name="fill", storage=KeysOnlyStorage(), max_search_results=2)
+        results = await fill_store.search("anything")
+        assert [result.metadata["score"] for result in results] == [2, 1]
+
 
 class TestExtraction:
     @pytest.mark.asyncio
@@ -276,7 +336,6 @@ class TestExtraction:
         store = FileMemoryStore(name="ext-test", storage=storage)
         assert store.extraction is None
 
-
     @pytest.mark.asyncio
     async def test_key_aware_extractor_includes_headings_in_prompt(self, storage):
         store = FileMemoryStore(name="ext-test", storage=storage, extraction=True)
@@ -285,9 +344,7 @@ class TestExtraction:
 
         extractor = store.extraction["extractor"]
 
-        with patch(
-            "strands.vended_memory_stores.file_memory_store.store.ModelExtractor"
-        ) as mock_model_extractor_cls:
+        with patch("strands.vended_memory_stores.file_memory_store.store.ModelExtractor") as mock_model_extractor_cls:
             mock_instance = AsyncMock()
             mock_instance.extract = AsyncMock(return_value=[])
             mock_model_extractor_cls.return_value = mock_instance

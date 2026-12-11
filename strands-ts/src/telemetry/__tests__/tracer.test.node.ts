@@ -1,8 +1,19 @@
-import { describe, it, expect, beforeEach, vi } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, type MockInstance } from 'vitest'
 import type { Span, SpanAttributeValue } from '@opentelemetry/api'
 import { SpanStatusCode, trace, context } from '@opentelemetry/api'
 import { Tracer } from '../tracer.js'
-import { Message, TextBlock, ToolResultBlock, ToolUseBlock, CachePointBlock } from '../../types/messages.js'
+import { logger } from '../../logging/index.js'
+import {
+  Message,
+  ReasoningBlock,
+  TextBlock,
+  ToolResultBlock,
+  ToolUseBlock,
+  CachePointBlock,
+  InjectedBlock,
+  SummaryBlock,
+  OffloadedBlock,
+} from '../../types/messages.js'
 import { MockSpan, eventAttr } from '../../__fixtures__/mock-span.js'
 import { textMessage } from '../../__fixtures__/agent-helpers.js'
 
@@ -110,16 +121,23 @@ describe('Tracer', () => {
     it('includes tool definitions when gen_ai_tool_definitions opt-in is set', () => {
       vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_tool_definitions')
       const tracer = new Tracer()
-      const toolsConfig = { calc: { name: 'calc', description: 'Calculator' } }
+      const inputSchema = { type: 'object' as const, properties: { expression: { type: 'string' as const } } }
+      const outputSchema = { type: 'object' as const, properties: { value: { type: 'number' as const } } }
 
       tracer.startAgentSpan({
         messages: [textMessage('user', 'Hello')],
         agentName: 'test-agent',
-        toolsConfig,
+        toolsConfig: {
+          calc: { name: 'calc', description: 'Calculator', inputSchema, outputSchema },
+          clock: { name: 'clock', description: 'Current time' },
+        },
       })
 
       const [, options] = getStartSpanCall()
-      expect(options.attributes['gen_ai.tool.definitions']).toBe(JSON.stringify(toolsConfig))
+      expect(JSON.parse(options.attributes['gen_ai.tool.definitions'] as string)).toStrictEqual([
+        { name: 'calc', description: 'Calculator', inputSchema, outputSchema },
+        { name: 'clock', description: 'Current time', inputSchema: null, outputSchema: null },
+      ])
     })
 
     it('serializes system prompt into attribute', () => {
@@ -193,6 +211,26 @@ describe('Tracer', () => {
       ])
     })
 
+    it('records an offloaded block as the text the model receives', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental')
+      const tracer = new Tracer()
+
+      tracer.startAgentSpan({
+        messages: [
+          new Message({
+            role: 'user',
+            content: [new OffloadedBlock({ text: '[Dropped] [ref: tu-1]', method: 'drop', ref: 'tu-1' })],
+          }),
+        ],
+        agentName: 'test-agent',
+      })
+
+      const detailEvents = mockSpan.getEvents('gen_ai.client.inference.operation.details')
+      expect(JSON.parse(eventAttr(detailEvents[0]!, 'gen_ai.input.messages'))).toStrictEqual([
+        { role: 'user', parts: [{ type: 'text', content: '[Dropped] [ref: tu-1]' }] },
+      ])
+    })
+
     it('uses gen_ai.provider.name with latest conventions', () => {
       vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental')
       const tracer = new Tracer()
@@ -254,6 +292,27 @@ describe('Tracer', () => {
       expect(mockSpan.getAttributeValue('gen_ai.usage.completion_tokens')).toBe(200)
     })
 
+    // Accumulated usage folds cached tokens into input_tokens for disjoint-cache providers,
+    // matching the per-invocation span (OTel GenAI semconv).
+    it('includes cached tokens in accumulated input_tokens for disjoint-cache providers', () => {
+      const tracer = new Tracer()
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
+
+      tracer.endAgentSpan(span, {
+        accumulatedUsage: {
+          inputTokens: 10,
+          outputTokens: 20,
+          totalTokens: 58,
+          cacheReadInputTokens: 25,
+          cacheWriteInputTokens: 3,
+        },
+      })
+
+      expect(mockSpan.getAttributeValue('gen_ai.usage.input_tokens')).toBe(38)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.prompt_tokens')).toBe(38)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.total_tokens')).toBe(58)
+    })
+
     it('adds response event with stable conventions', () => {
       const tracer = new Tracer()
       const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
@@ -313,6 +372,17 @@ describe('Tracer', () => {
 
       expect(mockSpan.getEvents('gen_ai.user.message')).toHaveLength(1)
     })
+
+    // Regression test for #4666: traceAttributes were missing from chat spans.
+    it('includes constructor-level trace attributes, overriding standard ones', () => {
+      const tracer = new Tracer({ 'session.id': 'sess-1', 'gen_ai.request.model': 'override' })
+
+      tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hello')], modelId: 'claude-3' })
+
+      const [, options] = getStartSpanCall()
+      expect(options.attributes['session.id']).toBe('sess-1')
+      expect(options.attributes['gen_ai.request.model']).toBe('override')
+    })
   })
 
   describe('endModelInvokeSpan', () => {
@@ -329,6 +399,45 @@ describe('Tracer', () => {
       expect(mockSpan.getAttributeValue('gen_ai.usage.output_tokens')).toBe(20)
       expect(mockSpan.getAttributeValue('gen_ai.usage.total_tokens')).toBe(30)
       expect(mockSpan.getAttributeValue('gen_ai.server.request.duration')).toBe(500)
+    })
+
+    // input_tokens must include cached tokens per the OTel GenAI semconv; disjoint-cache
+    // providers (Bedrock Converse, Anthropic-direct) report them separately, so fold them in.
+    it('includes cached tokens in input_tokens for disjoint-cache providers', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+      tracer.endModelInvokeSpan(span, {
+        usage: {
+          inputTokens: 10,
+          outputTokens: 20,
+          totalTokens: 58,
+          cacheReadInputTokens: 25,
+          cacheWriteInputTokens: 3,
+        },
+      })
+
+      expect(mockSpan.getAttributeValue('gen_ai.usage.input_tokens')).toBe(38)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.prompt_tokens')).toBe(38)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.output_tokens')).toBe(20)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.total_tokens')).toBe(58)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.cache_read.input_tokens')).toBe(25)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.cache_creation.input_tokens')).toBe(3)
+    })
+
+    // Subset-cache providers (OpenAI, Gemini) already count cache inside input_tokens;
+    // the fold-in must be a no-op so cached tokens are not counted twice.
+    it('does not double-count when the provider already includes cache in input_tokens', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+      tracer.endModelInvokeSpan(span, {
+        usage: { inputTokens: 100, outputTokens: 20, totalTokens: 120, cacheReadInputTokens: 30 },
+      })
+
+      expect(mockSpan.getAttributeValue('gen_ai.usage.input_tokens')).toBe(100)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.prompt_tokens')).toBe(100)
+      expect(mockSpan.getAttributeValue('gen_ai.usage.cache_read.input_tokens')).toBe(30)
     })
 
     it('sets cache token attributes when provided', () => {
@@ -435,6 +544,72 @@ describe('Tracer', () => {
       ])
     })
 
+    it.each([
+      {
+        name: 'stable conventions',
+        env: '',
+        expected: [{ type: 'reasoning', text: 'Multiply 17 by 23.' }, { text: '391' }],
+        read: () => JSON.parse(eventAttr(mockSpan.getEvents('gen_ai.choice')[0]!, 'message')),
+      },
+      {
+        name: 'latest conventions',
+        env: 'gen_ai_latest_experimental',
+        expected: [
+          {
+            role: 'assistant',
+            parts: [
+              { type: 'reasoning', content: 'Multiply 17 by 23.' },
+              { type: 'text', content: '391' },
+            ],
+            finish_reason: 'end_turn',
+          },
+        ],
+        read: () => {
+          const detailEvents = mockSpan.getEvents('gen_ai.client.inference.operation.details')
+          const outputEvent = detailEvents.find((e) => eventAttr(e, 'gen_ai.output.messages'))
+          return JSON.parse(eventAttr(outputEvent!, 'gen_ai.output.messages'))
+        },
+      },
+    ])(
+      'keeps reasoning text as a reasoning part with $name and never exports the signature',
+      ({ env, expected, read }) => {
+        vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', env)
+        const tracer = new Tracer()
+        const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+        const output = new Message({
+          role: 'assistant',
+          content: [new ReasoningBlock({ text: 'Multiply 17 by 23.', signature: 'sig-secret' }), new TextBlock('391')],
+        })
+
+        tracer.endModelInvokeSpan(span, { output, stopReason: 'end_turn' })
+
+        expect(read()).toStrictEqual(expected)
+        expect(JSON.stringify(mockSpan.getEvents('gen_ai.choice'))).not.toContain('sig-secret')
+        expect(JSON.stringify(mockSpan.getEvents('gen_ai.client.inference.operation.details'))).not.toContain(
+          'sig-secret'
+        )
+      }
+    )
+
+    it('does not export redacted reasoning content', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental')
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+      const output = new Message({
+        role: 'assistant',
+        content: [new ReasoningBlock({ redactedContent: new Uint8Array([1, 2, 3]) }), new TextBlock('done')],
+      })
+
+      tracer.endModelInvokeSpan(span, { output, stopReason: 'end_turn' })
+
+      const detailEvents = mockSpan.getEvents('gen_ai.client.inference.operation.details')
+      const outputEvent = detailEvents.find((e) => eventAttr(e, 'gen_ai.output.messages'))
+      const parsed = JSON.parse(eventAttr(outputEvent!, 'gen_ai.output.messages'))
+      expect(parsed[0].parts).toStrictEqual([{ type: 'reasoningBlock' }, { type: 'text', content: 'done' }])
+    })
+
     it('adds output event with latest conventions for mixed content', () => {
       vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental')
       const tracer = new Tracer()
@@ -469,7 +644,7 @@ describe('Tracer', () => {
     it('records error on model invocation failure', () => {
       const tracer = new Tracer()
       const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
-      const error = new Error('model timeout')
+      const error = new RangeError('model timeout')
 
       tracer.endModelInvokeSpan(span, { error })
 
@@ -477,6 +652,25 @@ describe('Tracer', () => {
         status: { code: SpanStatusCode.ERROR, message: 'model timeout' },
       })
       expect(mockSpan.calls.recordException).toContainEqual({ exception: error, time: undefined })
+      expect(mockSpan.getAttributeValue('error.type')).toBe('RangeError')
+    })
+
+    it('sets finish reasons from the stop reason', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+      tracer.endModelInvokeSpan(span, { stopReason: 'toolUse' })
+
+      expect(mockSpan.getAttributeValue('gen_ai.response.finish_reasons')).toStrictEqual(['toolUse'])
+    })
+
+    it('omits finish reasons when there is no stop reason', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')] })
+
+      tracer.endModelInvokeSpan(span, {})
+
+      expect(mockSpan.getAttributeValue('gen_ai.response.finish_reasons')).toBeUndefined()
     })
 
     it('handles null span gracefully', () => {
@@ -501,6 +695,19 @@ describe('Tracer', () => {
         'gen_ai.tool.name': 'calculator',
         'gen_ai.tool.call.id': 'call-1',
       })
+    })
+
+    // Regression test for #4666: traceAttributes were missing from execute_tool spans.
+    it('includes constructor-level trace attributes', () => {
+      const tracer = new Tracer({ 'session.id': 'sess-1' })
+
+      tracer.startToolCallSpan({
+        tool: { name: 'calculator', toolUseId: 'call-1', input: { expr: '2+2' } },
+      })
+
+      const [, options] = getStartSpanCall()
+      expect(options.attributes['session.id']).toBe('sess-1')
+      expect(options.attributes['gen_ai.tool.name']).toBe('calculator')
     })
 
     it('adds stable tool message event with serialized input', () => {
@@ -668,6 +875,17 @@ describe('Tracer', () => {
       expect(options.attributes['agent_loop.cycle_id']).toBe('cycle-42')
     })
 
+    // Regression test for #4666: traceAttributes were missing from cycle spans.
+    it('includes constructor-level trace attributes', () => {
+      const tracer = new Tracer({ 'session.id': 'sess-1' })
+
+      tracer.startAgentLoopSpan({ cycleId: 'cycle-42', messages: [] })
+
+      const [, options] = getStartSpanCall()
+      expect(options.attributes['session.id']).toBe('sess-1')
+      expect(options.attributes['agent_loop.cycle_id']).toBe('cycle-42')
+    })
+
     it('adds message events to loop span', () => {
       const tracer = new Tracer()
 
@@ -817,6 +1035,36 @@ describe('Tracer', () => {
       const parsed = JSON.parse(eventAttr(detailEvents[0]!, 'gen_ai.input.messages'))
       expect(parsed[0].parts[0].type).toBe('tool_call_response')
       expect(parsed[0].parts[0].id).toBe('tu-1')
+    })
+
+    it('maps injected blocks to text parts in latest conventions', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental')
+      const tracer = new Tracer()
+      const messages = [
+        new Message({
+          role: 'user',
+          content: [new TextBlock('Hi'), new InjectedBlock({ text: 'cwd: /repo', source: 'env' })],
+        }),
+      ]
+      tracer.startModelInvokeSpan({ messages })
+      const detailEvents = mockSpan.getEvents('gen_ai.client.inference.operation.details')
+      const parsed = JSON.parse(eventAttr(detailEvents[0]!, 'gen_ai.input.messages'))
+      expect(parsed[0].parts).toStrictEqual([
+        { type: 'text', content: 'Hi' },
+        { type: 'text', content: 'cwd: /repo' },
+      ])
+    })
+
+    it('maps summary blocks to text parts in latest conventions', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_latest_experimental')
+      const tracer = new Tracer()
+      const messages = [
+        new Message({ role: 'assistant', content: [new SummaryBlock({ provider: 'anthropic', text: 'compacted' })] }),
+      ]
+      tracer.startModelInvokeSpan({ messages })
+      const detailEvents = mockSpan.getEvents('gen_ai.client.inference.operation.details')
+      const parsed = JSON.parse(eventAttr(detailEvents[0]!, 'gen_ai.input.messages'))
+      expect(parsed[0].parts).toStrictEqual([{ type: 'text', content: 'compacted' }])
     })
 
     it('serializes text block content in stable convention events', () => {
@@ -1056,6 +1304,152 @@ describe('Tracer', () => {
     })
   })
 
+  describe('usage on model spans only', () => {
+    const usage = { inputTokens: 10, outputTokens: 20, totalTokens: 30 }
+    const usageKeys = (): string[] =>
+      mockSpan.calls.setAttribute.map((call) => call.key).filter((key) => key.startsWith('gen_ai.usage.'))
+
+    beforeEach(() => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_usage_on_model_spans_only')
+    })
+
+    it('leaves usage off the agent span', () => {
+      const tracer = new Tracer()
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
+
+      tracer.endAgentSpan(span, { accumulatedUsage: usage })
+
+      expect(usageKeys()).toStrictEqual([])
+    })
+
+    it('leaves usage off the multi-agent and node spans', () => {
+      const tracer = new Tracer()
+      const orchestration = tracer.startMultiAgentSpan({ orchestratorId: 'g', orchestratorType: 'graph' })
+      const node = tracer.startNodeSpan({ nodeId: 'n', nodeType: 'agent' })
+
+      tracer.endNodeSpan(node, { status: 'completed', usage })
+      tracer.endMultiAgentSpan(orchestration, { usage })
+
+      expect(usageKeys()).toStrictEqual([])
+      expect(mockSpan.getAttributeValue('gen_ai.agent.status')).toBe('completed')
+    })
+
+    it('still sets usage on the model span', () => {
+      const tracer = new Tracer()
+      const span = tracer.startModelInvokeSpan({ messages: [textMessage('user', 'Hi')], modelId: 'model-1' })
+
+      tracer.endModelInvokeSpan(span, { usage })
+
+      const usageAttributes = Object.fromEntries(
+        mockSpan.calls.setAttribute.filter((call) => call.key.startsWith('gen_ai.usage.')).map((c) => [c.key, c.value])
+      )
+      expect(usageAttributes).toStrictEqual({
+        'gen_ai.usage.prompt_tokens': 10,
+        'gen_ai.usage.input_tokens': 10,
+        'gen_ai.usage.completion_tokens': 20,
+        'gen_ai.usage.output_tokens': 20,
+        'gen_ai.usage.total_tokens': 30,
+      })
+    })
+
+    it('keeps langfuse.observation.type on the agent span', () => {
+      vi.stubEnv('OTEL_EXPORTER_OTLP_ENDPOINT', 'https://us.cloud.langfuse.com')
+      const tracer = new Tracer()
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
+
+      tracer.endAgentSpan(span, { accumulatedUsage: usage })
+
+      expect(mockSpan.getAttributeValue('langfuse.observation.type')).toBe('span')
+      expect(usageKeys()).toStrictEqual([])
+    })
+  })
+
+  describe('latest invocation tokens', () => {
+    const accumulatedUsage = { inputTokens: 1000, outputTokens: 500, totalTokens: 1500 }
+    const latestInvocationUsage = { inputTokens: 100, outputTokens: 50, totalTokens: 150 }
+    const usageAttributes = (): Record<string, unknown> =>
+      Object.fromEntries(
+        mockSpan.calls.setAttribute
+          .filter((call) => call.key.startsWith('gen_ai.usage.'))
+          .map((call) => [call.key, call.value])
+      )
+    let warnSpy: MockInstance<typeof logger.warn>
+
+    beforeEach(() => {
+      warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+    })
+
+    afterEach(() => {
+      warnSpy.mockRestore()
+    })
+
+    it('reports the accumulated usage on the agent span by default', () => {
+      const tracer = new Tracer()
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
+
+      tracer.endAgentSpan(span, { accumulatedUsage, latestInvocationUsage })
+
+      expect(usageAttributes()).toStrictEqual({
+        'gen_ai.usage.prompt_tokens': 1000,
+        'gen_ai.usage.input_tokens': 1000,
+        'gen_ai.usage.completion_tokens': 500,
+        'gen_ai.usage.output_tokens': 500,
+        'gen_ai.usage.total_tokens': 1500,
+      })
+    })
+
+    it('reports the latest invocation usage on the agent span when opted in', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_use_latest_invocation_tokens')
+      const tracer = new Tracer()
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
+
+      tracer.endAgentSpan(span, { accumulatedUsage, latestInvocationUsage })
+
+      expect(usageAttributes()).toStrictEqual({
+        'gen_ai.usage.prompt_tokens': 100,
+        'gen_ai.usage.input_tokens': 100,
+        'gen_ai.usage.completion_tokens': 50,
+        'gen_ai.usage.output_tokens': 50,
+        'gen_ai.usage.total_tokens': 150,
+      })
+    })
+
+    it('warns and reports zero usage when opted in without a latest invocation', () => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', 'gen_ai_use_latest_invocation_tokens')
+      const tracer = new Tracer()
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
+
+      tracer.endAgentSpan(span, { accumulatedUsage })
+
+      expect(warnSpy).toHaveBeenCalledWith(
+        'latestInvocationUsage is undefined despite gen_ai_use_latest_invocation_tokens being set'
+      )
+      expect(usageAttributes()).toStrictEqual({
+        'gen_ai.usage.prompt_tokens': 0,
+        'gen_ai.usage.input_tokens': 0,
+        'gen_ai.usage.completion_tokens': 0,
+        'gen_ai.usage.output_tokens': 0,
+        'gen_ai.usage.total_tokens': 0,
+      })
+    })
+
+    it('is ignored with a single warning when usage is recorded on model spans only', () => {
+      vi.stubEnv(
+        'OTEL_SEMCONV_STABILITY_OPT_IN',
+        'gen_ai_use_latest_invocation_tokens,gen_ai_usage_on_model_spans_only'
+      )
+      const tracer = new Tracer()
+      const span = tracer.startAgentSpan({ messages: [textMessage('user', 'Hi')], agentName: 'agent' })
+
+      tracer.endAgentSpan(span, { accumulatedUsage, latestInvocationUsage })
+
+      expect(warnSpy.mock.calls).toStrictEqual([
+        ['gen_ai_use_latest_invocation_tokens is ignored because gen_ai_usage_on_model_spans_only is set'],
+      ])
+      expect(usageAttributes()).toStrictEqual({})
+    })
+  })
+
   describe('error resilience', () => {
     it.each([
       {
@@ -1105,7 +1499,7 @@ describe('Tracer', () => {
 
       const [, options] = getStartSpanCall()
       expect(options.attributes['gen_ai.provider.name']).toBeDefined()
-      expect(options.attributes['gen_ai.tool.definitions']).toBe(JSON.stringify(toolsConfig))
+      expect(options.attributes['gen_ai.tool.definitions']).toBeDefined()
     })
 
     it('handles whitespace in opt-in values', () => {
@@ -1336,6 +1730,48 @@ describe('Tracer', () => {
       expect(() => tracer.endMemoryAddSpan(null)).not.toThrow()
       expect(() => tracer.endMemoryInjectSpan(null, { injected: false })).not.toThrow()
       expect(() => tracer.endMemoryExtractSpan(null)).not.toThrow()
+    })
+  })
+
+  describe('span content serialization', () => {
+    const messages = [textMessage('user', 'Hello')]
+    const startSpanCalls = {
+      model: (tracer: Tracer) => tracer.startModelInvokeSpan({ messages, modelId: 'm', systemPrompt: 'sys' }),
+      cycle: (tracer: Tracer) => tracer.startAgentLoopSpan({ cycleId: 'c', messages }),
+      agent: (tracer: Tracer) => tracer.startAgentSpan({ messages, agentName: 'a' }),
+      tool: (tracer: Tracer) =>
+        tracer.startToolCallSpan({ tool: { name: 'test-tool', toolUseId: '123', input: { param: 'value' } } }),
+    }
+    const cases = (['model', 'cycle', 'agent', 'tool'] as const).flatMap((spanType) =>
+      ['', 'gen_ai_latest_experimental'].map((semconv) => ({ spanType, semconv }))
+    )
+
+    it.each(cases)('skips serialization when not recording ($spanType, semconv=$semconv)', ({ spanType, semconv }) => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', semconv)
+      const tracer = new Tracer()
+      vi.spyOn(mockSpan, 'isRecording').mockReturnValue(false)
+      const stringify = vi.spyOn(JSON, 'stringify')
+
+      const span = startSpanCalls[spanType](tracer)
+      const stringifyCalls = stringify.mock.calls.length
+      stringify.mockRestore()
+
+      expect(span).toBe(mockSpan)
+      expect(stringifyCalls).toBe(0)
+      expect(mockSpan.calls.addEvent).toStrictEqual([])
+    })
+
+    it.each(cases)('serializes when recording ($spanType, semconv=$semconv)', ({ spanType, semconv }) => {
+      vi.stubEnv('OTEL_SEMCONV_STABILITY_OPT_IN', semconv)
+      const tracer = new Tracer()
+      const stringify = vi.spyOn(JSON, 'stringify')
+
+      startSpanCalls[spanType](tracer)
+      const stringifyCalls = stringify.mock.calls.length
+      stringify.mockRestore()
+
+      expect(stringifyCalls).toBeGreaterThan(0)
+      expect(mockSpan.calls.addEvent.length).toBeGreaterThan(0)
     })
   })
 

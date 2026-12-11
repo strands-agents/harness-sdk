@@ -1,0 +1,874 @@
+---
+import arrow from '../assets/banner/arrow.svg?raw'
+import boxIcon from '../assets/use-cases/box.svg?raw'
+import chatIcon from '../assets/use-cases/chat.svg?raw'
+import hammerIcon from '../assets/use-cases/hammer.svg?raw'
+import robotIcon from '../assets/use-cases/robot.svg?raw'
+import { SDK_LANGUAGE_LABELS, type SdkLanguage } from '../config/languages'
+import leadRouterPython from '../content/docs/user-guide/harness/homepage-lead-router.py?raw'
+import leadRouterRust from '../content/docs/user-guide/harness/homepage-lead-router.rs?raw'
+import leadRouterTypeScript from '../content/docs/user-guide/harness/homepage-lead-router.ts?raw'
+import researchAgentPython from '../content/docs/user-guide/harness/homepage-research-agent.py?raw'
+import researchAgentRust from '../content/docs/user-guide/harness/homepage-research-agent.rs?raw'
+import researchAgentTypeScript from '../content/docs/user-guide/harness/homepage-research-agent.ts?raw'
+import supportPython from '../content/docs/user-guide/harness/homepage-support.py?raw'
+import supportRust from '../content/docs/user-guide/harness/homepage-support.rs?raw'
+import supportTypeScript from '../content/docs/user-guide/harness/homepage-support.ts?raw'
+import { highlightCodeRows } from '../util/highlight-sdk-examples'
+import LanguageToggle from './LanguageToggle.astro'
+
+interface UseCase {
+  id: string
+  icon: string
+  title: string
+  description: string
+  active: boolean
+  examples: { language: SdkLanguage; filename: string; source: string }[]
+  unsupportedLanguages?: SdkLanguage[]
+}
+
+const useCaseExamples: UseCase[] = [
+  {
+    id: 'automate',
+    icon: boxIcon,
+    title: 'Automate workflows',
+    description:
+      'Classify, score, and route. One agent, one job. Replace brittle scripts with tools that adapt when your process changes.',
+    active: true,
+    examples: [
+      {
+        language: 'typescript',
+        filename: 'lead_router.ts',
+        source: leadRouterTypeScript.trim(),
+      },
+      {
+        language: 'python',
+        filename: 'lead_router.py',
+        source: leadRouterPython.trim(),
+      },
+      {
+        language: 'rust',
+        filename: 'lead_router.rs',
+        source: leadRouterRust.trim(),
+      },
+    ],
+  },
+  {
+    id: 'assistants',
+    icon: chatIcon,
+    title: 'Build AI Assistants',
+    description:
+      'Build assistants that reason over your own data by giving an agent retrieval tools. Strands harness manages context across turns, keeping the conversation within the model’s window.',
+    active: false,
+    examples: [
+      {
+        language: 'typescript',
+        filename: 'support.ts',
+        source: supportTypeScript.trim(),
+      },
+      {
+        language: 'python',
+        filename: 'support.py',
+        source: supportPython.trim(),
+      },
+      {
+        language: 'rust',
+        filename: 'support.rs',
+        source: supportRust.trim(),
+      },
+    ],
+  },
+  {
+    id: 'research',
+    icon: hammerIcon,
+    title: 'Build research agents',
+    description:
+      'Build agents that work autonomously through multi-step tasks, calling tools to gather and synthesize information. The agent loops on its own. You describe the goal, not the steps.',
+    active: false,
+    examples: [
+      {
+        language: 'typescript',
+        filename: 'research_agent.ts',
+        source: researchAgentTypeScript.trim(),
+      },
+      {
+        language: 'python',
+        filename: 'research_agent.py',
+        source: researchAgentPython.trim(),
+      },
+      {
+        language: 'rust',
+        filename: 'research_agent.rs',
+        source: researchAgentRust.trim(),
+      },
+    ],
+  },
+  {
+    id: 'robots',
+    icon: robotIcon,
+    title: 'Control robots',
+    description:
+      'Drive arms, humanoids, quadrupeds, and drones with natural language. One Robot() call gives an agent a MuJoCo simulation or a real robot with the same code.',
+    active: false,
+    unsupportedLanguages: ['typescript', 'rust'],
+    examples: [
+      {
+        language: 'python',
+        filename: 'robot_agent.py',
+        source: `from strands_harness import create_harness
+from strands_robots import Robot
+
+robot = Robot("so100")
+
+agent = create_harness(tools=[robot])
+agent("pick up the red cube")
+
+robot.mesh.tell(robot.mesh.peers[0]["peer_id"],
+                "hold the tray steady")`,
+      },
+    ],
+  },
+]
+
+const useCases = await Promise.all(
+  useCaseExamples.map(async ({ examples, ...useCase }) => ({
+    ...useCase,
+    panels: await Promise.all(
+      examples.map(async ({ language, filename, source }) => ({
+        language,
+        filename,
+        rows: await highlightCodeRows(source, language),
+      }))
+    ),
+  }))
+)
+const initialFilename = useCases[0].panels.find(({ language }) => language === 'typescript')?.filename
+
+---
+
+<section class="use-cases" aria-label="Use cases">
+  <div class="use-cases__inner">
+    <header class="use-cases__headline">
+      <p class="use-cases__eyebrow">Use Cases</p>
+      <h2 class="use-cases__title">Built for the agent you need</h2>
+      <p class="use-cases__lede">
+        Automate multi-step processes, ship assistants that reason over your own
+        data, run research agents that work autonomously, or control robots in
+        the physical world.
+      </p>
+      <a
+        href="https://github.com/strands-agents/samples"
+        class="use-cases__cta"
+        target="_blank"
+        rel="noopener"
+      >
+        strands-agents/samples
+        <span class="use-cases__cta-arrow" set:html={arrow} />
+      </a>
+    </header>
+
+    <div class="use-cases__body">
+      <ul class="use-cases__list" role="list">
+        {useCases.map((uc) => (
+          <li
+            class:list={['use-cases__item', uc.active && 'is-active']}
+            data-use-case={uc.id}
+            data-unsupported-languages={uc.unsupportedLanguages?.join(' ')}
+          >
+            {/* The whole item is a button so clicking anywhere selects the
+                use case and swaps the terminal to its code sample. */}
+            <button
+              type="button"
+              class="use-cases__item-btn"
+              aria-pressed={uc.active ? 'true' : 'false'}
+              data-use-case-btn={uc.id}
+            >
+              <span class="use-cases__item-icon" set:html={uc.icon} />
+              <span class="use-cases__item-text">
+                <span class="use-cases__item-title">{uc.title}</span>
+                <span class="use-cases__item-desc">{uc.description}</span>
+              </span>
+            </button>
+          </li>
+        ))}
+      </ul>
+
+      <!-- On mobile the terminal sits below all three use-case items (see the
+           `order` in the mobile media query). On desktop it's the right-hand
+           column, unaffected by `order`. -->
+      <div class="terminal">
+        <header class="terminal__header">
+          <div class="terminal__dots" aria-hidden="true">
+            <span class="terminal__dot terminal__dot--red"></span>
+            <span class="terminal__dot terminal__dot--yellow"></span>
+            <span class="terminal__dot terminal__dot--green"></span>
+          </div>
+          <p class="terminal__filename" data-filename>{initialFilename}</p>
+          <button type="button" class="terminal__copy" aria-label="Copy code">
+            <svg
+              class="terminal__copy-icon terminal__copy-icon--copy"
+              viewBox="0 0 16 19"
+              fill="none"
+              aria-hidden="true"
+            >
+              <rect
+                x="4.5"
+                y="0.5"
+                width="11"
+                height="14"
+                rx="1.5"
+                stroke="currentColor"
+              />
+              <rect
+                x="0.5"
+                y="4.5"
+                width="11"
+                height="14"
+                rx="1.5"
+                fill="var(--strands-charcoal-2)"
+                stroke="currentColor"
+              />
+            </svg>
+            <svg
+              class="terminal__copy-icon terminal__copy-icon--check"
+              viewBox="0 0 16 16"
+              fill="none"
+              aria-hidden="true"
+            >
+              <path
+                d="M13.5 4.5L6.5 11.5L3 8"
+                stroke="currentColor"
+                stroke-width="2"
+                stroke-linecap="round"
+                stroke-linejoin="round"
+              />
+            </svg>
+            <span class="terminal__copy-label">copy</span>
+          </button>
+        </header>
+
+        {useCases.flatMap((useCase) => useCase.panels.map(({ language, filename, rows }) => (
+          <pre
+            class="terminal__code"
+            data-lang-code={language}
+            data-use-case-code={useCase.id}
+            data-filename={filename}
+            hidden={!useCase.active || language !== 'typescript'}
+            tabindex="0"
+            role="region"
+            aria-label={`${useCase.title} — ${SDK_LANGUAGE_LABELS[language]} code example`}
+          ><code>{rows.map((row) => (
+            <div class="terminal__row">
+              <span class="terminal__lineno">{row.lineNo}</span>
+              <span class="terminal__line">{row.tokens.map((token) => (
+                <span style={`color: ${token.color};`}>{token.text}</span>
+              ))}</span>
+            </div>
+          ))}</code></pre>
+        )))}
+
+        <p class="terminal__unavailable" data-use-cases-unavailable aria-live="polite" hidden></p>
+
+        <div class="terminal__toggle">
+          <LanguageToggle />
+        </div>
+      </div>
+    </div>
+  </div>
+</section>
+
+<style>
+  .use-cases {
+    background: var(--bg);
+    color: var(--fg);
+    padding: 40px 55px 58px;
+  }
+
+  .use-cases__inner {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 68px;
+    max-width: 1332px;
+    margin: 0 auto;
+    padding: 32px 0;
+  }
+
+  .use-cases__headline {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    gap: 23px;
+    max-width: 813px;
+    text-align: center;
+  }
+
+  .use-cases__eyebrow {
+    margin: 0;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-weight: 500;
+    font-size: 32px;
+    letter-spacing: 3.2px;
+    line-height: 1.2;
+    color: var(--eyebrow);
+  }
+
+  .use-cases__title {
+    margin: 0;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-weight: 600;
+    font-size: 40px;
+    letter-spacing: 4px;
+    line-height: 1.2;
+    color: var(--fg);
+  }
+
+  .use-cases__lede {
+    margin: 0;
+    max-width: 779px;
+    font-family: 'Space Grotesk', system-ui, sans-serif;
+    font-size: 20px;
+    letter-spacing: 2px;
+    line-height: 1.4;
+  }
+
+  .use-cases__cta {
+    display: inline-flex;
+    align-items: center;
+    gap: 11px;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-weight: 500;
+    font-size: 20px;
+    line-height: 1.12;
+    /* --accent-green is #02a435 in light mode (3.29:1 on white — fails AA
+       for this 20px normal-weight link). Use a theme-aware CTA color:
+       darker brand green on light, bright brand green on dark. */
+    color: var(--cta-green);
+    text-decoration: none;
+  }
+
+  .use-cases__cta:hover {
+    opacity: 0.8;
+  }
+
+  .use-cases__cta-arrow {
+    display: inline-flex;
+    width: 12.75px;
+    height: 11.05px;
+  }
+
+  .use-cases__cta-arrow :global(svg) {
+    width: 100%;
+    height: 100%;
+  }
+
+  .use-cases__body {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 66px;
+    width: 100%;
+    padding: 0 30px;
+  }
+
+  .use-cases__list {
+    display: flex;
+    flex-direction: column;
+    gap: 23px;
+    margin: 0;
+    padding: 0;
+    list-style: none;
+    width: 548px;
+  }
+
+  .use-cases__item {
+    padding-left: 32px;
+    /* Inactive items are muted. --strands-grey-600 (#999696) is only 2.93:1
+       on the light-mode white surface (fails 3:1 for this 32px title); use a
+       theme-aware muted grey that clears it. */
+    color: var(--use-case-muted, var(--strands-grey-600));
+  }
+
+  .use-cases__item.is-active {
+    border-left: 3px solid var(--accent-green);
+    padding-left: 29px;
+    color: var(--fg);
+  }
+
+  /* Full-width button; reset native button styling so it lays out as plain content. */
+  .use-cases__item-btn {
+    display: flex;
+    align-items: flex-start;
+    gap: 0;
+    width: 100%;
+    padding: 0;
+    background: none;
+    border: none;
+    text-align: left;
+    color: inherit;
+    font: inherit;
+    cursor: pointer;
+  }
+
+  .use-cases__item-icon {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    width: 60px;
+    height: 42px;
+    flex: none;
+    color: currentColor;
+  }
+
+  .use-cases__item.is-active .use-cases__item-icon {
+    color: var(--accent-green);
+  }
+
+  /* Inactive items are buttons that swap the code sample. Lift them out of
+     the muted grey on hover and focus so they read as clickable. */
+  .use-cases__item:not(.is-active):hover,
+  .use-cases__item:not(.is-active):has(.use-cases__item-btn:focus-visible) {
+    color: var(--fg);
+  }
+
+  .use-cases__item:not(.is-active):hover .use-cases__item-icon,
+  .use-cases__item:not(.is-active):has(.use-cases__item-btn:focus-visible) .use-cases__item-icon {
+    color: var(--accent-green);
+  }
+
+  .use-cases__item-icon :global(svg) {
+    width: 30px;
+    height: 28px;
+  }
+
+  .use-cases__item-text {
+    display: flex;
+    flex-direction: column;
+    gap: 12px;
+  }
+
+  .use-cases__item-title {
+    display: block;
+    margin: 0;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 32px;
+    line-height: 1.2;
+    color: inherit;
+  }
+
+  .use-cases__item.is-active .use-cases__item-title {
+    color: var(--accent-green);
+  }
+
+  .use-cases__item-desc {
+    /* Description shows only for the selected use case (matches the design:
+       inactive items are title-only). It swaps in as you select an item. */
+    display: none;
+    margin: 0;
+    width: 377px;
+    font-family: 'Space Grotesk', system-ui, sans-serif;
+    font-size: 14px;
+    letter-spacing: 1.4px;
+    line-height: 1.4;
+    color: var(--fg);
+  }
+
+  .use-cases__item.is-active .use-cases__item-desc {
+    display: block;
+  }
+
+  .terminal {
+    position: relative;
+    width: 660px;
+    height: 496px;
+    color-scheme: var(--terminal-color-scheme);
+    background: var(--terminal-bg);
+    border: 1px solid var(--strands-grey-600);
+    border-radius: 16px;
+    overflow: hidden;
+  }
+
+  .terminal__header {
+    display: flex;
+    align-items: center;
+    gap: 12px;
+    height: 54px;
+    padding: 0 20px;
+    background: var(--terminal-header-bg);
+    border-bottom: 1px solid var(--border);
+  }
+
+  .terminal__dots {
+    display: flex;
+    gap: 6px;
+    flex: none;
+  }
+
+  .terminal__dot {
+    display: inline-block;
+    width: 10px;
+    height: 10px;
+    border-radius: 50%;
+  }
+
+  .terminal__dot--red {
+    background: var(--strands-red);
+  }
+
+  .terminal__dot--yellow {
+    background: var(--strands-yellow);
+  }
+
+  .terminal__dot--green {
+    background: var(--strands-green);
+  }
+
+  .terminal__filename {
+    flex: 1;
+    margin: 0 0 0 12px;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-weight: 300;
+    font-size: 20px;
+    line-height: 1.3;
+    color: var(--terminal-fg);
+  }
+
+  .terminal__copy {
+    position: relative;
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
+    padding: 0;
+    background: transparent;
+    border: none;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-weight: 300;
+    font-size: 20px;
+    line-height: 1.3;
+    color: var(--terminal-fg);
+    cursor: pointer;
+  }
+
+  .terminal__copy:hover {
+    opacity: 0.8;
+  }
+
+  .terminal__copy:disabled {
+    cursor: not-allowed;
+    opacity: 0.55;
+  }
+
+  /* Taller hit area without changing the terminal header height. */
+  .terminal__copy::before {
+    content: '';
+    position: absolute;
+    inset: -12px -8px;
+  }
+
+  .terminal__copy-icon {
+    width: 16px;
+    height: 19px;
+    color: var(--terminal-fg);
+  }
+
+  /* Swap the copy icon for a check on success, and turn the button green. */
+  .terminal__copy-icon--check {
+    display: none;
+    height: 16px;
+  }
+
+  .terminal__copy.is-copied {
+    color: var(--strands-green);
+  }
+
+  .terminal__copy.is-copied .terminal__copy-icon--copy {
+    display: none;
+  }
+
+  .terminal__copy.is-copied .terminal__copy-icon--check {
+    display: inline-block;
+  }
+
+  .terminal__code {
+    margin: 0;
+    padding: 20px;
+    height: 419px;
+    overflow: auto;
+    /* Keep scrollability but hide the scrollbar chrome (it looked like a stray
+       UI element inside the code card). */
+    scrollbar-width: none;
+    -ms-overflow-style: none;
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 14px;
+    line-height: 1.6;
+    color: var(--terminal-fg);
+    background: transparent;
+  }
+
+  .terminal__code::-webkit-scrollbar {
+    display: none;
+  }
+
+  .terminal__unavailable {
+    margin: 0;
+    padding: 20px;
+    height: 419px;
+    color: var(--terminal-fg);
+    font-family: 'JetBrains Mono', ui-monospace, monospace;
+    font-size: 14px;
+    line-height: 1.6;
+    text-align: center;
+  }
+
+  .terminal__row {
+    display: flex;
+    align-items: baseline;
+    gap: 16px;
+    min-height: 22px;
+  }
+
+  .terminal__lineno {
+    display: inline-block;
+    width: 24px;
+    text-align: right;
+    /* --strands-grey-600 is only 2.67:1 on the light terminal bg (#f4f4f4).
+       Theme-aware grey clears AA on both terminal surfaces. */
+    color: var(--terminal-lineno, var(--strands-grey-600));
+    user-select: none;
+    flex: none;
+  }
+
+  .terminal__line {
+    white-space: pre;
+  }
+
+  /* Positioned wrapper for the shared <LanguageToggle/>, centered at the
+     bottom of the terminal. The control's own styling lives in
+     LanguageToggle.astro. */
+  .terminal__toggle {
+    position: absolute;
+    bottom: 16px;
+    left: 50%;
+    transform: translateX(-50%);
+    display: flex;
+  }
+
+  /* ---------- Mobile (< 768px) ---------- */
+  @media (max-width: 767px) {
+    .use-cases {
+      padding: 40px 19px;
+    }
+
+    .use-cases__inner {
+      gap: 40px;
+      padding: 0;
+    }
+
+    .use-cases__eyebrow {
+      font-size: 20px;
+      letter-spacing: 2px;
+    }
+
+    .use-cases__title {
+      font-size: 26px;
+      letter-spacing: 2.6px;
+    }
+
+    .use-cases__lede {
+      font-size: 16px;
+      letter-spacing: 1.6px;
+    }
+
+    /* On mobile, .use-cases__body is a vertical flex column and .use-cases__list
+       is flattened with `display: contents` so its <li>s become direct children
+       of .use-cases__body. The three use-case items keep their natural order at
+       the top; the terminal is pushed below all of them via a high `order`. */
+    .use-cases__body {
+      flex-direction: column;
+      align-items: stretch;
+      gap: 24px;
+      padding: 0;
+    }
+
+    .use-cases__list {
+      display: contents;
+    }
+
+    .use-cases__item {
+      padding-left: 0;
+    }
+
+    .use-cases__item.is-active {
+      padding-left: 0;
+      border-left: 2px solid var(--strands-green);
+    }
+
+    .use-cases__item-icon {
+      width: 55.64px;
+      height: 35px;
+    }
+
+    .use-cases__item-icon :global(svg) {
+      width: 26px;
+      height: 26px;
+    }
+
+    .use-cases__item-title {
+      font-size: 20px;
+      letter-spacing: normal;
+    }
+
+    .use-cases__item-desc {
+      width: 100%;
+      font-size: 12px;
+      letter-spacing: 1.2px;
+    }
+
+    .terminal {
+      /* Pushed below all three use-case items on mobile. */
+      order: 99;
+      width: 100%;
+      height: 572px;
+    }
+
+    .terminal__filename,
+    .terminal__copy {
+      font-size: 14px;
+    }
+
+    .terminal__header {
+      height: 42px;
+      padding: 0 12px;
+      gap: 8px;
+    }
+
+    .terminal__code {
+      padding: 12px;
+      font-size: 12px;
+      height: calc(100% - 42px - 72px);
+      padding-bottom: 60px;
+    }
+
+    .terminal__lineno {
+      width: 18px;
+    }
+  }
+</style>
+
+<script>
+  import { SDK_LANGUAGE_LABEL_LIST } from '../config/languages'
+  import { attachCopyButton } from '../util/clipboard'
+  import { LANGUAGE_STORAGE_KEY, DEFAULT_LANGUAGE_LABEL } from '../util/language-preference'
+
+  // The Use Cases section tracks two independent bits of state: which use case
+  // is selected (via the item buttons) and which language is shown (via the
+  // toggle, synced site-wide). Both drive which single code panel is visible.
+  const section = document.querySelector<HTMLElement>('.use-cases');
+
+  if (section) {
+    const terminal = section.querySelector<HTMLElement>('.terminal');
+    const filenameEl = terminal?.querySelector<HTMLElement>('[data-filename]');
+    const unavailableEl = terminal?.querySelector<HTMLElement>('[data-use-cases-unavailable]');
+    const copyButton = terminal?.querySelector<HTMLButtonElement>('.terminal__copy');
+
+    const firstItem = section.querySelector<HTMLElement>('.use-cases__item.is-active');
+    let currentCase = firstItem?.dataset.useCase || '';
+    let currentLang = currentLanguage();
+
+    function currentLanguage() {
+      try {
+        const stored = localStorage.getItem(LANGUAGE_STORAGE_KEY);
+        return stored && (SDK_LANGUAGE_LABEL_LIST as readonly string[]).includes(stored)
+          ? stored
+          : DEFAULT_LANGUAGE_LABEL;
+      } catch {
+        return DEFAULT_LANGUAGE_LABEL;
+      }
+    }
+
+    function render() {
+      const languageLabel = currentLang.trim() || DEFAULT_LANGUAGE_LABEL;
+      const langCode = languageLabel.toLowerCase();
+      let activePanel: HTMLElement | undefined;
+      const currentItem = [...section!.querySelectorAll<HTMLElement>('.use-cases__item')].find(
+        (item) => item.dataset.useCase === currentCase
+      );
+      const unsupported = (currentItem?.dataset.unsupportedLanguages ?? '')
+        .split(' ')
+        .includes(langCode);
+
+      // Show only the panel matching the current use case AND language.
+      section!.querySelectorAll<HTMLElement>('.terminal__code').forEach((pre) => {
+        const match =
+          pre.dataset.useCaseCode === currentCase &&
+          pre.dataset.langCode === langCode;
+        pre.hidden = !match;
+        if (match) activePanel = pre;
+      });
+
+      if (filenameEl) {
+        filenameEl.textContent =
+          activePanel?.dataset.filename ?? (unsupported ? 'Not available' : 'No example yet');
+      }
+
+      if (unavailableEl) {
+        unavailableEl.dataset.languageAvailability = activePanel
+          ? 'available'
+          : unsupported
+            ? 'unsupported'
+            : 'undocumented';
+        unavailableEl.textContent = activePanel
+          ? ''
+          : unsupported
+            ? 'The Strands Robots library is not available for this SDK. Choose Python to view this example.'
+            : 'No example is available for this SDK yet.';
+        unavailableEl.hidden = Boolean(activePanel);
+      }
+      if (copyButton) copyButton.disabled = !activePanel;
+
+      // Active use-case item styling + a11y state.
+      section!.querySelectorAll<HTMLElement>('.use-cases__item').forEach((item) => {
+        const active = item.dataset.useCase === currentCase;
+        item.classList.toggle('is-active', active);
+        item
+          .querySelector<HTMLButtonElement>('[data-use-case-btn]')
+          ?.setAttribute('aria-pressed', active ? 'true' : 'false');
+      });
+    }
+
+    // Use-case selection.
+    section.querySelectorAll<HTMLButtonElement>('[data-use-case-btn]').forEach((btn) => {
+      btn.addEventListener('click', () => {
+        const id = btn.dataset.useCaseBtn;
+        if (!id || id === currentCase) return;
+        currentCase = id;
+        render();
+      });
+    });
+
+    // Language is driven by the shared <LanguageToggle/>, which broadcasts
+    // lang-change site-wide; the terminal just re-renders to match.
+    window.addEventListener('lang-change', (e: Event) => {
+      const lang = (e as CustomEvent<unknown>).detail;
+      currentLang = typeof lang === 'string' && lang.trim() ? lang.trim() : DEFAULT_LANGUAGE_LABEL;
+      render();
+    });
+
+    // Copy the visible panel, with clear "Copied" feedback on success.
+    section.querySelectorAll<HTMLButtonElement>('.terminal__copy').forEach((btn) => {
+      attachCopyButton(btn, {
+        label: btn.querySelector<HTMLElement>('.terminal__copy-label'),
+        getText: () => {
+          const code = section!.querySelector<HTMLElement>('.terminal__code:not([hidden]) code');
+          if (!code) return '';
+          return Array.from(code.querySelectorAll<HTMLElement>('.terminal__line'))
+            .map((line) => line.textContent ?? '')
+            .join('\n');
+        },
+        track: { surface: 'code:use-cases', detail: () => currentLang },
+      });
+    });
+
+    render();
+  }
+</script>

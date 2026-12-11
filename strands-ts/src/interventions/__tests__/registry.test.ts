@@ -303,6 +303,17 @@ describe('InterventionRegistry', () => {
   })
 
   describe('confirm', () => {
+    // guards against an inherited response being treated as a preemptive answer (#6903)
+    it('pauses when the response is only inherited from Object.prototype', async () => {
+      new InterventionRegistry([new ConfirmHandler()], hookRegistry)
+      ;(Object.prototype as { response?: unknown }).response = 'yes'
+      try {
+        await expect(hookRegistry.invokeCallbacks(makeBeforeToolCallEvent())).rejects.toThrow('Interrupt raised')
+      } finally {
+        delete (Object.prototype as { response?: unknown }).response
+      }
+    })
+
     it('pauses agent when no response is provided', async () => {
       new InterventionRegistry([new ConfirmHandler()], hookRegistry)
 
@@ -544,6 +555,27 @@ describe('InterventionRegistry', () => {
 
         const event = makeBeforeToolCallEvent()
         await expect(hookRegistry.invokeCallbacks(event)).rejects.toThrow('Interrupt raised')
+      }
+    )
+
+    // Guards #4371: a handler calling event.interrupt() directly pauses the agent under any onError.
+    it.each(['proceed', 'deny'] as const)(
+      'a handler-raised InterruptError propagates regardless of onError=%s',
+      async (onError) => {
+        class DirectInterruptHandler extends InterventionHandler {
+          readonly name = 'direct-interrupt'
+          override readonly onError = onError
+          override beforeToolCall(event: BeforeToolCallEvent): InterventionAction {
+            event.interrupt({ name: 'approval', reason: 'approve?' })
+            return { type: 'proceed' }
+          }
+        }
+
+        new InterventionRegistry([new DirectInterruptHandler()], hookRegistry)
+
+        const event = makeBeforeToolCallEvent()
+        await expect(hookRegistry.invokeCallbacks(event)).rejects.toThrow('Interrupt raised')
+        expect(event.cancel).toBe(false)
       }
     )
   })
