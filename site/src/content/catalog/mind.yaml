@@ -1,0 +1,8 @@
+name: mind
+description: "MCP server giving Strands agents long-term memory in MIND: save facts with mind_remember, recall them with mind_query, across sessions and runtimes."
+integrationType: tool
+languages:
+  python: {}
+github: https://github.com/theastraway/mind-strands
+docsUrl: https://github.com/theastraway/mind-strands#readme
+addedDate: 2026-12-09
