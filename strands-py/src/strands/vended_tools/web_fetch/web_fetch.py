@@ -23,6 +23,7 @@ from typing import TYPE_CHECKING, Literal
 
 import httpx
 
+from ...agent.invocation_context import _create_auxiliary_invocation_context
 from ...tools.decorator import tool
 from ...types.tools import ToolContext
 from ._extract import html_to_markdown
@@ -44,6 +45,8 @@ _HEADERS = {
 
 _DEFAULT_MAX_BYTES = 5 * 1024 * 1024  # 5 MiB
 _DEFAULT_MAX_CONTENT_CHARS = 50_000
+# Share of body bytes that decode to U+FFFD above which the body is not shown; random bytes measure ~0.41.
+_UNDECODABLE_RATIO = 0.3
 
 _ANALYST_PROMPT = (
     "You answer a request about a single fetched web page. Use only the provided "
@@ -80,8 +83,8 @@ def make_web_fetch(
             When ``None``, a new client is created per request with
             ``follow_redirects=True`` and httpx's default timeout (5s).
         model: Optional model for the analyst. Only used when ``mode='agentic'``.
-            Resolution order: this model, then the host agent's model,
-            then ``WebFetchError`` if neither is available.
+            Resolution order: this ``model`` > ``agent.aux_model`` > ``agent.model`` of the host
+            agent; ``WebFetchError`` if none is available.
         mode: Extraction mode. Defaults to ``agentic``.
 
     Returns:
@@ -92,6 +95,9 @@ def make_web_fetch(
           the main agent's context.
         - ``markdown``: HTML converted to clean markdown; other content
           types returned as-is.
+        In both modes a body that contains NUL or largely fails to decode is replaced
+        by a short marker such as ``[binary image/png, 48,213 bytes; not shown]``
+        (``[undecodable text/...]`` for text types).
     """
     if max_bytes <= 0:
         raise ValueError(f"max_bytes must be positive, got {max_bytes}")
@@ -120,12 +126,14 @@ def make_web_fetch(
                 agent so the tool can read its cancel signal.
         """
         cancel_signal = tool_context.cancel_signal if tool_context else None
-        content_type, raw = await _fetch_once(
+        content_type, raw, binary_marker = await _fetch_once(
             url=url,
             max_bytes=max_bytes,
             client=external_client,
             cancel_signal=cancel_signal,
         )
+        if binary_marker:
+            return binary_marker
 
         is_markup = "html" in content_type.lower() or "xml" in content_type.lower()
         content = html_to_markdown(raw) if is_markup else raw
@@ -155,7 +163,8 @@ def make_web_fetch(
         if not prompt.strip():
             raise WebFetchError("web_fetch: agentic mode requires a non-empty prompt.")
 
-        host_model = getattr(tool_context.agent, "model", None) if tool_context else None
+        host_agent = tool_context.agent if tool_context else None
+        host_model = getattr(host_agent, "aux_model", None) or getattr(host_agent, "model", None)
         effective_model = analyst_model or host_model
         if effective_model is None:
             raise WebFetchError(
@@ -164,12 +173,14 @@ def make_web_fetch(
             )
 
         cancel_signal = tool_context.cancel_signal if tool_context else None
-        content_type, raw = await _fetch_once(
+        content_type, raw, binary_marker = await _fetch_once(
             url=url,
             max_bytes=max_bytes,
             client=external_client,
             cancel_signal=cancel_signal,
         )
+        if binary_marker:
+            return binary_marker
 
         # Fresh agent per call — no history from one fetch bleeds into the next.
         analyst = Agent(
@@ -183,7 +194,13 @@ def make_web_fetch(
             content = content[:max_content_chars] + "\n\n[content truncated]"
         invoke_prompt = f"URL: {url}\n\nRequest: {prompt}\n\n--- Content ---\n{content}"
         try:
-            result = await analyst.invoke_async(invoke_prompt, cancel_signal=cancel_signal)
+            result = await analyst.invoke_async(
+                invoke_prompt,
+                cancel_signal=cancel_signal,
+                invocation_context=_create_auxiliary_invocation_context(
+                    tool_context.invocation_context if tool_context else None
+                ),
+            )
         except Exception as exc:
             raise WebFetchError(f"Web fetch analyst failed for {url}: {exc}") from exc
         return str(result)
@@ -204,15 +221,18 @@ async def _fetch_once(
     max_bytes: int,
     client: httpx.AsyncClient | None,
     cancel_signal: threading.Event | None,
-) -> tuple[str, str]:
-    """Perform one HTTP GET, returning ``(content_type, body_text)``.
+) -> tuple[str, str, str | None]:
+    """Perform one HTTP GET, returning ``(content_type, body_text, binary_marker)``.
+
+    ``binary_marker`` is a short placeholder for the model when the body is binary, else ``None``.
 
     Raises:
         asyncio.CancelledError: When the agent cancel signal is set.
         WebFetchError: On timeout, transport failure, HTTP error status, or
             body exceeding ``max_bytes``.
     """
-    _check_cancelled(cancel_signal)
+    if cancel_signal is not None and cancel_signal.is_set():
+        raise asyncio.CancelledError("Web fetch tool request cancelled")
 
     owns_client = client is None
     active_client = client if client is not None else httpx.AsyncClient(follow_redirects=True)
@@ -231,7 +251,8 @@ async def _fetch_once(
             chunks: list[bytes] = []
             total = 0
             async for chunk in response.aiter_bytes():
-                _check_cancelled(cancel_signal)
+                if cancel_signal is not None and cancel_signal.is_set():
+                    raise asyncio.CancelledError("Web fetch tool request cancelled")
                 total += len(chunk)
                 if total > max_bytes:
                     raise WebFetchError(f"Response body exceeded {max_bytes} bytes. Refusing to buffer more.")
@@ -249,7 +270,16 @@ async def _fetch_once(
     except LookupError:
         raw = body.decode("utf-8", errors="replace")
 
-    return content_type, raw
+    return content_type, raw, _binary_marker(content_type, raw, len(body))
+
+
+def _binary_marker(content_type: str, text: str, size: int) -> str | None:
+    """Return a placeholder when the body contains NUL or largely fails to decode, else ``None``."""
+    if "\x00" not in text and text.count("\ufffd") <= size * _UNDECODABLE_RATIO:
+        return None
+    media_type = content_type.split(";")[0].strip().lower()
+    kind = "undecodable" if media_type.startswith("text/") else "binary"
+    return f"[{kind} {media_type or 'content'}, {size:,} bytes; not shown]"
 
 
 def _parse_charset(content_type: str) -> str:
@@ -261,9 +291,3 @@ def _parse_charset(content_type: str) -> str:
             if value:
                 return value
     return "utf-8"
-
-
-def _check_cancelled(cancel_signal: threading.Event | None) -> None:
-    """Raise :class:`asyncio.CancelledError` if the agent's cancel signal has been set."""
-    if cancel_signal is not None and cancel_signal.is_set():
-        raise asyncio.CancelledError("Request cancelled")

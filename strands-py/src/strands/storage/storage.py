@@ -21,6 +21,14 @@ SDK constructs use this to detect whether the caller already scoped the storage,
 so the default auto-prefix can be skipped.
 """
 
+_EPHEMERAL: object = object()
+"""Internal sentinel marking a storage backend as ephemeral (data does not survive restarts).
+
+Set on :class:`InMemoryStorage` and propagated by :class:`_NamespacedStorage` so that
+consumers (e.g. the session manager's archive integration) can detect ephemeral backends
+without an ``isinstance`` check that breaks for namespaced views of ephemeral storage.
+"""
+
 
 @dataclass
 class StorageSearchResult:
@@ -203,18 +211,26 @@ class _NamespacedStorage:
         normalized = _normalize_prefix(prefix).rstrip("/")
         self._storage = storage
         self._prefix = f"{normalized}/" if normalized else ""
+        if getattr(storage, "_ephemeral", None) is _EPHEMERAL:
+            self._ephemeral = _EPHEMERAL
+
+    def _full_key(self, key: str) -> str:
+        """Prefix key, rejecting a key with no segments since it would address the namespace itself."""
+        if not key.strip("/"):
+            raise StorageError("Storage key must not be empty")
+        return f"{self._prefix}{key}"
 
     async def write(self, key: str, data: bytes) -> None:
         """Store data under the prefixed key."""
-        await self._storage.write(f"{self._prefix}{key}", data)
+        await self._storage.write(self._full_key(key), data)
 
     async def read(self, key: str) -> bytes | None:
         """Read from the prefixed key."""
-        return await self._storage.read(f"{self._prefix}{key}")
+        return await self._storage.read(self._full_key(key))
 
     async def delete(self, key: str) -> None:
         """Delete the prefixed key."""
-        await self._storage.delete(f"{self._prefix}{key}")
+        await self._storage.delete(self._full_key(key))
 
     async def list(self, query: str = "") -> builtins.list[str]:
         """List keys under the prefix, stripping it from results."""

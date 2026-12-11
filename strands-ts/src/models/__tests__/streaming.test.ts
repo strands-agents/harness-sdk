@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { totalPromptTokens, isModelStreamEvent } from '../streaming.js'
+import { totalPromptTokens, isModelStreamEvent, ModelContentBlockDeltaEvent } from '../streaming.js'
 import type { ModelStreamEvent } from '../streaming.js'
 
 describe('isModelStreamEvent', () => {
@@ -72,14 +72,9 @@ describe('totalPromptTokens', () => {
     ).toBe(12936)
   })
 
-  // #3546 known limitation: Anthropic-direct reports cache as a separate counter yet computes
-  // totalTokens as inputTokens + outputTokens, so it is arithmetically indistinguishable from a subset
-  // provider and the cache read is dropped -- an undercount matching the prior baseline. Adapter-side
-  // normalization to the disjoint convention (#3546) will make totalTokens include the cache and flip
-  // this to the total prompt; this test guards the boundary so that flip is intentional.
-  it('undercounts Anthropic-direct cache where totalTokens excludes the separate cache counter', () => {
-    expect(totalPromptTokens({ inputTokens: 10, outputTokens: 4, totalTokens: 14, cacheReadInputTokens: 5848 })).toBe(
-      10
+  it('counts the cache read from an Anthropic-direct payload, whose totalTokens includes the cache', () => {
+    expect(totalPromptTokens({ inputTokens: 10, outputTokens: 4, totalTokens: 5862, cacheReadInputTokens: 5848 })).toBe(
+      5858
     )
   })
 
@@ -97,5 +92,59 @@ describe('totalPromptTokens', () => {
 
   it('collapses to inputTokens when there are no cache tokens', () => {
     expect(totalPromptTokens({ inputTokens: 100, outputTokens: 50, totalTokens: 150 })).toBe(100)
+  })
+})
+
+describe('ModelContentBlockDeltaEvent.toJSON', () => {
+  it('encodes Uint8Array redactedContent as base64 without mutating the delta', () => {
+    const bytes = new Uint8Array([1, 2, 3])
+    const event = new ModelContentBlockDeltaEvent({
+      type: 'modelContentBlockDeltaEvent',
+      delta: {
+        type: 'reasoningContentDelta',
+        text: 'thinking',
+        signature: 'sig',
+        redactedContent: bytes,
+      },
+    })
+
+    expect(event.toJSON()).toStrictEqual({
+      type: 'modelContentBlockDeltaEvent',
+      delta: {
+        type: 'reasoningContentDelta',
+        text: 'thinking',
+        signature: 'sig',
+        redactedContent: 'AQID',
+      },
+    })
+    expect(JSON.parse(JSON.stringify(event))).toStrictEqual(event.toJSON())
+    expect(event.delta.type === 'reasoningContentDelta' && event.delta.redactedContent).toBe(bytes)
+    expect(event.delta.type === 'reasoningContentDelta' && event.delta.redactedContent).toStrictEqual(
+      new Uint8Array([1, 2, 3])
+    )
+  })
+
+  it('encodes empty Uint8Array redactedContent as an empty string', () => {
+    const event = new ModelContentBlockDeltaEvent({
+      type: 'modelContentBlockDeltaEvent',
+      delta: { type: 'reasoningContentDelta', redactedContent: new Uint8Array(0) },
+    })
+
+    expect(event.toJSON()).toStrictEqual({
+      type: 'modelContentBlockDeltaEvent',
+      delta: { type: 'reasoningContentDelta', redactedContent: '' },
+    })
+  })
+
+  it('preserves non-binary deltas unchanged', () => {
+    const event = new ModelContentBlockDeltaEvent({
+      type: 'modelContentBlockDeltaEvent',
+      delta: { type: 'textDelta', text: 'hello' },
+    })
+
+    expect(event.toJSON()).toStrictEqual({
+      type: 'modelContentBlockDeltaEvent',
+      delta: { type: 'textDelta', text: 'hello' },
+    })
   })
 })

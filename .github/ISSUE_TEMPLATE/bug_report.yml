@@ -8,12 +8,19 @@ body:
     attributes:
       value: |
         Thanks for taking the time to fill out this bug report for Strands SDK!
+  - type: textarea
+    id: human-overview
+    attributes:
+      label: Human Overview
+      description: |
+        If an AI agent drafted this issue, a human must give a short overview here in their own words. An AI agent MUST NOT fill out this section. See team/AI_USAGE_POLICY.md. (50 words)
+      placeholder: In my own words, this bug...
   - type: checkboxes
     id: "checks"
     attributes:
       label: "Checks"
       options:
-        - label: "I have updated to the lastest minor and patch version of Strands"
+        - label: "I have updated to the latest minor and patch version of Strands"
           required: true
         - label: "I have checked the documentation and this is not expected behavior"
           required: true
@@ -27,6 +34,7 @@ body:
       options:
         - Python
         - TypeScript
+        - Rust
     validations:
       required: true
   - type: input
@@ -41,8 +49,8 @@ body:
     id: language-version
     attributes:
       label: Language Runtime Version
-      description: Which version of Python or Node.js are you using?
-      placeholder: e.g., Python 3.10.5 or Node.js 20.17.0
+      description: Which version of Python, Node.js or Rust are you using?
+      placeholder: e.g., Python 3.10.5, Node.js 20.17.0 or Rust 1.96.0
     validations:
       required: true
   - type: input
@@ -71,7 +79,7 @@ body:
     id: steps-to-reproduce
     attributes:
       label: Steps to Reproduce
-      description: Detailed steps to reproduce the behavior
+      description: Detailed steps to reproduce the behavior. Put longer logs or traces in Additional Context. (200 words)
       placeholder: |
         1. Code Snippet (Minimal reproducible example)
         2. Install Strands using...
@@ -83,26 +91,30 @@ body:
     id: expected-behavior
     attributes:
       label: Expected Behavior
-      description: A clear description of what you expected to happen
+      description: A clear description of what you expected to happen. (50 words)
     validations:
       required: true
   - type: textarea
     id: actual-behavior
     attributes:
       label: Actual Behavior
-      description: What actually happened
+      description: What actually happened. Put longer logs or traces in Additional Context. (100 words)
     validations:
       required: true
   - type: textarea
     id: additional-context
     attributes:
       label: Additional Context
-      description: Any other relevant information, logs, screenshots, etc.
-  - type: textarea
-    id: possible-solution
-    attributes:
-      label: Possible Solution
-      description: Optional - If you have suggestions on how to fix the bug
+      description: |
+        Optional. Extended context that doesn't fit above: longer logs, screenshots, or supplementary background.
+        Wrap it in a <details> block so the issue stays scannable by default.
+      placeholder: |
+        <details>
+        <summary>Extended context (optional)</summary>
+
+        <!-- Extended content here -->
+
+        </details>
   - type: input
     id: related-issues
     attributes:

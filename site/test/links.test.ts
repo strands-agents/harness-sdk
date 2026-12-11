@@ -23,6 +23,11 @@ describe('Link Utilities', () => {
       expect(isApiShorthand('@api/typescript/BedrockModel')).toBe(true)
     })
 
+    it('should return true for @api/rust links', () => {
+      expect(isApiShorthand('@api/rust/strands/agent/struct.Agent.html')).toBe(true)
+      expect(isApiShorthand('@api/rust/strands_harness/fn.create_harness.html')).toBe(true)
+    })
+
     it('should return true for @api links with anchors', () => {
       expect(isApiShorthand('@api/python/strands.agent.agent#Agent')).toBe(true)
       expect(isApiShorthand('@api/typescript/BedrockModel#constructor')).toBe(true)
@@ -50,25 +55,37 @@ describe('Link Utilities', () => {
       expect(resolveApiShorthand('@api/typescript/BedrockModel')).toBe('/docs/api/typescript/BedrockModel/')
     })
 
+    it('should resolve Rust API links to rustdoc HTML', () => {
+      expect(resolveApiShorthand('@api/rust/strands/agent/struct.Agent.html')).toBe(
+        '/docs/api/rust/reference/strands/agent/struct.Agent.html'
+      )
+      expect(resolveApiShorthand('@api/rust/strands_harness/fn.create_harness.html')).toBe(
+        '/docs/api/rust/reference/strands_harness/fn.create_harness.html'
+      )
+    })
+
     it('should preserve anchors', () => {
-      expect(resolveApiShorthand('@api/python/strands.agent.agent#Agent')).toBe('/docs/api/python/strands.agent.agent/#Agent')
+      expect(resolveApiShorthand('@api/python/strands.agent.agent#Agent')).toBe(
+        '/docs/api/python/strands.agent.agent/#Agent'
+      )
       expect(resolveApiShorthand('@api/python/strands.agent.agent_result#AgentResult')).toBe(
         '/docs/api/python/strands.agent.agent_result/#AgentResult'
       )
       expect(resolveApiShorthand('@api/typescript/BedrockModel#constructor')).toBe(
         '/docs/api/typescript/BedrockModel/#constructor'
       )
+      expect(resolveApiShorthand('@api/rust/strands/agent/struct.Agent.html#method.stream')).toBe(
+        '/docs/api/rust/reference/strands/agent/struct.Agent.html#method.stream'
+      )
     })
 
     it('should handle nested module paths', () => {
-      expect(resolveApiShorthand('@api/python/strands.agent.conversation_manager.sliding_window_conversation_manager')).toBe(
-        '/docs/api/python/strands.agent.conversation_manager.sliding_window_conversation_manager/'
-      )
       expect(
-        resolveApiShorthand(
-          '@api/python/strands.experimental.bidi.models.google#GoogleGeminiLiveModel'
-        )
-      ).toBe('/docs/api/python/strands.experimental.bidi.models.google/#GoogleGeminiLiveModel')
+        resolveApiShorthand('@api/python/strands.agent.conversation_manager.sliding_window_conversation_manager')
+      ).toBe('/docs/api/python/strands.agent.conversation_manager.sliding_window_conversation_manager/')
+      expect(resolveApiShorthand('@api/python/strands.experimental.bidi.models#GoogleGeminiLiveModel')).toBe(
+        '/docs/api/python/strands.experimental.bidi.models/#GoogleGeminiLiveModel'
+      )
     })
   })
 
@@ -122,15 +139,15 @@ describe('Link Utilities', () => {
 
   describe('resolveRelativeLink', () => {
     it('should resolve sibling links', () => {
-      expect(
-        resolveRelativeLink({ href: 'sibling.md', currentPath: '/user-guide/concepts/agents/state/' })
-      ).toBe('user-guide/concepts/agents/sibling')
+      expect(resolveRelativeLink({ href: 'sibling.md', currentPath: '/user-guide/concepts/agents/state/' })).toBe(
+        'user-guide/concepts/agents/sibling'
+      )
     })
 
     it('should resolve sibling links with ./ prefix', () => {
-      expect(
-        resolveRelativeLink({ href: './sibling.md', currentPath: '/user-guide/concepts/agents/state/' })
-      ).toBe('user-guide/concepts/agents/sibling')
+      expect(resolveRelativeLink({ href: './sibling.md', currentPath: '/user-guide/concepts/agents/state/' })).toBe(
+        'user-guide/concepts/agents/sibling'
+      )
     })
 
     it('should resolve parent directory links', () => {
@@ -175,9 +192,9 @@ describe('Link Utilities', () => {
     })
 
     it('should handle paths without leading slash', () => {
-      expect(
-        resolveRelativeLink({ href: 'sibling.md', currentPath: 'user-guide/concepts/agents/state' })
-      ).toBe('user-guide/concepts/agents/sibling')
+      expect(resolveRelativeLink({ href: 'sibling.md', currentPath: 'user-guide/concepts/agents/state' })).toBe(
+        'user-guide/concepts/agents/sibling'
+      )
     })
 
     it('should resolve sibling links from index pages', () => {
@@ -284,6 +301,16 @@ describe('Link Utilities', () => {
       const slugs = new Set(['docs/api/typescript/Agent', 'docs/api/typescript/BedrockModel'])
       const result = resolveHref('@api/typescript/BedrockModel', '/user-guide/quickstart/', slugs)
       expect(result.resolvedHref).toBe('/docs/api/typescript/BedrockModel/')
+      expect(result.found).toBe(true)
+    })
+
+    it('should resolve Rust rustdoc links outside the content collection', () => {
+      const result = resolveHref(
+        '@api/rust/strands/agent/struct.Agent.html#method.stream',
+        '/user-guide/quickstart/',
+        new Set()
+      )
+      expect(result.resolvedHref).toBe('/docs/api/rust/reference/strands/agent/struct.Agent.html#method.stream')
       expect(result.found).toBe(true)
     })
 

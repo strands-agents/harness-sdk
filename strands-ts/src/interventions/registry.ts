@@ -111,7 +111,7 @@ export class InterventionRegistry {
           const result = event.interrupt<JSONValue>({
             name: handlerName,
             reason: action.prompt,
-            ...(action.response !== undefined && { response: action.response }),
+            ...(Object.hasOwn(action, 'response') && action.response !== undefined && { response: action.response }),
           })
           const check = action.evaluate ?? defaultEvaluate
           if (!check(result)) {
@@ -225,6 +225,11 @@ export class InterventionRegistry {
       try {
         action = await handler[method](event as never)
       } catch (error) {
+        // InterruptError is intentional control flow (pauses the agent),
+        // not a handler failure. Always propagate regardless of onError.
+        if (error instanceof InterruptError) {
+          throw error
+        }
         action = this._handleError(handler, method, error)
         if (!action) continue
       }

@@ -41,9 +41,10 @@ export class ContextWindowOverflowError extends ModelError {
    * Creates a new ContextWindowOverflowError.
    *
    * @param message - Error message describing the context overflow
+   * @param options - Optional error options including the cause
    */
-  constructor(message: string) {
-    super(message)
+  constructor(message: string, options?: { cause?: unknown }) {
+    super(message, options)
     this.name = 'ContextWindowOverflowError'
   }
 }
@@ -52,14 +53,16 @@ export class ContextWindowOverflowError extends ModelError {
  * Error thrown when the model reaches its maximum token limit during generation.
  *
  * This error indicates that the model stopped generating content because it reached
- * the maximum number of tokens allowed for the response. This is an unrecoverable
- * state that requires intervention, such as reducing the input size or adjusting
- * the max tokens parameter.
+ * the maximum number of tokens allowed for the response. When an agent raises it, a
+ * non-empty partial message (with every tool use replaced by explanatory text) has
+ * already been added to the conversation history, so the agent can be invoked again
+ * to continue.
  */
 export class MaxTokensError extends ModelError {
   /**
-   * The partial assistant message that was generated before hitting the token limit.
-   * This can be useful for understanding what the model was trying to generate.
+   * The partial assistant message that was generated before hitting the token limit,
+   * as produced by the model. Tool uses are not sanitized: one whose input could not be
+   * parsed carries an empty `input`.
    */
   public readonly partialMessage: Message
 
@@ -130,6 +133,52 @@ export class ModelThrottledError extends ModelError {
     super(message, options)
     this.name = 'ModelThrottledError'
   }
+}
+
+/**
+ * Error thrown when the network connection to the model provider fails, before or while the response
+ * is received.
+ *
+ * Retrying the same request may succeed. The default model retry strategy retries it, like
+ * {@link ModelThrottledError}.
+ */
+export class ModelNetworkError extends ModelError {
+  /**
+   * Creates a new ModelNetworkError.
+   *
+   * @param message - Error message describing the network failure
+   * @param options - Optional error options including cause for error chaining
+   */
+  constructor(message: string, options?: ErrorOptions) {
+    super(message, options)
+    this.name = 'ModelNetworkError'
+  }
+}
+
+/**
+ * Lower-cased `TypeError` messages that `fetch` implementations use when the connection fails.
+ */
+const FETCH_NETWORK_ERROR_MESSAGES = new Set([
+  'failed to fetch', // Chromium, before a response
+  'network error', // Chromium, while reading the response body
+  'fetch failed', // Node.js (undici)
+  'networkerror when attempting to fetch resource', // Firefox
+  'load failed', // Safari
+  'network request failed', // React Native
+  'the internet connection appears to be offline', // Safari, offline
+])
+
+/**
+ * Whether `error` is a `fetch` network failure rather than an HTTP error response.
+ *
+ * @param error - The error a request or response read rejected with
+ * @returns True for the network-failure `TypeError` of any supported runtime
+ *
+ * @internal
+ */
+export function isFetchNetworkError(error: unknown): boolean {
+  if (!(error instanceof TypeError)) return false
+  return FETCH_NETWORK_ERROR_MESSAGES.has(error.message.toLowerCase().replace(/\.$/, ''))
 }
 
 /**

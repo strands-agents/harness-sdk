@@ -1,5 +1,8 @@
 """Amazon SageMaker model provider."""
 
+import asyncio
+import codecs
+import dataclasses
 import json
 import logging
 import os
@@ -9,20 +12,25 @@ from typing import Any, Literal, TypedDict, TypeVar
 
 import boto3
 from botocore.config import Config as BotocoreConfig
+from botocore.exceptions import ClientError
 from mypy_boto3_sagemaker_runtime import SageMakerRuntimeClient
 from pydantic import BaseModel
 from typing_extensions import Unpack, override
 
 from ..types.content import ContentBlock, Messages
+from ..types.exceptions import ModelThrottledException
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolResult, ToolSpec
-from ._validation import validate_config_keys, warn_on_tool_choice_not_supported
-from .model import BaseModelConfig
+from ._validation import validate_config_keys, warn_on_cache_config_not_supported, warn_on_tool_choice_not_supported
+from .model import BaseModelConfig, CacheConfig
 from .openai import OpenAIModel
 
 T = TypeVar("T", bound=BaseModel)
 
 logger = logging.getLogger(__name__)
+
+# ``None`` is a valid decoded event, so it cannot mark the end of the stream.
+_END_OF_STREAM: Any = object()
 
 
 @dataclass
@@ -40,6 +48,20 @@ class UsageMetadata:
     completion_tokens: int
     prompt_tokens: int
     prompt_tokens_details: int | None = 0
+
+    @classmethod
+    def from_usage(cls, usage: dict[str, Any]) -> "UsageMetadata":
+        """Build usage metadata from an OpenAI-compatible usage object.
+
+        Args:
+            usage: The usage object as the endpoint sent it.
+
+        Returns:
+            Usage metadata carrying the fields this class declares.
+        """
+        # The wire schema is the endpoint's, not ours, so keys we do not declare are dropped.
+        names = {field.name for field in dataclasses.fields(cls)}
+        return cls(**{key: value for key, value in usage.items() if key in names})
 
 
 @dataclass
@@ -89,6 +111,21 @@ class ToolCall:
         self.function = FunctionCall(**kwargs.get("function", {"name": "", "arguments": ""}))
 
 
+def _is_container_throttling(error: ClientError) -> bool:
+    """Return whether a SageMaker runtime error wraps an HTTP 429 from the model container.
+
+    SageMaker reports container errors as ``ModelError`` (HTTP 424) with the container's status in
+    ``OriginalStatusCode``.
+
+    Args:
+        error: The SageMaker runtime client error.
+
+    Returns:
+        True if the container responded with HTTP 429.
+    """
+    return error.response.get("OriginalStatusCode") == 429
+
+
 def _strip_sse_framing(line: str) -> str | None:
     """Return the JSON payload of one SSE line, or None if the line carries no event.
 
@@ -129,10 +166,15 @@ def _parse_event_stream(body: Iterable[Any]) -> Iterator[dict[str, Any]]:
 
     Yields:
         One decoded JSON object per event.
+
+    Raises:
+        UnicodeDecodeError: If the stream is not valid UTF-8. A character cut off at the end of the
+            stream is reported once the stream ends, after the events before it are yielded.
     """
     buffer = ""
+    decoder = codecs.getincrementaldecoder("utf-8")()
     for part in body:
-        buffer += part["PayloadPart"]["Bytes"].decode("utf-8")
+        buffer += decoder.decode(part["PayloadPart"]["Bytes"])
         logger.debug("buffer=<%s> | accumulated payload part", buffer)
         while "\n" in buffer:
             line, rest = buffer.split("\n", 1)
@@ -162,6 +204,8 @@ def _parse_event_stream(body: Iterable[Any]) -> Iterator[dict[str, Any]]:
             continue
         buffer = ""
         yield parsed
+    # Raises UnicodeDecodeError if the stream ended mid-character.
+    decoder.decode(b"", final=True)
     if _strip_sse_framing(buffer) is not None:
         logger.warning("buffer=<%s> | stream ended with an undecoded partial event", buffer)
 
@@ -181,7 +225,9 @@ class SageMakerAIModel(OpenAIModel):
             top_p: Nucleus sampling parameter (optional)
             top_k: Top-k sampling parameter (optional)
             stop: List of stop sequences to use for the model (optional)
-            tool_results_as_user_messages: Convert tool result to user messages (optional)
+            tool_results_as_user_messages: Send tool results as user messages, for endpoints that reject the
+                tool role (optional). Each result becomes its own user message, so parallel tool calls produce
+                consecutive user messages.
             additional_args: Additional request parameters, as supported by https://bit.ly/djl-lmi-request-schema
         """
 
@@ -200,6 +246,7 @@ class SageMakerAIModel(OpenAIModel):
         Attributes:
             endpoint_name: The name of the SageMaker endpoint to invoke
             inference_component_name: The name of the inference component to use
+            cache_config: Prompt caching settings. SageMaker honors no cache fields, so any set field is ignored.
 
             additional_args: Other request parameters, as supported by https://bit.ly/sagemaker-invoke-endpoint-params
         """
@@ -209,6 +256,7 @@ class SageMakerAIModel(OpenAIModel):
         inference_component_name: str | None
         target_model: str | None | None
         target_variant: str | None | None
+        cache_config: CacheConfig | None
         additional_args: dict[str, Any] | None
 
     def __init__(
@@ -332,14 +380,24 @@ class SageMakerAIModel(OpenAIModel):
             payload["tool_choice"] = "auto"
 
         for message in payload["messages"]:  # type: ignore
-            # Assistant message must have either content or tool_calls, but not both
-            if message.get("role", "") == "assistant" and message.get("tool_calls", []) != []:
+            # An assistant turn may carry text beside its tool calls -- the model's
+            # reasoning about why it is calling the tool -- and OpenAI-compatible
+            # endpoints accept both fields together. Drop `content` only when there
+            # is nothing in it to send, which is the case this guarded: an assistant
+            # message with no content would otherwise go out as `"content": null`
+            # next to `tool_calls`.
+            if (
+                message.get("role", "") == "assistant"
+                and message.get("tool_calls", []) != []
+                and not message.get("content")
+            ):
                 message.pop("content", None)
             if message.get("role") == "tool" and self.payload_config.get("tool_results_as_user_messages", False):
                 # Convert tool message to user message
-                tool_call_id = message.get("tool_call_id", "ABCDEF")
+                tool_call_id = message.pop("tool_call_id", "ABCDEF")
                 content = message.get("content", "")
-                message = {"role": "user", "content": f"Tool call ID '{tool_call_id}' returned: {content}"}
+                message["role"] = "user"
+                message["content"] = f"Tool call ID '{tool_call_id}' returned: {content}"
             # Cannot have both reasoning_text and text - if "text", content becomes an array of content["text"]
             for c in message.get("content", []):
                 if "text" in c:
@@ -373,7 +431,27 @@ class SageMakerAIModel(OpenAIModel):
         if additional_args:
             request.update(additional_args)
 
+        # SageMaker applies no CacheConfig fields; warn that any set field is ignored.
+        warn_on_cache_config_not_supported(
+            self.endpoint_config.get("cache_config"), "SageMaker", supported=set(), stacklevel=3
+        )
         return request
+
+    def _invoke_endpoint(self, request: dict[str, Any]) -> dict[str, Any]:
+        """Invoke the endpoint and decode its response body.
+
+        The SageMaker runtime client is synchronous, so callers run this on a worker
+        thread to keep the event loop free.
+
+        Args:
+            request: Formatted request to send to the endpoint.
+
+        Returns:
+            The decoded JSON response body.
+        """
+        response = self.client.invoke_endpoint(**request)
+        body: dict[str, Any] = json.loads(response["Body"].read().decode("utf-8"))
+        return body
 
     @override
     async def stream(
@@ -397,6 +475,9 @@ class SageMakerAIModel(OpenAIModel):
 
         Yields:
             Formatted message chunks from the model.
+
+        Raises:
+            ModelThrottledException: If the model container responds with HTTP 429.
         """
         warn_on_tool_choice_not_supported(tool_choice)
 
@@ -408,7 +489,9 @@ class SageMakerAIModel(OpenAIModel):
 
         try:
             if self.payload_config.get("stream", True):
-                response = self.client.invoke_endpoint_with_response_stream(**request)
+                # The SageMaker runtime client is synchronous, so the invocation and each
+                # read of the response body run off the event loop.
+                response = await asyncio.to_thread(self.client.invoke_endpoint_with_response_stream, **request)
 
                 # Message start
                 yield self.format_chunk({"chunk_type": "message_start"})
@@ -420,11 +503,13 @@ class SageMakerAIModel(OpenAIModel):
                 text_content_started = False
                 reasoning_content_started = False
 
-                for content in _parse_event_stream(response["Body"]):
+                # Pulling one event at a time keeps the read on a worker thread.
+                events = _parse_event_stream(response["Body"])
+                while (content := await asyncio.to_thread(next, events, _END_OF_STREAM)) is not _END_OF_STREAM:
                     choices = content.get("choices")
                     if not choices:
                         if usage := content.get("usage"):
-                            yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata(**usage)})
+                            yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata.from_usage(usage)})
                         continue
                     if finish_reason:
                         continue
@@ -470,7 +555,7 @@ class SageMakerAIModel(OpenAIModel):
 
                     usage = content.get("usage") or choice.get("usage")
                     if usage:
-                        yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata(**usage)})
+                        yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata.from_usage(usage)})
 
                     if choice["finish_reason"] is not None:
                         finish_reason = choice["finish_reason"]
@@ -502,13 +587,16 @@ class SageMakerAIModel(OpenAIModel):
                     yield self.format_chunk({"chunk_type": "content_start", "data_type": "text"})
                     yield self.format_chunk({"chunk_type": "content_stop", "data_type": "text"})
 
+                # Some endpoints finish a tool call with "stop" or no finish reason at all.
+                if tool_calls and finish_reason in ("", "stop"):
+                    finish_reason = "tool_calls"
+
                 # Message close
                 yield self.format_chunk({"chunk_type": "message_stop", "data": finish_reason})
 
             else:
                 # Not all SageMaker AI models support streaming!
-                response = self.client.invoke_endpoint(**request)  # type: ignore[assignment]
-                final_response_json = json.loads(response["Body"].read().decode("utf-8"))  # type: ignore[attr-defined]
+                final_response_json = await asyncio.to_thread(self._invoke_endpoint, request)
                 logger.info("response=<%s>", json.dumps(final_response_json, indent=2))
 
                 # Obtain the key elements from the response
@@ -555,15 +643,15 @@ class SageMakerAIModel(OpenAIModel):
                             {"chunk_type": "content_delta", "data_type": "tool", "data": ToolCall(**tool_call)}
                         )
                         yield self.format_chunk({"chunk_type": "content_stop", "data_type": "tool"})
-                    message_stop_reason = "tool_calls"
+                    # Keep "length" and "content_filter" so a cut-off tool call doesn't run
+                    if message_stop_reason in (None, "stop"):
+                        message_stop_reason = "tool_calls"
 
                 # Message close
                 yield self.format_chunk({"chunk_type": "message_stop", "data": message_stop_reason})
                 # Handle usage metadata
-                if final_response_json.get("usage"):
-                    yield self.format_chunk(
-                        {"chunk_type": "metadata", "data": UsageMetadata(**final_response_json.get("usage"))}
-                    )
+                if usage := final_response_json.get("usage"):
+                    yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata.from_usage(usage)})
         except (
             self.client.exceptions.InternalFailure,
             self.client.exceptions.ServiceUnavailable,
@@ -572,6 +660,8 @@ class SageMakerAIModel(OpenAIModel):
             self.client.exceptions.InternalDependencyException,
             self.client.exceptions.ModelNotReadyException,
         ) as e:
+            if _is_container_throttling(e):
+                raise ModelThrottledException(str(e)) from e
             logger.error("SageMaker error: %s", str(e))
             raise e
 
@@ -660,6 +750,9 @@ class SageMakerAIModel(OpenAIModel):
 
         Yields:
             Model events with the last being the structured output.
+
+        Raises:
+            ModelThrottledException: If the model container responds with HTTP 429.
         """
         # Format the request for structured output
         request = self.format_request(prompt, system_prompt=system_prompt)
@@ -674,8 +767,7 @@ class SageMakerAIModel(OpenAIModel):
 
         try:
             # Use non-streaming mode for structured output
-            response = self.client.invoke_endpoint(**request)
-            final_response_json = json.loads(response["Body"].read().decode("utf-8"))
+            final_response_json = await asyncio.to_thread(self._invoke_endpoint, request)
 
             # Extract the structured content
             message = final_response_json["choices"][0]["message"]
@@ -699,5 +791,7 @@ class SageMakerAIModel(OpenAIModel):
             self.client.exceptions.InternalDependencyException,
             self.client.exceptions.ModelNotReadyException,
         ) as e:
+            if _is_container_throttling(e):
+                raise ModelThrottledException(str(e)) from e
             logger.error("SageMaker structured output error: %s", str(e))
             raise ValueError(f"SageMaker structured output error: {str(e)}") from e
