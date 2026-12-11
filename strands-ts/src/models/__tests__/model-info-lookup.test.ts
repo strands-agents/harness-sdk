@@ -245,9 +245,10 @@ describe('model info families', () => {
     vi.doMock('../model-info.json', () => ({
       default: {
         defaults: { limits: { contextWindow: 200_000 } },
+        // Listed narrow first, so the result shows the lookup orders them.
         families: {
-          'gpt-*': { limits: { contextWindow: 2, maxOutputTokens: 3 } },
           'gpt-7.1*': { limits: { contextWindow: 1 } },
+          'gpt-*': { limits: { contextWindow: 2, maxOutputTokens: 3 } },
         },
         models: {},
       },
