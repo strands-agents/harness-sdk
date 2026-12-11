@@ -40,6 +40,9 @@ if 'cacheReadInputTokens' in result.metrics.accumulated_usage:
     print(f"Cache read tokens: {result.metrics.accumulated_usage['cacheReadInputTokens']}")
 if 'cacheWriteInputTokens' in result.metrics.accumulated_usage:
     print(f"Cache write tokens: {result.metrics.accumulated_usage['cacheWriteInputTokens']}")
+# Cache write tokens per TTL, e.g. {"5m": 1024, "1h": 2048} (Bedrock only)
+if 'cacheWriteInputTokensByTtl' in result.metrics.accumulated_usage:
+    print(f"Cache write tokens by TTL: {result.metrics.accumulated_usage['cacheWriteInputTokensByTtl']}")
 ```
 
 The `metrics` attribute of `AgentResult` (an instance of [`EventLoopMetrics`](@api/python/strands.telemetry.metrics)) holds the performance data for the agent's execution, while other attributes like `stop_reason`, `message`, and `state` provide context about the agent's response. This document explains the metrics available in the agent's response and how to interpret them.
