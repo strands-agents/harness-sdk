@@ -204,7 +204,6 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
       logger.warn(`messages=<${replaced}>, error=<${normalizeError(error).message}> | summarization failed`, error)
       return false
     }
-    recordSummaryUsage(context.invocationContext, result)
     const summary = providerSummary(result)
     if (summary === undefined) return this._placeTextSummary(context, model, covered, summaryText(result))
 
@@ -320,7 +319,6 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     replay: boolean
   ): Promise<string> {
     const result = await this._summarizeObserved(model, request, context, replay)
-    recordSummaryUsage(context.invocationContext, result)
     const text = summaryText(result)
     if (!text) {
       logger.warn(`model=<${model.constructor.name}> | summary held no text | leaving the content unsummarized`)
@@ -328,7 +326,7 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
     return text
   }
 
-  /** `model.summarize(request)`, reported to the auxiliary model call events. */
+  /** `model.summarize(request)`, its usage added to the request and reported to the auxiliary model call events. */
   private _summarizeObserved(
     model: Model,
     request: Message[],
@@ -342,7 +340,9 @@ export class SummarizeStrategy extends BaseOffloadStrategy {
       { invocationContext, model, messages: request, systemPrompt, cancelSignal },
       async (call) => {
         const result = await model.summarize(request, options)
-        call.finish(undefined, result.usage)
+        recordSummaryUsage(invocationContext, result)
+        // `summarize` returns an empty result when cancelled, which is no finished call.
+        if (!context.agent.cancelSignal.aborted) call.finish(undefined, result.usage)
         return result
       }
     )

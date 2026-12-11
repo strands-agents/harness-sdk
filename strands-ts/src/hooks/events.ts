@@ -18,8 +18,9 @@ import type { InvocationContext } from '../agent/invocation-context.js'
  * (e.g. `cancel`, `retry`, `selectedTool`, `resume`, and mutable `toolUse` / `result`).
  *
  * All current events extend {@link HookableEvent} (which itself extends {@link StreamEvent}),
- * making them both streamable and subscribable via hook callbacks. {@link StreamEvent} exists
- * as the base class for potential future events that should be stream-only without hookability.
+ * making them subscribable via hook callbacks and, except for the hooks-only auxiliary model call
+ * events, streamable. {@link StreamEvent} exists as the base class for potential future events
+ * that should be stream-only without hookability.
  *
  * ## Event categories
  *
@@ -70,7 +71,8 @@ import type { InvocationContext } from '../agent/invocation-context.js'
  *
  * The only events without `invocationState` are the ones that fire **outside**
  * any invocation scope: {@link InitializedEvent} and `MultiAgentInitializedEvent`,
- * both of which fire at construction.
+ * both of which fire at construction, and the auxiliary model call events, which
+ * correlate to their request through `invocationContext` instead.
  *
  * New events should follow the same rule: carry `invocationState` unless the
  * event fires before any invocation exists.
@@ -586,6 +588,7 @@ export type AuxiliaryModelCallSource =
  * Event triggered before the SDK calls a model outside the agent loop on the agent's behalf, such as a summary.
  * Observation-only: `messages` is a copy, so changing it doesn't change the call. Fired on the hooks of the
  * agent the call is made for, for calls made for a request; `invocationContext` is that request.
+ * Hooks-only: not yielded by `agent.stream()`. A callback that throws fails the call it observes.
  */
 export class BeforeAuxiliaryModelCallEvent extends HookableEvent {
   readonly type = 'beforeAuxiliaryModelCallEvent' as const
@@ -634,6 +637,7 @@ export class BeforeAuxiliaryModelCallEvent extends HookableEvent {
 /**
  * Event triggered after a model call outside the agent loop ends, however it ends.
  * Observation-only. Pairs with {@link BeforeAuxiliaryModelCallEvent}.
+ * Hooks-only: not yielded by `agent.stream()`. A callback that throws fails the call it observes.
  * Uses reverse callback ordering for proper cleanup semantics.
  */
 export class AfterAuxiliaryModelCallEvent extends HookableEvent {

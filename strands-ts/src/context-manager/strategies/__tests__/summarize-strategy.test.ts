@@ -1339,6 +1339,23 @@ describe('client-side summaries use Model.summarize', () => {
     }
   )
 
+  it('a summary cancelled by the agent is reported as cancelled', async () => {
+    const messages = serverSideMessages()
+    const { agent, controller, summarize } = mockAgent(messages)
+    summarize.mockImplementation(async () => {
+      controller.abort()
+      return { content: [] }
+    })
+    const host = new Agent({ printer: false })
+    const events: AfterAuxiliaryModelCallEvent[] = []
+    host.addHook(AfterAuxiliaryModelCallEvent, (event) => void events.push(event))
+    const invocationContext = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'summarization', host)!
+
+    await perMessage().apply({ messages, agent, utilization: 0.9, invocationContext })
+
+    expect(events.map((event) => [event.cancelled, event.error])).toEqual([[true, undefined]])
+  })
+
   it('a per-message summary adds its usage to the request', async () => {
     const messages = serverSideMessages()
     const { agent } = mockAgent(messages)

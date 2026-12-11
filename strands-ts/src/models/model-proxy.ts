@@ -279,8 +279,10 @@ export class AuxiliaryCall {
   /** Marks the call finished, with the model's response if it returns one and its usage if reported. */
   finish(stopData: ModelStopData | undefined, usage: Usage | undefined): void {
     this._finished = true
-    this._stopData = stopData
-    this._usage = usage
+    if (this._host === undefined) return
+    // Hooks get copies, so one mutating them can't change the reply the caller gets.
+    this._stopData = stopData && { ...stopData, message: stopData.message.clone() }
+    this._usage = usage && { ...usage }
   }
 
   /** Records what the call threw; a cancellation leaves it cancelled rather than failed. */

@@ -846,5 +846,21 @@ describe('ModelProxy', () => {
       const after = events.at(-1) as AfterAuxiliaryModelCallEvent
       expect([after.cancelled, after.error]).toEqual([true, undefined])
     })
+
+    it('hands After hooks a copy of the reply', async () => {
+      const { host } = hostRecordingAuxiliaryEvents()
+      host.addHook(AfterAuxiliaryModelCallEvent, (event) => {
+        event.stopData!.message.content.push(new TextBlock('x'))
+        event.usage!.inputTokens = 99
+      })
+      const usage = { inputTokens: 3, outputTokens: 4, totalTokens: 7 }
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' }, { usage })
+      const context = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'summarization', host)
+
+      const { result } = await drain(new ModelProxy(model).streamAggregated([userMessage('go')], undefined, context))
+
+      expect(result.message.content).toEqual([new TextBlock('done')])
+      expect(result.metadata?.usage).toEqual(usage)
+    })
   })
 })

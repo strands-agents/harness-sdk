@@ -1,6 +1,10 @@
 import { describe, expect, it } from 'vitest'
 
+import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
+import { Agent } from '../../agent/agent.js'
+import { createAuxiliaryInvocationContext, InvocationContextImpl } from '../../agent/invocation-context.js'
+import { AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent } from '../../hooks/events.js'
 import { BedrockModel } from '../../models/bedrock.js'
 import { Model } from '../../models/model.js'
 import { STRUCTURED_OUTPUT_TOOL_NAME } from '../../tools/structured-output-tool.js'
@@ -376,6 +380,30 @@ describe('LLMDecisionModel', () => {
       await expect(decision.ask('x', { color: { question: 'c?', choices: ['red', 'green'] } })).rejects.toThrow(
         /invalid answer set/
       )
+    })
+
+    it('reports an auxiliary decision and lets a failing hook fail it as itself', async () => {
+      const host = new Agent({ model: new MockMessageModel(), printer: false })
+      const events: Array<BeforeAuxiliaryModelCallEvent | AfterAuxiliaryModelCallEvent> = []
+      const failure = new Error('hook failed')
+      host.addHook(BeforeAuxiliaryModelCallEvent, (event) => void events.push(event))
+      host.addHook(AfterAuxiliaryModelCallEvent, (event) => {
+        events.push(event)
+        throw failure
+      })
+      const model = toolUseModel({ q: 'true' })
+      const decision = new LLMDecisionModel({ model })
+      const invocationContext = createAuxiliaryInvocationContext(new InvocationContextImpl(), 'routing', host)!
+
+      await expect(
+        decision.ask('x', { q: { question: 'ok?', choices: 'boolean' } }, { invocationContext })
+      ).rejects.toBe(failure)
+
+      expect(events.map((event) => [event.constructor, event.source, event.model])).toEqual([
+        [BeforeAuxiliaryModelCallEvent, 'routing', model],
+        [AfterAuxiliaryModelCallEvent, 'routing', model],
+      ])
+      expect((events[1] as AfterAuxiliaryModelCallEvent).usage).toEqual(DEFAULT_USAGE)
     })
   })
 
