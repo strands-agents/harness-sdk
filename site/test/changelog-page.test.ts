@@ -217,6 +217,15 @@ describe('changelog stream page', () => {
     expect(doc.querySelector('.sidebar-content a[href="/changelog/harness/rust/"]')).not.toBeNull()
   })
 
+  it('reads the same whatever language the reader has picked', () => {
+    // The stream's language is in the URL, but this isn't a docs page written for one
+    // language: no "<Lang> version" note, and no page language to mismatch.
+    const doc = builtPage('changelog/harness/typescript/')
+
+    expect(doc.querySelector('.route-language-support')).toBeNull()
+    expect(doc.querySelector('language-toggle')?.hasAttribute('data-page-language')).toBe(false)
+  })
+
   it('gives Box no filter row', () => {
     const { doc, shown } = openPage('changelog/box/')
 

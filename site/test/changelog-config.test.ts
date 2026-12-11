@@ -8,6 +8,7 @@ import {
   languageForReleaseAnchor,
   packageRegistryLabel,
 } from '../src/config/changelog'
+import { sdkLanguageFromPath } from '../src/config/languages'
 import { changelogReleaseStreamPath } from '../src/util/changelog-nav'
 
 describe('changelog pages', () => {
@@ -20,6 +21,12 @@ describe('changelog pages', () => {
     const paths = changelogStreams().map(({ sdk, language }) => changelogStreamPath(sdk, language))
     expect(paths).toContain('/changelog/sdk/typescript/')
     expect(new Set(paths).size).toBe(paths.length)
+  })
+
+  it('gives changelog pages no page language, unlike language-specific docs pages', () => {
+    expect(sdkLanguageFromPath('/changelog/harness/typescript/')).toBeUndefined()
+    expect(sdkLanguageFromPath('/pr-cms-7011/changelog/sdk/python/')).toBeUndefined()
+    expect(sdkLanguageFromPath('/docs/user-guide/quickstart/python/')).toBe('python')
   })
 
   it('reads the stream page a release page belongs to', () => {
