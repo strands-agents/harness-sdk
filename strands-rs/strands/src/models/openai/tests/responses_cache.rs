@@ -270,7 +270,7 @@ fn follows_model_info_for_model_id_and_prompt_caching_override() {
         ("gpt-5.6", None, true),
         ("gpt-6.1-terra", None, true),
         ("openai.gpt-6.1-sol", None, true),
-        // Inherited from gpt-6.1-terra; measured on Bedrock.
+        // Inherited from gpt-6.1-terra; Bedrock Mantle served cache reads at its breakpoints (2026-12-11).
         ("openai.gpt-6.1-terra", None, true),
         ("gpt-5.5", None, false),
         ("gpt-7-nova", None, false),

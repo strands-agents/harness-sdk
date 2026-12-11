@@ -49,6 +49,20 @@ class _FixedMemory:
         return [MemoryEntry(content=MEMORY)]
 
 
+def _read_developer_prompt_as_instructions(wire_request):
+    """Read the GPT-6 developer-message system prompt as ``instructions``, so this runs against any SDK version.
+
+    The message must hold only the prompt, with no breakpoint, and the request must not also send ``instructions``.
+    """
+    if wire_request["input"][0].get("role") != "developer":
+        return
+    assert "instructions" not in wire_request
+    developer = wire_request["input"].pop(0)
+    prompt = developer["content"][0]["text"]
+    assert developer == {"role": "developer", "content": [{"type": "input_text", "text": prompt}]}
+    wire_request["instructions"] = prompt
+
+
 def _durable_history(messages):
     """The conversation without injected blocks, which the model reads only for their own turn."""
     return [
@@ -113,10 +127,7 @@ async def test_openai_injections_preserve_durable_cache_boundaries(monkeypatch, 
         # extension fields work with clients that do not expose named kwargs yet.
         wire_request = deepcopy(request)
         wire_request.update(wire_request.pop("extra_body", {}) or {})
-        # An SDK that knows the GPT-6 family sends the system prompt as a leading developer message, not
-        # ``instructions``; read both as ``instructions`` so this runs against the published and the local SDK.
-        if wire_request["input"][0].get("role") == "developer":
-            wire_request["instructions"] = wire_request["input"].pop(0)["content"][0]["text"]
+        _read_developer_prompt_as_instructions(wire_request)
         requests.append(wire_request)
         histories_at_request.append(deepcopy(agent.messages))
         return responses[len(requests) - 1]
@@ -258,10 +269,7 @@ async def test_openai_session_cache_key_follows_caching(monkeypatch, tmp_path, c
     async def respond(**request):
         wire_request = deepcopy(request)
         wire_request.update(wire_request.pop("extra_body", {}) or {})
-        # An SDK that knows the GPT-6 family sends the system prompt as a leading developer message, not
-        # ``instructions``; read both as ``instructions`` so this runs against the published and the local SDK.
-        if wire_request["input"][0].get("role") == "developer":
-            wire_request["instructions"] = wire_request["input"].pop(0)["content"][0]["text"]
+        _read_developer_prompt_as_instructions(wire_request)
         requests.append(wire_request)
         return _response("resp_1", SimpleNamespace(type="response.output_text.delta", delta="Done."))
 

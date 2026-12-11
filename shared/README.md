@@ -71,10 +71,10 @@ in its `modelInfo` getter, as `AnthropicModel` does: it keeps only the image, PD
 sends, dropping the Office types (`doc`, `docx`, `xls`, `xlsx`) that Bedrock Converse takes and the Anthropic API does
 not. A provider that reaches the model through a gateway (`OpenAIModel`, `VercelModel` or `LiteLLMModel` serving Claude)
 does not narrow, because what the gateway takes is not documented, so it can report types the backend rejects. Tool
-results can take fewer types than user messages. Each SDK's `ModelProxy` sends a text such as `[image omitted: this
-model can't read image/gif]` in place of each media block, in a message of any role or a tool result, whose type the
-resolved `modelInfo` leaves out. Through a gateway that means a type the gateway would convert, such as a JSON document
-`AnthropicModel` sends as text, gets the placeholder too.
+results can take fewer types than user messages. Each SDK's `ModelProxy` sends a text such as
+`[image omitted: this model can't read image/gif]` in place of each media block, in a message of any role or a tool
+result, whose type the resolved `modelInfo` leaves out. Through a gateway that means a type the gateway would convert,
+such as a JSON document `AnthropicModel` sends as text, gets the placeholder too.
 
 - `defaults`: what the SDK assumes when a model's entry does not say, today `limits.contextWindow`. Defaults are the
   SDK's policy, not a fact about any model, so they live apart from `models`.
@@ -82,9 +82,9 @@ resolved `modelInfo` leaves out. Through a gateway that means a type the gateway
   regex), such as `gpt-6*`. A pattern applies when it matches the whole of any id the lookup below tries. A broad
   pattern holds only values that are safe if wrong and were verified across the family; narrower patterns and
   `models` entries refine them. To block an inherited value an entry states its own, such as
-  `"promptCaching": "unsupported"` for a model that can't be tested. `gpt-6*` was measured on api.openai.com across
-  every GPT-6 id in 2026-12: a 1,050,000-token window, cache hits with the system prompt as a developer message, and
-  `low` effort accepted everywhere.
+  `"promptCaching": "unsupported"` for a model that can't be tested. `gpt-6*` was measured on api.openai.com in
+  2026-12 on every GPT-6 id except the gated `gpt-6-cyber`: a 1,050,000-token window, cache hits with the system prompt
+  as a developer message, and `low` effort accepted.
 - `models`: one entry per model, keyed by the shortest id that names it (`claude-opus-5-5`, `gpt-5.4`,
   `amazon.nova-pro-v1:0`). A lookup tries the id as given, then without a trailing Bedrock version suffix (`-v1:0`),
   then without a trailing date (`-20260401`, `@20251001`, `-2026-03-05`), then with leading `provider/` segments removed
@@ -95,7 +95,8 @@ resolved `modelInfo` leaves out. Through a gateway that means a type the gateway
   `capabilities` as in `ModelInfo`. Every family and entry that matches is merged field by field, the more specific
   winning; a list such as `acceptedMimeTypes` is replaced, not joined. The order, broadest first: families by their
   number of literal (non-`*`) characters, then entries from the last id tried to the first, so `openai.gpt-6.1-sol`
-  wins over `gpt-6.1-sol`, which wins over `gpt-6*`. A model nothing matches is unknown: the SDK uses its defaults for
+  wins over `gpt-6.1-sol`, which wins over `gpt-6*`. Families with as many literal characters keep their order in the
+  file. A model nothing matches is unknown: the SDK uses its defaults for
   it, so a new id needs an entry or a family.
 - `capabilities.defaultEffort`: the effort the vendor's own agent harness runs the model at by default (Claude Code,
   Codex, Gemini CLI), in the vendor's level names; the vendor's documented API default when it has no harness or the
@@ -104,4 +105,6 @@ resolved `modelInfo` leaves out. Through a gateway that means a type the gateway
   and `xhigh` for Opus 4.7), Codex's bundled `codex-rs/models-manager/models.json` (`default_reasoning_level`), and
   Gemini CLI's `packages/core/src/config/defaultModelConfigs.ts` (`thinkingLevel: HIGH` for the Gemini 3.x models it
   lists). It is for the harness, which reads its own copy of this file to resolve `effort="auto"` (#4683); the SDKs skip
-  it. Values are the harness effort levels: `minimal`, `low`, `medium`, `high`, `xhigh`, `max`.
+  it. Values are the harness effort levels: `minimal`, `low`, `medium`, `high`, `xhigh`, `max`. A family may instead set
+  a conservative level every member is known to accept: `gpt-6*` sets `low`, which every measured GPT-6 model accepts,
+  and the entries for the models Codex runs at `medium` (`gpt-6-sol`, `gpt-6-luna`) override it.

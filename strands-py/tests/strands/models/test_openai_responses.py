@@ -2654,7 +2654,7 @@ def test_format_request_logs_skipped_blocks_once_per_request_with_message_cache_
         ("gpt-5.6", None, True),
         ("gpt-6.1-terra", None, True),
         ("openai.gpt-6.1-sol", None, True),
-        # Inherited from gpt-6.1-terra; measured on Bedrock.
+        # Inherited from gpt-6.1-terra; Bedrock Mantle served cache reads at its breakpoints (2026-12-11).
         ("openai.gpt-6.1-terra", None, True),
         # Listed without cache points, or not listed at all: no id-based inference.
         ("gpt-5.5", None, False),
