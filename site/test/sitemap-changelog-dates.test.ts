@@ -29,9 +29,7 @@ describe('readChangelogFrontmatterDates', () => {
     const dir = fixture({
       'sdk/python-v1.0.0.md': '---\nsdk: sdk\ndate: 2026-05-21\n---\n',
     })
-    expect(readChangelogFrontmatterDates(dir)).toEqual([
-      ['sdk/python-v1.0.0.md', new Date('2026-05-21').toISOString()],
-    ])
+    expect(readChangelogFrontmatterDates(dir)).toEqual([['sdk/python-v1.0.0.md', new Date('2026-05-21').toISOString()]])
   })
 
   it('reads unquoted YAML Date values', () => {
