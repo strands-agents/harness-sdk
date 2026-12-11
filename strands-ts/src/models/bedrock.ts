@@ -453,9 +453,7 @@ export interface BedrockModelConfig extends BaseModelConfig {
   /**
    * Key-value metadata to attach to the request for cost tracking and attribution.
    *
-   * Appears in model invocation logs (when invocation logging is enabled) for per-request finops. Max 16 entries;
-   * keys/values max 256 chars and limited to letters, digits, spaces, and `:_@$#=/+,-.` (e.g. `team (eng)` or
-   * `cost%` are rejected by Bedrock).
+   * Appears in model invocation logs when invocation logging is enabled.
    *
    * @see https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
    */

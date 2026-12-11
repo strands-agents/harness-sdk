@@ -467,9 +467,7 @@ class BedrockModel(Model):
             include_tool_result_status: Flag to include status field in tool results.
                 True includes status, False removes status, "auto" determines based on model_id. Defaults to "auto".
             request_metadata: Key-value metadata to attach to the request for cost tracking and attribution.
-                Appears in model invocation logs (when invocation logging is enabled) for per-request finops.
-                Max 16 entries; keys/values max 256 chars and limited to letters, digits, spaces, and
-                ":_@$#=/+,-." (e.g. "team (eng)" or "cost%" are rejected by Bedrock).
+                Appears in model invocation logs when invocation logging is enabled.
                 See https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
             service_tier: Service tier for the request, controlling the trade-off between latency and cost.
                 Valid values: "default" (standard), "priority" (faster, premium), "flex" (cheaper, slower).
