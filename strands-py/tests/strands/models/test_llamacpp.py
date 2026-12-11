@@ -620,6 +620,41 @@ async def test_stream_basic(
         assert "usage" in metadata_chunks[0]["metadata"]
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("reasoning_key", ["reasoning_content", "reasoning"])
+async def test_stream_reasoning_content(reasoning_key) -> None:
+    """Reasoning deltas are streamed as their own content block before the answer text."""
+    model = LlamaCppModel()
+
+    mock_response_lines = [
+        f'data: {{"choices": [{{"delta": {{"{reasoning_key}": "Let me"}}}}]}}',
+        f'data: {{"choices": [{{"delta": {{"{reasoning_key}": " think"}}}}]}}',
+        'data: {"choices": [{"delta": {"content": "Hello"}, "finish_reason": "stop"}]}',
+        "data: [DONE]",
+    ]
+
+    transport = httpx.MockTransport(lambda request: httpx.Response(200, text="\n".join(mock_response_lines)))
+    async with httpx.AsyncClient(base_url=model.base_url, transport=transport) as model.client:
+        chunks = [chunk async for chunk in model.stream([{"role": "user", "content": [{"text": "Hi"}]}])]
+
+    block_events = [
+        next(iter(chunk)) if "contentBlockDelta" not in chunk else chunk["contentBlockDelta"]["delta"]
+        for chunk in chunks
+        if {"contentBlockStart", "contentBlockDelta", "contentBlockStop"} & chunk.keys()
+    ]
+    assert block_events == [
+        "contentBlockStart",
+        "contentBlockStop",
+        "contentBlockStart",
+        {"reasoningContent": {"text": "Let me"}},
+        {"reasoningContent": {"text": " think"}},
+        "contentBlockStop",
+        "contentBlockStart",
+        {"text": "Hello"},
+        "contentBlockStop",
+    ]
+
+
 @pytest.mark.parametrize(
     ("arguments", "finish_reason", "expected_stop_reason"),
     [

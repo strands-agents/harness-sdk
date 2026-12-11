@@ -126,9 +126,22 @@ describe('AnthropicModel', () => {
         expect(Anthropic).toHaveBeenCalled()
       })
 
-      it('throws error when no API key is available', () => {
+      it('defers credential resolution to the SDK when none is set', () => {
         vi.stubEnv('ANTHROPIC_API_KEY', '')
-        expect(() => new AnthropicModel()).toThrow('Anthropic API key is required')
+        vi.stubEnv('ANTHROPIC_AUTH_TOKEN', '')
+        expect(() => new AnthropicModel()).not.toThrow()
+      })
+
+      it('accepts ANTHROPIC_AUTH_TOKEN without ANTHROPIC_API_KEY', () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', '')
+        vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'tok-env')
+        expect(() => new AnthropicModel()).not.toThrow()
+      })
+
+      it('accepts clientConfig.authToken without ANTHROPIC_API_KEY', () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', '')
+        new AnthropicModel({ clientConfig: { authToken: 'tok-config' } })
+        expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining({ authToken: 'tok-config' }))
       })
     }
 
@@ -511,6 +524,7 @@ describe('AnthropicModel', () => {
       ['refusal', 'refusal'],
       ['max_tokens', 'maxTokens'],
       ['stop_sequence', 'stopSequence'],
+      ['model_context_window_exceeded', 'modelContextWindowExceeded'],
     ])('maps anthropic stop reason "%s" to "%s"', async (anthropicReason, expectedReason) => {
       const mockClient = createMockClient(async function* () {
         yield { type: 'message_start', message: { role: 'assistant', usage: { input_tokens: 1 } } }
@@ -689,6 +703,9 @@ describe('AnthropicModel', () => {
       'input is too long',
       'input length exceeds context window',
       'input and output tokens exceed your context limit',
+      // Media-limit wording (#6402)
+      'Too much media: 0 document pages + 101 images > 100',
+      'too many images and documents: 601 + 0 > 600',
     ])('maps overflow phrase %p to ContextWindowOverflowError', async (phrase) => {
       const mockClient = createMockClient(async function* () {
         yield { type: 'ping' }
@@ -722,6 +739,29 @@ describe('AnthropicModel', () => {
 
       await expect(collectIterator(provider.stream(messages))).rejects.toThrow(ModelThrottledError)
       await expect(collectIterator(provider.stream(messages))).rejects.toThrow('Rate limit exceeded')
+    })
+
+    it.each([
+      { name: 'an HTTP 529', error: new Anthropic.InternalServerError(529, undefined, 'Overloaded', new Headers()) },
+      {
+        name: 'a mid-stream overloaded_error event',
+        error: new Anthropic.APIError(
+          undefined,
+          { type: 'error', error: { type: 'overloaded_error', message: 'Overloaded' } },
+          undefined,
+          new Headers(),
+          'overloaded_error'
+        ),
+      },
+    ])('maps $name to ModelThrottledError', async ({ error }) => {
+      const mockClient = createMockClient(async function* () {
+        yield { type: 'ping' }
+        throw error
+      })
+      const provider = new AnthropicModel({ client: mockClient })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+      await expect(collectIterator(provider.stream(messages))).rejects.toThrow(ModelThrottledError)
     })
 
     it.each(['throttlingException', 'serviceUnavailableException'])(

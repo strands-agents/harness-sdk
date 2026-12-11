@@ -3,6 +3,7 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import {
+  inSitemap,
   laterDate,
   loadChangelogDates,
   newestDateForSources,
@@ -137,5 +138,21 @@ describe('laterDate', () => {
     expect(laterDate('2026-07-01T10:00:00-07:00', '2026-06-01')).toBe('2026-07-01T10:00:00-07:00')
     expect(laterDate(undefined, '2026-06-01')).toBe('2026-06-01')
     expect(laterDate(undefined, undefined)).toBeUndefined()
+  })
+})
+
+describe('inSitemap', () => {
+  it('leaves out the changelog pages that only forward, and keeps the pages under them', () => {
+    expect(inSitemap('/changelog/sdk/', '')).toBe(false)
+    expect(inSitemap('/changelog/harness/', '')).toBe(false)
+    expect(inSitemap('/changelog/sdk/python/', '')).toBe(true)
+    expect(inSitemap('/changelog/sdk/python-v1.69.0/', '')).toBe(true)
+    expect(inSitemap('/changelog/box/', '')).toBe(true)
+    expect(inSitemap('/preview/changelog/sdk/', '/preview')).toBe(false)
+  })
+
+  it('leaves out excluded route prefixes', () => {
+    expect(inSitemap('/blog/tags/agents/', '')).toBe(false)
+    expect(inSitemap('/blog/', '')).toBe(true)
   })
 })

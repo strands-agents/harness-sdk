@@ -158,6 +158,19 @@ impl CancelHandle {
             .unwrap_or_else(PoisonError::into_inner) = Some(background_cancel);
     }
 
+    /// Whether the agent this handle belongs to is running an invocation (`isInvoking`); always
+    /// `false` for a handle that is not an agent's own. A direct tool call does not count.
+    ///
+    /// Clone [`Agent::cancel_handle`](crate::Agent::cancel_handle) to read it from another task
+    /// while the agent runs.
+    #[must_use]
+    pub fn is_invoking(&self) -> bool {
+        self.shared
+            .active
+            .as_ref()
+            .is_some_and(|active| active.load(Ordering::SeqCst))
+    }
+
     /// Marks whether an invocation runs, for an agent's own handle.
     pub(crate) fn set_active(&self, value: bool) {
         if let Some(active) = &self.shared.active {

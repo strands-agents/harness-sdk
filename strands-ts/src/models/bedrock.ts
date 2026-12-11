@@ -159,7 +159,15 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
   'prompt is too long',
   "This model's maximum context length is",
   'Input Tokens Exceeded',
+  'Too much media',
+  'too many images and documents',
+  'image inputs but this model supports at most',
 ]
+
+/**
+ * Bedrock reports an output content-filter block mid-stream as a validationException carrying this substring.
+ */
+const BEDROCK_CONTENT_FILTER_STREAM_ERROR_MESSAGE = 'Output blocked by content filtering policy'
 
 /**
  * AWS SDK error names that indicate Bedrock throttling.
@@ -458,10 +466,15 @@ export interface BedrockModelConfig extends BaseModelConfig {
    *
    * When `true`, every tool is sent with `strict: true` and a copy of its `inputSchema` with
    * `additionalProperties: false` added to each object type, so a free-form `{ type: 'object' }`
-   * parameter becomes one the model can only fill with `{}`. Bedrock rejects schemas that use
-   * features outside its strict subset (recursive or external `$ref`, `minimum`/`maximum`/
-   * `multipleOf`, `minLength`/`maxLength`, `additionalProperties` other than `false`) with a 400
-   * at request time, and compiles each new schema on first use, which can take minutes.
+   * parameter becomes one the model can only fill with `{}`. Numeric, length and array size bounds
+   * (`minimum`/`maximum`, `exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `minLength`/
+   * `maxLength`, `maxItems`, `minItems` above 1) are moved into the field's description in that
+   * copy. A tool with a zod schema still enforces them when it validates its input. A tool defined
+   * with a JSON schema, including an MCP tool, gets no input validation from the SDK, so for it the
+   * bounds become a hint to the model. Bedrock rejects other features outside its strict subset
+   * (tuples via `prefixItems`, recursive or external `$ref`, `additionalProperties` other than
+   * `false`) with a 400 at request time, and compiles each new schema on first use, which can take
+   * minutes.
    * Incompatible with citations for Anthropic models. Turns deferred tool loading off, so `Offload.defer` and the
    * `deferredToolLoading` preset send every full spec: strict mode needs each tool's full input schema. A `modelInfo`
    * override of `deferredToolLoading` still wins.
@@ -1073,29 +1086,45 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           let redactionEmitted = false
           let sawGuardrailTrace = false
           const toolUseState: StreamedToolUseState = { open: false, completed: false }
-          for await (const chunk of response.stream) {
-            const result = this._mapStreamedBedrockEventToSDKEvent(chunk, toolUseState, lastStopReason)
-            lastStopReason = result.stopReason
-            // The guardrail trace arrives with the metadata event and is authoritative for
-            // BLOCKED vs ANONYMIZED (masking) — Bedrock reports guardrail_intervened for both
-            // but only BLOCKED content warrants SDK redaction. Wait for the metadata chunk to
-            // decide, and fall back to the stop reason only when no trace was carried.
-            if (!redactionEmitted && this._config.guardrailConfig && 'metadata' in chunk) {
-              const guardrailData = chunk.metadata?.trace?.guardrail
-              if (guardrailData !== undefined) {
-                sawGuardrailTrace = true
-                if (this._hasBlockedGuardrailPolicy(guardrailData)) {
+          let textBlockOpen = false
+          try {
+            for await (const chunk of response.stream) {
+              const result = this._mapStreamedBedrockEventToSDKEvent(chunk, toolUseState, lastStopReason)
+              lastStopReason = result.stopReason
+              // The guardrail trace arrives with the metadata event and is authoritative for
+              // BLOCKED vs ANONYMIZED (masking) — Bedrock reports guardrail_intervened for both
+              // but only BLOCKED content warrants SDK redaction. Wait for the metadata chunk to
+              // decide, and fall back to the stop reason only when no trace was carried.
+              if (!redactionEmitted && this._config.guardrailConfig && 'metadata' in chunk) {
+                const guardrailData = chunk.metadata?.trace?.guardrail
+                if (guardrailData !== undefined) {
+                  sawGuardrailTrace = true
+                  if (this._hasBlockedGuardrailPolicy(guardrailData)) {
+                    redactionEmitted = true
+                    yield* this._generateRedactionEvents(guardrailData)
+                  }
+                } else if (lastStopReason === 'guardrail_intervened') {
                   redactionEmitted = true
-                  yield* this._generateRedactionEvents(guardrailData)
+                  yield* this._generateRedactionEvents({})
                 }
-              } else if (lastStopReason === 'guardrail_intervened') {
-                redactionEmitted = true
-                yield* this._generateRedactionEvents({})
+              }
+              textBlockOpen = isTextBlockOpen(chunk, textBlockOpen)
+              for (const event of result.events) {
+                yield event
               }
             }
-            for (const event of result.events) {
-              yield event
+          } catch (error) {
+            if (!isContentFilterStreamError(error)) {
+              throw error
             }
+            // Bedrock reports an output content-filter block as a stream error, not a messageStop.
+            // Keep streamed text; drop an unfinished tool use or reasoning block.
+            logger.info(`text_block_open=<${textBlockOpen}> | output blocked by content filter, ending stream`)
+            if (textBlockOpen) {
+              yield { type: 'modelContentBlockStopEvent' }
+            }
+            lastStopReason = 'content_filtered'
+            yield { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' }
           }
 
           // Safety net: guardrail_intervened but no metadata event ever arrived.
@@ -3039,6 +3068,40 @@ function isBedrockThrottlingError(error: unknown): boolean {
     $metadata?.httpStatusCode === 429 ||
     $retryable?.throttling === true
   )
+}
+
+/**
+ * Whether a ConverseStream error is Bedrock's content filter blocking the model's output.
+ *
+ * @param error - Error thrown while reading the stream
+ * @returns True for a validationException carrying the content-filter message
+ */
+function isContentFilterStreamError(error: unknown): boolean {
+  if (!error || typeof error !== 'object') return false
+  const { name, message } = error as { name?: unknown; message?: unknown }
+  return (
+    typeof name === 'string' &&
+    name.toLowerCase() === 'validationexception' &&
+    typeof message === 'string' &&
+    message.includes(BEDROCK_CONTENT_FILTER_STREAM_ERROR_MESSAGE)
+  )
+}
+
+/**
+ * Whether a text block is still open after this ConverseStream chunk.
+ * Citations arrive as deltas inside a text block. Tool use and reasoning blocks never count as open text.
+ *
+ * @param chunk - Bedrock stream chunk
+ * @param wasOpen - Whether a text block was open before this chunk
+ * @returns Whether a text block is open after this chunk
+ */
+function isTextBlockOpen(chunk: ConverseStreamOutput, wasOpen: boolean): boolean {
+  if (chunk.contentBlockDelta) {
+    const delta = chunk.contentBlockDelta.delta ?? {}
+    return 'text' in delta || 'citation' in delta
+  }
+  if (chunk.contentBlockStart || chunk.contentBlockStop) return false
+  return wasOpen
 }
 
 /**

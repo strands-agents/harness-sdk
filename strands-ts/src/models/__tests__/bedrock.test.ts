@@ -34,6 +34,15 @@ import { logger } from '../../logging/logger.js'
 import { z } from 'zod'
 import { clearStructuredOutputSupport, toNativeOutputSchema } from '../native-output.js'
 import { zodSchemaToJsonSchema } from '../../tools/zod-utils.js'
+import { createRetrievalTool } from '../../context-manager/retrieval-tool.js'
+import { Archive } from '../../context-manager/archive.js'
+import {
+  pinContextTool,
+  summarizeContextTool,
+  truncateContextTool,
+} from '../../context-manager/modes/agentic/agentic-context.js'
+import { ContextOffloader } from '../../vended-plugins/context-offloader/plugin.js'
+import { InMemoryStorage } from '../../storage/in-memory-storage.js'
 
 /**
  * Helper function to mock BedrockRuntimeClient implementation with customizable config.
@@ -1141,7 +1150,7 @@ describe('BedrockModel', () => {
     })
 
     // Covers the strict_tools cases in strands-py test_bedrock.py, plus the TS-only
-    // unsupported-keyword warning.
+    // unsupported-keyword warning and bound moving.
     describe('strictTools', () => {
       const toolSpec = (inputSchema: object) => ({
         name: 'calc',
@@ -1207,18 +1216,79 @@ describe('BedrockModel', () => {
         )
       })
 
-      it('warns with the tool name and keywords when a schema uses bounds', () => {
+      it('moves bounds into the description without warning, and leaves them when strictTools is off', () => {
+        const inputSchema = {
+          type: 'object',
+          properties: { n: { type: 'integer', minimum: 1, maximum: Number.MAX_SAFE_INTEGER } },
+        }
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+
+        collectIterator(
+          new BedrockModel({ strictTools: true }).stream(messages, { toolSpecs: [toolSpec(inputSchema)] })
+        )
+        expect(lastTools()[0]!.toolSpec!.inputSchema!.json).toEqual({
+          type: 'object',
+          properties: { n: { type: 'integer', description: '{minimum: 1}' } },
+          additionalProperties: false,
+        })
+        expect(warnOnce).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('strict mode rejects'))
+
+        collectIterator(new BedrockModel().stream(messages, { toolSpecs: [toolSpec(inputSchema)] }))
+        expect(lastTools()[0]!.toolSpec!.inputSchema!.json).toEqual(inputSchema)
+      })
+
+      it('warns with the tool name and keyword when a schema keeps an open additionalProperties', () => {
         const provider = new BedrockModel({ strictTools: true })
         const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
         collectIterator(
           provider.stream(messages, {
-            toolSpecs: [toolSpec({ type: 'object', properties: { n: { type: 'integer', minimum: 0, maximum: 9 } } })],
+            toolSpecs: [
+              toolSpec({
+                type: 'object',
+                properties: { m: { type: 'object', additionalProperties: { type: 'string' } } },
+              }),
+            ],
           })
         )
 
         expect(warnOnce).toHaveBeenCalledWith(
           expect.anything(),
-          expect.stringContaining('tool=<calc>, keywords=<maximum,minimum> | tool schema uses keywords')
+          expect.stringContaining('tool=<calc>, keywords=<additionalProperties> | tool schema uses keywords')
+        )
+      })
+
+      // Guards https://github.com/strands-agents/harness-sdk/issues/6102: zod's .int() emits bounds on every field.
+      it("sends the SDK's own zod integer tools without bounds or a warning", () => {
+        const tools = [
+          createRetrievalTool(new Archive(new InMemoryStorage(), 'session', 'agent')),
+          summarizeContextTool,
+          truncateContextTool,
+          pinContextTool,
+          ...new ContextOffloader({}).getTools(),
+        ]
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+        collectIterator(
+          new BedrockModel({ strictTools: true }).stream(messages, { toolSpecs: tools.map((tool) => tool.toolSpec) })
+        )
+
+        const sent = JSON.stringify(lastTools().map((entry) => entry.toolSpec!.inputSchema!.json))
+        expect(lastTools()).toHaveLength(5)
+        expect(sent).not.toMatch(
+          /"(minimum|maximum|exclusiveMinimum|exclusiveMaximum|multipleOf|minLength|maxLength)":/
+        )
+        expect(warnOnce).not.toHaveBeenCalledWith(expect.anything(), expect.stringContaining('strict mode rejects'))
+      })
+
+      it('warns about prefixItems for a zod tuple tool', () => {
+        const messages = [new Message({ role: 'user', content: [new TextBlock('Hello')] })]
+        const inputSchema = zodSchemaToJsonSchema(z.object({ range: z.tuple([z.number(), z.number()]) }))
+        collectIterator(
+          new BedrockModel({ strictTools: true }).stream(messages, { toolSpecs: [toolSpec(inputSchema)] })
+        )
+
+        expect(warnOnce).toHaveBeenCalledWith(
+          expect.anything(),
+          expect.stringContaining('tool=<calc>, keywords=<prefixItems> | tool schema uses keywords')
         )
       })
 
@@ -1880,6 +1950,31 @@ describe('BedrockModel', () => {
           expected: ContextWindowOverflowError,
         },
         {
+          name: 'ContextWindowOverflowError for Claude media limit (#6402)',
+          error: new ValidationException({
+            message: 'The model returned the following errors: Too much media: 0 document pages + 101 images > 100',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
+          name: 'ContextWindowOverflowError for Claude images and documents limit (#6402)',
+          error: new ValidationException({
+            message: 'The model returned the following errors: too many images and documents: 601 + 0 > 600',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
+          name: 'ContextWindowOverflowError for OpenAI image input limit (#6402)',
+          error: new ValidationException({
+            message:
+              'The model returned the following errors: Request contains 101 image inputs but this model supports at most 100.',
+            $metadata: {},
+          }),
+          expected: ContextWindowOverflowError,
+        },
+        {
           name: 'ValidationException for invalid input',
           error: new ValidationException({ message: 'ValidationException', $metadata: {} }),
           expected: ValidationException,
@@ -2032,6 +2127,156 @@ describe('BedrockModel', () => {
         const events = await collectIterator(provider.stream(messages))
 
         expect(events.at(-1)).toEqual({ type: 'modelMessageStopEvent', stopReason: 'maxTokens' })
+      })
+    })
+
+    describe('when Bedrock blocks output with its content filter mid-stream', () => {
+      const contentFilterMessage =
+        'The model returned the following errors: Mantle streaming error for requestId ' +
+        '00000000-0000-0000-0000-000000000000: Output blocked by content filtering policy'
+      const contentFilterError = (): Error => new ValidationException({ message: contentFilterMessage, $metadata: {} })
+      const messages = [new Message({ role: 'user', content: [new TextBlock('Hi')] })]
+
+      it('ends the stream with contentFiltered', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'partial' } } }
+          throw contentFilterError()
+        })
+
+        const events = await collectIterator(new BedrockModel().stream(messages))
+
+        expect(events).toEqual([
+          { type: 'modelMessageStartEvent', role: 'assistant' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'partial' } },
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' },
+        ])
+      })
+
+      it('ends the stream with contentFiltered when the error arrives as a stream event', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'partial' } } }
+          yield { validationException: contentFilterError() }
+        })
+
+        const events = await collectIterator(new BedrockModel().stream(messages))
+
+        expect(events).toEqual([
+          { type: 'modelMessageStartEvent', role: 'assistant' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'partial' } },
+          { type: 'modelContentBlockStopEvent' },
+          { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' },
+        ])
+      })
+
+      it('keeps the partial text', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'first ' } } }
+          yield { contentBlockDelta: { delta: { text: 'second' } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [new TextBlock('first second')],
+        })
+      })
+
+      it('drops an unfinished tool use block', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'Let me check.' } } }
+          yield { contentBlockStop: {} }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 't1', name: 'lookup' } } } }
+          yield { contentBlockDelta: { delta: { toolUse: { input: '{"query": "par' } } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [new TextBlock('Let me check.')],
+        })
+      })
+
+      it('keeps cited text', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'cited ' } } }
+          yield {
+            contentBlockDelta: {
+              delta: { citation: { location: { documentChar: { documentIndex: 0, start: 0, end: 5 } }, title: 'Doc' } },
+            },
+          }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [
+            new CitationsBlock({
+              citations: [
+                {
+                  location: { type: 'documentChar', documentIndex: 0, start: 0, end: 5 },
+                  sourceContent: [],
+                  source: '',
+                  title: 'Doc',
+                },
+              ],
+              content: [{ text: 'cited ' }],
+            }),
+          ],
+        })
+      })
+
+      it('drops a tool use block that was only started', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { text: 'Let me check.' } } }
+          yield { contentBlockStop: {} }
+          yield { contentBlockStart: { start: { toolUse: { toolUseId: 't1', name: 'lookup' } } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [new TextBlock('Let me check.')],
+        })
+      })
+
+      it('drops an unfinished reasoning block', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { reasoningContent: { text: 'thinking...' } } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [],
+        })
+      })
+
+      it('rethrows any other validationException', async () => {
+        const error = new ValidationException({ message: 'Malformed input request', $metadata: {} })
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          throw error
+        })
+
+        await expect(collectIterator(new BedrockModel().stream(messages))).rejects.toBe(error)
       })
     })
 

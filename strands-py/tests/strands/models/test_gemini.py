@@ -33,11 +33,6 @@ def model(gemini_client, model_id):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def tool_spec():
     return {
         "description": "description",
@@ -1652,7 +1647,6 @@ async def test_stream_request_with_gemini_tools(gemini_client, messages, model_i
     exp_request = {
         "config": {
             "tools": [
-                {"function_declarations": []},
                 {"google_search": {}},
             ]
         },
@@ -1660,6 +1654,43 @@ async def test_stream_request_with_gemini_tools(gemini_client, messages, model_i
         "model": model_id,
     }
     gemini_client.aio.models.generate_content_stream.assert_called_with(**exp_request)
+
+
+@pytest.mark.parametrize(
+    "gemini_tool",
+    [
+        genai.types.Tool(google_search=genai.types.GoogleSearch()),
+        genai.types.Tool(code_execution=genai.types.ToolCodeExecution()),
+    ],
+)
+@pytest.mark.parametrize("tool_specs", [None, []])
+def test_format_request_tools_gemini_tools_only_has_no_empty_function_declarations(model_id, gemini_tool, tool_specs):
+    model = GeminiModel(model_id=model_id, gemini_tools=[gemini_tool])
+
+    tools = model._format_request_tools(tool_specs)
+
+    assert tools == [gemini_tool]
+
+
+def test_format_request_tools_function_tools_only(model, tool_spec):
+    tools = model._format_request_tools([tool_spec])
+
+    assert tools == [
+        genai.types.Tool(
+            function_declarations=[
+                genai.types.FunctionDeclaration(
+                    description=tool_spec["description"],
+                    name=tool_spec["name"],
+                    parameters_json_schema=tool_spec["inputSchema"]["json"],
+                )
+            ]
+        )
+    ]
+
+
+def test_format_request_tools_no_tools(model):
+    assert model._format_request_tools(None) is None
+    assert model._format_request_tools([]) is None
 
 
 @pytest.mark.asyncio

@@ -71,7 +71,7 @@ async fn returns_numbered_lines() {
     let path = file(&dir, "f.txt", b"alpha\nbeta\n");
     assert_eq!(
         read_ok(&reader(), json!({"path": path})).await,
-        "     1\talpha\n     2\tbeta\n     3\t"
+        "     1\talpha\n     2\tbeta"
     );
 }
 
@@ -92,7 +92,28 @@ async fn offset_past_the_end_returns_a_message() {
     let path = file(&dir, "f.txt", b"one\ntwo\n");
     assert_eq!(
         read_ok(&reader(), json!({"path": path, "offset": 100})).await,
-        "[File has 3 lines; offset 100 is past the end.]"
+        "[File has 2 lines; offset 100 is past the end.]"
+    );
+}
+
+#[tokio::test]
+async fn limit_reaching_the_last_line_has_no_notice() {
+    // guards against a trailing newline counting as a line left to read (#6097)
+    let dir = tempfile::tempdir().unwrap();
+    let path = file(&dir, "f.txt", b"alpha\nbeta\n");
+    assert_eq!(
+        read_ok(&reader(), json!({"path": path, "limit": 2})).await,
+        "     1\talpha\n     2\tbeta"
+    );
+}
+
+#[tokio::test]
+async fn empty_file_reports_empty() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = file(&dir, "f.txt", b"");
+    assert_eq!(
+        read_ok(&reader(), json!({"path": path})).await,
+        format!("[File {path} is empty.]")
     );
 }
 
@@ -201,7 +222,7 @@ async fn text_representable_formats_stay_on_the_numbered_path() {
     let path = file(&dir, "data.csv", b"a,b\n1,2\n");
     assert_eq!(
         read_ok(&reader(), json!({"path": path})).await,
-        "     1\ta,b\n     2\t1,2\n     3\t"
+        "     1\ta,b\n     2\t1,2"
     );
 }
 
@@ -257,7 +278,7 @@ async fn leaves_text_reads_untouched() {
     let path = file(&dir, "f.txt", b"alpha\nbeta\n");
     assert_eq!(
         read_ok(&reader_text_only(), json!({"path": path})).await,
-        "     1\talpha\n     2\tbeta\n     3\t"
+        "     1\talpha\n     2\tbeta"
     );
 }
 
@@ -372,10 +393,7 @@ async fn max_media_bytes_is_configurable() {
 async fn keeps_a_leading_byte_order_mark() {
     let dir = tempfile::tempdir().unwrap();
     let path = file(&dir, "bom.txt", &concat(&[&[0xef, 0xbb, 0xbf], b"hello\n"]));
-    assert_eq!(
-        read_ok(&reader(), json!({"path": path})).await,
-        "     1\t\u{FEFF}hello\n     2\t"
-    );
+    assert_eq!(read_ok(&reader(), json!({"path": path})).await, "     1\t\u{FEFF}hello");
 }
 
 #[tokio::test]
@@ -434,10 +452,7 @@ async fn accepts_integer_valued_float_offset_and_limit() {
 async fn uses_the_agent_sandbox_when_unbound() {
     let dir = tempfile::tempdir().unwrap();
     let path = file(&dir, "f.txt", b"hello\n");
-    assert_eq!(
-        ok_text(&read(), json!({"path": path}), &agent()).await,
-        "     1\thello\n     2\t"
-    );
+    assert_eq!(ok_text(&read(), json!({"path": path}), &agent()).await, "     1\thello");
 }
 
 #[test]

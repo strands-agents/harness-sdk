@@ -61,7 +61,7 @@ describe('compact docs footer output', () => {
     expect(byLanguage.TypeScript?.querySelector('a')?.getAttribute('href')).toMatch(
       /^\/changelog\/sdk\/typescript-v[^/]+\/$/
     )
-    expect(linkByText(footer, 'Changelog →').getAttribute('href')).toBe('/changelog/?sdk=sdk')
+    expect(linkByText(footer, 'Changelog →').getAttribute('href')).toBe('/changelog/sdk/')
     expectDocumentationIssue(linkByText(footer, 'Open an issue'), 'harness-sdk', 'docs/user-guide/sdk')
   })
 
@@ -76,7 +76,7 @@ describe('compact docs footer output', () => {
     expect(releases[0]?.hasAttribute('data-release-lang')).toBe(false)
     expect(releases[0]?.textContent?.trim()).toEqual(expect.stringMatching(new RegExp(`^${label} v\\S+.+$`)))
     expect(releases[0]?.querySelector('a')?.getAttribute('href')).toMatch(new RegExp(`^/changelog/${slug}/v[^/]+/$`))
-    expect(linkByText(footer, 'Changelog →').getAttribute('href')).toBe(`/changelog/?sdk=${slug}`)
+    expect(linkByText(footer, 'Changelog →').getAttribute('href')).toBe(`/changelog/${slug}/`)
     expectDocumentationIssue(linkByText(footer, 'Open an issue'), slug, `docs/user-guide/${slug}`)
   })
 
