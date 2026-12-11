@@ -13,8 +13,7 @@ import { ICONS } from './icons.ts'
 // page carries the version in its title and the release links beside it, so
 // the meta column and rail are left out. On a stream page (detail=false)
 // sections are capped and the number links out to the detail page.
-// `latest` shows the "Latest" badge in the built HTML, so it doesn't appear
-// (and push the date and links down) only once the page script has run.
+// `latest` renders the "Latest" badge at build time so it doesn't shift the meta column after load.
 interface Props { release: ChangelogRelease; detail?: boolean; latest?: boolean }
 const { release, detail = false, latest = false } = Astro.props
 const d = release.data
@@ -96,7 +95,7 @@ const namespacedBody = detail
   <div class="cl-version-meta">
     <h2 class="cl-version-num" id={`${anchorId}-h`}>
       <a class="cl-version-link" href={detailUrl} aria-label={`View v${d.version} release page`}>v{d.version}</a>
-      <span class="cl-latest" data-cl-latest hidden={!latest}>Latest</span>
+      {latest && <span class="cl-latest" data-cl-latest>Latest</span>}
     </h2>
     <div class="cl-version-date">{formatChangelogDate(d.date)}</div>
     <div class="cl-version-links">
