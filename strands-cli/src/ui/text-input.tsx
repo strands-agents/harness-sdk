@@ -1,5 +1,5 @@
 import { useLayoutEffect, type ReactElement, type RefObject } from 'react'
-import { measureElement, useStdout, type DOMElement } from 'ink'
+import { measureElement, useStdout, type DOMElement } from '#ink'
 import stringWidth from 'string-width'
 
 import { promptViewport, type PromptViewportRow } from '../terminal/composer.js'

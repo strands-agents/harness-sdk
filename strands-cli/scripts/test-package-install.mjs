@@ -4,8 +4,9 @@ import assert from 'node:assert/strict'
 import { execFile } from 'node:child_process'
 import { copyFile, mkdir, mkdtemp, readFile, realpath, rm, writeFile } from 'node:fs/promises'
 import { createServer } from 'node:http'
+import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
-import { join, resolve } from 'node:path'
+import { dirname, join, resolve } from 'node:path'
 import process from 'node:process'
 import { URL, fileURLToPath, pathToFileURL } from 'node:url'
 import { promisify } from 'node:util'
@@ -31,6 +32,7 @@ const { stdout: packOutput } = await run([npm, 'pack', '--silent', '--json'], pa
 const [{ filename }] = JSON.parse(packOutput)
 const tarball = resolve(packageRoot, filename)
 const installRoot = await mkdtemp(join(tmpdir(), 'strands-cli-package-'))
+const globalPrefix = await mkdtemp(join(tmpdir(), 'strands-cli-global-'))
 let requests = 0
 const server = createServer((_request, response) => {
   requests += 1
@@ -41,11 +43,51 @@ const server = createServer((_request, response) => {
 try {
   await run([npm, 'init', '--yes'], installRoot)
   await run([npm, 'install', '--ignore-scripts', '--no-audit', '--no-fund', tarball], installRoot)
+  await run(
+    [
+      npm,
+      'install',
+      '--global',
+      '--prefix',
+      globalPrefix,
+      '--ignore-scripts=false',
+      '--no-audit',
+      '--no-fund',
+      tarball,
+    ],
+    installRoot
+  )
 
-  const bin = join(installRoot, 'node_modules', '@strands-agents', 'cli', 'bin', 'strands.js')
-  const { stdout } = await run([bin, '--help'], installRoot)
-  if (!stdout.includes('Chat with a Strands harness agent')) {
-    throw new Error('installed strands binary did not print its help text')
+  const binaries = [
+    join(installRoot, 'node_modules', '@strands-agents', 'cli', 'bin', 'strands.js'),
+    join(
+      globalPrefix,
+      ...(process.platform === 'win32' ? [] : ['lib']),
+      'node_modules',
+      '@strands-agents',
+      'cli',
+      'bin',
+      'strands.js'
+    ),
+  ]
+  for (const bin of binaries) {
+    const { stdout } = await run([bin, '--help'], installRoot)
+    if (!stdout.includes('Chat with a Strands harness agent')) {
+      throw new Error('installed strands binary did not print its help text')
+    }
+    const root = dirname(dirname(bin))
+    const inkEntry = createRequire(join(root, 'package.json')).resolve('#ink')
+    assert.equal(await realpath(inkEntry), await realpath(join(root, 'dist/ink/build/index.js')))
+    const patch = await readFile(join(packageRoot, 'patches/ink/ink.patch'), 'utf8')
+    for (const file of [
+      'build/text-cache.js',
+      ...Array.from(patch.matchAll(/^\+\+\+ b\/(.+)$/gm), (match) => match[1]),
+    ]) {
+      assert.deepEqual(
+        await readFile(join(root, 'dist/ink', file)),
+        await readFile(join(packageRoot, 'dist/ink', file))
+      )
+    }
   }
 
   const installedRoot = join(installRoot, 'node_modules', '@strands-agents', 'cli')
@@ -105,26 +147,34 @@ try {
     STRANDS_CLI_TEST_FETCH_URL: `http://127.0.0.1:${server.address().port}/probe`,
   }
   const probeFile = join(workspace, 'builtin tool probe.txt')
-  const printed = await run([bin, '-p', 'exercise built-in tools'], workspace, env)
-  assert.ok(printed.stdout.includes('BUILTIN_TOOLS_OK'), printed.stdout + printed.stderr)
-  assert.equal(await readFile(probeFile, 'utf8'), 'after edit\n')
-  await rm(probeFile)
+  for (const bin of binaries) {
+    const printed = await run([bin, '-p', 'exercise built-in tools'], workspace, env)
+    assert.ok(printed.stdout.includes('BUILTIN_TOOLS_OK'), printed.stdout + printed.stderr)
+    assert.equal(await readFile(probeFile, 'utf8'), 'after edit\n')
+    await rm(probeFile)
 
-  const terminal = await run(
-    [join(packageRoot, 'test/fixtures/tui-integration-driver.mjs'), process.execPath, bin],
-    workspace,
-    { ...env, STRANDS_CLI_TEST_SCENARIO: 'builtin-tools', STRANDS_CLI_TEST_EXPORT_PATH: join(workspace, 'unused.zip') }
-  )
-  const result = JSON.parse(terminal.stdout)
-  assert.equal(result.returnCode, 0, terminal.stderr)
-  assert.ok(result.screens.join('\n').includes('BUILTIN_TOOLS_OK'))
-  assert.equal(await readFile(probeFile, 'utf8'), 'after edit\n')
-  assert.equal(requests, 2, 'both installed run modes must fetch through the real sandbox')
+    const terminal = await run(
+      [join(packageRoot, 'test/fixtures/tui-integration-driver.mjs'), process.execPath, bin],
+      workspace,
+      {
+        ...env,
+        STRANDS_CLI_TEST_SCENARIO: 'builtin-tools',
+        STRANDS_CLI_TEST_EXPORT_PATH: join(workspace, 'unused.zip'),
+      }
+    )
+    const result = JSON.parse(terminal.stdout)
+    assert.equal(result.returnCode, 0, terminal.stderr)
+    assert.ok(result.screens.join('\n').includes('BUILTIN_TOOLS_OK'))
+    assert.equal(await readFile(probeFile, 'utf8'), 'after edit\n')
+    await rm(probeFile)
+  }
+  assert.equal(requests, 4, 'local and global installations must fetch through both run modes')
 
-  process.stdout.write(`PASS packed install · ${process.platform} · ${filename}\n`)
+  process.stdout.write(`PASS packed local + global install · ${process.platform} · ${filename}\n`)
 } finally {
   await new Promise((resolve) => server.close(resolve))
   await rm(installRoot, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
+  await rm(globalPrefix, { recursive: true, force: true, maxRetries: 3, retryDelay: 100 })
   if (process.env.STRANDS_CLI_KEEP_TARBALL !== 'true') {
     await rm(tarball, { force: true })
   }

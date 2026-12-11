@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useMemo, useRef, useState, type ReactElement } from 'react'
-import { usePaste, type Key } from 'ink'
+import { usePaste, type Key } from '#ink'
 import { useInput } from '../input.js'
 
 import { emptyEditor, reduceInputSequence, type EditorState } from '../../terminal/composer.js'

@@ -1,5 +1,5 @@
 import { type ReactElement, type ReactNode } from 'react'
-import { type DOMElement } from 'ink'
+import { type DOMElement } from '#ink'
 import { type ChatPanel, type ChatPanelRow, type ChatPanelFilter } from '../chat/controller.js'
 import { Cursor } from '../text-input.js'
 import { Box, Text, useTheme } from '../theme.js'
@@ -265,7 +265,12 @@ export function PanelSection({
       borderDimColor={!focused}
     >
       {header || meta ? (
-        <PanelSectionHeader gap>
+        <PanelSectionHeader
+          gap={
+            height === undefined ||
+            height > PANEL_SECTION_BORDER_ROWS + PANEL_SECTION_HEADER_HEIGHT + PANEL_SECTION_HEADER_GAP
+          }
+        >
           {header}
           {meta ? (
             <Box flexShrink={0} marginLeft={1}>

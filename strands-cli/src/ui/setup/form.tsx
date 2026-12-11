@@ -1,5 +1,5 @@
 import type { ReactElement } from 'react'
-import type { DOMElement } from 'ink'
+import type { DOMElement } from '#ink'
 
 import type { ChatPanel, ChatPanelRow, SettingsCategory } from '../chat/types.js'
 import { SETTINGS_CATEGORIES } from '../../config/settings.js'

@@ -8,7 +8,7 @@ import {
   useSyncExternalStore,
   type ReactElement,
 } from 'react'
-import { renderToString, useApp, usePaste, useStdout, type DOMElement, type Key } from 'ink'
+import { renderToString, useApp, usePaste, useStdout, type DOMElement, type Key } from '#ink'
 import { useTerminalInput } from '../input.js'
 
 import type {
@@ -157,7 +157,7 @@ export function ChatApp({
   const snapshot = useSyncExternalStore(controller.subscribe, controller.getSnapshot)
   const cliVersion = readCliVersion()
   const [footerElements, registerFooterElement] = useElementMap<FooterAction>()
-  const { exit, suspendTerminal } = useApp()
+  const { exit, suspendTerminal, waitUntilRenderFlush } = useApp()
   const { stdout } = useStdout()
   const { columns: width, rows: height } = useTerminalSize()
   const [editor, setEditorState] = useState<EditorState>(emptyEditor)
@@ -286,10 +286,14 @@ export function ChatApp({
   const installableUpdate = developmentCheckout ? undefined : availableUpdate
   const settingsUpdateStatus: SettingsUpdateStatus =
     updateStatus ?? (developmentCheckout ? 'development' : installableUpdate ? 'available' : 'checking')
-  const setEditor = useCallback((next: EditorState): void => {
-    editorRef.current = next
-    setEditorState(next)
-  }, [])
+  const setEditor = useCallback(
+    (next: EditorState): void => {
+      editorRef.current = next
+      setEditorState(next)
+      void waitUntilRenderFlush()
+    },
+    [waitUntilRenderFlush]
+  )
   const setAttachments = useCallback((next: readonly ChatAttachment[]): void => {
     attachmentsRef.current = next
     setAttachmentState(next)

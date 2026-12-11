@@ -1,4 +1,4 @@
-import { Box, Text } from 'ink'
+import { Box, Text } from '#ink'
 import { createElement, useState, type ReactElement } from 'react'
 import { describe, expect, it } from 'vitest'
 
@@ -33,7 +33,7 @@ const heardBy = async (hook: typeof useInput): Promise<string> => {
   const frame = captureFrame(output)
   const instance = render(createElement(Heard, { hook }), { stdin: input, stdout: output })
   await instance.waitUntilRenderFlush()
-  for (const sent of ['a', ...MOUSE_REPORTS, 'b', MOUSE_REPORTS.join(''), 'c']) {
+  for (const sent of ['a', ...MOUSE_REPORTS, 'b\u001b[I\u001b[12;34R', MOUSE_REPORTS.join(''), 'c']) {
     input.write(sent)
     await instance.waitUntilRenderFlush()
   }

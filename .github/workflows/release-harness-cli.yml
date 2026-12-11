@@ -8,7 +8,6 @@ name: "Harness CLI: Release"
 #        approve -> tag + release -> publish -> verify.
 #
 # The CLI and exported projects resolve the harness from npm / PyPI.
-# The tarball carries no vendored library.
 #
 # One-time setup before the first non-dry run:
 #   - GitHub environments `release-gate` and `npm` (already used by other releases).

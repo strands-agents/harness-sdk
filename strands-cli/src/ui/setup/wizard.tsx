@@ -8,7 +8,7 @@ import {
   type Dispatch,
   type SetStateAction,
 } from 'react'
-import { Box, useStdout, type DOMElement } from 'ink'
+import { Box, useStdout, type DOMElement } from '#ink'
 import { useTerminalInput } from '../input.js'
 import { useTerminalSize } from '../terminal-size.js'
 import { DEFAULT_HARNESS_AGENT_CONFIG, supportsWebSearch, type HarnessAgentConfig } from '@strands-agents/harness'

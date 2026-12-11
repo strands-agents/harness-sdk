@@ -1,7 +1,7 @@
 import { type ChatEntry, type ChatTurn } from '../../agent/types.js'
 import { type ChatSnapshot } from './controller.js'
 import { memo, type ReactElement } from 'react'
-import { Box, type DOMElement } from 'ink'
+import { Box, type DOMElement } from '#ink'
 import { Markdown } from '../markdown.js'
 import { MediaView, ToolResultContentView, AttachmentPreview } from '../media.js'
 import {

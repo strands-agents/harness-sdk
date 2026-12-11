@@ -1,5 +1,5 @@
 import { createElement, useState, type ReactElement } from 'react'
-import { Box, Text, useInput } from 'ink'
+import { Box, Text, useInput } from '#ink'
 import stringWidth from 'string-width'
 import { describe, expect, it, vi } from 'vitest'
 

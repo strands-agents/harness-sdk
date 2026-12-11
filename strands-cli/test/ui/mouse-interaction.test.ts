@@ -1,7 +1,7 @@
 import { createElement } from 'react'
 import { homedir } from 'node:os'
 import { join } from 'node:path'
-import { Text } from 'ink'
+import { Text } from '#ink'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { Agent } from '@strands-agents/sdk'
 import { AgentSkills, Skill } from '@strands-agents/sdk/vended-plugins/skills'
