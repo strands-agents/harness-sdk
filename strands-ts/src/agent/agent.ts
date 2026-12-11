@@ -1255,25 +1255,32 @@ export class Agent implements LocalAgent, InvokableAgent {
   /**
    * Counts a running direct tool call, so {@link Agent.cancel} reaches it.
    *
-   * @internal
-   */
-  _enterDirectToolCall(): void {
-    this._directToolCalls++
-  }
-
-  /**
-   * Uncounts a direct tool call, clearing cancel state once nothing else is running.
+   * Declare the result with `using` to uncount the call at scope exit:
+   * `using _directToolCall = agent._enterDirectToolCall()`.
+   *
+   * @returns A handle whose disposal uncounts the call and clears cancel state once nothing else is
+   *   running. Disposal is idempotent, so the count cannot drift.
    *
    * @internal
    */
-  _exitDirectToolCall(): void {
-    this._directToolCalls--
-    if (
-      !this._isInvoking &&
-      this._directToolCalls === 0 &&
-      (this._cancelRequested || this._cancelMessage !== undefined)
-    ) {
-      this.resetCancelState()
+  _enterDirectToolCall(): { [Symbol.dispose](): void } {
+    this._directToolCalls++
+    let released = false
+    return {
+      [Symbol.dispose]: (): void => {
+        if (released) {
+          return
+        }
+        released = true
+        this._directToolCalls--
+        if (
+          !this._isInvoking &&
+          this._directToolCalls === 0 &&
+          (this._cancelRequested || this._cancelMessage !== undefined)
+        ) {
+          this.resetCancelState()
+        }
+      },
     }
   }
 
