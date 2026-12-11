@@ -200,6 +200,29 @@ class TestSageMakerEventStreamParser:
             'buffer=<data: {"value":> | stream ended with an undecoded partial event'
         ]
 
+    @pytest.mark.parametrize("framing", ["sse", "bare"])
+    def test_preserves_utf8_at_every_byte_split(self, framing):
+        """A multi-byte character split at any byte boundary decodes intact."""
+        event = {"value": "café 你好 🙂"}
+        text = json.dumps(event, ensure_ascii=False)
+        payload = (("data: " + text + "\n\n") if framing == "sse" else text).encode("utf-8")
+        for split in range(1, len(payload)):
+            parts = [{"PayloadPart": {"Bytes": chunk}} for chunk in (payload[:split], payload[split:])]
+            assert list(_parse_event_stream(parts)) == [event], split
+
+    def test_preserves_utf8_in_single_byte_parts(self):
+        """Events delivered one byte per part decode intact."""
+        events = [{"value": "café"}, {"value": "你好🙂"}]
+        payload = "".join("data: " + json.dumps(event, ensure_ascii=False) + "\n\n" for event in events).encode("utf-8")
+        parts = [{"PayloadPart": {"Bytes": bytes([byte])}} for byte in payload]
+        assert list(_parse_event_stream(parts)) == events
+
+    @pytest.mark.parametrize("payload", [b'data: {"value": "\xff"}\n\n', b'data: {"value": "\xe4\xbd'])
+    def test_rejects_invalid_or_truncated_utf8(self, payload):
+        """Invalid bytes and a character cut off at the end of the stream raise."""
+        with pytest.raises(UnicodeDecodeError):
+            list(_parse_event_stream([{"PayloadPart": {"Bytes": payload}}]))
+
 
 @pytest.mark.asyncio
 async def test_stream_emits_usage_only_chunk_after_finish(sagemaker_client, model, messages, alist):
@@ -240,6 +263,105 @@ async def test_stream_preserves_choice_local_usage(sagemaker_client, model, mess
 
     metadata = next(item["metadata"]["usage"] for item in response if "metadata" in item)
     assert metadata == {"inputTokens": 1, "outputTokens": 2, "totalTokens": 3}
+
+
+@pytest.mark.parametrize(
+    ("finish_reason", "stop_reason"),
+    [
+        ("stop", "tool_use"),
+        ("", "tool_use"),
+        ("tool_calls", "tool_use"),
+        ("length", "max_tokens"),
+        ("content_filter", "content_filtered"),
+    ],
+)
+@pytest.mark.asyncio
+async def test_stream_reports_tool_use_for_tool_call_with_stop(
+    sagemaker_client, model, messages, alist, finish_reason, stop_reason
+):
+    """A streamed tool call stops with tool_use even when the endpoint reports stop or nothing."""
+    tool_call = {
+        "index": 0,
+        "id": "tool123",
+        "type": "function",
+        "function": {"name": "get_weather", "arguments": '{"location": "Paris"}'},
+    }
+    events = [
+        {"choices": [{"delta": {"tool_calls": [tool_call]}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": finish_reason}]},
+    ]
+    payload = "".join(f"data: {json.dumps(event)}\n\n" for event in events)
+    sagemaker_client.invoke_endpoint_with_response_stream.return_value = {"Body": _payload_parts(payload)}
+
+    response = await alist(model.stream(messages))
+
+    assert response[-1] == {"messageStop": {"stopReason": stop_reason}}
+
+
+@pytest.mark.asyncio
+async def test_stream_usage_only_chunk_tolerates_undeclared_wire_field(sagemaker_client, model, messages, alist):
+    """A trailing usage chunk carrying completion_tokens_details still reports usage."""
+    usage = {
+        "prompt_tokens": 10,
+        "completion_tokens": 20,
+        "total_tokens": 30,
+        "completion_tokens_details": {"reasoning_tokens": 4},
+    }
+    events = [
+        {"choices": [{"delta": {"content": "answer"}, "finish_reason": None}]},
+        {"choices": [{"delta": {}, "finish_reason": "stop"}]},
+        {"choices": [], "usage": usage},
+    ]
+    payload = "".join(f"data: {json.dumps(event)}\n\n" for event in events) + "data: [DONE]\n\n"
+    sagemaker_client.invoke_endpoint_with_response_stream.return_value = {"Body": _payload_parts(payload)}
+
+    response = await alist(model.stream(messages))
+
+    metadata = [event["metadata"]["usage"] for event in response if "metadata" in event]
+    assert metadata == [{"inputTokens": 10, "outputTokens": 20, "totalTokens": 30}]
+    assert response[-1] == {"messageStop": {"stopReason": "end_turn"}}
+
+
+@pytest.mark.asyncio
+async def test_stream_choice_local_usage_tolerates_undeclared_wire_field(sagemaker_client, model, messages, alist):
+    """Usage nested in a choice survives an undeclared field from the endpoint."""
+    usage = {
+        "prompt_tokens": 1,
+        "completion_tokens": 2,
+        "total_tokens": 3,
+        "completion_tokens_details": {"reasoning_tokens": 0},
+    }
+    event = {"choices": [{"delta": {}, "finish_reason": "stop", "usage": usage}]}
+    sagemaker_client.invoke_endpoint_with_response_stream.return_value = {"Body": _payload_parts(json.dumps(event))}
+
+    response = await alist(model.stream(messages))
+
+    metadata = next(item["metadata"]["usage"] for item in response if "metadata" in item)
+    assert metadata == {"inputTokens": 1, "outputTokens": 2, "totalTokens": 3}
+
+
+@pytest.mark.asyncio
+async def test_stream_non_streaming_usage_tolerates_undeclared_wire_field(sagemaker_client, model, messages, alist):
+    """The non-streaming branch reports usage that carries an undeclared field."""
+    model.payload_config["stream"] = False
+    body = unittest.mock.MagicMock()
+    body.read.return_value = json.dumps(
+        {
+            "choices": [{"message": {"content": "answer", "tool_calls": None}, "finish_reason": "stop"}],
+            "usage": {
+                "prompt_tokens": 7,
+                "completion_tokens": 8,
+                "total_tokens": 15,
+                "completion_tokens_details": {"reasoning_tokens": 2},
+            },
+        }
+    ).encode("utf-8")
+    sagemaker_client.invoke_endpoint.return_value = {"Body": body}
+
+    response = await alist(model.stream(messages))
+
+    metadata = next(item["metadata"]["usage"] for item in response if "metadata" in item)
+    assert metadata == {"inputTokens": 7, "outputTokens": 8, "totalTokens": 15}
 
 
 class TestSageMakerAIModel:
@@ -397,6 +519,56 @@ class TestSageMakerAIModel:
     #     payload = json.loads(request["Body"])
     #     assert "tools" in payload
     #     assert payload["tools"] == []
+
+    @pytest.mark.parametrize(
+        ("tool_results_as_user_messages", "expected_message"),
+        [
+            (
+                True,
+                {"role": "user", "content": "Tool call ID 'tool-call-1' returned: 72F"},
+            ),
+            (
+                False,
+                {"role": "tool", "tool_call_id": "tool-call-1", "content": "72F"},
+            ),
+        ],
+    )
+    def test_format_request_tool_results_as_user_messages(
+        self,
+        boto_session,
+        endpoint_config,
+        payload_config,
+        tool_results_as_user_messages,
+        expected_message,
+    ):
+        """Test optionally converting tool results to user messages."""
+        model = SageMakerAIModel(
+            endpoint_config=endpoint_config,
+            payload_config={
+                **payload_config,
+                "tool_results_as_user_messages": tool_results_as_user_messages,
+            },
+            boto_session=boto_session,
+        )
+        messages = [
+            {
+                "role": "user",
+                "content": [
+                    {
+                        "toolResult": {
+                            "toolUseId": "tool-call-1",
+                            "status": "success",
+                            "content": [{"text": "72F"}],
+                        }
+                    }
+                ],
+            }
+        ]
+
+        payload = json.loads(model.format_request(messages)["Body"])
+
+        assert payload["messages"] == [expected_message]
+        assert "tool_results_as_user_messages" not in payload
 
     def test_format_request_with_additional_args(self, boto_session, endpoint_config, messages, payload_config):
         """Test formatting a request's `additional_args` where provided"""
@@ -779,6 +951,48 @@ class TestSageMakerAIModel:
         usage_data = metadata["metadata"]["usage"]
         assert usage_data["totalTokens"] == 30
 
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize(
+        ("finish_reason", "expected"),
+        [
+            ("length", "max_tokens"),
+            ("content_filter", "content_filtered"),
+            ("tool_calls", "tool_use"),
+            ("stop", "tool_use"),
+        ],
+    )
+    async def test_stream_non_streaming_tool_call_stop_reason(
+        self, sagemaker_client, model, messages, finish_reason, expected
+    ):
+        """A tool call cut off by the token limit reports max_tokens, as the streaming path does."""
+        model.payload_config["stream"] = False
+
+        mock_response = {"Body": unittest.mock.MagicMock()}
+        mock_response["Body"].read.return_value = json.dumps(
+            {
+                "choices": [
+                    {
+                        "message": {
+                            "content": None,
+                            "tool_calls": [
+                                {
+                                    "id": "tool123",
+                                    "type": "function",
+                                    "function": {"name": "get_weather", "arguments": '{"location": "Pa'},
+                                }
+                            ],
+                        },
+                        "finish_reason": finish_reason,
+                    }
+                ],
+            }
+        ).encode("utf-8")
+        sagemaker_client.invoke_endpoint.return_value = mock_response
+
+        response = [chunk async for chunk in model.stream(messages)]
+
+        assert [e["messageStop"]["stopReason"] for e in response if "messageStop" in e] == [expected]
+
 
 class TestDataClasses:
     """Test suite for data classes."""
@@ -791,6 +1005,27 @@ class TestDataClasses:
         assert usage.completion_tokens == 30
         assert usage.prompt_tokens == 70
         assert usage.prompt_tokens_details == 5
+
+    def test_usage_metadata_from_usage_ignores_undeclared_fields(self):
+        """from_usage drops wire fields the dataclass does not declare."""
+        usage = UsageMetadata.from_usage(
+            {
+                "total_tokens": 100,
+                "completion_tokens": 30,
+                "prompt_tokens": 70,
+                "completion_tokens_details": {"reasoning_tokens": 12},
+            }
+        )
+
+        assert usage == UsageMetadata(total_tokens=100, completion_tokens=30, prompt_tokens=70)
+
+    def test_usage_metadata_from_usage_keeps_every_declared_field(self):
+        """from_usage forwards a usage object that carries only declared fields unchanged."""
+        usage = UsageMetadata.from_usage(
+            {"total_tokens": 100, "completion_tokens": 30, "prompt_tokens": 70, "prompt_tokens_details": 5}
+        )
+
+        assert usage == UsageMetadata(total_tokens=100, completion_tokens=30, prompt_tokens=70, prompt_tokens_details=5)
 
     def test_function_call(self):
         """Test FunctionCall dataclass."""
@@ -1279,3 +1514,20 @@ async def test_structured_output_container_non_throttling_error_raises_value_err
 
     with pytest.raises(ValueError, match="SageMaker structured output error"):
         await alist(model.structured_output(TestOutputModel, messages))
+
+
+@pytest.mark.asyncio
+async def test_stream_preserves_utf8_payload_boundaries(sagemaker_client, model, messages, alist):
+    event = {"choices": [{"delta": {"content": "你好🙂 café"}, "finish_reason": "stop"}]}
+    payload = ("data: " + json.dumps(event, ensure_ascii=False) + "\n\ndata: [DONE]\n\n").encode("utf-8")
+    sagemaker_client.invoke_endpoint_with_response_stream.return_value = {
+        "Body": [{"PayloadPart": {"Bytes": bytes([byte])}} for byte in payload]
+    }
+    response = await alist(model.stream(messages))
+    text = "".join(
+        chunk["contentBlockDelta"]["delta"]["text"]
+        for chunk in response
+        if "contentBlockDelta" in chunk and "text" in chunk["contentBlockDelta"]["delta"]
+    )
+    assert text == "你好🙂 café"
+    assert response[-1] == {"messageStop": {"stopReason": "end_turn"}}

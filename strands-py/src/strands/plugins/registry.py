@@ -118,14 +118,16 @@ class _PluginRegistry:
                 )
 
     def _register_tools(self, plugin: Plugin) -> None:
-        """Register all discovered tools from the plugin with the agent.
+        """Register the plugin's tools for this agent with the agent's tool registry.
 
         Args:
             plugin: The plugin whose tools should be registered.
         """
-        if plugin.tools:
-            self._agent.tool_registry.process_tools(list(plugin.tools))
-            for tool in plugin.tools:
+        # A plugin may match Plugin structurally without subclassing it, so it need not carry the per-agent hook.
+        tools = plugin._tools_for(self._agent) if isinstance(plugin, Plugin) else list(plugin.tools)
+        if tools:
+            self._agent.tool_registry.process_tools(tools)
+            for tool in tools:
                 logger.debug(
                     "plugin=<%s>, tool=<%s> | registered tool",
                     plugin.name,

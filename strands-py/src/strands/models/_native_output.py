@@ -1,17 +1,22 @@
 """Structured output enforcement for model providers: mechanism order, learned support, and native output schemas.
 
 What a model rejects is learned from its errors and kept for the life of the process, without eviction: support is a
-property of the model, and a stale entry costs at most a weaker mechanism. Records are single set insertions, made
-from the event loop (AnthropicModel) and from a worker thread (BedrockModel); concurrent records can only repeat one.
+property of the model, and a stale entry costs at most a weaker mechanism. A rejected schema is kept for the life of its
+output model. Records are single set insertions, made from the event loop (AnthropicModel) and from a worker thread
+(BedrockModel); concurrent records can only repeat one.
 """
 
+import json
 import logging
 import warnings
+import weakref
 from collections.abc import Set
+from types import NoneType
 from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from ..tools.structured_output.structured_output_utils import _output_json_schema
 from ._model_info import ModelInfo
 
 logger = logging.getLogger(__name__)
@@ -23,8 +28,9 @@ STRUCTURED_OUTPUT_MECHANISMS: tuple[StructuredOutputMechanism, ...] = ("forced",
 # Mechanisms each model was learned to reject, keyed by (provider, model_id), so later requests skip them.
 _UNSUPPORTED_MECHANISMS: dict[tuple[str, str], set[StructuredOutputMechanism]] = {}
 
-# Output models whose schema a model's native output rejected, as (provider, model_id, output_model).
-_REJECTED_NATIVE_SCHEMAS: set[tuple[str, str, type[BaseModel]]] = set()
+# Output models whose schema a model's native output rejected, keyed by (provider, model_id), weakly held so a model
+# built per request is released with its last reference.
+_REJECTED_NATIVE_SCHEMAS: dict[tuple[str, str], weakref.WeakSet[type[BaseModel]]] = {}
 
 # String formats native structured output accepts; others are moved into the field description.
 _SUPPORTED_STRING_FORMATS = frozenset(
@@ -35,6 +41,9 @@ _SUBSCHEMA_MAPS = ("properties", "$defs", "definitions")
 _SUBSCHEMA_LISTS = ("anyOf", "oneOf", "allOf")
 # A schema node needs one of these to be representable; without them it accepts any value, as Any does.
 _SCHEMA_TYPE_KEYS = ("type", "anyOf", "oneOf", "allOf", "$ref")
+
+# Values native structured output accepts in enum and const.
+_LITERAL_VALUE_TYPES = (str, int, float, bool, NoneType)
 
 # Providers report these cases only as a generic 400, so the message text is the only signal. "Documented" entries are
 # published provider error text; "observed" entries were seen in live responses and may change wording.
@@ -65,7 +74,7 @@ def unsupported_mechanisms(
 ) -> Set[StructuredOutputMechanism]:
     """The structured output mechanisms a model was learned to reject for an output model in this process."""
     unsupported = _UNSUPPORTED_MECHANISMS.get((provider, model_id), set())
-    if (provider, model_id, output_model) in _REJECTED_NATIVE_SCHEMAS:
+    if output_model in _REJECTED_NATIVE_SCHEMAS.get((provider, model_id), set()):
         return unsupported | {"native"}
     return unsupported
 
@@ -110,7 +119,7 @@ def structured_output_mechanisms(
     forces_tool = tool_choice is not None and ("any" in tool_choice or "tool" in tool_choice)
     native_known_unsupported = "native" in skipped
     feature = (
-        None if native_known_unsupported else find_unsupported_native_output_feature(output_model.model_json_schema())
+        None if native_known_unsupported else find_unsupported_native_output_feature(_output_json_schema(output_model))
     )
     if feature:
         warnings.warn(
@@ -147,7 +156,7 @@ def handle_rejected_mechanism(
         should surface unchanged.
     """
     if mechanism == "native" and any(signal in message for signal in _NATIVE_OUTPUT_REJECTED_MESSAGES):
-        _REJECTED_NATIVE_SCHEMAS.add((provider, model_id, output_model))
+        _REJECTED_NATIVE_SCHEMAS.setdefault((provider, model_id), weakref.WeakSet()).add(output_model)
         warnings.warn(
             f"Native structured output rejected {output_model.__name__} ({message}); using auto tool choice instead",
             stacklevel=2,
@@ -213,7 +222,8 @@ def to_native_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
         The converted schema.
 
     Raises:
-        ValueError: If a schema node has no ``type``, ``anyOf``, ``oneOf``, ``allOf`` or ``$ref``.
+        ValueError: If a schema node has no ``type``, ``anyOf``, ``oneOf``, ``allOf``, ``$ref``, or primitive ``enum``
+            or ``const``.
     """
     remaining = dict(schema)
     converted: dict[str, Any] = {}
@@ -228,9 +238,11 @@ def to_native_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
         return converted
 
     type_ = remaining.pop("type", None)
+    if _convert_literals(remaining, converted):
+        type_ = None
     _convert_composition(remaining, converted, type_)
 
-    for key in ("enum", "description", "title"):
+    for key in ("description", "title"):
         if (value := remaining.pop(key, None)) is not None:
             converted[key] = value
 
@@ -249,6 +261,16 @@ def to_native_output_schema(schema: dict[str, Any]) -> dict[str, Any]:
     return converted
 
 
+def _convert_literals(remaining: dict[str, Any], converted: dict[str, Any]) -> bool:
+    """Move a primitive enum or const into the converted schema, returning whether either was moved."""
+    enum = remaining.get("enum")
+    if isinstance(enum, list) and enum and all(isinstance(value, _LITERAL_VALUE_TYPES) for value in enum):
+        converted["enum"] = remaining.pop("enum")
+    if "const" in remaining and isinstance(remaining["const"], _LITERAL_VALUE_TYPES):
+        converted["const"] = remaining.pop("const")
+    return "enum" in converted or "const" in converted
+
+
 def _convert_composition(remaining: dict[str, Any], converted: dict[str, Any], type_: Any) -> None:
     any_of = remaining.pop("anyOf", None)
     one_of = remaining.pop("oneOf", None)
@@ -260,10 +282,13 @@ def _convert_composition(remaining: dict[str, Any], converted: dict[str, Any], t
         converted["anyOf"] = [to_native_output_schema(variant) for variant in one_of]
     elif isinstance(all_of, list):
         converted["allOf"] = [to_native_output_schema(variant) for variant in all_of]
-    elif type_ is None:
-        raise ValueError("Schema must have a 'type', 'anyOf', 'oneOf', or 'allOf' field.")
-    else:
+    elif type_ is not None:
         converted["type"] = type_
+    elif "enum" not in converted and "const" not in converted:
+        raise ValueError(
+            "Schema must have a 'type', 'anyOf', 'oneOf', or 'allOf' field, "
+            "or a 'const' or non-empty 'enum' of strings, numbers, booleans, or null."
+        )
 
 
 def _convert_object(remaining: dict[str, Any], converted: dict[str, Any]) -> None:
@@ -293,3 +318,13 @@ def _convert_array(remaining: dict[str, Any], converted: dict[str, Any]) -> None
         converted["minItems"] = min_items
     elif min_items is not None:
         remaining["minItems"] = min_items
+
+
+def with_schema_instructions(system_prompt: str | None, schema: dict[str, Any]) -> str:
+    """Return ``system_prompt`` followed by an instruction to answer with JSON matching ``schema``.
+
+    For providers whose schema parameter only constrains decoding: the model never reads that schema, so its field
+    descriptions reach the model only through the prompt.
+    """
+    instructions = f"Respond with JSON that matches this JSON schema:\n{json.dumps(schema, ensure_ascii=False)}"
+    return f"{system_prompt}\n\n{instructions}" if system_prompt else instructions

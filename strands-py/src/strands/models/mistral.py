@@ -11,6 +11,7 @@ from collections.abc import AsyncGenerator, Iterable
 from typing import Any, TypeVar
 
 from mistralai.client import Mistral
+from mistralai.client.errors import MistralError
 from pydantic import BaseModel
 from typing_extensions import Unpack, override
 
@@ -20,6 +21,7 @@ from ..types.exceptions import ContextWindowOverflowException, ModelThrottledExc
 from ..types.streaming import StopReason, StreamEvent
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse
 from ._defaults import resolve_config_metadata
+from ._model_info import SERVER_SIDE_SUMMARY_OFF, ModelInfo
 from ._openai_cache import _resolve_cache_key
 from ._validation import (
     _has_location_source,
@@ -151,6 +153,15 @@ class MistralModel(Model):
         """
         validate_config_keys(model_config, self.MistralConfig)
         self.config.update(model_config)
+
+    @property
+    @override
+    def model_info(self) -> ModelInfo:
+        """Reports server-side summary as off, which a ``model_info`` override still wins over.
+
+        The Mistral API has no server-side summary, including for Claude models served through it.
+        """
+        return ModelInfo.merge(super().model_info, SERVER_SIDE_SUMMARY_OFF, self.get_config().get("model_info"))
 
     @override
     def get_config(self) -> MistralConfig:
@@ -407,7 +418,9 @@ class MistralModel(Model):
                 reason: StopReason
                 if event["data"] == "tool_calls":
                     reason = "tool_use"
-                elif event["data"] == "length":
+                elif event["data"] in ("length", "model_length"):
+                    # "model_length" means the model's context window ran out mid-generation, so the
+                    # response is truncated just as it is for "length".
                     reason = "max_tokens"
                 else:
                     reason = "end_turn"
@@ -619,7 +632,7 @@ class MistralModel(Model):
         except Exception as e:
             if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(e)) from e
-            if "rate" in str(e).lower() or "429" in str(e):
+            if isinstance(e, MistralError) and e.status_code == 429:
                 raise ModelThrottledException(str(e)) from e
             raise
 
@@ -642,6 +655,7 @@ class MistralModel(Model):
 
         Raises:
             ContextWindowOverflowException: If the input exceeds the model's context window.
+            ModelThrottledException: When the model service is throttling requests.
             ValueError: If the response cannot be parsed into the output model.
         """
         tool_spec: ToolSpec = {
@@ -652,6 +666,7 @@ class MistralModel(Model):
 
         formatted_request = self.format_request(messages=prompt, tool_specs=[tool_spec], system_prompt=system_prompt)
 
+        formatted_request["stream"] = False
         formatted_request["tool_choice"] = "any"
         formatted_request["parallel_tool_calls"] = False
 
@@ -661,6 +676,8 @@ class MistralModel(Model):
         except Exception as e:
             if any(message in str(e).lower() for message in self.OVERFLOW_MESSAGES):
                 raise ContextWindowOverflowException(str(e)) from e
+            if isinstance(e, MistralError) and e.status_code == 429:
+                raise ModelThrottledException(str(e)) from e
             raise
 
         if response.choices and response.choices[0].message.tool_calls:

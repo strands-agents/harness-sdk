@@ -1,5 +1,15 @@
 import { describe, it, expect } from 'vitest'
-import { urlToContentPaths, newestDateUnder } from '../src/plugins/sitemap-lastmod'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import {
+  inSitemap,
+  laterDate,
+  loadChangelogDates,
+  newestDateForSources,
+  newestDateUnder,
+  urlToContentPaths,
+} from '../src/plugins/sitemap-lastmod'
 
 // The sitemap lastmod lookup matches URLs against keys produced by
 // `git log --name-only`, which are repo-root-relative with forward slashes
@@ -63,5 +73,86 @@ describe('newestDateUnder', () => {
 
     expect(newestDateUnder(map, 'site/src/content/blog/')).toBeUndefined()
     expect(newestDateUnder(new Map(), 'site/src/content/')).toBeUndefined()
+  })
+})
+
+describe('newestDateForSources', () => {
+  it('uses exact files and directory prefixes to date a standalone page', () => {
+    const map = new Map([
+      ['site/src/pages/box.astro', '2026-07-01T00:00:00Z'],
+      ['site/src/config/box-landing.ts', '2026-07-03T00:00:00Z'],
+      ['site/src/components/box/BoxHero.astro', '2026-07-05T00:00:00Z'],
+      ['site/src/pages/box.astro-old', '2026-07-10T00:00:00Z'],
+      ['site/src/components/other/Box.astro', '2026-07-12T00:00:00Z'],
+    ])
+
+    expect(
+      newestDateForSources(map, [
+        'site/src/pages/box.astro',
+        'site/src/config/box-landing.ts',
+        'site/src/components/box/',
+      ])
+    ).toBe('2026-07-05T00:00:00Z')
+  })
+
+  it('returns undefined when no configured source has a valid date', () => {
+    const map = new Map([['site/src/pages/box.astro', 'not-a-date']])
+
+    expect(newestDateForSources(map, ['site/src/pages/box.astro', 'site/src/components/box/'])).toBeUndefined()
+  })
+})
+
+describe('loadChangelogDates', () => {
+  it('keys release dates by release slug, which is also the route under /changelog/', () => {
+    const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'sitemap-changelog-'))
+    try {
+      fs.mkdirSync(path.join(dir, 'sdk'))
+      fs.writeFileSync(path.join(dir, 'sdk/python-v1.41.0.md'), '---\nsdk: sdk\ndate: 2026-05-21\n---\n')
+      fs.writeFileSync(path.join(dir, 'sdk/typescript-v1.0.0.md'), '---\nsdk: sdk\ndate: "2026-06-02"\n---\n')
+      fs.writeFileSync(path.join(dir, 'sdk/broken.md'), '---\nsdk: sdk\n---\n')
+      fs.writeFileSync(path.join(dir, '.source.json'), '{}')
+
+      const dates = loadChangelogDates(dir)
+
+      expect([...dates]).toEqual(
+        expect.arrayContaining([
+          ['sdk/python-v1.41.0', '2026-05-21'],
+          ['sdk/typescript-v1.0.0', '2026-06-02'],
+        ])
+      )
+      expect(dates.size).toBe(2)
+      expect(newestDateUnder(dates, 'sdk/python-')).toBe('2026-05-21')
+    } finally {
+      fs.rmSync(dir, { recursive: true, force: true })
+    }
+  })
+
+  it('returns an empty map when the changelog was not fetched', () => {
+    expect(loadChangelogDates(path.join(os.tmpdir(), 'does-not-exist-changelog')).size).toBe(0)
+  })
+})
+
+describe('laterDate', () => {
+  it('picks the later date and tolerates a missing one', () => {
+    expect(laterDate('2026-05-01T10:00:00-07:00', '2026-06-01')).toBe('2026-06-01')
+    expect(laterDate('2026-07-01T10:00:00-07:00', '2026-06-01')).toBe('2026-07-01T10:00:00-07:00')
+    expect(laterDate(undefined, '2026-06-01')).toBe('2026-06-01')
+    expect(laterDate(undefined, undefined)).toBeUndefined()
+  })
+})
+
+describe('inSitemap', () => {
+  it('leaves out the changelog pages that only forward, and keeps the pages under them', () => {
+    expect(inSitemap('/changelog/sdk/', '')).toBe(false)
+    expect(inSitemap('/changelog/harness/', '')).toBe(false)
+    expect(inSitemap('/changelog/sdk/python/', '')).toBe(true)
+    expect(inSitemap('/changelog/sdk/python-v1.69.0/', '')).toBe(true)
+    expect(inSitemap('/changelog/box/', '')).toBe(true)
+    expect(inSitemap('/preview/changelog/sdk/', '/preview')).toBe(false)
+  })
+
+  it('leaves out excluded route prefixes', () => {
+    expect(inSitemap('/blog/tags/agents/', '')).toBe(false)
+    expect(inSitemap('/blog/', '')).toBe(true)
   })
 })

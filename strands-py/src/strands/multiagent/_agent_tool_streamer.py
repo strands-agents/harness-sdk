@@ -14,13 +14,14 @@ from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import quote
 
+from ..agent.agent_result import AgentResult
 from ..interrupt import Interrupt, InterruptException, _InterruptState
 from ..types._events import ToolInterruptEvent, ToolResultEvent
 from ..types._snapshot import Snapshot
-from ..types.event_loop import _LIMIT_STOP_REASONS, _limit_stop_message
+from ..types.event_loop import _LIMIT_STOP_REASONS, StopReason, _limit_stop_message
 from ..types.tools import ToolResultContent, ToolUse
 from ._snapshot import load_snapshot, take_snapshot
-from .base import MultiAgentBase, Status
+from .base import MultiAgentBase, MultiAgentResult, Status
 
 if TYPE_CHECKING:
     from ..agent.agent import Agent
@@ -30,6 +31,29 @@ logger = logging.getLogger(__name__)
 
 _RESPONSES_KEY = "responses"
 _INTERRUPTED_TURNS_KEY = "sub_agent_interrupted_turns"
+# The child produced no answer; "refusal" comes from the Anthropic providers.
+# "guardrail_intervened" stays a success: Bedrock also reports it for masked output, which is a complete answer.
+_NO_ANSWER_STOP_REASONS: frozenset[StopReason] = frozenset({"content_filtered", "refusal"})
+# Keys the parent's agent, event loop and tool executor write into invocation_state.
+_PARENT_LOOP_KEYS = frozenset(
+    {
+        "agent",
+        "model",
+        "messages",
+        "system_prompt",
+        "tool_config",
+        "request_state",
+        "event_loop_cycle_id",
+        "event_loop_cycle_span",
+        "event_loop_cycle_trace",
+        "event_loop_parent_cycle_id",
+    }
+)
+
+
+def _strip_parent_loop_keys(invocation_state: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of invocation_state with the parent loop's SDK keys removed."""
+    return {key: value for key, value in invocation_state.items() if key not in _PARENT_LOOP_KEYS}
 
 
 class _ChildAdapter(Protocol):
@@ -63,7 +87,7 @@ class _ChildAgentAdapter:
         self.agent_name = agent_name
 
     def take_snapshot(self, child: Agent) -> Snapshot:
-        return child.take_snapshot(preset="session")
+        return child.take_snapshot(preset="session", include=["system_prompt"])
 
     def restore(self, child: Agent, snapshot: Snapshot | None) -> bool:
         if snapshot is not None:
@@ -77,6 +101,10 @@ class _ChildAgentAdapter:
             return f"{self.label} cancelled"
         if result.stop_reason in _LIMIT_STOP_REASONS:
             return _limit_stop_message(self.agent_name, result.stop_reason)
+        if result.stop_reason in _NO_ANSWER_STOP_REASONS:
+            message = f"{self.label} stopped before finishing (stop_reason={result.stop_reason})."
+            partial = str(result).rstrip("\n")
+            return f"{message}\n\nPartial output:\n{partial}" if partial else message
         return None
 
     def pending_interrupt_ids(self, turn: Any) -> set[str]:
@@ -149,7 +177,8 @@ class _AgentToolStreamer:
     ) -> AsyncIterator[dict[str, Any]]:
         """Yield child progress events and retain terminal state for the tool."""
         async for event in events:
-            if "result" in event:
+            # Other events can carry a caller's "result" key merged in from invocation_state.
+            if isinstance(event.get("result"), (AgentResult, MultiAgentResult)):
                 self.result = event["result"]
                 self._outcome = adapter.classify(child, self.result)
                 continue
@@ -295,9 +324,13 @@ class _AgentToolStreamer:
 
     def _clear_interrupted_turn(self) -> None:
         """Discard stored child state after a non-interrupt terminal result."""
-        if self._interrupt_state is None:
-            return
-        turns = self._interrupt_state.context.get(_INTERRUPTED_TURNS_KEY)
-        if not isinstance(turns, dict) or turns.pop(self._tool_use_id, None) is None:
-            return
-        self._interrupt_state._version += 1
+        if self._interrupt_state is not None:
+            _discard_interrupted_turn(self._interrupt_state, self._tool_use_id)
+
+
+def _discard_interrupted_turn(interrupt_state: _InterruptState, tool_use_id: str) -> None:
+    """Drop the child turn stored for a tool call that will not be resumed."""
+    turns = interrupt_state.context.get(_INTERRUPTED_TURNS_KEY)
+    if not isinstance(turns, dict) or turns.pop(tool_use_id, None) is None:
+        return
+    interrupt_state._version += 1

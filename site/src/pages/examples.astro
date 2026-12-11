@@ -1,27 +1,43 @@
 ---
 import StarlightPage from '@astrojs/starlight/components/StarlightPage.astro'
 import { getCollection } from 'astro:content'
+import { SAMPLE_LANGUAGES } from '../config/samples'
 import { DEFAULT_LANGUAGE_LABEL, LANGUAGE_STORAGE_KEY } from '../util/language-preference'
 import { pathWithBase } from '../util/links'
-import { sampleGuidePath, sortSampleGuides } from '../util/sample-guides'
+import {
+  groupSampleGuideWorkshops,
+  sampleGuideKind,
+  sampleGuidePath,
+  sortSampleGuides,
+} from '../util/sample-guides'
 
 const guides = sortSampleGuides(await getCollection('sampleGuides'))
-const defaultGuide =
-  guides.find((entry) => entry.data.language === DEFAULT_LANGUAGE_LABEL.toLowerCase()) ?? guides[0]
-const pythonGuide = guides.find((entry) => entry.data.language === 'python')
-const defaultTarget = defaultGuide ? pathWithBase(sampleGuidePath(defaultGuide)) : undefined
-const pythonTarget = pythonGuide ? pathWithBase(sampleGuidePath(pythonGuide)) : defaultTarget
+const catalogMode = guides[0]?.data.catalogMode
+const workshops = catalogMode === 'legacy' ? [] : groupSampleGuideWorkshops(guides)
+const entryGuides =
+  workshops[0]?.guides ??
+  guides.filter((guide) => sampleGuideKind(guide) !== 'workshop-lesson')
+const targetByLanguage = Object.fromEntries(
+  SAMPLE_LANGUAGES.map((language) => {
+    const guide = entryGuides.find((entry) => entry.data.language === language)
+    return [language, guide ? pathWithBase(sampleGuidePath(guide)) : undefined]
+  })
+)
+const defaultLanguage = DEFAULT_LANGUAGE_LABEL.toLowerCase()
+const defaultTarget =
+  targetByLanguage[defaultLanguage] ??
+  SAMPLE_LANGUAGES.map((language) => targetByLanguage[language]).find(Boolean)
 ---
 
 <StarlightPage
   frontmatter={{
     title: 'Examples',
-    description: 'Runnable Strands agent samples.',
+    description: 'Build an agent application progressively in Python, TypeScript, or Rust.',
     editUrl: false,
     pagefind: false,
+    tableOfContents: false,
   }}
   hasSidebar={false}
-  sidebar={[]}
 >
   {
     defaultTarget ? (
@@ -31,11 +47,13 @@ const pythonTarget = pythonGuide ? pathWithBase(sampleGuidePath(pythonGuide)) : 
           data-storage-key={LANGUAGE_STORAGE_KEY}
           data-default-language={DEFAULT_LANGUAGE_LABEL}
           data-default-target={defaultTarget}
-          data-python-target={pythonTarget}
+          data-target-python={targetByLanguage.python}
+          data-target-typescript={targetByLanguage.typescript}
+          data-target-rust={targetByLanguage.rust}
         >
-          <p>Opening examples for your preferred language.</p>
+          <p>Opening the workshop in your preferred language.</p>
           <p>
-            <a href={defaultTarget}>Continue to examples</a>
+            <a href={defaultTarget}>Continue to the workshop</a>
           </p>
         </div>
         <script is:inline>
@@ -44,15 +62,14 @@ const pythonTarget = pythonGuide ? pathWithBase(sampleGuidePath(pythonGuide)) : 
             if (!redirect) return
 
             var language = redirect.getAttribute('data-default-language')
-            var storageKey = redirect.getAttribute('data-storage-key')
             try {
-              if (storageKey) language = localStorage.getItem(storageKey) || language
+              var storageKey = redirect.getAttribute('data-storage-key')
+              language = (storageKey && localStorage.getItem(storageKey)) || language
             } catch {}
 
             var target =
-              language === 'Python'
-                ? redirect.getAttribute('data-python-target')
-                : redirect.getAttribute('data-default-target')
+              redirect.getAttribute('data-target-' + String(language).toLowerCase()) ||
+              redirect.getAttribute('data-default-target')
             if (target) window.location.replace(target)
           })()
         </script>

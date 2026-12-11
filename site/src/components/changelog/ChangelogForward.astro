@@ -1,0 +1,33 @@
+---
+/**
+ * The product page of SDK or Harness: forwards to its language page for the
+ * stored language, keeping the query and anchor. Without JavaScript it goes to
+ * the product's first language.
+ */
+import { changelogStreamPath, SDK_META, streamLabel, type Sdk } from '../../config/changelog'
+import { pathWithBase } from '../../util/links'
+
+interface Props {
+  sdk: Sdk
+}
+const { sdk } = Astro.props
+const fallback = pathWithBase(changelogStreamPath(sdk, SDK_META[sdk].languages[0]))
+---
+
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <title>{streamLabel(sdk)} changelog | Strands Agents</title>
+    <meta name="robots" content="noindex" />
+    <noscript><meta http-equiv="refresh" content={`0;url=${fallback}`} /></noscript>
+  </head>
+  <body data-cl-forward={sdk}>
+    <a href={fallback}>{streamLabel(sdk)} changelog</a>
+    <script>
+      import { forwardToLanguagePage } from '../../util/changelog-page'
+      import type { Sdk } from '../../config/changelog'
+
+      forwardToLanguagePage(window, document.body.dataset.clForward as Sdk)
+    </script>
+  </body>
+</html>

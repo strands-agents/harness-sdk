@@ -1,12 +1,15 @@
 """Tests for StructuredOutputTool class."""
 
+import gc
+import weakref
 from unittest.mock import MagicMock
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, create_model
 
+from strands.tools.structured_output import structured_output_tool as deprecated_structured_output_tool
 from strands.tools.structured_output._structured_output_context import StructuredOutputContext
-from strands.tools.structured_output.structured_output_tool import _TOOL_SPEC_CACHE, StructuredOutputTool
+from strands.tools.structured_output._structured_output_tool import _TOOL_SPEC_CACHE, StructuredOutputTool
 from strands.types._events import ToolResultEvent
 
 
@@ -79,6 +82,17 @@ class TestStructuredOutputTool:
 
         # Cache should still have only one entry for SimpleModel
         assert len([k for k in _TOOL_SPEC_CACHE if k == SimpleModel]) == 1
+
+    def test_get_tool_spec_cache_releases_dynamic_output_model(self):
+        """Test that a dynamic output model is released from the cache with its last reference."""
+        output_model = create_model("DynamicModel", name=(str, ...))
+        output_model_ref = weakref.ref(output_model)
+        StructuredOutputTool(output_model)
+
+        del output_model
+        gc.collect()
+
+        assert output_model_ref() is None
 
     def test_tool_name_property(self):
         """Test the tool_name property."""
@@ -304,3 +318,19 @@ class TestStructuredOutputTool:
         assert "last and final tool" in spec["description"]
         assert "<description>" in spec["description"]
         assert "</description>" in spec["description"]
+
+
+@pytest.mark.parametrize(
+    ("name", "exp_value"),
+    [("StructuredOutputTool", StructuredOutputTool), ("_TOOL_SPEC_CACHE", _TOOL_SPEC_CACHE), ("BaseModel", BaseModel)],
+)
+def test_deprecated_module_path_warns(name, exp_value):
+    with pytest.warns(DeprecationWarning, match="structured_output_tool is internal"):
+        tru_value = getattr(deprecated_structured_output_tool, name)
+
+    assert tru_value is exp_value
+
+
+def test_deprecated_module_path_raises_for_unknown_name():
+    with pytest.raises(AttributeError, match="has no attribute 'missing'"):
+        _ = deprecated_structured_output_tool.missing

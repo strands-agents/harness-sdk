@@ -1,4 +1,4 @@
-import type { Sdk } from './changelog'
+import { changelogProductPath, type Sdk } from './changelog'
 
 export interface LegalLink {
   label: string
@@ -17,7 +17,9 @@ export const PRODUCT_ISSUE_REPOSITORY: Record<string, string> = {
   'Harness SDK': 'harness-sdk',
   Shell: 'shell',
   Box: 'box',
+  Stash: 'stash',
   Evals: 'evals',
+  Decider: 'strands-labs/strands-decider',
 }
 
 export function issueRepositoryForProduct(productLabel: string | undefined): string {
@@ -25,6 +27,7 @@ export function issueRepositoryForProduct(productLabel: string | undefined): str
 }
 
 export function documentationIssueHref(repository: string, pageUrl: string): string {
+  const repositoryPath = repository.includes('/') ? repository : `strands-agents/${repository}`
   const params =
     repository === DEFAULT_ISSUE_REPOSITORY
       ? new URLSearchParams({
@@ -35,11 +38,12 @@ export function documentationIssueHref(repository: string, pageUrl: string): str
           title: 'Documentation issue',
           body: `Page: ${pageUrl}\n\nDescribe what should be changed:\n`,
         })
-  return `https://github.com/strands-agents/${repository}/issues/new?${params}`
+  return `https://github.com/${repositoryPath}/issues/new?${params}`
 }
 
+/** `baseHref` is the changelog root with the site base, e.g. `/changelog/`. */
 export function changelogHrefForProduct(baseHref: string, sdk: Sdk | null | undefined): string {
-  return sdk ? `${baseHref}?${new URLSearchParams({ sdk })}` : baseHref
+  return sdk ? baseHref + changelogProductPath(sdk).slice('/changelog/'.length) : baseHref
 }
 
 // Shared by the homepage footer and the compact docs footer.

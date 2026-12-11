@@ -8,19 +8,20 @@ import frogHop from '../assets/nav/frog-hop.svg?raw';
 import wordmark from '../assets/nav/wordmark.svg?raw';
 import NavMenu from './NavMenu.astro';
 import LanguageToggle from './LanguageToggle.astro';
-import { getStarCount } from '../util/github';
 import { products } from '../config/navbar';
 import { pathWithBase } from '../util/links';
 import { getProductNav, normalizedSidebarToProductNav } from '../util/product-nav';
 import { isSampleGuidePath } from '../util/sample-guides';
+import { languageToggleVisible } from '../util/language-toggle-visibility';
 import MobileNavTree from './MobileNavTree.astro';
 
-const stars = await getStarCount();
 const currentPath = Astro.url.pathname.replace(/\/?$/, '/');
 const isExamplesPage = isSampleGuidePath(currentPath);
+// Pages that read the same in every SDK language render it hidden, which keeps the page state its script reads.
+const showLanguageToggle = languageToggleVisible(Astro.url, Astro.locals);
 
 // The "Docs" dropdown is organized around products (Strands harness, SDK,
-// Shell, Evals) from navigation.yml, so the dropdown and the docs stay
+// Shell, Box, Evals, Decider, and Stash) from navigation.yml, so the dropdown and the docs stay
 // aligned. Each product renders as one entry linking to its hub; its full
 // docs sidebar (`nav`) drives the mobile accordion. Labs (experimental projects) has its own docs hub, so
 // it's appended here linking to that page.
@@ -28,11 +29,11 @@ const docsCategories = [
   ...(await Promise.all(
     products.map(async (p) => ({
       title: p.slug,
-      description: p.description,
+      description: p.navDescription ?? p.description,
       href: p.href,
       accent: p.accent,
       pages: p.pages,
-      nav: await getProductNav(p.href),
+      nav: await getProductNav(p.docsHref ?? p.href, [p.label, p.name]),
     })),
   )),
   {
@@ -90,19 +91,22 @@ const learnCategories = [
         <svg class="strands-nav__search-icon" width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3" stroke-linecap="round"/></svg>
         <span class="strands-nav__search-label">Search</span>
       </button>
-      <div class="strands-nav__lang">
-        <LanguageToggle />
-      </div>
+      {showLanguageToggle ? (
+        <div class="strands-nav__lang">
+          <LanguageToggle />
+        </div>
+      ) : (
+        <LanguageToggle hidden />
+      )}
       <div class="strands-nav__socials">
         <a
           href="https://github.com/strands-agents"
           class="strands-nav__icon-link strands-nav__github"
-          aria-label={`GitHub — ${stars} stars`}
+          aria-label="GitHub"
           target="_blank"
           rel="noopener"
         >
           <span class="strands-nav__github-icon" set:html={github} />
-          <span class="strands-nav__github-stars">{stars}</span>
         </a>
         <a
           href="https://discord.gg/strands"
@@ -127,9 +131,11 @@ const learnCategories = [
       </button>
     </div>
     <div class="strands-nav__collapsed">
-      <div class="strands-nav__lang strands-nav__collapsed-lang">
-        <LanguageToggle />
-      </div>
+      {showLanguageToggle && (
+        <div class="strands-nav__lang strands-nav__collapsed-lang">
+          <LanguageToggle />
+        </div>
+      )}
       <button type="button" class="strands-nav__collapsed-search" data-nav-search aria-label="Search">
         <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3" stroke-linecap="round"/></svg>
       </button>
@@ -232,9 +238,11 @@ const learnCategories = [
          theme, socials) is hidden on mobile, so surface all of it here — as
          labeled text rows rather than bare icon buttons, to match the menu. -->
     <div class="mobile-menu__controls">
-      <div class="mobile-menu__control-lang">
-        <LanguageToggle />
-      </div>
+      {showLanguageToggle && (
+        <div class="mobile-menu__control-lang">
+          <LanguageToggle />
+        </div>
+      )}
       <button type="button" class="mobile-menu__control-item" data-nav-search>
         <span class="mobile-menu__control-icon" aria-hidden="true">
           <svg width="22" height="22" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2"><circle cx="11" cy="11" r="7"/><path d="M21 21l-4.3-4.3" stroke-linecap="round"/></svg>
@@ -393,8 +401,7 @@ const learnCategories = [
       padding: 6px 8px;
     }
 
-    .strands-nav__search-label,
-    .strands-nav__github-stars {
+    .strands-nav__search-label {
       display: none;
     }
   }
@@ -616,14 +623,6 @@ const learnCategories = [
 
   .strands-nav__github-icon {
     display: inline-flex;
-  }
-
-  .strands-nav__github-stars {
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
-    font-size: 13px;
-    line-height: 1;
-    color: var(--nav-fg);
-    white-space: nowrap;
   }
 
   .strands-nav__collapsed {
@@ -966,8 +965,8 @@ const learnCategories = [
       opacity: 0.75;
     }
 
-    /* Page links (sub-items): indented under an accent rail and dimmed so they
-       read as children of the category, not siblings of the section titles. */
+    /* Page links (sub-items): indented and dimmed so they read as children of
+       the category, without adding another visual rail to the navigation. */
     .mobile-menu__pages {
       display: none;
       flex-direction: column;
@@ -975,7 +974,6 @@ const learnCategories = [
       margin: 8px 0 0;
       padding: 2px 0 2px 14px;
       list-style: none;
-      border-left: 2px solid var(--accent-green);
     }
 
     .mobile-menu__cat.is-open .mobile-menu__pages {
@@ -1036,7 +1034,8 @@ const learnCategories = [
     :global(mobile-starlight-toc nav),
     :global(.sidebar-pane),
     :global(.toc-lang),
-    :global(.cat-mobile-filters) {
+    :global(.cat-mobile-filters),
+    :global(.cl-mobile-filters) {
       transition: top 0.2s ease;
     }
     .strands-nav {
@@ -1044,6 +1043,10 @@ const learnCategories = [
         top 0.2s ease,
         background-color 0.15s ease,
         color 0.15s ease;
+    }
+    /* The header follows the announcement banner as it scrolls away. */
+    :global(html[data-announcement] :is(.page > .header, mobile-starlight-toc nav, .sidebar-pane, .toc-lang, .cat-mobile-filters, .cl-mobile-filters)) {
+      transition: none;
     }
     :global(html[data-header-hidden] .page > .header) {
       top: calc(-1 * var(--sl-nav-height));
@@ -1053,7 +1056,8 @@ const learnCategories = [
       top: -1px;
     }
     :global(html[data-header-hidden] .sidebar-pane),
-    :global(html[data-header-hidden] .cat-mobile-filters) {
+    :global(html[data-header-hidden] .cat-mobile-filters),
+    :global(html[data-header-hidden] .cl-mobile-filters) {
       top: 0;
     }
     :global(html[data-header-hidden] body) > .strands-nav {
@@ -1067,6 +1071,7 @@ const learnCategories = [
     :global(.sidebar-pane),
     :global(.toc-lang),
     :global(.cat-mobile-filters),
+    :global(.cl-mobile-filters),
     .strands-nav {
       transition: none;
     }
