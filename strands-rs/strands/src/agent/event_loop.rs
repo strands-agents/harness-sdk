@@ -40,7 +40,7 @@ use crate::models::{
 };
 use crate::state_store::StateStore;
 use crate::telemetry::{
-    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, ModelSpan, StartAgentSpanOptions,
+    AgentSpan, Cycle, EndAgentSpanOptions, EndModelSpanOptions, ModelSpan, SpanError, StartAgentSpanOptions,
     StartModelInvokeSpanOptions, Tracer,
 };
 use crate::tools::executors::{ExecutorItem, ToolBatch, ToolPipelineFn};
@@ -76,7 +76,11 @@ type Flow<T> = std::result::Result<T, Halt>;
 /// The internal error a cancelled model call reports to `AfterModelCallEvent` (`CancelledError`).
 #[derive(Debug, thiserror::Error)]
 #[error("Agent invocation cancelled")]
-struct CancelledError;
+pub(crate) struct CancelledError;
+
+impl CancelledError {
+    pub(crate) const NAME: &'static str = "CancelledError";
+}
 
 /// Whether `error` is the cancellation a cancelled model call reports.
 pub(crate) fn is_cancelled_error(error: &Error) -> bool {
@@ -527,11 +531,10 @@ impl Agent {
         };
 
         let result = self.finish_pass(run, outcome).await;
-        let error = result.as_ref().err().map(ToString::to_string);
         let ok = result.as_ref().ok();
         agent_span.end(EndAgentSpanOptions {
             response: ok.map(AgentResult::last_message),
-            error,
+            error: result.as_ref().err().map(SpanError::from),
             accumulated_usage: None,
             stop_reason: ok.map(|result| result.stop_reason()).as_ref().map(StopReason::as_str),
         });
@@ -648,7 +651,7 @@ impl Agent {
                     &mut cycle,
                 )
                 .await;
-            cycle.close(step.as_ref().err().map(halt_message).as_deref());
+            cycle.close(step.as_ref().err().map(halt_error));
             match step? {
                 Step::Continue => {}
                 Step::Done(result) => return Ok(*result),
@@ -1420,7 +1423,7 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
                     biased;
                     item = stream.next() => item,
                     () = signal.cancelled() => {
-                        end_model_span_with_error(span.take(), &CancelledError);
+                        end_model_span_with_error(span.take(), halt_error(&Halt::Cancelled));
                         yield StageItem::Done(Err(MiddlewareError::Cancelled));
                         return;
                     }
@@ -1428,12 +1431,12 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
                 match item {
                     None => {
                         let error = Error::other("model stream ended without a result");
-                        end_model_span_with_error(span.take(), &error);
+                        end_model_span_with_error(span.take(), SpanError::from(&error));
                         yield StageItem::Done(Err(error.into()));
                         return;
                     }
                     Some(Err(error)) => {
-                        end_model_span_with_error(span.take(), &error);
+                        end_model_span_with_error(span.take(), SpanError::from(&error));
                         yield StageItem::Done(Err(error.into()));
                         return;
                     }
@@ -1467,22 +1470,24 @@ fn model_terminal(terminal: ModelTerminal) -> TerminalFn<InvokeModelStage> {
     })
 }
 
-fn end_model_span_with_error(span: Option<ModelSpan>, error: &dyn std::error::Error) {
+fn end_model_span_with_error(span: Option<ModelSpan>, error: SpanError) {
     if let Some(span) = span {
-        let message = error.to_string();
         span.end(EndModelSpanOptions {
-            error: Some(&message),
+            error: Some(error),
             ..EndModelSpanOptions::default()
         });
     }
 }
 
-/// The error text a cycle span records for a halted cycle.
-fn halt_message(halt: &Halt) -> String {
+/// The error a span records for a halted cycle or a cancelled model call.
+fn halt_error(halt: &Halt) -> SpanError {
     match halt {
-        Halt::Cancelled => CancelledError.to_string(),
-        Halt::Interrupt(interrupts) => InterruptError::new(interrupts.clone()).to_string(),
-        Halt::Error(error) => error.to_string(),
+        Halt::Cancelled => SpanError {
+            name: CancelledError::NAME,
+            message: CancelledError.to_string(),
+        },
+        Halt::Interrupt(interrupts) => SpanError::from(&Error::Interrupt(InterruptError::new(interrupts.clone()))),
+        Halt::Error(error) => SpanError::from(error),
     }
 }
 

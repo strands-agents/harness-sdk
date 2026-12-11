@@ -73,6 +73,9 @@ pub struct PythonReplTimeoutError {
 }
 
 impl PythonReplTimeoutError {
+    /// TS rethrows the sandbox's `SandboxTimeoutError`, so spans report its name.
+    pub(crate) const NAME: &'static str = SandboxTimeoutError::NAME;
+
     fn new(timeout: SandboxTimeoutError) -> Result<Self> {
         let partial = PythonReplOutput::new(timeout.stdout.clone(), timeout.stderr.clone(), 124);
         let message = format!("{timeout}\n{}", serde_json::to_string(&partial)?);

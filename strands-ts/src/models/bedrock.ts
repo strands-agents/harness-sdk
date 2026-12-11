@@ -159,6 +159,9 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
   'prompt is too long',
   "This model's maximum context length is",
   'Input Tokens Exceeded',
+  'Too much media',
+  'too many images and documents',
+  'image inputs but this model supports at most',
 ]
 
 /**
@@ -329,6 +332,27 @@ function snakeToCamel(str: string): string {
 }
 
 /**
+ * Drops blank or whitespace-only object keys at any depth, which Bedrock Converse rejects
+ * in toolUse input and tool-result json.
+ *
+ * @param value - JSON value to clean
+ * @returns A copy of the value without blank keys
+ */
+function stripBlankJsonKeys(value: JSONValue): JSONValue {
+  if (Array.isArray(value)) {
+    return value.map(stripBlankJsonKeys)
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => key.trim() !== '')
+        .map(([key, child]) => [key, stripBlankJsonKeys(child)])
+    )
+  }
+  return value
+}
+
+/**
  * Configuration interface for AWS Bedrock model provider.
  *
  * Extends BaseModelConfig with Bedrock-specific configuration options
@@ -437,10 +461,15 @@ export interface BedrockModelConfig extends BaseModelConfig {
    *
    * When `true`, every tool is sent with `strict: true` and a copy of its `inputSchema` with
    * `additionalProperties: false` added to each object type, so a free-form `{ type: 'object' }`
-   * parameter becomes one the model can only fill with `{}`. Bedrock rejects schemas that use
-   * features outside its strict subset (recursive or external `$ref`, `minimum`/`maximum`/
-   * `multipleOf`, `minLength`/`maxLength`, `additionalProperties` other than `false`) with a 400
-   * at request time, and compiles each new schema on first use, which can take minutes.
+   * parameter becomes one the model can only fill with `{}`. Numeric, length and array size bounds
+   * (`minimum`/`maximum`, `exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `minLength`/
+   * `maxLength`, `maxItems`, `minItems` above 1) are moved into the field's description in that
+   * copy. A tool with a zod schema still enforces them when it validates its input. A tool defined
+   * with a JSON schema, including an MCP tool, gets no input validation from the SDK, so for it the
+   * bounds become a hint to the model. Bedrock rejects other features outside its strict subset
+   * (tuples via `prefixItems`, recursive or external `$ref`, `additionalProperties` other than
+   * `false`) with a 400 at request time, and compiles each new schema on first use, which can take
+   * minutes.
    * Incompatible with citations for Anthropic models. Turns deferred tool loading off, so `Offload.defer` and the
    * `deferredToolLoading` preset send every full spec: strict mode needs each tool's full input schema. A `modelInfo`
    * override of `deferredToolLoading` still wins.
@@ -1936,7 +1965,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           toolUse: {
             toolUseId: block.toolUseId,
             name: block.name,
-            input: block.input,
+            input: stripBlankJsonKeys(block.input),
           },
         }
 
@@ -1952,7 +1981,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             case 'textBlock':
               return [{ text: content.text }]
             case 'jsonBlock':
-              return [this._shouldConvertJsonToText() ? { text: JSON.stringify(content.json) } : { json: content.json }]
+              return [
+                this._shouldConvertJsonToText()
+                  ? { text: JSON.stringify(content.json) }
+                  : { json: stripBlankJsonKeys(content.json) },
+              ]
             case 'imageBlock':
               return [
                 {

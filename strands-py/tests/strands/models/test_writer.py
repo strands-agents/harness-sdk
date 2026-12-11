@@ -51,11 +51,6 @@ def model(writer_client, model_id, stream_options, client_args):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def system_prompt():
     return "System prompt"
 
@@ -707,6 +702,18 @@ async def test_stream_rate_limit_as_throttle(writer_client, model, alist):
     messages = [{"role": "user", "content": [{"text": "test"}]}]
     with pytest.raises(ModelThrottledException, match="Rate limit exceeded") as exc_info:
         await alist(model.stream(messages))
+
+    assert exc_info.value.__cause__ == error
+
+
+@pytest.mark.asyncio
+async def test_structured_output_rate_limit_as_throttle(writer_client, model, test_output_model_cls, alist):
+    error = writerai.RateLimitError("Rate limit exceeded", response=unittest.mock.Mock(), body=None)
+    writer_client.chat.chat = unittest.mock.AsyncMock(side_effect=error)
+
+    messages = [{"role": "user", "content": [{"text": "test"}]}]
+    with pytest.raises(ModelThrottledException, match="Rate limit exceeded") as exc_info:
+        await alist(model.structured_output(test_output_model_cls, messages))
 
     assert exc_info.value.__cause__ == error
 

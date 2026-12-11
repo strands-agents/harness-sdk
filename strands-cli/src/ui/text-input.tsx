@@ -1,7 +1,9 @@
-import type { ReactElement } from 'react'
+import { useLayoutEffect, type ReactElement, type RefObject } from 'react'
+import { measureElement, useStdout, type DOMElement } from 'ink'
 import stringWidth from 'string-width'
 
 import { promptViewport, type PromptViewportRow } from '../terminal/composer.js'
+import { setInputCursor } from '../terminal/terminal.js'
 import { graphemes, sanitizeTerminalText } from '../terminal/text.js'
 import { Text, useTheme } from './theme.js'
 
@@ -17,6 +19,18 @@ export function Cursor({ character = ' ', color }: { character?: string; color?:
       {character}
     </Text>
   )
+}
+
+/** Keeps the terminal's cursor on the drawn one, `column` cells into `row`. */
+export function InputCursor({ row, column }: { row: RefObject<DOMElement | null>; column: number }): null {
+  const { stdout } = useStdout()
+  useLayoutEffect(() => {
+    if (!row.current) return
+    const { x, y } = measureElement(row.current)
+    setInputCursor({ x: x + column, y }, stdout)
+  })
+  useLayoutEffect(() => (): void => setInputCursor(undefined, stdout), [stdout])
+  return null
 }
 
 export function EditableText({
