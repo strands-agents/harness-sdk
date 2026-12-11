@@ -15,6 +15,8 @@ import type { JSONValue } from '../types/json.js'
 import { logger } from '../logging/logger.js'
 import { isProtocolBlock } from './strategies/offload/target.js'
 import { isOffloaded } from './placeholder.js'
+import { SPLIT_THRESHOLD_CHARS } from './methods/truncate.js'
+import { fieldRef, isFieldRef, splitLargeStrings } from './split.js'
 
 /** @internal */
 export const ARCHIVE_PREFIX = 'context'
@@ -220,6 +222,9 @@ export class Archive {
   private async _deleteOwnedBy(ownerId: string): Promise<void> {
     try {
       for (const key of await this.keysOf(ownerId)) {
+        for (const fieldKey of await this.list(fieldRef(key, ''))) {
+          await this.delete(fieldKey)
+        }
         await this.delete(key)
       }
     } catch (error) {
@@ -247,11 +252,12 @@ export class Archive {
    * Retrieve previously archived content as its serialized JSON form.
    *
    * @param reference - Key returned by a previous store call
-   * @returns The deserialized block data (from `toJSON()`), or null if not found
+   * @returns The deserialized block data (from `toJSON()`), the raw text of a split-out field, or null if not found
    */
   async retrieve(reference: string): Promise<{ data: unknown } | null> {
     const bytes = await this._storage.read(reference)
     if (bytes === null) return null
+    if (isFieldRef(reference)) return { data: new TextDecoder().decode(bytes) }
     return { data: decode(bytes) }
   }
 
@@ -320,7 +326,7 @@ export class Archive {
    * On a caller-scoped archive this captures every entry in the shared view, not only this
    * agent's, and {@link loadSnapshot} writes them all back. Same as `strands-py`.
    *
-   * @returns Map of reference keys to their stored JSON values
+   * @returns Map of reference keys to their stored JSON values, or raw text for split-out fields
    */
   async takeSnapshot(): Promise<Record<string, JSONValue>> {
     const keys = await this.list()
@@ -340,14 +346,29 @@ export class Archive {
    * @param entries - Map of reference keys to their JSON values (from {@link takeSnapshot})
    */
   async loadSnapshot(entries: Record<string, JSONValue>): Promise<void> {
-    await Promise.all(Object.entries(entries).map(([key, data]) => this._storage.write(key, encode(data))))
+    await Promise.all(
+      Object.entries(entries).map(([key, data]) =>
+        this._storage.write(key, isFieldRef(key) ? new TextEncoder().encode(data as string) : encode(data))
+      )
+    )
   }
 
+  /** Store each sub-block of a tool result individually, with large strings split out as raw text. */
   private async _storeToolResult(block: ToolResultBlock): Promise<void> {
     for (let blockIndex = 0; blockIndex < block.content.length; blockIndex++) {
       const item = block.content[blockIndex]!
       try {
-        await this.store(block.toolUseId, blockIndex, encode(item.toJSON()))
+        const key = formatArchiveKey({ id: block.toolUseId, index: blockIndex })
+        let { parent, fields } = splitLargeStrings(item, key, SPLIT_THRESHOLD_CHARS)
+        try {
+          for (const [ref, text] of Object.entries(fields)) {
+            await this._storage.write(ref, new TextEncoder().encode(text))
+          }
+        } catch (error) {
+          logger.warn(`key=<${key}>, error=<${error}> | failed to archive a field, storing block unsplit`)
+          parent = item
+        }
+        await this.store(block.toolUseId, blockIndex, encode(parent.toJSON()))
       } catch (error) {
         logger.warn(
           `toolUseId=<${block.toolUseId}>, blockIndex=<${blockIndex}>, error=<${error}> | failed to archive sub-block`

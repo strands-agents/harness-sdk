@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import re
 import unittest.mock
 
 import pytest
@@ -168,7 +169,33 @@ class TestTruncateWithArchive:
         acted = await Offload.truncate("tool_results").apply(make_context(messages, archive=archive))
 
         assert acted is True
-        assert await archive.take_snapshot() == {"tool-123_0": {"text": large_text}}
+        assert await archive.take_snapshot() == {
+            "tool-123_0": {"text": "[ref: fields/tool-123_0/text (1 lines, 15,000 chars)]"},
+            "fields/tool-123_0/text": large_text,
+        }
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("preview_tokens", [100, 750, 2000])
+    async def test_every_field_ref_in_the_preview_resolves(self, archive, preview_tokens):
+        # The archive and the preview split at one shared threshold, whatever the preview budget is (#4741).
+        content = [
+            {"text": json.dumps({"output": "a" * 3500, "exit_code": 0})},  # below the split threshold
+            {"text": json.dumps({"output": "\n".join(["b" * 80] * 100), "exit_code": 1})},  # above it
+        ]
+        tool_result = ToolResult(toolUseId="tu-1", status="success", content=content)
+        messages = [Message(role="user", content=[ContentBlock(toolResult=tool_result)])]
+        await _archive_all(archive, messages)
+
+        await Offload.truncate("tool_results", {"preview_tokens": preview_tokens}).apply(
+            make_context(messages, archive=archive)
+        )
+
+        preview = _tool_result_content(messages[0])[0]["text"]
+        field_refs = set(re.findall(r"(fields/[^\s\],]+)", preview))
+        assert field_refs == {"fields/tu-1_1/output"}  # listed in the trailing [refs: ...] even when the body elides it
+        assert preview.endswith("[refs: fields/tu-1_1/output] [ref: tu-1]")
+        span = await _retrieve(archive, "fields/tu-1_1/output", line_range={"start": 100, "end": 100})
+        assert span["content"][0]["text"] == f"[Lines 100-100 of 100]\n\n  100| {'b' * 80}"
 
     @pytest.mark.asyncio
     async def test_leaves_a_placeholder_referencing_the_tool_result_in_the_preview(self, archive):
@@ -211,11 +238,14 @@ class TestTruncateWithArchive:
         acted_again = await Offload.drop("tool_results").apply(context)
 
         assert acted_again is True
-        # The preview is ~32 tokens, so the marker reports the 5,000 the truncate placeholder stood for as well.
+        # The preview is ~40 tokens, so the marker reports the 5,000 the truncate placeholder stood for as well.
         assert _tool_result_content(messages[0]) == [
-            offload_placeholder("drop", "[Dropped: ~5,032 tokens]", "tool-123", 5032)
+            offload_placeholder("drop", "[Dropped: ~5,040 tokens]", "tool-123", 5040)
         ]
-        assert (await _retrieve(archive, "tool-123"))["content"] == [{"text": original}]
+        assert (await _retrieve(archive, "tool-123"))["content"] == [
+            {"text": "[ref: fields/tool-123_0/text (1 lines, 20,000 chars)]"}
+        ]
+        assert (await _retrieve(archive, "fields/tool-123_0/text"))["content"] == [{"text": original}]
 
     @pytest.mark.asyncio
     async def test_leaves_a_placeholder_without_a_reference_when_no_archive_is_configured(self):
@@ -238,7 +268,10 @@ class TestDropWithArchive:
         acted = await Offload.drop("tool_results").apply(make_context(messages, archive=archive))
 
         assert acted is True
-        assert await archive.take_snapshot() == {"tool-123_0": {"text": large_text}}
+        assert await archive.take_snapshot() == {
+            "tool-123_0": {"text": "[ref: fields/tool-123_0/text (1 lines, 10,500 chars)]"},
+            "fields/tool-123_0/text": large_text,
+        }
 
     @pytest.mark.asyncio
     async def test_leaves_a_placeholder_referencing_the_tool_result_as_the_drop_marker(self, archive):
@@ -375,7 +408,11 @@ class TestOneReferencePerPlaceholder:
         assert _tool_result_content(messages[0]) == [
             offload_placeholder("drop", "[Dropped: ~3,002 tokens]", "tool-1", 3002)
         ]
-        assert (await _retrieve(archive, "tool-1", max_result_tokens=1_000_000))["content"] == items
+        assert (await _retrieve(archive, "tool-1", max_result_tokens=1_000_000))["content"] == [
+            {"text": "[ref: fields/tool-1_0/text (1 lines, 12,000 chars)]"},
+            {"text": "second"},
+        ]
+        assert (await _retrieve(archive, "fields/tool-1_0/text", max_result_tokens=1_000_000))["content"] == items[:1]
 
     @pytest.mark.asyncio
     async def test_archives_a_block_not_yet_stored_under_its_current_key(self, archive):
@@ -383,7 +420,10 @@ class TestOneReferencePerPlaceholder:
 
         await Offload.drop("tool_results").apply(make_context(messages, archive=archive))
 
-        assert await archive.take_snapshot() == {"tool-1_0": {"text": "x" * 20000}}
+        assert await archive.take_snapshot() == {
+            "tool-1_0": {"text": "[ref: fields/tool-1_0/text (1 lines, 20,000 chars)]"},
+            "fields/tool-1_0/text": "x" * 20000,
+        }
 
     # Truncate keeps the oldest message within its preview budget, so its elided run starts one message later.
     @pytest.mark.parametrize(
@@ -484,7 +524,10 @@ class TestWhatAStrategyWritesToTheArchive:
 
         await self._fire(first)
 
-        assert await first_archive.take_snapshot() == {"tu-first_0": {"text": "x" * 20000}}
+        assert await first_archive.take_snapshot() == {
+            "tu-first_0": {"text": "[ref: fields/tu-first_0/text (1 lines, 20,000 chars)]"},
+            "fields/tu-first_0/text": "x" * 20000,
+        }
         assert await second_archive.take_snapshot() == {}
 
     @pytest.mark.asyncio
@@ -497,8 +540,11 @@ class TestWhatAStrategyWritesToTheArchive:
 
         await self._fire(first)
 
-        assert await first_archive.take_snapshot() == {"tu-first_0": {"text": "x" * 20000}}
-        assert await other_archive.list() == ["tu-other_0"]
+        assert await first_archive.take_snapshot() == {
+            "tu-first_0": {"text": "[ref: fields/tu-first_0/text (1 lines, 20,000 chars)]"},
+            "fields/tu-first_0/text": "x" * 20000,
+        }
+        assert await other_archive.list() == ["fields/tu-other_0/text", "tu-other_0"]
 
     @pytest.mark.asyncio
     async def test_never_writes_a_block_the_strategy_leaves_in_place(self, archive):

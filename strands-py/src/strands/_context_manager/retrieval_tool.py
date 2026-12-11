@@ -17,6 +17,7 @@ from ..vended_plugins.context_offloader.search import _search_content
 from .content_rendering import _OMITTED_KINDS, flatten_messages_to_content
 from .methods.truncate import CHARS_PER_TOKEN
 from .placeholder import is_offloaded
+from .split import is_field_ref
 
 if TYPE_CHECKING:
     from ..types.content import ContentBlock, Messages
@@ -130,6 +131,10 @@ async def _resolve_reference(archive: Archive, reference: str) -> list[_ArchiveE
     index order; otherwise the reference is an exact key and resolves to that entry. Ids take precedence because a
     placeholder references a tool result by id, and an id may itself end like a key (``tool_1``).
     """
+    if is_field_ref(reference):
+        # A split-out field is raw text, so it is searched and paged by its own lines.
+        field = await archive.retrieve(reference)
+        return [ToolResultContent(text=cast(str, field))] if field is not None else []
     keys = await archive.keys_of(reference)
     if keys:
         stored = [await archive.retrieve(key) for key in keys]
