@@ -35,7 +35,7 @@ from ..types.event_loop import Usage
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
-from ._cache_points import SectionTTLs, cache_control, check_section_ttls, section_ttls
+from ._cache_points import SectionTTLs, cache_control, check_section_ttls, limit_cache_points, section_ttls
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
@@ -230,6 +230,34 @@ def _with_native_output(
     schema = anthropic.transform_schema(_output_json_schema(structured_output_model))
     output_config = {**request.get("output_config", {}), "format": {"type": "json_schema", "schema": schema}}
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
+
+
+def _limit_cache_points(request: dict[str, Any]) -> None:
+    """Drop ``cache_control`` marks over the request's limit, the earliest first.
+
+    A dropped mark leaves a copy of its block, so a block the caller passed in through ``params`` is never changed.
+    """
+    system = request.get("system")
+    system_blocks = system if isinstance(system, list) else []
+    messages = request["messages"]
+    contents = [message["content"] if isinstance(message["content"], list) else [] for message in messages]
+    limited = limit_cache_points(
+        [list(request.get("tools") or []), list(system_blocks), *contents],
+        2,
+        lambda block: isinstance(block, dict) and block.get("cache_control") is not None,
+        lambda block: block["cache_control"].get("ttl"),
+        lambda block: {key: value for key, value in block.items() if key != "cache_control"},
+    )
+    if limited is None:
+        return
+    if request.get("tools"):
+        request["tools"] = limited[0]
+    if system_blocks:
+        request["system"] = limited[1]
+    request["messages"] = [
+        {**message, "content": content} if isinstance(message["content"], list) else message
+        for message, content in zip(messages, limited[2:], strict=True)
+    ]
 
 
 class AnthropicModel(Model):
@@ -834,6 +862,8 @@ class AnthropicModel(Model):
             **params,
             "tools": tools,
         }
+
+        _limit_cache_points(request)
 
         if self.model_info.capabilities.server_side_summary is True and any(
             _is_compaction(block) for message in messages for block in message["content"]

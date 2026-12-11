@@ -271,6 +271,69 @@ export function resolveCacheSections(cacheConfig: CacheConfig): Record<CacheSect
 }
 
 /**
+ * The most cache points Anthropic and Bedrock accept in one request, across tools, system and messages.
+ *
+ * @internal
+ */
+export const MAX_CACHE_POINTS = 4
+
+/**
+ * Drops the cache points over {@link MAX_CACHE_POINTS}, the earliest first, with a one-time warning.
+ *
+ * A point caches everything ahead of it, so a dropped point's content stays in the prefix a later point caches.
+ * The last point ahead of the conversation (covering tools and system, which every call reads) and the last point
+ * in the conversation are always kept. So is the last `'1h'` point, which is often the earliest, so that a 1h TTL the
+ * caller set still caches its prefix for an hour. Dropping points keeps the TTLs of the rest in order. Parts are never
+ * changed.
+ *
+ * @param sections - The request's parts in request order: tools, then system, then each message.
+ * @param conversationStart - The index of the first section that belongs to the conversation.
+ * @param isPoint - Whether a part carries a cache point.
+ * @param pointTTL - The TTL of a part's cache point, or `undefined` when it has none.
+ * @param withoutPoint - The part without its cache point, or `undefined` to drop the whole part.
+ * @returns The sections with the extra points dropped, or `undefined` when the request is within the limit.
+ *
+ * @internal
+ */
+export function limitCachePoints<T>(
+  sections: readonly (readonly T[])[],
+  conversationStart: number,
+  isPoint: (part: T) => boolean,
+  pointTTL: (part: T) => string | undefined,
+  withoutPoint: (part: T) => T | undefined
+): T[][] | undefined {
+  const points = sections.flatMap((parts, index) =>
+    parts.flatMap((part, partIndex) => (isPoint(part) ? [[index, partIndex, pointTTL(part)] as const] : []))
+  )
+  const excess = points.length - MAX_CACHE_POINTS
+  if (excess <= 0) return undefined
+
+  const kept = [
+    points.filter(([index]) => index < conversationStart).at(-1),
+    points.filter(([index]) => index >= conversationStart).at(-1),
+    points.filter(([, , ttl]) => ttl === '1h').at(-1),
+  ]
+  const dropped = new Set(
+    points
+      .filter((point) => !kept.includes(point))
+      .slice(0, excess)
+      .map(([index, partIndex]) => `${index}:${partIndex}`)
+  )
+  warnOnce(
+    logger,
+    `count=<${excess}>, limit=<${MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later point caches their content`
+  )
+
+  return sections.map((parts, index) =>
+    parts.flatMap((part, partIndex) => {
+      if (!dropped.has(`${index}:${partIndex}`)) return [part]
+      const stripped = withoutPoint(part)
+      return stripped === undefined ? [] : [stripped]
+    })
+  )
+}
+
+/**
  * Base configuration interface for all model providers.
  *
  * This interface defines the common configuration properties that all

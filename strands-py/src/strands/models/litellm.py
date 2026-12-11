@@ -25,9 +25,9 @@ from ..types.exceptions import ContextWindowOverflowException, ModelThrottledExc
 from ..types.streaming import StreamEvent
 from ..types.tools import ToolChoice, ToolSpec, ToolUse
 from ._cache_points import (
-    MAX_CACHE_POINTS,
     cache_control,
     cache_point,
+    limit_cache_points,
     messages_with_cache_point,
     section_ttls,
     step_back_over_documents,
@@ -997,29 +997,22 @@ def _add_tools_cache_point(request: dict[str, Any], cache_config: CacheConfig | 
 
 
 def _limit_cache_points(request: dict[str, Any]) -> None:
-    """Drop cache points over the backend's limit, keeping the first ones and the last.
-
-    The last is the conversation point that grows each call; the first are tools and system, which every call reads.
-    """
-    marked = [part for part in _request_parts(request) if "cache_control" in part]
-    if len(marked) <= MAX_CACHE_POINTS:
-        return
-    for part in marked[MAX_CACHE_POINTS - 1 : -1]:
-        del part["cache_control"]
-    logger.warning(
-        "count=<%d>, limit=<%d> | dropped cache points over the limit, keeping the first ones and the last",
-        len(marked) - MAX_CACHE_POINTS,
-        MAX_CACHE_POINTS,
+    """Drop cache points over the backend's limit, the earliest first."""
+    messages = [message for message in request["messages"] if isinstance(message.get("content"), list)]
+    system_messages = next((index for index, m in enumerate(messages) if m.get("role") != "system"), len(messages))
+    limited = limit_cache_points(
+        [list(request.get("tools") or []), *(message["content"] for message in messages)],
+        1 + system_messages,
+        lambda part: part.get("cache_control") is not None,
+        lambda part: part["cache_control"].get("ttl"),
+        lambda part: {key: value for key, value in part.items() if key != "cache_control"},
     )
-
-
-def _request_parts(request: dict[str, Any]) -> list[dict[str, Any]]:
-    """The tools, then every content part of every message, in request order."""
-    parts: list[dict[str, Any]] = list(request.get("tools") or [])
-    for message in request["messages"]:
-        if isinstance(message.get("content"), list):
-            parts.extend(message["content"])
-    return parts
+    if limited is None:
+        return
+    if request.get("tools"):
+        request["tools"] = limited[0]
+    for message, content in zip(messages, limited[1:], strict=True):
+        message["content"] = content
 
 
 def _with_cache_points(

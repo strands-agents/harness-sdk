@@ -22,6 +22,7 @@ logger = logging.getLogger(__name__)
 MAX_CACHE_POINTS = 4
 
 _BlockT = TypeVar("_BlockT", ContentBlock, SystemContentBlock)
+_PartT = TypeVar("_PartT")
 
 
 # The TTLs with a known duration, ranked shortest first. A point with no TTL takes the five-minute default.
@@ -120,6 +121,65 @@ def check_section_ttls(config: Mapping[str, Any]) -> None:
     """
     if (cache_config := config.get("cache_config")) is not None:
         section_ttls(cache_config, config.get("cache_tools"))
+
+
+def limit_cache_points(
+    sections: Sequence[list[_PartT]],
+    conversation_start: int,
+    is_point: Callable[[_PartT], bool],
+    point_ttl: Callable[[_PartT], str | None],
+    without_point: Callable[[_PartT], _PartT | None],
+) -> list[list[_PartT]] | None:
+    """The sections with the cache points over ``MAX_CACHE_POINTS`` dropped, the earliest first.
+
+    A point caches everything ahead of it, so a dropped point's content stays in the prefix a later point caches.
+    The last point ahead of the conversation (covering tools and system, which every call reads) and the last point
+    in the conversation are always kept. So is the last ``"1h"`` point, which is often the earliest, so that a 1h TTL
+    the caller set still caches its prefix for an hour. Dropping points keeps the TTLs of the rest in order. Parts are
+    never changed.
+
+    Args:
+        sections: The request's parts in request order: tools, then system, then each message.
+        conversation_start: The index of the first section that belongs to the conversation.
+        is_point: Whether a part carries a cache point.
+        point_ttl: The TTL of a part's cache point, or None when it has none.
+        without_point: The part without its cache point, or None to drop the whole part.
+
+    Returns:
+        The sections with the extra points dropped, or None when the request is within the limit.
+    """
+    points = [
+        (index, part_index)
+        for index, parts in enumerate(sections)
+        for part_index, part in enumerate(parts)
+        if is_point(part)
+    ]
+    excess = len(points) - MAX_CACHE_POINTS
+    if excess <= 0:
+        return None
+    prefix = [point for point in points if point[0] < conversation_start]
+    conversation = [point for point in points if point[0] >= conversation_start]
+    long_lived = [(index, part_index) for index, part_index in points if point_ttl(sections[index][part_index]) == "1h"]
+    kept = {*prefix[-1:], *conversation[-1:], *long_lived[-1:]}
+    dropped = {point for point in points if point not in kept}
+    dropped = set(sorted(dropped)[:excess])
+    # The same request shape repeats every turn, so stacklevel=1 pins dedup to this line (once per count).
+    warnings.warn(
+        f"count=<{excess}>, limit=<{MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later"
+        " point caches their content",
+        stacklevel=1,
+    )
+    limited: list[list[_PartT]] = []
+    for index, parts in enumerate(sections):
+        kept_parts: list[_PartT] = []
+        for part_index, part in enumerate(parts):
+            if (index, part_index) in dropped:
+                if (stripped := without_point(part)) is None:
+                    continue
+                part = stripped
+            kept_parts.append(part)
+        limited.append(kept_parts)
+    return limited
 
 
 def cache_point(ttl: str | None) -> CachePoint:

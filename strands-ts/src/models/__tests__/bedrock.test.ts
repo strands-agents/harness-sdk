@@ -4058,6 +4058,43 @@ describe('BedrockModel', () => {
         new CachePointBlock({ cacheType: 'default', ...(ttl === undefined ? {} : { ttl }) }),
       ]
 
+      it('drops the tools cache point when a request would carry more than four', async () => {
+        // Three caller-placed system points plus the tools and message points make five; Bedrock accepts four.
+        const provider = new BedrockModel({ cacheConfig: {} })
+        const systemPrompt = [
+          new TextBlock('a'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('b'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('c'),
+          new CachePointBlock({ cacheType: 'default' }),
+        ]
+
+        collectIterator(provider.stream(messages, { toolSpecs, systemPrompt }))
+
+        const [tools, conversation] = cachePoints()
+        expect([tools, systemCachePoints().length, conversation]).toStrictEqual([undefined, 3, { type: 'default' }])
+      })
+
+      it('keeps the 1h tools cache point and drops the first system point instead', async () => {
+        // Dropping the earliest point would drop the only 1h point, and with it the 1h TTL the caller set.
+        const provider = new BedrockModel({ cacheConfig: { toolsTTL: '1h' } })
+        const systemPrompt = [
+          new TextBlock('a'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('b'),
+          new CachePointBlock({ cacheType: 'default' }),
+          new TextBlock('c'),
+          new CachePointBlock({ cacheType: 'default' }),
+        ]
+
+        collectIterator(provider.stream(messages, { toolSpecs, systemPrompt }))
+
+        const system = mockConverseStreamCommand.mock.lastCall?.[0]?.system ?? []
+        expect(cachePoints()).toStrictEqual([{ type: 'default', ttl: '1h' }, { type: 'default' }])
+        expect(system.map((block) => ('text' in block ? block.text : 'P'))).toStrictEqual(['a', 'b', 'P', 'c', 'P'])
+      })
+
       it('raises the system cache point to a longer messagesTTL when the request carries no tools', async () => {
         const provider = new BedrockModel({ cacheConfig: { messagesTTL: '1h' } })
 

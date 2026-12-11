@@ -57,6 +57,8 @@ import {
   type CacheSection,
   type CacheTTL,
   type CountTokensOptions,
+  limitCachePoints,
+  MAX_CACHE_POINTS,
   Model,
   type StreamOptions,
   resolveCacheSections,
@@ -358,6 +360,33 @@ function stripBlankJsonKeys(value: JSONValue): JSONValue {
 }
 
 /**
+ * Drops cache point blocks over the request's limit, the earliest first. Each point is a block of its own, so a
+ * dropped point removes its block. The lists are replaced, never changed.
+ *
+ * @param request - The formatted request, modified in place.
+ */
+function limitBedrockCachePoints(request: ConverseStreamCommandInput): void {
+  type Block = Tool | SystemContentBlock | BedrockContentBlock
+  const tools = request.toolConfig?.tools ?? []
+  const system = request.system ?? []
+  const messages = request.messages ?? []
+  const limited = limitCachePoints<Block>(
+    [tools, system, ...messages.map((message) => message.content ?? [])],
+    2,
+    (block) => 'cachePoint' in block && block.cachePoint !== undefined,
+    (block) => (block as { cachePoint: BedrockCachePointBlock }).cachePoint.ttl,
+    () => undefined
+  )
+  if (!limited) return
+  if (request.toolConfig?.tools) request.toolConfig = { ...request.toolConfig, tools: limited[0] as Tool[] }
+  if (request.system) request.system = limited[1] as SystemContentBlock[]
+  request.messages = messages.map((message, index) => ({
+    ...message,
+    content: limited[index + 2] as BedrockContentBlock[],
+  }))
+}
+
+/**
  * Configuration interface for AWS Bedrock model provider.
  *
  * Extends BaseModelConfig with Bedrock-specific configuration options
@@ -556,9 +585,6 @@ function stepBackToText(content: BedrockContentBlock[], idx: number): number {
   }
   return 0
 }
-
-/** Converse rejects a request with more cache points than this. */
-const MAX_CACHE_POINTS = 4
 
 /** With one point on the system prompt, that is the four Converse accepts. */
 const NOVA_CONVERSATION_CACHE_POINTS = 3
@@ -1417,6 +1443,8 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     }
 
     this._applySystemCacheTTL(request)
+    // Runs before additionalArgs, whose objects belong to the caller and are sent as written.
+    limitBedrockCachePoints(request)
 
     // Add inference configuration; an additionalArgs inferenceConfig is merged per key over it.
     const additionalArgs = this._config.additionalArgs as Record<string, JSONValue> | undefined

@@ -9,6 +9,7 @@ import {
   resolveConfigMetadata,
   resolveMaxTokens,
   resolveCacheSections,
+  limitCachePoints,
   type CacheConfig,
   type CacheSection,
   type ResolvedCacheSection,
@@ -222,6 +223,31 @@ function withNativeOutput(
     tool_choice: { type: 'none' },
     output_config: { ...request.output_config, format: { type: 'json_schema', schema } },
   }
+}
+
+/**
+ * Drops `cache_control` marks over the request's limit, the earliest first. A dropped mark leaves a copy of its
+ * block, so a block the caller passed in through `params` is never changed.
+ *
+ * @param request - The formatted request, modified in place.
+ */
+function limitAnthropicCachePoints(request: Anthropic.MessageStreamParams): void {
+  type Part = { cache_control?: unknown }
+  const system = Array.isArray(request.system) ? request.system : []
+  const contents = request.messages.map((message) => (Array.isArray(message.content) ? message.content : []))
+  const limited = limitCachePoints<Part>(
+    [(request.tools ?? []) as Part[], system as Part[], ...(contents as Part[][])],
+    2,
+    (part) => part.cache_control !== undefined && part.cache_control !== null,
+    (part) => (part.cache_control as { ttl?: string }).ttl,
+    ({ cache_control: _dropped, ...rest }) => rest
+  )
+  if (!limited) return
+  if (request.tools) request.tools = limited[0] as NonNullable<Anthropic.MessageStreamParams['tools']>
+  if (Array.isArray(request.system)) request.system = limited[1] as Anthropic.TextBlockParam[]
+  request.messages = request.messages.map((message, index) =>
+    Array.isArray(message.content) ? ({ ...message, content: limited[index + 2] } as Anthropic.MessageParam) : message
+  )
 }
 
 /** Whether the request forces a tool call, which rules thinking out. */
@@ -1176,6 +1202,7 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     // params.tools is already merged into tools above; never let it bypass the forced-turn rule.
     if (tools.length > 0) request.tools = tools
     else delete request.tools
+    limitAnthropicCachePoints(request)
 
     return request
   }

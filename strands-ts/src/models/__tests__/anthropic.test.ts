@@ -2657,6 +2657,51 @@ describe('AnthropicModel', () => {
       expect(captured.request.system[0].cache_control).toEqual({ type: 'ephemeral', ttl: '1h' })
     })
 
+    it('keeps the 1h tools cache point and drops the first system point instead', async () => {
+      // Dropping the earliest point would drop the only 1h point, and with it the 1h TTL the caller set.
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: { toolsTTL: '1h' } })
+      const systemPrompt = [
+        new TextBlock('a'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('b'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('c'),
+        new CachePointBlock({ cacheType: 'default' }),
+      ]
+      const toolSpecs = [{ name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const } }]
+
+      await collectIterator(provider.stream([userMessage('Hi')], { systemPrompt, toolSpecs }))
+
+      const found = breakpoints(captured.request) as unknown[][]
+      expect(found.map((point) => point[0])).toEqual(['tools', 'system', 'system', 'messages'])
+      expect(found[0]![2]).toEqual({ type: 'ephemeral', ttl: '1h' })
+    })
+
+    it('drops the tools cache point when a request would carry more than four', async () => {
+      // Three caller-placed system points plus the tools and message points make five; the API accepts four.
+      const { captured, mockClient } = setupCapture()
+      const provider = new AnthropicModel({ client: mockClient, cacheConfig: {} })
+      const systemPrompt = [
+        new TextBlock('a'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('b'),
+        new CachePointBlock({ cacheType: 'default' }),
+        new TextBlock('c'),
+        new CachePointBlock({ cacheType: 'default' }),
+      ]
+      const toolSpecs = [{ name: 'calc', description: 'Calculator', inputSchema: { type: 'object' as const } }]
+
+      await collectIterator(provider.stream([userMessage('Hi')], { systemPrompt, toolSpecs }))
+
+      expect(breakpoints(captured.request).map((point) => (point as unknown[])[0])).toEqual([
+        'system',
+        'system',
+        'system',
+        'messages',
+      ])
+    })
+
     it('raises the system cache point to a longer messagesTTL behind it', async () => {
       const { captured, mockClient } = setupCapture()
       const provider = new AnthropicModel({ client: mockClient, cacheConfig: { messagesTTL: '1h' } })
