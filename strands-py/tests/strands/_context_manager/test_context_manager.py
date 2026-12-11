@@ -943,6 +943,22 @@ class TestSharedManagerIsolation:
         assert reference() is None
         assert len(context_manager._agent_state) == 0
 
+        survivor = StubAgent()
+        context_manager.init_agent(survivor)
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert context_manager.archive is context_manager._archive_for(survivor)
+
+    def test_reinitializing_the_same_agent_does_not_warn(self):
+        agent = _mock_agent("a1")
+        context_manager = ContextManager(strategies=[])
+        context_manager.init_agent(agent)
+        context_manager.init_agent(agent)
+
+        with warnings.catch_warnings():
+            warnings.simplefilter("error")
+            assert context_manager.archive is context_manager._archive_for(agent)
+
 
 class TestContextManagerRequestUsage:
     """Tests that strategies get a handle joining the request they run for."""

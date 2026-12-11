@@ -144,7 +144,6 @@ class ContextManager(Plugin):
 
         self._agent_state: weakref.WeakKeyDictionary[LocalAgent, _AgentContextState] = weakref.WeakKeyDictionary()
         self._last_state: _AgentContextState | None = None
-        self._initialized_agents = 0
 
         super().__init__()
 
@@ -169,11 +168,11 @@ class ContextManager(Plugin):
 
     def _warn_if_ambiguous(self, attribute: str) -> None:
         """Warn that a manager-level archive attribute names just one of several agents' archives."""
-        if self._initialized_agents < 2:
+        if len(self._agent_state) < 2:
             return
         warnings.warn(
             f"ContextManager.{attribute} returns the most recently initialized agent's value because this "
-            f"manager is shared by {self._initialized_agents} agents. Give each agent its own ContextManager, "
+            f"manager is shared by {len(self._agent_state)} agents. Give each agent its own ContextManager, "
             "or pass archive={'storage': storage.namespace('shared')} to put several agents on one archive.",
             stacklevel=3,
         )
@@ -424,7 +423,6 @@ class ContextManager(Plugin):
         state = _AgentContextState(archive=archive, archive_is_durable=archive_is_durable, tools=tools)
         self._agent_state[agent] = state
         self._last_state = state
-        self._initialized_agents += 1
         return state
 
     async def _backfill_archive(self, agent: Agent) -> None:
