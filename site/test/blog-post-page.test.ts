@@ -13,14 +13,20 @@ describe('blog post page', () => {
   it('labels the post with each product, linked to the index filtered by it', () => {
     const labels = Array.from(post.querySelectorAll('.blog-post-header a.blog-product-slug'))
 
-    expect(labels.map((label) => label.textContent)).toEqual(['/harness', '/harness-sdk'])
-    expect(labels.map((label) => label.getAttribute('href'))).toEqual([
-      '/blog/?product=harness',
-      '/blog/?product=harness-sdk',
+    expect(
+      labels.map((label) => ({
+        text: label.textContent?.trim(),
+        name: label.getAttribute('aria-label'),
+        href: label.getAttribute('href'),
+        accent: label.getAttribute('data-accent'),
+      }))
+    ).toEqual([
+      { text: '/harness', name: 'All Harness posts', href: '/blog/?product=harness', accent: 'orange' },
+      { text: '/harness-sdk', name: 'All Harness SDK posts', href: '/blog/?product=harness-sdk', accent: 'teal' },
     ])
-    expect(labels.map((label) => label.getAttribute('data-accent'))).toEqual(['orange', 'teal'])
   })
 
+  // No post sets coverImage today, so the branch that shows the image and omits the band has no page to assert.
   it('opens with a decorative dot band in the lead product color', () => {
     const band = post.querySelector('.blog-post-header .blog-post-band.blog-dots')
 
