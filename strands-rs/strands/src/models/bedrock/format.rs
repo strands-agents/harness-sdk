@@ -11,8 +11,8 @@ use crate::error::{Error, Result};
 use crate::logging::warn_once;
 use crate::models::bedrock_cache::bedrock_limits_cache_points;
 use crate::models::model::{
-    CacheSection, CacheSectionSetting, ModelRequest, ResolvedCacheSection, resolve_cache_section,
-    resolve_cache_section_of, resolve_cache_sections, resolve_max_tokens,
+    CacheSection, CacheSectionSetting, MAX_CACHE_POINTS, ModelRequest, ResolvedCacheSection, limit_cache_points,
+    resolve_cache_section, resolve_cache_section_of, resolve_cache_sections, resolve_max_tokens,
 };
 use crate::models::model_info::{ModelInfo, PromptCaching};
 use crate::models::native_output::to_native_output_schema;
@@ -124,6 +124,8 @@ impl<'a> Formatter<'a> {
         if let Some(tool_config) = tool_config {
             request.insert("toolConfig".to_owned(), JsonValue::Object(tool_config));
         }
+        // Before additional_args, which belong to the caller and are sent as written.
+        limit_request_cache_points(&mut request);
         if let Some(inference_config) = self.inference_config() {
             request.insert("inferenceConfig".to_owned(), JsonValue::Object(inference_config));
         }
@@ -838,12 +840,33 @@ fn is_non_pdf_document(block: &JsonValue) -> bool {
         .is_some_and(|document| document.get("format").and_then(JsonValue::as_str) != Some("pdf"))
 }
 
+/// Drops cache point blocks over the request's limit, the earliest first. Each point is a block of
+/// its own, so dropping one removes the block.
+fn limit_request_cache_points(request: &mut JsonObject) {
+    let (mut tools, mut system, mut messages) = (None, None, None);
+    for (key, value) in request.iter_mut() {
+        match key.as_str() {
+            "toolConfig" => tools = value.get_mut("tools").and_then(JsonValue::as_array_mut),
+            "system" => system = value.as_array_mut(),
+            "messages" => messages = value.as_array_mut(),
+            _ => {}
+        }
+    }
+    let (mut no_tools, mut no_system) = (Vec::new(), Vec::new());
+    let mut sections = vec![tools.unwrap_or(&mut no_tools), system.unwrap_or(&mut no_system)];
+    sections.extend(messages.into_iter().flatten().filter_map(content_mut));
+    limit_cache_points(
+        &mut sections,
+        2,
+        is_cache_point,
+        |block| block["cachePoint"]["ttl"].as_str(),
+        |_| false,
+    );
+}
+
 fn content_mut(message: &mut JsonValue) -> Option<&mut Vec<JsonValue>> {
     message.get_mut("content").and_then(JsonValue::as_array_mut)
 }
-
-/// Converse rejects a request with more cache points than this.
-const MAX_CACHE_POINTS: usize = 4;
 
 /// With one point on the system prompt, that is the four Converse accepts.
 const NOVA_CONVERSATION_CACHE_POINTS: usize = 3;

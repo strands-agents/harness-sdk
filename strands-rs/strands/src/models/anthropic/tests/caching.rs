@@ -379,6 +379,42 @@ async fn carries_system_prompt_ttl_into_the_auto_injected_system_cache_point() {
     assert_eq!(request["system"][0]["cache_control"], ephemeral_ttl("1h"));
 }
 
+fn three_system_points() -> SystemPrompt {
+    SystemPrompt::Blocks(vec![
+        SystemContentBlock::text("a"),
+        CachePointBlock::new().into(),
+        SystemContentBlock::text("b"),
+        CachePointBlock::new().into(),
+        SystemContentBlock::text("c"),
+        CachePointBlock::new().into(),
+    ])
+}
+
+#[tokio::test]
+async fn keeps_the_1h_tools_cache_point_and_drops_the_first_system_point_instead() {
+    // Dropping the earliest point would drop the only 1h point, and with it the 1h TTL the caller set.
+    let request = ModelRequest {
+        system_prompt: Some(three_system_points()),
+        ..with_tools(vec![Message::user("Hi")])
+    };
+    let found = breakpoints(&sent(cached(CacheConfig::builder().tools_ttl("1h").build()), request).await);
+    let sections: Vec<&JsonValue> = found.iter().map(|point| &point[0]).collect();
+    assert_eq!(sections, ["tools", "system", "system", "messages"]);
+    assert_eq!(found[0][2], ephemeral_ttl("1h"));
+}
+
+#[tokio::test]
+async fn drops_the_tools_cache_point_when_a_request_would_carry_more_than_four() {
+    // Three caller-placed system points plus the tools and message points make five; the API accepts four.
+    let request = ModelRequest {
+        system_prompt: Some(three_system_points()),
+        ..with_tools(vec![Message::user("Hi")])
+    };
+    let found = breakpoints(&sent(cached(CacheConfig::default()), request).await);
+    let sections: Vec<&JsonValue> = found.iter().map(|point| &point[0]).collect();
+    assert_eq!(sections, ["system", "system", "system", "messages"]);
+}
+
 #[tokio::test]
 async fn raises_the_system_cache_point_to_a_longer_messages_ttl_behind_it() {
     let request = sent(
