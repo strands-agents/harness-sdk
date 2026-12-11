@@ -358,6 +358,12 @@ impl Agent {
         loop {
             self.begin_cancel_scope(options.cancel_signal.as_ref());
             if let InvokeArgs::InterruptResponses(responses) = &current {
+                // Responses to an answered or cleared interrupt must not be silently dropped.
+                if !responses.is_empty() && !self.local.interrupt_state().activated() {
+                    return Err(Error::other(
+                        "Agent is not in an interrupted state. The interrupt being answered is no longer active (it was already answered or the interrupt state was cleared). Invoke with a regular prompt to continue.",
+                    ));
+                }
                 self.local.interrupt_state().resume(responses)?;
             }
             let input_messages = normalize_input(&current)?;
