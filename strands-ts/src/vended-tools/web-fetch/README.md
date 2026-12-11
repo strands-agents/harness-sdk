@@ -108,7 +108,11 @@ without calling the analyst.
 
 Both modes return a string. Markdown mode returns the extracted page content; agentic mode returns the analyst's answer.
 
-Pages longer than `maxContentChars` are read one window at a time. The result ends with a marker such as `[content truncated: showing characters 0-50000 of 123456; pass offset=50000 to read the next window]` (or `; end of content]` on the last window); pass the given `offset` on the next call to continue. In agentic mode the analyst sees only the window bounds, and the paging hint is appended to its answer. Each call re-fetches the URL. An `offset` that is negative or past the end of the content throws.
+Pages longer than `maxContentChars` are read one window at a time. The result ends with a marker such as
+`[content truncated: showing characters 0-50000 of 123456; pass offset=50000 to read the next window]` (or
+`; end of content]` on the last window); pass the given `offset` on the next call to continue. In agentic mode the
+analyst sees only the window bounds, and the paging hint is appended to its answer. Each call re-fetches the URL. An
+`offset` that is negative or past the end of the content throws.
 
 ## What it does not do
 
