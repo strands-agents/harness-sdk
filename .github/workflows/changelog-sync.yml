@@ -122,15 +122,19 @@ jobs:
       # the sync job instead and leave the branch unchanged. Admin highlights
       # edits made directly on the branch also pass through here.
       - name: Validate release files
+        id: validate
         if: success() || failure()
         working-directory: site
         run: npm run changelog:validate
 
       # Hand over what was generated even if one source failed, so the others
-      # aren't held back; the failed step still fails the run.
+      # aren't held back; the failed step still fails the run. BUT: do not
+      # stage or upload if the validator rejected any file -- that bad file
+      # would otherwise ride the artifact into push-data and break every open
+      # PR's docs build.
       - name: Stage the files this run wrote
         id: stage
-        if: success() || failure()
+        if: (success() || failure()) && steps.validate.conclusion == 'success'
         working-directory: changelog-data
         run: |
           staged="$RUNNER_TEMP/changelog-staged"
@@ -141,7 +145,7 @@ jobs:
           echo "count=$(wc -l < "$RUNNER_TEMP/changed.txt")" >> "$GITHUB_OUTPUT"
 
       - name: Upload release files
-        if: (success() || failure()) && steps.stage.outputs.count != '0'
+        if: (success() || failure()) && steps.validate.conclusion == 'success' && steps.stage.outputs.count != '0'
         uses: actions/upload-artifact@v7.0.2
         with:
           name: changelog-data

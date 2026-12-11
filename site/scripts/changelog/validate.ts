@@ -14,8 +14,9 @@
 
 import { readFileSync, readdirSync, statSync } from 'node:fs'
 import { join, relative, resolve } from 'node:path'
-import yaml from 'js-yaml'
+import { pathToFileURL } from 'node:url'
 import { changelogFrontmatterSchema } from '../../src/schemas/changelog'
+import { extractFrontmatter } from './frontmatter'
 import { DATA_SUBDIR } from './paths'
 
 function arg(name: string): string | undefined {
@@ -33,49 +34,72 @@ function walkMarkdown(root: string): string[] {
   return files
 }
 
-// Minimal frontmatter extractor: release files always open with a `---` fence
-// followed by YAML, then another `---`. Mirrors the Astro loader's behavior
-// without pulling gray-matter into the generator.
-function extractFrontmatter(content: string, path: string): unknown {
-  if (!content.startsWith('---\n')) throw new Error(`${path}: no frontmatter fence`)
-  const end = content.indexOf('\n---', 4)
-  if (end < 0) throw new Error(`${path}: unterminated frontmatter`)
-  return yaml.load(content.slice(4, end))
+export interface ValidationError {
+  file: string
+  path: string
+  message: string
+}
+
+export interface ValidationResult {
+  total: number
+  errors: ValidationError[]
+}
+
+/**
+ * Walk every `.md` file under `<dataDir>/changelog/` and validate its
+ * frontmatter against `changelogFrontmatterSchema`. Pure: returns the result
+ * instead of exiting, so tests can assert on the error list directly. The CLI
+ * wrapper turns this into a `console.error` + non-zero exit.
+ */
+export function validateDir(dataDir: string): ValidationResult {
+  const root = join(dataDir, DATA_SUBDIR)
+  if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
+    throw new Error(`validate: no ${DATA_SUBDIR}/ folder in ${dataDir}`)
+  }
+  const files = walkMarkdown(root)
+  const errors: ValidationError[] = []
+  for (const file of files) {
+    const rel = relative(root, file)
+    try {
+      const data = extractFrontmatter(readFileSync(file, 'utf8'))
+      const result = changelogFrontmatterSchema.safeParse(data)
+      if (!result.success) {
+        for (const issue of result.error.issues) {
+          errors.push({
+            file: rel,
+            path: issue.path.length ? issue.path.join('.') : '(root)',
+            message: issue.message,
+          })
+        }
+      }
+    } catch (err) {
+      errors.push({ file: rel, path: '(root)', message: err instanceof Error ? err.message : String(err) })
+    }
+  }
+  return { total: files.length, errors }
 }
 
 function main(): void {
   const dataDir = resolve(arg('data-dir') || process.env.CHANGELOG_DATA_DIR || '.build/changelog-data')
-  const root = join(dataDir, DATA_SUBDIR)
-  if (!statSync(root, { throwIfNoEntry: false })?.isDirectory()) {
-    console.error(`validate: no ${DATA_SUBDIR}/ folder in ${dataDir}`)
+  let result: ValidationResult
+  try {
+    result = validateDir(dataDir)
+  } catch (err) {
+    console.error(err instanceof Error ? err.message : String(err))
     process.exit(2)
   }
-
-  const files = walkMarkdown(root)
-  let failed = 0
-  for (const file of files) {
-    const rel = relative(root, file)
-    try {
-      const data = extractFrontmatter(readFileSync(file, 'utf8'), rel)
-      const result = changelogFrontmatterSchema.safeParse(data)
-      if (!result.success) {
-        failed++
-        for (const issue of result.error.issues) {
-          const path = issue.path.length ? issue.path.join('.') : '(root)'
-          console.error(`validate: ${rel}: ${path}: ${issue.message}`)
-        }
-      }
-    } catch (err) {
-      failed++
-      console.error(`validate: ${rel}: ${err instanceof Error ? err.message : err}`)
-    }
+  for (const e of result.errors) {
+    console.error(`validate: ${e.file}: ${e.path}: ${e.message}`)
   }
-
-  if (failed) {
-    console.error(`validate: ${failed} of ${files.length} file(s) failed`)
+  if (result.errors.length) {
+    const failedFiles = new Set(result.errors.map((e) => e.file)).size
+    console.error(`validate: ${failedFiles} of ${result.total} file(s) failed`)
     process.exit(1)
   }
-  console.log(`validate: ${files.length} release file(s) pass schema`)
+  console.log(`validate: ${result.total} release file(s) pass schema`)
 }
 
-main()
+// CLI entry; importers (tests) skip this.
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  main()
+}

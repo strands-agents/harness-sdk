@@ -24,7 +24,7 @@ import { cpSync, existsSync, mkdirSync, mkdtempSync, readdirSync, renameSync, rm
 import { pipeline } from 'node:stream/promises'
 import { createGunzip } from 'node:zlib'
 import { dirname, resolve } from 'node:path'
-import { fileURLToPath } from 'node:url'
+import { fileURLToPath, pathToFileURL } from 'node:url'
 import { spawn } from 'node:child_process'
 import { Readable } from 'node:stream'
 
@@ -32,13 +32,12 @@ const SITE_ROOT = resolve(dirname(fileURLToPath(import.meta.url)), '../..')
 const OUT_DIR = resolve(SITE_ROOT, '.build/changelog-data')
 const BUILD_DIR = resolve(SITE_ROOT, '.build')
 const BRANCH = 'data/changelog'
-const REPO = parseRepo(process.env.STRANDS_CHANGELOG_REPO) || 'strands-agents/harness-sdk'
 // predev lets contributors keep building during a codeload outage with a
 // stale cache; prebuild (and CI) must hard-fail so a broken deploy can't
 // silently ship stale data.
 const CAN_FALLBACK_TO_CACHE = process.env.npm_lifecycle_event === 'predev'
 
-function parseRepo(value: string | undefined): string | null {
+export function parseRepo(value: string | undefined): string | null {
   if (!value) return null
   // `owner/repo` with GitHub's character rules: alphanumerics, dashes, dots,
   // underscores. Anything else is a config error -- fail loudly instead of
@@ -49,8 +48,8 @@ function parseRepo(value: string | undefined): string | null {
   return value
 }
 
-async function fetchAndExtract(tmpDir: string): Promise<void> {
-  const url = `https://codeload.github.com/${REPO}/tar.gz/refs/heads/${BRANCH}`
+async function fetchAndExtract(tmpDir: string, repo: string): Promise<void> {
+  const url = `https://codeload.github.com/${repo}/tar.gz/refs/heads/${BRANCH}`
   const response = await fetch(url)
   if (!response.ok || !response.body) {
     throw new Error(`fetch ${url} failed: HTTP ${response.status}`)
@@ -65,8 +64,11 @@ async function fetchAndExtract(tmpDir: string): Promise<void> {
     tar.on('error', rej)
     tar.on('close', (code) => (code === 0 ? res() : rej(new Error(`tar exited ${code}`))))
   })
-  await pipeline(Readable.fromWeb(response.body as any), createGunzip(), tar.stdin!)
-  await tarExited
+  // Await both legs. If pipeline() rejects first (network reset, gunzip
+  // error), tar's close event still fires; without the Promise.all it would
+  // become an unhandled rejection, and we might report the wrong error.
+  const piped = pipeline(Readable.fromWeb(response.body as any), createGunzip(), tar.stdin!)
+  await Promise.all([piped, tarExited])
 }
 
 function swapIn(tmpDir: string): void {
@@ -85,16 +87,25 @@ function copyFromLocal(source: string): void {
   if (!existsSync(from)) {
     throw new Error(`STRANDS_CHANGELOG_SOURCE=${source} has no changelog/ subfolder`)
   }
-  const tmpDir = mkdtempSync(resolve(BUILD_DIR, 'changelog-data.'))
-  cpSync(from, resolve(tmpDir, 'changelog'), { recursive: true })
-  swapIn(tmpDir)
-}
-
-async function fetchFromTarball(): Promise<void> {
+  // On a clean checkout .build/ doesn't exist yet; mkdtempSync requires its
+  // parent to exist (ENOENT otherwise). The tarball path happens to work
+  // only because sdk:generate creates .build/ before prebuild runs us.
   mkdirSync(BUILD_DIR, { recursive: true })
   const tmpDir = mkdtempSync(resolve(BUILD_DIR, 'changelog-data.'))
   try {
-    await fetchAndExtract(tmpDir)
+    cpSync(from, resolve(tmpDir, 'changelog'), { recursive: true })
+    swapIn(tmpDir)
+  } catch (err) {
+    rmSync(tmpDir, { recursive: true, force: true })
+    throw err
+  }
+}
+
+async function fetchFromTarball(repo: string): Promise<void> {
+  mkdirSync(BUILD_DIR, { recursive: true })
+  const tmpDir = mkdtempSync(resolve(BUILD_DIR, 'changelog-data.'))
+  try {
+    await fetchAndExtract(tmpDir, repo)
     // Minimal smoke-test: a successful extract always produces a `changelog/`
     // directory with product subfolders. A tarball of the wrong shape should
     // not be swapped in.
@@ -107,20 +118,26 @@ async function fetchFromTarball(): Promise<void> {
   }
 }
 
-async function main(): Promise<void> {
-  if (process.env.STRANDS_CHANGELOG_SKIP_FETCH === '1' && existsSync(resolve(OUT_DIR, 'changelog'))) {
+/**
+ * Decide and execute the fetch action: skip (cache present), copy from a
+ * local STRANDS_CHANGELOG_SOURCE, or fetch the tarball. Exported so tests can
+ * drive the decision without invoking the CLI.
+ */
+export async function run(env: NodeJS.ProcessEnv = process.env): Promise<void> {
+  if (env.STRANDS_CHANGELOG_SKIP_FETCH === '1' && existsSync(resolve(OUT_DIR, 'changelog'))) {
     console.log(`changelog: keeping existing ${OUT_DIR}/changelog (STRANDS_CHANGELOG_SKIP_FETCH=1)`)
     return
   }
-  const localSource = process.env.STRANDS_CHANGELOG_SOURCE
+  const localSource = env.STRANDS_CHANGELOG_SOURCE
   if (localSource) {
     console.log(`changelog: copying from ${localSource}`)
     copyFromLocal(localSource)
     return
   }
-  console.log(`changelog: fetching ${REPO}#${BRANCH} into ${OUT_DIR}`)
+  const repo = parseRepo(env.STRANDS_CHANGELOG_REPO) || 'strands-agents/harness-sdk'
+  console.log(`changelog: fetching ${repo}#${BRANCH} into ${OUT_DIR}`)
   try {
-    await fetchFromTarball()
+    await fetchFromTarball(repo)
   } catch (err) {
     const message = err instanceof Error ? err.message : String(err)
     if (CAN_FALLBACK_TO_CACHE && existsSync(resolve(OUT_DIR, 'changelog'))) {
@@ -131,4 +148,8 @@ async function main(): Promise<void> {
   }
 }
 
-await main()
+// Guard the top-level run so tests (and other importers) don't hit the
+// network at import time. Matches when the script is the Node entrypoint.
+if (import.meta.url === pathToFileURL(process.argv[1] || '').href) {
+  await run()
+}

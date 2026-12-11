@@ -24,11 +24,11 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
-import yaml from 'js-yaml'
 import sitemap from '@astrojs/sitemap'
 import { INDEXABLE_STANDALONE_PAGES } from '../config/standalone-pages'
 import { loadGeneratedExternalDocsNavigation } from '../external-docs-navigation'
 import type { SitemapItem } from '@astrojs/sitemap'
+import { extractFrontmatter } from '../../scripts/changelog/frontmatter'
 import { buildLastModMap, getGitPrefix } from '../util/git-dates'
 import {
   changelogProductPath,
@@ -246,12 +246,8 @@ export function readChangelogFrontmatterDates(dataRoot: string): Array<[string, 
 }
 
 function readFrontmatterDate(file: string): string | undefined {
-  const content = fs.readFileSync(file, 'utf8')
-  if (!content.startsWith('---\n')) return undefined
-  const end = content.indexOf('\n---', 4)
-  if (end < 0) return undefined
   try {
-    const data = yaml.load(content.slice(4, end)) as { date?: unknown }
+    const data = extractFrontmatter(fs.readFileSync(file, 'utf8')) as { date?: unknown }
     if (data?.date instanceof Date) return data.date.toISOString()
     if (typeof data?.date === 'string') {
       const parsed = new Date(data.date)
