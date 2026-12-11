@@ -66,13 +66,13 @@ async def _summarize_with_stream(
     """Summarize ``messages`` by sending them as a request that ends with one summarize instruction.
 
     The request is sent as given, the way the agent sends its own, so it can share the agent's prompt cache. A reply
-    that ends for a reason other than ``end_turn``, ``max_tokens`` or ``stop_sequence``, such as a tool call, a
-    cancellation or a guardrail, or that holds no text, gives an empty result.
+    that ends for a reason other than ``end_turn``, ``max_tokens`` or ``stop_sequence``, such as a cancellation or a
+    guardrail, or that holds no text, gives an empty result.
 
-    A reply that calls a tool holds no summary either, but the request offered the tools, so the caller
-    offered them to have the request match the agent's own. The reply is asked for again without them, so a
-    model that answers with a tool call still gives the summary it was asked for, and the tool call is never
-    run.
+    A reply that ends with ``tool_use`` is asked for once more without the tool specs, and its tool call is never
+    run. Bedrock still offers a placeholder ``noop`` tool when the history holds tool blocks. The retry misses the
+    prompt cache, since the tools open the cached prefix. If the retry raises or also ends with ``tool_use``, the
+    result is empty.
     """
     request = _with_instructions(messages, f"{_SUMMARIZE_GUARD}\n\n{instructions or DEFAULT_SUMMARIZE_INSTRUCTIONS}")
     stop_reason, reply, usage = await _stream_summary(
