@@ -622,6 +622,11 @@ describe('webFetch tool', () => {
       expect(await sandboxFetch(sandbox)).toBe('a < b <i>')
     })
 
+    it('returns a marker for a binary body', async () => {
+      const sandbox = new FakeSandbox({ output: curlOutput(new Uint8Array([0x89, 0x50, 0, 1, 2]), 'image/png') })
+      expect(await sandboxFetch(sandbox)).toBe('[binary image/png, 5 bytes; not shown]')
+    })
+
     it('decodes the body with the response charset', async () => {
       // "日本語" in Shift_JIS.
       const body = new Uint8Array([0x93, 0xfa, 0x96, 0x7b, 0x8c, 0xea])

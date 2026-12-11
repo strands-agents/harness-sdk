@@ -1055,6 +1055,11 @@ class TestSandbox:
         assert await _sandbox_fetch(sandbox) == "a < b <i>"
 
     @pytest.mark.asyncio
+    async def test_binary_body_returns_marker(self):
+        sandbox = _Sandbox(_curl_output(b"\x89PNG\x00\x01\x02", content_type="image/png"))
+        assert await _sandbox_fetch(sandbox) == "[binary image/png, 7 bytes; not shown]"
+
+    @pytest.mark.asyncio
     async def test_body_is_decoded_with_the_response_charset(self):
         sandbox = _Sandbox(_curl_output("日本語".encode("shift_jis"), content_type="text/plain; charset='Shift_JIS'"))
         assert await _sandbox_fetch(sandbox) == "日本語"
