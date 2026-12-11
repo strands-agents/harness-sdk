@@ -338,7 +338,7 @@ from botocore.config import Config as BotocoreConfig
 from strands.models import BedrockModel
 
 bedrock_model = BedrockModel(
-    model_id="global.anthropic.claude-sonnet-4-6",
+    model_id="global.anthropic.claude-sonnet-5",
     boto_client_config=BotocoreConfig(
         retries={"max_attempts": 3, "mode": "standard"},
         read_timeout=300,
@@ -346,7 +346,7 @@ bedrock_model = BedrockModel(
 )
 ```
 
-Passing `read_timeout=None` explicitly disables the timeout entirely.
+Passing `read_timeout=None` explicitly disables the read timeout.
 
 #### TypeScript Request Timeout
 
