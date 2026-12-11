@@ -27,6 +27,13 @@ analyst's answer to a prompt about the page content (``mode='agentic'``); use
 requires the optional ``web-fetch`` extra (``pip install 'strands-agents[web-fetch]'``)
 and is imported lazily, so accessing it without that extra raises :class:`ImportError`.
 
+The :data:`programmatic_tool_caller` tool runs model-authored Python in a sandboxed interpreter with the
+agent's other tools exposed as ``async`` functions, so one call can chain, loop over, and parallelize
+tool calls; use :func:`make_programmatic_tool_caller` to limit the exposed tools or change the timeouts.
+It requires the optional ``programmatic-tool-caller`` extra
+(``pip install 'strands-agents[programmatic-tool-caller]'``) and is imported lazily, so accessing it
+without that extra raises :class:`ImportError`.
+
 The :data:`python_repl` tool runs Python through the agent's sandbox; use :func:`make_python_repl`
 to bind a sandbox or choose the interpreter. Each call runs in a fresh process,
 so in-memory state does not persist between calls.
@@ -67,15 +74,15 @@ Example Usage:
     ```python
     from strands import Agent
     from strands.vended_tools import (
-        edit, graph, handoff_to_user, http_request, notebook, shell, sleep, stop, web_fetch
+        edit, graph, handoff_to_user, http_request, notebook, read, shell, sleep, stop, web_fetch
     )
 
-    agent = Agent(tools=[edit, graph, handoff_to_user, http_request, notebook, shell, sleep, stop, web_fetch])
+    agent = Agent(tools=[edit, graph, handoff_to_user, http_request, notebook, read, shell, sleep, stop, web_fetch])
     ```
 """
 
 import warnings
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from ._bash import _RENAME_RATIONALE, make_bash  # noqa: F401  deprecated tool, kept importable until v2.0.0
 from .edit import edit, make_edit
@@ -86,12 +93,19 @@ from .http_request import http_request, make_http_request
 from .mcp_router import make_mcp_router
 from .notebook import make_notebook, notebook
 from .python_repl import make_python_repl, python_repl
+from .read import make_read, read
 from .shell import make_shell, shell
 from .sleep import make_sleep, sleep
 from .stop import make_stop, stop
 from .subagent import make_subagent, subagent
 from .swarm import make_swarm, swarm
 from .write import make_write, write
+
+if TYPE_CHECKING:
+    from .programmatic_tool_caller import (  # noqa: F401  lazy-loaded by __getattr__; imported here for type checkers
+        make_programmatic_tool_caller,
+        programmatic_tool_caller,
+    )
 
 
 def __getattr__(name: str) -> Any:
@@ -114,6 +128,18 @@ def __getattr__(name: str) -> Any:
         if name == "web_fetch":
             return web_fetch
         return make_web_fetch
+    # programmatic_tool_caller pulls the optional ``programmatic-tool-caller`` extra, so it is
+    # lazy-loaded to keep the base import free of that dependency. The import binds the submodule
+    # to this package under the tool's name, so both names are rebound to the real objects.
+    if name in ("make_programmatic_tool_caller", "programmatic_tool_caller"):
+        from .programmatic_tool_caller import make_programmatic_tool_caller, programmatic_tool_caller
+
+        loaded = {
+            "make_programmatic_tool_caller": make_programmatic_tool_caller,
+            "programmatic_tool_caller": programmatic_tool_caller,
+        }
+        globals().update(loaded)
+        return loaded[name]
     # a2a_client pulls the optional ``a2a`` extra, so it is lazy-loaded to keep
     # the base import free of those dependencies.
     if name == "make_a2a_client":
@@ -138,6 +164,7 @@ __all__ = [
     "make_mcp_router",
     "make_notebook",
     "make_python_repl",
+    "make_read",
     "make_shell",
     "make_sleep",
     "make_stop",
@@ -146,6 +173,7 @@ __all__ = [
     "make_write",
     "notebook",
     "python_repl",
+    "read",
     "shell",
     "sleep",
     "stop",
