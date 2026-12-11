@@ -1,6 +1,11 @@
 import { describe, it, expect, vi, beforeAll, beforeEach } from 'vitest'
 import { StdioClientTransport } from '@modelcontextprotocol/client/stdio'
-import { StreamableHTTPClientTransport, SSEClientTransport, Client } from '@modelcontextprotocol/client'
+import {
+  ClientCredentialsProvider,
+  StreamableHTTPClientTransport,
+  SSEClientTransport,
+  Client,
+} from '@modelcontextprotocol/client'
 import { McpClient } from '../client.js'
 import { mcpServerLoader } from '../config.js'
 
@@ -48,6 +53,31 @@ describe('McpClient.loadServers', () => {
 
   beforeEach(() => {
     vi.clearAllMocks()
+  })
+
+  it('skips invalid task settings when that server allows errors and keeps valid servers', async () => {
+    const clients = await McpClient.loadServers({
+      invalid: { url: 'https://invalid.example/mcp', tasksConfig: { ttl: 0 }, continueOnError: true },
+      valid: { url: 'https://valid.example/mcp' },
+    })
+    expect(clients).toHaveLength(1)
+    expect(clients[0]!.continueOnError).toBe(false)
+  })
+
+  it('rejects invalid task settings when that server overrides lenient defaults', async () => {
+    await expect(
+      McpClient.loadServers(
+        { invalid: { url: 'https://invalid.example/mcp', tasksConfig: { ttl: 0 }, continueOnError: false } },
+        { continueOnError: true }
+      )
+    ).rejects.toThrow('MCP task request timeout')
+  })
+
+  it('lets requestTimeout take precedence over the deprecated ttl alias', async () => {
+    const clients = await McpClient.loadServers({
+      server: { url: 'https://example.com/mcp', tasksConfig: { ttl: 0, requestTimeout: 100 } },
+    })
+    expect(clients).toHaveLength(1)
   })
 
   describe('transport detection', () => {
@@ -105,6 +135,36 @@ describe('McpClient.loadServers', () => {
       })
 
       expect(clients).toHaveLength(1)
+    })
+
+    it('interpolates the auth issuer and passes it to the provider', async () => {
+      vi.stubEnv('AUTH_ISSUER', 'https://auth.example.com')
+
+      await McpClient.loadServers({
+        server: {
+          url: 'https://example.com/mcp',
+          auth: { clientId: 'id', clientSecret: 'secret', issuer: '${AUTH_ISSUER}' },
+        },
+      })
+
+      const { authProvider } = vi.mocked(StreamableHTTPClientTransport).mock.calls[0]![1]!
+      expect((authProvider as ClientCredentialsProvider).clientInformation()).toStrictEqual({
+        client_id: 'id',
+        client_secret: 'secret',
+        issuer: 'https://auth.example.com',
+      })
+    })
+
+    it('treats a null auth issuer as omitted', async () => {
+      await McpClient.loadServers({
+        server: {
+          url: 'https://example.com/mcp',
+          auth: { clientId: 'id', clientSecret: 'secret', issuer: null },
+        },
+      } as never)
+
+      const { authProvider } = vi.mocked(StreamableHTTPClientTransport).mock.calls[0]![1]!
+      expect((authProvider as ClientCredentialsProvider).clientInformation().issuer).toBeUndefined()
     })
 
     it('throws when auth credential references missing env var', async () => {
