@@ -266,8 +266,8 @@ Configure snapshot storage for each SDK:
 
 The recommended `SnapshotSessionManager` accepts any
 [Storage](../storage/index.mdx) backend. Manager-level storage takes precedence
-over agent-level storage. Without either, it uses
-`LocalFileStorage("./.strands/")`.
+over agent-level storage. Initialization fails if neither provides storage.
+To use local files, pass `LocalFileStorage` with a directory you control.
 
 ```python
 from strands import Agent
