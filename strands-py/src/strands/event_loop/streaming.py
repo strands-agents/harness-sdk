@@ -1,5 +1,6 @@
 """Utilities for handling streaming responses from language models."""
 
+import contextlib
 import copy
 import json
 import logging
@@ -533,6 +534,14 @@ async def process_stream(
         if usage_unrecorded:
             _record_usage(invocation_context, usage, model_key)
         raise
+    finally:
+        # chunks may be a plain AsyncIterable without aclose(); close only real generators. A failure in the
+        # provider's own cleanup is logged: raising it would replace the call's result or the caller's close.
+        if isinstance(chunks, AsyncGenerator):
+            try:
+                await chunks.aclose()
+            except Exception:
+                logger.exception("error closing model stream")
 
     # A provider that aborts in flight ends the stream without messageStop; the in-loop check
     # above cannot see it, so report the cancellation here rather than a truncated end_turn.
@@ -603,18 +612,21 @@ async def stream_messages(
     # Lazy: _model_proxy imports this module at load time.
     from ..models._model_proxy import ModelProxy
 
-    async for event in ModelProxy(model).stream(
-        messages,
-        tool_specs,
-        system_prompt,
-        tool_choice=tool_choice,
-        system_prompt_content=system_prompt_content,
-        invocation_state=invocation_state,
-        model_state=model_state,
-        dynamic_trailing_blocks=dynamic_trailing_blocks,
-        cancel_signal=cancel_signal,
-        agent_metadata=agent_metadata,
-        structured_output_model=structured_output_model,
-        invocation_context=invocation_context,
-    ):
-        yield event
+    async with contextlib.aclosing(
+        ModelProxy(model).stream(
+            messages,
+            tool_specs,
+            system_prompt,
+            tool_choice=tool_choice,
+            system_prompt_content=system_prompt_content,
+            invocation_state=invocation_state,
+            model_state=model_state,
+            dynamic_trailing_blocks=dynamic_trailing_blocks,
+            cancel_signal=cancel_signal,
+            agent_metadata=agent_metadata,
+            structured_output_model=structured_output_model,
+            invocation_context=invocation_context,
+        )
+    ) as events:
+        async for event in events:
+            yield event

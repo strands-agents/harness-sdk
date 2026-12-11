@@ -6,6 +6,7 @@ so it can be passed to another agent's tool list.
 
 from __future__ import annotations
 
+import contextlib
 import copy
 import logging
 import threading
@@ -255,8 +256,9 @@ class _AgentAsTool(AgentTool):
                 cancel_signal=cancel_signal,
                 invocation_context=invocation_context,
             )
-            async for event in tool_streamer.stream(adapter, self._agent, source):
-                yield AgentAsToolStreamEvent(tool_use, event, self)
+            async with contextlib.aclosing(tool_streamer.stream(adapter, self._agent, source)) as events:
+                async for event in events:
+                    yield AgentAsToolStreamEvent(tool_use, event, self)
             terminal_event = tool_streamer.terminal_event(tool_use, self._result_content)
             if (
                 isinstance(terminal_event, ToolInterruptEvent)

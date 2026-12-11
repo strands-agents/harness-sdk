@@ -9,6 +9,7 @@ runs the graph, and maps the result.
 
 from __future__ import annotations
 
+import contextlib
 import logging
 import weakref
 from collections.abc import AsyncGenerator, Mapping, Sequence
@@ -231,8 +232,9 @@ def make_graph(
             invocation_context=tool_context.invocation_context,
         )
         try:
-            async for event in tool_streamer.stream(_GRAPH_ADAPTER, sdk_graph, source):
-                yield event
+            async with contextlib.aclosing(tool_streamer.stream(_GRAPH_ADAPTER, sdk_graph, source)) as events:
+                async for event in events:
+                    yield event
         except Exception as error:
             # The streamer's own interrupt or error is already model-facing.
             if tool_streamer.interrupts is not None or tool_streamer.error is not None:

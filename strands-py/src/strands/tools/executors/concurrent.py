@@ -1,6 +1,7 @@
 """Concurrent tool executor implementation."""
 
 import asyncio
+import contextlib
 from collections.abc import AsyncGenerator
 from typing import TYPE_CHECKING, Any
 
@@ -148,10 +149,11 @@ class ConcurrentToolExecutor(ToolExecutor):
                 structured_output_context,
                 invocation_context=invocation_context,
             )
-            async for event in events:
-                task_queue.put_nowait((task_id, event))
-                await task_event.wait()
-                task_event.clear()
+            async with contextlib.aclosing(events):
+                async for event in events:
+                    task_queue.put_nowait((task_id, event))
+                    await task_event.wait()
+                    task_event.clear()
 
         except asyncio.CancelledError as e:
             # A tool's own CancelledError reaches the caller; re-raised so a task cancelled by _execute ends cancelled
