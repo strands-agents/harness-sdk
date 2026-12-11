@@ -328,8 +328,8 @@ _BINARY_BODY = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4  # 1,032 bytes with 
         # The ratio is U+FFFD per body byte: 3/10 stays text, 4/10 gets the marker.
         (b"a" * 7 + b"\xff" * 3, "text/plain", "aaaaaaa\ufffd\ufffd\ufffd"),
         (b"a" * 6 + b"\xff" * 4, "text/plain; charset=utf-8", "[undecodable text/plain, 10 bytes; not shown]"),
-        # Checked before HTML-to-text, which would otherwise strip the tags and skew the ratio.
-        (b"<p>" + b"\xff" * 4 + b"</p>", "text/html", "[undecodable text/html, 11 bytes; not shown]"),
+        # Checked before HTML-to-text, which would strip the noise inside the tag and return "hi".
+        (b"<a title='" + b"\xff" * 20 + b"'>hi</a>", "text/html", "[undecodable text/html, 38 bytes; not shown]"),
     ],
     ids=["png", "nul-without-type", "ratio-0.3-stays-text", "ratio-0.4-is-marked", "html-checked-before-strip"],
 )

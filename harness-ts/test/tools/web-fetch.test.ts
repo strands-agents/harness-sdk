@@ -186,12 +186,12 @@ describe('web_fetch', () => {
       'text/plain; charset=utf-8',
       '[undecodable text/plain, 10 bytes; not shown]',
     ],
-    // Checked before HTML-to-text, which would otherwise strip the tags and skew the ratio.
+    // Checked before HTML-to-text, which would strip the noise inside the tag and return "hi".
     [
       'html checked before strip',
-      Buffer.concat([bytes('<p>', 4), Buffer.from('</p>')]),
+      Buffer.concat([bytes("<a title='", 20), Buffer.from("'>hi</a>")]),
       'text/html',
-      '[undecodable text/html, 11 bytes; not shown]',
+      '[undecodable text/html, 38 bytes; not shown]',
     ],
   ])('replaces a binary or undecodable body with a marker (%s)', async (_, body, contentType, expected) => {
     const sandbox = new FakeSandbox({ body, contentType })
