@@ -2,6 +2,8 @@
 Tests for the SDK tool watcher module.
 """
 
+import gc
+import weakref
 from unittest.mock import MagicMock, patch
 
 import pytest
@@ -15,6 +17,20 @@ def test_tool_watcher_initialization():
     tool_registry = ToolRegistry()
     watcher = ToolWatcher(tool_registry)
     assert watcher.tool_registry == tool_registry
+
+
+def test_tool_watcher_releases_tool_registry_when_dropped(tmp_path, monkeypatch):
+    """Test that a dropped watcher releases its tool registry."""
+    (tmp_path / "tools").mkdir()
+    monkeypatch.chdir(tmp_path)
+    tool_registry = ToolRegistry()
+    tool_registry_ref = weakref.ref(tool_registry)
+    watcher = ToolWatcher(tool_registry)
+
+    del watcher, tool_registry
+    gc.collect()
+
+    assert tool_registry_ref() is None
 
 
 @pytest.mark.parametrize(
