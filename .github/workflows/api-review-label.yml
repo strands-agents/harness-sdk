@@ -24,10 +24,10 @@ jobs:
             const breaking = pr.title.includes('!:');
 
             if (breaking && !reviewComplete) {
-              core.setFailed(
-                'The PR title marks a breaking change ("!"), so it needs API review. ' +
-                'Add the "api/needs-review" label; an API reviewer adds "api/review-complete" when done.'
-              );
+              const next = needsReview
+                ? 'An API reviewer must add "api/review-complete" once the review is done.'
+                : 'Add the "api/needs-review" label; an API reviewer adds "api/review-complete" when done.';
+              core.setFailed(`The PR title marks a breaking change ("!"), so it needs API review. ${next}`);
               return;
             }
 
