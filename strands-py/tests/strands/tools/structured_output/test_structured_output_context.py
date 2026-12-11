@@ -1,16 +1,18 @@
 """Tests for StructuredOutputContext class."""
 
 import pytest
-from pydantic import BaseModel, Field
+from pydantic import BaseModel, Field, RootModel
 
+from strands.tools.registry import ToolRegistry
 from strands.tools.structured_output._structured_output_context import (
     _NO_STRUCTURED_OUTPUT_MESSAGE,
     DEFAULT_STRUCTURED_OUTPUT_PROMPT,
     StructuredOutputContext,
     json_object_from_message,
 )
-from strands.tools.structured_output.structured_output_tool import StructuredOutputTool
+from strands.tools.structured_output._structured_output_tool import StructuredOutputTool
 from strands.types.exceptions import StructuredOutputException
+from tests.fixtures.mock_agent_tool import MockAgentTool
 
 
 class SampleModel(BaseModel):
@@ -26,6 +28,10 @@ class AnotherSampleModel(BaseModel):
 
     value: str
     count: int
+
+
+class SampleRootModel(RootModel[list[str]]):
+    """Test Pydantic root model."""
 
 
 class TestStructuredOutputContext:
@@ -276,6 +282,57 @@ class TestStructuredOutputContext:
         assert "tool_use_2" not in context.results
 
 
+@pytest.mark.parametrize("registration", ["temporary", "missing"])
+def test_cleanup_removes_only_structured_output_tool(registration):
+    context = StructuredOutputContext(structured_output_model=SampleModel)
+    registry = ToolRegistry()
+    retained_tool = MockAgentTool("retained")
+    retained_tool.mark_dynamic()
+    registry.register_tool(retained_tool)
+    if registration == "temporary":
+        context.register_tool(registry)
+        context.register_tool(registry)
+
+    context.cleanup(registry)
+    context.cleanup(registry)
+
+    tru_registries = (registry.registry, registry.dynamic_tools)
+    exp_registries = ({retained_tool.tool_name: retained_tool}, {retained_tool.tool_name: retained_tool})
+    assert tru_registries == exp_registries
+
+
+@pytest.mark.parametrize("dynamic", [False, True])
+def test_register_tool_raises_and_keeps_existing_tool_with_same_name(dynamic):
+    # guards against cleanup removing a user tool named like the output model (#6746)
+    context = StructuredOutputContext(structured_output_model=SampleModel)
+    registry = ToolRegistry()
+    user_tool = MockAgentTool(context.structured_output_tool.tool_name)
+    if dynamic:
+        user_tool.mark_dynamic()
+    registry.register_tool(user_tool)
+    exp_registries = (dict(registry.registry), dict(registry.dynamic_tools))
+
+    with pytest.raises(ValueError, match="Structured output requires adding a tool named 'SampleModel'"):
+        context.register_tool(registry)
+    context.cleanup(registry)
+
+    tru_registries = (registry.registry, registry.dynamic_tools)
+    assert tru_registries == exp_registries
+
+
+def test_cleanup_when_disabled():
+    context = StructuredOutputContext(structured_output_model=None)
+    registry = ToolRegistry()
+    retained_tool = MockAgentTool("retained")
+    registry.register_tool(retained_tool)
+
+    context.cleanup(registry)
+
+    tru_registries = (registry.registry, registry.dynamic_tools)
+    exp_registries = ({retained_tool.tool_name: retained_tool}, {})
+    assert tru_registries == exp_registries
+
+
 def _text_message(*texts):
     return {"role": "assistant", "content": [{"text": text} for text in texts]}
 
@@ -299,11 +356,17 @@ def test_json_object_from_message(message, exp_data):
     assert tru_data == exp_data
 
 
-def test_result_from_text():
-    context = StructuredOutputContext(structured_output_model=SampleModel)
+@pytest.mark.parametrize(
+    ("structured_output_model", "text", "exp_result"),
+    [
+        (SampleModel, '{"name": "Alice", "age": 25}', SampleModel(name="Alice", age=25)),
+        (SampleRootModel, '{"root": ["Alice", "Bob"]}', SampleRootModel(["Alice", "Bob"])),
+    ],
+)
+def test_result_from_text(structured_output_model, text, exp_result):
+    context = StructuredOutputContext(structured_output_model=structured_output_model)
 
-    tru_result = context.result_from_text(_text_message('{"name": "Alice", "age": 25}'))
-    exp_result = SampleModel(name="Alice", age=25)
+    tru_result = context.result_from_text(_text_message(text))
 
     assert tru_result == exp_result
 

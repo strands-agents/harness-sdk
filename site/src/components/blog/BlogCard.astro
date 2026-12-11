@@ -1,6 +1,8 @@
 ---
+import BlogProductSlugs from './BlogProductSlugs.astro'
 import type { BlogPost, Author } from '../../util/blog'
-import { formatDate } from '../../util/blog'
+import { formatDate, postProducts } from '../../util/blog'
+import { summarizeNames } from '../../util/blog-index'
 import { pathWithBase } from '../../util/links'
 
 interface Props {
@@ -9,105 +11,64 @@ interface Props {
 }
 
 const { post, authors } = Astro.props
-const { title, description, date, tags, readingTime, coverImage } = post.data
+const { title, description, date } = post.data
 const href = pathWithBase(`/blog/${post.id}/`)
+const products = postProducts(post)
+const authorNames = authors.map((author) => author.data.name)
 ---
 
-<a href={href} class="blog-card">
-  {coverImage && <img src={coverImage} alt="" class="blog-card-cover" />}
-  <div class="blog-card-body">
-    <div class="blog-card-meta">
-      <time datetime={date.toISOString()}>{formatDate(date)}</time>
-      {readingTime && <span class="blog-card-reading-time">{readingTime}</span>}
-    </div>
-    <h3 class="blog-card-title">{title}</h3>
-    <p class="blog-card-description">{description}</p>
-    <div class="blog-card-footer">
-      <div class="blog-card-authors">
-        {authors.map((author) => (
-          <span class="blog-card-author">{author.data.name}</span>
-        ))}
-      </div>
-    </div>
-  </div>
+<a href={href} class="blog-card" data-accent={products[0]?.accent}>
+  <BlogProductSlugs products={products} />
+  <h3 class="blog-card-title">{title}</h3>
+  <p class="blog-card-description">{description}</p>
+  <p class="blog-card-meta">
+    <time datetime={date.toISOString()}>{formatDate(date)}</time> · {summarizeNames(authorNames)}
+  </p>
 </a>
 
 <style>
   .blog-card {
     display: flex;
     flex-direction: column;
-    background: rgba(255, 255, 255, 0.06);
-    backdrop-filter: blur(20px);
-    -webkit-backdrop-filter: blur(20px);
-    border-radius: 16px;
-    border: 1px solid rgba(255, 255, 255, 0.1);
-    overflow: hidden;
+    gap: 0.45rem;
+    padding-top: 1rem;
+    border-top: 1px solid var(--border);
     text-decoration: none;
     color: inherit;
-    transition: border-color 0.2s ease, transform 0.2s ease;
-  }
-
-  .blog-card:hover {
-    border-color: rgba(0, 204, 95, 0.4);
-    transform: translateY(-2px);
-  }
-
-  .blog-card-cover {
-    width: 100%;
-    height: 180px;
-    object-fit: cover;
-  }
-
-  .blog-card-body {
-    padding: 1.25rem;
-    display: flex;
-    flex-direction: column;
-    flex: 1;
-  }
-
-  .blog-card-meta {
-    display: flex;
-    gap: 0.75rem;
-    font-size: 0.8rem;
-    color: var(--sl-color-gray-3);
-    font-family: var(--sl-font);
-    margin-bottom: 0.5rem;
   }
 
   .blog-card-title {
-    font-family: 'JetBrains Mono', ui-monospace, monospace;
-    font-size: 1.2rem;
+    font-family: var(--sl-font-mono);
+    font-size: 1.08rem;
     font-weight: 600;
-    line-height: 1.3;
-    margin: 0 0 0.5rem;
+    line-height: 1.35;
+    margin: 0;
     color: var(--sl-color-white);
+  }
+
+  .blog-card:hover .blog-card-title {
+    text-decoration: underline;
+    text-decoration-color: var(--post-accent, var(--accent-green));
+    text-underline-offset: 4px;
   }
 
   .blog-card-description {
     font-family: var(--sl-font);
-    font-size: 0.9rem;
-    line-height: 1.5;
+    font-size: 0.93rem;
+    line-height: 1.55;
     color: var(--sl-color-gray-2);
-    margin: 0 0 1rem;
-    flex: 1;
+    margin: 0;
+    display: -webkit-box;
+    -webkit-line-clamp: 2;
+    line-clamp: 2;
+    -webkit-box-orient: vertical;
+    overflow: hidden;
   }
 
-  .blog-card-footer {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    justify-content: space-between;
-    gap: 0.5rem;
-  }
-
-  .blog-card-authors {
+  .blog-card-meta {
     font-family: var(--sl-font);
-    font-size: 0.8rem;
+    font-size: 0.85rem;
     color: var(--sl-color-gray-3);
+    margin: 0;
   }
-
-  .blog-card-author:not(:last-child)::after {
-    content: ', ';
-  }
-
 </style>

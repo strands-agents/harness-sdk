@@ -16,12 +16,16 @@ from strands.types.tools import ToolContext, ToolResult
 
 _READ_DEFAULT_LIMIT = 2000
 
-# Media formats the SDK accepts in tool results, keyed by file extension. Detection is by
-# extension because the sandbox seam exposes no MIME metadata. Text-representable document
-# formats (csv, html, txt, md) stay on the numbered-lines path, which supports citing and
-# paging. Video is omitted: the SDK's tool results do not accept video content.
-_IMAGE_FORMATS = {"png": "png", "jpg": "jpeg", "jpeg": "jpeg", "gif": "gif", "webp": "webp"}
+# Media formats the SDK accepts in tool results, selected by file extension because the sandbox seam
+# exposes no MIME metadata. Text-representable document formats (csv, html, txt, md) stay on the
+# numbered-lines path, which supports citing and paging. Video is omitted: the SDK's tool results do
+# not accept video content.
+_IMAGE_EXTENSIONS = ("png", "jpg", "jpeg", "gif", "webp")
 _DOCUMENT_FORMATS = ("pdf", "doc", "docx", "xls", "xlsx")
+
+# For images the extension only selects the media path; the signature decides the format. A non-image or
+# mislabeled file sent as a success image block poisons history (every later request fails on it).
+_IMAGE_SIGNATURES = ((b"\x89PNG\r\n\x1a\n", "png"), (b"\xff\xd8\xff", "jpeg"), (b"GIF87a", "gif"), (b"GIF89a", "gif"))
 
 
 def _validate_path(path: str) -> None:
@@ -36,8 +40,16 @@ def _validate_path(path: str) -> None:
         raise ValueError("Invalid path: path traversal is not allowed.")
 
 
-def _number_lines(content: str, start: int) -> str:
-    return "\n".join(f"{i + start:>6}\t{line}" for i, line in enumerate(content.split("\n")))
+def _split_lines(content: str) -> list[str]:
+    # A trailing newline terminates the last line; it does not start another one (``cat -n`` semantics).
+    lines = content.split("\n")
+    if lines[-1] == "":
+        lines.pop()
+    return lines
+
+
+def _number_lines(lines: list[str], start: int) -> str:
+    return "\n".join(f"{i + start:>6}\t{line}" for i, line in enumerate(lines))
 
 
 def _extension(path: str) -> str:
@@ -55,6 +67,12 @@ def _document_name(path: str) -> str:
     name = re.sub(r"[^a-zA-Z0-9\s\-()\[\]]", " ", name)
     name = re.sub(r"\s+", " ", name).strip()
     return name or "document"
+
+
+def _sniff_image_format(data: bytes) -> str | None:
+    if data[:4] == b"RIFF" and data[8:12] == b"WEBP":
+        return "webp"
+    return next((fmt for signature, fmt in _IMAGE_SIGNATURES if data.startswith(signature)), None)
 
 
 def _media_placeholder(path: str, kind: str, media_format: str, size: int) -> str:
@@ -90,8 +108,14 @@ def make_read(media: bool = True):
         _validate_path(path)
         extension = _extension(path)
 
-        if image_format := _IMAGE_FORMATS.get(extension):
+        if extension in _IMAGE_EXTENSIONS:
             data = await tool_context.agent.sandbox.read_file(path)
+            image_format = _sniff_image_format(data)
+            if image_format is None:
+                raise ValueError(
+                    f"{path} has a .{extension} extension but its {len(data)} bytes are not a png, jpeg, gif, or webp "
+                    f"image. Identify it with `file`; if it is text, read it with `cat`."
+                )
             if not media:
                 return _media_placeholder(path, "Image", image_format, len(data))
             return {
@@ -114,14 +138,16 @@ def make_read(media: bool = True):
 
         content = await tool_context.agent.sandbox.read_text(path)
 
-        lines = content.split("\n")
+        lines = _split_lines(content)
+        if not lines:
+            return f"[File {path} is empty.]"
         start = max(0, (offset - 1) if offset else 0)
         count = limit if limit is not None else _READ_DEFAULT_LIMIT
         window = lines[start : start + count]
         if not window:
             return f"[File has {len(lines)} lines; offset {offset} is past the end.]"
 
-        numbered = _number_lines("\n".join(window), start + 1)
+        numbered = _number_lines(window, start + 1)
         if start > 0 or start + count < len(lines):
             shown_end = start + len(window)
             numbered += f"\n[Showing lines {start + 1}-{shown_end} of {len(lines)}. Use offset/limit to read more.]"
@@ -144,8 +170,7 @@ async def write(path: str, content: str, tool_context: ToolContext) -> str:
     """
     _validate_path(path)
     await tool_context.agent.sandbox.write_text(path, content)
-    line_count = 0 if content == "" else len(content.split("\n"))
-    return f"Wrote {line_count} lines to {path}."
+    return f"Wrote {len(_split_lines(content))} lines to {path}."
 
 
 @tool(name="edit", context="tool_context")
@@ -159,6 +184,8 @@ async def edit(path: str, old_str: str, new_str: str, tool_context: ToolContext)
         tool_context: Injected by the framework. Not user-facing.
     """
     _validate_path(path)
+    if old_str == "":
+        raise ValueError("old_str must not be empty.")
     sandbox = tool_context.agent.sandbox
     content = await sandbox.read_text(path)
 

@@ -6,14 +6,16 @@ from urllib.parse import quote
 import pytest
 
 import strands
-from strands.agent._agent_as_tool import _INTERRUPTED_TURNS_KEY, _AgentAsTool
+from strands.agent._agent_as_tool import _AgentAsTool
 from strands.agent.agent import Agent
 from strands.agent.agent_result import AgentResult
-from strands.hooks import BeforeToolCallEvent, HookProvider, HookRegistry
+from strands.hooks import AfterToolCallEvent, BeforeModelCallEvent, BeforeToolCallEvent, HookProvider, HookRegistry
 from strands.interrupt import Interrupt, _InterruptState
+from strands.multiagent._agent_tool_streamer import _INTERRUPTED_TURNS_KEY
 from strands.session.file_session_manager import FileSessionManager
 from strands.telemetry.metrics import EventLoopMetrics
 from strands.types._events import AgentAsToolStreamEvent, ToolInterruptEvent, ToolResultEvent, ToolStreamEvent
+from strands.types.event_loop import _limit_stop_message
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
@@ -168,7 +170,9 @@ async def test_stream_passes_input_to_agent(tool, mock_agent, tool_use, agent_re
     async for _ in tool.stream(tool_use, {}):
         pass
 
-    mock_agent.stream_async.assert_called_once_with("hello", cancel_signal=None)
+    mock_agent.stream_async.assert_called_once_with(
+        "hello", invocation_state={}, cancel_signal=None, invocation_context=None
+    )
 
 
 @pytest.mark.asyncio
@@ -183,7 +187,9 @@ async def test_stream_empty_input(tool, mock_agent, agent_result):
     async for _ in tool.stream(empty_tool_use, {}):
         pass
 
-    mock_agent.stream_async.assert_called_once_with("", cancel_signal=None)
+    mock_agent.stream_async.assert_called_once_with(
+        "", invocation_state={}, cancel_signal=None, invocation_context=None
+    )
 
 
 @pytest.mark.asyncio
@@ -198,7 +204,9 @@ async def test_stream_string_input(tool, mock_agent, agent_result):
     async for _ in tool.stream(tool_use, {}):
         pass
 
-    mock_agent.stream_async.assert_called_once_with("direct string", cancel_signal=None)
+    mock_agent.stream_async.assert_called_once_with(
+        "direct string", invocation_state={}, cancel_signal=None, invocation_context=None
+    )
 
 
 @pytest.mark.asyncio
@@ -296,6 +304,30 @@ async def test_stream_structured_output(tool, mock_agent, tool_use):
     assert result_events[0]["tool_result"]["content"][0]["json"] == {"answer": "42"}
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("stop_reason", ["content_filtered", "refusal"])
+async def test_stream_reports_a_child_that_produced_no_answer_as_an_error(fake_agent, stop_reason):
+    fake_agent.stream_async = lambda prompt, **kw: _mock_stream_async(
+        AgentResult(
+            stop_reason=stop_reason,
+            message={"role": "assistant", "content": [{"text": "partial"}]},
+            metrics=EventLoopMetrics(),
+            state={},
+        )
+    )
+    tool = _AgentAsTool(fake_agent, name="fake_agent", description="desc")
+    tool_use = {"toolUseId": "tool-123", "name": "fake_agent", "input": {"input": "hello"}}
+
+    events = [event async for event in tool.stream(tool_use, {})]
+
+    message = f"Agent 'fake_agent' stopped before finishing (stop_reason={stop_reason}).\n\nPartial output:\npartial"
+    assert events[-1]["tool_result"] == {
+        "toolUseId": "tool-123",
+        "status": "error",
+        "content": [{"text": message}],
+    }
+
+
 # --- preserve_context ---
 
 
@@ -331,6 +363,31 @@ async def test_stream_resets_to_initial_state_when_preserve_context_false(fake_a
 
     assert fake_agent.messages == [{"role": "user", "content": [{"text": "initial"}]}]
     assert fake_agent.state.get("counter") == 0
+
+
+@pytest.mark.asyncio
+async def test_stream_resets_system_prompt_when_preserve_context_false():
+    agent = Agent(
+        name="fake_agent",
+        system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}],
+        callback_handler=None,
+    )
+    tool = _AgentAsTool(agent, name="fake_agent", description="desc", preserve_context=False)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    agent.stream_async = lambda prompt, **kw: _mock_stream_async(
+        AgentResult(
+            stop_reason="end_turn",
+            message={"role": "assistant", "content": [{"text": "ok"}]},
+            metrics=EventLoopMetrics(),
+            state={},
+        )
+    )
+
+    async for _ in tool.stream({"toolUseId": "tool-123", "name": "fake_agent", "input": {"input": "hello"}}, {}):
+        pass
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
 
 
 @pytest.mark.asyncio
@@ -489,6 +546,25 @@ async def test_stream_preserves_context_when_explicitly_true(fake_agent):
 
     assert len(fake_agent.messages) >= 1
     assert fake_agent.state.get("key") == "value"
+
+
+@pytest.mark.asyncio
+async def test_stream_blank_input_returns_error_and_preserved_context_still_works():
+    sub_agent = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "ok"}]}]),
+        callback_handler=None,
+    )
+    tool = _AgentAsTool(sub_agent, name="sub_agent", description="desc", preserve_context=True)
+
+    blank_events = [event async for event in tool.stream({"toolUseId": "t1", "name": "sub_agent", "input": {}}, {})]
+    valid_events = [
+        event async for event in tool.stream({"toolUseId": "t2", "name": "sub_agent", "input": {"input": "hi"}}, {})
+    ]
+
+    assert blank_events[-1].tool_result["status"] == "error"
+    assert "Input prompt is blank" in blank_events[-1].tool_result["content"][0]["text"]
+    assert valid_events[-1].tool_result["status"] == "success"
+    assert sub_agent.messages[0]["content"] == [{"text": "hi"}]
 
 
 def test_preserve_context_false_rejects_session_manager(fake_agent):
@@ -748,6 +824,61 @@ async def test_stream_forwards_parent_cancel_signal_to_sub_agent(tool, mock_agen
     assert mock_agent.stream_async.call_args.kwargs["cancel_signal"] is parent.cancel_signal
 
 
+def test_sub_agent_sees_caller_invocation_state_without_changing_the_parents():
+    from strands import tool
+    from strands.hooks import BeforeInvocationEvent
+
+    @tool(context=True)
+    def stopper(tool_context) -> str:
+        """Stop the sub-agent's loop and write a key."""
+        tool_context.invocation_state["request_state"]["stop_event_loop"] = True
+        tool_context.invocation_state["child_written"] = True
+        return "ok"
+
+    @tool
+    def noop() -> str:
+        """Do nothing."""
+        return "ok"
+
+    def tool_use_message(name, tool_input):
+        return {"role": "assistant", "content": [{"toolUse": {"toolUseId": name, "name": name, "input": tool_input}}]}
+
+    child = Agent(
+        name="child",
+        description="child",
+        model=MockedModelProvider([tool_use_message("stopper", {})]),
+        tools=[stopper],
+        callback_handler=None,
+    )
+    seen = {}
+    child.hooks.add_callback(BeforeInvocationEvent, lambda e: seen.update(start=dict(e.invocation_state)))
+    child.hooks.add_callback(
+        BeforeToolCallEvent, lambda e: seen.update(tool=(e.invocation_state["auth"], e.invocation_state["agent"]))
+    )
+    # The child runs in the parent's second cycle, after the parent sets event_loop_parent_cycle_id.
+    parent = Agent(
+        name="parent",
+        model=MockedModelProvider(
+            [
+                tool_use_message("noop", {}),
+                tool_use_message("child", {"input": "hi"}),
+                {"role": "assistant", "content": [{"text": "parent done"}]},
+            ]
+        ),
+        tools=[noop, child],
+        callback_handler=None,
+    )
+    # A caller "result" key must not be taken for the sub-agent's final result event.
+    state = {"auth": "tok", "result": "caller"}
+
+    result = parent("go", invocation_state=state)
+
+    assert seen == {"start": {"auth": "tok", "result": "caller"}, "tool": ("tok", child)}
+    assert result.message["content"] == [{"text": "parent done"}]
+    assert state["agent"] is parent
+    assert "child_written" not in state
+
+
 @pytest.mark.asyncio
 async def test_stream_cancelled_sub_agent_returns_error(tool, mock_agent, tool_use):
     """A sub-agent cancelled via its signal (external or internal) surfaces as an error."""
@@ -809,7 +940,8 @@ async def test_stream_pre_set_parent_cancel_signal_returns_error_without_model_r
     tool = _AgentAsTool(child, name="child", preserve_context=True)
 
     parent = Agent(name="parent", callback_handler=None)
-    parent.cancel()
+    # cancel() is a no-op while the parent is idle, so set the signal directly
+    parent._cancel_signal.set()
 
     events = [event async for event in tool.stream(tool_use, {"agent": parent})]
 
@@ -834,7 +966,8 @@ async def test_stream_sub_agent_cancel_does_not_clear_parent_signal(tool_use):
     tool = _AgentAsTool(child, name="child", preserve_context=True)
 
     parent = Agent(name="parent", callback_handler=None)
-    parent.cancel()
+    # cancel() is a no-op while the parent is idle, so set the signal directly
+    parent._cancel_signal.set()
 
     async for _ in tool.stream(tool_use, {"agent": parent}):
         pass
@@ -1266,3 +1399,89 @@ async def test_stream_resume_maps_only_this_calls_responses_when_the_tool_use_id
     tru_prompt = fake_agent.stream_async.call_args[0][0]
     exp_prompt = [{"interruptResponse": {"interruptId": "interrupt-1", "response": "APPROVE"}}]
     assert tru_prompt == exp_prompt
+
+
+# -- Request-wide invocation context -------------------------------------------
+
+
+def _usage(output_tokens):
+    return {"inputTokens": 0, "outputTokens": output_tokens, "totalTokens": output_tokens}
+
+
+def _inner_tool_use(text="hi"):
+    return {
+        "role": "assistant",
+        "content": [{"toolUse": {"toolUseId": "tu-1", "name": "inner", "input": {"input": text}}}],
+    }
+
+
+@pytest.mark.asyncio
+async def test_stream_folds_inner_agent_usage_into_parent_request_total():
+    inner = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "inner-done"}]}], [_usage(60)]),
+        name="inner",
+        description="inner agent",
+        callback_handler=None,
+    )
+    seen = []
+    inner.hooks.add_callback(
+        BeforeModelCallEvent, lambda event: seen.append(event.invocation_context.usage["outputTokens"])
+    )
+    outer = Agent(
+        model=MockedModelProvider(
+            [_inner_tool_use(), {"role": "assistant", "content": [{"text": "outer-done"}]}], [_usage(60), _usage(10)]
+        ),
+        tools=[inner.as_tool()],
+        callback_handler=None,
+    )
+
+    await outer.invoke_async("run inner")
+
+    assert seen == [60]
+
+
+@pytest.mark.asyncio
+async def test_stream_trips_limit_that_only_parent_plus_child_total_exceeds():
+    inner = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "inner-done"}]}], [_usage(60)]),
+        name="inner",
+        description="inner agent",
+        callback_handler=None,
+    )
+    outer = Agent(
+        model=MockedModelProvider(
+            [_inner_tool_use(), {"role": "assistant", "content": [{"text": "outer-done"}]}], [_usage(60), _usage(60)]
+        ),
+        tools=[inner.as_tool()],
+        callback_handler=None,
+    )
+
+    result = await outer.invoke_async("run inner", limits={"output_tokens": 100})
+
+    assert result.stop_reason == "limit_output_tokens"
+
+
+@pytest.mark.asyncio
+async def test_stream_returns_error_result_when_child_stops_on_shared_limit():
+    inner = Agent(
+        model=MockedModelProvider([{"role": "assistant", "content": [{"text": "never reached"}]}]),
+        name="inner",
+        description="inner agent",
+        callback_handler=None,
+    )
+    outer = Agent(
+        model=MockedModelProvider([_inner_tool_use()], [_usage(60)]), tools=[inner.as_tool()], callback_handler=None
+    )
+    tool_results = []
+    outer.hooks.add_callback(AfterToolCallEvent, lambda event: tool_results.append(event.result))
+
+    result = await outer.invoke_async("run inner", limits={"output_tokens": 50})
+
+    assert result.stop_reason == "limit_output_tokens"
+    assert tool_results == [
+        {
+            "toolUseId": "tu-1",
+            "status": "error",
+            "content": [{"text": _limit_stop_message("inner", "limit_output_tokens")}],
+        }
+    ]
