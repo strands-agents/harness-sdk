@@ -188,6 +188,10 @@ def agent(model, system_prompt, messages, tool_registry, thread_pool, hook_regis
     # and fire MessageAddedEvent exactly as production does.
     mock._append_messages = Agent._append_messages.__get__(mock, Agent)
     mock.cancel = Agent.cancel.__get__(mock, Agent)
+    # The cycle runs inside an invocation, so agent.cancel() must see one as active.
+    mock._cancel_lock = threading.Lock()
+    mock._invoking_depth = 1
+    mock._direct_tool_calls = 0
 
     return mock
 

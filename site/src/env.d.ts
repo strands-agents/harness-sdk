@@ -9,6 +9,9 @@ declare global {
       structuredData?: import('./util/structured-data').JsonLdNode[]
       /** Extra links beside the page title (see PageActions.astro), set by pages without a docs entry. */
       pageActions?: import('./util/page-actions').PageAction[]
+      // Shows (true) or hides (false) the language toggle on a non-docs page, set
+      // in layout frontmatter before Navigation renders (see util/language-toggle-visibility)
+      languageToggle?: boolean
     }
   }
 }

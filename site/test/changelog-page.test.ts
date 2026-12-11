@@ -209,6 +209,14 @@ describe('changelog stream page', () => {
     expect(doc.activeElement).toBe(doc.querySelector('[data-cl-area-toggle]'))
   })
 
+  it('picks the language from the sidebar, with no header language toggle', () => {
+    const doc = builtPage('changelog/harness/python/')
+
+    expect(doc.querySelectorAll('language-toggle:not([hidden])')).toHaveLength(0)
+    expect(doc.querySelectorAll('.strands-nav__lang, .mobile-menu__control-lang, .toc-lang')).toHaveLength(0)
+    expect(doc.querySelector('.sidebar-content a[href="/changelog/harness/rust/"]')).not.toBeNull()
+  })
+
   it('gives Box no filter row', () => {
     const { doc, shown } = openPage('changelog/box/')
 
@@ -225,17 +233,6 @@ describe('changelog stream page', () => {
     expect(links.find((a) => a.getAttribute('aria-current') === 'page')?.getAttribute('href')).toBe(
       '/changelog/harness/rust/'
     )
-  })
-
-  it('makes the header language toggle move to the same product in another language', () => {
-    const doc = builtPage('changelog/harness/python/')
-    const toggle = doc.querySelector<HTMLElement>('language-toggle')!
-    const option = (label: string) => toggle.querySelector<HTMLElement>(`.lang-option[data-lang="${label}"]`)
-
-    expect(toggle.dataset.routeLanguageAuthoritative).toBe('true')
-    expect(toggle.dataset.pageLanguage).toBe('python')
-    expect(option('Rust')?.dataset.switchHref).toBe('/changelog/harness/rust/')
-    expect(option('Python')?.dataset.switchHref).toBeUndefined()
   })
 })
 

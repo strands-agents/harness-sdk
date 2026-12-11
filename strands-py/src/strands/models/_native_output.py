@@ -14,6 +14,7 @@ from typing import Any, Literal
 
 from pydantic import BaseModel
 
+from ..tools.structured_output.structured_output_utils import _output_json_schema
 from ._model_info import ModelInfo
 
 logger = logging.getLogger(__name__)
@@ -115,7 +116,7 @@ def structured_output_mechanisms(
     forces_tool = tool_choice is not None and ("any" in tool_choice or "tool" in tool_choice)
     native_known_unsupported = "native" in skipped
     feature = (
-        None if native_known_unsupported else find_unsupported_native_output_feature(output_model.model_json_schema())
+        None if native_known_unsupported else find_unsupported_native_output_feature(_output_json_schema(output_model))
     )
     if feature:
         warnings.warn(
