@@ -1193,14 +1193,10 @@ export class Agent implements LocalAgent, InvokableAgent {
         // Process interrupt responses before middleware runs so context.interrupt() can find them
         const interruptResponses = this._extractInterruptResponses(currentArgs)
         if (interruptResponses.length > 0) {
-          // Counterpart to the "non-interrupt input while interrupted" check in _stream():
-          // once the interrupt has been answered the state is deactivated, so there is
-          // nothing to resume. Accepting the responses here would silently drop them and
-          // issue a phantom model call, appending an assistant message directly after the
-          // previous one — role alternation real providers reject.
+          // Mirror of _stream()'s guard: responses to an answered or cleared interrupt must not be silently dropped.
           if (!this._interruptState.activated) {
             throw new TypeError(
-              'Agent is not in an interrupted state. The interrupt being answered is no longer active (it was already answered or the interrupt state was cleared).'
+              'Agent is not in an interrupted state. The interrupt being answered is no longer active (it was already answered or the interrupt state was cleared). Invoke with a regular prompt to continue.'
             )
           }
           this._interruptState.resume(interruptResponses)

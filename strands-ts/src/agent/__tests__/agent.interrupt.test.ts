@@ -485,9 +485,8 @@ describe('Agent interrupt system', () => {
           input: {},
         })
         .addTurn({ type: 'textBlock', text: 'Done' })
-        // Extra turn so a phantom model call surfaces as history corruption
-        // rather than as the mock model running out of turns.
-        .addTurn({ type: 'textBlock', text: 'Phantom' })
+        // Consumed by a phantom call if the stale resume is accepted, else by the follow-up prompt.
+        .addTurn({ type: 'textBlock', text: 'Next' })
 
       const tool = createMockTool('confirmTool', (context) => {
         const response = context.interrupt({ name: 'confirm', reason: 'Confirm?' })
@@ -510,14 +509,16 @@ describe('Agent interrupt system', () => {
       const callCountAfterResume = model.callCount
       const rolesAfterResume = agent.messages.map((m) => m.role)
 
-      // Re-sending the same response must not be silently accepted: the interrupt
-      // is no longer active, so there is nothing to resume.
-      await expect(agent.invoke([response])).rejects.toThrow(TypeError)
-      await expect(agent.invoke([response])).rejects.toThrow(/no longer active|not in an interrupted state/i)
+      const error = await agent.invoke([response]).catch((e: unknown) => e)
+      expect(error).toBeInstanceOf(TypeError)
+      expect((error as TypeError).message).toMatch(/^Agent is not in an interrupted state\./)
 
-      // No phantom model call, and no consecutive assistant messages appended.
       expect(model.callCount).toBe(callCountAfterResume)
       expect(agent.messages.map((m) => m.role)).toEqual(rolesAfterResume)
+
+      // The rejection must release the invocation lock.
+      const nextResult = await agent.invoke('Continue')
+      expect(nextResult.stopReason).toBe('endTurn')
     })
   })
 
