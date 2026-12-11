@@ -1118,14 +1118,14 @@ def test_tool_result_dict_returned_twice_pairs_with_tool_uses_in_agent_messages(
     agent = Agent(model=model, tools=[lookup], callback_handler=None)
     agent("look up a and b")
 
-    tru_tool_use_ids = [
-        content["toolResult"]["toolUseId"]
-        for message in agent.messages
-        for content in message["content"]
-        if "toolResult" in content
+    tru_tool_results = [
+        content["toolResult"] for message in agent.messages for content in message["content"] if "toolResult" in content
     ]
-    exp_tool_use_ids = ["t1", "t2"]
-    assert tru_tool_use_ids == exp_tool_use_ids
+    exp_tool_results = [
+        {"status": "error", "content": [{"text": "not found"}], "toolUseId": "t1"},
+        {"status": "error", "content": [{"text": "not found"}], "toolUseId": "t2"},
+    ]
+    assert tru_tool_results == exp_tool_results
 
 
 @pytest.mark.asyncio
