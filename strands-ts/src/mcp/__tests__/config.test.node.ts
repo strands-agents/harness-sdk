@@ -623,4 +623,16 @@ describe('McpClient.loadServers', () => {
       })
     })
   })
+
+  describe('startupTimeout', () => {
+    it('forwards per-server startupTimeout to McpClient', async () => {
+      const [client] = await McpClient.loadServers({
+        slow: { command: 'node', startupTimeout: 25 },
+      })
+      const sdkClient = vi.mocked(Client).mock.results.at(-1)!.value
+      sdkClient.connect.mockImplementation(() => new Promise(() => undefined))
+
+      await expect(client!.connect()).rejects.toThrow('MCP server startup timed out after 25ms')
+    })
+  })
 })
