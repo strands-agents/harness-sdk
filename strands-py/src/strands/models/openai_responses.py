@@ -718,6 +718,19 @@ class OpenAIResponsesModel(Model):
             TypeError: If a message contains a content block type that cannot be converted to an OpenAI-compatible
                 format.
         """
+        stateful = self.stateful
+        response_id = model_state.get("response_id") if (stateful and model_state) else None
+        messages_to_format = messages
+        if response_id:
+            # When chaining on previous_response_id, the server already holds everything
+            # through the last assistant response; send only the new messages after it.
+            last_assistant_idx = next(
+                (i for i in range(len(messages) - 1, -1, -1) if messages[i].get("role") == "assistant"),
+                -1,
+            )
+            if last_assistant_idx != -1:
+                messages_to_format = messages[last_assistant_idx + 1 :]
+
         cache_config = cast(CacheConfig | None, self.config.get("cache_config"))
         cache_points = cache_config is not None and self.model_info.capabilities.prompt_caching == "cache_points"
         cache_messages = (
@@ -727,19 +740,18 @@ class OpenAIResponsesModel(Model):
             # A native input override stays under the caller's control.
             and "input" not in cast(dict[str, Any], self.config.get("params") or {})
         )
-        stateful = self.stateful
         # A stored conversation already has its reasoning, so only a stateless request replays it.
         model_id = str(self.config["model_id"])
         reasoning_model_id = None if stateful or model_id == self._rejected_reasoning_model_id else model_id
         input_items, explicit_cache = (
             self._format_cacheable_request_messages(
-                messages,
+                messages_to_format,
                 dynamic_trailing_blocks,
                 cast(CacheConfig, cache_config).messages_ttl,
                 reasoning_model_id=reasoning_model_id,
             )
             if cache_messages
-            else (self._format_request_messages(messages, reasoning_model_id=reasoning_model_id), False)
+            else (self._format_request_messages(messages_to_format, reasoning_model_id=reasoning_model_id), False)
         )
         request: dict[str, Any] = {
             "model": self.config["model_id"],
@@ -749,8 +761,7 @@ class OpenAIResponsesModel(Model):
             "store": stateful,
         }
 
-        response_id = model_state.get("response_id") if model_state else None
-        if response_id and stateful:
+        if response_id:
             request["previous_response_id"] = response_id
         elif not stateful:
             include = request.get("include", [])
