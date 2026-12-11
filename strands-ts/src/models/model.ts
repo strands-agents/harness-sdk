@@ -760,36 +760,70 @@ export abstract class Model<T extends BaseModelConfig = BaseModelConfig> {
           }
 
           case 'modelContentBlockStopEvent': {
-            // Finalize and emit complete ContentBlock
-            let block: ContentBlock
+            // Finalize and emit complete ContentBlock(s)
+            const blocks: ContentBlock[] = []
             try {
               if (toolUseId) {
-                block = new ToolUseBlock({
-                  name: toolName,
-                  toolUseId: toolUseId,
-                  input: accumulatedToolInput ? JSON.parse(accumulatedToolInput) : {},
-                  ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
-                })
+                blocks.push(
+                  new ToolUseBlock({
+                    name: toolName,
+                    toolUseId: toolUseId,
+                    input: accumulatedToolInput ? JSON.parse(accumulatedToolInput) : {},
+                    ...(toolReasoningSignature && { reasoningSignature: toolReasoningSignature }),
+                  })
+                )
+                // Text and reasoning can share a content block index with a pending tool use.
+                // Python finalizes them independently of the tool use, so flush them after it
+                // instead of dropping them; see #6856.
+                if (accumulatedCitations.hasData()) {
+                  blocks.push(
+                    new CitationsBlock({
+                      citations: accumulatedCitations.citations,
+                      // Citations deltas that ground already-streamed text carry no content of their own.
+                      content:
+                        accumulatedCitations.content.length > 0
+                          ? accumulatedCitations.content
+                          : accumulatedText
+                            ? [{ text: accumulatedText }]
+                            : [],
+                    })
+                  )
+                } else if (accumulatedText) {
+                  blocks.push(new TextBlock(accumulatedText))
+                }
+                if (Object.keys(accumulatedReasoning).length > 0) {
+                  blocks.push(
+                    new ReasoningBlock({
+                      ...accumulatedReasoning,
+                    })
+                  )
+                }
               } else if (Object.keys(accumulatedReasoning).length > 0) {
-                block = new ReasoningBlock({
-                  ...accumulatedReasoning,
-                })
+                blocks.push(
+                  new ReasoningBlock({
+                    ...accumulatedReasoning,
+                  })
+                )
               } else if (accumulatedCitations.hasData()) {
-                block = new CitationsBlock({
-                  citations: accumulatedCitations.citations,
-                  // Citations deltas that ground already-streamed text carry no content of their own.
-                  content:
-                    accumulatedCitations.content.length > 0
-                      ? accumulatedCitations.content
-                      : accumulatedText
-                        ? [{ text: accumulatedText }]
-                        : [],
-                })
+                blocks.push(
+                  new CitationsBlock({
+                    citations: accumulatedCitations.citations,
+                    // Citations deltas that ground already-streamed text carry no content of their own.
+                    content:
+                      accumulatedCitations.content.length > 0
+                        ? accumulatedCitations.content
+                        : accumulatedText
+                          ? [{ text: accumulatedText }]
+                          : [],
+                  })
+                )
               } else {
-                block = new TextBlock(accumulatedText)
+                blocks.push(new TextBlock(accumulatedText))
               }
-              contentBlocks.push(block)
-              yield block
+              for (const block of blocks) {
+                contentBlocks.push(block)
+                yield block
+              }
             } catch (e: unknown) {
               if (e instanceof SyntaxError) {
                 logger.error('unable to parse tool input JSON', e)
