@@ -369,6 +369,115 @@ async fn trims_the_environment_api_key() {
     assert_eq!(server.requests()[0].header("x-api-key"), Some("sk-env-key"));
 }
 
+#[tokio::test]
+async fn sends_a_bearer_token_instead_of_an_api_key() {
+    let server = MockServer::start(vec![text_reply(), text_reply()]).await;
+    let url = server.url().to_owned();
+    let from_option = AnthropicModel::with_env(
+        AnthropicModelOptions {
+            model_id: Some("claude-haiku-4-5".to_owned()),
+            max_tokens: Some(64),
+            auth_token: Some("oauth-token".to_owned()),
+            client_config: Some(AnthropicClientConfig::builder().base_url(url.clone()).build()),
+            ..Default::default()
+        },
+        &|_| None,
+    )
+    .unwrap();
+    let from_env = AnthropicModel::with_env(
+        AnthropicModelOptions {
+            model_id: Some("claude-haiku-4-5".to_owned()),
+            max_tokens: Some(64),
+            client_config: Some(AnthropicClientConfig::builder().base_url(url).build()),
+            ..Default::default()
+        },
+        &|name| (name == "ANTHROPIC_AUTH_TOKEN").then(|| "env-token\n".to_owned()),
+    )
+    .unwrap();
+
+    collect(&from_option, hi()).await.unwrap();
+    collect(&from_env, hi()).await.unwrap();
+
+    let requests = server.requests();
+    assert_eq!(requests[0].header("authorization"), Some("Bearer oauth-token"));
+    assert_eq!(requests[0].header("x-api-key"), None);
+    assert_eq!(requests[1].header("authorization"), Some("Bearer env-token"));
+}
+
+#[tokio::test]
+async fn sends_only_the_credential_from_the_options() {
+    let server = MockServer::start(vec![text_reply(), text_reply()]).await;
+    let url = server.url().to_owned();
+    let env = |name: &str| match name {
+        "ANTHROPIC_API_KEY" => Some("sk-env".to_owned()),
+        "ANTHROPIC_AUTH_TOKEN" => Some("env-token".to_owned()),
+        _ => None,
+    };
+    let token_option = AnthropicModel::with_env(
+        AnthropicModelOptions {
+            model_id: Some("claude-haiku-4-5".to_owned()),
+            max_tokens: Some(64),
+            auth_token: Some("oauth-token".to_owned()),
+            client_config: Some(AnthropicClientConfig::builder().base_url(url.clone()).build()),
+            ..Default::default()
+        },
+        &env,
+    )
+    .unwrap();
+    let key_option = AnthropicModel::with_env(
+        AnthropicModelOptions {
+            model_id: Some("claude-haiku-4-5".to_owned()),
+            max_tokens: Some(64),
+            api_key: Some("sk-option".to_owned()),
+            client_config: Some(AnthropicClientConfig::builder().base_url(url).build()),
+            ..Default::default()
+        },
+        &env,
+    )
+    .unwrap();
+
+    collect(&token_option, hi()).await.unwrap();
+    collect(&key_option, hi()).await.unwrap();
+
+    let requests = server.requests();
+    assert_eq!(requests[0].header("authorization"), Some("Bearer oauth-token"));
+    assert_eq!(requests[0].header("x-api-key"), None);
+    assert_eq!(requests[1].header("x-api-key"), Some("sk-option"));
+    assert_eq!(requests[1].header("authorization"), None);
+}
+
+#[tokio::test]
+async fn prefers_the_environment_api_key_over_the_environment_token() {
+    let server = MockServer::start(vec![text_reply()]).await;
+    // Both variables log a warning, so construction is serialized with the tests that watch logs.
+    let model = constructing(|| {
+        AnthropicModel::with_env(
+            AnthropicModelOptions {
+                model_id: Some("claude-haiku-4-5".to_owned()),
+                max_tokens: Some(64),
+                client_config: Some(
+                    AnthropicClientConfig::builder()
+                        .base_url(server.url().to_owned())
+                        .build(),
+                ),
+                ..Default::default()
+            },
+            &|name| match name {
+                "ANTHROPIC_API_KEY" => Some("sk-env".to_owned()),
+                "ANTHROPIC_AUTH_TOKEN" => Some("env-token".to_owned()),
+                _ => None,
+            },
+        )
+    })
+    .unwrap();
+
+    collect(&model, hi()).await.unwrap();
+
+    let request = &server.requests()[0];
+    assert_eq!(request.header("x-api-key"), Some("sk-env"));
+    assert_eq!(request.header("authorization"), None);
+}
+
 #[test]
 fn rejects_an_api_key_that_is_not_a_valid_header_value() {
     let error = AnthropicModel::with_env(

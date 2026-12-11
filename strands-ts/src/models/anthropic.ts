@@ -1565,6 +1565,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         return 'pauseTurn'
       case 'refusal':
         return 'refusal'
+      case 'model_context_window_exceeded':
+        return 'modelContextWindowExceeded'
       default:
         logger.warn(`stop_reason=<${anthropicReason}> | unknown anthropic stop reason`)
         return anthropicReason

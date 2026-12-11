@@ -21,7 +21,7 @@ from typing_extensions import Required, Unpack, override
 
 from ..event_loop.streaming import process_stream
 from ..tools.structured_output._structured_output_context import json_object_from_message
-from ..tools.structured_output.structured_output_utils import convert_pydantic_to_tool_spec
+from ..tools.structured_output.structured_output_utils import _output_json_schema, convert_pydantic_to_tool_spec
 from ..types.citations import (
     DocumentCharLocationDict,
     DocumentChunkLocationDict,
@@ -234,7 +234,7 @@ def _with_native_output(
     """
     if mechanism != "native" or structured_output_model is None:
         return request
-    schema = anthropic.transform_schema(structured_output_model)
+    schema = anthropic.transform_schema(_output_json_schema(structured_output_model))
     output_config = {**request.get("output_config", {}), "format": {"type": "json_schema", "schema": schema}}
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
 
