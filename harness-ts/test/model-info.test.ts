@@ -1,5 +1,5 @@
 import { readFileSync } from 'node:fs'
-import { describe, expect, it } from 'vitest'
+import { describe, expect, it, vi } from 'vitest'
 import { AnthropicModel } from '@strands-agents/sdk/models/anthropic'
 import { lookupModel } from '../src/model-info.js'
 import { EFFORT_LEVELS } from '../src/models.js'
@@ -16,7 +16,7 @@ describe('lookupModel', () => {
     'us.anthropic.claude-opus-5-5-20260401-v1:0',
     'arn:aws:bedrock:us-west-2:123:inference-profile/global.anthropic.claude-opus-5-5',
   ])('resolves %s to its entry', (modelId) => {
-    expect(lookupModel(modelId)).toBe(lookupModel('claude-opus-5-5'))
+    expect(lookupModel(modelId)).toEqual(lookupModel('claude-opus-5-5'))
     expect(lookupModel(modelId).limits?.maxOutputTokens).toBe(128_000)
     expect(lookupModel(modelId).capabilities?.defaultEffort).toBe('medium')
   })
@@ -24,7 +24,7 @@ describe('lookupModel', () => {
   it.each(['gpt-5.4-2026-03-05', 'openai.gpt-5.4-2026-03-05'])(
     'resolves the dated snapshot %s to its model',
     (modelId) => {
-      expect(lookupModel(modelId)).toBe(lookupModel('gpt-5.4'))
+      expect(lookupModel(modelId)).toEqual(lookupModel('gpt-5.4'))
       expect(lookupModel(modelId).capabilities?.defaultEffort).toBe('medium')
     }
   )
@@ -35,10 +35,12 @@ describe('lookupModel', () => {
   })
 
   it('gives every default effort as an effort level', () => {
+    type Entries = Record<string, { capabilities?: { defaultEffort?: string } }>
     const data = JSON.parse(readFileSync(new URL('../../shared/model-info.json', import.meta.url), 'utf-8')) as {
-      models: Record<string, { capabilities?: { defaultEffort?: string } }>
+      families: Entries
+      models: Entries
     }
-    for (const [id, entry] of Object.entries(data.models)) {
+    for (const [id, entry] of Object.entries({ ...data.families, ...data.models })) {
       const level = entry.capabilities?.defaultEffort
       if (level !== undefined) expect(EFFORT_LEVELS.slice(2), id).toContain(level)
     }
@@ -60,5 +62,47 @@ describe('lookupModel', () => {
     const sdk = new AnthropicModel({ modelId, apiKey: 'test' }).modelInfo
     expect(lookupModel(modelId).limits?.maxOutputTokens).toBe(sdk.limits?.maxOutputTokens)
     expect(lookupModel(modelId).limits?.contextWindow).toBe(sdk.limits?.contextWindow)
+  })
+})
+
+describe('lookupModel with families', () => {
+  it.each(['gpt-6.4-astra', 'us.openai.gpt-6.9-sol-v1:0'])('gives the unlisted %s its family facts', (modelId) => {
+    expect(lookupModel(modelId)).toStrictEqual({
+      limits: { contextWindow: 1_050_000 },
+      capabilities: { promptCaching: 'cachePoints', systemPromptPlacement: 'message', defaultEffort: 'low' },
+    })
+  })
+
+  it('lets entries override the family', () => {
+    expect(lookupModel('gpt-6-luna').capabilities?.defaultEffort).toBe('medium')
+    expect(lookupModel('openai.gpt-6.1-sol').limits).toStrictEqual({ contextWindow: 1_000_000 })
+  })
+
+  it.each(['gpt-5.9', 'my-gpt-6.4'])('leaves %s, which no family fully matches, unknown', (modelId) => {
+    expect(lookupModel(modelId)).toStrictEqual({})
+  })
+
+  it('lets a pattern with more literal characters win', async () => {
+    vi.resetModules()
+    vi.doMock('../src/model-info.json', () => ({
+      default: {
+        families: {
+          'gpt-*': { capabilities: { defaultEffort: 'high' }, limits: { maxOutputTokens: 3 } },
+          'gpt-7.1*': { capabilities: { defaultEffort: 'low' } },
+        },
+        models: {},
+      },
+    }))
+    try {
+      const { lookupModel: lookup } = await import('../src/model-info.js')
+      expect(lookup('gpt-7.1-x')).toStrictEqual({
+        capabilities: { defaultEffort: 'low' },
+        limits: { maxOutputTokens: 3 },
+      })
+      expect(lookup('gpt-7.2-x').capabilities?.defaultEffort).toBe('high')
+    } finally {
+      vi.doUnmock('../src/model-info.json')
+      vi.resetModules()
+    }
   })
 })

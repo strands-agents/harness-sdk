@@ -108,7 +108,15 @@ describe('OpenAI and Bedrock Mantle harness prompt caching (offline)', () => {
       const create = vi.spyOn(Responses.prototype, 'create').mockImplementation((request) => {
         const reply = replies[requests.length]
         if (reply === undefined) throw new Error('Unexpected extra OpenAI request')
-        requests.push(globalThis.structuredClone(request) as ResponseCreateParamsStreaming)
+        const sent = globalThis.structuredClone(request) as ResponseCreateParamsStreaming
+        // An SDK that knows the GPT-6 family sends the system prompt as a leading developer message, not
+        // `instructions`; read both as `instructions` so this runs against the published and the local SDK.
+        const [first, ...rest] = sent.input as { role?: string; content?: { text: string }[] }[]
+        if (first?.role === 'developer') {
+          sent.input = rest as ResponseCreateParamsStreaming['input']
+          sent.instructions = first.content![0]!.text
+        }
+        requests.push(sent)
         // The real client returns an awaitable stream; the adapter only awaits and iterates it.
         return responseStream(`response_${requests.length}`, reply) as unknown as ReturnType<Responses['create']>
       })
