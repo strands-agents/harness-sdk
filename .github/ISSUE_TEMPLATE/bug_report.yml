@@ -34,6 +34,7 @@ body:
       options:
         - Python
         - TypeScript
+        - Rust
     validations:
       required: true
   - type: input
@@ -48,8 +49,8 @@ body:
     id: language-version
     attributes:
       label: Language Runtime Version
-      description: Which version of Python or Node.js are you using?
-      placeholder: e.g., Python 3.10.5 or Node.js 20.17.0
+      description: Which version of Python, Node.js or Rust are you using?
+      placeholder: e.g., Python 3.10.5, Node.js 20.17.0 or Rust 1.85.0
     validations:
       required: true
   - type: input
