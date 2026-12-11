@@ -11,6 +11,7 @@ import type { BlogPost, Author } from '../util/blog'
 import { formatDate } from '../util/blog'
 import { pathWithBase } from '../util/links'
 import { organizationRef } from '../util/structured-data'
+import { hasSdkLanguageTabs } from '../util/language-toggle-visibility'
 
 interface Props {
   post: BlogPost
@@ -20,6 +21,8 @@ interface Props {
 
 const { post, authors, readingTime } = Astro.props
 const { title, date, description, tags, coverImage, canonicalUrl } = post.data
+// Posts with Python/TypeScript code tabs keep the language toggle the blog otherwise hides.
+const languageToggle = hasSdkLanguageTabs(post.body ?? '')
 
 const ogImageUrl = new URL(pathWithBase(`/blog/og/${post.id}.png`), Astro.site).href
 const pageUrl = new URL(Astro.url.pathname, Astro.site).href
@@ -65,6 +68,7 @@ const extraHead: HeadEntry[] = [
   ogImageAlt={title}
   canonicalUrl={canonicalUrl}
   extraHead={extraHead}
+  languageToggle={languageToggle}
 >
 
   <div class="reading-progress" aria-hidden="true">

@@ -551,6 +551,9 @@ export const collections = {
         .object({
           languages: docsLanguagesSchema,
           unsupportedLanguages: docsUnsupportedLanguagesSchema,
+          // Shows (true) or hides (false) the header language toggle on this page,
+          // overriding the path rules in util/language-toggle-visibility.ts.
+          languageToggle: z.boolean().optional(),
           community: z.boolean().default(false),
           experimental: z.boolean().default(false),
           // Drives the derived "New" sidebar badge for NEW_BADGE_DAYS after this

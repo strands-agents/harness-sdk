@@ -460,6 +460,29 @@ language and shows the unavailable state only for that language. The other
 SDKs' page body and table of contents remain hidden until the reader selects an
 available language.
 
+The availability note offers a "Switch to Python" button for each documented
+language. It changes the stored preference the same way the header toggle does.
+
+### `languageToggle`
+
+Shows or hides the header language toggle on one page.
+
+```yaml
+---
+title: Labs
+languageToggle: false
+---
+```
+
+Most pages don't need it. `src/util/language-toggle-visibility.ts` already hides
+the toggle on pages that read the same in every SDK language: the blog, the
+changelog (which has its own language filter), the FAQ, the single-example
+product pages, and the imported Box, Decider, and Stash docs. Two kinds of page
+keep it anyway: docs routes written for one SDK (a path segment such as
+`python/`), and blog posts with SDK language tabs. Set the field only when a page
+differs from its section. Hiding drops the visible control only; the language
+preference script still runs.
+
 ### `community`
 
 Marks a page as community-contributed content.
