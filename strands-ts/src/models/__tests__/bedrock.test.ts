@@ -2163,7 +2163,9 @@ describe('BedrockModel', () => {
 
         const events = await collectIterator(new BedrockModel().stream(messages))
 
-        expect(events.slice(-2)).toEqual([
+        expect(events).toEqual([
+          { type: 'modelMessageStartEvent', role: 'assistant' },
+          { type: 'modelContentBlockDeltaEvent', delta: { type: 'textDelta', text: 'partial' } },
           { type: 'modelContentBlockStopEvent' },
           { type: 'modelMessageStopEvent', stopReason: 'contentFiltered' },
         ])
@@ -2249,6 +2251,21 @@ describe('BedrockModel', () => {
         expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
           stopReason: 'contentFiltered',
           content: [new TextBlock('Let me check.')],
+        })
+      })
+
+      it('drops an unfinished reasoning block', async () => {
+        setupMockSend(async function* () {
+          yield { messageStart: { role: 'assistant' } }
+          yield { contentBlockDelta: { delta: { reasoningContent: { text: 'thinking...' } } } }
+          throw contentFilterError()
+        })
+
+        const { result } = await collectGenerator(new BedrockModel().streamAggregated(messages))
+
+        expect({ stopReason: result.stopReason, content: result.message.content }).toEqual({
+          stopReason: 'contentFiltered',
+          content: [],
         })
       })
 
