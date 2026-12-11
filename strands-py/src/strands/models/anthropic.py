@@ -44,7 +44,7 @@ from ._native_output import (
     structured_output_mechanisms,
     unsupported_mechanisms,
 )
-from ._summarize import SummarizeResult
+from ._summarize import SummarizeResult, _sum_usage
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
     StaleThinking,
@@ -109,15 +109,6 @@ def _format_compaction_usage(usage: Mapping[str, Any]) -> Usage:
     if not iterations:
         return _format_usage(usage)
     return _format_usage({key: sum(iteration.get(key) or 0 for iteration in iterations) for key in _USAGE_COUNTERS})
-
-
-def _sum_usage(first: Usage | None, second: Usage | None) -> Usage | None:
-    """Return the combined usage of two calls, or whichever one reported usage."""
-    if first is None or second is None:
-        return first or second
-    totals = cast(Mapping[str, int], first)
-    added = cast(Mapping[str, int], second)
-    return cast(Usage, {key: totals.get(key, 0) + added.get(key, 0) for key in totals.keys() | added.keys()})
 
 
 def _is_compaction(block: ContentBlock) -> bool:

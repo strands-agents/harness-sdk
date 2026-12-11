@@ -2,8 +2,9 @@
 
 import logging
 import threading
+from collections.abc import Mapping
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING
+from typing import TYPE_CHECKING, cast
 
 from ..types.content import ContentBlock, Message, Messages, SummaryBlock, SystemContentBlock
 from ..types.event_loop import Usage
@@ -106,7 +107,7 @@ async def _summarize_with_stream(
                 error,
             )
         else:
-            usage = _add_usage(usage, retry_usage)
+            usage = _sum_usage(usage, retry_usage)
 
     if stop_reason not in _SUMMARY_STOP_REASONS:
         logger.warning(
@@ -148,22 +149,13 @@ async def _stream_summary(
     return stop_reason, reply, usage
 
 
-def _add_usage(first: Usage | None, second: Usage | None) -> Usage | None:
-    """Return the two usages added together, or whichever one there is."""
-    if first is None:
-        return second
-    if second is None:
-        return first
-    total: Usage = {
-        "inputTokens": first.get("inputTokens", 0) + second.get("inputTokens", 0),
-        "outputTokens": first.get("outputTokens", 0) + second.get("outputTokens", 0),
-        "totalTokens": first.get("totalTokens", 0) + second.get("totalTokens", 0),
-    }
-    if "cacheReadInputTokens" in first or "cacheReadInputTokens" in second:
-        total["cacheReadInputTokens"] = first.get("cacheReadInputTokens", 0) + second.get("cacheReadInputTokens", 0)
-    if "cacheWriteInputTokens" in first or "cacheWriteInputTokens" in second:
-        total["cacheWriteInputTokens"] = first.get("cacheWriteInputTokens", 0) + second.get("cacheWriteInputTokens", 0)
-    return total
+def _sum_usage(first: Usage | None, second: Usage | None) -> Usage | None:
+    """Return the combined usage of two calls, or whichever one reported usage."""
+    if first is None or second is None:
+        return first or second
+    totals = cast(Mapping[str, int], first)
+    added = cast(Mapping[str, int], second)
+    return cast(Usage, {key: totals.get(key, 0) + added.get(key, 0) for key in totals.keys() | added.keys()})
 
 
 def _with_instructions(messages: Messages, instructions: str) -> Messages:
