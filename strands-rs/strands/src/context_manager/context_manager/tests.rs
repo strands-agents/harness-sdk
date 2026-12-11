@@ -4,6 +4,7 @@ use std::sync::atomic::AtomicBool;
 
 use super::*;
 use crate::agent::InvocationState;
+use crate::context_manager::placeholder::is_offloaded_content;
 use crate::context_manager::retrieval_tool::RETRIEVAL_TOOL_NAME;
 use crate::context_manager::test_support::{
     TestModel, agent_with, assistant, tool_result_message, tool_use_message, user,
@@ -595,6 +596,46 @@ async fn gives_each_agent_of_a_shared_manager_its_own_archive() {
     let retrieve = first.tool_registry().get(RETRIEVAL_TOOL_NAME).unwrap();
     let second_retrieve = second.tool_registry().get(RETRIEVAL_TOOL_NAME).unwrap();
     assert!(!Arc::ptr_eq(retrieve, second_retrieve));
+}
+
+#[tokio::test]
+async fn offloads_eagerly_into_the_archive_of_the_agent_the_message_arrived_on() {
+    let strategy = Offload::truncate(OffloadTarget::ToolResults, TruncateConfig::default())
+        .unwrap()
+        .when(OffloadConditions::builder().block_threshold(1500).build())
+        .unwrap();
+    let manager = Arc::new(
+        ContextManager::new(ContextManagerConfig {
+            strategies: Some(vec![strategy.into()]),
+            ..ContextManagerConfig::default()
+        })
+        .unwrap(),
+    );
+    let mut first = LocalAgent::new("first", Arc::new(TestModel::new()));
+    let mut second = LocalAgent::new("second", Arc::new(TestModel::new()));
+    for agent in [&mut first, &mut second] {
+        PluginRegistry::new(vec![manager.clone() as Arc<dyn Plugin>])
+            .initialize(agent)
+            .await
+            .unwrap();
+    }
+    let first_archive = first.context_archive().unwrap().clone();
+    let second_archive = second.context_archive().unwrap().clone();
+
+    // Four characters per token, so the result is over the strategy's 1,500-token threshold.
+    let message = tool_result_message(&"x".repeat(1500 * 4 + 100), "tool-1");
+    first.messages_mut().push(message.clone());
+    let hooks = first.hooks().clone();
+    let mut event = MessageAddedEvent::new(&mut first, InvocationState::new(), message);
+    hooks.invoke(&mut event).await.unwrap();
+    drop(event);
+
+    let ContentBlock::ToolResult(result) = &first.messages()[0].content[0] else {
+        panic!("expected a tool result");
+    };
+    assert!(is_offloaded_content(&result.content[0]));
+    assert_eq!(first_archive.list("").await.unwrap(), ["tool-1_0"]);
+    assert!(second_archive.list("").await.unwrap().is_empty());
 }
 
 async fn fire_before_model_call_unprojected(agent: &mut LocalAgent) {
