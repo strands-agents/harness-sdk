@@ -1,7 +1,6 @@
 import { describe, expect, it } from 'vitest'
 
 import {
-  changelogLanguageRoute,
   changelogProductPath,
   changelogRedirectTarget,
   changelogStreamPath,
@@ -23,10 +22,7 @@ describe('changelog pages', () => {
     expect(new Set(paths).size).toBe(paths.length)
   })
 
-  it('reads the stream of a language page and of a release page', () => {
-    expect(changelogLanguageRoute('/changelog/sdk/typescript/')).toEqual({ sdk: 'sdk', language: 'typescript' })
-    expect(changelogLanguageRoute('/changelog/evals/python/')).toBeUndefined()
-    expect(changelogLanguageRoute('/changelog/sdk/python-v1.69.0/')).toBeUndefined()
+  it('reads the stream page a release page belongs to', () => {
     expect(changelogReleaseStreamPath('/changelog/sdk/rust-v0.1.0/')).toBe('/changelog/sdk/rust/')
     expect(changelogReleaseStreamPath('/changelog/box/v0.4.1/')).toBe('/changelog/box/')
     expect(changelogReleaseStreamPath('/changelog/sdk/python/')).toBeUndefined()

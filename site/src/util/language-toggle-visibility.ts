@@ -2,8 +2,8 @@
  * Decides whether a page shows the SDK language toggle. The toggle only means
  * something on pages whose content changes with the SDK language: SDK docs with
  * language tabs or counterpart pages, the homepage, examples, and the catalog.
- * Pages written once for every reader hide it: the blog, the changelog (which
- * has its own language filter), standalone pages, and products whose docs are
+ * Pages written once for every reader hide it: the blog, the changelog (whose
+ * sidebar picks the language), standalone pages, and products whose docs are
  * not per SDK language.
  *
  * Hiding removes only the visible control. The language preference script
@@ -48,7 +48,7 @@ export function showLanguageToggle(pathname: string, frontmatter?: LanguageToggl
   if (typeof frontmatter?.languageToggle === 'boolean') return frontmatter.languageToggle
   // A page for one SDK, such as a Box `reference/python/` page, needs the toggle:
   // it carries the page language that drives the "<Lang> version" notes.
-  // Changelog release routes also name a language, but filter with their own control.
+  // Changelog pages also name a language, but their sidebar picks it.
   if (pathname.startsWith('/docs/') && sdkLanguageFromPath(pathname)) return true
   const path = pathname.endsWith('/') ? pathname : `${pathname}/`
   if (HIDDEN_PAGES.has(path)) return false
