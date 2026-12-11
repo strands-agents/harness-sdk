@@ -1218,6 +1218,19 @@ def test_call_tool_sync_image_content(mock_transport, mock_session):
         }
 
 
+@pytest.mark.parametrize("image_mime_type", ["image/png; charset=binary", "IMAGE/PNG"])
+def test_call_tool_sync_image_content_mime_with_parameters(mock_transport, mock_session, image_mime_type):
+    """A top-level ImageContent block should map by its media type, ignoring MIME parameters and case."""
+    png_data = b"\x89PNG\r\n\x1a\n"
+    image_content = MCPImageContent(type="image", data=base64.b64encode(png_data).decode(), mimeType=image_mime_type)
+    mock_session.call_tool.return_value = MCPCallToolResult(isError=False, content=[image_content])
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="img-params", name="get_image", arguments={})
+
+        assert result["content"] == [{"image": {"format": "png", "source": {"bytes": png_data}}}]
+
+
 def test_call_tool_sync_embedded_nested_text(mock_transport, mock_session):
     """EmbeddedResource.resource (uri + text) should map to plain text content."""
     embedded_resource = {
@@ -1299,6 +1312,12 @@ def test_call_tool_sync_embedded_image_blob(mock_transport, mock_session):
         ("text/plain; charset=utf-8", b"inner text", {"text": "inner text"}),
         (
             "image/png; charset=binary",
+            b"\x89PNG\r\n\x1a\n",
+            {"image": {"format": "png", "source": {"bytes": b"\x89PNG\r\n\x1a\n"}}},
+        ),
+        ("Application/JSON", b'{"k":"v"}', {"text": '{"k":"v"}'}),
+        (
+            "IMAGE/PNG",
             b"\x89PNG\r\n\x1a\n",
             {"image": {"format": "png", "source": {"bytes": b"\x89PNG\r\n\x1a\n"}}},
         ),

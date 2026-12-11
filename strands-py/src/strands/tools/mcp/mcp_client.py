@@ -218,6 +218,12 @@ MIME_TO_FORMAT: dict[str, ImageFormat] = {
     "image/webp": "webp",
 }
 
+
+def _media_type(mime: str | None) -> str | None:
+    """Return the bare, lowercased media type, dropping parameters such as `; charset=utf-8`."""
+    return mime.split(";", 1)[0].strip().lower() if mime else None
+
+
 CLIENT_SESSION_NOT_RUNNING_ERROR_MESSAGE = (
     "the client session is not running. Ensure the agent is used within "
     "the MCP client context manager. For more information see: "
@@ -1968,7 +1974,7 @@ class MCPClient(ToolProvider):
             self._log_debug_with_thread("mapping MCP image content with mime type: %s", image_mime)
             return {
                 "image": {
-                    "format": MIME_TO_FORMAT[image_mime],
+                    "format": MIME_TO_FORMAT[cast(str, _media_type(image_mime))],
                     "source": {"bytes": base64.b64decode(content.data)},
                 }
             }
@@ -1996,8 +2002,8 @@ class MCPClient(ToolProvider):
                     return None
 
                 resource_mime = mime_type(resource)
-                # Classify on the bare media type: parameters such as `; charset=utf-8` do not change it.
-                resource_media_type = resource_mime.split(";", 1)[0].strip() if resource_mime else None
+                # Classify on the bare media type: parameters and case do not change it.
+                resource_media_type = _media_type(resource_mime)
                 if resource_media_type and (
                     resource_media_type.startswith("text/")
                     or resource_media_type
