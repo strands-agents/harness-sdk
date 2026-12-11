@@ -189,8 +189,8 @@ export function sitemapWithLastmod({
   }
   // Each changelog stream page lists the releases of one stream.
   for (const { sdk, language } of changelogStreams()) {
-    const files = language ? `changelog/${sdk}/${language}-` : `changelog/${sdk}/`
-    indexDates[`${basePath}${changelogStreamPath(sdk, language)}`] = newestDateUnder(lastModMap, contentPrefix(files))
+    const releases = language ? `${sdk}/${language}-` : `${sdk}/`
+    indexDates[`${basePath}${changelogStreamPath(sdk, language)}`] = newestDateUnder(changelogDates, releases)
   }
   for (const page of INDEXABLE_STANDALONE_PAGES) {
     if (!page.lastmodSources) continue
