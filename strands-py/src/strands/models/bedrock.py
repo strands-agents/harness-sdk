@@ -899,6 +899,17 @@ class BedrockModel(Model):
         record_stale_thinking(self._stale_thinking, replayed)
         return response
 
+    def _send_request(
+        self,
+        converse_method: Callable[..., Any],
+        request: dict[str, Any],
+        structured_output_model: type[BaseModel] | None,
+    ) -> Any:
+        """Send the request, routing structured output through its mechanism fallback."""
+        if structured_output_model is None:
+            return self._converse(converse_method, request)
+        return self._converse_structured_output(converse_method, request, structured_output_model)
+
     def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
         """Send the request, resending it once without cache points when Converse refuses every cache point.
 
@@ -2075,57 +2086,49 @@ class BedrockModel(Model):
                     model_id,
                 )
                 streaming = False
-            converse_method = self.client.converse_stream if streaming else self.client.converse
 
             def send(request: dict[str, Any]) -> Any:
-                if structured_output_model is None:
-                    return self._converse(converse_method, request)
-                return self._converse_structured_output(converse_method, request, structured_output_model)
-
-            # Both ValidationException fallbacks can apply to a single call, in either order: a
-            # model that rejects streaming tool use can also require separated tool-result turns.
-            # Each fallback fires at most once -- streaming flips to unary and turn separation is
-            # idempotent -- so the loop retries at most twice and any further rejection propagates.
-            separated = False
-            while True:
+                nonlocal streaming
+                converse_method = self.client.converse_stream if streaming else self.client.converse
                 try:
-                    response = send(request)
-                    if separated:
-                        self._tool_result_turn_separation_model_id = model_id
-                    break
+                    return self._send_request(converse_method, request, structured_output_model)
                 except ClientError as error:
                     error_details = error.response.get("Error", {})
-                    error_code = error_details.get("Code")
-                    error_message = error_details.get("Message", "")
-
-                    if (
+                    if not (
                         streaming
-                        and error_code == "ValidationException"
-                        and _STREAMING_TOOL_USE_UNSUPPORTED_MESSAGE in error_message
+                        and error_details.get("Code") == "ValidationException"
+                        and _STREAMING_TOOL_USE_UNSUPPORTED_MESSAGE in error_details.get("Message", "")
                     ):
-                        # Some Bedrock models (e.g. Llama) reject tool use over streaming Converse
-                        # but accept it over unary Converse; retry this turn without streaming.
-                        logger.debug(
-                            "model_id=<%s> | streaming tool use unsupported, falling back to unary converse",
-                            model_id,
-                        )
-                        self._streaming_tool_use_unsupported_model_id = model_id
-                        streaming = False
-                        converse_method = self.client.converse
-                        continue
+                        raise
 
-                    if error_code == "ValidationException" and _TOOL_RESULT_TURN_VALIDATION_MESSAGE in error_message:
-                        separated_messages = self._separate_tool_result_turns(request["messages"])
-                        if separated_messages != request["messages"]:
-                            logger.debug(
-                                "model_id=<%s> | separating tool result and conversation turns",
-                                model_id,
-                            )
-                            separated = True
-                            request = {**request, "messages": separated_messages}
-                            continue
+                logger.warning(
+                    "model_id=<%s> | streaming tool use unsupported, falling back to unary converse",
+                    model_id,
+                )
+                # The rejection itself shows streaming tool use is unsupported, so remember it before the retry.
+                self._streaming_tool_use_unsupported_model_id = model_id
+                streaming = False
+                return self._send_request(self.client.converse, request, structured_output_model)
 
+            try:
+                response = send(request)
+            except ClientError as error:
+                error_details = error.response.get("Error", {})
+                if error_details.get(
+                    "Code"
+                ) != "ValidationException" or _TOOL_RESULT_TURN_VALIDATION_MESSAGE not in error_details.get(
+                    "Message", ""
+                ):
                     raise
+
+                separated_messages = self._separate_tool_result_turns(request["messages"])
+                if separated_messages == request["messages"]:
+                    raise
+
+                logger.debug("model_id=<%s> | separating tool result and conversation turns", model_id)
+                request = {**request, "messages": separated_messages}
+                response = send(request)
+                self._tool_result_turn_separation_model_id = model_id
 
             logger.debug("got response from model")
             if streaming:

@@ -1431,8 +1431,10 @@ async def test_stream_retries_with_separated_tool_result_turns(
 
 
 @pytest.mark.asyncio
-async def test_stream_falls_back_to_unary_converse_when_streaming_rejects_tool_use(bedrock_client, alist, messages):
-    """Streaming tool-use rejections fall back to unary Converse.
+async def test_stream_falls_back_to_unary_converse_when_streaming_rejects_tool_use(
+    bedrock_client, alist, messages, test_output_model_cls
+):
+    """Streaming tool-use rejections fall back to unary Converse with the same structured output request.
 
     Guards against https://github.com/strands-agents/harness-sdk/issues/5445.
     """
@@ -1464,12 +1466,26 @@ async def test_stream_falls_back_to_unary_converse_when_streaming_rejects_tool_u
         "stopReason": "tool_use",
     }
 
-    model = BedrockModel(model_id="us.meta.llama4-scout-17b-instruct-v1:0")
+    # Auto rewrites the forced request, so a retry that drops structured output sends a different request.
+    model = BedrockModel(
+        model_id="us.meta.llama4-scout-17b-instruct-v1:0",
+        model_info=ModelInfo(capabilities=ModelCapabilities(forced_tool_choice=False, native_structured_output=False)),
+    )
+    tool_spec = convert_pydantic_to_tool_spec(test_output_model_cls)
 
-    tru_events = await alist(model.stream(messages))
+    tru_events = await alist(
+        model.stream(
+            messages,
+            [tool_spec],
+            tool_choice={"tool": {"name": tool_spec["name"]}},
+            structured_output_model=test_output_model_cls,
+        )
+    )
 
     bedrock_client.converse_stream.assert_called_once()
     bedrock_client.converse.assert_called_once()
+    assert bedrock_client.converse.call_args.kwargs == bedrock_client.converse_stream.call_args.kwargs
+    assert _mechanism(bedrock_client.converse.call_args.kwargs) == "auto"
     tru_tool_use_starts = [event for event in tru_events if "contentBlockStart" in event]
     assert tru_tool_use_starts[0]["contentBlockStart"]["start"]["toolUse"]["name"] == "test_tool"
 
