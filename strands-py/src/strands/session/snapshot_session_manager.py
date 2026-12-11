@@ -709,13 +709,11 @@ class SnapshotSessionManager(SessionManager[LocalAgent]):
         while the agent messages still carry ``[ref: ...]`` placeholders.
         """
         context_manager = agent.context_manager
-        if context_manager is None:
-            return
-        archive = context_manager._archive_for(agent)
+        archive = context_manager._archive_for(agent) if context_manager is not None else None
         if archive is None:
             return
 
-        if context_manager._archive_is_durable_for(agent):
+        if archive.is_durable:
             snapshot.data["archive"] = {
                 "location": "external",
                 "storage_type": archive.storage_type_name,

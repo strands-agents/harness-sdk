@@ -21,7 +21,6 @@ from ..hooks.registry import HookOrder
 from ..models._model_proxy import _count_request_tokens
 from ..plugins.plugin import Plugin
 from ..storage.in_memory_storage import InMemoryStorage
-from ..storage.storage import _EPHEMERAL
 from ..types.exceptions import ContextWindowOverflowException
 from .archive import Archive
 from .message_trimming import _index_of
@@ -66,7 +65,6 @@ class _AgentContextState:
     """
 
     archive: Archive | None
-    archive_is_durable: bool
     tools: list[AgentTool] = field(default_factory=list)
     backfill_done: bool = False
 
@@ -164,7 +162,8 @@ class ContextManager(Plugin):
         When True, archive data does not need to be embedded in session snapshots.
         """
         self._warn_if_ambiguous("archive_is_durable")
-        return self._last_state.archive_is_durable if self._last_state else False
+        archive = self._last_state.archive if self._last_state else None
+        return archive.is_durable if archive else False
 
     def _warn_if_ambiguous(self, attribute: str) -> None:
         """Warn that a manager-level archive attribute names just one of several agents' archives."""
@@ -181,11 +180,6 @@ class ContextManager(Plugin):
         """The archive holding ``agent``'s context, or None if the archive is off or the agent is uninitialized."""
         state = self._agent_state.get(agent)
         return state.archive if state else None
-
-    def _archive_is_durable_for(self, agent: LocalAgent) -> bool:
-        """Whether ``agent``'s archive is backed by durable storage that survives process restarts."""
-        state = self._agent_state.get(agent)
-        return state.archive_is_durable if state else False
 
     @override
     def _tools_for(self, agent: Agent) -> list[AgentTool]:
@@ -404,10 +398,8 @@ class ContextManager(Plugin):
             The state recorded for the agent.
         """
         archive: Archive | None = None
-        archive_is_durable = False
         if not self._archive_disabled:
             storage = self._archive_explicit_storage or getattr(agent, "storage", None) or InMemoryStorage()
-            archive_is_durable = getattr(storage, "_ephemeral", None) is not _EPHEMERAL
             # Only explicit archive storage may be a shared root; agent.storage is shared with other subsystems.
             archive = Archive(
                 storage,
@@ -420,7 +412,7 @@ class ContextManager(Plugin):
         if archive is not None and self._enable_retrieval_tool:
             tools.append(_create_retrieval_tool(archive))
 
-        state = _AgentContextState(archive=archive, archive_is_durable=archive_is_durable, tools=tools)
+        state = _AgentContextState(archive=archive, tools=tools)
         self._agent_state[agent] = state
         self._last_state = state
         return state
