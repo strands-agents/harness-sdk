@@ -13,6 +13,7 @@ from typing import Any
 
 from opentelemetry import trace as trace_api
 
+from ...agent.invocation_context import _tag_auxiliary_span
 from ...models._model_proxy import ModelProxy
 from ...models.model import Model
 from ...telemetry.tracer import get_tracer
@@ -87,6 +88,7 @@ class ModelExtractor:
         tracer = get_tracer()
         model_id = model.config.get("model_id") if hasattr(model, "config") else None
         span = tracer.start_model_invoke_span(messages=[prompt], model_id=model_id, system_prompt=self._system_prompt)
+        _tag_auxiliary_span(span, context.invocation_context if context is not None else None)
 
         final_message: Message | None = None
         stop: Any = None

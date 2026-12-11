@@ -14,6 +14,8 @@ from ..types.agent import _LIMITS_KEYS, Limits
 from ..types.event_loop import StopReason, Usage
 
 if TYPE_CHECKING:
+    from opentelemetry.trace import Span
+
     from ..types.agent import LocalAgent
 
 
@@ -309,6 +311,13 @@ def _auxiliary_ancestor(invocation_context: InvocationContext | None) -> Invocat
     while invocation_context is not None and not invocation_context._auxiliary:
         invocation_context = invocation_context._parent
     return invocation_context
+
+
+def _tag_auxiliary_span(span: Span, invocation_context: InvocationContext | None) -> None:
+    """Set the ``strands.auxiliary.source`` attribute on ``span`` when ``invocation_context`` is auxiliary."""
+    auxiliary = _auxiliary_ancestor(invocation_context)
+    if auxiliary is not None and auxiliary._source is not None:
+        span.set_attribute("strands.auxiliary.source", auxiliary._source)
 
 
 def _reached_limit(invocation_context: InvocationContext) -> StopReason | None:

@@ -431,7 +431,7 @@ class GoalLoop(Plugin):
             )
             result = await judge.invoke_async(
                 build_judge_prompt(goal_description, host_agent.messages),
-                invocation_context=_create_auxiliary_invocation_context(invocation_context, "goal_judge", host_agent),
+                invocation_context=_create_auxiliary_invocation_context(invocation_context, "goal", host_agent),
             )
             if result.structured_output and isinstance(result.structured_output, JudgeOutcome):
                 return ValidationOutcome(

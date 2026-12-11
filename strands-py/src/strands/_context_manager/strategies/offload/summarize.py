@@ -10,7 +10,7 @@ from typing_extensions import TypedDict
 
 from ....agent.conversation_manager.compression.pin_message import is_pinned
 from ....event_loop.streaming import _record_usage
-from ....models._model_proxy import _latest_call_tools
+from ....models._model_proxy import _latest_call_tools, _observe_auxiliary_call
 from ....models._provider_name import _model_key
 from ....types.content import ContentBlock, Message, Messages, split_system_prompt
 from ....types.tools import ToolResultContent, ToolSpec
@@ -207,7 +207,7 @@ class SummarizeStrategy(BaseOffloadStrategy):
         covered = list(messages[:end])
         replaced = len(covered) - 1
         try:
-            result = await model.summarize(covered, **self._summarize_kwargs(context.agent, replay=True))
+            result = await self._summarize_observed(model, covered, context.agent, context.invocation_context, True)
         except Exception as error:
             logger.warning("messages=<%d>, error=<%s> | summarization failed", replaced, error, exc_info=True)
             return False
@@ -306,7 +306,7 @@ class SummarizeStrategy(BaseOffloadStrategy):
         ``provider`` can stand in only for the conversation's start.
         """
         try:
-            result = await model.summarize(request, **self._summarize_kwargs(agent, replay=replay))
+            result = await self._summarize_observed(model, request, agent, invocation_context, replay)
             _record_summary_usage(invocation_context, result, model)
             text = _summary_text(result)
         except Exception as error:
@@ -315,6 +315,21 @@ class SummarizeStrategy(BaseOffloadStrategy):
         if not text:
             logger.warning("model=<%s> | summary held no text | leaving the content unsummarized", type(model).__name__)
         return text
+
+    async def _summarize_observed(
+        self,
+        model: Model,
+        request: Messages,
+        agent: Agent,
+        invocation_context: InvocationContext | None,
+        replay: bool,
+    ) -> SummarizeResult:
+        """``model.summarize(request)``, reported to the auxiliary model call events."""
+        kwargs = self._summarize_kwargs(agent, replay=replay)
+        async with _observe_auxiliary_call(invocation_context, model, request, kwargs.get("system_prompt")) as call:
+            result = await model.summarize(request, **kwargs)
+            call.finish(None, result.usage)
+        return result
 
     def _summarize_kwargs(self, agent: Agent, *, replay: bool) -> dict[str, Any]:
         """Return the keyword arguments of a ``summarize()`` call, with the agent's own request around a replay."""

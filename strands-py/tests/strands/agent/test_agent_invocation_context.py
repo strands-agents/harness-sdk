@@ -251,18 +251,16 @@ async def test_inner_agent_of_an_auxiliary_call_reports_it_to_the_host_agent_and
 
     with unittest.mock.patch("strands.event_loop.event_loop.get_tracer", return_value=tracer):
         await inner.invoke_async(
-            "classify", invocation_context=_create_auxiliary_invocation_context(request, "hitl_classifier", host)
+            "classify", invocation_context=_create_auxiliary_invocation_context(request, "hitl", host)
         )
 
     assert [(type(event), event.source, event.agent) for event in host_events] == [
-        (BeforeAuxiliaryModelCallEvent, "hitl_classifier", host),
-        (AfterAuxiliaryModelCallEvent, "hitl_classifier", host),
+        (BeforeAuxiliaryModelCallEvent, "hitl", host),
+        (AfterAuxiliaryModelCallEvent, "hitl", host),
     ]
     assert host_events[1].usage == _usage(4, 5)
     assert inner_events == []
-    tracer.start_model_invoke_span.return_value.set_attribute.assert_any_call(
-        "strands.auxiliary.source", "hitl_classifier"
-    )
+    tracer.start_model_invoke_span.return_value.set_attribute.assert_any_call("strands.auxiliary.source", "hitl")
 
 
 @pytest.mark.asyncio

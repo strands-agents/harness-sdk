@@ -1140,6 +1140,7 @@ async def test_init_agent_passes_agent_aux_model_as_default_model_to_extractor()
     context = _extractor_context(extractor.extract.call_args)
     assert context is not None
     assert context.default_model is fake_aux_model
+    assert mm._coordinator._host_agent is agent
 
 
 @pytest.mark.asyncio

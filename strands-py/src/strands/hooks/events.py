@@ -5,7 +5,7 @@ This module defines the events that are emitted as Agents run through the lifecy
 
 import uuid
 from dataclasses import dataclass, field
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, Literal
 
 from typing_extensions import override
 
@@ -21,6 +21,7 @@ from ..types.tools import AgentTool, ToolResult, ToolUse
 from .registry import BaseHookEvent, HookEvent, _LocalAgentT
 
 if TYPE_CHECKING:
+    from ..models.model import Model
     from ..multiagent.base import MultiAgentBase
 
 
@@ -490,46 +491,53 @@ class AfterNodeCallEvent(BaseHookEvent):
         return True
 
 
+AuxiliaryModelCallSource = (
+    Literal["summarization", "extraction", "routing", "hitl", "goal", "steering", "web_fetch"] | str
+)
+"""What made an auxiliary model call; open to values a later SDK version adds."""
+
+
 @dataclass
 class BeforeAuxiliaryModelCallEvent(HookEvent[_LocalAgentT]):
-    """Event triggered before an SDK-internal model call outside the agent loop, such as a summarization.
+    """Event triggered before the SDK calls a model outside the agent loop on the agent's behalf, such as a summary.
 
-    Observation-only: it cannot change or cancel the call. Fired on the hooks of the agent the call is made for,
-    and only while a request is running.
+    Observation-only: ``messages`` is a copy, so changing it doesn't change the call. Fired on the hooks of the agent
+    the call is made for, for calls made for a request.
 
     Attributes:
-        source: What the call is for: ``"summarization"``, ``"extraction"``, ``"routing"``, ``"hitl_classifier"``,
-            ``"goal_judge"``, ``"steering"``, ``"web_fetch"``, or a custom extension point's own value.
-        messages: The messages sent to the model.
+        source: The SDK feature making the call; see :data:`AuxiliaryModelCallSource`.
+        model: The model called.
+        messages: A copy of the messages sent to the model.
         system_prompt: The system prompt sent to the model, if any.
-        invocation_state: State passed to the call, if any.
     """
 
-    source: str
+    source: AuxiliaryModelCallSource
+    model: "Model"
     messages: Messages
     system_prompt: str | None = None
-    invocation_state: dict[str, Any] = field(default_factory=dict)
 
 
 @dataclass
 class AfterAuxiliaryModelCallEvent(HookEvent[_LocalAgentT]):
-    """Event triggered after an SDK-internal model call outside the agent loop ends, however it ends.
+    """Event triggered after a model call outside the agent loop ends, however it ends.
 
     Observation-only. Pairs with :class:`BeforeAuxiliaryModelCallEvent`.
 
     Attributes:
-        source: What the call is for; see :class:`BeforeAuxiliaryModelCallEvent`.
-        invocation_state: State passed to the call, if any.
-        stop_response: The model's response if the call finished, ``None`` otherwise.
-        usage: The call's token usage if the call finished, ``None`` otherwise.
-        exception: What ended the call early, including a cancellation, ``None`` if it finished.
+        source: The SDK feature making the call; see :data:`AuxiliaryModelCallSource`.
+        model: The model called.
+        stop_response: The model's response, when the call finished and returns one.
+        usage: The call's token usage, when the call finished and the model reported it.
+        exception: The exception the call failed with, if any.
+        cancelled: Whether the call was cancelled or abandoned before it finished.
     """
 
-    source: str
-    invocation_state: dict[str, Any] = field(default_factory=dict)
+    source: AuxiliaryModelCallSource
+    model: "Model"
     stop_response: AfterModelCallEvent.ModelStopResponse | None = None
     usage: Usage | None = None
-    exception: BaseException | None = None
+    exception: Exception | None = None
+    cancelled: bool = False
 
     @property
     def should_reverse_callbacks(self) -> bool:

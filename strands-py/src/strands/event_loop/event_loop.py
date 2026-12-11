@@ -22,10 +22,10 @@ from opentelemetry import trace as trace_api
 from ..agent import _continuation
 from ..agent.invocation_context import (
     InvocationContext,
-    _auxiliary_ancestor,
     _create_invocation_context,
     _invocation_context_kwargs,
     _reached_limit,
+    _tag_auxiliary_span,
 )
 from ..experimental.checkpoint import Checkpoint, CheckpointPosition
 from ..hooks import AfterModelCallEvent, AfterToolsEvent, BeforeModelCallEvent, BeforeToolsEvent
@@ -993,9 +993,7 @@ def _make_invoke_model_terminal(
             system_prompt=system_prompt_str,
             system_prompt_content=system_prompt_content,
         )
-        auxiliary = _auxiliary_ancestor(invocation_context)
-        if auxiliary is not None and auxiliary._source is not None:
-            model_invoke_span.set_attribute("strands.auxiliary.source", auxiliary._source)
+        _tag_auxiliary_span(model_invoke_span, invocation_context)
         streamed_metadata: MetadataEvent | None = None
         with trace_api.use_span(model_invoke_span, end_on_exit=False):
             try:

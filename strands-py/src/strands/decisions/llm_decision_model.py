@@ -10,7 +10,7 @@ from typing import Any, Literal, cast
 
 from pydantic import BaseModel, Field, ValidationError, create_model
 
-from ..models._model_proxy import ModelProxy
+from ..models._model_proxy import ModelProxy, _observe_auxiliary_call
 from ..models._provider_name import _model_key
 from ..models.bedrock import BedrockModel
 from ..models.model import Model
@@ -93,17 +93,21 @@ class LLMDecisionModel(DecisionModel):
         latency_ms: int | None = None
 
         try:
-            async for event in ModelProxy(self._model).structured_output(
-                answer_model, messages, system_prompt=system_prompt
-            ):
-                chunk = event.get("event")
-                if isinstance(chunk, Mapping) and isinstance(metadata := chunk.get("metadata"), Mapping):
-                    if isinstance(reported := metadata.get("usage"), Mapping):
-                        usage = cast(Usage, {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0, **reported})
-                    if isinstance(metrics := metadata.get("metrics"), Mapping) and metrics.get("latencyMs"):
-                        latency_ms = metrics["latencyMs"]
-                if "output" in event:
-                    output = cast(BaseModel, event["output"])
+            async with _observe_auxiliary_call(
+                kwargs.get("invocation_context"), self._model, messages, system_prompt
+            ) as call:
+                async for event in ModelProxy(self._model).structured_output(
+                    answer_model, messages, system_prompt=system_prompt
+                ):
+                    chunk = event.get("event")
+                    if isinstance(chunk, Mapping) and isinstance(metadata := chunk.get("metadata"), Mapping):
+                        if isinstance(reported := metadata.get("usage"), Mapping):
+                            usage = cast(Usage, {"inputTokens": 0, "outputTokens": 0, "totalTokens": 0, **reported})
+                        if isinstance(metrics := metadata.get("metrics"), Mapping) and metrics.get("latencyMs"):
+                            latency_ms = metrics["latencyMs"]
+                    if "output" in event:
+                        output = cast(BaseModel, event["output"])
+                call.finish(None, usage)
         except ValidationError as error:
             raise StructuredOutputException(f"decision model returned an invalid answer set: {error}") from error
         except ValueError as error:

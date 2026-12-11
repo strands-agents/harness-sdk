@@ -17,11 +17,14 @@ A proxy for an agent's own model calls records the tools each call sends, which 
 prompt cache.
 """
 
+import copy
 import logging
 import threading
 import time
 import weakref
-from collections.abc import AsyncGenerator
+from collections.abc import AsyncGenerator, AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import dataclass
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from pydantic import BaseModel
@@ -140,45 +143,16 @@ class ModelProxy:
             agent_metadata=agent_metadata,
             **optional_kwargs,
         )
-        events = process_stream(chunks, start_time, cancel_signal, invocation_context, _model_key(self._model))
-        auxiliary = _auxiliary_ancestor(invocation_context)
-        host_agent = auxiliary._host_agent if auxiliary is not None else None
-        if auxiliary is None or auxiliary._source is None or host_agent is None:
-            async for event in events:
-                yield event
-            return
-
-        source = auxiliary._source
-        state = invocation_state if invocation_state is not None else {}
-        await host_agent.hooks.invoke_callbacks_async(
-            BeforeAuxiliaryModelCallEvent(
-                agent=host_agent, source=source, messages=messages, system_prompt=system_prompt, invocation_state=state
-            )
-        )
-        stop: ModelStopReason | None = None
-        error: BaseException | None = None
-        try:
-            async for event in events:
+        async with _observe_auxiliary_call(invocation_context, self._model, messages, system_prompt) as call:
+            async for event in process_stream(
+                chunks, start_time, cancel_signal, invocation_context, _model_key(self._model)
+            ):
                 if isinstance(event, ModelStopReason):
-                    stop = event
+                    call.finish(
+                        AfterModelCallEvent.ModelStopResponse(message=event.message, stop_reason=event.stop_reason),
+                        event.usage,
+                    )
                 yield event
-        except BaseException as e:
-            error = e
-            raise
-        finally:
-            # A consumer that stops reading after the final event still saw a finished call.
-            await host_agent.hooks.invoke_callbacks_async(
-                AfterAuxiliaryModelCallEvent(
-                    agent=host_agent,
-                    source=source,
-                    invocation_state=state,
-                    stop_response=None
-                    if stop is None
-                    else AfterModelCallEvent.ModelStopResponse(message=stop.message, stop_reason=stop.stop_reason),
-                    usage=None if stop is None else stop.usage,
-                    exception=error if stop is None else None,
-                )
-            )
 
     def structured_output(
         self, output_model: type[T], messages: Messages, system_prompt: str | None = None, **kwargs: Any
@@ -341,6 +315,63 @@ _MEDIA_MIME_TYPES: dict[str, dict[str, str]] = {
     },
 }
 _MEDIA_KINDS = ("image", "document", "video", "audio")
+
+
+@dataclass
+class _AuxiliaryCall:
+    """How an auxiliary model call ended, filled in by the code making it."""
+
+    finished: bool = False
+    stop_response: AfterModelCallEvent.ModelStopResponse | None = None
+    usage: Usage | None = None
+
+    def finish(self, stop_response: AfterModelCallEvent.ModelStopResponse | None, usage: Usage | None) -> None:
+        self.finished, self.stop_response, self.usage = True, stop_response, usage
+
+
+@asynccontextmanager
+async def _observe_auxiliary_call(
+    invocation_context: "InvocationContext | None", model: "Model", messages: Messages, system_prompt: str | None
+) -> AsyncIterator[_AuxiliaryCall]:
+    """Fire the auxiliary model call events around the body when ``invocation_context`` is auxiliary with a host."""
+    call = _AuxiliaryCall()
+    auxiliary = _auxiliary_ancestor(invocation_context)
+    host = auxiliary._host_agent if auxiliary is not None else None
+    if auxiliary is None or auxiliary._source is None or host is None:
+        yield call
+        return
+
+    source, request = auxiliary._source, auxiliary._parent
+    await host.hooks.invoke_callbacks_async(
+        BeforeAuxiliaryModelCallEvent(
+            agent=host,
+            source=source,
+            model=model,
+            messages=copy.deepcopy(messages),
+            system_prompt=system_prompt,
+            invocation_context=request,
+        )
+    )
+    exception: Exception | None = None
+    try:
+        yield call
+    except Exception as error:
+        exception = error
+        raise
+    finally:
+        # A consumer that stops reading after the final event still saw a finished call.
+        await host.hooks.invoke_callbacks_async(
+            AfterAuxiliaryModelCallEvent(
+                agent=host,
+                source=source,
+                model=model,
+                stop_response=call.stop_response,
+                usage=call.usage,
+                exception=None if call.finished else exception,
+                cancelled=not call.finished and exception is None,
+                invocation_context=request,
+            )
+        )
 
 
 def _has_media(block: ContentBlock) -> bool:

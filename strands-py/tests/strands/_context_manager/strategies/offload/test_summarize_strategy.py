@@ -18,7 +18,12 @@ from strands._context_manager.placeholder import (
 from strands._context_manager.strategies.offload import Offload
 from strands._context_manager.strategies.offload.summarize import BLOCK_SUMMARY_INSTRUCTIONS
 from strands._context_manager.types import ContextState
-from strands.agent.invocation_context import ModelUsage, _create_invocation_context
+from strands.agent.invocation_context import (
+    ModelUsage,
+    _create_auxiliary_invocation_context,
+    _create_invocation_context,
+)
+from strands.hooks import AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent, HookRegistry
 from strands.models import Model, SummarizeResult
 from strands.models._model_proxy import _latest_tools
 from strands.models._summarize import _SUMMARIZE_GUARD, DEFAULT_SUMMARIZE_INSTRUCTIONS
@@ -1164,6 +1169,30 @@ class TestClientSideSummariesUseModelSummarize:
         assert await strategy.apply(context) is True
 
         assert request.usage == {"turns_taken": 0, "inputTokens": 10, "outputTokens": 5, "totalTokens": 15}
+
+    @pytest.mark.asyncio
+    @pytest.mark.parametrize("server_side_summary", [False, True])
+    async def test_a_summary_reports_itself_to_the_hosts_auxiliary_model_call_events(
+        self, mock_agent, server_side_summary
+    ):
+        mock_agent.model.model_info.capabilities.server_side_summary = server_side_summary
+        mock_agent.hooks = HookRegistry()
+        events = []
+        mock_agent.hooks.add_callback(BeforeAuxiliaryModelCallEvent, events.append)
+        mock_agent.hooks.add_callback(AfterAuxiliaryModelCallEvent, events.append)
+        messages = TestServerSideSummary._messages()
+        mock_agent.messages = messages
+        request = _create_auxiliary_invocation_context(_create_invocation_context(), "summarization", mock_agent)
+        strategy = Offload.summarize("*").when(context_utilization="80%", preserve_recent=1)
+
+        context = ContextState(messages=messages, agent=mock_agent, utilization=0.9, invocation_context=request)
+        assert await strategy.apply(context) is True
+
+        assert [(type(event), event.source, event.model) for event in events] == [
+            (BeforeAuxiliaryModelCallEvent, "summarization", mock_agent.model),
+            (AfterAuxiliaryModelCallEvent, "summarization", mock_agent.model),
+        ]
+        assert events[1].usage == {"inputTokens": 10, "outputTokens": 5, "totalTokens": 15}
 
     @pytest.mark.asyncio
     async def test_a_per_message_summary_adds_its_usage_to_the_request(self, mock_agent):

@@ -1,5 +1,6 @@
 """Tests for ``ModelProxy``, which sends a model call's messages in the form the model accepts."""
 
+import asyncio
 import copy
 import threading
 import unittest.mock
@@ -400,33 +401,41 @@ async def test_stream_fires_auxiliary_events_on_the_host_agent(alist, with_own_l
     usage = {"inputTokens": 3, "outputTokens": 4, "totalTokens": 7}
     reply = {"role": "assistant", "content": [{"text": "done"}]}
     host, events = _host_recording_auxiliary_events()
-    context = _create_auxiliary_invocation_context(_create_invocation_context(), "summarization", host)
+    request = _create_invocation_context()
+    context = _create_auxiliary_invocation_context(request, "summarization", host)
     if with_own_limits:
         context = _create_invocation_context({"turns": 5}, context)
+    model = MockedModelProvider([reply], [usage])
     messages = [user({"text": "go"})]
 
-    await alist(
-        ModelProxy(MockedModelProvider([reply], [usage])).stream(
-            messages, None, "Summarize.", invocation_state={"k": "v"}, invocation_context=context
-        )
-    )
+    await alist(ModelProxy(model).stream(messages, None, "Summarize.", invocation_context=context))
 
     assert events == [
         BeforeAuxiliaryModelCallEvent(
-            agent=host,
-            source="summarization",
-            messages=messages,
-            system_prompt="Summarize.",
-            invocation_state={"k": "v"},
+            agent=host, source="summarization", model=model, messages=messages, system_prompt="Summarize."
         ),
         AfterAuxiliaryModelCallEvent(
             agent=host,
             source="summarization",
-            invocation_state={"k": "v"},
+            model=model,
             stop_response=AfterModelCallEvent.ModelStopResponse(message=reply, stop_reason="end_turn"),
             usage=usage,
         ),
     ]
+    assert all(event.invocation_context is request for event in events)
+
+
+@pytest.mark.asyncio
+async def test_stream_hands_auxiliary_hooks_a_copy_of_the_messages(alist):
+    host, _ = _host_recording_auxiliary_events()
+    host.hooks.add_callback(BeforeAuxiliaryModelCallEvent, lambda event: event.messages.append(user({"text": "x"})))
+    model = MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}])
+    context = _create_auxiliary_invocation_context(_create_invocation_context(), "summarization", host)
+
+    with unittest.mock.patch.object(model, "stream", wraps=model.stream) as stream:
+        await alist(ModelProxy(model).stream([user({"text": "go"})], None, None, invocation_context=context))
+
+    assert len(stream.call_args.args[0]) == 1
 
 
 @pytest.mark.asyncio
@@ -463,27 +472,61 @@ async def test_stream_reports_the_error_that_ended_an_auxiliary_call(alist):
         yield
 
     model.stream = failing_stream
-    context = _create_auxiliary_invocation_context(_create_invocation_context(), "goal_judge", host)
+    context = _create_auxiliary_invocation_context(_create_invocation_context(), "goal", host)
 
     with pytest.raises(RuntimeError, match="throttled"):
         await alist(ModelProxy(model).stream([user({"text": "go"})], None, None, invocation_context=context))
 
     after = events[-1]
     assert isinstance(after, AfterAuxiliaryModelCallEvent)
-    assert (after.source, after.exception, after.stop_response, after.usage) == ("goal_judge", error, None, None)
+    assert (after.exception, after.cancelled, after.stop_response, after.usage) == (error, False, None, None)
 
 
 @pytest.mark.asyncio
-async def test_stream_reports_an_auxiliary_call_its_consumer_abandoned():
+@pytest.mark.parametrize("stop_after_final_event", [False, True], ids=["mid_stream", "after_the_final_event"])
+async def test_stream_reports_an_auxiliary_call_its_consumer_abandoned(stop_after_final_event):
     host, events = _host_recording_auxiliary_events()
     context = _create_auxiliary_invocation_context(_create_invocation_context(), "steering", host)
     stream = ModelProxy(MockedModelProvider([{"role": "assistant", "content": [{"text": "done"}]}])).stream(
         [user({"text": "go"})], None, None, invocation_context=context
     )
 
-    await anext(stream)
+    event = await anext(stream)
+    while stop_after_final_event and "stop" not in event:
+        event = await anext(stream)
     await stream.aclose()
 
-    assert isinstance(events[-1], AfterAuxiliaryModelCallEvent)
-    assert isinstance(events[-1].exception, GeneratorExit)
-    assert events[-1].stop_response is None
+    after = events[-1]
+    assert isinstance(after, AfterAuxiliaryModelCallEvent)
+    assert (after.cancelled, after.exception, after.stop_response is not None) == (
+        not stop_after_final_event,
+        None,
+        stop_after_final_event,
+    )
+
+
+@pytest.mark.asyncio
+async def test_stream_reports_a_cancelled_auxiliary_call():
+    host, events = _host_recording_auxiliary_events()
+    context = _create_auxiliary_invocation_context(_create_invocation_context(), "steering", host)
+    model = unittest.mock.MagicMock()
+    started = asyncio.Event()
+
+    async def hanging_stream(*_args, **_kwargs):
+        started.set()
+        await asyncio.Event().wait()
+        yield
+
+    model.stream = hanging_stream
+
+    async def consume():
+        async for _ in ModelProxy(model).stream([user({"text": "go"})], None, None, invocation_context=context):
+            pass
+
+    task = asyncio.create_task(consume())
+    await started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert (events[-1].cancelled, events[-1].exception) == (True, None)

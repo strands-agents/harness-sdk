@@ -205,25 +205,32 @@ All events extend `HookableEvent`, making them both streamable via `agent.stream
 ### Auxiliary Model Calls
 
 `BeforeModelCallEvent` and `AfterModelCallEvent` fire only for the agent loop's own model
-calls. The SDK also calls a model outside the loop on the agent's behalf, and those calls
-fire `BeforeAuxiliaryModelCallEvent` and `AfterAuxiliaryModelCallEvent` on the agent's
-hooks instead, while a request is running. Both carry a `source` naming the caller:
+calls. Calls the SDK makes to a model outside the loop on the agent's behalf fire
+`BeforeAuxiliaryModelCallEvent` and `AfterAuxiliaryModelCallEvent` on the agent's hooks
+instead, for calls made for a request. Memory extraction runs in the background, so its
+events can arrive after the request ends. Both events carry the `model` called, the
+request's `invocation_context`, and a `source` naming the SDK feature making the call:
 
-| `source`          | Call                                                                 |
-| ----------------- | -------------------------------------------------------------------- |
-| `summarization`   | Conversation manager or context manager compressing the conversation |
-| `extraction`      | Memory extraction                                                    |
-| `routing`         | A model routing strategy                                             |
-| `hitl_classifier` | The human-in-the-loop risk classifier                                |
-| `goal_judge`      | The goal loop's judge                                                |
-| `steering`        | The LLM steering handler                                             |
-| `web_fetch`       | The `web_fetch` tool's analyst                                       |
+| `source`        | Call                                                                                 |
+| --------------- | ------------------------------------------------------------------------------------ |
+| `summarization` | A conversation manager, context manager strategy, or `summarize_context` tool        |
+| `extraction`    | Memory extraction                                                                    |
+| `routing`       | A model routing strategy, including `ClassifierStrategy`                             |
+| `hitl`          | The human-in-the-loop risk classifier, when it runs as an agent                      |
+| `goal`          | The goal loop's judge                                                                |
+| `steering`      | The LLM steering handler                                                             |
+| `web_fetch`     | The `web_fetch` tool's analyst                                                       |
 
-The before event carries the messages and system prompt sent; the after event carries the
-response and the call's `usage`, or the exception that ended the call early, including a
-cancellation. Both are observation-only: they can't change or cancel the call. The model
-call's span carries the source as the `strands.auxiliary.source` attribute when the call
-runs through an agent.
+The before event carries a copy of the messages sent and the system prompt. The after
+event carries the response and the call's `usage` when the call finished, the `exception`
+when it failed, or `cancelled` when it was cancelled or abandoned. Both are
+observation-only. A human-in-the-loop classifier given as a decision model counts toward
+the request's limits like the agent's own turns, so it fires neither event.
+
+The spans an auxiliary call opens carry its source as the `strands.auxiliary.source`
+attribute: the model-invoke span of an inner agent (`hitl`, `goal`, `steering`,
+`web_fetch`), the extraction span, and the `decision` span of a decision model.
+Summarization opens no span of its own.
 
 ## Event Properties
 

@@ -8,7 +8,12 @@ from typing import Any
 import opentelemetry.trace as trace_api
 from opentelemetry.trace import SpanKind, StatusCode
 
-from ..agent.invocation_context import InvocationContext, _unwrap_invocation_context
+from ..agent.invocation_context import (
+    InvocationContext,
+    _invocation_context_kwargs,
+    _tag_auxiliary_span,
+    _unwrap_invocation_context,
+)
 from ..telemetry.tracer import get_tracer
 from .types import DecisionInput, DecisionResult, Question, Uncertain
 
@@ -63,6 +68,7 @@ class DecisionModel(abc.ABC):
                 "gen_ai.decision.questions": list(questions.keys()),
             },
         )
+        _tag_auxiliary_span(span, invocation_context)
 
         try:
             with trace_api.use_span(
@@ -71,7 +77,9 @@ class DecisionModel(abc.ABC):
                 record_exception=False,
                 set_status_on_exception=False,
             ):
-                result = await self._ask(state, questions, **kwargs)
+                # Handed on only within a request, so an implementation outside one gets exactly the caller's kwargs.
+                handle = _invocation_context_kwargs(self._ask, invocation_context) if invocation_context else {}
+                result = await self._ask(state, questions, **handle, **kwargs)
 
             attributes: dict[str, Any] = {
                 "gen_ai.decision.latency_ms": result.metadata.latency_ms,

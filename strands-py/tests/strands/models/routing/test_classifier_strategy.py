@@ -12,6 +12,7 @@ import pytest
 from strands import Agent
 from strands.agent.invocation_context import _create_invocation_context
 from strands.decisions import DecisionMetadata, DecisionModel, DecisionResult, LLMDecisionModel, Uncertain
+from strands.hooks import AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent
 from strands.models import ClassifierStrategy, ModelInfo, ModelRouter, RoutingAttempt, RoutingCandidate
 from strands.models.routing.classifier_strategy import (
     _DEFAULT_MESSAGE_CHARACTER_LIMIT,
@@ -571,6 +572,22 @@ def test_agent_classifier_failure_serves_candidate_zero():
 
     assert tru_result.message["content"][0]["text"] == "first"
     assert classifier.calls == 1
+
+
+def test_agent_reports_the_classifier_call_to_its_auxiliary_model_call_events():
+    classifier = _ClassifierModel(key="c1", usage={"inputTokens": 4, "outputTokens": 5, "totalTokens": 9})
+    agent = Agent(model=_router(classifier), callback_handler=None)
+    events = []
+    agent.add_hook(events.append, BeforeAuxiliaryModelCallEvent)
+    agent.add_hook(events.append, AfterAuxiliaryModelCallEvent)
+
+    agent("hello")
+
+    assert [(type(event), event.source, event.agent, event.model) for event in events] == [
+        (BeforeAuxiliaryModelCallEvent, "routing", agent, classifier),
+        (AfterAuxiliaryModelCallEvent, "routing", agent, classifier),
+    ]
+    assert events[1].usage == {"inputTokens": 4, "outputTokens": 5, "totalTokens": 9}
 
 
 def test_agent_serves_the_candidate_a_decision_model_chooses():

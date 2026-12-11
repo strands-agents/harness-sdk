@@ -110,7 +110,7 @@ def _make_extractor(entries: list[ExtractionResult]) -> Any:
     return extractor
 
 
-def _coordinator(*stores: Any) -> ExtractionCoordinator:
+def _coordinator(*stores: Any, host_agent: Any = None) -> ExtractionCoordinator:
     """Build an ``ExtractionCoordinator`` over the given fake stores.
 
     Resolves each store's ``extraction`` setting through the real
@@ -120,7 +120,7 @@ def _coordinator(*stores: Any) -> ExtractionCoordinator:
     bindings = [
         _ExtractionBinding(store=store, config=_resolve_extraction_config(store.extraction, store)) for store in stores
     ]
-    return ExtractionCoordinator(bindings, _DEFAULT_MODEL)
+    return ExtractionCoordinator(bindings, _DEFAULT_MODEL, host_agent)
 
 
 def _user_msg(text: str) -> Message:
@@ -762,7 +762,8 @@ async def test_extractor_route_does_not_receive_add_messages_context():
 async def test_extractor_gets_a_handle_that_joins_the_request_usage_without_its_limits():
     extractor = _make_extractor([ExtractionResult(content="fact")])
     store = _make_store("s", ExtractionConfig(trigger=_trigger(), extractor=extractor), sink="add")
-    coordinator = _coordinator(store)
+    host = object()
+    coordinator = _coordinator(store, host_agent=host)
     coordinator.record(_user_msg("I prefer dark mode"))
     request = _create_invocation_context({"turns": 1})
     request._usage["turns_taken"] = 1
@@ -774,6 +775,7 @@ async def test_extractor_gets_a_handle_that_joins_the_request_usage_without_its_
     handed._record_usage({"inputTokens": 1, "outputTokens": 2, "totalTokens": 3})
     assert _reached_limit(handed) is None
     assert request.usage == {"turns_taken": 1, "inputTokens": 1, "outputTokens": 2, "totalTokens": 3}
+    assert (handed._source, handed._host_agent) == ("extraction", host)
 
 
 @pytest.mark.asyncio
