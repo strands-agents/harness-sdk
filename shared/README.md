@@ -69,8 +69,9 @@ verified leave the field out. Each list is the model's widest documented route; 
 in its `modelInfo` getter, as `AnthropicModel` does: it keeps only the image, PDF and plain-text types its formatter
 sends, dropping the Office types (`doc`, `docx`, `xls`, `xlsx`) that Bedrock Converse takes and the Anthropic API does
 not. A provider that reaches the model through a gateway (`OpenAIModel`, `VercelModel` or `LiteLLMModel` serving Claude)
-does not narrow, because what the gateway takes is not documented, so it can report types the backend rejects. Tool
-results can take fewer types than user messages. Each SDK's `ModelProxy` sends a text such as
+does not narrow, because what the gateway takes is not documented, so it can report types the backend rejects. A
+provider whose formatter cannot emit a media kind narrows that kind out, even when it is a gateway: `OpenAIModel` drops
+audio for Chat Completions. Tool results can take fewer types than user messages. Each SDK's `ModelProxy` sends a text such as
 `[image omitted: this model can't read image/gif]` in place of each media block, in a message of any role or a tool
 result, whose type the resolved `modelInfo` leaves out. Through a gateway that means a type the gateway would convert,
 such as a JSON document `AnthropicModel` sends as text, gets the placeholder too.

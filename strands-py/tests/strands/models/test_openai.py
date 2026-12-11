@@ -11,6 +11,8 @@ import pytest
 import strands
 from strands.agent import AgentMetadata
 from strands.models import CacheConfig
+from strands.models._model_info import ModelCapabilities, ModelInfo
+from strands.models._model_proxy import ModelProxy
 from strands.models.litellm import LiteLLMModel
 from strands.models.openai import OpenAIModel
 from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
@@ -2962,3 +2964,26 @@ def test_format_request_logs_skipped_blocks_once_per_request(model, caplog):
     assert len(messages_logged) == 2
     assert "count=<3> | Location sources are not supported by OpenAI" in messages_logged[0]
     assert "count=<3> | cachePoint content block is not supported by OpenAI" in messages_logged[1]
+
+
+@pytest.mark.parametrize(
+    "model",
+    [OpenAIModel(model_id="gpt-6.3-astra"), LiteLLMModel(model_id="openai/gpt-6.3-astra")],
+    ids=["openai", "litellm"],
+)
+def test_model_info_drops_audio_the_chat_completions_formatter_cannot_send(model):
+    audio = {"audio": {"format": "mp3", "source": {"bytes": b"audio"}}}
+
+    accepted = model.model_info.capabilities.accepted_mime_types
+    sent, _ = ModelProxy(model)._prepare([{"role": "user", "content": [audio]}])
+
+    assert accepted == ("image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*")
+    assert sent[0]["content"] == [{"text": "[audio omitted: this model can't read audio/mp3]"}]
+
+
+def test_model_info_override_wins_over_the_dropped_audio():
+    override = ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=("audio/*",)))
+
+    model = OpenAIModel(model_id="gpt-6.3-astra", model_info=override)
+
+    assert model.model_info.capabilities.accepted_mime_types == ("audio/*",)

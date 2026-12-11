@@ -18,6 +18,7 @@ use serde_json::json;
 use super::client::{EventStream, OpenAIClient};
 use super::*;
 use crate::logging::forget_warning;
+use crate::models::model_info::accepts_mime_type;
 use crate::models::{AggregatedEvent, StreamAggregatedResult};
 use crate::test_support::{capture_logs, record_logs};
 use crate::types::Message;
@@ -465,6 +466,34 @@ mod update_config {
         .unwrap();
         assert_eq!(model.get_config().temperature, Some(0.2));
         assert_eq!(model.model_id().as_deref(), Some("gpt-5.4"));
+    }
+}
+
+/// Neither formatter sends audio, so audio types drop out of the model info unless the override sets them.
+#[test]
+fn drops_audio_from_the_accepted_types_unless_the_override_sets_it() {
+    for api in [OpenAIApi::Chat, OpenAIApi::Responses] {
+        let listed = OpenAIModelOptions {
+            model_id: Some("gpt-6.3-astra".to_owned()),
+            ..options(api)
+        };
+        let info = model_with(&idle(), listed.clone()).model_info();
+        assert!(!accepts_mime_type(&info, "audio/mp3"), "{api}");
+        assert!(accepts_mime_type(&info, "image/png"), "{api}");
+        let model = model_with(
+            &idle(),
+            OpenAIModelOptions {
+                model_info: Some(ModelInfo {
+                    capabilities: ModelCapabilities {
+                        accepted_mime_types: Some(vec!["audio/*".to_owned()]),
+                        ..ModelCapabilities::default()
+                    },
+                    ..ModelInfo::default()
+                }),
+                ..listed
+            },
+        );
+        assert!(accepts_mime_type(&model.model_info(), "audio/mp3"), "{api}");
     }
 }
 

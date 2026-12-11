@@ -67,7 +67,7 @@ from ..types.content import (  # noqa: E402
 )
 from ..types.event_loop import Usage  # noqa: E402
 from ..types.exceptions import ContextWindowOverflowException, ModelThrottledException  # noqa: E402
-from ..types.media import ImageContent  # noqa: E402
+from ..types.media import AudioContent, ImageContent  # noqa: E402
 from ..types.streaming import StreamEvent  # noqa: E402
 from ..types.tools import ToolChoice, ToolResult, ToolSpec, ToolUse  # noqa: E402
 from ._defaults import resolve_config_metadata  # noqa: E402
@@ -75,6 +75,8 @@ from ._model_info import (  # noqa: E402
     SERVER_SIDE_SUMMARY_OFF,
     ModelCapabilities,
     ModelInfo,
+    _accepts_mime_type,
+    lookup_model_info,
     lookup_system_prompt_placement,
 )
 from ._openai_bedrock import BedrockMantleConfig, resolve_bedrock_client_args  # noqa: E402
@@ -95,7 +97,19 @@ _DEFAULT_MIME_TYPE = "application/octet-stream"
 _CONTEXT_WINDOW_OVERFLOW_MSG = "OpenAI Responses API threw context window overflow error"
 _RATE_LIMIT_MSG = "OpenAI Responses API threw rate limit error"
 # Input content types that accept prompt_cache_breakpoint (gpt-5.6+).
-_CACHEABLE_INPUT_TYPES = frozenset({"input_text", "input_image", "input_file"})
+_CACHEABLE_INPUT_TYPES = frozenset({"input_text", "input_image", "input_file", "input_audio"})
+# The audio formats the Responses API takes, by the MIME type of their data URL.
+_AUDIO_MIME_TYPES = {
+    "wav": "audio/wav",
+    "mp3": "audio/mpeg",
+    "mpeg": "audio/mpeg",
+    "mpga": "audio/mpeg",
+    "mp4": "audio/mp4",
+    "m4a": "audio/mp4",
+    "ogg": "audio/ogg",
+    "webm": "audio/webm",
+}
+_LOCATION_SKIP = "Location sources are not supported by OpenAI Responses | skipping content block"
 # The ``providerData.provider`` tag of the reasoning items this adapter captures: their format, not the endpoint.
 _REASONING_PROVIDER = "openai_responses"
 _ENCRYPTED_REASONING = "reasoning.encrypted_content"
@@ -120,13 +134,16 @@ async def _close_response_stream(response: Any) -> None:
     await close()
 
 
-def _encode_media_to_data_url(data: bytes, format_ext: str, media_type: str = "image") -> str:
+def _encode_media_to_data_url(
+    data: bytes, format_ext: str, media_type: str = "image", mime_type: str | None = None
+) -> str:
     """Encode media bytes to a base64 data URL with size validation.
 
     Args:
         data: Raw bytes of the media content.
         format_ext: File format extension (e.g., "png", "pdf").
-        media_type: Type of media for error messages ("image" or "document").
+        media_type: Type of media for error messages ("image", "document" or "audio").
+        mime_type: MIME type of the data URL; derived from ``format_ext`` when omitted.
 
     Returns:
         Base64-encoded data URL string.
@@ -139,7 +156,7 @@ def _encode_media_to_data_url(data: bytes, format_ext: str, media_type: str = "i
             f"{media_type.capitalize()} size {len(data)} bytes exceeds maximum of"
             f" {_MAX_MEDIA_SIZE_BYTES} bytes ({_MAX_MEDIA_SIZE_LABEL})"
         )
-    mime_type = mimetypes.types_map.get(f".{format_ext}", _DEFAULT_MIME_TYPE)
+    mime_type = mime_type or mimetypes.types_map.get(f".{format_ext}", _DEFAULT_MIME_TYPE)
     encoded_data = base64.b64encode(data).decode("utf-8")
     return f"data:{mime_type};base64,{encoded_data}"
 
@@ -163,6 +180,35 @@ def _format_input_image(image: ImageContent) -> dict[str, Any]:
     if image.get("detail") is not None:
         input_image["detail"] = image["detail"]
     return input_image
+
+
+def _audio_skip_reason(content: ContentBlock) -> str | None:
+    """Why an audio block can't be sent to the Responses API, or None when it can or the block is not audio."""
+    if "audio" not in content:
+        return None
+    audio = content["audio"]
+    if "bytes" not in audio["source"]:
+        return _LOCATION_SKIP
+    if audio["format"] not in _AUDIO_MIME_TYPES:
+        return f"audio format=<{audio['format']}> is not supported by OpenAI Responses | skipping content block"
+    return None
+
+
+def _format_input_audio(audio: AudioContent) -> dict[str, Any]:
+    """Format a byte-source audio block in a format the Responses API takes as an input_audio part.
+
+    Args:
+        audio: Audio content block.
+
+    Returns:
+        Responses API input_audio part.
+
+    Raises:
+        ValueError: If the audio size exceeds the maximum allowed size.
+    """
+    mime_type = _AUDIO_MIME_TYPES[audio["format"]]
+    data_url = _encode_media_to_data_url(audio["source"]["bytes"], audio["format"], "audio", mime_type)
+    return {"type": "input_audio", "audio_url": data_url}
 
 
 class _ToolCallInfo(TypedDict):
@@ -300,11 +346,22 @@ class OpenAIResponsesModel(Model):
         """Adds whether server-side conversation storage is enabled and the reasoning this provider takes back.
 
         Server-side summary is reported as off. Storage is taken from the ``stateful`` configuration option. Only
-        reasoning from the configured model is replayed, which the request formatting checks. A ``model_info``
-        override still wins over all of these.
+        reasoning from the configured model is replayed, which the request formatting checks. Audio in
+        ``accepted_mime_types`` narrows to the formats this provider sends. A ``model_info`` override still wins
+        over all of these.
         """
+        shared = lookup_model_info(self.config.get("model_id"))
+        accepted = shared.capabilities.accepted_mime_types
+        if accepted is not None:
+            # ModelProxy checks audio as ``audio/<format>``.
+            accepted = (
+                *(t for t in accepted if not t.lower().startswith("audio/")),
+                *(f"audio/{f}" for f in _AUDIO_MIME_TYPES if _accepts_mime_type(shared, f"audio/{f}")),
+            )
         capabilities = ModelCapabilities(
-            stateful=bool(self.config.get("stateful")), reasoning_provider=_REASONING_PROVIDER
+            stateful=bool(self.config.get("stateful")),
+            reasoning_provider=_REASONING_PROVIDER,
+            accepted_mime_types=accepted,
         )
         return ModelInfo.merge(
             super().model_info,
@@ -916,7 +973,7 @@ class OpenAIResponsesModel(Model):
 
     @staticmethod
     def _last_cacheable_part(items: list[dict[str, Any]]) -> dict[str, Any] | None:
-        """Find the final input part (text, image, or file) in a formatted, normalized durable user message."""
+        """Find the final input part (text, image, file, or audio) in a formatted, normalized durable user message."""
         parts = [
             part
             for item in items
@@ -978,7 +1035,10 @@ class OpenAIResponsesModel(Model):
                 if "toolResult" in content or "toolUse" in content:
                     continue
                 if _has_location_source(content):
-                    skipped["Location sources are not supported by OpenAI Responses | skipping content block"] += 1
+                    skipped[_LOCATION_SKIP] += 1
+                    continue
+                if audio_skip := _audio_skip_reason(content):
+                    skipped[audio_skip] += 1
                     continue
                 filtered_contents.append(content)
 
@@ -1080,7 +1140,7 @@ class OpenAIResponsesModel(Model):
 
         Raises:
             TypeError: If the content block type cannot be converted to an OpenAI-compatible format.
-            ValueError: If the image or document size exceeds the maximum allowed size (20MB).
+            ValueError: If the image, document, or audio size exceeds the maximum allowed size (20MB).
         """
         if "document" in content:
             doc = content["document"]
@@ -1090,6 +1150,9 @@ class OpenAIResponsesModel(Model):
 
         if "image" in content:
             return _format_input_image(content["image"])
+
+        if "audio" in content:
+            return _format_input_audio(content["audio"])
 
         if "text" in content:
             text_type = "output_text" if role == "assistant" else "input_text"
@@ -1134,7 +1197,7 @@ class OpenAIResponsesModel(Model):
             OpenAI compatible tool message.
 
         Raises:
-            ValueError: If the image or document size exceeds the maximum allowed size (20MB).
+            ValueError: If the image, document, or audio size exceeds the maximum allowed size (20MB).
 
         Note:
             The Responses API's function_call_output can be either a string (typically JSON encoded)
@@ -1147,7 +1210,10 @@ class OpenAIResponsesModel(Model):
 
         for content in tool_result["content"]:
             if _has_location_source(cast(ContentBlock, content)):
-                skipped["Location sources are not supported by OpenAI Responses | skipping content block"] += 1
+                skipped[_LOCATION_SKIP] += 1
+                continue
+            if audio_skip := _audio_skip_reason(cast(ContentBlock, content)):
+                skipped[audio_skip] += 1
                 continue
             if "json" in content:
                 output_parts.append({"type": "input_text", "text": json.dumps(content["json"], ensure_ascii=False)})
@@ -1162,6 +1228,9 @@ class OpenAIResponsesModel(Model):
                 data_url = _encode_media_to_data_url(doc["source"]["bytes"], doc["format"], "document")
                 filename = _format_document_filename(doc.get("name", "document"), doc["format"])
                 output_parts.append({"type": "input_file", "filename": filename, "file_data": data_url})
+            elif "audio" in content:
+                has_media = True
+                output_parts.append(_format_input_audio(cast(ContentBlock, content)["audio"]))
 
         # Return array if has media content, otherwise join as string for simpler text-only cases
         output: list[dict[str, Any]] | str

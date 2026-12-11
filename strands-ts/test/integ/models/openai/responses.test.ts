@@ -2,11 +2,13 @@ import { describe, expect, it } from 'vitest'
 import { v7 as uuidv7 } from 'uuid'
 import { z } from 'zod'
 import type { ToolSpec } from '@strands-agents/sdk'
-import { Agent, Message, TextBlock, tool } from '@strands-agents/sdk'
+import { Agent, AudioBlock, Message, TextBlock, tool } from '@strands-agents/sdk'
 
 import { collectIterator } from '$/sdk/__fixtures__/model-test-helpers.js'
 
 import { openaiResponses } from '../../__fixtures__/model-providers.js'
+import { loadFixture } from '../../__fixtures__/test-helpers.js'
+import pineappleMp3Url from '../../__resources__/pineapple.mp3?url'
 
 describe.skipIf(openaiResponses.skip)("OpenAIModel (api: 'responses') Integration Tests", () => {
   describe('Configuration', () => {
@@ -280,6 +282,20 @@ describe.skipIf(openaiResponses.skip)("OpenAIModel (api: 'responses') Integratio
         .map((block) => block.text)
         .join('')
       expect(text).toContain('11e0e34bd35e12185cfacd5e5a256ab4292bfa3616d8d5b74e20eca36feed228')
+    })
+  })
+
+  describe('Audio Input', () => {
+    it.concurrent('transcribes spoken audio with GPT-6.3 Astra', async () => {
+      const audioBytes = await loadFixture(pineappleMp3Url)
+      const agent = new Agent({ model: openaiResponses.createModel({ modelId: 'gpt-6.3-astra' }), printer: false })
+
+      const result = await agent.invoke([
+        new TextBlock('Transcribe the final word spoken in the audio. Output only that word.'),
+        new AudioBlock({ format: 'mp3', source: { bytes: audioBytes } }),
+      ])
+
+      expect(result.toString().toLowerCase()).toContain('pineapple')
     })
   })
 

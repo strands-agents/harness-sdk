@@ -17,11 +17,13 @@ import {
   ReasoningBlock,
   UnknownBlock,
 } from '../../../types/messages.js'
-import { ImageBlock, DocumentBlock } from '../../../types/media.js'
+import { AudioBlock, ImageBlock, DocumentBlock } from '../../../types/media.js'
 import { CitationsBlock } from '../../../types/citations.js'
 import { StateStore } from '../../../state-store.js'
 import { logger } from '../../../logging/logger.js'
 import type { DocumentFormat } from '../../../mime.js'
+import { acceptsMimeType } from '../../model-info.js'
+import { ModelProxy } from '../../model-proxy.js'
 
 /**
  * Build a mock OpenAI client whose `responses.create` returns the given async generator.
@@ -809,6 +811,31 @@ describe("OpenAIModel (api: 'responses')", () => {
           ],
         },
       ])
+    })
+
+    it.each([
+      { format: 'wav', mimeType: 'audio/wav' },
+      { format: 'mp3', mimeType: 'audio/mpeg' },
+      { format: 'm4a', mimeType: 'audio/mp4' },
+      { format: 'ogg', mimeType: 'audio/ogg' },
+      { format: 'webm', mimeType: 'audio/webm' },
+    ] as const)('sends $format audio as input_audio with a $mimeType data URL', async ({ format, mimeType }) => {
+      const audio = new AudioBlock({ format, source: { bytes: new Uint8Array([1, 2, 3]) } })
+      const req = await runOnce({}, [new Message({ role: 'user', content: [audio] })])
+      expect(req.input[0]).toEqual({
+        role: 'user',
+        content: [{ type: 'input_audio', audio_url: `data:${mimeType};base64,AQID` }],
+      })
+    })
+
+    it('skips audio the responses api does not take, with a warning', async () => {
+      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const flac = new AudioBlock({ format: 'flac', source: { bytes: new Uint8Array([1]) } })
+      const s3 = new AudioBlock({ format: 'mp3', source: { location: { type: 's3', uri: 's3://bucket/a.mp3' } } })
+      const req = await runOnce({}, [new Message({ role: 'user', content: [new TextBlock('listen'), flac, s3] })])
+      expect(req.input[0]).toEqual({ role: 'user', content: [{ type: 'input_text', text: 'listen' }] })
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('format=<flac> | audio format not supported'))
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('source_type=<audioSourceS3Location>'))
     })
 
     it('skips unknown blocks in messages and tool results, without a warning', async () => {
@@ -1705,6 +1732,51 @@ describe('OpenAIModel (api: responses) stateless reasoning replay', () => {
     expect(model.modelInfo.capabilities?.reasoningProvider).toBe('openai_responses')
     const chat = new OpenAIModel({ api: 'chat', client: {} as OpenAI, modelId: 'gpt-4o' })
     expect(chat.modelInfo.capabilities?.reasoningProvider).toBeUndefined()
+  })
+
+  it('narrows audio in its model info to the formats the responses api takes', () => {
+    const model = new OpenAIModel({ api: 'responses', client: {} as OpenAI, modelId: 'gpt-6.3-astra' })
+    expect(model.modelInfo.capabilities?.acceptedMimeTypes).toEqual([
+      ...['image/png', 'image/jpeg', 'image/gif', 'image/webp', 'application/*', 'text/*'],
+      ...['audio/wav', 'audio/mp3', 'audio/mpeg', 'audio/mpga', 'audio/mp4', 'audio/m4a', 'audio/ogg', 'audio/webm'],
+    ])
+    const chat = new OpenAIModel({ api: 'chat', client: {} as OpenAI, modelId: 'gpt-6.3-astra' })
+    expect(acceptsMimeType(chat.modelInfo, 'audio/mp3')).toBe(false)
+  })
+
+  it('keeps audio out of its model info for a model without audio', () => {
+    const model = new OpenAIModel({ api: 'responses', client: {} as OpenAI, modelId: 'gpt-6.2-astra' })
+    expect(acceptsMimeType(model.modelInfo, 'audio/mp3')).toBe(false)
+    expect(acceptsMimeType(model.modelInfo, 'image/png')).toBe(true)
+  })
+
+  it('lets a modelInfo override win over the narrowed audio', () => {
+    const model = new OpenAIModel({
+      api: 'responses',
+      client: {} as OpenAI,
+      modelId: 'gpt-6.3-astra',
+      modelInfo: { capabilities: { acceptedMimeTypes: ['audio/*'] } },
+    })
+    expect(model.modelInfo.capabilities?.acceptedMimeTypes).toEqual(['audio/*'])
+  })
+
+  it('receives a placeholder through the proxy for audio it does not send', async () => {
+    const capture: { request?: any } = {}
+    const client = createMockClient(async function* () {
+      yield { type: 'response.created', response: { id: 'resp_1' } }
+      yield { type: 'response.output_text.delta', delta: 'ok' }
+      yield { type: 'response.completed', response: { usage: undefined } }
+    }, capture)
+    const proxy = new ModelProxy(new OpenAIModel({ api: 'responses', client, modelId: 'gpt-6.3-astra' }))
+    const mp3 = new AudioBlock({ format: 'mp3', source: { bytes: new Uint8Array([1, 2, 3]) } })
+    const flac = new AudioBlock({ format: 'flac', source: { bytes: new Uint8Array([1]) } })
+
+    await collectIterator(proxy.streamAggregated([new Message({ role: 'user', content: [mp3, flac] })]))
+
+    expect(capture.request.input[0].content).toEqual([
+      { type: 'input_audio', audio_url: 'data:audio/mpeg;base64,AQID' },
+      { type: 'input_text', text: "[audio omitted: this model can't read audio/flac]" },
+    ])
   })
 
   it('keeps provider data through a JSON round trip', () => {

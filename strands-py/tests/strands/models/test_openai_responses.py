@@ -14,6 +14,8 @@ from openai.types.responses.response_error import ResponseError
 import strands
 from strands.agent import AgentMetadata
 from strands.models import CacheConfig, ModelCapabilities, ModelInfo
+from strands.models._model_info import _accepts_mime_type
+from strands.models._model_proxy import ModelProxy
 from strands.models.openai_responses import _MAX_MEDIA_SIZE_BYTES, OpenAIResponsesModel
 from strands.types.exceptions import ContextWindowOverflowException, ModelThrottledException
 
@@ -212,6 +214,62 @@ def test_format_request_message_content_unsupported_type():
 
     with pytest.raises(TypeError, match="content_type=<unsupported> | unsupported type"):
         OpenAIResponsesModel._format_request_message_content(content)
+
+
+@pytest.mark.parametrize(
+    ("audio_format", "mime_type"),
+    [("wav", "audio/wav"), ("mp3", "audio/mpeg"), ("m4a", "audio/mp4"), ("ogg", "audio/ogg"), ("webm", "audio/webm")],
+)
+def test_format_request_message_content_audio(audio_format, mime_type):
+    content = {"audio": {"format": audio_format, "source": {"bytes": b"audio"}}}
+
+    assert OpenAIResponsesModel._format_request_message_content(content) == {
+        "type": "input_audio",
+        "audio_url": f"data:{mime_type};base64,YXVkaW8=",
+    }
+
+
+def test_format_request_message_content_audio_size_limit():
+    content = {"audio": {"format": "wav", "source": {"bytes": b"x" * (_MAX_MEDIA_SIZE_BYTES + 1)}}}
+
+    with pytest.raises(ValueError, match="Audio size .* exceeds maximum"):
+        OpenAIResponsesModel._format_request_message_content(content)
+
+
+def test_format_request_skips_audio_the_responses_api_does_not_take(model, caplog):
+    caplog.set_level(logging.WARNING, logger="strands.models.openai_responses")
+    s3_audio = {"audio": {"format": "mp3", "source": {"location": {"type": "s3", "uri": "s3://bucket/a.mp3"}}}}
+    flac = {"audio": {"format": "flac", "source": {"bytes": b"audio"}}}
+    tool_result = {"toolUseId": "c1", "status": "success", "content": [{"text": "heard"}, flac, s3_audio]}
+    messages = [
+        {"role": "user", "content": [{"text": "listen"}, flac, s3_audio]},
+        {"role": "assistant", "content": [{"toolUse": {"toolUseId": "c1", "name": "record", "input": {}}}]},
+        {"role": "user", "content": [{"toolResult": tool_result}]},
+    ]
+
+    request = model._format_request(messages)
+
+    assert request["input"][0] == {"role": "user", "content": [{"type": "input_text", "text": "listen"}]}
+    assert request["input"][2]["output"] == "heard"
+    assert "count=<2> | audio format=<flac> is not supported by OpenAI Responses" in caplog.text
+    assert "count=<2> | Location sources are not supported by OpenAI Responses" in caplog.text
+
+
+def test_format_request_tool_message_with_audio():
+    tool_result = {
+        "toolUseId": "c1",
+        "status": "success",
+        "content": [{"text": "recording"}, {"audio": {"format": "mp3", "source": {"bytes": b"audio"}}}],
+    }
+
+    assert OpenAIResponsesModel._format_request_tool_message(tool_result) == {
+        "type": "function_call_output",
+        "call_id": "c1",
+        "output": [
+            {"type": "input_text", "text": "recording"},
+            {"type": "input_audio", "audio_url": "data:audio/mpeg;base64,YXVkaW8="},
+        ],
+    }
 
 
 @pytest.mark.parametrize(
@@ -3054,6 +3112,10 @@ def test_message_cache_preserves_stateful_response_chaining():
             {"document": {"format": "pdf", "name": "doc", "source": {"bytes": b"pdf"}}},
             {"type": "input_file", "filename": "doc.pdf", "file_data": "data:application/pdf;base64,cGRm"},
         ),
+        (
+            {"audio": {"format": "wav", "source": {"bytes": b"audio"}}},
+            {"type": "input_audio", "audio_url": "data:audio/wav;base64,YXVkaW8="},
+        ),
     ],
 )
 def test_message_cache_marks_durable_media_only_input(block, part):
@@ -3346,6 +3408,40 @@ def test_format_request_explicit_null_include_opts_out_of_encrypted_reasoning():
 
 def test_model_info_names_the_reasoning_provider_it_takes_back():
     assert OpenAIResponsesModel(model_id="gpt-4o").model_info.capabilities.reasoning_provider == "openai_responses"
+
+
+def test_model_info_narrows_audio_to_the_formats_the_provider_sends():
+    accepted = OpenAIResponsesModel(model_id="gpt-6.3-astra").model_info.capabilities.accepted_mime_types
+
+    assert accepted == (
+        *("image/png", "image/jpeg", "image/gif", "image/webp", "application/*", "text/*"),
+        *("audio/wav", "audio/mp3", "audio/mpeg", "audio/mpga", "audio/mp4", "audio/m4a", "audio/ogg", "audio/webm"),
+    )
+
+
+def test_model_info_keeps_audio_out_for_a_model_without_audio():
+    info = OpenAIResponsesModel(model_id="gpt-6.2-astra").model_info
+
+    assert not _accepts_mime_type(info, "audio/mp3")
+    assert _accepts_mime_type(info, "image/png")
+
+
+def test_model_info_override_wins_over_the_narrowed_audio():
+    override = ModelInfo(capabilities=ModelCapabilities(accepted_mime_types=("audio/*",)))
+    model = OpenAIResponsesModel(model_id="gpt-6.3-astra", model_info=override)
+
+    assert model.model_info.capabilities.accepted_mime_types == ("audio/*",)
+
+
+def test_model_proxy_sends_a_placeholder_for_audio_the_provider_does_not_send():
+    mp3 = {"audio": {"format": "mp3", "source": {"bytes": b"audio"}}}
+    flac = {"audio": {"format": "flac", "source": {"bytes": b"audio"}}}
+
+    sent, _ = ModelProxy(OpenAIResponsesModel(model_id="gpt-6.3-astra"))._prepare(
+        [{"role": "user", "content": [mp3, flac]}]
+    )
+
+    assert sent[0]["content"] == [mp3, {"text": "[audio omitted: this model can't read audio/flac]"}]
 
 
 def test_format_request_stateful_neither_includes_nor_replays_reasoning():
