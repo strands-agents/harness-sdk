@@ -1741,7 +1741,7 @@ describe('OpenAIModel (api: responses) stateless reasoning replay', () => {
       ...['audio/wav', 'audio/mp3', 'audio/mpeg', 'audio/mpga', 'audio/mp4', 'audio/m4a', 'audio/ogg', 'audio/webm'],
     ])
     const chat = new OpenAIModel({ api: 'chat', client: {} as OpenAI, modelId: 'gpt-6.3-astra' })
-    expect(chat.modelInfo.capabilities?.acceptedMimeTypes).toContain('audio/*')
+    expect(acceptsMimeType(chat.modelInfo, 'audio/mp3')).toBe(false)
   })
 
   it('keeps audio out of its model info for a model without audio', () => {

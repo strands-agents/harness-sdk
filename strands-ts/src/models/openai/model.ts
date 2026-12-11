@@ -168,8 +168,8 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
   /**
    * Adds whether this model manages conversation state server-side: `true` only for
    * `api: 'responses'` with `stateful === true`. Chat Completions is always stateless, and
-   * Responses defaults to stateless. Turns `serverSideSummary` off. With `api: 'responses'`, audio in
-   * `acceptedMimeTypes` narrows to the formats the Responses API takes.
+   * Responses defaults to stateless. Turns `serverSideSummary` off. Audio in `acceptedMimeTypes` narrows to
+   * the formats the Responses API takes, and to none for `api: 'chat'`, whose formatter has no audio part.
    */
   override get modelInfo(): ModelInfo {
     const stateful = this._api === 'responses' && this._config.stateful === true
@@ -182,23 +182,22 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
         capabilities: {
           stateful,
           ...(reasoningProvider && { reasoningProvider }),
-          ...(this._api === 'responses' && { acceptedMimeTypes: this._responsesAcceptedMimeTypes() }),
+          acceptedMimeTypes: this._acceptedMimeTypes(),
         },
       },
       this._config.modelInfo
     )
   }
 
-  private _responsesAcceptedMimeTypes(): string[] | undefined {
+  private _acceptedMimeTypes(): string[] | undefined {
     const shared = lookupModelInfo(this.modelId ?? '')
     const accepted = shared.capabilities?.acceptedMimeTypes
     if (!accepted) return undefined
+    const withoutAudio = accepted.filter((type) => !type.toLowerCase().startsWith('audio/'))
+    if (this._api === 'chat') return withoutAudio
     // ModelProxy checks audio as `audio/<format>`.
     const audio = [...RESPONSES_AUDIO_FORMATS].map((format) => `audio/${format}`)
-    return [
-      ...accepted.filter((type) => !type.toLowerCase().startsWith('audio/')),
-      ...audio.filter((type) => acceptsMimeType(shared, type)),
-    ]
+    return [...withoutAudio, ...audio.filter((type) => acceptsMimeType(shared, type))]
   }
 
   /**

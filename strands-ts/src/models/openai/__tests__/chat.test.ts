@@ -18,7 +18,8 @@ import {
 import type { SystemContentBlock } from '../../../types/messages.js'
 import type { ModelStreamEvent } from '../../streaming.js'
 import type { OpenAIChatConfig } from '../types.js'
-import { ImageBlock, DocumentBlock, VideoBlock } from '../../../types/media.js'
+import { AudioBlock, ImageBlock, DocumentBlock, VideoBlock } from '../../../types/media.js'
+import { ModelProxy } from '../../model-proxy.js'
 import { warnOnce } from '../../../logging/warn-once.js'
 import { logger } from '../../../logging/logger.js'
 
@@ -2247,6 +2248,46 @@ describe('OpenAIModel', () => {
   })
 
   describe('media blocks', () => {
+    it('drops audio from its model info, since the chat formatter cannot send it', () => {
+      const provider = new OpenAIModel({ api: 'chat', client: {} as OpenAI, modelId: 'gpt-6.3-astra' })
+      expect(provider.modelInfo.capabilities?.acceptedMimeTypes).toEqual([
+        'image/png',
+        'image/jpeg',
+        'image/gif',
+        'image/webp',
+        'application/*',
+        'text/*',
+      ])
+    })
+
+    it('lets a modelInfo override win over the dropped audio', () => {
+      const provider = new OpenAIModel({
+        api: 'chat',
+        client: {} as OpenAI,
+        modelId: 'gpt-6.3-astra',
+        modelInfo: { capabilities: { acceptedMimeTypes: ['audio/*'] } },
+      })
+      expect(provider.modelInfo.capabilities?.acceptedMimeTypes).toEqual(['audio/*'])
+    })
+
+    it('receives a placeholder through the proxy for audio', async () => {
+      const captured: { request: any } = { request: null }
+      const provider = new OpenAIModel({
+        api: 'chat',
+        client: createMockClientWithCapture(captured),
+        modelId: 'gpt-6.3-astra',
+      })
+      const audio = new AudioBlock({ format: 'mp3', source: { bytes: new Uint8Array([1, 2, 3]) } })
+
+      await collectIterator(
+        new ModelProxy(provider).streamAggregated([new Message({ role: 'user', content: [audio] })])
+      )
+
+      expect(captured.request.messages[0].content).toEqual([
+        { type: 'text', text: "[audio omitted: this model can't read audio/mp3]" },
+      ])
+    })
+
     it('formats image block in user message as image_url with base64', async () => {
       const captured: { request: any } = { request: null }
       const mockClient = createMockClientWithCapture(captured)
