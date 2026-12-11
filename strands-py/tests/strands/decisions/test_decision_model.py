@@ -109,7 +109,7 @@ async def test_adds_reported_usage_to_the_invocation_context():
 async def test_adds_reported_usage_through_to_the_parent_request():
     decision = StubDecisionModel(_result())
     parent = _create_invocation_context()
-    invocation_context = _create_auxiliary_invocation_context(parent)
+    invocation_context = _create_auxiliary_invocation_context(parent, "test")
 
     await decision.ask("ls", QUESTIONS, invocation_context=invocation_context)
 

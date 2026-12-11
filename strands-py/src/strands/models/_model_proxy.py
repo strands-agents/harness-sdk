@@ -26,7 +26,9 @@ from typing import TYPE_CHECKING, Any, TypeVar, cast
 
 from pydantic import BaseModel
 
+from ..agent.invocation_context import _auxiliary_ancestor
 from ..event_loop.streaming import _normalize_messages, process_stream
+from ..hooks.events import AfterAuxiliaryModelCallEvent, AfterModelCallEvent, BeforeAuxiliaryModelCallEvent
 from ..types._events import ModelStopReason
 from ..types.content import ContentBlock, Message, Messages, SystemContentBlock
 from ..types.event_loop import Metrics, Usage
@@ -77,6 +79,8 @@ class ModelProxy:
         invocation_context: "InvocationContext | None" = None,
     ) -> AsyncGenerator["TypedEvent", None]:
         """Stream the model's reply and aggregate it, adding the call's usage to ``invocation_context``.
+
+        An auxiliary call made for a host agent also fires the auxiliary model call events on that agent's hooks.
 
         Args:
             messages: The conversation history to send. It is never changed.
@@ -136,9 +140,45 @@ class ModelProxy:
             agent_metadata=agent_metadata,
             **optional_kwargs,
         )
-        model_key = _model_key(self._model)
-        async for event in process_stream(chunks, start_time, cancel_signal, invocation_context, model_key):
-            yield event
+        events = process_stream(chunks, start_time, cancel_signal, invocation_context, _model_key(self._model))
+        auxiliary = _auxiliary_ancestor(invocation_context)
+        host_agent = auxiliary._host_agent if auxiliary is not None else None
+        if auxiliary is None or auxiliary._source is None or host_agent is None:
+            async for event in events:
+                yield event
+            return
+
+        source = auxiliary._source
+        state = invocation_state if invocation_state is not None else {}
+        await host_agent.hooks.invoke_callbacks_async(
+            BeforeAuxiliaryModelCallEvent(
+                agent=host_agent, source=source, messages=messages, system_prompt=system_prompt, invocation_state=state
+            )
+        )
+        stop: ModelStopReason | None = None
+        error: BaseException | None = None
+        try:
+            async for event in events:
+                if isinstance(event, ModelStopReason):
+                    stop = event
+                yield event
+        except BaseException as e:
+            error = e
+            raise
+        finally:
+            # A consumer that stops reading after the final event still saw a finished call.
+            await host_agent.hooks.invoke_callbacks_async(
+                AfterAuxiliaryModelCallEvent(
+                    agent=host_agent,
+                    source=source,
+                    invocation_state=state,
+                    stop_response=None
+                    if stop is None
+                    else AfterModelCallEvent.ModelStopResponse(message=stop.message, stop_reason=stop.stop_reason),
+                    usage=None if stop is None else stop.usage,
+                    exception=error if stop is None else None,
+                )
+            )
 
     def structured_output(
         self, output_model: type[T], messages: Messages, system_prompt: str | None = None, **kwargs: Any

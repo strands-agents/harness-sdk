@@ -178,7 +178,8 @@ class ConversationManager(ABC, HookProvider):
                 self.reduce_context(
                     agent=event.agent,
                     **_invocation_context_kwargs(
-                        self.reduce_context, _create_auxiliary_invocation_context(event.invocation_context)
+                        self.reduce_context,
+                        _create_auxiliary_invocation_context(event.invocation_context, "summarization", event.agent),
                     ),
                 )
             except Exception:

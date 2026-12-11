@@ -1927,7 +1927,7 @@ class Agent(AgentBase, LocalAgent):
                     self,
                     **_invocation_context_kwargs(
                         self.conversation_manager.apply_management,
-                        _create_auxiliary_invocation_context(invocation_context),
+                        _create_auxiliary_invocation_context(invocation_context, "summarization", self),
                     ),
                 )
                 await _continuation.abandon(
@@ -2096,7 +2096,7 @@ class Agent(AgentBase, LocalAgent):
                 e=e,
                 **_invocation_context_kwargs(
                     self.conversation_manager.reduce_context,
-                    _create_auxiliary_invocation_context(invocation_context),
+                    _create_auxiliary_invocation_context(invocation_context, "summarization", self),
                 ),
             )
 

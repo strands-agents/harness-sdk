@@ -1,6 +1,7 @@
 """Tests for request-wide limits and usage accounting via ``InvocationContext``."""
 
 import asyncio
+import unittest.mock
 
 import pytest
 from pydantic import BaseModel
@@ -15,8 +16,10 @@ from strands.agent.invocation_context import (
     _create_invocation_context,
 )
 from strands.hooks import (
+    AfterAuxiliaryModelCallEvent,
     AfterInvocationEvent,
     AfterModelCallEvent,
+    BeforeAuxiliaryModelCallEvent,
     BeforeInvocationEvent,
     BeforeModelCallEvent,
     MessageAddedEvent,
@@ -227,10 +230,39 @@ async def test_invoke_async_folds_auxiliary_call_into_request_total_without_limi
     parent_context._usage["turns_taken"] = 5
     aux = Agent(model=MockedModelProvider([_text("aux done")], [_usage(4, 5)]), callback_handler=None)
 
-    result = await aux.invoke_async("go", invocation_context=_create_auxiliary_invocation_context(parent_context))
+    result = await aux.invoke_async(
+        "go", invocation_context=_create_auxiliary_invocation_context(parent_context, "test")
+    )
 
     assert result.stop_reason == "end_turn"
     assert parent_context.usage == {"turns_taken": 5, "inputTokens": 5, "outputTokens": 7, "totalTokens": 12}
+
+
+@pytest.mark.asyncio
+async def test_inner_agent_of_an_auxiliary_call_reports_it_to_the_host_agent_and_tags_its_model_span():
+    host = Agent(model=MockedModelProvider([_text("host done")]), callback_handler=None)
+    inner = Agent(model=MockedModelProvider([_text("aux done")], [_usage(4, 5)]), callback_handler=None)
+    host_events, inner_events = [], []
+    for agent, events in ((host, host_events), (inner, inner_events)):
+        agent.hooks.add_callback(BeforeAuxiliaryModelCallEvent, events.append)
+        agent.hooks.add_callback(AfterAuxiliaryModelCallEvent, events.append)
+    request = (await host.invoke_async("go")).invocation_context
+    tracer = unittest.mock.MagicMock()
+
+    with unittest.mock.patch("strands.event_loop.event_loop.get_tracer", return_value=tracer):
+        await inner.invoke_async(
+            "classify", invocation_context=_create_auxiliary_invocation_context(request, "hitl_classifier", host)
+        )
+
+    assert [(type(event), event.source, event.agent) for event in host_events] == [
+        (BeforeAuxiliaryModelCallEvent, "hitl_classifier", host),
+        (AfterAuxiliaryModelCallEvent, "hitl_classifier", host),
+    ]
+    assert host_events[1].usage == _usage(4, 5)
+    assert inner_events == []
+    tracer.start_model_invoke_span.return_value.set_attribute.assert_any_call(
+        "strands.auxiliary.source", "hitl_classifier"
+    )
 
 
 @pytest.mark.asyncio
@@ -602,7 +634,7 @@ async def test_invoke_async_records_usage_under_the_model_of_each_call_in_the_re
         contexts["limited"] = (
             await limited.invoke_async("go", invocation_context=request, limits={"turns": 3})
         ).invocation_context
-        contexts["auxiliary"] = _create_auxiliary_invocation_context(request)
+        contexts["auxiliary"] = _create_auxiliary_invocation_context(request, "test")
         await auxiliary.invoke_async("go", invocation_context=contexts["auxiliary"])
         return "ok"
 

@@ -198,7 +198,7 @@ def make_web_fetch(
                 invoke_prompt,
                 cancel_signal=cancel_signal,
                 invocation_context=_create_auxiliary_invocation_context(
-                    tool_context.invocation_context if tool_context else None
+                    tool_context.invocation_context if tool_context else None, "web_fetch", host_agent
                 ),
             )
         except Exception as exc:

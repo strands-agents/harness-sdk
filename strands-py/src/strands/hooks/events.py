@@ -14,6 +14,7 @@ if TYPE_CHECKING:
 
 from ..types.agent import AgentInput
 from ..types.content import ContentBlock, Message, Messages
+from ..types.event_loop import Usage
 from ..types.interrupt import _Interruptible
 from ..types.streaming import StopReason
 from ..types.tools import AgentTool, ToolResult, ToolUse
@@ -482,6 +483,53 @@ class AfterNodeCallEvent(BaseHookEvent):
     source: "MultiAgentBase"
     node_id: str
     invocation_state: dict[str, Any] | None = None
+
+    @property
+    def should_reverse_callbacks(self) -> bool:
+        """True to invoke callbacks in reverse order."""
+        return True
+
+
+@dataclass
+class BeforeAuxiliaryModelCallEvent(HookEvent[_LocalAgentT]):
+    """Event triggered before an SDK-internal model call outside the agent loop, such as a summarization.
+
+    Observation-only: it cannot change or cancel the call. Fired on the hooks of the agent the call is made for,
+    and only while a request is running.
+
+    Attributes:
+        source: What the call is for: ``"summarization"``, ``"extraction"``, ``"routing"``, ``"hitl_classifier"``,
+            ``"goal_judge"``, ``"steering"``, ``"web_fetch"``, or a custom extension point's own value.
+        messages: The messages sent to the model.
+        system_prompt: The system prompt sent to the model, if any.
+        invocation_state: State passed to the call, if any.
+    """
+
+    source: str
+    messages: Messages
+    system_prompt: str | None = None
+    invocation_state: dict[str, Any] = field(default_factory=dict)
+
+
+@dataclass
+class AfterAuxiliaryModelCallEvent(HookEvent[_LocalAgentT]):
+    """Event triggered after an SDK-internal model call outside the agent loop ends, however it ends.
+
+    Observation-only. Pairs with :class:`BeforeAuxiliaryModelCallEvent`.
+
+    Attributes:
+        source: What the call is for; see :class:`BeforeAuxiliaryModelCallEvent`.
+        invocation_state: State passed to the call, if any.
+        stop_response: The model's response if the call finished, ``None`` otherwise.
+        usage: The call's token usage if the call finished, ``None`` otherwise.
+        exception: What ended the call early, including a cancellation, ``None`` if it finished.
+    """
+
+    source: str
+    invocation_state: dict[str, Any] = field(default_factory=dict)
+    stop_response: AfterModelCallEvent.ModelStopResponse | None = None
+    usage: Usage | None = None
+    exception: BaseException | None = None
 
     @property
     def should_reverse_callbacks(self) -> bool:

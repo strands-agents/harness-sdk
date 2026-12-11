@@ -99,6 +99,29 @@ The check holds for each model call. Accumulated usage from an agent that mixes
 providers can combine both conventions, so apply it per call in that case.
 :::
 
+## Usage by Model and Source
+
+The request's `invocation_context.usage` on the result also counts the SDK-internal model
+calls made for the agent outside its loop: summarization, memory extraction, routing,
+judges, and classifiers. In Python, `result.invocation_context.usage_by_model` splits that
+total by model. To attribute usage by what made each internal call, subscribe to
+`AfterAuxiliaryModelCallEvent`: its `source` names the caller and its `usage` holds the
+call's tokens. See [Hook events](../agents/hooks-events.md#auxiliary-model-calls).
+
+```python
+from collections import Counter
+
+from strands.hooks import AfterAuxiliaryModelCallEvent
+
+tokens_by_source = Counter()
+
+def track(event: AfterAuxiliaryModelCallEvent) -> None:
+    if event.usage:
+        tokens_by_source[event.source] += event.usage["totalTokens"]
+
+agent.add_hook(track)
+```
+
 ## Agent Loop Metrics
 
 <Tabs>

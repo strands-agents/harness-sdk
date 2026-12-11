@@ -11,6 +11,7 @@ from strands._context_manager.modes.agentic.agentic_context import (
 )
 from strands.agent.conversation_manager.compression.pin_message import pin_message
 from strands.agent.invocation_context import _create_invocation_context
+from strands.hooks import HookRegistry
 from strands.types.content import Message
 from strands.types.tools import ToolContext
 
@@ -431,6 +432,7 @@ async def test_summarize_context_adds_its_usage_to_the_request_total(alist):
         )
     )
     agent = make_agent(messages, model)
+    agent.hooks = HookRegistry()
     request = _create_invocation_context({"turns": 1})
     request._usage["turns_taken"] = 1
     tool_use = {"toolUseId": "test-id", "name": summarize_context.tool_name, "input": {"keep_recent": 10}}

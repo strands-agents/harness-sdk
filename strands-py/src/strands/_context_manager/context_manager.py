@@ -401,7 +401,7 @@ class ContextManager(Plugin):
             utilization=agent.model.estimate_utilization(input_tokens),
             overflow=overflow,
             archive=self._archive,
-            invocation_context=_create_auxiliary_invocation_context(invocation_context),
+            invocation_context=_create_auxiliary_invocation_context(invocation_context, "summarization", agent),
         )
 
         any_acted = False

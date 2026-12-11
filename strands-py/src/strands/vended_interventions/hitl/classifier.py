@@ -154,7 +154,9 @@ def _create_llm_risk_classifier(config: LLMClassifierConfig | None = None) -> Hu
         result = await inner.invoke_async(
             prompt,
             structured_output_model=_RiskDecision,
-            invocation_context=_create_auxiliary_invocation_context(event.invocation_context),
+            invocation_context=_create_auxiliary_invocation_context(
+                event.invocation_context, "hitl_classifier", event.agent
+            ),
         )
         decision = result.structured_output
         if not isinstance(decision, _RiskDecision):

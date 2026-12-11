@@ -6,6 +6,7 @@ from unittest.mock import AsyncMock, MagicMock, patch
 import pytest
 
 from strands.agent.invocation_context import _create_invocation_context
+from strands.hooks import HookRegistry
 from strands.hooks.events import AfterInvocationEvent, BeforeInvocationEvent, BeforeModelCallEvent
 from strands.types._snapshot import Snapshot
 from strands.vended_plugins.goal import GoalAttempt, GoalLoop, GoalResult, JudgeConfig, ValidationOutcome
@@ -802,6 +803,7 @@ class TestRequestLimits:
         )
         plugin = GoalLoop(goal="be concise", max_attempts=1, judge=JudgeConfig(model=judge_model))
         hooks = _setup_plugin_with_hooks(plugin, agent)
+        agent.hooks = HookRegistry()
         request = _create_invocation_context({"turns": 5})
 
         hooks["before"][0](BeforeInvocationEvent(agent=agent))

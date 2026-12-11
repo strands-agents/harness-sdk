@@ -98,7 +98,7 @@ def test_usage_by_model_keeps_usage_of_an_unknown_model_apart():
 def test_usage_by_model_adds_up_to_usage_in_the_context_and_every_parent():
     request = _create_invocation_context()
     nested = _create_invocation_context({"turns": 5}, request)
-    auxiliary = _create_auxiliary_invocation_context(nested)
+    auxiliary = _create_auxiliary_invocation_context(nested, "test")
 
     request._record_usage({"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}, "bedrock", "model-a")
     nested._record_usage({"inputTokens": 10, "outputTokens": 1, "totalTokens": 11}, "bedrock", "model-a")
@@ -197,7 +197,7 @@ def test_lets_concurrent_threads_take_no_more_turns_than_the_limit(monkeypatch):
 def test_counts_structured_output_failures_toward_limiting_parents_but_not_through_auxiliary_calls():
     request = _create_invocation_context({"structured_output_attempts": 2})
     nested = _create_invocation_context({"turns": 5}, request)
-    auxiliary = _create_auxiliary_invocation_context(request)
+    auxiliary = _create_auxiliary_invocation_context(request, "test")
 
     nested._record_structured_output_failure()
     auxiliary._record_structured_output_failure()
@@ -212,7 +212,7 @@ def test_has_limit_sees_limits_of_limiting_parents_only():
     request = _create_invocation_context({"structured_output_attempts": 2})
 
     assert _create_invocation_context({"turns": 5}, request)._has_limit("structured_output_attempts")
-    assert not _create_auxiliary_invocation_context(request)._has_limit("structured_output_attempts")
+    assert not _create_auxiliary_invocation_context(request, "test")._has_limit("structured_output_attempts")
     assert not _create_invocation_context({"turns": 5})._has_limit("structured_output_attempts")
 
 

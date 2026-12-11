@@ -127,6 +127,8 @@ multi-agent lifecycle events.
 | `MessageAddedEvent`               | Triggered when a message is added to the agent's conversation history                                         |
 | `BeforeModelCallEvent`            | Triggered before the model is invoked for inference                                                           |
 | `AfterModelCallEvent`             | Triggered after model invocation completes. Uses reverse callback ordering                                    |
+| `BeforeAuxiliaryModelCallEvent`   | Triggered before an SDK-internal model call outside the agent loop, such as a summarization or a judge. Observation-only |
+| `AfterAuxiliaryModelCallEvent`    | Triggered after an SDK-internal model call outside the agent loop ends, with its response and usage. Uses reverse callback ordering |
 | `BeforeToolsEvent`                | Triggered before tools are executed in a batch                                                                |
 | `BeforeToolCallEvent`             | Triggered before a tool is invoked                                                                            |
 | `AfterToolCallEvent`              | Triggered after tool invocation completes. Uses reverse callback ordering                                     |
@@ -150,6 +152,8 @@ All events extend `HookableEvent`, making them both streamable via `agent.stream
 | `MessageAddedEvent`               | Triggered when a message is added to the agent's conversation history                                         |
 | `BeforeModelCallEvent`            | Triggered before the model is invoked for inference                                                           |
 | `AfterModelCallEvent`             | Triggered after model invocation completes. Uses reverse callback ordering                                    |
+| `BeforeAuxiliaryModelCallEvent`   | Triggered before an SDK-internal model call outside the agent loop, such as a summarization or a judge. Observation-only |
+| `AfterAuxiliaryModelCallEvent`    | Triggered after an SDK-internal model call outside the agent loop ends, with its response and usage. Uses reverse callback ordering |
 | `ModelStreamUpdateEvent`          | Wraps each transient streaming delta from the model during inference. Access via `.event`                     |
 | `ContentBlockEvent`               | Wraps a fully assembled content block (TextBlock, ToolUseBlock, ReasoningBlock). Access via `.contentBlock`   |
 | `ModelMessageEvent`               | Wraps the complete model message after all blocks are assembled. Access via `.message`                        |
@@ -197,6 +201,29 @@ All events extend `HookableEvent`, making them both streamable via `agent.stream
 
 </Tab>
 </Tabs>
+
+### Auxiliary Model Calls
+
+`BeforeModelCallEvent` and `AfterModelCallEvent` fire only for the agent loop's own model
+calls. The SDK also calls a model outside the loop on the agent's behalf, and those calls
+fire `BeforeAuxiliaryModelCallEvent` and `AfterAuxiliaryModelCallEvent` on the agent's
+hooks instead, while a request is running. Both carry a `source` naming the caller:
+
+| `source`          | Call                                                                 |
+| ----------------- | -------------------------------------------------------------------- |
+| `summarization`   | Conversation manager or context manager compressing the conversation |
+| `extraction`      | Memory extraction                                                    |
+| `routing`         | A model routing strategy                                             |
+| `hitl_classifier` | The human-in-the-loop risk classifier                                |
+| `goal_judge`      | The goal loop's judge                                                |
+| `steering`        | The LLM steering handler                                             |
+| `web_fetch`       | The `web_fetch` tool's analyst                                       |
+
+The before event carries the messages and system prompt sent; the after event carries the
+response and the call's `usage`, or the exception that ended the call early, including a
+cancellation. Both are observation-only: they can't change or cancel the call. The model
+call's span carries the source as the `strands.auxiliary.source` attribute when the call
+runs through an agent.
 
 ## Event Properties
 

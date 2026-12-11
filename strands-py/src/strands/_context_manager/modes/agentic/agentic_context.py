@@ -140,7 +140,7 @@ async def summarize_context(
             eligible,
             agent.aux_model,
             None,
-            _create_auxiliary_invocation_context(tool_context.invocation_context),
+            _create_auxiliary_invocation_context(tool_context.invocation_context, "summarization", agent),
         )
     except Exception as err:
         return f"Summarization failed: {err}"

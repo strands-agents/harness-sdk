@@ -6,12 +6,15 @@ import inspect
 import threading
 from collections.abc import Callable
 from dataclasses import dataclass, field
-from typing import Any
+from typing import TYPE_CHECKING, Any
 
 from typing_extensions import Required
 
 from ..types.agent import _LIMITS_KEYS, Limits
 from ..types.event_loop import StopReason, Usage
+
+if TYPE_CHECKING:
+    from ..types.agent import LocalAgent
 
 
 class InvocationContextUsage(Usage):
@@ -74,6 +77,8 @@ class InvocationContext:
     _limits: Limits | None
     _parent: InvocationContext | None
     _auxiliary: bool
+    _source: str | None
+    _host_agent: LocalAgent | None
     _usage: InvocationContextUsage
     _usage_by_model: dict[tuple[str | None, str | None], Usage]
     _structured_output_failures: int
@@ -184,6 +189,8 @@ def _create_invocation_context(
     context._limits = limits
     context._parent = parent
     context._auxiliary = auxiliary
+    context._source = None
+    context._host_agent = None
     context._usage = InvocationContextUsage(turns_taken=0, inputTokens=0, outputTokens=0, totalTokens=0)
     context._usage_by_model = {}
     context._structured_output_failures = 0
@@ -272,7 +279,9 @@ def _invocation_context_kwargs(
     return {"invocation_context": invocation_context} if accepts_context else {}
 
 
-def _create_auxiliary_invocation_context(parent: InvocationContext | None) -> InvocationContext | None:
+def _create_auxiliary_invocation_context(
+    parent: InvocationContext | None, source: str, host_agent: LocalAgent | None = None
+) -> InvocationContext | None:
     """Create the context for an auxiliary call.
 
     Auxiliary calls are the HITL classifier, steering, goal judge, web-fetch analyst, and the
@@ -280,9 +289,26 @@ def _create_auxiliary_invocation_context(parent: InvocationContext | None) -> In
     strategies, memory extractors). Its tokens add to the request's usage, but no limits apply
     to it and its turns don't count toward the request. Returns ``None`` outside a request, so
     the call runs standalone.
+
+    Args:
+        parent: The handle of the request the call is made for, if any.
+        source: What the call is for, such as ``"summarization"``; reported on the auxiliary model call events.
+        host_agent: The agent whose hooks receive the auxiliary model call events; ``None`` fires none.
     """
     parent_context = _unwrap_invocation_context(parent)
-    return None if parent_context is None else _create_invocation_context(None, parent_context, auxiliary=True)
+    if parent_context is None:
+        return None
+    context = _create_invocation_context(None, parent_context, auxiliary=True)
+    context._source = source
+    context._host_agent = host_agent
+    return context
+
+
+def _auxiliary_ancestor(invocation_context: InvocationContext | None) -> InvocationContext | None:
+    """The nearest auxiliary context at or above ``invocation_context``, if any."""
+    while invocation_context is not None and not invocation_context._auxiliary:
+        invocation_context = invocation_context._parent
+    return invocation_context
 
 
 def _reached_limit(invocation_context: InvocationContext) -> StopReason | None:

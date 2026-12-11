@@ -12,6 +12,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from dataclasses import dataclass
+from typing import TYPE_CHECKING
 
 from opentelemetry import trace as trace_api
 from opentelemetry.trace import SpanContext
@@ -25,6 +26,9 @@ from ...types.exceptions import AggregateMemoryError
 from ..types import AddMessagesContext, MemoryStore
 from .resolve_extraction_config import _ResolvedExtractionConfig
 from .types import Extractor, ExtractorContext, MemoryMessageFilter
+
+if TYPE_CHECKING:
+    from ...agent.agent import Agent
 
 logger = logging.getLogger(__name__)
 
@@ -67,7 +71,9 @@ class ExtractionCoordinator:
     for repeatedly failing stores.
     """
 
-    def __init__(self, bindings: list[_ExtractionBinding], default_model: Model) -> None:
+    def __init__(
+        self, bindings: list[_ExtractionBinding], default_model: Model, host_agent: Agent | None = None
+    ) -> None:
         """Initialize the coordinator.
 
         Args:
@@ -75,6 +81,7 @@ class ExtractionCoordinator:
                 each paired with its fully-resolved config.
             default_model: Model for extractors that do not configure their own
                 (``agent.aux_model`` > ``agent.model``).
+            host_agent: The agent whose hooks receive the extraction's auxiliary model call events.
         """
         self._stores = [binding.store for binding in bindings]
         # Per store: its resolved extraction config (triggers, extractor, filter).
@@ -82,6 +89,7 @@ class ExtractionCoordinator:
             id(binding.store): binding.config for binding in bindings
         }
         self._default_model = default_model
+        self._host_agent = host_agent
         # Messages waiting to be saved, oldest first.
         self._pending: list[_Buffered] = []
         # The ``seq`` to assign the next buffered message.
@@ -298,7 +306,9 @@ class ExtractionCoordinator:
         if extractor is not None:
             extractor_context = ExtractorContext(
                 default_model=self._default_model,
-                invocation_context=_create_auxiliary_invocation_context(invocation_context),
+                invocation_context=_create_auxiliary_invocation_context(
+                    invocation_context, "extraction", self._host_agent
+                ),
             )
             entries = await extractor.extract(messages, extractor_context)
             results = await asyncio.gather(

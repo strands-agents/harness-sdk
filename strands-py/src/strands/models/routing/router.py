@@ -302,6 +302,7 @@ class ModelRouter(Plugin):
                     context.tool_specs,
                     context.invocation_state,
                     context.invocation_context,
+                    host_agent=context.agent,
                 )
                 candidate, model = await self._open(routing_context)
                 # The opening candidate counts as used for this round.
@@ -442,6 +443,7 @@ class ModelRouter(Plugin):
             invocation_state,
             invocation_context,
             attempts,
+            host_agent=agent,
         )
 
     def _routing_context(
@@ -452,6 +454,7 @@ class ModelRouter(Plugin):
         invocation_state: Mapping[str, Any],
         invocation_context: InvocationContext | None = None,
         attempts: Sequence[RoutingAttempt] = (),
+        host_agent: LocalAgent | None = None,
     ) -> RoutingContext:
         """Build a ``RoutingContext`` over this router's candidates.
 
@@ -466,7 +469,7 @@ class ModelRouter(Plugin):
             candidates=self._candidates,
             invocation_state=invocation_state,
             attempts=tuple(attempts),
-            invocation_context=_create_auxiliary_invocation_context(invocation_context),
+            invocation_context=_create_auxiliary_invocation_context(invocation_context, "routing", host_agent),
         )
 
 

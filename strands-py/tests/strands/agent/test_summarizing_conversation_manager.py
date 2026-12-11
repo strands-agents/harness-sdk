@@ -1362,7 +1362,7 @@ def test_summarization_usage_joins_the_request_total_even_when_the_request_limit
     manager.reduce_context(
         agent,
         e=ContextWindowOverflowException("overflow"),
-        invocation_context=_create_auxiliary_invocation_context(request),
+        invocation_context=_create_auxiliary_invocation_context(request, "test"),
     )
 
     assert agent.messages[0]["content"] == [{"text": "Summary of conversation"}]
@@ -1386,7 +1386,7 @@ def test_summarization_agent_path_joins_the_request():
     ]
     request = _create_invocation_context({"turns": 1})
     request._usage["turns_taken"] = 5
-    handed = _create_auxiliary_invocation_context(request)
+    handed = _create_auxiliary_invocation_context(request, "test")
 
     manager.reduce_context(agent, e=ContextWindowOverflowException("overflow"), invocation_context=handed)
 

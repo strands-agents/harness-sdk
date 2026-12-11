@@ -117,7 +117,7 @@ class LLMSteeringHandler(SteeringHandler):
             steering_agent(
                 prompt,
                 structured_output_model=LLMSteering,
-                invocation_context=_create_auxiliary_invocation_context(invocation_context),
+                invocation_context=_create_auxiliary_invocation_context(invocation_context, "steering", agent),
             ).structured_output,
         )
 

@@ -249,7 +249,7 @@ async def test_adds_the_extraction_usage_to_the_request_total_even_when_the_requ
     request._usage["turns_taken"] = 1
 
     entries = await extractor.extract(
-        [_user_turn("x")], ExtractorContext(invocation_context=_create_auxiliary_invocation_context(request))
+        [_user_turn("x")], ExtractorContext(invocation_context=_create_auxiliary_invocation_context(request, "test"))
     )
 
     assert entries == [ExtractionResult(content="fact")]
