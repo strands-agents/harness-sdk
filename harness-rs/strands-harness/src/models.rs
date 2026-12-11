@@ -57,6 +57,18 @@ const BEDROCK_TEXT_ONLY_FAMILIES: [&str; 2] = ["openai.", "amazon.ergo-"];
 
 const ANTHROPIC_LEVELS: &[&str] = &["low", "medium", "high", "xhigh", "max"];
 const OPENAI_LEVELS: &[&str] = &["minimal", "low", "medium", "high", "xhigh", "none"];
+// OpenAI families that reject `reasoning.effort`, matched as the id or the id plus `-...`.
+// Keep in sync with the copies in harness-py and harness-ts (#6525).
+const OPENAI_NON_REASONING_PREFIXES: [&str; 8] = [
+    "gpt-4o",
+    "gpt-4.1",
+    "gpt-4.5",
+    "gpt-4",
+    "gpt-3.5",
+    "chatgpt",
+    "o1-mini",
+    "o1-preview",
+];
 const BEDROCK_GPT_LEVELS: &[&str] = &["none", "low", "medium", "high", "xhigh", "max"];
 // Converse rejects max on GPT-5.4/5.5 and none on GPT-6 Astra/6.1 Sol.
 const BEDROCK_GPT_NO_MAX_LEVELS: &[&str] = &["none", "low", "medium", "high", "xhigh"];
@@ -336,6 +348,17 @@ fn is_bedrock_gpt(family: &str) -> bool {
     BEDROCK_GPT_PREFIXES.iter().any(|prefix| family.starts_with(prefix))
 }
 
+/// Whether an OpenAI model takes no reasoning level, so the harness sends no `reasoning` field.
+fn is_openai_non_reasoning(model_id: &str) -> bool {
+    model_id == "chat-latest"
+        || model_id.contains("-chat-latest")
+        || OPENAI_NON_REASONING_PREFIXES.iter().any(|prefix| {
+            model_id
+                .strip_prefix(prefix)
+                .is_some_and(|rest| rest.is_empty() || rest.starts_with('-'))
+        })
+}
+
 fn bedrock_levels(model_id: &str) -> &'static [&'static str] {
     let family = bedrock_family(model_id);
     if family.starts_with("anthropic.") {
@@ -477,6 +500,7 @@ pub(crate) fn plan_model(spec: &str, request: ModelRequest, env: &Env) -> strand
     }
     let (levels, recommended) = match provider {
         Provider::Anthropic if claude_thinking_mode(name).is_none() => (NO_THINKING_LEVELS, None),
+        Provider::OpenAI if is_openai_non_reasoning(name) => (NO_THINKING_LEVELS, None),
         Provider::BedrockMantle => (
             MANTLE_MODEL_LEVELS
                 .iter()
@@ -892,6 +916,7 @@ pub fn supports_thinking(model: Option<&ModelSource>) -> bool {
     match Provider::parse(provider_name) {
         Some(Provider::Bedrock) => !bedrock_levels(name).is_empty(),
         Some(Provider::Anthropic) => claude_thinking_mode(name).is_some(),
+        Some(Provider::OpenAI) => !is_openai_non_reasoning(name),
         Some(provider) => !provider.levels().is_empty(),
         None => UNSUPPORTED_PROVIDERS
             .iter()
