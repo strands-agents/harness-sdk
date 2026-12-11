@@ -21,7 +21,7 @@ use crate::middleware::{
     ExecuteToolContext, ExecuteToolResult, ExecuteToolStage, MiddlewareError, MiddlewareRegistry, StageItem,
     StageResult, StageStream, TerminalFn,
 };
-use crate::telemetry::{EndToolCallSpanOptions, InSpan, Meter, ToolSpan, Tracer};
+use crate::telemetry::{EndToolCallSpanOptions, InSpan, Meter, SpanError, ToolSpan, Tracer};
 use crate::tools::executors::{CallOutcome, EventSink, failure_result, panic_result};
 use crate::tools::{InterruptFn, Tool, ToolContext, ToolOutcome, ToolStreamItem, create_error_result};
 use crate::types::{ToolResultBlock, ToolResultContent, ToolResultStatus, ToolUse, ToolUseBlock};
@@ -413,7 +413,7 @@ impl ToolCallPipeline {
                     match span.in_scope(|| std::panic::catch_unwind(AssertUnwindSafe(|| tool.stream(tool_context)))) {
                         Err(payload) => {
                             let result = tool_panicked(&tool_use, payload.as_ref());
-                            metric.error = Some(first_text(&result));
+                            metric.error = Some(SpanError { name: "Error", message: first_text(&result) });
                             outcome = Some(Ok(ExecuteToolResult::new(result)));
                         }
                         Ok(stream) => {
@@ -424,7 +424,7 @@ impl ToolCallPipeline {
                                 Ok(None) => break,
                                 Err(payload) => {
                                     let result = tool_panicked(&tool_use, payload.as_ref());
-                                    metric.error = Some(first_text(&result));
+                                    metric.error = Some(SpanError { name: "Error", message: first_text(&result) });
                                     outcome = Some(Ok(ExecuteToolResult::new(result)));
                                     break;
                                 }
@@ -455,7 +455,7 @@ impl ToolCallPipeline {
             metric.success = matches!(&outcome, Ok(result) if result.result.status == ToolResultStatus::Success);
             if let Ok(result) = &outcome {
                 if metric.error.is_none() {
-                    metric.error = result.result.error.as_ref().map(ToString::to_string);
+                    metric.error = result.result.error.as_deref().map(SpanError::from);
                 }
                 metric.end_span(Some(&result.result));
             }
@@ -473,7 +473,7 @@ struct ToolCallMetric {
     tool_name: String,
     started: Instant,
     success: bool,
-    error: Option<String>,
+    error: Option<SpanError>,
 }
 
 impl ToolCallMetric {
@@ -493,7 +493,7 @@ impl ToolCallMetric {
         if let Some(span) = self.span.take() {
             span.end(EndToolCallSpanOptions {
                 tool_result: result,
-                error: self.error.as_deref(),
+                error: self.error.take(),
             });
         }
     }

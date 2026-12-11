@@ -43,11 +43,6 @@ def model(litellm_acompletion, api_key, model_id):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def system_prompt():
     return "s1"
 
