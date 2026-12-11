@@ -220,21 +220,23 @@ def _load_data() -> tuple[int, dict[str, ModelInfo], dict[str, ChatCompletionsTo
         ) from error
     try:
         data = json.loads(raw)
+        # Family patterns share the maps with exact ids; `*` never appears in a real model id.
+        entries = {**data["families"], **data["models"]}
         models = {
             model_id: ModelInfo(
                 capabilities=_section(entry, "capabilities", _CAPABILITY_FIELDS, ModelCapabilities),
                 limits=_section(entry, "limits", _LIMIT_FIELDS, ModelLimits),
             )
-            for model_id, entry in data["models"].items()
+            for model_id, entry in entries.items()
         }
         chat_completions_tools: dict[str, ChatCompletionsTools] = {
             model_id: entry["capabilities"]["chatCompletionsTools"]
-            for model_id, entry in data["models"].items()
+            for model_id, entry in entries.items()
             if isinstance(entry.get("capabilities"), dict) and "chatCompletionsTools" in entry["capabilities"]
         }
         system_prompt_placement: dict[str, SystemPromptPlacement] = {
             model_id: entry["capabilities"]["systemPromptPlacement"]
-            for model_id, entry in data["models"].items()
+            for model_id, entry in entries.items()
             if isinstance(entry.get("capabilities"), dict) and "systemPromptPlacement" in entry["capabilities"]
         }
         return data["defaults"]["limits"]["contextWindow"], models, chat_completions_tools, system_prompt_placement
@@ -247,6 +249,8 @@ def _load_data() -> tuple[int, dict[str, ModelInfo], dict[str, ChatCompletionsTo
 
 # Context window limit (in tokens) assumed for a model whose window is unknown, and the known models.
 DEFAULT_CONTEXT_WINDOW_LIMIT, _MODELS, _CHAT_COMPLETIONS_TOOLS, _SYSTEM_PROMPT_PLACEMENT = _load_data()
+# Family patterns (`gpt-6*`), where `*` matches any run of characters.
+_FAMILIES = [(key, re.compile(".*".join(map(re.escape, key.split("*"))))) for key in _MODELS if "*" in key]
 
 
 def lookup_model(model_id: str) -> ModelInfo | None:
@@ -257,31 +261,35 @@ def lookup_model(model_id: str) -> ModelInfo | None:
     ``gpt-5.6``), then with each leading dot-separated segment removed in turn
     (``us.anthropic.claude-x`` to ``anthropic.claude-x`` to ``claude-x``). One entry therefore serves
     a model across providers and snapshots: ``claude-opus-5-5`` answers for
-    ``anthropic.claude-opus-5-5-20260401-v1:0`` too.
+    ``anthropic.claude-opus-5-5-20260401-v1:0`` too. Every family pattern (``gpt-6*``) and entry that
+    matches one of those ids is merged, the more specific winning: families by literal characters,
+    then entries from the shortest id to the id as given.
 
     Args:
         model_id: The model id to look up.
 
     Returns:
-        The entry, or None when the id is not in the data.
+        The merged entry, or None when nothing in the data matches the id.
     """
-    key = _lookup_key(model_id)
-    return None if key is None else _MODELS[key]
+    keys = _lookup_keys(model_id)
+    return ModelInfo.merge(*(_MODELS[key] for key in keys)) if keys else None
 
 
-def _lookup_key(model_id: str) -> str | None:
-    """Find the key of the entry for a model id, by the rule :func:`lookup_model` documents."""
+def _lookup_keys(model_id: str) -> list[str]:
+    """Find the keys of the entries for a model id, broadest first, by the rule :func:`lookup_model` documents."""
+    candidates = []
     candidate = model_id
     while True:
         unversioned = _VERSION_SUFFIX.sub("", candidate)
-        for key in (candidate, unversioned, _DATE_SUFFIX.sub("", unversioned)):
-            if key in _MODELS:
-                return key
+        candidates += [candidate, unversioned, _DATE_SUFFIX.sub("", unversioned)]
         # A `provider/` prefix goes before any dot, so the dot in `openai/gpt-5.6` does not split the model name.
         cut = candidate.find("/") if "/" in candidate else candidate.find(".")
         if cut == -1:
-            return None
+            break
         candidate = candidate[cut + 1 :]
+    families = [key for key, pattern in _FAMILIES if any(pattern.fullmatch(candidate) for candidate in candidates)]
+    families.sort(key=lambda key: len(key.replace("*", "")))
+    return families + [key for key in dict.fromkeys(reversed(candidates)) if key in _MODELS]
 
 
 def lookup_chat_completions_tools(model_id: str) -> ChatCompletionsTools | None:
@@ -294,8 +302,8 @@ def lookup_chat_completions_tools(model_id: str) -> ChatCompletionsTools | None:
         ``"reasoningOff"`` when only with reasoning off, ``"unsupported"`` when not at all, None when the
         data does not say.
     """
-    key = _lookup_key(model_id)
-    return None if key is None else _CHAT_COMPLETIONS_TOOLS.get(key)
+    keys = reversed(_lookup_keys(model_id))
+    return next((_CHAT_COMPLETIONS_TOOLS[key] for key in keys if key in _CHAT_COMPLETIONS_TOOLS), None)
 
 
 def lookup_system_prompt_placement(model_id: str) -> SystemPromptPlacement | None:
@@ -307,8 +315,8 @@ def lookup_system_prompt_placement(model_id: str) -> SystemPromptPlacement | Non
     Returns:
         ``"message"`` when it goes at the start of the messages, None when the data does not say.
     """
-    key = _lookup_key(model_id)
-    return None if key is None else _SYSTEM_PROMPT_PLACEMENT.get(key)
+    keys = reversed(_lookup_keys(model_id))
+    return next((_SYSTEM_PROMPT_PLACEMENT[key] for key in keys if key in _SYSTEM_PROMPT_PLACEMENT), None)
 
 
 def lookup_model_info(model_id: object) -> ModelInfo:
