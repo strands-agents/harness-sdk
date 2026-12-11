@@ -101,6 +101,10 @@ BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
 # Bedrock reports this exact substring for the Converse incompatibility tracked in #1223.
 _TOOL_RESULT_TURN_VALIDATION_MESSAGE = "Conversation blocks and tool result blocks cannot be provided in the same turn."
 
+# Bedrock reports this substring when a model rejects tool use over streaming Converse
+# but accepts it over unary Converse (e.g. Llama), tracked in #4857 / #5445.
+_STREAMING_TOOL_USE_UNSUPPORTED_MESSAGE = "doesn't support tool use in streaming mode"
+
 # Bedrock reports an output content-filter block mid-stream as a validationException carrying this substring.
 _CONTENT_FILTER_STREAM_ERROR_MESSAGE = "Output blocked by content filtering policy"
 
@@ -576,6 +580,7 @@ class BedrockModel(Model):
             include_tool_result_status="auto",
         )
         self._tool_result_turn_separation_model_id: str | None = None
+        self._streaming_tool_use_unsupported_model_id: str | None = None
         self._stale_thinking: StaleThinking = {}
         self.update_config(**model_config)
 
@@ -926,6 +931,17 @@ class BedrockModel(Model):
         # Latched only once the retry is accepted, so a rejected retry does not alter later requests.
         record_stale_thinking(self._stale_thinking, replayed)
         return response
+
+    def _send_request(
+        self,
+        converse_method: Callable[..., Any],
+        request: dict[str, Any],
+        structured_output_model: type[BaseModel] | None,
+    ) -> Any:
+        """Send the request, routing structured output through its mechanism fallback."""
+        if structured_output_model is None:
+            return self._converse(converse_method, request)
+        return self._converse_structured_output(converse_method, request, structured_output_model)
 
     def _send_with_cache_point_fallback(self, converse_method: Callable[..., Any], request: dict[str, Any]) -> Any:
         """Send the request, resending it once without cache points when Converse refuses every cache point.
@@ -2097,12 +2113,35 @@ class BedrockModel(Model):
 
             logger.debug("invoking model")
             streaming = self.config.get("streaming", True)
-            converse_method = self.client.converse_stream if streaming else self.client.converse
+            if streaming and self._streaming_tool_use_unsupported_model_id == model_id:
+                logger.debug(
+                    "model_id=<%s> | streaming tool use previously rejected, using unary converse",
+                    model_id,
+                )
+                streaming = False
 
             def send(request: dict[str, Any]) -> Any:
-                if structured_output_model is None:
-                    return self._converse(converse_method, request)
-                return self._converse_structured_output(converse_method, request, structured_output_model)
+                nonlocal streaming
+                converse_method = self.client.converse_stream if streaming else self.client.converse
+                try:
+                    return self._send_request(converse_method, request, structured_output_model)
+                except ClientError as error:
+                    error_details = error.response.get("Error", {})
+                    if not (
+                        streaming
+                        and error_details.get("Code") == "ValidationException"
+                        and _STREAMING_TOOL_USE_UNSUPPORTED_MESSAGE in error_details.get("Message", "")
+                    ):
+                        raise
+
+                logger.warning(
+                    "model_id=<%s> | streaming tool use unsupported, falling back to unary converse",
+                    model_id,
+                )
+                # The rejection itself shows streaming tool use is unsupported, so remember it before the retry.
+                self._streaming_tool_use_unsupported_model_id = model_id
+                streaming = False
+                return self._send_request(self.client.converse, request, structured_output_model)
 
             try:
                 response = send(request)
