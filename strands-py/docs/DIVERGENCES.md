@@ -1,8 +1,9 @@
 # Divergences from strands-ts
 
-User-visible differences between the Python SDK and strands-ts that are kept on purpose. Each entry says what differs,
-why it is kept, and whether a cross-SDK wire or persisted format changes. A PR that removes one of these differences is
-a behavior change: say so in the PR, and remove the row in the same change.
+User-visible differences between the Python SDK and strands-ts that are kept on purpose. Each entry says, briefly, what
+differs, why it is kept, how to get the strands-ts behavior, and whether a cross-SDK wire or persisted format changes.
+Link the PR or issue for history. A PR that removes one of these differences is a behavior change: say so in the PR,
+and remove the row in the same change.
 
 Python-native differences that the porting rules call for are in [PORTING.md](./PORTING.md), not here.
 
