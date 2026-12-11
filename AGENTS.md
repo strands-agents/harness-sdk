@@ -99,6 +99,10 @@ _concepts and names_, not identical code.
     the language's casing convention (`inputSchema`, `tool_use_id`).
   - **Hook event names are shared** across SDKs (modulo the suffix convention). When you add a hook event in one SDK,
     add the matching name in the other.
+  - **Some differences are deliberate.** Each port lists its user-visible differences from TypeScript in its
+    `docs/DIVERGENCES.md` (`strands-py/`, `strands-rs/`). Check it before changing a port to match TypeScript: removing
+    a listed difference is a behavior change, not a parity fix, so say so in the PR and remove the row in the same
+    change. Record a new user-visible difference there.
 - **Auxiliary model calls resolve through `agent.aux_model` / `agent.auxModel`**: any SDK component that makes its own
   model call outside the main agent loop (summarization, memory extraction, classification, judging, steering, web
   fetch) takes an optional `model=` and, when it is omitted, resolves to `agent.aux_model` — never to `agent.model`

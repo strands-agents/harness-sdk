@@ -231,10 +231,6 @@ Public/internal marking is a cross-SDK rule — see the [root AGENTS.md](../AGEN
 > every `Before` has a matching `After` invoked in reverse registration order. Hook event names are shared with the
 > TypeScript SDK — see the cross-SDK parity rule in the [root AGENTS.md](../AGENTS.md).
 
-> **Some differences from the TypeScript SDK are deliberate.** Before changing Python to match TypeScript, check
-> [docs/DIVERGENCES.md](./docs/DIVERGENCES.md). Removing a listed difference is a behavior change, not a parity fix:
-> say so in the PR and remove the row in the same change. Record a new user-visible difference there.
-
 ## Adding a Model Provider
 
 A model provider is the single most-repeated pattern in the SDK. Follow the existing skeleton — `models/anthropic.py` is
