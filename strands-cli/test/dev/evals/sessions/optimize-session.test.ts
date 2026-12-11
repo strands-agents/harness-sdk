@@ -77,13 +77,13 @@ const proposerStopped = {
   stderrTail: ["strands-evals: error: the search stopped: a proposer (block 'instructions') raised KeyError: x"],
 }
 
-const studyLines = (best: number, values: { baseline?: object; winner?: object } = {}): string[] => [
+const studyLines = (best: number, values: { baseline?: object; winner?: object } = {}, baseline = 0.5): string[] => [
   optimizerConfig(),
   ...optimizerCandidate({
     id: 'base',
     number: 0,
     values: { instructions: BASELINE, ...values.baseline },
-    train: 0.5,
+    train: baseline,
   }),
   ...optimizerCandidate({
     id: 'win',
@@ -739,6 +739,33 @@ describe('optimization session', () => {
     })
     expect(sessions.optimize.snapshot()).not.toHaveProperty('plan.objectiveProblem')
   })
+
+  it.each([
+    ['tokens', 'Minimize(tokens)', -1200, -900, 'tokens 1200.00 → 900.00'],
+    ['seconds', 'Minimize(seconds)', -0.042, -0.031, 'seconds 0.042 → 0.031'],
+    ['MaximizedEvaluator', 'Maximize(Contains)', 0.5, 0.9, 'score 0.50 → 0.90'],
+  ])(
+    'shouldShowTheMeansOfTheMetricARunOnlyMinimizedWhenItFinishes%s',
+    async (_case, expression, baseline, best, shown) => {
+      const optimizing = vi.fn(async ({ args }: EvalsProcess) => {
+        await writeOptimizerRun(recordOf(args), [
+          ...studyLines(best, {}, baseline),
+          optimizerStop(),
+          optimizerPicked('win'),
+        ])
+        return exit
+      })
+      const { sessions, notices } = await plannedSessions({ spawnOptimizer: optimizing }, { evaluators: ['Contains'] })
+      sessions.optimize.setObjective({ expression, constraints: 'Contains >= 0.8' })
+      sessions.optimize.start()
+
+      await vi.waitFor(() =>
+        expect(notices.map(({ text }) => text)).toContainEqual(
+          expect.stringContaining(`finished · ${shown} on the training cases`)
+        )
+      )
+    }
+  )
 
   it.each<[string, { expression: string; constraints: string } | undefined, readonly string[]]>([
     [
