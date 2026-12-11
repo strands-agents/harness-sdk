@@ -102,7 +102,24 @@ def test_usage_by_model_adds_up_to_usage_in_the_context_and_every_parent():
 
     request._record_usage({"inputTokens": 1, "outputTokens": 1, "totalTokens": 2}, "bedrock", "model-a")
     nested._record_usage({"inputTokens": 10, "outputTokens": 1, "totalTokens": 11}, "bedrock", "model-a")
-    nested._record_usage({"inputTokens": 5, "outputTokens": 5, "totalTokens": 20, "cacheWriteInputTokens": 10})
+    nested._record_usage(
+        {
+            "inputTokens": 5,
+            "outputTokens": 5,
+            "totalTokens": 20,
+            "cacheWriteInputTokens": 10,
+            "cacheWriteInputTokensByTtl": {"1h": 6, "5m": 4},
+        }
+    )
+    nested._record_usage(
+        {
+            "inputTokens": 1,
+            "outputTokens": 1,
+            "totalTokens": 5,
+            "cacheWriteInputTokens": 3,
+            "cacheWriteInputTokensByTtl": {"5m": 3},
+        }
+    )
     auxiliary._record_usage({"inputTokens": 100, "outputTokens": 1, "totalTokens": 101}, "openai", "model-b")
 
     assert [len(context.usage_by_model) for context in (request, nested, auxiliary)] == [3, 3, 1]
@@ -110,20 +127,28 @@ def test_usage_by_model_adds_up_to_usage_in_the_context_and_every_parent():
         tru_usage = _summed([record.usage for record in context.usage_by_model])
         exp_usage = _summed([context.usage])
         assert tru_usage == exp_usage
+    for context in (request, nested):
+        assert context.usage["cacheWriteInputTokensByTtl"] == {"1h": 6, "5m": 7}
+        [unknown_model] = [record for record in context.usage_by_model if record.model_id is None]
+        assert unknown_model.usage["cacheWriteInputTokensByTtl"] == {"1h": 6, "5m": 7}
 
 
 def test_usage_by_model_returns_a_copy():
     request = _create_invocation_context()
-    request._record_usage({"inputTokens": 3, "outputTokens": 1, "totalTokens": 4}, "bedrock", "model-a")
+    call = {"inputTokens": 3, "outputTokens": 1, "totalTokens": 4, "cacheWriteInputTokensByTtl": {"5m": 2}}
+    request._record_usage(call, "bedrock", "model-a")
 
     snapshot = request.usage_by_model
     snapshot[0].usage["inputTokens"] = 99
+    snapshot[0].usage["cacheWriteInputTokensByTtl"]["5m"] = 99
     snapshot.clear()
-    request._record_usage({"inputTokens": 3, "outputTokens": 1, "totalTokens": 4}, "bedrock", "model-a")
+    request._record_usage(call, "bedrock", "model-a")
 
     assert request.usage_by_model == [
         ModelUsage(
-            provider_name="bedrock", model_id="model-a", usage={"inputTokens": 6, "outputTokens": 2, "totalTokens": 8}
+            provider_name="bedrock",
+            model_id="model-a",
+            usage={"inputTokens": 6, "outputTokens": 2, "totalTokens": 8, "cacheWriteInputTokensByTtl": {"5m": 4}},
         )
     ]
     with pytest.raises(AttributeError):

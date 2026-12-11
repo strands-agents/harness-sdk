@@ -97,6 +97,14 @@ def _format_usage(usage: Mapping[str, Any]) -> Usage:
         formatted["cacheReadInputTokens"] = cache_read
     if cache_write:
         formatted["cacheWriteInputTokens"] = cache_write
+    # cache_creation splits cache_creation_input_tokens by TTL, e.g. ephemeral_1h_input_tokens.
+    tokens_by_ttl = {
+        key.removeprefix("ephemeral_").removesuffix("_input_tokens"): tokens
+        for key, tokens in (usage.get("cache_creation") or {}).items()
+        if tokens
+    }
+    if tokens_by_ttl:
+        formatted["cacheWriteInputTokensByTtl"] = tokens_by_ttl
     return formatted
 
 
@@ -108,7 +116,13 @@ def _format_compaction_usage(usage: Mapping[str, Any]) -> Usage:
     iterations = usage.get("iterations") or []
     if not iterations:
         return _format_usage(usage)
-    return _format_usage({key: sum(iteration.get(key) or 0 for iteration in iterations) for key in _USAGE_COUNTERS})
+    summed: dict[str, Any] = {key: sum(iteration.get(key) or 0 for iteration in iterations) for key in _USAGE_COUNTERS}
+    cache_creation: dict[str, int] = {}
+    for iteration in iterations:
+        for key, tokens in (iteration.get("cache_creation") or {}).items():
+            cache_creation[key] = cache_creation.get(key, 0) + (tokens or 0)
+    summed["cache_creation"] = cache_creation
+    return _format_usage(summed)
 
 
 def _is_compaction(block: ContentBlock) -> bool:
@@ -1354,6 +1368,7 @@ class AnthropicModel(Model):
 
         logger.debug("invoking model")
         usage: dict[str, int] = {}
+        cache_creation: dict[str, int] = {}
         block_index_offset = 0
         continuations = 0
         retry_with_drop_block = False
@@ -1405,6 +1420,9 @@ class AnthropicModel(Model):
                         for key, value in message_snapshot.usage.model_dump().items():
                             if isinstance(value, int):
                                 usage[key] = usage.get(key, 0) + value
+                            elif key == "cache_creation" and value:
+                                for ttl_key, tokens in value.items():
+                                    cache_creation[ttl_key] = cache_creation.get(ttl_key, 0) + (tokens or 0)
 
                 if stop_reason == "pause_turn":
                     if continuations >= _MAX_PAUSE_TURN_CONTINUATIONS:
@@ -1433,7 +1451,7 @@ class AnthropicModel(Model):
                     # when the message contains ParsedTextBlock objects (issue #1746)
                     yield self.format_chunk({"type": "message_stop", "message": {"stop_reason": stop_reason}})
                 if usage:
-                    yield self.format_chunk({"type": "metadata", "usage": usage})
+                    yield self.format_chunk({"type": "metadata", "usage": {**usage, "cache_creation": cache_creation}})
                 break
 
         except anthropic.RateLimitError as error:

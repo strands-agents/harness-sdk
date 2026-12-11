@@ -399,6 +399,9 @@ Events use the dictionary-based [StreamEvent](@api/python/strands.types.streamin
     tokens separately, add them in.
   - `cacheReadInputTokens` and `cacheWriteInputTokens` (optional) are the parts of
     `inputTokens` that were read from or written to the cache, not extra tokens.
+  - `cacheWriteInputTokensByTtl` (optional) splits `cacheWriteInputTokens` by the cache
+    TTL the tokens were written with, such as `{"5m": 1024, "1h": 2048}`. Its values add
+    up to `cacheWriteInputTokens`. Set it only if your provider reports the split.
   - `totalTokens` is `inputTokens + outputTokens`.
 
   This matches the OpenTelemetry GenAI semantic conventions, and the SDK's token

@@ -178,7 +178,9 @@ cost = GenAIPricesEstimator(
 
 Your prices win over genai-prices. The `model_id` is compared as a whole string. For a
 SageMaker model, it is the endpoint name. A price with no cache rate charges cached tokens
-at the input rate.
+at the input rate. Cache writes with a one-hour TTL, which Amazon Bedrock and Anthropic report in
+`cacheWriteInputTokensByTtl`, are charged at `cache_write_1h_per_million`, or at
+`cache_write_per_million` when that is not set.
 
 A price with a `provider_name` applies only when it equals the record's
 [provider name](#token-usage-per-model) exactly, and it wins over a price without one. A
@@ -224,7 +226,7 @@ Each of these makes your bill differ from the estimate:
 | Time-of-day pricing | Priced at the rate in effect when `estimate()` runs, not when the call ran |
 | Amazon Bedrock source region | Regional profiles get one price, while real prices vary by region |
 | Service tier, batch, and provisioned throughput | Flex and batch are overpriced, and priority is underpriced |
-| One-hour cache writes | Priced at the five-minute rate, so underpriced |
+| One-hour cache writes from a provider that does not split cache writes by TTL (every provider but Amazon Bedrock and Anthropic) | Priced at the five-minute rate, so underpriced |
 | Amazon Nova cache writes | Priced at the input rate, so overpriced; pass your own price with `cache_write_per_million=0` |
 | Negotiated discounts | Overpriced; pass your own prices |
 | Application inference profile ARNs | Unpriced; pass your own price |

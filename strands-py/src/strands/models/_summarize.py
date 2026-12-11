@@ -2,10 +2,10 @@
 
 import logging
 import threading
-from collections.abc import Mapping
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, cast
 
+from ..telemetry.metrics import _accumulate_usage
 from ..types.content import ContentBlock, Message, Messages, SummaryBlock, SystemContentBlock
 from ..types.event_loop import Usage
 from ..types.tools import ToolSpec
@@ -153,9 +153,9 @@ def _sum_usage(first: Usage | None, second: Usage | None) -> Usage | None:
     """Return the combined usage of two calls, or whichever one reported usage."""
     if first is None or second is None:
         return first or second
-    totals = cast(Mapping[str, int], first)
-    added = cast(Mapping[str, int], second)
-    return cast(Usage, {key: totals.get(key, 0) + added.get(key, 0) for key in totals.keys() | added.keys()})
+    combined = cast(Usage, dict(first))
+    _accumulate_usage(combined, second)
+    return combined
 
 
 def _with_instructions(messages: Messages, instructions: str) -> Messages:

@@ -1115,6 +1115,7 @@ def test_format_chunk_metadata_with_cache_tokens(model):
             "output_tokens": 7,
             "cache_read_input_tokens": 100,
             "cache_creation_input_tokens": 50,
+            "cache_creation": {"ephemeral_5m_input_tokens": 20, "ephemeral_1h_input_tokens": 30},
         },
     }
 
@@ -1127,6 +1128,7 @@ def test_format_chunk_metadata_with_cache_tokens(model):
                 "totalTokens": 162,
                 "cacheReadInputTokens": 100,
                 "cacheWriteInputTokens": 50,
+                "cacheWriteInputTokensByTtl": {"5m": 20, "1h": 30},
             },
             "metrics": {
                 "latencyMs": 0,
@@ -1147,6 +1149,7 @@ def test_format_chunk_metadata_omits_zero_cache_tokens(model):
             "output_tokens": 7,
             "cache_read_input_tokens": 0,
             "cache_creation_input_tokens": 0,
+            "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 0},
         },
     }
 
@@ -1154,6 +1157,7 @@ def test_format_chunk_metadata_omits_zero_cache_tokens(model):
 
     assert "cacheReadInputTokens" not in tru_chunk["metadata"]["usage"]
     assert "cacheWriteInputTokens" not in tru_chunk["metadata"]["usage"]
+    assert "cacheWriteInputTokensByTtl" not in tru_chunk["metadata"]["usage"]
     assert tru_chunk["metadata"]["usage"]["totalTokens"] == 12
 
 
@@ -3553,9 +3557,23 @@ def paused_final_message(content):
 @pytest.mark.asyncio
 async def test_stream_continues_paused_server_tool_turn(anthropic_client, model, agenerator, alist):
     paused_content = [{"type": "server_tool_use", "id": "srvtoolu_1", "name": "web_search", "input": {}}]
+    paused_message = paused_final_message(paused_content)
+    paused_message.usage.model_dump = lambda: {
+        "input_tokens": 10,
+        "output_tokens": 5,
+        "cache_creation_input_tokens": 3,
+        "cache_creation": {"ephemeral_5m_input_tokens": 1, "ephemeral_1h_input_tokens": 2},
+    }
+    final_message = mock_final_message()
+    final_message.usage.model_dump = lambda: {
+        "input_tokens": 1,
+        "output_tokens": 2,
+        "cache_creation_input_tokens": 4,
+        "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 4},
+    }
     anthropic_client.messages.stream.side_effect = [
-        generate_mock_stream_context(paused_stream_events(), final_message=paused_final_message(paused_content)),
-        generate_mock_stream_context(web_search_stream_events(), final_message=mock_final_message()),
+        generate_mock_stream_context(paused_stream_events(), final_message=paused_message),
+        generate_mock_stream_context(web_search_stream_events(), final_message=final_message),
     ]
     tool_spec = {"description": "d", "name": "calculator", "inputSchema": {"json": {}}}
 
@@ -3582,7 +3600,13 @@ async def test_stream_continues_paused_server_tool_turn(anthropic_client, model,
     assert stop_reason == "end_turn"
     assert message["content"][0] == {"text": "Searching. "}
     assert message["content"][1]["citationsContent"]["content"] == [{"text": "Agents are autonomous."}]
-    assert usage == {"inputTokens": 11, "outputTokens": 7, "totalTokens": 18}
+    assert usage == {
+        "inputTokens": 11,
+        "outputTokens": 7,
+        "totalTokens": 25,
+        "cacheWriteInputTokens": 7,
+        "cacheWriteInputTokensByTtl": {"5m": 1, "1h": 6},
+    }
 
     first_request = anthropic_client.messages.stream.call_args_list[0].kwargs
     second_request = anthropic_client.messages.stream.call_args_list[1].kwargs
@@ -3828,7 +3852,23 @@ async def test_summarize_counts_the_compaction_iterations_usage(anthropic_client
         {
             "stop_reason": "compaction",
             "content": [{"type": "compaction", "content": "the summary"}],
-            "usage": {**zero, "iterations": [{**_COMPACTION_USAGE, "type": "compaction"}]},
+            "usage": {
+                **zero,
+                "iterations": [
+                    {
+                        **_COMPACTION_USAGE,
+                        "type": "compaction",
+                        "cache_creation": {"ephemeral_5m_input_tokens": 2, "ephemeral_1h_input_tokens": 3},
+                    },
+                    {
+                        **zero,
+                        "type": "compaction",
+                        "cache_creation_input_tokens": 4,
+                        "cache_creation": {"ephemeral_5m_input_tokens": 0, "ephemeral_1h_input_tokens": 4},
+                    },
+                    {**zero, "type": "compaction", "cache_creation": None},
+                ],
+            },
         },
     )
 
@@ -3839,9 +3879,10 @@ async def test_summarize_counts_the_compaction_iterations_usage(anthropic_client
         usage={
             "inputTokens": 100,
             "outputTokens": 20,
-            "totalTokens": 155,
+            "totalTokens": 159,
             "cacheReadInputTokens": 30,
-            "cacheWriteInputTokens": 5,
+            "cacheWriteInputTokens": 9,
+            "cacheWriteInputTokensByTtl": {"5m": 2, "1h": 7},
         },
     )
 
@@ -3850,7 +3891,13 @@ _AGENT_METADATA = AgentMetadata(session_id="session")
 
 _BASE_RESULT = SummarizeResult(
     content=[{"summary": {"provider": None, "text": "client-side"}}],
-    usage={"inputTokens": 10, "outputTokens": 5, "totalTokens": 15},
+    usage={
+        "inputTokens": 10,
+        "outputTokens": 5,
+        "totalTokens": 17,
+        "cacheWriteInputTokens": 2,
+        "cacheWriteInputTokensByTtl": {"1h": 2},
+    },
 )
 
 
@@ -3884,9 +3931,10 @@ async def test_summarize_uses_the_base_implementation_without_a_compaction_block
         usage={
             "inputTokens": 110,
             "outputTokens": 25,
-            "totalTokens": 170,
+            "totalTokens": 172,
             "cacheReadInputTokens": 30,
-            "cacheWriteInputTokens": 5,
+            "cacheWriteInputTokens": 7,
+            "cacheWriteInputTokensByTtl": {"1h": 2},
         },
     )
 

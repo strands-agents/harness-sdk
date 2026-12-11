@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import copy
 import inspect
 import threading
 from collections.abc import Callable
@@ -10,6 +11,7 @@ from typing import Any
 
 from typing_extensions import Required
 
+from ..telemetry.metrics import _accumulate_usage
 from ..types.agent import _LIMITS_KEYS, Limits
 from ..types.event_loop import StopReason, Usage
 
@@ -104,7 +106,7 @@ class InvocationContext:
         """
         with _usage_lock:
             return [
-                ModelUsage(provider_name=provider_name, model_id=model_id, usage=usage.copy())
+                ModelUsage(provider_name=provider_name, model_id=model_id, usage=copy.deepcopy(usage))
                 for (provider_name, model_id), usage in self._usage_by_model.items()
             ]
 
@@ -119,11 +121,11 @@ class InvocationContext:
         with _usage_lock:
             context: InvocationContext | None = self
             while context is not None:
-                _add_usage(context._usage, usage)
+                _accumulate_usage(context._usage, usage)
                 model_usage = context._usage_by_model.setdefault(
                     model_key, Usage(inputTokens=0, outputTokens=0, totalTokens=0)
                 )
-                _add_usage(model_usage, usage)
+                _accumulate_usage(model_usage, usage)
                 context = context._parent
 
     def _take_turn(self) -> StopReason | None:
@@ -188,16 +190,6 @@ def _create_invocation_context(
     context._usage_by_model = {}
     context._structured_output_failures = 0
     return context
-
-
-def _add_usage(total: Usage, usage: Usage) -> None:
-    """Add one model call's usage to a running total."""
-    total["inputTokens"] += usage["inputTokens"]
-    total["outputTokens"] += usage["outputTokens"]
-    total["totalTokens"] += usage["totalTokens"]
-    for key in ("cacheReadInputTokens", "cacheWriteInputTokens"):
-        if key in usage:
-            total[key] = total.get(key, 0) + usage[key]
 
 
 def _validate_limits(limits: Limits | None) -> None:
