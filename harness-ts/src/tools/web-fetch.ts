@@ -26,6 +26,8 @@ const TIMEOUT_SECONDS = 30
 const MAX_BYTES = 5 * 1024 * 1024
 const MAX_CHARS = 50_000
 const CACHE_TTL_MS = 15 * 60 * 1000
+// Share of body bytes that decode to U+FFFD above which the body is not shown; random bytes measure ~0.41.
+const UNDECODABLE_RATIO = 0.3
 // The characters RFC 3986 allows anywhere in a URL; anything else (whitespace, quotes, control
 // characters, non-ASCII) is rejected before the URL reaches a shell or a socket.
 const URL_CHARS = /^[A-Za-z0-9\-._~:/?#[\]@!$&'()*+,;=%]+$/
@@ -123,12 +125,28 @@ function decode(data: Uint8Array, contentType: string): string {
   }
 }
 
-type Fetched = { resolvedUrl: string; text: string }
+/** `text` is a short marker when `binary`. */
+type Fetched = { resolvedUrl: string; text: string; binary: boolean }
+
+/** Placeholder when the body contains NUL or largely fails to decode; `undefined` for text. */
+function binaryMarker(contentType: string, text: string, size: number): string | undefined {
+  let replaced = 0
+  for (let i = 0; i < text.length; i++) {
+    if (text.charCodeAt(i) === 0xfffd) replaced++
+  }
+  if (!text.includes('\u0000') && replaced <= size * UNDECODABLE_RATIO) return undefined
+  const mediaType = (contentType.split(';')[0] ?? '').trim().toLowerCase()
+  const kind = mediaType.startsWith('text/') ? 'undecodable' : 'binary'
+  return `[${kind} ${mediaType || 'content'}, ${size.toLocaleString('en-US')} bytes; not shown]`
+}
 
 function toText(data: Uint8Array, contentType: string, resolvedUrl: string, url: string): Fetched {
   const raw = decode(data, contentType)
+  resolvedUrl = resolvedUrl.trim() || url
+  const marker = binaryMarker(contentType, raw, data.length)
+  if (marker) return { resolvedUrl, text: marker, binary: true }
   const text = contentType.toLowerCase().includes('html') ? htmlToText(raw) : raw
-  return { resolvedUrl: resolvedUrl.trim() || url, text: text.slice(0, MAX_CHARS) }
+  return { resolvedUrl, text: text.slice(0, MAX_CHARS), binary: false }
 }
 
 /** Fetch a validated `url` with `curl` inside `sandbox`; throws when curl fails. */
@@ -207,7 +225,7 @@ export function makeWebFetch({ model, transport = 'curl' }: MakeWebFetchOptions)
   if (transport !== 'curl' && transport !== 'direct') {
     throw new Error(`web_fetch transport must be 'curl' or 'direct', got ${JSON.stringify(transport)}.`)
   }
-  const cache = new Map<string, { expires: number; resolvedUrl: string; text: string }>()
+  const cache = new Map<string, Fetched & { expires: number }>()
 
   return tool({
     name: 'web_fetch',
@@ -216,7 +234,8 @@ export function makeWebFetch({ model, transport = 'curl' }: MakeWebFetchOptions)
       'response to text, and asks a small fast model to answer the prompt using only that content, ' +
       'returning the answer rather than the raw page so large pages do not flood the conversation. ' +
       'Fetched content is cached for 15 minutes, so repeated fetches of the same URL are fast while ' +
-      'each prompt is answered fresh.',
+      'each prompt is answered fresh. A binary or undecodable response (an image, a PDF) comes back as a ' +
+      'short marker such as `[binary image/png, 48,213 bytes; not shown]`.',
     inputSchema: z.object({
       url: z.string().describe('The http(s) URL to fetch.'),
       prompt: z
@@ -229,21 +248,21 @@ export function makeWebFetch({ model, transport = 'curl' }: MakeWebFetchOptions)
     }),
     callback: async (input, context) => {
       if (!context) throw new Error('Tool context is required for web_fetch.')
-      let resolvedUrl: string
-      let text: string
+      let fetched: Fetched
       const cached = cache.get(input.url)
       if (cached && cached.expires > Date.now()) {
-        ;({ resolvedUrl, text } = cached)
+        fetched = cached
       } else {
         try {
-          ;({ resolvedUrl, text } = await fetchText(context.agent.sandbox, input.url, transport))
+          fetched = await fetchText(context.agent.sandbox, input.url, transport)
         } catch (err) {
           return `Failed to fetch ${input.url}: ${err instanceof Error ? err.message : String(err)}`
         }
-        cache.set(input.url, { expires: Date.now() + CACHE_TTL_MS, resolvedUrl, text })
+        cache.set(input.url, { ...fetched, expires: Date.now() + CACHE_TTL_MS })
       }
+      const { resolvedUrl, text, binary } = fetched
 
-      if (!input.prompt?.trim()) {
+      if (binary || !input.prompt?.trim()) {
         return text
       }
 

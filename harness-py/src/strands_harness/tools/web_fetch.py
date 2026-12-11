@@ -37,6 +37,8 @@ _TIMEOUT = 30
 _MAX_BYTES = 5 * 1024 * 1024
 _MAX_CHARS = 50_000
 _CACHE_TTL_SECONDS = 15 * 60
+# Share of body bytes that decode to U+FFFD above which the body is not shown; random bytes measure ~0.41.
+_UNDECODABLE_RATIO = 0.3
 # The characters RFC 3986 allows anywhere in a URL; anything else (whitespace, quotes, control
 # characters, non-ASCII) is rejected before the URL reaches a shell or a socket.
 _URL_CHARS = re.compile(r"[A-Za-z0-9\-._~:/?#\[\]@!$&'()*+,;=%]+")
@@ -144,13 +146,25 @@ def _decode(data: bytes, content_type: str) -> str:
         return data.decode("utf-8", errors="replace")
 
 
-def _to_text(data: bytes, content_type: str, resolved_url: str, url: str) -> tuple[str, str]:
+def _binary_marker(content_type: str, text: str, size: int) -> str | None:
+    """Return a placeholder when the body contains NUL or largely fails to decode, else ``None``."""
+    if "\x00" not in text and text.count("\ufffd") <= size * _UNDECODABLE_RATIO:
+        return None
+    media_type = content_type.split(";")[0].strip().lower()
+    kind = "undecodable" if media_type.startswith("text/") else "binary"
+    return f"[{kind} {media_type or 'content'}, {size:,} bytes; not shown]"
+
+
+def _to_text(data: bytes, content_type: str, resolved_url: str, url: str) -> tuple[str, str, bool]:
     raw = _decode(data, content_type)
+    resolved_url = resolved_url.strip() or url
+    if marker := _binary_marker(content_type, raw, len(data)):
+        return resolved_url, marker, True
     text = _html_to_text(raw) if "html" in content_type.lower() else raw
-    return resolved_url.strip() or url, text[:_MAX_CHARS]
+    return resolved_url, text[:_MAX_CHARS], False
 
 
-async def _fetch_curl(sandbox: Sandbox, url: str) -> tuple[str, str]:
+async def _fetch_curl(sandbox: Sandbox, url: str) -> tuple[str, str, bool]:
     """Fetch a validated ``url`` with ``curl`` inside ``sandbox``; raises ``RuntimeError`` when curl fails."""
     command = _powershell_curl_command(url) if await _shell_of(sandbox) == "powershell" else _curl_command(url)
     result = await sandbox.execute(command, timeout=_TIMEOUT + 5)
@@ -172,7 +186,7 @@ class _HttpOnlyRedirects(HTTPRedirectHandler):
         return super().redirect_request(req, fp, code, msg, headers, newurl)
 
 
-def _fetch_direct_sync(url: str) -> tuple[str, str]:
+def _fetch_direct_sync(url: str) -> tuple[str, str, bool]:
     deadline = time.monotonic() + _TIMEOUT
     opener = build_opener(_HttpOnlyRedirects)
     with opener.open(Request(url, headers={"User-Agent": _USER_AGENT}), timeout=_TIMEOUT) as response:
@@ -192,13 +206,16 @@ def _fetch_direct_sync(url: str) -> tuple[str, str]:
     return _to_text(b"".join(chunks), content_type, resolved_url, url)
 
 
-async def _fetch_direct(url: str) -> tuple[str, str]:
+async def _fetch_direct(url: str) -> tuple[str, str, bool]:
     """Fetch a validated ``url`` from the harness process with the standard library (bypasses the sandbox)."""
     return await asyncio.to_thread(_fetch_direct_sync, url)
 
 
-async def _fetch_text(sandbox: Sandbox, url: str, transport: WebFetchTransport) -> tuple[str, str]:
-    """Fetch ``url`` over ``transport`` and reduce it to text. Returns ``(resolved_url, text)``; raises on failure."""
+async def _fetch_text(sandbox: Sandbox, url: str, transport: WebFetchTransport) -> tuple[str, str, bool]:
+    """Fetch ``url`` over ``transport`` and reduce it to text; raises on failure.
+
+    Returns ``(resolved_url, text, binary)``: for a binary or undecodable body ``text`` is a short marker.
+    """
     url = _validate_url(url)
     if transport == "curl":
         return await _fetch_curl(sandbox, url)
@@ -213,7 +230,7 @@ def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> An
     """
     if transport not in ("curl", "direct"):
         raise ValueError(f"web_fetch transport must be 'curl' or 'direct', got {transport!r}.")
-    cache: dict[str, tuple[float, str, str]] = {}
+    cache: dict[str, tuple[float, str, str, bool]] = {}
 
     @tool(name="web_fetch", context="tool_context")
     async def web_fetch(url: str, tool_context: ToolContext, prompt: str = "") -> str:
@@ -222,7 +239,9 @@ def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> An
         Performs an HTTP GET, reduces the response to text, and asks a small fast model to answer
         the prompt using only that content, returning the answer rather than the raw page so large
         pages do not flood the conversation. Fetched content is cached for 15 minutes, so repeated
-        fetches of the same URL are fast while each prompt is answered fresh.
+        fetches of the same URL are fast while each prompt is answered fresh. A binary or undecodable
+        response (an image, a PDF) comes back as a short marker such as
+        ``[binary image/png, 48,213 bytes; not shown]``.
 
         Args:
             url: The http(s) URL to fetch.
@@ -232,15 +251,15 @@ def make_web_fetch(*, model: Model, transport: WebFetchTransport = "curl") -> An
         """
         cached = cache.get(url)
         if cached and cached[0] > time.monotonic():
-            resolved_url, text = cached[1], cached[2]
+            _, resolved_url, text, binary = cached
         else:
             try:
-                resolved_url, text = await _fetch_text(tool_context.agent.sandbox, url, transport)
+                resolved_url, text, binary = await _fetch_text(tool_context.agent.sandbox, url, transport)
             except Exception as exc:
                 return f"Failed to fetch {url}: {exc}"
-            cache[url] = (time.monotonic() + _CACHE_TTL_SECONDS, resolved_url, text)
+            cache[url] = (time.monotonic() + _CACHE_TTL_SECONDS, resolved_url, text, binary)
 
-        if not prompt.strip():
+        if binary or not prompt.strip():
             return text
 
         summarizer = Agent(model=model, system_prompt=_SUMMARIZER_PROMPT, callback_handler=None)
