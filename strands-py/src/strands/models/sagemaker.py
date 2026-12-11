@@ -1,6 +1,8 @@
 """Amazon SageMaker model provider."""
 
 import asyncio
+import codecs
+import dataclasses
 import json
 import logging
 import os
@@ -46,6 +48,20 @@ class UsageMetadata:
     completion_tokens: int
     prompt_tokens: int
     prompt_tokens_details: int | None = 0
+
+    @classmethod
+    def from_usage(cls, usage: dict[str, Any]) -> "UsageMetadata":
+        """Build usage metadata from an OpenAI-compatible usage object.
+
+        Args:
+            usage: The usage object as the endpoint sent it.
+
+        Returns:
+            Usage metadata carrying the fields this class declares.
+        """
+        # The wire schema is the endpoint's, not ours, so keys we do not declare are dropped.
+        names = {field.name for field in dataclasses.fields(cls)}
+        return cls(**{key: value for key, value in usage.items() if key in names})
 
 
 @dataclass
@@ -150,10 +166,15 @@ def _parse_event_stream(body: Iterable[Any]) -> Iterator[dict[str, Any]]:
 
     Yields:
         One decoded JSON object per event.
+
+    Raises:
+        UnicodeDecodeError: If the stream is not valid UTF-8. A character cut off at the end of the
+            stream is reported once the stream ends, after the events before it are yielded.
     """
     buffer = ""
+    decoder = codecs.getincrementaldecoder("utf-8")()
     for part in body:
-        buffer += part["PayloadPart"]["Bytes"].decode("utf-8")
+        buffer += decoder.decode(part["PayloadPart"]["Bytes"])
         logger.debug("buffer=<%s> | accumulated payload part", buffer)
         while "\n" in buffer:
             line, rest = buffer.split("\n", 1)
@@ -183,6 +204,8 @@ def _parse_event_stream(body: Iterable[Any]) -> Iterator[dict[str, Any]]:
             continue
         buffer = ""
         yield parsed
+    # Raises UnicodeDecodeError if the stream ended mid-character.
+    decoder.decode(b"", final=True)
     if _strip_sse_framing(buffer) is not None:
         logger.warning("buffer=<%s> | stream ended with an undecoded partial event", buffer)
 
@@ -486,7 +509,7 @@ class SageMakerAIModel(OpenAIModel):
                     choices = content.get("choices")
                     if not choices:
                         if usage := content.get("usage"):
-                            yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata(**usage)})
+                            yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata.from_usage(usage)})
                         continue
                     if finish_reason:
                         continue
@@ -532,7 +555,7 @@ class SageMakerAIModel(OpenAIModel):
 
                     usage = content.get("usage") or choice.get("usage")
                     if usage:
-                        yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata(**usage)})
+                        yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata.from_usage(usage)})
 
                     if choice["finish_reason"] is not None:
                         finish_reason = choice["finish_reason"]
@@ -620,13 +643,15 @@ class SageMakerAIModel(OpenAIModel):
                             {"chunk_type": "content_delta", "data_type": "tool", "data": ToolCall(**tool_call)}
                         )
                         yield self.format_chunk({"chunk_type": "content_stop", "data_type": "tool"})
-                    message_stop_reason = "tool_calls"
+                    # Keep "length" and "content_filter" so a cut-off tool call doesn't run
+                    if message_stop_reason in (None, "stop"):
+                        message_stop_reason = "tool_calls"
 
                 # Message close
                 yield self.format_chunk({"chunk_type": "message_stop", "data": message_stop_reason})
                 # Handle usage metadata
                 if usage := final_response_json.get("usage"):
-                    yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata(**usage)})
+                    yield self.format_chunk({"chunk_type": "metadata", "data": UsageMetadata.from_usage(usage)})
         except (
             self.client.exceptions.InternalFailure,
             self.client.exceptions.ServiceUnavailable,

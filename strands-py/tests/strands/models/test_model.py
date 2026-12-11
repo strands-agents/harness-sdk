@@ -985,6 +985,86 @@ async def test_summarize_base_returns_an_empty_summary_for_an_unfinished_reply(s
     assert f"stop_reason=<{stop_reason}> | summary reply did not finish" in caplog.text
 
 
+class ToolCallingModel(RecordingModel):
+    """Answers with a tool call for the first ``tool_calling_attempts`` streams and with text after that."""
+
+    def __init__(self, tool_calling_attempts=1):
+        super().__init__()
+        self.tool_calling_attempts = tool_calling_attempts
+        self.attempt = 0
+
+    async def stream(self, messages, tool_specs=None, system_prompt=None, **kwargs):
+        self.calls.append({"messages": messages, "tool_specs": tool_specs, "system_prompt": system_prompt, **kwargs})
+        self.attempt += 1
+        yield {"messageStart": {"role": "assistant"}}
+        if self.attempt <= self.tool_calling_attempts:
+            yield {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "t1", "name": "lookup"}}}}
+            yield {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"q": "x"}'}}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "tool_use"}}
+            yield {"metadata": {"usage": {"inputTokens": 10, "outputTokens": 1, "totalTokens": 11}}}
+        else:
+            yield {"contentBlockStart": {"start": {}}}
+            yield {"contentBlockDelta": {"delta": {"text": "the summary"}}}
+            yield {"contentBlockStop": {}}
+            yield {"messageStop": {"stopReason": "end_turn"}}
+            yield {"metadata": {"usage": {"inputTokens": 12, "outputTokens": 4, "totalTokens": 16}}}
+
+
+@pytest.mark.asyncio
+async def test_summarize_base_asks_again_without_the_tool_specs_when_the_reply_calls_a_tool(tool_specs):
+    """A summarizer that answers with a tool call still gives the summary, and the tool is never run."""
+    model = ToolCallingModel()
+
+    result = await model.summarize(HISTORY, tool_specs=tool_specs)
+
+    assert result == SummarizeResult(
+        content=[{"summary": {"provider": None, "text": "the summary"}}],
+        usage={"inputTokens": 22, "outputTokens": 5, "totalTokens": 27},
+    )
+    assert len(model.calls) == 2
+    assert model.calls[0]["tool_specs"] == tool_specs
+    assert not model.calls[1]["tool_specs"]
+
+
+@pytest.mark.asyncio
+async def test_summarize_base_keeps_the_first_reply_when_the_retry_fails(tool_specs):
+    """A failed retry leaves the summary empty rather than raising."""
+    model = ToolCallingModel()
+
+    original_stream = model.stream
+
+    async def failing_stream(messages, tool_specs=None, system_prompt=None, **kwargs):
+        if model.attempt == 0:
+            async for event in original_stream(messages, tool_specs=tool_specs, system_prompt=system_prompt, **kwargs):
+                yield event
+            return
+        model.calls.append({"messages": messages, "tool_specs": tool_specs, "system_prompt": system_prompt, **kwargs})
+        raise RuntimeError("provider is down")
+        yield  # pragma: no cover
+
+    model.stream = failing_stream
+
+    result = await model.summarize(HISTORY, tool_specs=tool_specs)
+
+    assert result == SummarizeResult(content=[], usage={"inputTokens": 10, "outputTokens": 1, "totalTokens": 11})
+    assert len(model.calls) == 2
+    assert model.calls[0]["tool_specs"] == tool_specs
+    assert not model.calls[1]["tool_specs"]
+
+
+@pytest.mark.asyncio
+async def test_summarize_base_returns_an_empty_summary_when_the_retry_calls_a_tool_too(tool_specs):
+    """A retry that calls a tool again leaves the summary empty, with both calls counted."""
+    model = ToolCallingModel(tool_calling_attempts=2)
+
+    result = await model.summarize(HISTORY, tool_specs=tool_specs)
+
+    assert result == SummarizeResult(content=[], usage={"inputTokens": 20, "outputTokens": 2, "totalTokens": 22})
+    assert len(model.calls) == 2
+    assert not model.calls[1]["tool_specs"]
+
+
 @pytest.mark.asyncio
 async def test_summarize_base_returns_an_empty_summary_when_cancelled_mid_stream():
     cancel_signal = threading.Event()
@@ -1058,3 +1138,20 @@ async def test_summarize_base_propagates_stream_errors():
 def test_heuristic_counts_summary_text():
     summary = _estimate_tokens_with_heuristic([{"role": "assistant", "content": [{"summary": {"text": "x" * 400}}]}])
     assert summary == _estimate_tokens_with_heuristic([{"role": "assistant", "content": [{"text": "x" * 400}]}])
+
+
+@pytest.mark.parametrize("in_tool_result", [False, True], ids=["message", "tool_result"])
+def test_heuristic_counts_search_result_text(in_tool_result):
+    def user_message(blocks):
+        content = (
+            [{"toolResult": {"toolUseId": "t1", "status": "success", "content": blocks}}] if in_tool_result else blocks
+        )
+        return [{"role": "user", "content": content}]
+
+    search_result = {"searchResult": {"source": "s" * 40, "title": "t" * 40, "content": [{"text": "x" * 400}]}}
+
+    tru_tokens = _estimate_tokens_with_heuristic(user_message([search_result]))
+    exp_tokens = _estimate_tokens_with_heuristic(
+        user_message([{"text": "s" * 40}, {"text": "t" * 40}, {"text": "x" * 400}])
+    )
+    assert tru_tokens == exp_tokens

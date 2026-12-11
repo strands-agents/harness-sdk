@@ -20,9 +20,14 @@ We're using [Astro](https://astro.build/) with the [Starlight](https://starlight
 
 ### 2. Route Middleware (`src/route-middleware.ts`)
 
-**What it does:** Filters the sidebar at buildtime so each page only shows items from its section, and applies collapse behavior via `applyCollapse()`. For API pages (Python and TypeScript), it dynamically generates sidebars from the docs collection and computes pagination links.
+**What it does:** Filters the sidebar at buildtime so each page only shows
+items from its section, and applies collapse behavior via `applyCollapse()`.
+For generated API pages (Python and TypeScript), it dynamically generates
+sidebars from the docs collection and computes pagination links. The Rust API
+route is a static landing page for the embedded rustdoc reference and uses the
+normal scoped sidebar.
 
-**Why:** The sidebar is organized around products (Strands harness, SDK, Shell, Evals SDK) plus Examples and Community. Without this middleware, every page would show the entire tree. The middleware scopes it to the current section (matched by the longest `basePath` in `navigation.yml`'s `navbar`), so more specific paths win. Each product's sidebar follows the same shape — Get started → Build guides → Run guides → Components → Reference. First-level bands always render open; depth ≥ 1 subgroups collapse by default (see `applyCollapse()`), and no first-level band sets `collapsed:`. The SDK is the largest scope — the SDK concepts, deploy, observability, and safety pages plus the generated API reference (`/docs/api/`) all resolve to it — while Strands harness, Shell, and Evals SDK each scope to their own product pages under `user-guide/`.
+**Why:** The sidebar is organized around products (Strands harness, SDK, Shell, Box, Stash, Evals SDK, and Decider) plus Examples and Community. Without this middleware, every page would show the entire tree. The middleware scopes it to the current section (matched by the longest `basePath` in `navigation.yml`'s `navbar`), so more specific paths win. Site-owned product sidebars follow Get started → Build guides → Run guides → Components → Reference. Federated products use the bands from their manifests; Stash uses Get started, Capabilities, Guides, Sources, Integrations, and Reference. First-level bands always render open; depth ≥ 1 subgroups collapse by default (see `applyCollapse()`), and no first-level band sets `collapsed:`. The SDK is the largest scope — the SDK concepts, deploy, observability, and safety pages plus the generated API reference (`/docs/api/`) all resolve to it — while Strands harness, Shell, Box, Stash, Evals SDK, and Decider each scope to their own product pages.
 
 **Product scoping, the switcher & hubs:** The scoped sidebar renders as the normal Starlight left rail. On product pages, `Sidebar.astro` leads with a **product switcher** (the current product slug, e.g. `/harness`, opening the full product list) so you can jump products without leaving the rail. The `PageTitle` override (`src/components/overrides/PageTitle.astro`) renders a product's hub page (`currentPath === product.href`) as a lightweight hero (slug eyebrow, H1, tagline, Quickstart CTA) and every other product page with a small slug eyebrow above the H1. The current product is resolved by `currentProduct()` (`src/util/current-product.ts`) using the same longest-`basePath` rule. Products are declared once in `navigation.yml` under `products:` (the single source of truth for the header "Products" dropdown), and per-product `navbar` `basePath` entries drive the scoping. API/Blog/Changelog pages keep their traditional left sidebar.
 
@@ -41,8 +46,37 @@ We're using [Astro](https://astro.build/) with the [Starlight](https://starlight
 ### 3. Generated Sample Guides (`scripts/samples/`, `src/pages/examples/`)
 
 The build imports the samples repository's `samples.json` catalog and guide content into `.build/samples/pages`.
-For curated manifests, the ordered top-level collections are the publication allowlist: uncollected samples remain
-available in the repository but do not generate website routes.
+For curated manifests, the generated catalog is the union of samples in the ordered top-level collections and
+samples mapped by a top-level `families` entry. Uncollected samples that are not part of a family remain available in
+the repository but do not generate website routes. A family with `kind: "workshop"` defines shared workshop
+metadata, ordered lessons, a language-to-sample map, and a source file plus run command for each language lesson.
+Those workshop variants generate routes without joining a collection.
+
+Workshop families can also define an ordered `sections` array. Available sections organize the lesson sidebar and
+describe the outcome, level, duration, and topics for each part. Planned sections appear only in the overview
+roadmap, so maintainers can show where the workshop is heading without publishing empty lesson routes. Lessons use a
+stable `sectionId`; the importer still accepts the older display-only `section` field for manifests produced before
+structured sections were added.
+
+Lesson metadata can provide a scenario, learning concepts, a walkthrough, an exercise, and a stretch challenge. When
+those fields are present, the importer opens with the scenario and a compact concept list, then generates two
+substantive sections: `Build it` combines the walkthrough with the complete source, and `Run and verify` combines the
+run command, exercise, checkpoint, and challenge. Older lesson records keep the compact description, run command,
+source, and checkpoint layout.
+
+The `/examples/` route is a redirect-only entry point with no catalog or sidebar. It sends readers to the first
+workshop overview using the Examples-specific language preference, then the site-wide language preference, and
+finally the default language. Python, TypeScript, and Rust targets are embedded in the page so the redirect works
+without a client-side catalog.
+
+Each language has an overview at `/examples/{language}/{workshop}/` and one generated route per lesson at
+`/examples/{language}/{workshop}/{lesson}/`. Curated guide sidebars keep the ordered workshop curriculum visible and
+group lessons under the available sections declared by the workshop. The overview renders all declared sections as a
+roadmap, including planned sections and their proposed topics. The header language switcher preserves the current
+lesson, and planned sections never enter the sidebar, pagination, sitemap, or language-switch targets. Workshop
+sidebars collapse every section on the overview and expand only the section containing the current lesson. A
+language-specific **More examples** group follows the workshop when that language has standalone collection guides;
+the group is omitted when there are none.
 
 - Set `SAMPLES_SOURCE_DIR` to a checkout of the samples repository.
 - Set `SAMPLES_REQUIRE_SOURCE=1` to fail when the source checkout is missing or has no samples. Without it, the build clears generated guides and renders the local setup message at `/examples/`.
@@ -75,6 +109,13 @@ The importer warns when a guide links to a missing file and fails when a guide r
 const example = "This code will be included"
 // --8<-- [end:section_name]
 ```
+
+Rust `.rs` files use the same `// --8<--` region markers and live beside the
+page that includes them. The site-owned `rust-snippets` Cargo crate discovers
+and compiles them. Its dependency set is intentionally a superset for aggregate
+checking, so each page must still document the direct crates and optional
+features its rendered Rust regions use. TypeScript and Rust snippets are checked
+by `npm run typecheck:snippets`.
 
 ### 5. Relative Link Resolution (`src/util/links.ts`, `src/components/PageLink.astro`)
 
@@ -140,8 +181,8 @@ The collection base is `src/content` (not `src/content/docs`), so all doc slugs 
 ### 7. External Documentation Federation
 
 **What it does:** Imports versioned Markdown from product repositories into the Starlight
-content collection. The current integrations publish Box under `/docs/user-guide/box/` and
-Strands Decider under `/docs/labs/strands-decider/`.
+content collection. The current integrations publish Box and Stash under `/docs/user-guide/`
+and Strands Decider under `/docs/labs/strands-decider/`.
 
 **Why:** Product documentation changes with its implementation. Keeping the source Markdown
 in the product repository lets one commit update behavior and documentation together. The
@@ -197,7 +238,7 @@ source-repository change.
 #### Site registry and source resolution
 
 `external-docs.config.json` owns the GitHub repository, tracked ref, manifest path, route
-prefix, sidebar label, and publication status. Box and Decider both track `main`; every other ref
+prefix, sidebar label, and publication status. Each current product tracks `main`; every other ref
 is rejected by the config schema.
 
 Every `external-docs:generate` invocation creates a fresh shallow checkout for each product,
@@ -208,7 +249,7 @@ A failed fetch fails the build instead of falling back to stale content.
 
 Manual production deploys accept an emergency-only `content_ref_overrides` input. The value is a
 comma-separated list of source IDs and exact revisions, such as
-`samples=<40-character SHA>,strands-box=<40-character SHA>,strands-decider=<40-character SHA>`.
+`samples=<40-character SHA>,strands-box=<40-character SHA>,strands-decider=<40-character SHA>,strands-stash=<40-character SHA>`.
 Overrides apply only to that production run. CI, pull request previews, and production otherwise
 follow `main` for every source. Local builds follow `main` for external documentation products;
 Samples uses the `SAMPLES_SOURCE_DIR` behavior described above.
@@ -241,8 +282,8 @@ Upstream product commits do not trigger site rebuilds, but the next website buil
 Tracked content symlinks expose each product's generated content to Astro. Each
 `externalDocs: <product-id>` entry in `navigation.yml` expands that product's `navigation.json`;
 page lists do not need a second manually maintained copy. Static aliases serve the Box
-quickstart at `/docs/user-guide/box/` and Decider's overview at
-`/docs/labs/strands-decider/`.
+quickstart at `/docs/user-guide/box/`, Stash's overview at `/docs/user-guide/stash/`, and
+Decider's overview at `/docs/labs/strands-decider/`.
 
 The generator:
 
@@ -286,6 +327,7 @@ variable:
 ```bash
 EXTERNAL_DOCS_STRANDS_BOX_SOURCE=/path/to/box \
 EXTERNAL_DOCS_STRANDS_DECIDER_SOURCE=/path/to/decider \
+EXTERNAL_DOCS_STRANDS_STASH_SOURCE=/path/to/stash \
 npm run dev
 ```
 
@@ -302,7 +344,7 @@ for every configured product, as above, to start the development server offline.
 
 ### 9. Docs Layout (`src/styles/custom.css`)
 
-**What it does:** Sets the docs text column to `--sl-content-width: 55rem` and, at 72rem and up on every page with both sidebars, gives the TOC a fixed column of `--sl-sidebar-width` (300px), matching the left sidebar, with the text centred between the two (`.right-sidebar-container` and `.main-pane` rules).
+**What it does:** Sets the docs text column to `--sl-content-width: 55rem` (via `--docs-content-width`, which blog posts also use, because Starlight raises `--sl-content-width` to 67.5rem on splash pages) and, at 72rem and up on every page with both sidebars, gives the TOC a fixed column of `--sl-sidebar-width` (300px), matching the left sidebar, with the text centred between the two (`.right-sidebar-container` and `.main-pane` rules).
 
 **Why:** Starlight gives the TOC a column of the TOC width plus half the spare width and pushes the text against it, so on wide screens the text sits off centre with the spare space on its left. Centring the text balances the page, and gives wide tables and images equal room on both sides.
 
@@ -312,14 +354,15 @@ for every configured product, as above, to start the development server offline.
 
 **What it does:** On large screens, a top-level table that doesn't fit the text column, or a Markdown image wider than it, grows into the spare room on both sides of the text, staying centred on it, up to `--wide-max` (72rem). Anything that fits keeps its normal width and position. Authors mark nothing, so imported product docs get it too. A component can opt in to the full wide width from its own styles with `--wide-grow` and `cqw`, as `FoundationComparison.astro` does, since the comparison wraps heavily at column width.
 
-**Why:** Tables with long cells wrap into tall rows at column width, and large screenshots are shrunk. A page-wide content width would make every paragraph harder to read, so only tables and images grow; prose and code blocks keep the column width.
+**Why:** Tables with long cells wrap into tall rows at column width, and large screenshots are shrunk. A page-wide content width would make every paragraph harder to read, so only tables and images grow; prose and code blocks keep the column width. Blog posts follow the same split with their own rule (see the last bullet below).
 
-**How the width is worked out:** Only pages with the left sidebar get wider elements, and only at 72rem and up. Each side has `(100vw - sidebar - TOC - column) / 2 - panel padding` of room with a TOC (the text is centred between the sidebar and the TOC, see [Docs Layout](#9-docs-layout-srcstylescustomcss)), or `(100vw - sidebar - column) / 2 - panel padding` without one. With a 55rem column there is no room up to about 1536px screens; at 1728px each side gains 100px, and the 136px-per-side cap is reached at about 1850px.
+**How the width is worked out:** On docs pages, only pages with the left sidebar get wider elements, and only at 72rem and up (blog posts follow their own rule, below). Each side has `(100vw - sidebar - TOC - column) / 2 - panel padding` of room with a TOC (the text is centred between the sidebar and the TOC, see [Docs Layout](#9-docs-layout-srcstylescustomcss)), or `(100vw - sidebar - column) / 2 - panel padding` without one. With a 55rem column there is no room up to about 1536px screens; at 1728px each side gains 100px, and the 136px-per-side cap is reached at about 1850px.
 
 - **Tables** get `width: max-content` with `min-width: 100%` and the cap as `max-width`, so a table grows only as far as its unwrapped cells need, and a table too wide even at the cap still scrolls inside itself.
 - **Images** get the cap as `max-width`, so only an image wider than the column grows.
 - **Centring:** `.sl-markdown-content` is an inline-size container (which stops its first child's top margin collapsing through it, so that margin is set to 0), and each element is moved by `translateX(min(0px, 50cqw - 50%))`. That is 0 for an element no wider than the column and half its overhang for a wider one.
 - Only direct children of `.sl-markdown-content` widen. Inside an aside or a `<TabItem>` they stay at the width of their box. The block stops one 1.5rem panel padding short of the TOC, the sidebar or the window edge, which also absorbs the up to ~8px a classic scrollbar adds to `100vw`.
+- **Blog posts** (`BlogPostLayout.astro`) use the docs text column and body text (`--docs-content-width`, 16px, 1.75 line height), and widen top-level tables and images the same way, from 50rem up. With no sidebars, each side has `(100vw - column) / 2 - 1.5rem` of room, so the 72rem cap is reached on any screen about 1200px or wider. Code blocks keep the column width.
 
 ## Configuration (`astro.config.mjs`)
 
@@ -386,16 +429,60 @@ keeps the provenance without the caution.
 
 ### `languages`
 
-Indicates a feature is only available in specific SDK languages.
+Declares an explicit subset of SDK languages documented on a page. Omission
+means the page covers Python, TypeScript, and Rust.
 
 ```yaml
 ---
 title: My Feature
-languages: Python
+languages: [Python, TypeScript]
 ---
 ```
 
-Renders a note aside: "This provider is only supported in {languages}."
+Use this field for a documentation gap, not for an unavailable feature. The
+site preserves the reader's selected language and shows the gap only when that
+language is selected. The unavailable state replaces the page body and table
+of contents so another SDK's examples are never shown under that selection.
+
+### `unsupportedLanguages`
+
+Declares SDKs that do not implement the documented feature.
+
+```yaml
+---
+title: My Feature
+unsupportedLanguages: Rust
+---
+```
+
+An omitted `languages` field still covers every default language except those
+listed in `unsupportedLanguages`. The site preserves the reader's selected
+language and shows the unavailable state only for that language. The other
+SDKs' page body and table of contents remain hidden until the reader selects an
+available language.
+
+The availability note offers a "Switch to Python" button for each documented
+language. It changes the stored preference the same way the header toggle does.
+
+### `languageToggle`
+
+Shows or hides the header language toggle on one page.
+
+```yaml
+---
+title: Labs
+languageToggle: false
+---
+```
+
+Most pages don't need it. `src/util/language-toggle-visibility.ts` already hides
+the toggle on pages that read the same in every SDK language: the blog, the
+changelog (which has its own language filter), the FAQ, the single-example
+product pages, and the imported Box, Decider, and Stash docs. Two kinds of page
+keep it anyway: docs routes written for one SDK (a path segment such as
+`python/`), and blog posts with SDK language tabs. Set the field only when a page
+differs from its section. Hiding drops the visible control only; the language
+preference script still runs.
 
 ### `community`
 
@@ -457,6 +544,7 @@ import { Tabs, TabItem } from '@astrojs/starlight/components';
 <Tabs>
   <TabItem label="Python">Python code here</TabItem>
   <TabItem label="TypeScript">TypeScript code here</TabItem>
+  <TabItem label="Rust">Rust code here</TabItem>
 </Tabs>
 ```
 
@@ -471,6 +559,7 @@ We use [astro-auto-import](https://github.com/delucis/astro-auto-import) to make
 <Tabs>
   <Tab label="Python">pip install strands</Tab>
   <Tab label="TypeScript">npm install @strands-agents/sdk</Tab>
+  <Tab label="Rust">cargo add strands</Tab>
 </Tabs>
 ```
 
@@ -486,20 +575,21 @@ A wrapper around Starlight's `Tabs` that auto-generates a `syncKey` from tab lab
 
 ### `Syntax`
 
-Inline component for language-specific identifiers in prose. Renders the Python or TypeScript variant based on the global language toggle, avoiding the `"python_name (Python) or tsName (TypeScript)"` pattern. Auto-imported.
+Inline component for language-specific identifiers in prose. Renders the selected SDK variant based on the global language toggle, avoiding the `"python_name (Python) or tsName (TypeScript)"` pattern. Auto-imported.
 
 ```mdx
-Pass <Syntax py="context_manager" ts="contextManager" /> to configure...
+Pass <Syntax py="context_manager" ts="contextManager" rs="context_manager" /> to configure...
 ```
 
 Props:
 - `py` (required): Python syntax variant
 - `ts` (required): TypeScript syntax variant
+- `rs` (optional): Rust syntax variant; include it on shared three-language pages
 - `plain` (default: `false`): Renders as plain text instead of `<code>`.
 
 The component reads the same `localStorage` key as the language toggle and swaps live without page reload.
 
-**When to use:** Any time a single identifier, method name, or parameter differs between Python and TypeScript and you're writing shared prose (not inside a `<Tab>` section).
+**When to use:** Any time a single identifier, method name, or parameter differs between SDKs and you're writing shared prose (not inside a `<Tab>` section).
 
 **When NOT to use:** For code blocks (use `<Tabs>`), for conceptual differences between SDKs that aren't simple name swaps, or for content that only applies to one language.
 
@@ -785,6 +875,54 @@ extend: z.object({
 
 This allows the content collection to validate and expose the category for sidebar generation.
 
+## Rust API Reference
+
+The Rust API route (`src/content/docs/api/rust/index.mdx`) is a Starlight landing
+page for rustdoc HTML generated from the workspace crates. The generated pages
+are hosted on the same domain under `/docs/api/rust/reference/`, so guide links
+stay valid before the crates are published.
+
+### Generation Script (`scripts/api-generation-rust.ts`)
+
+Run the generator with:
+
+```bash
+npm run sdk:generate:rs
+```
+
+The script runs:
+
+```bash
+RUSTDOCFLAGS="-D warnings" cargo doc \
+  --workspace \
+  --all-features \
+  --no-deps
+```
+
+It uses the site-local `.build/rustdoc-target/` Cargo target directory and
+copies the resulting rustdoc tree to
+`public/docs/api/rust/reference/`. This includes the `strands`,
+`strands-macros`, and `strands-harness` crate pages plus rustdoc's shared
+search, source, and static assets. The generated public directory is ignored
+by Git and copied into `dist` as regular files, which keeps preview uploads
+independent of symlink handling.
+
+Rustdoc keeps its own navigation and search rather than joining the Starlight
+content collection or dynamic sidebar. Links from MDX use the
+`@api/rust/<rustdoc-path>` shorthand, which resolves to the embedded reference
+and remains base-path aware in previews. The generator and
+`test/rust-api-links.test.ts` validate every shorthand target and anchor
+against the generated rustdoc tree. The general Astro broken-link checker
+skips pages inside the generated reference because `cargo doc --no-deps`
+intentionally leaves dependency links external; the Rust-specific validator
+still checks every site-authored entry point.
+
+The Vite setup plugin generates missing Python and TypeScript references
+independently. When the Rust reference is missing, it generates rustdoc only if
+`cargo` is available; otherwise a normal local build continues with a warning.
+`npm run build:all` and CI generate all three references and fail if any
+generator is unavailable.
+
 
 ## Custom Landing Page
 
@@ -1030,7 +1168,7 @@ SITE_DOMAIN=https://strandsagents.com npm run build
 
 Without `SITE_DOMAIN`, links remain relative (e.g. `/user-guide/quickstart/`). With it set, they become absolute (e.g. `https://strandsagents.com/user-guide/quickstart/`).
 
-`SITE_DOMAIN` also sets Astro's `site`, which canonical URLs and every `og:image` and `twitter:image` use. It defaults to `https://strandsagents.com`, so a preview build sets it to the preview's own origin to make share images resolve there.
+`SITE_DOMAIN` also sets Astro's `site`, the origin for canonical URLs and share images. It defaults to `https://strandsagents.com`. PR previews build under `/pr-cms-<number>/`. After redirects are generated, the `preview-indexing` integration adds `noindex` to preview HTML and points local canonical links to their production paths. External canonical links retain their destination.
 
 ## Blog
 
@@ -1056,10 +1194,13 @@ date: 2026-02-20T00:00:00.000Z
 description: "Short description for cards and meta tags."
 authors: ["strands-team"]     # References author file IDs
 tags: ["Open Source"]
+product: ["harness-sdk"]      # Required. One or more product keys; the first sets the color
 draft: false                  # Excluded from production builds
 coverImage: "/path/to/image"  # Optional
 ---
 ```
+
+`product` drives the product pills and colored slugs on the blog index. Known keys come from `products` in `src/config/navigation.yml` (the slug without its slash, such as `harness-sdk` or `box`). `labs` and `community` are blog-only keys. Any other lowercase kebab-case key gets its own pill in the default color. A misspelled key is therefore not rejected: it shows up as a new pill, so check the pill row when reviewing a post.
 
 The `readingTime` field is injected automatically by the remark plugin (see below).
 
@@ -1084,8 +1225,15 @@ Helper functions used across all blog pages:
 | `resolveAuthors(ids)` | Looks up author collection entries by ID |
 | `tagToSlug(tag)` / `slugToTag(slug)` | Bidirectional tag↔URL conversion |
 | `formatDate(date)` | Human-readable date (e.g., "February 20, 2026") |
+| `postProducts(post)` | Resolves a post's `product` keys to label, slug and accent |
+| `CUSTOMER_STORY_TAG` | Tag that puts a post on the blog index "Built with Strands" shelf |
 
-### Homepage Banner
+### Announcement Banner
+
+The announcement banner renders above the navigation on every page and scrolls away with the page. The homepage and
+product landing pages render it at the top of `<body>`. Every other page gets it from the `PageFrame` override, which
+publishes the banner's visible height as `--announcement-offset`. `--sl-nav-height` includes that offset, so the fixed
+header and everything pinned below it start under the banner.
 
 `AnnouncementBanner.astro` compares the newest published blog post with the newest active entry in
 `src/content/announcements/`. The newer item appears in the banner. A same-day manual announcement wins as an explicit
@@ -1098,13 +1246,15 @@ blog post visible.
 
 **`BlogLayout.astro`** — Base layout for all blog pages. Uses Starlight's `<StarlightPage>` component to get the full page shell (head, styles, theme, header) for free. Passes `hasSidebar={false}` and `template: 'splash'` to suppress sidebar and doc-page chrome. Passes `hero: { actions: [] }` to collapse Starlight's two-panel layout into a single content panel (suppressing the auto-generated `PageTitle`). Extra head tags (canonical URL, OG/Twitter meta, RSS autodiscovery) are injected via the `frontmatter.head` array. A named `<slot name="head" />` is forwarded for page-specific head content (e.g. JSON-LD). The `Hero` component override (`src/components/overrides/Hero.astro`) suppresses the hero on `/blog/` paths so the dummy hero value has no visual effect.
 
-**`BlogPostLayout.astro`** — Wraps `BlogLayout` with article-specific chrome: title, date, reading time, description, author byline, tags, cover image. Passes its `BlogPosting` node to the page JSON-LD graph through `Astro.locals.structuredData` (see `src/util/structured-data.ts`). OG image URL: `/blog/og/{slug}.png`.
+**`BlogPostLayout.astro`** — Wraps `BlogLayout` with article-specific chrome: product labels that link to the blog index filtered by that product, title, date, reading time, description, author byline, and the cover image or, without one, a dot band in the lead product's color. Passes its `BlogPosting` node to the page JSON-LD graph through `Astro.locals.structuredData` (see `src/util/structured-data.ts`). OG image URL: `/blog/og/{slug}.png`.
 
 ### Components (`src/components/blog/`)
 
 | Component | Purpose |
 |-----------|---------|
-| `BlogCard.astro` | Card for listing pages (cover, title, description, meta, tags). Glassmorphism styling matching landing page. |
+| `BlogCard.astro` | Card for listing pages (product slugs, title, description, date and first author). |
+| `BlogFeaturedPanel.astro` | Newest post with its cover in an outlined box, followed by an "Also new" row of cards for up to three other posts from the 30 days before it. |
+| `BlogProductSlugs.astro` | Colored `/product` slugs for a post, resolved from its `product` frontmatter. |
 | `BlogAuthorByline.astro` | Author avatar + name + role, links to `/blog/authors/[id]/` |
 | `BlogTagList.astro` | Tag chips linking to `/blog/tags/[tagSlug]/` |
 | `BlogPostGrid.astro` | Reusable card grid (auto-fill, 320px min, 1200px max). Resolves authors for all posts. |
@@ -1113,7 +1263,7 @@ blog post visible.
 
 | Route | File | Description |
 |-------|------|-------------|
-| `/blog/` | `src/pages/blog/index.astro` | Index with tag filter bar + post grid |
+| `/blog/` | `src/pages/blog/index.astro` | Featured panel, product pills, search, posts grouped by month for the 12 months up to the newest post and by year before that, with "Show more", and a shelf of posts tagged `Customer Story`. The page wraps each card in an element carrying the filter data. Selection, grouping, matching and URL state live in `src/util/blog-index.ts`; the page script only toggles visibility. |
 | `/blog/[slug]` | `src/pages/blog/[slug].astro` | Individual post (via `getStaticPaths`) |
 | `/blog/tags/[tag]/` | `src/pages/blog/tags/[tag].astro` | Posts filtered by tag |
 | `/blog/authors/[author]/` | `src/pages/blog/authors/[author].astro` | Author page with bio + their posts |

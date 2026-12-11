@@ -18,6 +18,8 @@ import {
 describe('model display names', () => {
   it('presents Bedrock model IDs as official model names', () => {
     expect(modelDisplayName('global.anthropic.claude-opus-4-8')).toBe('Claude Opus 4.8')
+    expect(modelDisplayName('global.anthropic.claude-mythos-5-2')).toBe('Claude Mythos 5.2')
+    expect(modelDisplayName('claude-mythos-5-2')).toBe('Claude Mythos 5.2')
     expect(modelDisplayName('bedrock/openai.gpt-5.6-sol')).toBe('GPT-5.6 Sol')
     expect(modelDisplayName('bedrock/google.gemini-3.5-flash')).toBe('Gemini 3.5 Flash')
     expect(modelDisplayName('us.xai.grok-4.6')).toBe('Grok 4.6')
@@ -334,6 +336,12 @@ describe('AgentModelRuntime thinking controls', () => {
     ['google/gemini-3.6-flash', ['minimal', 'low', 'medium', 'high']],
     ['google/gemini-3.1-flash-lite-image', ['minimal', 'high']],
     ['bedrock-mantle/google.gemma-4-31b', ['none', 'high']],
+    // https://github.com/strands-agents/harness-sdk/issues/6557
+    ['openai/gpt-6.2-sol-healthcare', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.2-sol', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6.1-sol-healthcare', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-6-astra-healthcare', ['low', 'medium', 'high', 'xhigh', 'max']],
+    ['openai/gpt-5.6-sol', ['none', 'minimal', 'low', 'medium', 'high', 'xhigh']],
   ])('offers the per-model effort levels the harness accepts for %s', (modelId, expected) => {
     expect(effortOptions(modelId, 'auto').map((option) => option.id)).toEqual(expected)
   })

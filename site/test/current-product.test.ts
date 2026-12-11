@@ -36,6 +36,7 @@ describe('product identity wiring', () => {
       'Harness SDK': 'sdk',
       Shell: 'shell',
       Box: 'box',
+      Stash: null,
       Evals: 'evals',
       Decider: null,
     })
@@ -50,6 +51,7 @@ describe('product identity wiring', () => {
       'Harness SDK': 'harness-sdk',
       Shell: 'shell',
       Box: 'box',
+      Stash: 'stash',
       Evals: 'evals',
       Decider: 'strands-labs/strands-decider',
     })
@@ -60,6 +62,15 @@ describe('product identity wiring', () => {
       expect(p.name, `name for "${p.label}"`).toMatch(/^Strands /)
       expect(p.slug, `slug for "${p.label}"`).toMatch(/^\/[a-z-]+$/)
     }
+  })
+
+  it('places Stash directly after Decider in the Docs dropdown', () => {
+    const labels = products.map((product) => product.label)
+    expect(labels.indexOf('Stash')).toBe(labels.indexOf('Decider') + 1)
+    expect(products.find((product) => product.label === 'Stash')).toMatchObject({
+      accent: 'cyan',
+      navDescription: 'Mount agent context sources as files.',
+    })
   })
 
   it('every product resolves from its docs hub href', async () => {
@@ -84,8 +95,10 @@ describe('product identity wiring', () => {
 })
 
 describe('docs footer links', () => {
-  it('filters the changelog for a product and leaves site-wide links generic', () => {
-    expect(changelogHrefForProduct('/changelog/', 'box')).toBe('/changelog/?sdk=box')
+  it('links to the product changelog page and leaves site-wide links generic', () => {
+    expect(changelogHrefForProduct('/changelog/', 'box')).toBe('/changelog/box/')
+    expect(changelogHrefForProduct('/changelog/', 'sdk')).toBe('/changelog/sdk/')
+    expect(changelogHrefForProduct('/preview/changelog/', 'shell')).toBe('/preview/changelog/shell/')
     expect(changelogHrefForProduct('/changelog/', undefined)).toBe('/changelog/')
   })
 

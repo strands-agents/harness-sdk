@@ -24,6 +24,7 @@ import type { JSONValue } from '../../../types/json.js'
 import { serializeStateSerializable } from '../../../types/serializable.js'
 import { TextBlock, ToolResultBlock } from '../../../types/messages.js'
 import { handoffToUser } from '../../handoff-to-user/index.js'
+import { ensureStrictJsonSchema, findUnsupportedStrictKeywords } from '../../../models/strict-schema.js'
 
 const NODES = [
   { name: 'a', instructions: 'Do A.' },
@@ -451,5 +452,23 @@ describe('graph tool', () => {
       const [block] = parent.messages[2]!.content as ToolResultBlock[]
       expect((block!.content[0] as TextBlock).text.split('\n').sort()).toEqual(['a: a done', 'b: b done'])
     })
+  })
+})
+
+describe('graph strict schema', () => {
+  it('moves the node and edge count bounds into their descriptions', () => {
+    const strict = ensureStrictJsonSchema(graph.toolSpec.inputSchema!)
+    const { nodes, edges } = (strict as { properties: Record<string, Record<string, unknown>> }).properties
+
+    expect(nodes).not.toHaveProperty('minItems')
+    expect(nodes).not.toHaveProperty('maxItems')
+    expect(nodes!['description']).toBe(
+      `Agent specifications, one per node.\n\n{minItems: 2, maxItems: ${DEFAULT_GRAPH_MAX_NODES}}`
+    )
+    expect(edges).not.toHaveProperty('maxItems')
+    expect(edges!['description']).toBe(
+      `Directed edges between node names. Use an empty list for fully parallel nodes.\n\n{maxItems: ${DEFAULT_GRAPH_MAX_EDGES}}`
+    )
+    expect(findUnsupportedStrictKeywords(strict)).toEqual([])
   })
 })

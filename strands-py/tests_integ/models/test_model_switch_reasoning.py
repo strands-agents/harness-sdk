@@ -45,7 +45,7 @@ def anthropic_claude() -> AnthropicModel:
 def gemini() -> GeminiModel:
     return GeminiModel(
         client_args={"api_key": os.getenv("GOOGLE_API_KEY")},
-        model_id="gemini-2.5-flash",
+        model_id="gemini-3.8-flash",
         params={"thinking_config": {"include_thoughts": True}},
     )
 
@@ -53,7 +53,11 @@ def gemini() -> GeminiModel:
 def openai_responses() -> Model:
     from strands.models.openai_responses import OpenAIResponsesModel
 
-    return OpenAIResponsesModel(model_id="gpt-5-mini", client_args={"api_key": os.getenv("OPENAI_API_KEY")})
+    return OpenAIResponsesModel(
+        model_id="gpt-6.1-terra",
+        client_args={"api_key": os.getenv("OPENAI_API_KEY")},
+        params={"reasoning": {"effort": "medium"}},
+    )
 
 
 def _reasoning_sent(model: Model, agent: Agent, prompt: str) -> list[dict]:

@@ -72,6 +72,15 @@ const BEDROCK_GPT_NO_NONE_PREFIXES = [
   'openai.gpt-6.2-sol',
 ] as const
 const BEDROCK_GPT_PREFIXES = ['openai.gpt-5.', 'openai.gpt-daybreak-', 'openai.gpt-6-', 'openai.gpt-6.'] as const
+const BEDROCK_TEXT_ONLY_FAMILIES = ['openai.', 'amazon.ergo-', 'xai.grok-'] as const
+
+// Small regional summarizer per Bedrock model family, keyed by family prefix. These ids are served
+// regionally, so unlike the OpenAI-on-Bedrock case no inference-profile prefix is carried over.
+// Kept byte-identical with `_BEDROCK_WEB_FETCH_FAMILY_MODELS` in the Python `models.py`.
+const BEDROCK_WEB_FETCH_FAMILY_MODELS: Record<string, string> = {
+  'amazon.': 'amazon.nova-lite-v1:0',
+  'mistral.': 'mistral.mistral-small-2402-v1:0',
+}
 
 // Reasoning levels each provider's API accepts. `'off'` is the harness's spelling of a provider's
 // "none" where it has one (OpenAI, Bedrock GPT and Qwen) and omits the reasoning field elsewhere.
@@ -86,17 +95,31 @@ const BEDROCK_GPT_NO_NONE_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as 
 const BEDROCK_GPT_OSS_LEVELS = ['low', 'medium', 'high'] as const
 const BEDROCK_QWEN_LEVELS = ['none', 'minimal', 'low', 'medium', 'high', 'xhigh', 'max'] as const
 const BEDROCK_XAI_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
+const BEDROCK_NOVA_LEVELS = ['low', 'medium', 'high'] as const
+const BEDROCK_ERGO_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const GOOGLE_LEVELS = ['low', 'medium', 'high'] as const
 const GOOGLE_MINIMAL_LEVELS = ['minimal', 'low', 'medium', 'high'] as const
+const GOOGLE_XHIGH_LEVELS = ['low', 'medium', 'high', 'xhigh'] as const
 // Per-model levels: https://ai.google.dev/gemini-api/docs/thinking#controlling-thinking for Gemini;
 // Gemma 4 on Mantle only reasons at `high`.
+// GPT-6 Astra / 6.1 Sol / 6.2 (including healthcare) / 6.3 Astra on OpenAI only accept
+// low/medium/high/xhigh/max; they reject none/minimal.
+const OPENAI_GPT6_LEVELS = ['low', 'medium', 'high', 'xhigh', 'max'] as const
 const MODEL_LEVELS: Record<string, [string, readonly string[]][]> = {
   google: [
+    ['gemini-4-neon', GOOGLE_XHIGH_LEVELS],
+    ['gemini-4-hydrogen', GOOGLE_XHIGH_LEVELS],
     ['gemini-3.1-flash-lite-image', ['minimal', 'high']],
     ['gemini-3.6-flash', GOOGLE_MINIMAL_LEVELS],
     ['gemini-3.5-flash', GOOGLE_MINIMAL_LEVELS],
     ['gemini-3-flash-preview', GOOGLE_MINIMAL_LEVELS],
     ['gemini-robotics-er-2-preview', GOOGLE_MINIMAL_LEVELS],
+  ],
+  openai: [
+    ['gpt-6-astra', OPENAI_GPT6_LEVELS],
+    ['gpt-6.1-sol', OPENAI_GPT6_LEVELS],
+    ['gpt-6.2-', OPENAI_GPT6_LEVELS],
+    ['gpt-6.3-astra', OPENAI_GPT6_LEVELS],
   ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }
@@ -172,6 +195,9 @@ function bedrockLevels(modelId: string): readonly string[] {
   if (family.startsWith('anthropic.')) {
     return claudeThinkingMode(family) !== null ? ANTHROPIC_LEVELS : NO_THINKING_LEVELS
   }
+  if (family.startsWith('amazon.nova-2')) {
+    return BEDROCK_NOVA_LEVELS
+  }
   if (family.startsWith('openai.gpt-5.4') || family.startsWith('openai.gpt-5.5')) {
     return BEDROCK_GPT_NO_MAX_LEVELS
   }
@@ -189,6 +215,9 @@ function bedrockLevels(modelId: string): readonly string[] {
   }
   if (family.startsWith('xai.')) {
     return BEDROCK_XAI_LEVELS
+  }
+  if (family.startsWith('amazon.ergo-')) {
+    return BEDROCK_ERGO_LEVELS
   }
   return NO_THINKING_LEVELS
 }
@@ -208,6 +237,9 @@ function bedrockThinking(modelId: string, effort: string | null): JSONValue | un
   if (family.startsWith('anthropic.')) {
     return claudeThinkingBlock(family, effort, claudeOutputTokens(modelId)) as JSONValue
   }
+  if (family.startsWith('amazon.nova-2')) {
+    return { reasoningConfig: { type: 'enabled', maxReasoningEffort: effort } }
+  }
   if (isBedrockGpt(family)) {
     return { reasoning: { effort } }
   }
@@ -219,6 +251,9 @@ function bedrockThinking(modelId: string, effort: string | null): JSONValue | un
   }
   if (family.startsWith('xai.')) {
     return { reasoning_effort: effort }
+  }
+  if (family.startsWith('amazon.ergo-')) {
+    return { reasoning: { effort } }
   }
   return undefined
 }
@@ -550,7 +585,7 @@ export async function resolveModel(
 /**
  * Whether `model` accepts image and document blocks in a tool result.
  *
- * OpenAI-family models on Bedrock Converse reject both outright ("This model doesn't support the
+ * OpenAI and Grok models on Bedrock Converse reject media tool results ("This model doesn't support the
  * image field for user messages"), which fails the whole turn rather than degrading, so `read`
  * describes those files in text instead.
  *
@@ -577,7 +612,8 @@ export async function supportsMedia(model: Model | ModelRouter | string | undefi
   }
   const [providerName, name] = splitProvider(model ?? DEFAULT_MODEL)
   if (providerName === 'bedrock') {
-    return !bedrockFamily(name).startsWith('openai.')
+    const family = bedrockFamily(name)
+    return !BEDROCK_TEXT_ONLY_FAMILIES.some((prefix) => family.startsWith(prefix))
   }
   return true
 }
@@ -680,9 +716,10 @@ function hasWebSearch(providerName: string, name: string): boolean {
  * `"provider/name"` string) wins. With none set, pick the small fast model for the main agent's
  * provider so the summarizer shares its credentials; when the main model is a `Model` instance
  * (provider unknown), reuse it as the summarizer. On Bedrock the summarizer follows the main
- * model's family (Anthropic-on-Bedrock gets Haiku, OpenAI-on-Bedrock gets the OpenAI small model);
- * a Bedrock family we can't identify reuses the main model and logs a warning rather than
- * guessing. Thinking is never applied: summarizing a page is a fast task.
+ * model's family (Anthropic-on-Bedrock gets Haiku, OpenAI-on-Bedrock gets the OpenAI small model,
+ * Amazon/Mistral get their small regional models); a Bedrock family we can't identify reuses the
+ * main model and logs a warning rather than guessing. Thinking is never applied: summarizing a
+ * page is a fast task.
  *
  * `caching` is deliberately not forwarded: the single message carries the per-call prompt before the
  * page body, so every fetch would write a cache entry no later call can read.
@@ -761,9 +798,11 @@ function concreteModel(model: Model | ModelRouter): Model {
  * Bedrock hosts models from several providers, so the summarizer follows the main model's family.
  * An Anthropic-on-Bedrock model (an `anthropic.` prefix, after any cross-region prefix like `us.`)
  * gets Anthropic Haiku; an OpenAI-on-Bedrock model (an `openai.` prefix) gets the OpenAI small model
- * hosted on Bedrock (`openai.` + the OpenAI-provider summarizer). Either way the summarizer shares
- * the main model's provider. Any other family returns `undefined` so the caller can reuse the main
- * model rather than guess.
+ * hosted on Bedrock (`openai.` + the OpenAI-provider summarizer), carrying the main model's
+ * cross-region prefix because those ids are only served through an inference profile. Amazon and
+ * Mistral families get their small regional models. Either way the summarizer shares the main
+ * model's provider. Any other family returns `undefined` so the caller can reuse the main model
+ * rather than guess.
  */
 function bedrockWebFetchModel(name: string): string | undefined {
   const family = bedrockFamily(name)
@@ -774,5 +813,5 @@ function bedrockWebFetchModel(name: string): string | undefined {
     const prefix = name.slice(0, name.length - family.length)
     return `${prefix}openai.${WEB_FETCH_MODELS.openai}`
   }
-  return undefined
+  return Object.entries(BEDROCK_WEB_FETCH_FAMILY_MODELS).find(([familyPrefix]) => family.startsWith(familyPrefix))?.[1]
 }

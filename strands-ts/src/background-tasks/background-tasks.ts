@@ -3,6 +3,7 @@ import { z } from 'zod'
 import { continuations } from '../agent/continuation.js'
 import { AgentAsTool } from '../agent/agent-as-tool.js'
 import type { InvocationContext } from '../agent/invocation-context.js'
+import { ToolValidationError } from '../errors.js'
 import { AfterInvocationEvent, BeforeModelCallEvent, InitializedEvent } from '../hooks/events.js'
 import { HookOrder } from '../hooks/types.js'
 import { InterruptError } from '../interrupt.js'
@@ -116,6 +117,9 @@ export class BackgroundTasks implements Plugin {
   }
 
   initAgent(agent: LocalAgent): void {
+    if (agent.toolRegistry.get(this._manageTool.name)) {
+      throw new ToolValidationError(`manageToolName=<${this._manageTool.name}> | tool already registered`)
+    }
     this._agent = agent as Agent
     for (const tool of agent.toolRegistry.list()) {
       const policy = this._policyFor(tool)
@@ -483,6 +487,10 @@ function resolvePolicy(config: BackgroundTasksConfig): ReadonlyMap<string, 'neve
   const policy = new Map<string, 'never' | 'agentic' | 'always'>()
 
   for (const [mode, selectors] of assignments) {
+    // A bare string from untyped callers is iterable too; looping over it would assign each character as a tool name.
+    if (typeof selectors === 'string') {
+      throw new TypeError(`'${mode}' must be an array of tools or tool names, got the string '${selectors}'`)
+    }
     for (const selector of selectors) {
       const name = typeof selector === 'string' ? selector : selector.name
       const existing = policy.get(name)
