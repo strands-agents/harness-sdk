@@ -13,7 +13,6 @@ from strands.agent.invocation_context import (
     _create_auxiliary_invocation_context,
     _create_invocation_context,
 )
-from strands.hooks import AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent
 from strands.decisions import (
     DecisionInput,
     DecisionMetadata,
@@ -23,6 +22,7 @@ from strands.decisions import (
     Question,
     Uncertain,
 )
+from strands.hooks import AfterAuxiliaryModelCallEvent, BeforeAuxiliaryModelCallEvent
 from strands.models.model import Model
 from strands.tools.structured_output.structured_output_utils import convert_pydantic_to_tool_spec
 from strands.types.content import Messages
