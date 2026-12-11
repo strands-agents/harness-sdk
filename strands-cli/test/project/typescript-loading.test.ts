@@ -139,6 +139,33 @@ console.log(JSON.stringify({ session: invocation.options.session instanceof Sess
     })
   })
 
+  it('replaces the authored sandbox with --sandbox', async () => {
+    await writeFile(
+      join(root, 'agent.ts'),
+      `import { createHarness } from '@strands-agents/harness'
+import { DockerSandbox } from '@strands-agents/sdk/sandbox/docker'
+export const agent = createHarness({ ...${JSON.stringify(defaults)}, sandbox: new DockerSandbox({ container: 'authored' }) })
+`
+    )
+    const invocationUrl = new URL('../../src/cli/invocation.ts', import.meta.url).href
+    const argumentsUrl = new URL('../../src/cli/arguments.ts', import.meta.url).href
+    const storeUrl = new URL('../../src/config/store.ts', import.meta.url).href
+    const script = `
+const { invocationAgentForRun } = await import(${JSON.stringify(invocationUrl)})
+const { parseArgs } = await import(${JSON.stringify(argumentsUrl)})
+const { CliConfigStore } = await import(${JSON.stringify(storeUrl)})
+const args = parseArgs(['--agent', ${JSON.stringify(join(root, 'agent.ts'))}, '--sandbox', 'ssh://me@dev-box/srv/app'])
+const { sandbox } = (await invocationAgentForRun(args, CliConfigStore.memory())).options
+console.log(JSON.stringify({ host: sandbox.host, workingDir: sandbox.workingDir }))
+`
+    const { stdout } = await run(
+      process.execPath,
+      ['--import', import.meta.resolve('tsx/esm'), '--input-type=module', '--eval', script],
+      { cwd: root }
+    )
+    expect(JSON.parse(stdout)).toEqual({ host: 'me@dev-box', workingDir: '/srv/app' })
+  })
+
   it.each([
     'builtinTools={"*":false,"web_fetch":{"model":{"kind":"model","module":"./model.mjs","export":"model"}}}',
     'builtinTools.web_fetch.transport="direct"',

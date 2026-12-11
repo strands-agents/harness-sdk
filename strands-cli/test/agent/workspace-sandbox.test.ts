@@ -5,7 +5,46 @@ import { Agent, SandboxAbortError, SandboxPathNotFoundError } from '@strands-age
 import { makeShell } from '@strands-agents/sdk/vended-tools/shell'
 import { describe, expect, it, vi } from 'vitest'
 
-import { WorkspaceSandbox } from '../../src/agent/sandbox.js'
+import { SshSandbox } from '@strands-agents/sdk/sandbox/ssh'
+
+import { sandboxFromUrl, WorkspaceSandbox } from '../../src/agent/sandbox.js'
+
+describe('sandboxFromUrl', () => {
+  it.each([
+    ['ssh://dev-box', ['22', 'dev-box', "cd '.' && true"]],
+    ['ssh://me@dev-box:2222/srv/app', ['2222', 'me@dev-box', "cd '/srv/app' && true"]],
+    ['ssh://dev-box/', ['22', 'dev-box', "cd '/' && true"]],
+    ['ssh://a%40b@dev-box/~/my%20repo', ['22', 'a@b@dev-box', "cd 'my repo' && true"]],
+    ['ssh://me@dev-box/~', ['22', 'me@dev-box', "cd '.' && true"]],
+    ['ssh://[::1]:2200', ['2200', '::1', "cd '.' && true"]],
+  ])('runs %s commands through ssh', async (url, expected) => {
+    const bin = await mkdtemp(join(tmpdir(), 'strands-fake-ssh-'))
+    await writeFile(join(bin, 'ssh'), '#!/bin/sh\nprintf "%s\\n" "$@"\n', { mode: 0o755 })
+    vi.stubEnv('PATH', `${bin}:${process.env.PATH}`)
+    try {
+      const sandbox = sandboxFromUrl(url)
+      expect(sandbox).toBeInstanceOf(SshSandbox)
+      const args = (await sandbox.execute('true')).stdout.trimEnd().split('\n')
+      expect([args[args.indexOf('-p') + 1], ...args.slice(args.indexOf('--') + 1)]).toEqual(expected)
+    } finally {
+      vi.unstubAllEnvs()
+      await rm(bin, { recursive: true, force: true })
+    }
+  })
+
+  it.each([
+    ['dev-box', 'expects a URL'],
+    ['ssh://dev-box/100%', 'expects a URL'],
+    ['ssh://dev-box/a%00b', 'expects a URL'],
+    ['ssh://dev-box?identity=key', 'expects a URL'],
+    ['docker://abc', 'supports ssh:// URLs'],
+    ['ssh://me:secret@dev-box', 'does not accept SSH passwords'],
+    ['ssh://dev-box:0', 'port must be between 1 and 65535'],
+    ['ssh://dev-box/~other/repo', 'login user only'],
+  ])('rejects %s', (url, message) => {
+    expect(() => sandboxFromUrl(url)).toThrow(message)
+  })
+})
 
 describe('WorkspaceSandbox', () => {
   it('uses native filesystem operations for reads, listings, writes, and removes', async () => {

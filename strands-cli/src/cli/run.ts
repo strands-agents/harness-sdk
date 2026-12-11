@@ -10,7 +10,7 @@ import { initializeAgentDefinition } from '../session/agent-definition.js'
 import { errorMessage } from '../terminal/text.js'
 import { parseArgs, shouldPersistModelChanges, type CliRunMode, type ParsedArgs } from './arguments.js'
 import { runPlainChat, runTurn } from './console.js'
-import { invocationAgentForRun, pythonInvocationOptions, withDiscoveredSkills } from './invocation.js'
+import { invocationAgentForRun, pythonInvocationOptions, sandboxOverride, withDiscoveredSkills } from './invocation.js'
 import { buildTelemetryPing, sendTelemetryPing, telemetryEnabled } from './telemetry.js'
 import type { CliConfigStore } from '../config/store.js'
 import type { StartupScreen } from '../ui/run.js'
@@ -399,10 +399,13 @@ async function runInteractive(
           profile && !launch?.agentProject
             ? {
                 profile,
-                options: await harnessAgentOptionsFromConfig(
-                  profile,
-                  config.snapshot().profileBaseDir ?? initialWorkspace
-                ),
+                options: {
+                  ...(await harnessAgentOptionsFromConfig(
+                    profile,
+                    config.snapshot().profileBaseDir ?? initialWorkspace
+                  )),
+                  ...sandboxOverride(args),
+                },
               }
             : await invocationAgentForRun(launch?.agentProject ? { ...args, agent: launch.agentProject } : args, config)
         signal.throwIfAborted()

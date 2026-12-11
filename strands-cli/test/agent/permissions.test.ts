@@ -345,6 +345,25 @@ describe('CedarPermissions', () => {
     expect(requests).toEqual(['../outside.txt', 'linked.txt'])
   })
 
+  it('asks before workspace reads when files live in a remote sandbox', async () => {
+    const workspace = await temporaryDirectory('strands-permissions-')
+    await writeFile(join(workspace, 'inside.txt'), 'inside')
+    const broker = new ToolPermissionBroker()
+    const permissions = new CedarPermissions({ broker, cwd: workspace, autoAllowWorkspaceReads: false })
+    const requests: string[] = []
+    broker.subscribe((request) => {
+      if (request) {
+        requests.push(request.toolName)
+        broker.respond(request.id, 'deny')
+      }
+    })
+
+    await expect(permissions.beforeToolCall(toolEvent('read', { path: 'inside.txt' }))).resolves.toMatchObject({
+      type: 'deny',
+    })
+    expect(requests).toEqual(['read'])
+  })
+
   it('serializes concurrent permission prompts', async () => {
     const workspace = await temporaryDirectory('strands-permissions-')
     const broker = new ToolPermissionBroker()

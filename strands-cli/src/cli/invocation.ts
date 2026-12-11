@@ -9,6 +9,7 @@ import { AgentSkills } from '@strands-agents/sdk/vended-plugins/skills'
 import { readFile } from 'node:fs/promises'
 import { resolve } from 'node:path'
 
+import { sandboxFromUrl } from '../agent/sandbox.js'
 import type { ResolvedMcpConfig } from '../config/trust.js'
 import { requireBedrockRegion } from '../model/aws-config.js'
 import { importAgentProject, type ImportedAgentProject } from '../project/import.js'
@@ -51,6 +52,7 @@ export async function invocationAgentForRun(
     const configured = {
       ...authored.options,
       ...(await projectOverrides(args, cwd, authored.options)),
+      ...sandboxOverride(args),
       printer: false,
     }
     const { options, turnedOff } = args.dev?.workspace
@@ -70,12 +72,17 @@ export async function invocationAgentForRun(
   requireBedrockRegion(profile.model)
   const options = {
     ...(await harnessAgentOptionsFromConfig(profile, baseDir)),
+    ...sandboxOverride(args),
     printer: false,
   }
   return {
     profile,
     options,
   }
+}
+
+export function sandboxOverride(args: Pick<ParsedArgs, 'sandbox'>): Pick<HarnessAgentOptions, 'sandbox'> {
+  return args.sandbox ? { sandbox: sandboxFromUrl(args.sandbox) } : {}
 }
 
 async function projectOverrides(
@@ -173,6 +180,7 @@ export async function pythonInvocationOptions(
   settings: { skillDiscovery: boolean },
   mcp: ResolvedMcpConfig
 ): Promise<import('../project/python.js').PythonOptions> {
+  if (args.sandbox) throw new Error('--sandbox is not supported for Python agents yet.')
   const [{ readMcpDefinitions }, { resolveSkillPaths }] = await Promise.all([
     import('../agent/mcp.js'),
     import('../agent/skills.js'),
