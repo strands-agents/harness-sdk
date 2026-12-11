@@ -2086,9 +2086,12 @@ class BedrockModel(Model):
             # model that rejects streaming tool use can also require separated tool-result turns.
             # Each fallback fires at most once -- streaming flips to unary and turn separation is
             # idempotent -- so the loop retries at most twice and any further rejection propagates.
+            separated = False
             while True:
                 try:
                     response = send(request)
+                    if separated:
+                        self._tool_result_turn_separation_model_id = model_id
                     break
                 except ClientError as error:
                     error_details = error.response.get("Error", {})
@@ -2118,7 +2121,7 @@ class BedrockModel(Model):
                                 "model_id=<%s> | separating tool result and conversation turns",
                                 model_id,
                             )
-                            self._tool_result_turn_separation_model_id = model_id
+                            separated = True
                             request = {**request, "messages": separated_messages}
                             continue
 

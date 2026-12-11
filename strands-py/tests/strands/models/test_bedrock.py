@@ -1624,7 +1624,7 @@ async def test_stream_propagates_rejection_after_both_fallbacks_are_spent(
     alist,
     tool_result_turn_messages,
 ):
-    """A rejection neither fallback can fix propagates, with both memos recorded.
+    """A rejection neither fallback can fix propagates, and the failed separation is not remembered.
 
     Guards against https://github.com/strands-agents/harness-sdk/issues/5445 and
     https://github.com/strands-agents/harness-sdk/issues/1223: once streaming has
@@ -1660,7 +1660,7 @@ async def test_stream_propagates_rejection_after_both_fallbacks_are_spent(
         await alist(model.stream(tool_result_turn_messages))
 
     assert model._streaming_tool_use_unsupported_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
-    assert model._tool_result_turn_separation_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    assert model._tool_result_turn_separation_model_id is None
     bedrock_client.converse_stream.assert_called_once()
     assert bedrock_client.converse.call_count == 2
 
@@ -1766,20 +1766,13 @@ async def test_stream_does_not_retry_when_tool_result_turns_cannot_be_separated(
 
 @pytest.mark.parametrize("streaming", [True, False])
 @pytest.mark.asyncio
-async def test_stream_remembers_separation_before_the_retry(
+async def test_stream_does_not_remember_separation_when_retry_fails(
     bedrock_client,
     alist,
     streaming,
     tool_result_turn_messages,
-    separated_tool_result_turn_messages,
 ):
-    """Tool-result separation is remembered before the retry, not after it succeeds.
-
-    Guards against the fallback composition in
-    https://github.com/strands-agents/harness-sdk/issues/5445: a retry rejected by
-    a second ValidationException must not skip the memo, so the memo is recorded
-    first and later turns pre-separate at format time.
-    """
+    """Tool-result separation is remembered only after Bedrock accepts the retry."""
     validation_error = ClientError(
         {
             "Error": {
@@ -1802,7 +1795,7 @@ async def test_stream_remembers_separation_before_the_retry(
     with pytest.raises(ClientError):
         await alist(model.stream(tool_result_turn_messages))
 
-    assert model._tool_result_turn_separation_model_id == "us.meta.llama4-maverick-17b-instruct-v1:0"
+    assert model._tool_result_turn_separation_model_id is None
 
     converse_method.reset_mock(side_effect=True)
     converse_method.return_value = (
@@ -1817,7 +1810,7 @@ async def test_stream_remembers_separation_before_the_retry(
     await alist(model.stream(tool_result_turn_messages))
 
     converse_method.assert_called_once()
-    assert converse_method.call_args.kwargs["messages"] == separated_tool_result_turn_messages
+    assert converse_method.call_args.kwargs["messages"] == tool_result_turn_messages
 
 
 def test_separate_tool_result_turns_ignores_conversation_only_user_turns():
