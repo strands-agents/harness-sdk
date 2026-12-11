@@ -7,11 +7,13 @@
 import base64
 import json
 import logging
+import os
 import re
 import threading
 import warnings
 from collections import Counter
 from collections.abc import AsyncGenerator, Mapping
+from importlib.metadata import version
 from typing import TYPE_CHECKING, Any, TypeVar, cast
 from urllib.parse import urlparse
 
@@ -207,6 +209,24 @@ def _is_current_api_version(api_version: str | None) -> bool:
     return api_version is not None and api_version >= _SAMPLING_PARAMS_REMOVED_VERSION
 
 
+def _with_strands_user_agent(client_args: dict[str, Any]) -> dict[str, Any]:
+    """Return the client args with Strands added to the SDK's ``User-Agent``.
+
+    A ``User-Agent`` set in ``default_headers`` or in the ``ANTHROPIC_CUSTOM_HEADERS`` environment variable is kept,
+    since the header set here would replace one from the environment variable.
+    """
+    headers = dict(client_args.get("default_headers") or {})
+    custom_headers = os.environ.get("ANTHROPIC_CUSTOM_HEADERS", "")
+    if any(name.lower() == "user-agent" for name in headers) or re.search(
+        r"^\s*user-agent\s*:", custom_headers, re.IGNORECASE | re.MULTILINE
+    ):
+        return client_args
+    # A default User-Agent header replaces the SDK's own, so this repeats AsyncAnthropic.user_agent on purpose.
+    # A unit test compares the two, so an SDK release that changes the format fails it.
+    headers["User-Agent"] = f"AsyncAnthropic/Python {anthropic.__version__} strands-agents/{version('strands-agents')}"
+    return {**client_args, "default_headers": headers}
+
+
 def _mechanism_tool_choice(
     mechanism: StructuredOutputMechanism | None, tool_choice: ToolChoice | None
 ) -> ToolChoice | None:
@@ -335,6 +355,8 @@ class AnthropicModel(Model):
                 The model does not close it.
             client_args: Arguments for the underlying Anthropic client (e.g., api_key).
                 For a complete list of supported arguments, see https://docs.anthropic.com/en/api/client-sdks.
+                The client's ``User-Agent`` gets a ``strands-agents/<version>`` suffix unless ``default_headers``
+                or ``ANTHROPIC_CUSTOM_HEADERS`` sets one.
             **model_config: Configuration options for the Anthropic model.
 
         Raises:
@@ -355,7 +377,9 @@ class AnthropicModel(Model):
 
         logger.debug("config=<%s> | initializing", self.config)
 
-        self.client: _AsyncClient = client if client is not None else anthropic.AsyncAnthropic(**(client_args or {}))
+        self.client: _AsyncClient = (
+            client if client is not None else anthropic.AsyncAnthropic(**_with_strands_user_agent(client_args or {}))
+        )
         self._stale_thinking: StaleThinking = {}
 
     @override

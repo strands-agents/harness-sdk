@@ -168,6 +168,38 @@ describe('AnthropicModel', () => {
       expect(Anthropic).not.toHaveBeenCalled()
     })
 
+    it('adds Strands to the SDK User-Agent and keeps the other default headers', async () => {
+      const { default: RealAnthropic } = await vi.importActual<typeof import('@anthropic-ai/sdk')>('@anthropic-ai/sdk')
+      const realClient = new RealAnthropic({ apiKey: 'sk-ant-test', dangerouslyAllowBrowser: true })
+      const sdkUserAgent = (realClient as unknown as { getUserAgent(): string }).getUserAgent()
+      const defaultHeaders = { 'anthropic-beta': 'b' }
+
+      new AnthropicModel({ apiKey: 'sk-ant-test', clientConfig: { defaultHeaders } })
+
+      expect(Anthropic).toHaveBeenCalledWith(
+        expect.objectContaining({
+          defaultHeaders: { 'anthropic-beta': 'b', 'User-Agent': `${sdkUserAgent} strands-agents-ts-sdk` },
+        })
+      )
+      expect(defaultHeaders).toStrictEqual({ 'anthropic-beta': 'b' })
+    })
+
+    it('keeps a User-Agent set in clientConfig.defaultHeaders', () => {
+      const defaultHeaders = { 'user-agent': 'mine/1.0' }
+
+      new AnthropicModel({ apiKey: 'sk-ant-test', clientConfig: { defaultHeaders } })
+
+      expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining({ defaultHeaders }))
+    })
+
+    it.runIf(isNode)('keeps a User-Agent set in ANTHROPIC_CUSTOM_HEADERS', () => {
+      vi.stubEnv('ANTHROPIC_CUSTOM_HEADERS', 'X-Other: 1\nuser-agent: mine/1.0')
+
+      new AnthropicModel({ apiKey: 'sk-ant-test' })
+
+      expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining({ defaultHeaders: undefined }))
+    })
+
     it('warns when maxTokens is not explicitly set', () => {
       new AnthropicModel({ apiKey: 'sk-ant-test' })
       expect(warnOnce).toHaveBeenCalledWith(
