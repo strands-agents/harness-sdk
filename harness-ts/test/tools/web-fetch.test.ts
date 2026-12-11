@@ -178,6 +178,12 @@ describe('web_fetch', () => {
   it.each([
     ['png', BINARY_BODY, 'image/png', '[binary image/png, 1,032 bytes; not shown]'],
     ['NUL without a type', new Uint8Array([0, 1, 2]), '', '[binary content, 3 bytes; not shown]'],
+    [
+      'capped size is a lower bound',
+      new Uint8Array(5 * 1024 * 1024),
+      'application/pdf',
+      '[binary application/pdf, at least 5,242,880 bytes; not shown]',
+    ],
     // The ratio is U+FFFD per body byte: 3/10 stays text, 4/10 gets the marker.
     ['ratio 0.3 stays text', bytes('a'.repeat(7), 3), 'text/plain', 'aaaaaaa\ufffd\ufffd\ufffd'],
     [

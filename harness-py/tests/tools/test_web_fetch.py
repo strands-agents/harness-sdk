@@ -325,13 +325,21 @@ _BINARY_BODY = b"\x89PNG\r\n\x1a\n" + bytes(range(256)) * 4  # 1,032 bytes with 
     [
         (_BINARY_BODY, "image/png", "[binary image/png, 1,032 bytes; not shown]"),
         (b"\x00\x01\x02", "", "[binary content, 3 bytes; not shown]"),
+        (b"\x00" * 5 * 1024 * 1024, "application/pdf", "[binary application/pdf, at least 5,242,880 bytes; not shown]"),
         # The ratio is U+FFFD per body byte: 3/10 stays text, 4/10 gets the marker.
         (b"a" * 7 + b"\xff" * 3, "text/plain", "aaaaaaa\ufffd\ufffd\ufffd"),
         (b"a" * 6 + b"\xff" * 4, "text/plain; charset=utf-8", "[undecodable text/plain, 10 bytes; not shown]"),
         # Checked before HTML-to-text, which would strip the noise inside the tag and return "hi".
         (b"<a title='" + b"\xff" * 20 + b"'>hi</a>", "text/html", "[undecodable text/html, 38 bytes; not shown]"),
     ],
-    ids=["png", "nul-without-type", "ratio-0.3-stays-text", "ratio-0.4-is-marked", "html-checked-before-strip"],
+    ids=[
+        "png",
+        "nul-without-type",
+        "capped-size-is-a-lower-bound",
+        "ratio-0.3-stays-text",
+        "ratio-0.4-is-marked",
+        "html-checked-before-strip",
+    ],
 )
 async def test_fetch_text_replaces_a_binary_or_undecodable_body_with_a_marker(body, content_type, expected):
     sandbox = _Sandbox(body=body, content_type=content_type)

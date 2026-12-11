@@ -152,7 +152,9 @@ def _binary_marker(content_type: str, text: str, size: int) -> str | None:
         return None
     media_type = content_type.split(";")[0].strip().lower()
     kind = "undecodable" if media_type.startswith("text/") else "binary"
-    return f"[{kind} {media_type or 'content'}, {size:,} bytes; not shown]"
+    # Every transport caps the body at _MAX_BYTES, so a capped size is only a lower bound.
+    count = f"at least {size:,}" if size >= _MAX_BYTES else f"{size:,}"
+    return f"[{kind} {media_type or 'content'}, {count} bytes; not shown]"
 
 
 def _to_text(data: bytes, content_type: str, resolved_url: str, url: str) -> tuple[str, str, bool]:

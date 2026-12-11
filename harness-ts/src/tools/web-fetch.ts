@@ -137,7 +137,10 @@ function binaryMarker(contentType: string, text: string, size: number): string |
   if (!text.includes('\u0000') && replaced <= size * UNDECODABLE_RATIO) return undefined
   const mediaType = (contentType.split(';')[0] ?? '').trim().toLowerCase()
   const kind = mediaType.startsWith('text/') ? 'undecodable' : 'binary'
-  return `[${kind} ${mediaType || 'content'}, ${size.toLocaleString('en-US')} bytes; not shown]`
+  // Every transport caps the body at MAX_BYTES, so a capped size is only a lower bound.
+  const bytes = size.toLocaleString('en-US')
+  const count = size >= MAX_BYTES ? `at least ${bytes}` : bytes
+  return `[${kind} ${mediaType || 'content'}, ${count} bytes; not shown]`
 }
 
 function toText(data: Uint8Array, contentType: string, resolvedUrl: string, url: string): Fetched {
