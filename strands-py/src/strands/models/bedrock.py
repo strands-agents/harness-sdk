@@ -492,6 +492,9 @@ class BedrockModel(Model):
             model_id: The Bedrock model ID (e.g., "global.anthropic.claude-sonnet-4-6")
             include_tool_result_status: Flag to include status field in tool results.
                 True includes status, False removes status, "auto" determines based on model_id. Defaults to "auto".
+            request_metadata: Key-value metadata to attach to the request for cost tracking and attribution.
+                Appears in model invocation logs when invocation logging is enabled.
+                See https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
             service_tier: Service tier for the request, controlling the trade-off between latency and cost.
                 Valid values: "default" (standard), "priority" (faster, premium), "flex" (cheaper, slower).
                 Please check https://docs.aws.amazon.com/bedrock/latest/userguide/service-tiers-inference.html for
@@ -532,6 +535,7 @@ class BedrockModel(Model):
         max_tokens: int | None
         model_id: str
         include_tool_result_status: Literal["auto"] | bool | None
+        request_metadata: dict[str, str] | None
         service_tier: str | None
         stop_sequences: list[str] | None
         streaming: bool | None
@@ -800,6 +804,7 @@ class BedrockModel(Model):
             "messages": formatted_messages,
             "system": self._apply_system_cache_ttl(system_blocks),
             **({"serviceTier": {"type": self.config["service_tier"]}} if self.config.get("service_tier") else {}),
+            **({"requestMetadata": self.config["request_metadata"]} if self.config.get("request_metadata") else {}),
             **(
                 {
                     "toolConfig": {

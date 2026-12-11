@@ -480,6 +480,15 @@ export interface BedrockModelConfig extends BaseModelConfig {
   guardrailConfig?: BedrockGuardrailConfig
 
   /**
+   * Key-value metadata to attach to the request for cost tracking and attribution.
+   *
+   * Appears in model invocation logs when invocation logging is enabled.
+   *
+   * @see https://docs.aws.amazon.com/bedrock/latest/userguide/cost-mgmt-request-metadata.html
+   */
+  requestMetadata?: Record<string, string>
+
+  /**
    * Whether to use the native Bedrock CountTokens API.
    *
    * When `true`, `countTokens()` calls the Bedrock CountTokens API for
@@ -1469,6 +1478,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
     // Add additional response field paths
     if (this._config.additionalResponseFieldPaths) {
       request.additionalModelResponseFieldPaths = this._config.additionalResponseFieldPaths
+    }
+
+    // Add request metadata
+    if (this._config.requestMetadata && Object.keys(this._config.requestMetadata).length > 0) {
+      request.requestMetadata = this._config.requestMetadata
     }
 
     // Add additional args (spread them into the request for forward compatibility)
