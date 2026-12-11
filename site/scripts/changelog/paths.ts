@@ -1,12 +1,9 @@
-// Where changelog release files are written. The site builds from
-// site/src/content/changelog on main; the sync workflow also publishes the
-// same files to the `data/changelog` branch (see CHANGELOG-SYNC.md).
+// The `data/changelog` branch is the single source of truth for release
+// files (see .github/workflows/CHANGELOG-SYNC.md). Site builds fetch it into
+// .build/changelog-data/ via `npm run changelog:fetch`.
 
 /**
  * Folder that holds `<sdk>/<file>.md` release files, relative to a changelog
- * root: `site/src/content` on main, or the root of a `data/changelog` checkout.
+ * root (the root of a `data/changelog` checkout, or `.build/changelog-data/`).
  */
 export const DATA_SUBDIR = 'changelog'
-
-/** Changelog root on main, relative to the site root. */
-export const CONTENT_ROOT = 'src/content'

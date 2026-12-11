@@ -14,7 +14,7 @@ import { execSync } from 'node:child_process'
 import { fileURLToPath } from 'node:url'
 import { run, findMissing } from './run'
 import { makeClient } from './github-client'
-import { CONTENT_ROOT, DATA_SUBDIR } from './paths'
+import { DATA_SUBDIR } from './paths'
 
 function arg(name: string): string | undefined {
   const i = process.argv.indexOf(`--${name}`)
@@ -48,7 +48,10 @@ async function main() {
   const siteRoot = resolve(here, '../..') // scripts/changelog -> site
   // Release paths are relative to this root: site/src/content on main, or a
   // data/changelog checkout.
-  const dataDir = resolve(siteRoot, arg('data-dir') || process.env.CHANGELOG_DATA_DIR || CONTENT_ROOT)
+  // Default to the fetched data/changelog checkout so a local `changelog:sync`
+  // run doesn't try to write back into main. Workflows override with
+  // CHANGELOG_DATA_DIR pointing at a fresh data/changelog checkout.
+  const dataDir = resolve(siteRoot, arg('data-dir') || process.env.CHANGELOG_DATA_DIR || '.build/changelog-data')
 
   // Without the existing files, --skip-existing would regenerate every
   // release (thousands of API calls), and --check would report them all

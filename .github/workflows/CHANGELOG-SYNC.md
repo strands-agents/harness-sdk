@@ -1,69 +1,70 @@
 # Changelog Sync — operations
 
-`changelog-sync.yml` keeps `site/src/content/changelog/**` current. Every run
-generates the files still missing from main for harness-sdk, evals, box, and shell,
-and opens or updates one rolling data-only PR (branch `changelog/sync` on the
-`strands-agent` bot fork). The harness-sdk release workflows dispatch it directly after
-creating a GitHub release (a `GITHUB_TOKEN`-created release does not emit a
-`release` event), and a cron backstops every 2 hours.
+`changelog-sync.yml` keeps the `data/changelog` branch current with every
+published release across harness-sdk, evals, box, and shell. The site reads
+release files from that branch at build time (via `npm run changelog:fetch`,
+chained into the site's `prebuild`/`predev`), so there is no PR to merge and
+nothing is committed to main.
 
-Evals, Box, and Shell release from separate repositories and cannot dispatch
-this workflow with their `GITHUB_TOKEN`. Their releases are picked up on the
-next sync run. To sync immediately, manually dispatch `Changelog: Sync`
-without a tag; otherwise, wait for the 2-hourly cron or a harness-sdk release.
+Triggers:
+
+- `release: published` — the harness-sdk release workflows dispatch sync
+  directly after creating a GitHub release (a `GITHUB_TOKEN`-created release
+  does not emit a `release` event).
+- `schedule: '17 */2 * * *'` — a 2-hourly backstop. Evals, box, and shell
+  release from separate repositories and cannot dispatch this workflow with
+  their `GITHUB_TOKEN`, so the cron is the only same-day path for them.
+- `workflow_dispatch` — manual dispatch (optional `tag` input re-renders a
+  single tag's file even if it already exists).
 
 ## The `data/changelog` branch
 
-Each run also publishes the same release files to the `data/changelog` branch, as `changelog/<product>/<release>.md`. The `generate-data` job builds them with a read-only token, and the `push-data` job, which installs nothing, pushes them directly with `GITHUB_TOKEN`, so a release reaches the branch within one sync run, with no PR to merge. Nothing builds from the branch yet: the site still reads `site/src/content/changelog/` on main, and the rolling PR above keeps running until the site switches over.
+Each run generates every release still missing from the branch and pushes new
+files to `changelog/<product>/<release>.md`. `generate-data` builds them with a
+read-only token; `push-data`, which installs nothing, pushes directly with
+`GITHUB_TOKEN`. A release reaches the branch within one sync run.
 
-- The "data/** — bot commits only" ruleset allows only `github-actions[bot]` commits on `data/**`; repository admins can bypass it.
-- The branch is seeded with main's release files. The job only adds releases the branch is missing, so if the branch is deleted, re-create it from main's files before the next run, or the job regenerates every release (thousands of API calls).
-- If someone else pushes to the branch while `push-data` runs, its push fails as non-fast-forward. The next run checks out the new tip and pushes whatever is still missing.
-- To read it, fetch one branch: `git fetch --depth=1 https://github.com/strands-agents/harness-sdk data/changelog`. That needs no token and no API calls.
-- Curated `highlights:` edited on the rolling PR land on main only.
+- The "data/** — bot commits only" ruleset allows only `github-actions[bot]`
+  commits on `data/**`; repository admins can bypass it.
+- The branch is seeded with main's release files. The job only adds releases
+  the branch is missing, so if the branch is deleted, re-create it from a prior
+  checkout before the next run or the job regenerates every release (thousands
+  of API calls).
+- If someone else pushes to the branch while `push-data` runs, its push fails
+  as non-fast-forward. The next run checks out the new tip and pushes whatever
+  is still missing.
+- To read it, fetch one branch: `git fetch --depth=1
+  https://github.com/strands-agents/harness-sdk data/changelog`. No token or API
+  calls required.
 
 ## Release process
 
-1. Run the release workflow.
-2. Merge the open `docs(changelog): sync release notes` PR.
-3. Run `Docs: Deploy to GitHub Pages`. It fails while any published release
-   has no changelog file on main, so step 2 cannot be skipped by accident.
+1. Run the release workflow. It dispatches `Changelog: Sync` on release publish.
+2. Run `Docs: Deploy to GitHub Pages`. Its changelog-check step clones
+   `data/changelog` and fails if any published release has no file on it; if
+   that fails, dispatch `Changelog: Sync` and retry the deploy.
 
-## CHANGELOG_BOT_TOKEN (repo secret)
+## `highlights:` edits
 
-A classic PAT on the **`strands-agent`** account (singular -- the dedicated bot
-account, not the `strands-agents` org). Required scopes:
-
-| Scope | Why |
-|---|---|
-| `public_repo` | Read releases/PRs, push branches to the bot's fork, open cross-repo PRs against this repo. |
-| `workflow` | Any fork operation that carries `.github/workflows/*` changes -- both the fork `merge-upstream` sync step and PR-branch pushes -- is rejected with HTTP 422 without it. Upstream workflow files change routinely, so this scope is load-bearing, not optional. |
-
-**When rotating the token, check both boxes.** A token with only
-`public_repo` works until the next time any upstream workflow file changes,
-then every scheduled run fails with:
+The old PR flow let a maintainer add a curated `highlights:` block before a
+file landed on main. Highlights now live on the `data/changelog` branch itself,
+edited by hand on the branch:
 
 ```
-refusing to allow a Personal Access Token to create or update workflow
-`.github/workflows/changelog-sync.yml` without `workflow` scope (HTTP 422)
+git clone --branch data/changelog https://github.com/strands-agents/harness-sdk /tmp/cl
+# edit /tmp/cl/changelog/<product>/<release>.md, add `highlights: |` block
+git -C /tmp/cl commit -am "changelog: add highlights for <tag>" && git -C /tmp/cl push
 ```
 
-## Why a bot fork + PAT (not GITHUB_TOKEN)
-
-PRs authored by `GITHUB_TOKEN` do not trigger `pull_request` workflows, so the
-required CI Gate would never run on sync PRs. The bot is a real user account
-pushing to its own fork (`strands-agent/harness-sdk`) and opening cross-repo
-PRs; it has no write access to this repo.
+The ruleset on `data/**` allows only `github-actions[bot]` commits; repo admins
+bypass it when needed. Later sync runs preserve edits made directly on the
+branch.
 
 ## Recovery
 
-- **Fork drifted / 422 on push**: the `Sync bot fork with upstream` step
-  self-heals on the next run (given the `workflow` scope). Manual fix: the
-  "Sync fork" button on the fork, or
-  `gh api repos/strands-agent/harness-sdk/merge-upstream -f branch=main`.
 - **Missed release**: dispatch `Changelog: Sync`, or wait for the cron
   backstop (every 2 hours at :17).
 - **Re-render a synced release**: dispatch `Changelog: Sync` with its tag.
   Curated `highlights:` are preserved.
-- **Urgent docs fix with a sync PR still pending**: run the docs deploy with
-  `skip_changelog_check` checked.
+- **Deploy failing on the changelog check**: dispatch `Changelog: Sync` (to
+  catch the missing release) and retry the deploy.

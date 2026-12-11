@@ -475,8 +475,12 @@ export const collections = {
     schema: catalogEntrySchema,
   }),
   changelog: defineCollection({
+    // Release files are no longer committed. `npm run changelog:fetch` (chained
+    // into prebuild/predev) materializes the `data/changelog` branch into
+    // .build/changelog-data/changelog/ before the loader runs. See
+    // .github/workflows/CHANGELOG-SYNC.md.
     loader: glob({
-      base: 'src/content/changelog',
+      base: '.build/changelog-data/changelog',
       pattern: '**/*.{md,mdx}',
     }),
     schema: changelogFrontmatterSchema,
