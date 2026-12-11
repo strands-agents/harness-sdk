@@ -613,6 +613,13 @@ def _make_execute_tool_terminal(
             return
 
         span, tool_trace = _start_tool_telemetry(ctx, tracer, cycle_span, cycle_trace)
+        # Record interrupt resolutions now, before the tool is dispatched.
+        # The resolution was decided before this span opened (in the hook
+        # phase of this invocation), and the event must carry a time at or
+        # before the action it governs; recording it when the span ends
+        # would timestamp it after the tool has already run.
+        if ToolExecutor._is_agent(ctx.agent):
+            _trace_interrupt_resolutions(ctx, tracer, span)
         started_at = time.monotonic()
         result_event: ToolResultEvent | None = None
         try:
@@ -673,6 +680,19 @@ def _end_tool_telemetry(
             )
     if cycle_trace is not None:
         cycle_trace.add_child(tool_trace)
+
+
+def _trace_interrupt_resolutions(ctx: ExecuteToolContext, tracer: Tracer, span: Any) -> None:
+    """Record each interrupt this tool call resolved as an event on its span.
+
+    Interrupt ids encode the tool call they belong to (see ToolContext._interrupt_id and
+    BeforeToolCallEvent._interrupt_id), so a prefix match ties a resolution to this call.
+    """
+    tool_use_id = ctx.tool_use["toolUseId"]
+    prefixes = (f"v1:tool_call:{tool_use_id}:", f"v1:before_tool_call:{tool_use_id}:")
+    for interrupt in cast("Agent", ctx.agent)._interrupt_state.interrupts.values():
+        if interrupt.response is not None and interrupt.id.startswith(prefixes):
+            tracer.trace_interrupt_resolution(span, ctx.tool_use, interrupt)
 
 
 def _accepts_var_kwargs(func: Callable[..., Any]) -> bool:
