@@ -187,6 +187,12 @@ which skills load. It can't be combined with `--tune skills`, which rewrites the
 because both name the same path. To choose skills and rewrite them in one run, use a
 [tunable factory](tunables.md#choose-which-skills-load).
 
+To let the optimizer add and remove skills too, write `--tune skills=dynamic`. It declares
+the skills folder as a
+[`DynamicSkillLibrary`](tunables.md#let-the-optimizer-add-and-remove-skills), which the
+[skill curator](search.md#curate-a-skill-library) works on. `--curation-model MODEL_ID`
+sets the curator's model. It can't be combined with `--tune skills` either.
+
 Pass `--no-tune-instructions` to leave the instructions alone. Every choice and range is
 checked against the harness's own schema before the run starts, so a value no trial could
 use is an error, not a wasted rollout. The diff lands on `agent.json` itself; the file is
@@ -205,7 +211,8 @@ folder, so trials never see each other's state.
   [tunable factory](tunables.md#tune-context-strategies).
 - **No subagent prompts.** Subagents are module references, so their prompts aren't in the
   file.
-- **One skills folder.** `--tune skills` works only when `skills` is a single local folder.
+- **One skills folder.** `--tune skills` and `--tune skills=dynamic` work only when
+  `skills` is a single local folder.
 - **The config needs an `instructions` field**, even an empty one, unless you pass
   `--no-tune-instructions`.
 - **Built-in tools act on this machine.** `shell`, `write`, and `edit` run as configured, and
@@ -327,6 +334,9 @@ The `[agent]` table holds the route:
 | Your own task function | `build_task = "tasks.py:build_task"` and `space = "tasks.py:space"` |
 | A config file | `config = "agent.json"`, and `tune = [...]` with one `--tune` value per entry |
 | An exported agent file | `factory = "agent.py"` (or `"agent.ts"`), and `tune = [...]` |
+
+A dynamic skill library is `"skills=dynamic"` in `tune`, and its curator's model is
+`curation_model = "MODEL_ID"`.
 
 Paths in the file (`experiment`, `config`, and file paths in `MODULE:ATTR` values) resolve
 against the file's own folder, so the run works from any directory. Each objective and
