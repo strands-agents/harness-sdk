@@ -33,6 +33,9 @@ pub(crate) const MAX_BYTES: usize = 5 * 1024 * 1024;
 /// The most characters of page text kept.
 pub(crate) const MAX_CHARS: usize = 50_000;
 const CACHE_TTL: Duration = Duration::from_secs(15 * 60);
+/// Tenths of the body bytes that may decode to U+FFFD before the body is not shown (0.3); random
+/// bytes measure about 0.41.
+const UNDECODABLE_TENTHS: usize = 3;
 
 const SUMMARIZER_PROMPT: &str = concat!(
     "You answer a request about a single fetched web page. Use only the provided content; if it ",
@@ -46,7 +49,8 @@ pub(crate) const WEB_FETCH_DESCRIPTION: &str = concat!(
     "response to text, and asks a small fast model to answer the prompt using only that content, ",
     "returning the answer rather than the raw page so large pages do not flood the conversation. ",
     "Fetched content is cached for 15 minutes, so repeated fetches of the same URL are fast while ",
-    "each prompt is answered fresh."
+    "each prompt is answered fresh. A binary or undecodable response (an image, a PDF) comes back as a ",
+    "short marker such as `[binary image/png, 48,213 bytes; not shown]`."
 );
 
 /// How `web_fetch` makes its request (`WebFetchTransport`).
@@ -89,11 +93,12 @@ fn input_schema() -> JsonSchema {
     })
 }
 
-/// A fetched page: the final URL after redirects and the page text.
+/// A fetched page: the final URL after redirects and the page text, a short marker when `binary`.
 #[derive(Debug, Clone)]
 struct Fetched {
     resolved_url: String,
     text: String,
+    binary: bool,
 }
 
 struct Cached {
@@ -118,6 +123,7 @@ struct Patterns {
     blanks: Regex,
     paragraphs: Regex,
     charset: Regex,
+    media_type: Regex,
 }
 
 impl Patterns {
@@ -131,6 +137,8 @@ impl Patterns {
             blanks: Regex::new(r"[ \t]+")?,
             paragraphs: Regex::new(r"\n\s*\n\s*\n+")?,
             charset: Regex::new(r#"(?i)charset=["']?([\w.-]+)"#)?,
+            // RFC 6838 type/subtype; anything else from the server stays out of the marker.
+            media_type: Regex::new(r"^[a-z0-9][a-z0-9!#$&^_.+-]{0,126}/[a-z0-9][a-z0-9!#$&^_.+-]{0,126}$")?,
         })
     }
 
@@ -172,17 +180,53 @@ impl Patterns {
         encoding.decode_with_bom_removal(data).0.into_owned()
     }
 
+    /// The placeholder for a body that contains NUL or largely fails to decode; `None` for text.
+    fn binary_marker(&self, content_type: &str, text: &str, size: usize) -> Option<String> {
+        let replaced = text.chars().filter(|&c| c == char::REPLACEMENT_CHARACTER).count();
+        if !text.contains('\0') && replaced * 10 <= size * UNDECODABLE_TENTHS {
+            return None;
+        }
+        let media_type = content_type.split(';').next().unwrap_or_default().trim().to_lowercase();
+        let media_type = if self.media_type.is_match(&media_type) {
+            media_type.as_str()
+        } else {
+            "content"
+        };
+        let kind = if media_type.starts_with("text/") {
+            "undecodable"
+        } else {
+            "binary"
+        };
+        // Every transport caps the body at MAX_BYTES, so a capped size is only a lower bound.
+        let bytes = grouped(size);
+        let count = if size >= MAX_BYTES {
+            format!("at least {bytes}")
+        } else {
+            bytes
+        };
+        Some(format!("[{kind} {media_type}, {count} bytes; not shown]"))
+    }
+
     fn to_text(&self, data: &[u8], content_type: &str, resolved_url: &str, url: &str) -> Fetched {
         let raw = self.decode(data, content_type);
+        let resolved_url = resolved_url.trim();
+        let resolved_url = if resolved_url.is_empty() { url } else { resolved_url }.to_owned();
+        if let Some(marker) = self.binary_marker(content_type, &raw, data.len()) {
+            return Fetched {
+                resolved_url,
+                text: marker,
+                binary: true,
+            };
+        }
         let text = if content_type.to_lowercase().contains("html") {
             self.html_to_text(&raw)
         } else {
             raw
         };
-        let resolved_url = resolved_url.trim();
         Fetched {
-            resolved_url: if resolved_url.is_empty() { url } else { resolved_url }.to_owned(),
+            resolved_url,
             text: text.chars().take(MAX_CHARS).collect(),
+            binary: false,
         }
     }
 }
@@ -339,7 +383,7 @@ impl Inner {
                 Err(error) => return Ok(format!("Failed to fetch {url}: {error}").into()),
             },
         };
-        if prompt.trim().is_empty() {
+        if page.binary || prompt.trim().is_empty() {
             return Ok(page.text.into());
         }
         let model = self
@@ -359,6 +403,19 @@ impl Inner {
             .await?;
         Ok(result.to_string().into())
     }
+}
+
+/// `n` with en-US digit grouping, as `toLocaleString('en-US')` writes it.
+fn grouped(n: usize) -> String {
+    let digits = n.to_string();
+    let mut grouped = String::with_capacity(digits.len() + digits.len() / 3);
+    for (index, digit) in digits.chars().enumerate() {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
+            grouped.push(',');
+        }
+        grouped.push(digit);
+    }
+    grouped
 }
 
 /// Reads at most [`MAX_BYTES`] of the (decoded) body, then drops the stream rather than buffering
