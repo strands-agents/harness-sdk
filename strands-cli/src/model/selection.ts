@@ -26,6 +26,7 @@ const MODEL_EFFORTS: Record<string, [string, readonly string[]][]> = {
     ['gpt-6-astra', OPENAI_GPT6_EFFORTS],
     ['gpt-6.1-sol', OPENAI_GPT6_EFFORTS],
     ['gpt-6.2-', OPENAI_GPT6_EFFORTS],
+    ['gpt-6.3-astra', OPENAI_GPT6_EFFORTS],
   ],
   'bedrock-mantle': [['google.gemma-4-', ['none', 'high']]],
 }

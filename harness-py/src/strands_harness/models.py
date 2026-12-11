@@ -129,6 +129,7 @@ _MODEL_LEVELS = {
         ("gpt-6-astra", _OPENAI_GPT6_LEVELS),
         ("gpt-6.1-sol", _OPENAI_GPT6_LEVELS),
         ("gpt-6.2-", _OPENAI_GPT6_LEVELS),
+        ("gpt-6.3-astra", _OPENAI_GPT6_LEVELS),
     ),
     "bedrock-mantle": (("google.gemma-4-", ("none", "high")),),
 }
