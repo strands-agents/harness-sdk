@@ -1486,8 +1486,14 @@ async def test_stream_falls_back_to_unary_converse_when_streaming_rejects_tool_u
     bedrock_client.converse.assert_called_once()
     assert bedrock_client.converse.call_args.kwargs == bedrock_client.converse_stream.call_args.kwargs
     assert _mechanism(bedrock_client.converse.call_args.kwargs) == "auto"
-    tru_tool_use_starts = [event for event in tru_events if "contentBlockStart" in event]
-    assert tru_tool_use_starts[0]["contentBlockStart"]["start"]["toolUse"]["name"] == "test_tool"
+    exp_events = [
+        {"messageStart": {"role": "assistant"}},
+        {"contentBlockStart": {"start": {"toolUse": {"toolUseId": "tool123", "name": "test_tool"}}}},
+        {"contentBlockDelta": {"delta": {"toolUse": {"input": '{"input": "value"}'}}}},
+        {"contentBlockStop": {}},
+        {"messageStop": {"stopReason": "tool_use", "additionalModelResponseFields": None}},
+    ]
+    assert tru_events == exp_events
 
 
 @pytest.mark.asyncio
