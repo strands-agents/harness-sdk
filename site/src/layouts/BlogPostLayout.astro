@@ -6,9 +6,10 @@
  * date, reading time, tags, JSON-LD structured data, and OG image.
  */
 import BlogLayout from './BlogLayout.astro'
+import BlogProductSlugs from '../components/blog/BlogProductSlugs.astro'
 import type { HeadEntry } from './BlogLayout.astro'
 import type { BlogPost, Author } from '../util/blog'
-import { formatDate } from '../util/blog'
+import { formatDate, postProducts } from '../util/blog'
 import { pathWithBase } from '../util/links'
 import { organizationRef } from '../util/structured-data'
 import { hasSdkLanguageTabs } from '../util/language-toggle-visibility'
@@ -21,6 +22,7 @@ interface Props {
 
 const { post, authors, readingTime } = Astro.props
 const { title, date, description, tags, coverImage, canonicalUrl } = post.data
+const products = postProducts(post)
 // Posts with Python/TypeScript code tabs keep the language toggle the blog otherwise hides.
 const languageToggle = hasSdkLanguageTabs(post.body ?? '')
 
@@ -77,11 +79,15 @@ const extraHead: HeadEntry[] = [
 
   <div class="blog-wrapper">
     <article class="blog-post">
-      <header class="blog-post-header">
+      <header class="blog-post-header" data-accent={products[0]?.accent}>
         <a href={pathWithBase('/blog/')} class="blog-back-link">
           <svg width="16" height="16" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" aria-hidden="true"><polyline points="15 18 9 12 15 6"></polyline></svg>
           All posts
         </a>
+        {!coverImage && <div class="blog-post-band blog-dots" aria-hidden="true" />}
+        <div class="blog-post-products">
+          <BlogProductSlugs products={products} linked />
+        </div>
         <div class="blog-post-meta">
           <time datetime={date.toISOString()}>{formatDate(date)}</time>
           {readingTime && <span class="reading-time">{readingTime}</span>}
@@ -216,6 +222,26 @@ const extraHead: HeadEntry[] = [
     line-height: 1.2;
     margin: 0.5rem 0 1rem;
     color: var(--sl-color-white);
+  }
+
+  .blog-post-band {
+    height: 5.5rem;
+    margin-bottom: 1.5rem;
+    border-radius: 12px;
+  }
+
+  .blog-post-products {
+    margin-bottom: 0.5rem;
+  }
+
+  .blog-post-products :global(a.blog-product-slug) {
+    color: var(--post-accent);
+    text-decoration: none;
+  }
+
+  .blog-post-products :global(a.blog-product-slug:hover) {
+    text-decoration: underline;
+    text-underline-offset: 4px;
   }
 
   .blog-post-meta {

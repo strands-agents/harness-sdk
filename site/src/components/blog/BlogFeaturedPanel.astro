@@ -26,7 +26,10 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
     {coverImage ? (
       <img src={coverImage} alt="" class="blog-featured-cover" />
     ) : (
-      <div class="blog-featured-cover blog-featured-cover--generated" aria-hidden={showSlugs ? 'true' : undefined}>
+      <div
+        class="blog-featured-cover blog-featured-cover--generated blog-dots"
+        aria-hidden={showSlugs ? 'true' : undefined}
+      >
         <span>{lead?.slug}</span>
       </div>
     )}
@@ -75,23 +78,9 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
   }
 
   .blog-featured-cover--generated {
-    position: relative;
     display: flex;
     align-items: flex-end;
     padding: 1.5rem 1.75rem;
-    overflow: hidden;
-    background: color-mix(in srgb, var(--post-accent, var(--accent-green)) 8%, var(--bg));
-  }
-
-  .blog-featured-cover--generated::before {
-    content: '';
-    position: absolute;
-    inset: 0;
-    background-image: radial-gradient(var(--post-accent, var(--accent-green)) 1.3px, transparent 1.7px);
-    background-size: 11px 11px;
-    -webkit-mask-image: linear-gradient(115deg, transparent 20%, black 100%);
-    mask-image: linear-gradient(115deg, transparent 20%, black 100%);
-    opacity: 0.6;
   }
 
   .blog-featured-cover--generated span {

@@ -29,3 +29,21 @@
   font-weight: 700;
   color: var(--sl-color-white);
 }
+
+/* Tinted surface with a dot pattern in the product accent, fading in from the left. */
+.blog-dots {
+  position: relative;
+  overflow: hidden;
+  background: color-mix(in srgb, var(--post-accent, var(--accent-green)) 8%, var(--bg));
+}
+
+.blog-dots::before {
+  content: '';
+  position: absolute;
+  inset: 0;
+  background-image: radial-gradient(var(--post-accent, var(--accent-green)) 1.3px, transparent 1.7px);
+  background-size: 11px 11px;
+  -webkit-mask-image: linear-gradient(115deg, transparent 20%, black 100%);
+  mask-image: linear-gradient(115deg, transparent 20%, black 100%);
+  opacity: 0.6;
+}
