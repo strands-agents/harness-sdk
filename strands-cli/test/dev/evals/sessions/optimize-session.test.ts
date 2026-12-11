@@ -4,7 +4,7 @@ import { basename, dirname, join } from 'node:path'
 import { describe, expect, it, vi } from 'vitest'
 import { CliConfigStore } from '../../../../src/config/store.js'
 import { createDevWorkspace } from '../../../../src/dev/create.js'
-import type { ExperimentSummary, OptimizePlan } from '../../../../src/dev/evals/model.js'
+import type { ExperimentSummary, OptimizeObjective, OptimizePlan } from '../../../../src/dev/evals/model.js'
 import * as installer from '../../../../src/project/archive.js'
 import { readEvalsOptimizeRecords } from '../../../../src/dev/evals/runs/background-runs.js'
 import { evalsVenvPython } from '../../../../src/dev/evals/runs/environment.js'
@@ -1166,16 +1166,17 @@ describe('optimization session', () => {
 
   describe('a chat message sent beside the diff of a finished run', () => {
     /** A finished run with two edits, instructions and effort, and the diff of the first on screen. */
-    const twoEditsOnScreen = async () => {
+    const twoEditsOnScreen = async (scores = { baseline: 0.5, best: 0.9 }, objective?: OptimizeObjective) => {
       const optimizing = vi.fn(async ({ args }: EvalsProcess) => {
         await writeOptimizerRun(recordOf(args), [
-          ...studyLines(0.9, { baseline: { effort: 'low' }, winner: { effort: 'high' } }),
+          ...studyLines(scores.best, { baseline: { effort: 'low' }, winner: { effort: 'high' } }, scores.baseline),
           optimizerStop(),
           optimizerPicked('win'),
         ])
         return exit
       })
       const { workspace, sessions } = await plannedSessions({ spawnOptimizer: optimizing })
+      if (objective) sessions.optimize.setObjective(objective)
       sessions.optimize.toggleKnob('effort')
       sessions.optimize.start()
       await vi.waitFor(() => expect(sessions.ask.pending()?.question).toBe('Apply this change to instructions?'))
@@ -1197,6 +1198,9 @@ describe('optimization session', () => {
           `${JSON.stringify(BASELINE)}, would become ${JSON.stringify(WINNER)}`
       )
       expect(context).toContain(
+        'The run measured 0.50 for the agent as it is and 0.90 for the new version, on the training cases.'
+      )
+      expect(context).toContain(
         '- edit 1, effort in agent.py: low (the harness default; not in the call) → high: not answered yet'
       )
       expect(context).toContain(
@@ -1204,6 +1208,18 @@ describe('optimization session', () => {
       )
       const ask = devCommand(workspace, 'ask')
       expect(ask.screenContext?.()).toBe(context)
+    })
+
+    it('shouldGiveTheMeansOfTheMetricARunOnlyMinimizedBesideItsDiff', async () => {
+      const { sessions } = await twoEditsOnScreen(
+        { baseline: -1200.25, best: -900.5 },
+        { expression: 'Minimize(tokens)', constraints: '' }
+      )
+
+      expect(optimizeReviewContext(sessions)).toContain(
+        'The run minimized tokens, and measured a mean of 1200.25 for the agent as it is and 900.50 for the new ' +
+          'version, on the training cases.'
+      )
     })
 
     it('shouldSayNothingOfADiffWhenAQuestionOfTheAgentIsInFrontOfIt', async () => {
