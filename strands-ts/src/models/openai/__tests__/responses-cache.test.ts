@@ -216,9 +216,10 @@ describe('Responses durable prompt caching', () => {
     ['gpt-5.6', undefined, true],
     ['gpt-6.1-terra', undefined, true],
     ['openai.gpt-6.1-sol', undefined, true],
+    // Inherited from gpt-6.1-terra; measured on Bedrock.
+    ['openai.gpt-6.1-terra', undefined, true],
     // Listed without cache points, or not listed at all: no id-based inference.
     ['gpt-5.5', undefined, false],
-    ['openai.gpt-6.1-terra', undefined, false],
     ['gpt-7-nova', undefined, false],
     // A modelInfo override wins over the data.
     ['gpt-6-sol', 'auto', false],
