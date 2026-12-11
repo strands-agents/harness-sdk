@@ -79,7 +79,7 @@ MAX_DELAY = 240  # 4 minutes
 _MAX_EMPTY_TOOL_USE_RETRIES = 2
 
 # Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
-_REFUSAL_STOP_REASONS: frozenset[str] = frozenset({"content_filtered", "refusal"})
+_REFUSAL_STOP_REASONS: frozenset[StopReason] = frozenset({"content_filtered", "refusal"})
 
 _REFUSED_OUTPUT_PLACEHOLDER = (
     "[This response was stopped by a safety filter (stop reason: {stop_reason}). "

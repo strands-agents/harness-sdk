@@ -511,6 +511,7 @@ describe('AnthropicModel', () => {
       ['refusal', 'refusal'],
       ['max_tokens', 'maxTokens'],
       ['stop_sequence', 'stopSequence'],
+      ['model_context_window_exceeded', 'modelContextWindowExceeded'],
     ])('maps anthropic stop reason "%s" to "%s"', async (anthropicReason, expectedReason) => {
       const mockClient = createMockClient(async function* () {
         yield { type: 'message_start', message: { role: 'assistant', usage: { input_tokens: 1 } } }
