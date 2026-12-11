@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { urlToContentPaths, newestDateUnder } from '../src/plugins/sitemap-lastmod'
+import { inSitemap, newestDateForSources, newestDateUnder, urlToContentPaths } from '../src/plugins/sitemap-lastmod'
 
 // The sitemap lastmod lookup matches URLs against keys produced by
 // `git log --name-only`, which are repo-root-relative with forward slashes
@@ -63,5 +63,47 @@ describe('newestDateUnder', () => {
 
     expect(newestDateUnder(map, 'site/src/content/blog/')).toBeUndefined()
     expect(newestDateUnder(new Map(), 'site/src/content/')).toBeUndefined()
+  })
+})
+
+describe('newestDateForSources', () => {
+  it('uses exact files and directory prefixes to date a standalone page', () => {
+    const map = new Map([
+      ['site/src/pages/box.astro', '2026-07-01T00:00:00Z'],
+      ['site/src/config/box-landing.ts', '2026-07-03T00:00:00Z'],
+      ['site/src/components/box/BoxHero.astro', '2026-07-05T00:00:00Z'],
+      ['site/src/pages/box.astro-old', '2026-07-10T00:00:00Z'],
+      ['site/src/components/other/Box.astro', '2026-07-12T00:00:00Z'],
+    ])
+
+    expect(
+      newestDateForSources(map, [
+        'site/src/pages/box.astro',
+        'site/src/config/box-landing.ts',
+        'site/src/components/box/',
+      ])
+    ).toBe('2026-07-05T00:00:00Z')
+  })
+
+  it('returns undefined when no configured source has a valid date', () => {
+    const map = new Map([['site/src/pages/box.astro', 'not-a-date']])
+
+    expect(newestDateForSources(map, ['site/src/pages/box.astro', 'site/src/components/box/'])).toBeUndefined()
+  })
+})
+
+describe('inSitemap', () => {
+  it('leaves out the changelog pages that only forward, and keeps the pages under them', () => {
+    expect(inSitemap('/changelog/sdk/', '')).toBe(false)
+    expect(inSitemap('/changelog/harness/', '')).toBe(false)
+    expect(inSitemap('/changelog/sdk/python/', '')).toBe(true)
+    expect(inSitemap('/changelog/sdk/python-v1.69.0/', '')).toBe(true)
+    expect(inSitemap('/changelog/box/', '')).toBe(true)
+    expect(inSitemap('/preview/changelog/sdk/', '/preview')).toBe(false)
+  })
+
+  it('leaves out excluded route prefixes', () => {
+    expect(inSitemap('/blog/tags/agents/', '')).toBe(false)
+    expect(inSitemap('/blog/', '')).toBe(true)
   })
 })

@@ -14,13 +14,14 @@ from collections.abc import AsyncIterator, Callable
 from typing import TYPE_CHECKING, Any, Protocol, cast
 from urllib.parse import quote
 
-from ..interrupt import Interrupt, _InterruptState
+from ..agent.agent_result import AgentResult
+from ..interrupt import Interrupt, InterruptException, _InterruptState
 from ..types._events import ToolInterruptEvent, ToolResultEvent
 from ..types._snapshot import Snapshot
-from ..types.event_loop import _LIMIT_STOP_REASONS, _limit_stop_message
+from ..types.event_loop import _LIMIT_STOP_REASONS, StopReason, _limit_stop_message
 from ..types.tools import ToolResultContent, ToolUse
 from ._snapshot import load_snapshot, take_snapshot
-from .base import MultiAgentBase, Status
+from .base import MultiAgentBase, MultiAgentResult, Status
 
 if TYPE_CHECKING:
     from ..agent.agent import Agent
@@ -30,6 +31,29 @@ logger = logging.getLogger(__name__)
 
 _RESPONSES_KEY = "responses"
 _INTERRUPTED_TURNS_KEY = "sub_agent_interrupted_turns"
+# The child produced no answer; "refusal" comes from the Anthropic providers.
+# "guardrail_intervened" stays a success: Bedrock also reports it for masked output, which is a complete answer.
+_NO_ANSWER_STOP_REASONS: frozenset[StopReason] = frozenset({"content_filtered", "refusal"})
+# Keys the parent's agent, event loop and tool executor write into invocation_state.
+_PARENT_LOOP_KEYS = frozenset(
+    {
+        "agent",
+        "model",
+        "messages",
+        "system_prompt",
+        "tool_config",
+        "request_state",
+        "event_loop_cycle_id",
+        "event_loop_cycle_span",
+        "event_loop_cycle_trace",
+        "event_loop_parent_cycle_id",
+    }
+)
+
+
+def _strip_parent_loop_keys(invocation_state: dict[str, Any]) -> dict[str, Any]:
+    """Return a copy of invocation_state with the parent loop's SDK keys removed."""
+    return {key: value for key, value in invocation_state.items() if key not in _PARENT_LOOP_KEYS}
 
 
 class _ChildAdapter(Protocol):
@@ -77,6 +101,10 @@ class _ChildAgentAdapter:
             return f"{self.label} cancelled"
         if result.stop_reason in _LIMIT_STOP_REASONS:
             return _limit_stop_message(self.agent_name, result.stop_reason)
+        if result.stop_reason in _NO_ANSWER_STOP_REASONS:
+            message = f"{self.label} stopped before finishing (stop_reason={result.stop_reason})."
+            partial = str(result).rstrip("\n")
+            return f"{message}\n\nPartial output:\n{partial}" if partial else message
         return None
 
     def pending_interrupt_ids(self, turn: Any) -> set[str]:
@@ -124,12 +152,18 @@ class _AgentToolStreamer:
         tool_use_id: str,
         namespace: str,
         persist_interrupted_turn: bool = True,
+        raise_unfinished: bool = False,
     ) -> None:
-        """Initialize tool-stream state for one child invocation."""
+        """Initialize tool-stream state for one child invocation.
+
+        ``raise_unfinished`` makes ``stream`` and ``resume`` raise interrupts and errors, for ``@tool`` callers that
+        cannot yield a terminal event.
+        """
         self._interrupt_state = interrupt_state
         self._tool_use_id = tool_use_id
         self._prefix = f"{namespace}:{quote(tool_use_id, safe='')}:"
         self._persist_interrupted_turn = persist_interrupted_turn
+        self._raise_unfinished = raise_unfinished
         self.result: Any | None = None
         self.interrupts: list[Interrupt] | None = None
         self.error: str | None = None
@@ -143,18 +177,17 @@ class _AgentToolStreamer:
     ) -> AsyncIterator[dict[str, Any]]:
         """Yield child progress events and retain terminal state for the tool."""
         async for event in events:
-            if "result" in event:
+            # Other events can carry a caller's "result" key merged in from invocation_state.
+            if isinstance(event.get("result"), (AgentResult, MultiAgentResult)):
                 self.result = event["result"]
                 self._outcome = adapter.classify(child, self.result)
                 continue
             yield event
 
+        outcome = self._outcome
         if self.result is None:
             self.error = f"{adapter.label} did not produce a result."
-            return
-
-        outcome = self._outcome
-        if isinstance(outcome, list):
+        elif isinstance(outcome, list):
             # Without a parent interrupt state there is nothing to resume against, so ids pass through raw.
             if self._interrupt_state is not None:
                 if self._persist_interrupted_turn:
@@ -166,11 +199,10 @@ class _AgentToolStreamer:
                     for interrupt in outcome
                 ]
             self.interrupts = outcome
-            return
-
-        if self._interrupt_state is not None:
+        else:
             self._clear_interrupted_turn()
-        self.error = outcome
+            self.error = outcome
+        self._raise_if_unfinished()
 
     def terminal_event(
         self,
@@ -218,28 +250,31 @@ class _AgentToolStreamer:
             return None
         assert self._interrupt_state is not None
 
-        if child is None:
-            self._handle_failed_restore(adapter, unavailable_message)
-            return None
         turns = self._interrupt_state.context.get(_INTERRUPTED_TURNS_KEY) or {}
         turn = turns.get(self._tool_use_id)
-        try:
-            snapshot = Snapshot.from_dict(turn) if turn is not None else None
-            awaiting_responses = adapter.restore(child, snapshot)
-        except Exception as error:
-            logger.error(
-                "tool_use_id=<%s>, error=<%s> | failed to restore interrupted sub-agent turn",
-                self._tool_use_id,
-                error,
-            )
+        awaiting_responses = False
+        if child is None:
             self._handle_failed_restore(adapter, unavailable_message)
-            return None
-
-        if turn is not None:
-            self._clear_interrupted_turn()
+        else:
+            try:
+                snapshot = Snapshot.from_dict(turn) if turn is not None else None
+                awaiting_responses = adapter.restore(child, snapshot)
+            except Exception as error:
+                logger.error(
+                    "tool_use_id=<%s>, error=<%s> | failed to restore interrupted sub-agent turn",
+                    self._tool_use_id,
+                    error,
+                )
+                self._handle_failed_restore(adapter, unavailable_message)
+            else:
+                self._clear_interrupted_turn()
+                if not awaiting_responses:
+                    logger.error(
+                        "tool_use_id=<%s> | cannot resume: the sub-agent turn is not available", self._tool_use_id
+                    )
+                    self.error = unavailable_message
+        self._raise_if_unfinished()
         if not awaiting_responses:
-            logger.error("tool_use_id=<%s> | cannot resume: the sub-agent turn is not available", self._tool_use_id)
-            self.error = unavailable_message
             return None
         return [
             {
@@ -251,6 +286,16 @@ class _AgentToolStreamer:
             for response in self._interrupt_state.context.get(_RESPONSES_KEY) or []
             if response["interruptResponse"]["interruptId"].startswith(self._prefix)
         ]
+
+    def _raise_if_unfinished(self) -> None:
+        """Raise the recorded interrupt or error when configured to."""
+        if not self._raise_unfinished:
+            return
+        if self.interrupts:
+            # The decorator surfaces a single interrupt, so the rest are raised on later resumes.
+            raise InterruptException(self.interrupts[0])
+        if self.error is not None:
+            raise RuntimeError(self.error)
 
     def _handle_failed_restore(self, adapter: _ChildAdapter, unavailable_message: str) -> None:
         """Re-raise pending interrupts when the child state cannot be restored."""
@@ -279,9 +324,13 @@ class _AgentToolStreamer:
 
     def _clear_interrupted_turn(self) -> None:
         """Discard stored child state after a non-interrupt terminal result."""
-        if self._interrupt_state is None:
-            return
-        turns = self._interrupt_state.context.get(_INTERRUPTED_TURNS_KEY)
-        if not isinstance(turns, dict) or turns.pop(self._tool_use_id, None) is None:
-            return
-        self._interrupt_state._version += 1
+        if self._interrupt_state is not None:
+            _discard_interrupted_turn(self._interrupt_state, self._tool_use_id)
+
+
+def _discard_interrupted_turn(interrupt_state: _InterruptState, tool_use_id: str) -> None:
+    """Drop the child turn stored for a tool call that will not be resumed."""
+    turns = interrupt_state.context.get(_INTERRUPTED_TURNS_KEY)
+    if not isinstance(turns, dict) or turns.pop(tool_use_id, None) is None:
+        return
+    interrupt_state._version += 1

@@ -20,7 +20,7 @@ body:
     attributes:
       label: "Checks"
       options:
-        - label: "I have updated to the lastest minor and patch version of Strands"
+        - label: "I have updated to the latest minor and patch version of Strands"
           required: true
         - label: "I have checked the documentation and this is not expected behavior"
           required: true
@@ -34,6 +34,7 @@ body:
       options:
         - Python
         - TypeScript
+        - Rust
     validations:
       required: true
   - type: input
@@ -48,8 +49,8 @@ body:
     id: language-version
     attributes:
       label: Language Runtime Version
-      description: Which version of Python or Node.js are you using?
-      placeholder: e.g., Python 3.10.5 or Node.js 20.17.0
+      description: Which version of Python, Node.js or Rust are you using?
+      placeholder: e.g., Python 3.10.5, Node.js 20.17.0 or Rust 1.96.0
     validations:
       required: true
   - type: input
@@ -100,11 +101,6 @@ body:
       description: What actually happened. Put longer logs or traces in Additional Context. (100 words)
     validations:
       required: true
-  - type: textarea
-    id: possible-solution
-    attributes:
-      label: Possible Solution
-      description: Optional - If you have suggestions on how to fix the bug. (100 words)
   - type: textarea
     id: additional-context
     attributes:

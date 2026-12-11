@@ -1,6 +1,6 @@
 import { describe, it, expect } from 'vitest'
 import path from 'node:path'
-import { findCurrentNavSection, filterSidebarByBasePath, applyCollapse, onRequest } from '../src/route-middleware'
+import { findCurrentNavSection, filterSidebar, applyCollapse, onRequest } from '../src/route-middleware'
 import { type NavLink } from '../src/config/navbar'
 import { loadSidebarFromConfig, type StarlightSidebarItem } from '../src/sidebar'
 import { buildCourseSidebar, getPrevNextLinks, type DocInfo } from '../src/dynamic-sidebar'
@@ -62,6 +62,11 @@ function getAllLinks(entries: SidebarEntry[]): SidebarLink[] {
   return links
 }
 
+function filterSidebarByBasePath(entries: Parameters<typeof filterSidebar>[0], basePath: string | string[]) {
+  const basePaths = typeof basePath === 'string' ? [basePath] : basePath
+  return filterSidebar(entries, (href) => basePaths.some((base) => href.startsWith(base)))
+}
+
 describe('findCurrentNavSection', () => {
   it('should find Examples nav for /examples/ path', () => {
     const result = findCurrentNavSection('/docs/examples/', testNavLinks)
@@ -116,6 +121,13 @@ describe('Sidebar filtering with live navigation.yml data', () => {
   const buildTimeSidebar = loadSidebarFromConfig(configPath, docsDir)
   const runtimeSidebar = convertToRuntimeFormat(buildTimeSidebar)
 
+  async function loadRoute(id: string, next?: { href: string; label: string }) {
+    const starlightRoute = { id, sidebar: runtimeSidebar, pagination: { next } }
+    const context = { locals: { starlightRoute }, url: new URL(`https://strandsagents.com/${id}/`) }
+    await onRequest(context as any, async () => {})
+    return starlightRoute
+  }
+
   it('should have loaded sidebar from navigation.yml', () => {
     expect(runtimeSidebar.length).toBeGreaterThan(0)
     console.log(`\nLoaded ${runtimeSidebar.length} top-level sidebar items`)
@@ -127,16 +139,44 @@ describe('Sidebar filtering with live navigation.yml data', () => {
     expect(getAllLinks(result)).toHaveLength(0)
   })
 
-  it('should filter sidebar to only User Guide items for /user-guide/ basePath', () => {
-    const result = filterSidebarByBasePath(runtimeSidebar as any, '/docs/user-guide/')
+  it.each(['/changelog/', '/changelog/box/'])('keeps the Products group header on %s', async (path) => {
+    const products = {
+      type: 'group',
+      label: 'Products',
+      entries: [{ type: 'link', label: 'SDK', href: '/changelog/' }],
+    }
+    const starlightRoute = { id: '', sidebar: [products], pagination: {} }
+    const context = { locals: { starlightRoute }, url: new URL(`https://strandsagents.com${path}`) }
+    await onRequest(context as any, async () => {})
+    expect(starlightRoute.sidebar).toEqual([expect.objectContaining({ type: 'group', label: 'Products' })])
+  })
 
-    const allLinks = getAllLinks(result)
-    console.log(`\nUser Guide section has ${allLinks.length} links`)
+  it('includes product links in the fallback Docs sidebar and pagination', async () => {
+    const sdkOverview = { href: '/docs/user-guide/sdk/', label: 'Overview' }
+    const docs = await loadRoute('docs/user-guide/unscoped', sdkOverview)
+    const hrefs = getAllLinks(docs.sidebar).map((link) => link.href)
+    expect(hrefs).toContain(sdkOverview.href)
+    expect(hrefs).toContain('/docs/user-guide/harness/')
+    expect(hrefs.every((href) => href.startsWith('/docs/user-guide/'))).toBe(true)
+    expect(docs.pagination.next?.href).toBe(sdkOverview.href)
+  })
 
-    expect(allLinks.length).toBeGreaterThan(0)
-    allLinks.forEach((link) => {
-      expect(link.href).toMatch(/^\/docs\/user-guide\//)
-    })
+  it('scopes Labs and Decider to their own sidebar links', async () => {
+    const labsId = 'docs/labs'
+    const deciderId = 'docs/labs/strands-decider/overview'
+    const deciderOverview = { href: `/${deciderId}/`, label: 'Overview' }
+
+    const labs = await loadRoute(labsId, deciderOverview)
+    const labsLinks = getAllLinks(labs.sidebar).map((link) => link.href)
+    expect(labsLinks).toContain(`/${labsId}/`)
+    expect(labsLinks).toContain('https://github.com/strands-labs/robots')
+    expect(labsLinks.some((href) => href.startsWith('/docs/labs/strands-decider/'))).toBe(false)
+    expect(labs.pagination.next).toBeUndefined()
+
+    const decider = await loadRoute(deciderId)
+    const deciderLinks = getAllLinks(decider.sidebar).map((link) => link.href)
+    expect(deciderLinks).toContain(deciderOverview.href)
+    expect(deciderLinks.every((href) => href.startsWith('/docs/labs/strands-decider/'))).toBe(true)
   })
 
   it('has no doc-sidebar section for integrations (dynamic catalog sidebar)', () => {

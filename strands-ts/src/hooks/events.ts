@@ -162,20 +162,27 @@ export class BeforeInvocationEvent extends HookableEvent {
   readonly invocationState: InvocationState
 
   /**
+   * Input messages for this invocation.
+   * Hook callbacks may mutate this array or replace it before processing.
+   */
+  messages: Message[]
+
+  /**
    * Set by hook callbacks to cancel this invocation.
    * When set to `true`, a default cancel message is used.
    * When set to a string, that string is used as the assistant response message.
    */
   cancel: boolean | string = false
 
-  constructor(data: { agent: LocalAgent; invocationState: InvocationState } & HookableEventData) {
+  constructor(data: { agent: LocalAgent; invocationState: InvocationState; messages?: Message[] } & HookableEventData) {
     super(data)
     this.agent = data.agent
     this.invocationState = data.invocationState
+    this.messages = data.messages ?? []
   }
 
   /**
-   * Serializes for wire transport, excluding the agent reference and invocationState.
+   * Serializes for wire transport, excluding the agent reference, invocationState, and messages.
    * Called automatically by JSON.stringify().
    */
   toJSON(): Pick<BeforeInvocationEvent, 'type'> {
@@ -295,6 +302,11 @@ export class BeforeToolCallEvent extends HookableEvent implements Interruptible 
       toolUse: ToolUseData
       tool: Tool | undefined
       invocationState: InvocationState
+      /**
+       * Answers {@link BeforeToolCallEvent.interrupt} instead of pausing the agent.
+       * @internal
+       */
+      interrupt?: Interruptible['interrupt'] | undefined
     } & HookableEventData
   ) {
     super(data)
@@ -302,6 +314,10 @@ export class BeforeToolCallEvent extends HookableEvent implements Interruptible 
     this.toolUse = data.toolUse
     this.tool = data.tool
     this.invocationState = data.invocationState
+    // Non-enumerable, as invocationContext is, so the event's shape stays the same.
+    if (data.interrupt !== undefined) {
+      Object.defineProperty(this, 'interrupt', { value: data.interrupt, enumerable: false })
+    }
   }
 
   /**

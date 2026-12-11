@@ -63,8 +63,17 @@ export interface MakeFileEditorOptions {
  * Create a file editor tool. If a sandbox is passed, it's bound at creation time.
  * Otherwise, the tool reads from `context.agent.sandbox` at call time.
  * Used by sandbox implementations in `getTools()` and by users who want a customized file editor.
+ *
+ * @deprecated fileEditor is deprecated and will be removed in a future release. Use the focused
+ * `edit` vended tool instead (`@strands-agents/sdk/vended-tools/edit`).
  */
 export function makeFileEditor(options?: MakeFileEditorOptions): ReturnType<typeof tool>
+/**
+ * Create a file editor tool bound to a sandbox at creation time.
+ *
+ * @deprecated fileEditor is deprecated and will be removed in a future release. Use the focused
+ * `edit` vended tool instead (`@strands-agents/sdk/vended-tools/edit`).
+ */
 export function makeFileEditor(sandbox: Sandbox | undefined, options?: MakeFileEditorOptions): ReturnType<typeof tool>
 export function makeFileEditor(
   sandboxOrOptions?: Sandbox | MakeFileEditorOptions,
@@ -100,6 +109,9 @@ export function makeFileEditor(
 
 /**
  * Default file editor tool. Reads the sandbox from the agent's context at call time.
+ *
+ * @deprecated fileEditor is deprecated and will be removed in a future release. Use the focused
+ * `edit` vended tool instead (`@strands-agents/sdk/vended-tools/edit`).
  */
 export const fileEditor = makeFileEditor()
 
@@ -192,12 +204,10 @@ function buildStrReplaceResult(
 
   const replacementLine = originalContent.substring(0, matchIndex).split('\n').length - 1
   const insertedLines = replacement.split('\n').length
-  const originalLines = oldStr.split('\n').length
-  const lineDifference = insertedLines - originalLines
 
   const newLines = newContent.split('\n')
   const startLine = Math.max(0, replacementLine - SNIPPET_LINES)
-  const endLine = Math.min(newLines.length, replacementLine + SNIPPET_LINES + lineDifference + 1)
+  const endLine = Math.min(newLines.length, replacementLine + insertedLines + SNIPPET_LINES)
   const snippet = newLines.slice(startLine, endLine).join('\n')
 
   return { newContent, snippet, startLine }

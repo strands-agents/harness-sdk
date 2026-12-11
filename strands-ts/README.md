@@ -28,9 +28,15 @@
   <p>
     <a href="https://strandsagents.com/">Documentation</a>
     ◆ <a href="https://github.com/strands-agents/samples">Samples</a>
-    ◆ <a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-py">Python SDK</a>
-    ◆ <a href="https://github.com/strands-agents/tools">Tools</a>
+    ◆ <a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-cli">CLI</a>
     ◆ <a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-mcp">MCP Server</a>
+    <br>
+    Harness (<a href="https://github.com/strands-agents/harness-sdk/tree/main/harness-py">Python</a>, <a href="https://github.com/strands-agents/harness-sdk/tree/main/harness-ts">TypeScript</a>)
+    ◆ SDK (<a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-py">Python</a>, <a href="https://github.com/strands-agents/harness-sdk/tree/main/strands-ts">TypeScript</a>)
+    ◆ <a href="https://github.com/strands-agents/box">Box</a>
+    ◆ <a href="https://github.com/strands-agents/shell">Shell</a>
+    ◆ <a href="https://github.com/strands-agents/evals">Evals</a>
+    ◆ <a href="https://github.com/strands-labs">Labs</a>
   </p>
 </div>
 
@@ -38,15 +44,20 @@
 
 ## Overview
 
-Strands Agents is a simple yet powerful SDK that takes a model-driven approach to building and running AI agents. The TypeScript SDK brings key features from the Python Strands framework to Node.js environments, enabling type-safe agent development for everything from simple assistants to complex workflows.
+Strands Agents is a simple yet powerful SDK that takes a model-driven approach to building and running AI agents. The
+TypeScript SDK brings key features from the Python Strands framework to Node.js environments, enabling type-safe agent
+development for everything from simple assistants to complex workflows.
 
 ### Key Features
 
 - **🪶 Lightweight & Flexible**: Simple agent loop that works seamlessly in Node.js and browser environments
 - **🔒 Type-Safe Tools**: Define tools easily using Zod schemas for robust input validation and type inference
-- **📋 Structured Output**: Get type-safe, validated responses from LLMs using Zod schemas with automatic retry on validation errors
-- **🔌 Model Agnostic**: First-class support for Amazon Bedrock and OpenAI, with extensible architecture for custom providers
-- **🔗 Built-in MCP**: Native support for Model Context Protocol (MCP) clients, enabling access to external tools and servers
+- **📋 Structured Output**: Get type-safe, validated responses from LLMs using Zod schemas with automatic retry on
+  validation errors
+- **🔌 Model Agnostic**: First-class support for Amazon Bedrock and OpenAI, with extensible architecture for custom
+  providers
+- **🔗 Built-in MCP**: Native support for Model Context Protocol (MCP) clients, enabling access to external tools and
+  servers
 - **⚡ Streaming Support**: Real-time response streaming for better user experience
 - **🎣 Extensible Hooks**: Lifecycle hooks for monitoring and customizing agent behavior
 - **💬 Conversation Management**: Flexible strategies for managing conversation history and context windows
@@ -68,16 +79,17 @@ npm install @strands-agents/sdk
 
 ```typescript
 import { Agent } from '@strands-agents/sdk'
+import { httpRequest } from '@strands-agents/sdk/vended-tools/http-request'
 
 // Create agent (uses default Amazon Bedrock provider)
-const agent = new Agent()
+const agent = new Agent({ tools: [httpRequest] })
 
 // Invoke
-const result = await agent.invoke('What is the square root of 1764?')
-console.log(result)
+await agent.invoke('Tell me about the Strands harness features: https://strandsagents.com/docs/user-guide/harness/index.md')
 ```
 
-> **Note**: For the default Amazon Bedrock model provider, you'll need AWS credentials configured and model access enabled for Claude Sonnet 4.6 in your region.
+> **Note**: For the default Amazon Bedrock model provider, you'll need AWS credentials configured and model access
+> enabled for Claude Sonnet 4.6 in your region.
 
 ---
 
@@ -166,15 +178,53 @@ const agent = new Agent({
 await agent.invoke('What is the weather in San Francisco?')
 ```
 
-**Vended Tools**: The SDK includes optional pre-built tools:
+### Vended tools
 
-- **Notebook Tool**: Manage text-based notebooks for persistent note-taking
-- **File Editor Tool**: Perform file system operations (read, write, edit files)
-- **HTTP Request Tool**: Make HTTP requests to external APIs
+The SDK ships pre-built tools for common agent tasks. Import each one from its own subpath under
+`@strands-agents/sdk/vended-tools`:
+
+```typescript
+import { Agent } from '@strands-agents/sdk'
+import { fileEditor } from '@strands-agents/sdk/vended-tools/file-editor'
+import { httpRequest } from '@strands-agents/sdk/vended-tools/http-request'
+import { makeShell } from '@strands-agents/sdk/vended-tools/shell'
+
+const agent = new Agent({
+  tools: [fileEditor, httpRequest, makeShell()],
+})
+
+await agent.invoke('Fetch https://strandsagents.com and save a one-paragraph summary to /tmp/summary.md')
+```
+
+| Tool                       | Exports                                                | Description                                                                                                                 |
+| -------------------------- | ------------------------------------------------------ | --------------------------------------------------------------------------------------------------------------------------- |
+| Shell                      | `makeShell`                                            | Run shell commands                                                                                                          |
+| Bash                       | `bash`                                                 | Run commands in a persistent bash session on the host (Node.js only)                                                        |
+| Edit                       | `edit`, `makeEdit`                                     | Replace an exact, unique string in a text file                                                                              |
+| Write                      | `write`, `makeWrite`                                   | Create or overwrite a text file with the full provided content                                                              |
+| File editor _(deprecated)_ | `fileEditor`, `makeFileEditor`                         | View, create, and edit files. Use `edit` instead                                                                            |
+| Read                       | `read`, `makeRead`                                     | Read a file as numbered text, or an image/document as a media block                                                         |
+| HTTP request               | `httpRequest`                                          | Make HTTP requests to external APIs                                                                                         |
+| Web fetch                  | `webFetch`, `makeWebFetch`                             | Fetch a web page for the model to read. Requires the `turndown` package                                                     |
+| Notebook                   | `notebook`, `makeNotebook`                             | Keep persistent text notes                                                                                                  |
+| Python REPL                | `pythonRepl`, `makePythonRepl`                         | Run Python code                                                                                                             |
+| Programmatic tool caller   | `programmaticToolCaller`, `makeProgrammaticToolCaller` | Let the agent orchestrate its other tools with sandboxed Python code (Node.js only). Requires the `@pydantic/monty` package |
+| Sleep                      | `sleep`, `makeSleep`                                   | Pause for a bounded, cancellable duration                                                                                   |
+| Handoff to user            | `handoffToUser`, `makeHandoffToUser`                   | Pause the agent loop and ask the user for input                                                                             |
+| Stop                       | `stop`, `makeStop`                                     | End the agent loop when the task is done. Experimental: import from `@strands-agents/sdk/experimental/vended-tools/stop`    |
+| Subagent                   | `subagent`, `makeSubagent`                             | Delegate a self-contained task to a child agent                                                                             |
+| Swarm                      | `swarm`, `makeSwarm`                                   | Run a team of agents that hand off work to each other                                                                       |
+| MCP router                 | `makeMcpRouter`                                        | Connect to MCP servers on an allowlist you set                                                                              |
+| A2A client                 | `makeA2AClient`                                        | Discover and message remote A2A agents. Requires the `@a2a-js/sdk` package                                                  |
+
+Use the `make*` factories to customize a tool, for example to bind a sandbox or change its name. The shell, `edit`,
+`fileEditor`, and `pythonRepl` run on the host unless you pass a `sandbox` to `Agent`. See
+[Vended tools](https://strandsagents.com/docs/user-guide/sdk/tools/vended-tools/) for details on each tool.
 
 ### Structured Output
 
-Get type-safe, validated responses from LLMs by defining the expected output structure with Zod schemas. The agent automatically validates the LLM's response and retries on validation errors:
+Get type-safe, validated responses from LLMs by defining the expected output structure with Zod schemas. The agent
+automatically validates the LLM's response and retries on validation errors:
 
 ```typescript
 import { Agent } from '@strands-agents/sdk'
@@ -198,7 +248,8 @@ console.log(result.structuredOutput.name) // "John Smith"
 console.log(result.structuredOutput.age) // 30
 ```
 
-**Error handling**: The agent automatically retries with validation feedback when the LLM provides invalid output. If validation ultimately fails, a `StructuredOutputError` is thrown:
+**Error handling**: The agent automatically retries with validation feedback when the LLM provides invalid output. If
+validation ultimately fails, a `StructuredOutputError` is thrown:
 
 ```typescript
 import { StructuredOutputError } from '@strands-agents/sdk'
@@ -250,9 +301,8 @@ const agent = new Agent({ tools: [taskTools] })
 await agent.invoke("Run the server's task tool.")
 ```
 
-`callTool()` returns the final tool result. For explicit SEP-2663 task control on a server
-that advertises the tasks extension, submit once with `submitTool()` and manage the
-handle yourself:
+`callTool()` returns the final tool result. For explicit SEP-2663 task control on a server that advertises the tasks
+extension, submit once with `submitTool()` and manage the handle yourself:
 
 ```typescript
 const [tool] = await taskTools.listTools()
@@ -270,9 +320,8 @@ if (submitted.resultType === 'task') {
 }
 ```
 
-To bound total wall-clock time, set `tasksConfig.pollTimeout`; a call's `options.timeoutMs`
-overrides that value. The field names and defaults match the Python SDK's `TasksConfig`
-(`ttl` remains as a deprecated alias of `requestTimeout`):
+To bound total wall-clock time, set `tasksConfig.pollTimeout`; a call's `options.timeoutMs` overrides that value. The
+field names and defaults match the Python SDK's `TasksConfig` (`ttl` remains as a deprecated alias of `requestTimeout`):
 
 | Setting          | Scope                                                                                                   | Default    |
 | ---------------- | ------------------------------------------------------------------------------------------------------- | ---------- |
@@ -280,16 +329,16 @@ overrides that value. The field names and defaults match the Python SDK's `Tasks
 | `requestTimeout` | Each task lifecycle request                                                                             | 60,000 ms  |
 | `pollInterval`   | Polling delay when a legacy (2025-11-25) server omits its interval; SEP-2663 servers supply the cadence | 1,000 ms   |
 
-The first limit reached ends the wait. Matching progress resets the request timer
-only; the overall deadline never moves. For example, with `requestTimeout: 10_000`
-and `pollTimeout: 120_000`, progress can keep a request alive beyond 10 seconds,
-but the whole operation cannot exceed 120 seconds.
+The first limit reached ends the wait. Matching progress resets the request timer only; the overall deadline never
+moves. For example, with `requestTimeout: 10_000` and `pollTimeout: 120_000`, progress can keep a request alive beyond
+10 seconds, but the whole operation cannot exceed 120 seconds.
 
 ### Multi-Agent Orchestration
 
 Coordinate multiple agents using built-in orchestration patterns.
 
-**Graph** — You define a deterministic execution plan. Agents run as nodes in a directed graph, with edges controlling execution order. Parallel execution is supported, and downstream nodes run once all dependencies complete.
+**Graph** — You define a deterministic execution plan. Agents run as nodes in a directed graph, with edges controlling
+execution order. Parallel execution is supported, and downstream nodes run once all dependencies complete.
 
 ```typescript
 import { Agent, BedrockModel, Graph } from '@strands-agents/sdk'
@@ -316,7 +365,8 @@ const graph = new Graph({
 const result = await graph.invoke('What is the largest ocean?')
 ```
 
-**Swarm** — The agents decide the routing. Each agent chooses whether to hand off to another agent or produce a final response, making the execution path dynamic and model-driven.
+**Swarm** — The agents decide the routing. Each agent chooses whether to hand off to another agent or produce a final
+response, making the execution path dynamic and model-driven.
 
 ```typescript
 import { Agent, BedrockModel, Swarm } from '@strands-agents/sdk'
@@ -346,7 +396,8 @@ const swarm = new Swarm({
 const result = await swarm.invoke('What is the largest ocean?')
 ```
 
-Both patterns support streaming via `.stream()` for real-time access to handoff and node execution events. See the [examples](./examples/) directory for complete working samples.
+Both patterns support streaming via `.stream()` for real-time access to handoff and node execution events. See the
+[examples](./examples/) directory for complete working samples.
 
 ---
 
@@ -361,13 +412,15 @@ For detailed guidance, tutorials, and concept overviews, please visit:
   - **[MCP](./examples/mcp/)**: MCP integration example
   - **[Browser Agent](./examples/browser-agent/)**: Browser-based agent with DOM manipulation
 
-- **[Contributing Guide](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md)**: Development setup and guidelines
+- **[Contributing Guide](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md)**: Development setup
+  and guidelines
 
 ---
 
 ## Contributing ❤️
 
-We welcome contributions! See our [Contributing Guide](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md) for details on:
+We welcome contributions! See our
+[Contributing Guide](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md) for details on:
 
 - Development setup and environment
 - Testing and code quality standards
@@ -385,10 +438,12 @@ Come meet the Strands team and other users on [**Discord**](https://discord.com/
 
 ## License
 
-This project is licensed under the Apache License 2.0 - see the [LICENSE](https://github.com/strands-agents/harness-sdk/blob/main/LICENSE.APACHE) file for details.
+This project is licensed under the Apache License 2.0 - see the
+[LICENSE](https://github.com/strands-agents/harness-sdk/blob/main/LICENSE.APACHE) file for details.
 
 ---
 
 ## Security
 
-See [CONTRIBUTING](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md#security-issue-notifications) for more information on reporting security issues.
+See [CONTRIBUTING](https://github.com/strands-agents/harness-sdk/blob/main/CONTRIBUTING.md#security-issue-notifications)
+for more information on reporting security issues.
