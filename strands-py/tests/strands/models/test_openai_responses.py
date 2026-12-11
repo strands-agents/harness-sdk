@@ -2654,9 +2654,10 @@ def test_format_request_logs_skipped_blocks_once_per_request_with_message_cache_
         ("gpt-5.6", None, True),
         ("gpt-6.1-terra", None, True),
         ("openai.gpt-6.1-sol", None, True),
+        # Inherited from gpt-6.1-terra; measured on Bedrock.
+        ("openai.gpt-6.1-terra", None, True),
         # Listed without cache points, or not listed at all: no id-based inference.
         ("gpt-5.5", None, False),
-        ("openai.gpt-6.1-terra", None, False),
         ("gpt-7-nova", None, False),
         # A model_info override wins over the data.
         ("gpt-6-sol", "auto", False),
@@ -3117,7 +3118,8 @@ _INSTRUCTIONS = {"instructions": "Be precise."}
     [
         ("gpt-6.2-sol", {}, [_DEVELOPER_PROMPT], {}),
         ("openai.gpt-6.2-astra", {"cache_config": CacheConfig()}, [_DEVELOPER_PROMPT], {}),
-        ("gpt-6.1-sol", {"cache_config": CacheConfig()}, [], _INSTRUCTIONS),
+        ("gpt-6.1-sol", {"cache_config": CacheConfig()}, [_DEVELOPER_PROMPT], {}),
+        ("gpt-5.6", {"cache_config": CacheConfig()}, [], _INSTRUCTIONS),
         ("gpt-6.2-sol", {"stateful": True}, [], _INSTRUCTIONS),
         ("gpt-6.2-sol", {"params": {"input": [{"role": "user", "content": "native input"}]}}, [], _INSTRUCTIONS),
     ],
