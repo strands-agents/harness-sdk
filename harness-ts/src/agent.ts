@@ -84,8 +84,8 @@ export interface HarnessAgentOptions extends Omit<
    */
   model?: Model | ModelRouter | string
   /**
-   * The model for the SDK's auxiliary side calls (`Agent({ auxModel })`: context summarization, memory
-   * extraction, the `web_fetch` summarizer, ...). `'auto'` (the default) picks the small fast model of
+   * The model for the SDK's auxiliary side calls (`Agent({ auxModel })`: memory extraction, the
+   * `web_fetch` summarizer, ...); context summarization stays on `model`. `'auto'` (the default) picks the small fast model of
    * the main model's provider so credentials align (Bedrock follows the main model's family; a `Model`
    * instance as `model` is reused as-is); reasoning is off and caching never applied. `null` sets no
    * auxiliary model, so side calls follow `model` like a plain `Agent`. Otherwise a `Model` or

@@ -185,6 +185,16 @@ def test_aux_model_defaults_to_the_small_model_of_the_main_provider():
     assert agent.aux_model is not agent.model
 
 
+@pytest.mark.parametrize("context_manager", ["auto", "agentic"])
+def test_context_summarization_stays_on_the_main_model_with_an_aux_model(context_manager):
+    from strands._context_manager.strategies.offload.summarize import SummarizeStrategy
+
+    agent = create_harness(context_manager=context_manager)
+    summarize = next(s for s in agent.context_manager._strategies if isinstance(s, SummarizeStrategy))
+    assert agent.aux_model is not agent.model
+    assert summarize._resolve_model(agent) is agent.model
+
+
 def test_aux_model_follows_the_main_models_provider():
     agent = create_harness(model="anthropic/claude-opus-4-5-20251101")
     assert agent.aux_model.get_config()["model_id"] == "claude-haiku-4-5-20251001"

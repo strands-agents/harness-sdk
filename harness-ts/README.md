@@ -141,8 +141,8 @@ import { OpenAIModel } from '@strands-agents/sdk/models/openai'
 await createHarness({ model: new OpenAIModel({ modelId: 'gpt-5.6-sol' }) }) // full control
 ```
 
-The SDK's auxiliary side calls (context summarization, memory extraction, the `web_fetch`
-summarizer, the approval classifier) run on `auxModel`. The default, `'auto'`, picks the small
+The SDK's auxiliary side calls (memory extraction, the `web_fetch` summarizer, the approval
+classifier) run on `auxModel`; context summarization stays on the main model, so it reuses its prompt cache. The default, `'auto'`, picks the small
 fast model of your main provider so credentials line up (Bedrock Haiku for the default); `null`
 sets none, so side calls use the main model; or pass one in the same forms as `model`:
 

@@ -45,8 +45,8 @@ function claudeOutputTokens(modelId: string): number {
 }
 
 // Small, fast model per provider for the agent's auxiliary side calls (web_fetch summarizing, memory
-// extraction, context summarization). Keyed by the main agent's provider so the aux model shares its
-// credentials. Kept byte-identical with `_AUX_MODELS` in the Python `models.py`.
+// extraction). Keyed by the main agent's provider so the aux model shares its credentials. Kept
+// byte-identical with `_AUX_MODELS` in the Python `models.py`.
 const AUX_MODELS: Record<string, string> = {
   bedrock: 'global.anthropic.claude-haiku-4-5-20251001-v1:0',
   'bedrock-mantle': 'openai.gpt-5.6-luna',

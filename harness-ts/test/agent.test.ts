@@ -213,6 +213,15 @@ describe('createHarness', () => {
     expect(anthropic.auxModel.getConfig().modelId).toBe('claude-haiku-4-5-20251001')
   })
 
+  it.each(['auto', 'agentic'] as const)('keeps %s context summarization on the main model', async (contextManager) => {
+    const agent = await createHarness({ contextManager })
+    type Strategy = { _resolveModel(agent: unknown): unknown }
+    const strategies = (agent.contextManager as unknown as { _strategies: Strategy[] })._strategies
+    const summarize = strategies.find((s) => s.constructor.name === 'SummarizeStrategy')!
+    expect(agent.auxModel).not.toBe(agent.model)
+    expect(summarize._resolveModel(agent)).toBe(agent.model)
+  })
+
   it('sets no auxModel when null, so side calls follow the main model', async () => {
     const agent = await createHarness({ auxModel: null })
     expect(agent.auxModel).toBe(agent.model)

@@ -66,8 +66,8 @@ def _claude_max_tokens(model_id: str) -> int:
 
 
 # Small, fast model per provider for the agent's auxiliary side calls (web_fetch summarizing, memory
-# extraction, context summarization). Keyed by the main agent's provider so the aux model shares its
-# credentials. Kept byte-identical with ``AUX_MODELS`` in the TypeScript ``models.ts``.
+# extraction). Keyed by the main agent's provider so the aux model shares its credentials. Kept
+# byte-identical with ``AUX_MODELS`` in the TypeScript ``models.ts``.
 _AUX_MODELS = {
     "bedrock": "global.anthropic.claude-haiku-4-5-20251001-v1:0",
     "bedrock-mantle": "openai.gpt-5.6-luna",
