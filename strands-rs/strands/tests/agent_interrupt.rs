@@ -455,6 +455,43 @@ async fn rejects_a_response_to_an_unknown_interrupt() {
     assert_eq!(error.to_string(), "interrupt_id=<unknown> | no interrupt found");
 }
 
+#[tokio::test]
+async fn rejects_a_resume_for_an_interrupt_that_was_already_answered() {
+    let model = MockModel::new()
+        .with_turn(tool_use_turn("confirmTool", "tool-1", json!({})))
+        .with_turn("Done")
+        // Consumed by a phantom call if the stale resume is accepted, else by the follow-up prompt.
+        .with_turn("Next");
+    let tool = interrupting_tool(
+        "confirmTool",
+        InterruptParams::new("confirm").with_reason("Confirm?"),
+        |response| format!("Got: {response}"),
+    );
+    let mut agent = agent(&model, vec![tool.into()]);
+
+    let interrupted = agent.invoke("Test").await.unwrap();
+    assert_eq!(interrupted.stop_reason(), StopReason::Interrupt);
+    let response = respond(&interrupted.interrupts()[0].id, json!("approved"));
+
+    let result = agent.invoke(response.clone()).await.unwrap();
+    assert_eq!(result.stop_reason(), StopReason::EndTurn);
+
+    let call_count_after_resume = model.call_count();
+    let roles_after_resume: Vec<_> = agent.messages().iter().map(|m| m.role).collect();
+
+    let error = agent.invoke(response).await.unwrap_err();
+    assert!(error.to_string().starts_with("Agent is not in an interrupted state."));
+
+    assert_eq!(model.call_count(), call_count_after_resume);
+    assert_eq!(
+        agent.messages().iter().map(|m| m.role).collect::<Vec<_>>(),
+        roles_after_resume
+    );
+
+    let next = agent.invoke("Continue").await.unwrap();
+    assert_eq!(next.stop_reason(), StopReason::EndTurn);
+}
+
 mod multiple_hook_interrupts {
     use super::*;
 
