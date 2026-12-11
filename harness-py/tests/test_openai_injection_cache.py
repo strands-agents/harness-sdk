@@ -27,11 +27,9 @@ async def _response(response_id, *events):
 
 
 def _input_text_blocks(request):
-    # Leaves out the system prompt, a leading developer message on GPT-6, whose text names the reminder tags.
     return [
         block
         for item in request["input"]
-        if item.get("role") != "developer"
         for block in item.get("content", item.get("output", []))
         if isinstance(block, dict) and block.get("type") == "input_text"
     ]
@@ -115,6 +113,10 @@ async def test_openai_injections_preserve_durable_cache_boundaries(monkeypatch, 
         # extension fields work with clients that do not expose named kwargs yet.
         wire_request = deepcopy(request)
         wire_request.update(wire_request.pop("extra_body", {}) or {})
+        # An SDK that knows the GPT-6 family sends the system prompt as a leading developer message, not
+        # ``instructions``; read both as ``instructions`` so this runs against the published and the local SDK.
+        if wire_request["input"][0].get("role") == "developer":
+            wire_request["instructions"] = wire_request["input"].pop(0)["content"][0]["text"]
         requests.append(wire_request)
         histories_at_request.append(deepcopy(agent.messages))
         return responses[len(requests) - 1]
@@ -149,10 +151,8 @@ async def test_openai_injections_preserve_durable_cache_boundaries(monkeypatch, 
     assert client.responses.create.await_count == 4
     assert [len(history) for history in histories_after_invocation] == [2, 6, 8]
     assert agent.model.stateful is False
-    # The system prompt starts the cached prefix (a leading developer message on GPT-6), so per-turn context must
-    # never reach it.
-    assert all("instructions" not in request and request["input"][0]["role"] == "developer" for request in requests)
-    assert len({json.dumps(request["input"][0]) for request in requests}) == 1
+    # The system prompt starts the cached prefix, so per-turn context must never reach it.
+    assert len({request["instructions"] for request in requests}) == 1
     for request in requests:
         assert request["model"] == model_id
         assert request["stream"] is True
@@ -258,6 +258,10 @@ async def test_openai_session_cache_key_follows_caching(monkeypatch, tmp_path, c
     async def respond(**request):
         wire_request = deepcopy(request)
         wire_request.update(wire_request.pop("extra_body", {}) or {})
+        # An SDK that knows the GPT-6 family sends the system prompt as a leading developer message, not
+        # ``instructions``; read both as ``instructions`` so this runs against the published and the local SDK.
+        if wire_request["input"][0].get("role") == "developer":
+            wire_request["instructions"] = wire_request["input"].pop(0)["content"][0]["text"]
         requests.append(wire_request)
         return _response("resp_1", SimpleNamespace(type="response.output_text.delta", delta="Done."))
 

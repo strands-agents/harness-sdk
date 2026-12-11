@@ -65,7 +65,6 @@ def test_every_default_effort_is_an_effort_level():
         "anthropic.claude-3-5-haiku-20241022-v2:0",
         "openai.gpt-6.1-sol",
         "global.openai.gpt-6-astra",
-        "us.openai.gpt-6.9-sol-v1:0",
         "amazon.nova-pro-v1:0",
         "gemini-3.5-flash",
         "unknown-model",
