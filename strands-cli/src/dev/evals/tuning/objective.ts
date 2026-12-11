@@ -264,6 +264,19 @@ const objectiveSpecs = ({ combination, goals }: Goals): string[] => {
 const constraintSpec = ({ metric, bound, value }: Constraint): string =>
   `${metric}${bound === 'at-most' ? '<=' : '>='}${value}`
 
+/** The metric of an objective that only minimizes it, whose score is that metric's mean with its sign turned. */
+export const evalsMinimizedMetric = ({ expression }: OptimizeObjective): string | undefined => {
+  if (!expression.trim()) return undefined
+  try {
+    const { combination, goals } = readGoals(expression)
+    const [goal] = goals
+    return !combination && goal?.direction === 'Minimize' ? goal.metric : undefined
+  } catch (error) {
+    if (error instanceof ObjectiveProblem) return undefined
+    throw error
+  }
+}
+
 export const isEvalsPareto = ({ expression }: OptimizeObjective): boolean => {
   try {
     const { combination, goals } = readGoals(expression)

@@ -240,6 +240,8 @@ export interface OptimizeReview {
   readonly baseline: number
   readonly best: number
   readonly measuredOn: string
+  /** The metric the run only minimized, so the scores are its mean with the sign turned. */
+  readonly minimized?: string
   readonly edits: readonly ProposedEdit[]
   readonly testCheck?: TestCheck
   readonly applied?: readonly string[]

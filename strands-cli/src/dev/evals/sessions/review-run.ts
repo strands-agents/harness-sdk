@@ -1,5 +1,6 @@
 import { createDiffPreview } from '../../../agent/file-changes.js'
 import { WizardInterruption, type WizardRequestSpec } from '../../../ui/panels/wizard-request.js'
+import { scoreTexts, shownScore } from '../host.js'
 import type { OptimizeReview, ProposedEdit } from '../model.js'
 import type { EvalsDevSessions } from './sessions.js'
 
@@ -153,6 +154,12 @@ const answerSoFar = (edit: ProposedEdit): string => {
   return edit.accepted ? 'answered on screen: apply' : 'answered on screen: leave as it is'
 }
 
+const measured = ({ baseline, best, measuredOn, minimized }: OptimizeReview): string => {
+  const [before, after] = scoreTexts(shownScore(baseline, minimized), shownScore(best, minimized))
+  const scores = `${before} for the agent as it is and ${after} for the new version, on the ${measuredOn}.`
+  return minimized ? `The run minimized ${minimized}, and measured a mean of ${scores}` : `The run measured ${scores}`
+}
+
 /**
  * What the developer is looking at when a diff is on their screen, said for the agent. It goes with a chat message
  * sent while the diff shows, so that "approve this" has a this.
@@ -170,7 +177,7 @@ export const optimizeReviewContext = (sessions: EvalsDevSessions): string | unde
       `It asks "Apply this change to ${edit.label}?" with the choices "Apply this change" and "Leave it as it is", ` +
       'and they have picked neither.',
     `The diff shows edit ${index}${of > 1 ? ` (${at + 1} of the ${of} that this run offers)` : ''}: ${change(edit)}`,
-    `The run measured ${review.baseline} for the agent as it is and ${review.best} for the new version, on the ${review.measuredOn}.`,
+    measured(review),
     ...(others.length > 0 ? ['The other edits of this run:', ...others] : []),
     'When the message is their answer to this diff, such as "approve this", "apply it", "yes", or "no, leave it", ' +
       `pick for them: call strands_dev_answer_review with run "${review.run}", edit ${index}, and answer "apply" or ` +

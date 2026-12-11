@@ -46,7 +46,7 @@ import {
 import { evalsWorkspaceReady } from '../runs/layout-migration.js'
 import { readEvalsExperimentFile, evalsCaseCount, evalsJudgeEvaluatorCount } from '../runs/experiment.js'
 import { EvalsExperiments } from './experiments-session.js'
-import { announce, plural, evalsLinkText, type EvalsHost } from '../host.js'
+import { announce, plural, scoreTexts, shownScore, evalsLinkText, type EvalsHost } from '../host.js'
 import { Store, type EvalsTail } from '../jobs.js'
 import {
   readEvalsKnobs,
@@ -56,7 +56,13 @@ import {
   type EvalsKnobChange,
   type EvalsSpaceVariable,
 } from '../tuning/knobs.js'
-import { checkEvalsObjective, isEvalsPareto, evalsObjectivePresets, EVALS_USAGE_METRICS } from '../tuning/objective.js'
+import {
+  checkEvalsObjective,
+  isEvalsPareto,
+  evalsMinimizedMetric,
+  evalsObjectivePresets,
+  EVALS_USAGE_METRICS,
+} from '../tuning/objective.js'
 import { runEvalsOptimization } from '../runs/optimize.js'
 import {
   EVALS_DECISION_CHOICES,
@@ -97,6 +103,7 @@ export interface EvalsAppliedChange {
   readonly baseline: number
   readonly best: number
   readonly measuredOn: string
+  readonly minimized?: string
   readonly testCheck?: TestCheck
   readonly edits: readonly ProposedEdit[]
   readonly error?: string
@@ -197,9 +204,10 @@ interface RunEnding {
 /** The score of the agent as it was and of the best version, on the cases the review measured them on. */
 const scoreChange = (state: OptimizeRunState): string | undefined => {
   if (state.step !== 'review') return undefined
-  const { baseline, best, measuredOn } = state.review
-  const scores = best === baseline ? baseline.toFixed(2) : `${baseline.toFixed(2)} → ${best.toFixed(2)}`
-  return `score ${scores} on the ${measuredOn}`
+  const { baseline, best, measuredOn, minimized } = state.review
+  const [before, after] = scoreTexts(shownScore(baseline, minimized), shownScore(best, minimized))
+  const scores = before === after ? before : `${before} → ${after}`
+  return `${minimized ?? 'score'} ${scores} on the ${measuredOn}`
 }
 
 /** A run of auto-optimize is the second of its two stages, and is named by the experiment that the first one made. */
@@ -988,7 +996,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
     let ended: RunEnding
     try {
       // Only a run that produced an edit worth applying opens the review; the rest just say they finished.
-      ready = await this.enterReview(entry, outcome, record, knobs, auto)
+      ready = await this.enterReview(entry, outcome, record, knobs, plan.objective, auto)
       const folder = await evalsRunFolder(record).catch(() => undefined)
       const unwritten = unwritableEdits(entry.state, folder)
       ended = {
@@ -1023,6 +1031,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
     outcome: EvalsStudyOutcome,
     record: string,
     knobs: readonly EvalsKnob[],
+    objective: OptimizeObjective | undefined,
     auto = false
   ): Promise<number> {
     const writers: RunEntry['writers'] = new Map()
@@ -1045,12 +1054,14 @@ export class EvalsOptimize extends Store<OptimizeState> {
     }
     const baseline = outcome.baseline.score ?? 0
     const check = testCheck(outcome.test)
+    const minimized = objective ? evalsMinimizedMetric(objective) : undefined
     const review: OptimizeReview = {
       run: evalsOptimizationRunName(record),
       record,
       baseline,
       best: outcome.best?.score ?? baseline,
       measuredOn: MEASURED_ON[outcome.measuredOn],
+      ...(minimized ? { minimized } : {}),
       edits,
       ...(check ? { testCheck: check } : {}),
     }
@@ -1075,7 +1086,13 @@ export class EvalsOptimize extends Store<OptimizeState> {
   /** Brings back a review strands dev closed on, on the status line rather than over the new chat. */
   private async restoreReview(entry: RunEntry, saved: EvalsOptimizeRecord, knobs: readonly EvalsKnob[]): Promise<void> {
     const name = evalsOptimizationRunName(saved.record)
-    const ready = await this.enterReview(entry, await readEvalsStudy(saved.record), saved.record, knobs)
+    const ready = await this.enterReview(
+      entry,
+      await readEvalsStudy(saved.record),
+      saved.record,
+      knobs,
+      saved.objective
+    )
     if (ready === 0) {
       announce(this.host(), 'success', `optimize · run ${name} · its edits no longer fit the agent as it is now`)
       return dropEvalsOptimizeRecord(saved)
@@ -1130,6 +1147,7 @@ export class EvalsOptimize extends Store<OptimizeState> {
       baseline: review.baseline,
       best: review.best,
       measuredOn: review.measuredOn,
+      ...(review.minimized ? { minimized: review.minimized } : {}),
       ...(review.testCheck ? { testCheck: review.testCheck } : {}),
       edits: accepted.map(({ edit }) => edit),
       ...(review.auto ? { auto: true } : {}),
