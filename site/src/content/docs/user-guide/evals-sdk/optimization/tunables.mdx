@@ -72,6 +72,7 @@ optimizer's space, so it stays at its baseline with no error.
 | `FileText(path)` | Text whose source of truth is a file | Text rewriter |
 | `JsonField(path, pointer)` | One field of a JSON file, addressed by JSON pointer | Text rewriter for text, TPE for numbers, booleans, and a `OneOf` |
 | `SkillLibrary(path)` | Each skill's `SKILL.md` in a skills folder | Text rewriter |
+| `DynamicSkillLibrary(path)` | The whole skills folder, so skills can also be added and removed | Skill curator |
 | `tool_descriptions(*tools)` | Each tool's description | Text rewriter |
 | `Int(min, max)` / `Float(min, max)` | A number, inclusive bounds | TPE |
 | `OneOf(*options)` | One of several plain values | TPE |
@@ -86,7 +87,8 @@ Each marker's baseline, the value the search starts from, comes from one place:
   must be one of the options. With neither, the **first option** is the baseline.
 - **`choice()`**: always the **first alternative**. A default on the parameter is ignored,
   even when you call the factory yourself, so list the alternative you run today first.
-- **File markers** (`FileText`, `JsonField`, `SkillLibrary`): the file's current text.
+- **File markers** (`FileText`, `JsonField`, `SkillLibrary`, `DynamicSkillLibrary`): the
+  file's current text.
 
 ## Text values
 
@@ -179,6 +181,40 @@ def create_agent(skills="skills"):
 `only=` limits editing to the named skills; the others are copied unedited. Scripts and
 reference files next to a `SKILL.md` are copied but never edited, and a proposal must keep
 the skill's frontmatter `name`.
+
+## Let the optimizer add and remove skills
+
+`SkillLibrary` rewrites the skills you have. When you don't know which skills the agent
+needs, declare the folder with `DynamicSkillLibrary` instead. The whole library is one
+value, so a proposal can also add a skill or remove one. The factory is the same:
+
+```python
+from strands import Agent
+from strands.vended_plugins.skills import AgentSkills
+from strands_evals.optimization import DynamicSkillLibrary, tunable
+
+
+@tunable(skills=DynamicSkillLibrary("skills"))
+def create_agent(skills="skills"):
+    return Agent(plugins=[AgentSkills(skills=str(skills))], callback_handler=None)
+```
+
+Its default proposer is the [skill curator](search.md#curate-a-skill-library). It reads
+the agent's conversations and decides which skills to create, revise, or retire, or to
+leave the library as it is. The folder may start empty.
+
+- **Only `SKILL.md` files are written.** A revised skill keeps its scripts and reference
+  files. A new skill holds only its `SKILL.md`, so no model-written script runs in a
+  trial.
+- **Names:** a new skill's name uses only lowercase letters, digits, and hyphens, as the
+  [Agent Skills spec](https://agentskills.io) requires, and matches its folder's name. A
+  skill you already have keeps its name.
+- **`size_cap`** defaults to the larger of 10,000 characters and three times a skill's
+  current length (10,000 for a new skill). **`edit_instructions`** is shown to the curator
+  next to the library.
+- **One marker per folder.** There's no `only=`, and no `FileText` or `JsonField` may
+  declare a file inside the library, because a proposal decides which skill folders it
+  holds.
 
 ## Tool descriptions
 
