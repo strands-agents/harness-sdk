@@ -49,6 +49,8 @@ export interface ToolHandle {
 
   /**
    * Stream the tool execution, yielding intermediate events and returning the final result.
+   * Consume the generator fully or close it with `return()`; until then the agent counts the call
+   * as running, so `agent.cancel()` still targets it.
    *
    * @param input - The input parameters for the tool
    * @param options - Optional configuration for this call

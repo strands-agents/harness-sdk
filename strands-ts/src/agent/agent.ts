@@ -1296,7 +1296,8 @@ export class Agent implements LocalAgent, InvokableAgent {
   }
 
   /**
-   * Clears cancellation state so it cannot leak into the next invocation.
+   * Clears cancellation state so it cannot leak into the next invocation. While a direct tool call
+   * runs, its unaborted controller is kept so a later `cancel()` still reaches that call.
    */
   private resetCancelState(): void {
     // A running direct tool call holds the current signal, so keep it unless it already fired.
@@ -1440,7 +1441,7 @@ export class Agent implements LocalAgent, InvokableAgent {
       let currentArgs: InvokeArgs = args
 
       while (true) {
-        // Fresh AbortController per iteration, composed with any external signal.
+        // Reset cancel state per iteration, composing the signal with any external one.
         this.resetCancelState()
         if (resolvedOptions?.cancelSignal) {
           this._abortSignal = AbortSignal.any([this._abortController.signal, resolvedOptions.cancelSignal])

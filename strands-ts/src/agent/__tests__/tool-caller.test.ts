@@ -830,4 +830,41 @@ describe('cancellation of direct tool calls', () => {
     agent.cancel()
     expect(agent.cancelSignal.aborted).toBe(false)
   })
+
+  it('stops counting a .stream() direct call that the caller breaks out of', async () => {
+    const streamer = {
+      name: 'streamer',
+      description: 'Yields two events.',
+      toolSpec: { name: 'streamer', description: 'Yields two events.', inputSchema: { type: 'object' as const } },
+      async *stream(): AsyncGenerator<ToolStreamEvent, ToolResultBlock, undefined> {
+        yield new ToolStreamEvent({ data: 'step 1' })
+        yield new ToolStreamEvent({ data: 'step 2' })
+        return new ToolResultBlock({ toolUseId: 'id', status: 'success', content: [new TextBlock('done')] })
+      },
+    }
+    const agent = new Agent({ model: new MockMessageModel(), tools: [streamer], printer: false })
+
+    for await (const _event of agent.tool.streamer!.stream({}, { recordDirectToolCall: false })) {
+      break
+    }
+
+    agent.cancel()
+    expect(agent.cancelSignal.aborted).toBe(false)
+  })
+
+  it('keeps a cancel for a direct call that is still running when another one ends', async () => {
+    const { slow, started, release } = blockingTool()
+    const quick = tool({ name: 'quick', description: 'Return at once.', callback: () => 'ok' })
+    const agent = new Agent({ model: new MockMessageModel(), tools: [slow, quick], printer: false })
+    const slowCall = agent.tool.slow!.invoke({}, { recordDirectToolCall: false })
+    await started
+
+    agent.cancel()
+    await agent.tool.quick!.invoke({}, { recordDirectToolCall: false })
+
+    expect(agent._cancelRequested).toBe(true)
+    release()
+    await slowCall
+    expect(agent._cancelRequested).toBe(false)
+  })
 })
