@@ -191,12 +191,18 @@ for the setting it touches:
   `SNAPSHOT_PRESETS`, `DEFAULT_*` values or a default plugin or tool set;
 - a deleted or loosened test assertion that pinned such behavior (for example `assert "system_prompt" not in
   snapshot.data`);
-- a code comment that states a deliberate choice being changed to match the new code.
+- a code comment that states a deliberate choice being changed to match the new code. Don't treat it as stale text to
+  update.
 
-If the change reverses a decision record or removes a listed divergence, or COMPATIBILITY.md does not list it as
-non-breaking, flag it as **Critical**: name the record, ask whether the reversal is intended, and say it needs
-`api/needs-review` and an updated record, whatever the PR's title or "Type of Change" says. Matching another SDK is not
-a reason on its own; parity rules are in the decision records. Don't treat such a comment as stale text to update.
+Flag the change at the level that fits, whatever the PR's title or "Type of Change" says:
+
+- **Critical** when it reverses a `team/DECISIONS.md` entry or removes a `docs/DIVERGENCES.md` row: name the record,
+  ask whether the reversal is intended, and say it needs `api/needs-review` and an updated record.
+- **Important** when no record covers it and `team/COMPATIBILITY.md` doesn't list it as non-breaking: ask the author to
+  say in the PR whether it's breaking and why, and escalate to Critical if it is.
+
+Matching another SDK is not a reason on its own; parity rules are under Cross-SDK Conventions above and in
+`team/DECISIONS.md`.
 
 ### Documentation changes
 
