@@ -5,6 +5,7 @@
 """
 
 import base64
+import contextlib
 import json
 import logging
 import re
@@ -36,6 +37,7 @@ from ..types.exceptions import ContextWindowOverflowException, ModelThrottledExc
 from ..types.streaming import CitationsDelta, StreamEvent
 from ..types.tools import ToolChoice, ToolChoiceAuto, ToolChoiceToolDict, ToolSpec
 from ._cache_points import SectionTTLs, cache_control, check_section_ttls, section_ttls
+from ._cancel import CANCELLED, await_unless_cancelled
 from ._defaults import resolve_config_metadata, resolve_max_tokens
 from ._model_info import ModelCapabilities, ModelInfo, _accepts_mime_type, lookup_model_info
 from ._native_output import (
@@ -65,6 +67,7 @@ from .model import BaseModelConfig, CacheConfig, CacheToolsConfig, Model
 if TYPE_CHECKING:
     # AsyncAnthropicBedrockMantle needs anthropic>=0.91, so these are imported for typing only.
     from anthropic import AsyncAnthropicBedrock, AsyncAnthropicBedrockMantle, AsyncAnthropicVertex
+    from anthropic.lib.streaming import AsyncMessageStream
 
     from ..agent.agent_metadata import AgentMetadata
 
@@ -230,6 +233,13 @@ def _with_native_output(
     schema = anthropic.transform_schema(_output_json_schema(structured_output_model))
     output_config = {**request.get("output_config", {}), "format": {"type": "json_schema", "schema": schema}}
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
+
+
+async def _open_stream(
+    stack: contextlib.AsyncExitStack, client: "_AsyncClient", request: dict[str, Any]
+) -> "AsyncMessageStream":
+    """Send the request and enter its stream; nothing is sent unless this coroutine runs."""
+    return await stack.enter_async_context(client.messages.stream(**request))
 
 
 class AnthropicModel(Model):
@@ -1281,6 +1291,7 @@ class AnthropicModel(Model):
         tool_choice: ToolChoice | None = None,
         system_prompt_content: list[SystemContentBlock] | None = None,
         structured_output_model: type[BaseModel] | None = None,
+        cancel_signal: threading.Event | None = None,
         **kwargs: Any,
     ) -> AsyncGenerator[StreamEvent, None]:
         """Stream conversation with the Anthropic model.
@@ -1293,6 +1304,8 @@ class AnthropicModel(Model):
             system_prompt_content: Structured system prompt content blocks, which can carry a cache point.
             structured_output_model: Output model the call must produce; the request is then sent with the strongest
                 structured output mechanism the model supports.
+            cancel_signal: Event that aborts the request. Once it is set the stream stops waiting for the response
+                or its next event and ends, closing the HTTP response.
             **kwargs: Additional keyword arguments for future extensibility.
 
         Yields:
@@ -1331,12 +1344,18 @@ class AnthropicModel(Model):
         retry_with_next_mechanism = False
         try:
             while True:
-                async with self.client.messages.stream(**request) as stream:
+                async with contextlib.AsyncExitStack() as stack:
+                    stream = await await_unless_cancelled(_open_stream(stack, self.client, request), cancel_signal)
+                    if stream is CANCELLED:
+                        return
                     logger.debug("got response from model")
                     server_tool_block_indexes: set[int] = set()
                     next_block_index = block_index_offset
                     stop_reason: str | None = None
-                    async for event in stream:
+                    events = aiter(stream)
+                    while (event := await await_unless_cancelled(anext(events, None), cancel_signal)) is not None:
+                        if event is CANCELLED:
+                            return
                         if event.type not in AnthropicModel.EVENT_TYPES:
                             continue
                         if event.type == "message_start":
@@ -1465,6 +1484,7 @@ class AnthropicModel(Model):
                     tool_choice=tool_choice,
                     system_prompt_content=system_prompt_content,
                     structured_output_model=structured_output_model,
+                    cancel_signal=cancel_signal,
                     **kwargs,
                 ):
                     yielded = True
