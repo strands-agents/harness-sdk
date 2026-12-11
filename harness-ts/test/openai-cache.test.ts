@@ -111,10 +111,15 @@ describe('OpenAI and Bedrock Mantle harness prompt caching (offline)', () => {
         const sent = globalThis.structuredClone(request) as ResponseCreateParamsStreaming
         // An SDK that knows the GPT-6 family sends the system prompt as a leading developer message, not
         // `instructions`; read both as `instructions` so this runs against the published and the local SDK.
-        const [first, ...rest] = sent.input as { role?: string; content?: { text: string }[] }[]
+        const [first, ...rest] = sent.input as { role?: string }[]
         if (first?.role === 'developer') {
+          expect(sent).not.toHaveProperty('instructions')
+          expect(first).toStrictEqual({
+            role: 'developer',
+            content: [{ type: 'input_text', text: 'Keep this system prompt stable.' }],
+          })
           sent.input = rest as ResponseCreateParamsStreaming['input']
-          sent.instructions = first.content![0]!.text
+          sent.instructions = 'Keep this system prompt stable.'
         }
         requests.push(sent)
         // The real client returns an awaitable stream; the adapter only awaits and iterates it.
