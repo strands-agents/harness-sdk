@@ -126,9 +126,22 @@ describe('AnthropicModel', () => {
         expect(Anthropic).toHaveBeenCalled()
       })
 
-      it('throws error when no API key is available', () => {
+      it('defers credential resolution to the SDK when none is set', () => {
         vi.stubEnv('ANTHROPIC_API_KEY', '')
-        expect(() => new AnthropicModel()).toThrow('Anthropic API key is required')
+        vi.stubEnv('ANTHROPIC_AUTH_TOKEN', '')
+        expect(() => new AnthropicModel()).not.toThrow()
+      })
+
+      it('accepts ANTHROPIC_AUTH_TOKEN without ANTHROPIC_API_KEY', () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', '')
+        vi.stubEnv('ANTHROPIC_AUTH_TOKEN', 'tok-env')
+        expect(() => new AnthropicModel()).not.toThrow()
+      })
+
+      it('accepts clientConfig.authToken without ANTHROPIC_API_KEY', () => {
+        vi.stubEnv('ANTHROPIC_API_KEY', '')
+        new AnthropicModel({ clientConfig: { authToken: 'tok-config' } })
+        expect(Anthropic).toHaveBeenCalledWith(expect.objectContaining({ authToken: 'tok-config' }))
       })
     }
 

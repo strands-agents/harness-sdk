@@ -440,15 +440,6 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     if (client) {
       this._client = client
     } else {
-      const hasEnvKey =
-        typeof process !== 'undefined' && typeof process.env !== 'undefined' && process.env.ANTHROPIC_API_KEY
-
-      if (!apiKey && !hasEnvKey) {
-        throw new Error(
-          "Anthropic API key is required. Provide it via the 'apiKey' option or set the ANTHROPIC_API_KEY environment variable."
-        )
-      }
-
       this._client = new Anthropic({
         ...(apiKey ? { apiKey } : {}),
         ...clientConfig,
