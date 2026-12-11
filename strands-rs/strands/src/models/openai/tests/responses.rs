@@ -190,10 +190,11 @@ mod request_formatting {
             with_cache(CacheConfig::default())
         }
         type Case = (&'static str, fn() -> OpenAIModelOptions, bool);
-        let cases: [Case; 4] = [
+        let cases: [Case; 5] = [
             ("gpt-6.2-sol", cached, true),
             ("openai.gpt-6.2-astra", OpenAIModelOptions::default, true),
-            ("gpt-6.1-sol", cached, false),
+            ("gpt-6.1-sol", cached, true),
+            ("gpt-5.6", cached, false),
             ("gpt-6.2-sol", stateful, false),
         ];
         for (model_id, model_options, expect_developer_message) in cases {
