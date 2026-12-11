@@ -48,9 +48,30 @@ export interface BackoffStrategy {
  */
 export type JitterKind = 'none' | 'full' | 'equal' | 'decorrelated'
 
+const JITTER_KINDS: readonly string[] = ['none', 'full', 'equal', 'decorrelated'] satisfies JitterKind[]
+
 function validateAttempt(attempt: number, className: string): void {
   if (!Number.isInteger(attempt) || attempt < 1) {
     throw new Error(`${className}: attempt must be an integer >= 1 (got ${attempt})`)
+  }
+}
+
+function validateNonNegativeFinite(value: number, name: string, className: string): void {
+  if (typeof value !== 'number' || !Number.isFinite(value) || value < 0) {
+    throw new Error(`${className}: ${name} must be a non-negative finite number (got ${value})`)
+  }
+}
+
+function validateMaxMs(value: number, className: string): void {
+  // Infinity is a valid "no cap"; NaN fails the comparison and is rejected.
+  if (typeof value !== 'number' || !(value >= 0)) {
+    throw new Error(`${className}: maxMs must be a non-negative number (got ${value})`)
+  }
+}
+
+function validateJitter(jitter: string, className: string): void {
+  if (!JITTER_KINDS.includes(jitter)) {
+    throw new Error(`${className}: jitter must be one of ${JITTER_KINDS.join(', ')} (got ${jitter})`)
   }
 }
 
@@ -68,8 +89,14 @@ export interface ConstantBackoffOptions {
 export class ConstantBackoff implements BackoffStrategy {
   private readonly _delayMs: number
 
+  /**
+   * @param opts - Delay configuration.
+   * @throws Error when `delayMs` is negative or not finite.
+   */
   constructor(opts: ConstantBackoffOptions = {}) {
-    this._delayMs = opts.delayMs ?? 1000
+    const delayMs = opts.delayMs ?? 1000
+    validateNonNegativeFinite(delayMs, 'delayMs', 'ConstantBackoff')
+    this._delayMs = delayMs
   }
 
   nextDelay(ctx: BackoffContext): number {
@@ -84,7 +111,10 @@ export class ConstantBackoff implements BackoffStrategy {
 export interface LinearBackoffOptions {
   /** Base delay in ms. Delay grows as `baseMs * attempt`. Default 1000. */
   baseMs?: number
-  /** Upper bound applied before jitter. Default 30_000. */
+  /**
+   * Upper bound applied before jitter; `Infinity` disables the cap. Default 30_000.
+   * A single wait of a retry strategy is still limited to the largest timer delay (2^31 - 1 ms, about 24.8 days).
+   */
   maxMs?: number
   /** Jitter mode. Default 'full'. */
   jitter?: JitterKind
@@ -98,10 +128,22 @@ export class LinearBackoff implements BackoffStrategy {
   private readonly _maxMs: number
   private readonly _jitter: JitterKind
 
+  /**
+   * @param opts - Delay configuration.
+   * @throws Error when `jitter` is not a supported mode, `baseMs` is negative or not finite, or `maxMs` is
+   * negative or NaN.
+   */
   constructor(opts: LinearBackoffOptions = {}) {
-    this._baseMs = opts.baseMs ?? 1000
-    this._maxMs = opts.maxMs ?? 30_000
-    this._jitter = opts.jitter ?? 'full'
+    const baseMs = opts.baseMs ?? 1000
+    const maxMs = opts.maxMs ?? 30_000
+    const jitter = opts.jitter ?? 'full'
+    validateJitter(jitter, 'LinearBackoff')
+    validateNonNegativeFinite(baseMs, 'baseMs', 'LinearBackoff')
+    validateMaxMs(maxMs, 'LinearBackoff')
+    this._baseMs = baseMs
+    // An uncapped (Infinity) maxMs is clamped so raw and jittered delays stay finite.
+    this._maxMs = Math.min(maxMs, Number.MAX_VALUE)
+    this._jitter = jitter
   }
 
   nextDelay(ctx: BackoffContext): number {
@@ -117,7 +159,10 @@ export class LinearBackoff implements BackoffStrategy {
 export interface ExponentialBackoffOptions {
   /** Base delay in ms. Delay grows as `baseMs * multiplier^(attempt-1)`. Default 1000. */
   baseMs?: number
-  /** Upper bound applied before jitter. Default 30_000. */
+  /**
+   * Upper bound applied before jitter; `Infinity` disables the cap. Default 30_000.
+   * A single wait of a retry strategy is still limited to the largest timer delay (2^31 - 1 ms, about 24.8 days).
+   */
   maxMs?: number
   /** Growth factor per attempt. Default 2. */
   multiplier?: number
@@ -135,16 +180,31 @@ export class ExponentialBackoff implements BackoffStrategy {
   private readonly _multiplier: number
   private readonly _jitter: JitterKind
 
+  /**
+   * @param opts - Delay configuration.
+   * @throws Error when `jitter` is not a supported mode, `baseMs` or `multiplier` is negative or not finite, or
+   * `maxMs` is negative or NaN.
+   */
   constructor(opts: ExponentialBackoffOptions = {}) {
-    this._baseMs = opts.baseMs ?? 1000
-    this._maxMs = opts.maxMs ?? 30_000
-    this._multiplier = opts.multiplier ?? 2
-    this._jitter = opts.jitter ?? 'full'
+    const baseMs = opts.baseMs ?? 1000
+    const maxMs = opts.maxMs ?? 30_000
+    const multiplier = opts.multiplier ?? 2
+    const jitter = opts.jitter ?? 'full'
+    validateJitter(jitter, 'ExponentialBackoff')
+    validateNonNegativeFinite(baseMs, 'baseMs', 'ExponentialBackoff')
+    validateMaxMs(maxMs, 'ExponentialBackoff')
+    validateNonNegativeFinite(multiplier, 'multiplier', 'ExponentialBackoff')
+    this._baseMs = baseMs
+    // An uncapped (Infinity) maxMs is clamped so raw and jittered delays stay finite.
+    this._maxMs = Math.min(maxMs, Number.MAX_VALUE)
+    this._multiplier = multiplier
+    this._jitter = jitter
   }
 
   nextDelay(ctx: BackoffContext): number {
     validateAttempt(ctx.attempt, 'ExponentialBackoff')
-    const raw = Math.min(this._maxMs, this._baseMs * this._multiplier ** (ctx.attempt - 1))
+    // A zero base stays zero when the growth overflows to Infinity (0 * Infinity is NaN).
+    const raw = this._baseMs === 0 ? 0 : Math.min(this._maxMs, this._baseMs * this._multiplier ** (ctx.attempt - 1))
     return jitter(raw, this._jitter, this._baseMs, this._maxMs, ctx.lastDelayMs)
   }
 }

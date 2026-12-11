@@ -315,6 +315,29 @@ class MCPClient(ToolProvider):
                 it is skipped.
             Warning: If a warnings filter turns a warning raised while building a server into an
                 error, regardless of ``continue_on_error``.
+
+        Example:
+            ```python
+            from strands import Agent
+            from strands.tools.mcp import MCPClient
+
+            clients = MCPClient.load_servers(
+                {
+                    "mcpServers": {
+                        "documentation": {
+                            "command": "uvx",
+                            "args": ["awslabs.aws-documentation-mcp-server@latest"],
+                        },
+                        "remote-api": {"url": "https://api.example.com/mcp/"},
+                    }
+                },
+                prefix_with_server_name=True,
+            )
+
+            agent = Agent(tools=clients)
+            ```
+
+            The same config can be read from a JSON file: ``MCPClient.load_servers("mcp.json")``.
         """
         servers = _load_servers_mapping(config)
 

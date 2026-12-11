@@ -139,6 +139,22 @@ describe('AnthropicModel', () => {
       expect(provider).toBeDefined()
     })
 
+    it.each([
+      { name: 'apiKey', options: { apiKey: 'sk-ant-test' } },
+      { name: 'clientConfig', options: { clientConfig: { defaultHeaders: { 'anthropic-beta': 'client-beta' } } } },
+    ])('throws when a provided client is combined with $name', ({ options }) => {
+      const mockClient = {} as Anthropic
+      expect(() => new AnthropicModel({ client: mockClient, ...options })).toThrow(
+        "'apiKey' and 'clientConfig' cannot be combined with a pre-built 'client'."
+      )
+    })
+
+    it('accepts a provided client with an empty clientConfig', () => {
+      const mockClient = {} as Anthropic
+      expect(() => new AnthropicModel({ client: mockClient, clientConfig: {} })).not.toThrow()
+      expect(Anthropic).not.toHaveBeenCalled()
+    })
+
     it('warns when maxTokens is not explicitly set', () => {
       new AnthropicModel({ apiKey: 'sk-ant-test' })
       expect(warnOnce).toHaveBeenCalledWith(
@@ -247,6 +263,7 @@ describe('AnthropicModel', () => {
       ['claude-opus-5-5', true],
       ['claude-opus-5-5-20260401', true],
       ['claude-haiku-5-5', false], // the API takes them, the model rarely uses their text (#6227)
+      ['claude-fable-5-1', false], // the API takes them, the model often ignores their text (#6227)
       ['claude-sonnet-5', false],
       ['claude-sonnet-4-6', false],
     ])('reports temporary messages from the shared model info for %s: %s', (modelId, expected) => {
@@ -672,6 +689,9 @@ describe('AnthropicModel', () => {
       'input is too long',
       'input length exceeds context window',
       'input and output tokens exceed your context limit',
+      // Media-limit wording (#6402)
+      'Too much media: 0 document pages + 101 images > 100',
+      'too many images and documents: 601 + 0 > 600',
     ])('maps overflow phrase %p to ContextWindowOverflowError', async (phrase) => {
       const mockClient = createMockClient(async function* () {
         yield { type: 'ping' }

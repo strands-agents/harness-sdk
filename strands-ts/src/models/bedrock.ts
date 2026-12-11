@@ -120,6 +120,12 @@ const DEFAULT_REQUEST_TIMEOUT_MS = 120_000
 const MODELS_INCLUDE_STATUS = ['amazon.nova', 'anthropic.claude']
 
 /**
+ * Models that hallucinate when a tool result contains `json` content blocks; their JSON is sent as text instead.
+ * @see https://github.com/strands-agents/harness-sdk/issues/1095
+ */
+const MODELS_CONVERT_JSON_TO_TEXT = ['amazon.nova']
+
+/**
  * Models that reject any reasoning text block replayed in history
  * ("User messages cannot contain reasoning content").
  */
@@ -153,6 +159,9 @@ const BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
   'prompt is too long',
   "This model's maximum context length is",
   'Input Tokens Exceeded',
+  'Too much media',
+  'too many images and documents',
+  'image inputs but this model supports at most',
 ]
 
 /**
@@ -323,6 +332,27 @@ function snakeToCamel(str: string): string {
 }
 
 /**
+ * Drops blank or whitespace-only object keys at any depth, which Bedrock Converse rejects
+ * in toolUse input and tool-result json.
+ *
+ * @param value - JSON value to clean
+ * @returns A copy of the value without blank keys
+ */
+function stripBlankJsonKeys(value: JSONValue): JSONValue {
+  if (Array.isArray(value)) {
+    return value.map(stripBlankJsonKeys)
+  }
+  if (value !== null && typeof value === 'object') {
+    return Object.fromEntries(
+      Object.entries(value)
+        .filter(([key]) => key.trim() !== '')
+        .map(([key, child]) => [key, stripBlankJsonKeys(child)])
+    )
+  }
+  return value
+}
+
+/**
  * Configuration interface for AWS Bedrock model provider.
  *
  * Extends BaseModelConfig with Bedrock-specific configuration options
@@ -431,10 +461,15 @@ export interface BedrockModelConfig extends BaseModelConfig {
    *
    * When `true`, every tool is sent with `strict: true` and a copy of its `inputSchema` with
    * `additionalProperties: false` added to each object type, so a free-form `{ type: 'object' }`
-   * parameter becomes one the model can only fill with `{}`. Bedrock rejects schemas that use
-   * features outside its strict subset (recursive or external `$ref`, `minimum`/`maximum`/
-   * `multipleOf`, `minLength`/`maxLength`, `additionalProperties` other than `false`) with a 400
-   * at request time, and compiles each new schema on first use, which can take minutes.
+   * parameter becomes one the model can only fill with `{}`. Numeric, length and array size bounds
+   * (`minimum`/`maximum`, `exclusiveMinimum`/`exclusiveMaximum`, `multipleOf`, `minLength`/
+   * `maxLength`, `maxItems`, `minItems` above 1) are moved into the field's description in that
+   * copy. A tool with a zod schema still enforces them when it validates its input. A tool defined
+   * with a JSON schema, including an MCP tool, gets no input validation from the SDK, so for it the
+   * bounds become a hint to the model. Bedrock rejects other features outside its strict subset
+   * (tuples via `prefixItems`, recursive or external `$ref`, `additionalProperties` other than
+   * `false`) with a 400 at request time, and compiles each new schema on first use, which can take
+   * minutes.
    * Incompatible with citations for Anthropic models. Turns deferred tool loading off, so `Offload.defer` and the
    * `deferredToolLoading` preset send every full spec: strict mode needs each tool's full input schema. A `modelInfo`
    * override of `deferredToolLoading` still wins.
@@ -1906,6 +1941,15 @@ export class BedrockModel extends Model<BedrockModelConfig> {
   }
 
   /**
+   * Determines whether `json` tool-result blocks should be sent as text.
+   *
+   * @returns True if the model id matches a model that hallucinates on `json` blocks
+   */
+  private _shouldConvertJsonToText(): boolean {
+    return MODELS_CONVERT_JSON_TO_TEXT.some((pattern) => this._config.modelId?.includes(pattern))
+  }
+
+  /**
    * Formats a content block for Bedrock API.
    *
    * @param block - SDK content block
@@ -1921,7 +1965,7 @@ export class BedrockModel extends Model<BedrockModelConfig> {
           toolUse: {
             toolUseId: block.toolUseId,
             name: block.name,
-            input: block.input,
+            input: stripBlankJsonKeys(block.input),
           },
         }
 
@@ -1937,7 +1981,11 @@ export class BedrockModel extends Model<BedrockModelConfig> {
             case 'textBlock':
               return [{ text: content.text }]
             case 'jsonBlock':
-              return [{ json: content.json }]
+              return [
+                this._shouldConvertJsonToText()
+                  ? { text: JSON.stringify(content.json) }
+                  : { json: stripBlankJsonKeys(content.json) },
+              ]
             case 'imageBlock':
               return [
                 {
@@ -2967,7 +3015,7 @@ function translateBedrockError(unknownError: unknown): Error {
   const error = normalizeError(unknownError)
 
   if (BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES.some((msg) => error.message.includes(msg))) {
-    return new ContextWindowOverflowError(error.message)
+    return new ContextWindowOverflowError(error.message, { cause: unknownError })
   }
 
   if (isBedrockThrottlingError(unknownError)) {

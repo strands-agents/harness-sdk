@@ -106,6 +106,7 @@ const languageOptions = [
   role="radiogroup"
   aria-label="Preferred language"
   data-page-language={pageLanguage}
+  data-route-language-authoritative={currentSampleGuide ? 'true' : undefined}
 >
   {
     languageOptions.map(({ slug, label, icon }) => {
@@ -126,6 +127,7 @@ const languageOptions = [
           data-lang={label}
           data-language-availability={availability}
           data-switch-href={target}
+          disabled={currentSampleGuide !== undefined && availability === 'unavailable'}
           title={unavailableText ? `${label}: ${unavailableText}` : undefined}
         >
           <span class="lang-icon" set:html={icon} />
@@ -262,9 +264,15 @@ const languageOptions = [
       });
     }
 
-    /** A page never overrides the reader's stored language preference. */
+    /** Sample routes are authoritative; ordinary docs keep the stored preference. */
     function effectiveLanguage(lang) {
-      return lang;
+      var toggle = document.querySelector('language-toggle');
+      if (toggle?.dataset.routeLanguageAuthoritative !== 'true') return lang;
+      var pageLanguage = toggle.dataset.pageLanguage;
+      if (!pageLanguage) return lang;
+      return LANGUAGE_LABELS.find(function (label) {
+        return label.toLowerCase() === pageLanguage;
+      }) || lang;
     }
 
     function updateToggle(lang) {

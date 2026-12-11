@@ -107,9 +107,10 @@ jobs:
       - name: Deploy to S3
         working-directory: .
         run: |
+          # Preview routes are reused across commits, so browsers must revalidate before serving cached HTML.
           aws s3 sync ${{ env.BUILD_OUTPUT_DIR }}/ s3://${{ env.S3_BUCKET }}/${{ env.S3_PATH }}/ \
             --delete \
-            --cache-control "public, max-age=3600"
+            --cache-control "public, max-age=0, must-revalidate"
 
       - name: Invalidate CloudFront cache for PR preview
         working-directory: .
