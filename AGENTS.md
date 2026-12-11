@@ -177,6 +177,23 @@ an accepted PR. (See [CONTRIBUTING.md](./CONTRIBUTING.md#using-ai-tools) for the
 
 ## Reviewing
 
+### Decision reversals and silent breaking changes
+
+A PR can break stable behavior without touching a signature or a `!` in its title. Before approving, check the diff
+for these and, for each one, search `team/DECISIONS.md`, `team/COMPATIBILITY.md` and the SDK's `docs/DIVERGENCES.md`
+for the setting it touches:
+
+- a changed public default, preset or constant that callers or the SDK's own code paths rely on, such as
+  `SNAPSHOT_PRESETS`, `DEFAULT_*` values or a default plugin or tool set;
+- a deleted or loosened test assertion that pinned such behavior (for example `assert "system_prompt" not in
+  snapshot.data`);
+- a code comment that states a deliberate choice being changed to match the new code.
+
+If the change reverses a decision record or removes a listed divergence, or COMPATIBILITY.md does not list it as
+non-breaking, flag it as **Critical**: name the record, ask whether the reversal is intended, and say it needs
+`api/needs-review` and an updated record, whatever the PR's title or "Type of Change" says. Matching another SDK is not
+a reason on its own; parity rules are in the decision records. Don't treat such a comment as stale text to update.
+
 ### Documentation changes
 
 When a change touches documentation under `site/`, apply the documentation skills in `.agents/skills/` in addition to
