@@ -572,4 +572,23 @@ describe('findUnsupportedStrictKeywords', () => {
 
     expect(keywords).toEqual([])
   })
+
+  it('does not expand mutually recursive $defs with sibling keys exponentially', () => {
+    // Resolving $refs against the copy being expanded made every inlining step copy definitions
+    // that had already grown; three definitions needed gigabytes and still did not finish.
+    const names = ['A', 'B', 'C']
+    const ref = (name: string) => ({ $ref: `#/$defs/${name}`, description: 'd' })
+    const obj = () => ({
+      type: 'object',
+      properties: Object.fromEntries(names.map((name) => [name.toLowerCase(), ref(name)])),
+    })
+    const original = schema({ $defs: Object.fromEntries(names.map((name) => [name, obj()])), ...obj() })
+    const snapshot = deepCopy(original)
+
+    const result = ensureStrictJsonSchema(original)
+
+    expect(JSON.stringify(result).length).toBeLessThan(100_000)
+    expect(JSON.stringify(result)).toContain('$ref')
+    expect(original).toEqual(snapshot)
+  })
 })
