@@ -73,7 +73,7 @@ import type { ContentBlock, Message, SystemPrompt } from '../types/messages.js'
 import type { JSONSerializable } from '../types/json.js'
 import { jsonReplacer } from './json.js'
 import { getServiceName, telemetryDisabled } from './utils.js'
-import { totalPromptTokens } from '../models/streaming.js'
+import { createEmptyUsage, totalPromptTokens } from '../models/streaming.js'
 
 /**
  * No-op tracer that keeps the caller's span active.
@@ -304,6 +304,14 @@ export class Tracer {
    */
   private readonly _usageOnModelSpansOnly: boolean
 
+  /**
+   * Whether the agent span reports the usage of its own invocation instead of the agent's accumulated usage.
+   *
+   * Set via `OTEL_SEMCONV_STABILITY_OPT_IN=gen_ai_use_latest_invocation_tokens`. The accumulated usage
+   * grows with every call to the same agent. Ignored when `gen_ai_usage_on_model_spans_only` is set.
+   */
+  private readonly _useLatestInvocationTokens: boolean
+
   /** In-memory execution trace state, collected independently of OTEL. */
   private readonly _traceState: AgentTraceState = { traces: [] }
 
@@ -328,6 +336,10 @@ export class Tracer {
     this._isLangfuse = Tracer._detectLangfuse()
     this._spanAttributesOnly = this._isLangfuse || optInValues.has('gen_ai_span_attributes_only')
     this._usageOnModelSpansOnly = optInValues.has('gen_ai_usage_on_model_spans_only')
+    this._useLatestInvocationTokens = optInValues.has('gen_ai_use_latest_invocation_tokens')
+    if (this._usageOnModelSpansOnly && this._useLatestInvocationTokens) {
+      logger.warn('gen_ai_use_latest_invocation_tokens is ignored because gen_ai_usage_on_model_spans_only is set')
+    }
 
     this._tracer = getOtelTracer()
   }
@@ -414,11 +426,20 @@ export class Tracer {
 
     if (!span) return
 
-    const { response, error, accumulatedUsage, stopReason } = options
+    const { response, error, accumulatedUsage, latestInvocationUsage, stopReason } = options
 
     try {
       const attributes: Record<string, AttributeValue> = {}
-      if (accumulatedUsage && !this._usageOnModelSpansOnly) this._setUsageAttributes(attributes, accumulatedUsage)
+      if (accumulatedUsage && !this._usageOnModelSpansOnly) {
+        let usage = accumulatedUsage
+        if (this._useLatestInvocationTokens) {
+          if (!latestInvocationUsage) {
+            logger.warn('latestInvocationUsage is undefined despite gen_ai_use_latest_invocation_tokens being set')
+          }
+          usage = latestInvocationUsage ?? createEmptyUsage()
+        }
+        this._setUsageAttributes(attributes, usage)
+      }
       // Langfuse auto-generates "generation" observations for spans with token usage,
       // which duplicates the token counts already reported on this agent span.
       // Setting observation.type to "span" prevents Langfuse from creating that
@@ -494,6 +515,7 @@ export class Tracer {
       if (output !== undefined) this._addOutputEvent(span, output, stopReason)
 
       const attributes: Record<string, AttributeValue> = {}
+      if (stopReason !== undefined) attributes['gen_ai.response.finish_reasons'] = [stopReason]
       if (usage) {
         this._setUsageAttributes(attributes, usage)
         if (metrics) this._setMetricsAttributes(attributes, metrics)
@@ -1096,6 +1118,7 @@ export class Tracer {
       span.setAttributes(endAttributes)
 
       if (error) {
+        span.setAttribute('error.type', error.name)
         span.setStatus({ code: SpanStatusCode.ERROR, message: error.message })
         span.recordException(error)
       } else {

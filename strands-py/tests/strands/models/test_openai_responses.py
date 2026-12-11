@@ -38,11 +38,6 @@ def model(openai_client, model_id):
 
 
 @pytest.fixture
-def messages():
-    return [{"role": "user", "content": [{"text": "test"}]}]
-
-
-@pytest.fixture
 def tool_specs():
     return [
         {
@@ -701,6 +696,24 @@ def test_format_request(model, messages, tool_specs, system_prompt):
         ],
         "max_output_tokens": 100,
     }
+    assert tru_request == exp_request
+
+
+@pytest.mark.parametrize(
+    "model_config",
+    [
+        {"model_id": "gpt-4o"},
+        {"model_id": "gpt-5.6", "cache_config": CacheConfig()},
+    ],
+)
+def test_format_request_params_none_matches_no_params(model_config, messages, system_prompt):
+    """A request built with params=None is the request built without params.
+
+    Guards against https://github.com/strands-agents/harness-sdk/issues/6952.
+    """
+    tru_request = OpenAIResponsesModel(**model_config, params=None)._format_request(messages, None, system_prompt)
+    exp_request = OpenAIResponsesModel(**model_config)._format_request(messages, None, system_prompt)
+
     assert tru_request == exp_request
 
 

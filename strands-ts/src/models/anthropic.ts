@@ -54,6 +54,8 @@ const CONTEXT_WINDOW_OVERFLOW_ERRORS = [
   'input is too long',
   'input length exceeds context window',
   'input and output tokens exceed your context limit',
+  'too much media',
+  'too many images and documents',
 ]
 // Content blocks for tools Anthropic executes server side. They have no toolUse/toolResult equivalent
 // (the agent never runs them), so they are not streamed.
@@ -1565,6 +1567,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         return 'pauseTurn'
       case 'refusal':
         return 'refusal'
+      case 'model_context_window_exceeded':
+        return 'modelContextWindowExceeded'
       default:
         logger.warn(`stop_reason=<${anthropicReason}> | unknown anthropic stop reason`)
         return anthropicReason
