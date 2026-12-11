@@ -1499,6 +1499,25 @@ def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit():
     assert "cache_control" in request["messages"][1]["content"][-1]
 
 
+def test_limit_cache_points_does_not_count_a_null_cache_control_as_a_cache_point():
+    from strands.models.litellm import _limit_cache_points
+
+    marked = {"cache_control": {"type": "ephemeral"}}
+    request = {
+        "messages": [
+            {"role": "user", "content": [{"type": "text", "text": str(index), **marked}]} for index in range(4)
+        ]
+    }
+    request["messages"][-1]["content"].append({"type": "text", "text": "x", "cache_control": None})
+
+    _limit_cache_points(request)
+
+    assert [part.get("cache_control") for m in request["messages"] for part in m["content"]] == [
+        *[{"type": "ephemeral"}] * 4,
+        None,
+    ]
+
+
 def test_format_request_drops_message_cache_points_for_a_backend_without_them():
     model = LiteLLMModel(model_id="openai/gpt-6-luna", cache_config=CacheConfig())
     messages = [{"role": "user", "content": [{"text": "q"}, {"cachePoint": {"type": "default"}}]}]

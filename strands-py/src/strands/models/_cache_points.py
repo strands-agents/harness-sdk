@@ -163,10 +163,11 @@ def limit_cache_points(
     kept = {*prefix[-1:], *conversation[-1:], *long_lived[-1:]}
     dropped = {point for point in points if point not in kept}
     dropped = set(sorted(dropped)[:excess])
-    logger.warning(
-        "count=<%d>, limit=<%d> | dropped the earliest cache points over the limit, a later point caches their content",
-        excess,
-        MAX_CACHE_POINTS,
+    # The same request shape repeats every turn, so stacklevel=1 pins dedup to this line (once per count).
+    warnings.warn(
+        f"count=<{excess}>, limit=<{MAX_CACHE_POINTS}> | dropped the earliest cache points over the limit, a later"
+        " point caches their content",
+        stacklevel=1,
     )
     limited: list[list[_PartT]] = []
     for index, parts in enumerate(sections):

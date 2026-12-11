@@ -7474,20 +7474,20 @@ def test_format_request_tools_ttl_string_sets_the_section_duration(bedrock_clien
     assert tru_point == {"cachePoint": {"type": "default", "ttl": "5m"}}
 
 
-def test_format_request_drops_the_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec, caplog):
+def test_format_request_drops_the_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
     """Three caller-placed system points plus the tools and message points make five; Bedrock accepts four."""
     _ = bedrock_client
     model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
     point = {"cachePoint": {"type": "default"}}
     system_blocks = [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
 
-    request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
+    with pytest.warns(UserWarning, match=r"count=<1>, limit=<4> \| dropped the earliest cache points over the limit"):
+        request = model.format_request(messages, tool_specs=[tool_spec], system_prompt_content=system_blocks)
 
     assert [tool for tool in request["toolConfig"]["tools"] if "cachePoint" in tool] == []
     assert request["system"] == system_blocks
     assert sum("cachePoint" in block for message in request["messages"] for block in message["content"]) == 1
     assert system_blocks == [{"text": "a"}, point, {"text": "b"}, point, {"text": "c"}, point]
-    assert "count=<1>, limit=<4> | dropped the earliest cache points over the limit" in caplog.text
 
 
 def test_format_request_keeps_the_1h_tools_cache_point_over_the_limit(bedrock_client, messages, tool_spec):
@@ -7519,7 +7519,7 @@ def test_format_request_drops_message_cache_points_over_the_limit_without_tools_
     ]
 
 
-def test_format_request_keeps_four_cache_points(bedrock_client, messages, tool_spec, caplog):
+def test_format_request_keeps_four_cache_points(bedrock_client, messages, tool_spec, captured_warnings):
     _ = bedrock_client
     model = BedrockModel(model_id="global.anthropic.claude-sonnet-4-6", cache_config=CacheConfig(tools_ttl=True))
     point = {"cachePoint": {"type": "default"}}
@@ -7529,7 +7529,7 @@ def test_format_request_keeps_four_cache_points(bedrock_client, messages, tool_s
     )
 
     assert request["toolConfig"]["tools"][-1] == point
-    assert "over the limit" not in caplog.text
+    assert not any("over the limit" in str(warning.message) for warning in captured_warnings)
 
 
 def test_format_request_messages_ttl_raises_the_system_point_without_tools(bedrock_client, messages):

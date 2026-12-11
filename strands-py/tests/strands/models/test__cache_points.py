@@ -241,14 +241,14 @@ def _ttl(part):
         ([["t", "P1h"], ["s", "P2", "s", "P3", "s", "P4"], ["m", "P5"]], [["P1h"], ["P3", "P4"], ["P5"]]),
     ],
 )
-def test_limit_cache_points_drops_the_earliest_points_over_the_limit(sections, exp_points, caplog):
+def test_limit_cache_points_drops_the_earliest_points_over_the_limit(sections, exp_points):
     original = copy.deepcopy(sections)
 
-    limited = limit_cache_points(sections, 2, lambda part: part.startswith("P"), _ttl, lambda part: None)
+    with pytest.warns(UserWarning, match="dropped the earliest cache points over the limit"):
+        limited = limit_cache_points(sections, 2, lambda part: part.startswith("P"), _ttl, lambda part: None)
 
     assert _points(limited) == exp_points
     assert sections == original
-    assert "dropped the earliest cache points over the limit" in caplog.text
 
 
 def test_limit_cache_points_leaves_a_request_within_the_limit_alone():

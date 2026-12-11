@@ -251,8 +251,8 @@ def _limit_cache_points(request: dict[str, Any]) -> None:
     limited = limit_cache_points(
         [list(request.get("tools") or []), list(system_blocks), *contents],
         2,
-        lambda block: isinstance(block, dict) and "cache_control" in block,
-        lambda block: (block["cache_control"] or {}).get("ttl"),
+        lambda block: isinstance(block, dict) and block.get("cache_control") is not None,
+        lambda block: block["cache_control"].get("ttl"),
         lambda block: {key: value for key, value in block.items() if key != "cache_control"},
     )
     if limited is None:
