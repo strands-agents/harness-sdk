@@ -1,6 +1,6 @@
 ---
 title: Customizing the search
-description: Choose which proposer changes which part of an agent, opt in to Thompson sampling for choices, change the model that rewrites text during an optimization run, and set its output limit and retries to fit your Bedrock quota.
+description: Choose which proposer changes which part of an agent, opt in to Thompson sampling for choices, change the model that rewrites text during an optimization run, set its output limit and retries to fit your Bedrock quota, and curate a skill library.
 unsupportedLanguages: [TypeScript, Rust]
 sidebar:
   label: "Customizing the search"
@@ -18,6 +18,7 @@ With no search given, every tunable value goes to a proposer by its kind:
 
 | Values | Proposer | How it proposes |
 |---|---|---|
+| A whole skill library (`DynamicSkillLibrary`) | `SkillCuration` | A model (Claude Sonnet 5.5 on Amazon Bedrock) reads the agent's own conversations and its skills, then creates, revises, or retires skills, or leaves them as they are |
 | Text: prompts, files, skills, tool descriptions | `Reflection` | A model (Claude Sonnet 5.5 on Amazon Bedrock) reads the agent's own conversations, the judge's reasons, and every earlier version with its scores, then rewrites the text |
 | A `choice()` between components | `TPE` | Bayesian optimization over the alternatives |
 | Numbers and `OneOf` options | `TPE` | Bayesian optimization, learned separately under each alternative |
@@ -140,6 +141,47 @@ strands-evals optimize run run.toml --reflection-max-tokens 16000 --reflection-m
 `optimize resume` takes the same three flags, so a run that stopped on throttling or a cut-off
 reply can resume with new values.
 
+## Curate a skill library
+
+`SkillCuration` is the default proposer for a
+[`DynamicSkillLibrary`](tunables.md#let-the-optimizer-add-and-remove-skills). Each call
+gives an agent the parent candidate's train conversations, a `DIGEST.md` that says how
+each one went, and the parent's skills. The agent writes its decisions as files: new
+skills, revised skills, the skills to retire, and a manifest saying why.
+
+- **Each edit is checked on its own:** its frontmatter, its name, its size cap, and the
+  rewriter's leakage screen (no case names, nothing copied word for word from a
+  conversation). An edit that fails is sent back to the agent to fix, up to `send_backs`
+  times (2), and then dropped. The other edits are kept.
+- **Leaving the library as it is counts as an answer.** When the agent writes a manifest
+  and no edit, the call proposes nothing, and the curator isn't asked again on the same
+  parent in that step.
+- **Retiring is for a skill that hurts:** one whose advice was wrong in two or more
+  conversations, or one whose content was folded into another skill. A skill that rarely
+  loads is revised, not retired.
+- **A rename or fold keeps the guidance.** If the new skill is refused and it carried the
+  old skill's text word for word, the old skill is kept.
+
+Set its model, and the same output limit and retries as the rewriter's, on a block of its
+own:
+
+```python
+from strands_evals.optimization import Block, Search, SkillCuration
+
+curator = SkillCuration(
+    model="us.anthropic.claude-sonnet-4-5-20250929-v1:0",
+    max_tokens=16_000,
+)
+search = Search([Block(curator, "skills")])
+```
+
+`system_prompt=` replaces how the curator works; the folders it writes to and the task
+message stay the same. From the command line, `--curation-model MODEL_ID` sets the
+curator's model, and `--reflection-model` sets only the rewriter's.
+
+The curator works through the same confined shell as the rewriter, which isn't a sandbox:
+run it on a machine or container without credentials it doesn't need.
+
 ## Set the search from the command line
 
 Every route takes `--search MODULE:ATTR`, naming a `Search` in your own module:
@@ -149,8 +191,8 @@ strands-evals optimize run experiment.json --agent agent.py:create_agent \
   --search tuning.py:search
 ```
 
-`--search` can't be combined with the `--reflection-*` flags; set those on the `Reflection`
-in your `Search` instead.
+`--search` can't be combined with the `--reflection-*` flags or `--curation-model`; set
+those on the `Reflection` or `SkillCuration` in your `Search` instead.
 
 ## Next steps
 
