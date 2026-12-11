@@ -52,6 +52,7 @@ def create_mock_agent(name, response_text="Default response", metrics=None, agen
     agent.messages = []
     agent._interrupt_state = _InterruptState()
     agent._model_state = {}
+    agent.system_prompt_content = None
 
     if metrics is None:
         metrics = Mock(
@@ -769,6 +770,16 @@ async def test_backward_compatibility_no_limits():
     result = await graph.invoke_async("Test backward compatibility")
     assert result.status == Status.COMPLETED
     assert len(result.execution_order) == 2  # Both nodes should execute
+
+
+def test_node_reset_executor_state_restores_system_prompt():
+    agent = Agent(system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}], callback_handler=None)
+    node = GraphNode("test_node", agent)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    node.reset_executor_state()
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
 
 
 @pytest.mark.asyncio

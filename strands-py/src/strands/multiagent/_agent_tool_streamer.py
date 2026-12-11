@@ -87,7 +87,7 @@ class _ChildAgentAdapter:
         self.agent_name = agent_name
 
     def take_snapshot(self, child: Agent) -> Snapshot:
-        return child.take_snapshot(preset="session")
+        return child.take_snapshot(preset="session", include=["system_prompt"])
 
     def restore(self, child: Agent, snapshot: Snapshot | None) -> bool:
         if snapshot is not None:
