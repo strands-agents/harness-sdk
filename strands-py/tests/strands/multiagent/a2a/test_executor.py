@@ -9,9 +9,11 @@ import pytest
 from a2a.types import DataPart, FilePart, InternalError, InvalidParamsError, TextPart, UnsupportedOperationError
 from a2a.utils.errors import ServerError
 
+from strands.agent.agent import Agent as SAAgent
 from strands.agent.agent_result import AgentResult as SAAgentResult
 from strands.multiagent.a2a.executor import StrandsA2AExecutor, _StreamState
 from strands.types.content import ContentBlock
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 # Suppress A2A compliance warnings for legacy streaming mode tests, and the single-agent
 # deprecation warning for tests that intentionally exercise the deprecated template path.
@@ -2858,3 +2860,18 @@ async def test_interrupt_without_details_sends_no_data_part(mock_strands_agent, 
     parts = _input_required_message(mock_event_queue).parts
     assert not [p for p in parts if isinstance(p.root, DataPart)]
     assert isinstance(parts[0].root, TextPart)
+
+
+def test_single_agent_state_restore_includes_system_prompt():
+    agent = SAAgent(
+        model=MockedModelProvider([]),
+        system_prompt=[{"text": "You research."}, {"cachePoint": {"type": "default"}}],
+        callback_handler=None,
+    )
+    with pytest.warns(DeprecationWarning):
+        executor = StrandsA2AExecutor(agent)
+
+    agent.system_prompt = [*agent.system_prompt_content, {"text": "injected"}]
+    executor._restore_state(agent, executor._template_snapshot)
+
+    assert agent.system_prompt_content == [{"text": "You research."}, {"cachePoint": {"type": "default"}}]
