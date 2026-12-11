@@ -173,6 +173,18 @@ describe('ContextManager shared by several agents', () => {
     expect(warnOnce).toHaveBeenCalledWith(expect.anything(), AMBIGUOUS_WARNING)
   })
 
+  it('warns and serves the most recently initialized agent when the tools are read without one', async () => {
+    const manager = new ContextManager()
+    const first = makeAgent('a1')
+    const second = makeAgent('a2')
+    await manager.initAgent(first)
+    await manager.initAgent(second)
+
+    expect(manager.getTools()[0]).toBe(manager._toolsFor(second)[0])
+    expect(manager.getTools()[0]).not.toBe(manager._toolsFor(first)[0])
+    expect(warnOnce).toHaveBeenCalledWith(expect.anything(), AMBIGUOUS_WARNING)
+  })
+
   it('does not warn when only one agent has been initialized', async () => {
     const manager = new ContextManager()
     const agent = makeAgent('a1')
@@ -180,6 +192,17 @@ describe('ContextManager shared by several agents', () => {
 
     expect(manager.archive).toBe(manager._archiveFor(agent))
     expect(manager.archiveIsDurable).toBe(false)
+    expect(warnOnce).not.toHaveBeenCalledWith(expect.anything(), AMBIGUOUS_WARNING)
+  })
+
+  it('does not warn when the same agent is initialized twice', async () => {
+    const manager = new ContextManager()
+    const agent = makeAgent('a1')
+    await manager.initAgent(agent)
+    await manager.initAgent(agent)
+
+    expect(manager.archive).toBe(manager._archiveFor(agent))
+    expect(manager.getTools()[0]).toBe(manager._toolsFor(agent)[0])
     expect(warnOnce).not.toHaveBeenCalledWith(expect.anything(), AMBIGUOUS_WARNING)
   })
 })

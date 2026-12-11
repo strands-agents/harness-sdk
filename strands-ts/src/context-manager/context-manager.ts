@@ -104,7 +104,8 @@ export class ContextManager implements Plugin {
   private readonly _enableRetrievalTool: boolean
   private readonly _agentState = new WeakMap<LocalAgent, AgentContextState>()
   private _lastState: AgentContextState | undefined
-  private _initializedAgents = 0
+  // Weak, so an agent that has been collected stops counting toward the shared-manager warning.
+  private _initializedAgents: WeakRef<LocalAgent>[] = []
 
   /**
    * @param config - The strategies and archive to use; the default pipeline when omitted
@@ -151,6 +152,7 @@ export class ContextManager implements Plugin {
    * @returns That agent's tools, or none when `initAgent` has not run
    */
   getTools(): Tool[] {
+    this._warnIfAmbiguous('getTools')
     return [...(this._lastState?.tools ?? [])]
   }
 
@@ -311,15 +313,17 @@ export class ContextManager implements Plugin {
     }
 
     const state: AgentContextState = { archive, tools: [] }
+    // One ref per agent, so re-initializing the same agent does not read as a second one.
+    if (!this._agentState.has(agent)) this._initializedAgents.push(new WeakRef(agent))
     this._agentState.set(agent, state)
     this._lastState = state
-    this._initializedAgents++
     return state
   }
 
-  /** Warns that a manager-level archive getter names just one of several agents' archives. */
+  /** Warns that a manager-level getter returns just one of several live agents' values. */
   private _warnIfAmbiguous(property: string): void {
-    if (this._initializedAgents < 2) return
+    this._initializedAgents = this._initializedAgents.filter((agentRef) => agentRef.deref() !== undefined)
+    if (this._initializedAgents.length < 2) return
     warnOnce(
       logger,
       `property=<${property}> | this contextManager is shared by several agents, so it returns the most recently ` +
