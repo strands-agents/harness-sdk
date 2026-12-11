@@ -635,13 +635,23 @@ fn resolve(config: &OpenAIModelConfig) -> OpenAIModelConfig {
 
 /// The model info: the base layers for the id requests send, server-side summaries off, whether
 /// the model is stateful (Responses with `stateful` only), the reasoning a Responses model takes
-/// back, and the user's override on top.
+/// back, no audio types, and the user's override on top.
 fn model_info_of(api: OpenAIApi, config: &OpenAIModelConfig) -> ModelInfo {
     let mut base = resolve(config).to_base();
     base.model_id = Some(model_id_of(config).to_owned());
+    let base = base_model_info(&base);
     let responses = api == OpenAIApi::Responses;
+    // Neither formatter has an audio part.
+    let accepted_mime_types = base.capabilities.accepted_mime_types.as_ref().map(|types| {
+        types
+            .iter()
+            .filter(|t| !t.to_ascii_lowercase().starts_with("audio/"))
+            .cloned()
+            .collect()
+    });
     let stateful = ModelInfo {
         capabilities: ModelCapabilities {
+            accepted_mime_types,
             stateful: Some(responses && config.stateful == Some(true)),
             // Only reasoning from the configured model is replayed, which the request formatting checks.
             reasoning_provider: responses.then(|| REASONING_PROVIDER.to_owned()),
@@ -650,7 +660,7 @@ fn model_info_of(api: OpenAIApi, config: &OpenAIModelConfig) -> ModelInfo {
         ..ModelInfo::default()
     };
     ModelInfo::merge([
-        Some(&base_model_info(&base)),
+        Some(&base),
         Some(&server_side_summary_off()),
         Some(&stateful),
         config.model_info.as_ref(),
