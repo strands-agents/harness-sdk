@@ -21,10 +21,11 @@ use tracing_opentelemetry::OpenTelemetrySpanExt;
 
 use super::types::AttributeValue;
 use crate::agent::CancelledError;
+use crate::background_tasks::BackgroundTaskNotFoundError;
 use crate::clock::iso_timestamp;
 use crate::memory::AggregateError;
 use crate::vended_tools::bash::{BashSessionError, BashTimeoutError};
-use crate::vended_tools::python_repl::PythonReplError;
+use crate::vended_tools::python_repl::{PythonReplError, PythonReplTimeoutError};
 use crate::vended_tools::shell::{ShellExecutionError, ShellTimeoutError};
 use crate::{
     ContextWindowOverflowError, DefaultNotConfiguredError, Error, JsonValidationError, MaxTokensError, ModelError,
@@ -162,10 +163,16 @@ fn error_name(error: &DynError) -> &'static str {
         ToolNotFoundError, StructuredOutputError, DefaultNotConfiguredError, StorageError,
         SessionError, SandboxTimeoutError, SandboxAbortError, SandboxPathNotFoundError,
         SandboxIsADirectoryError, SandboxPermissionError, BashTimeoutError, BashSessionError,
-        PythonReplError, ShellTimeoutError, ShellExecutionError,
+        PythonReplError, PythonReplTimeoutError, ShellTimeoutError, ShellExecutionError,
+        BackgroundTaskNotFoundError,
     );
     #[cfg(feature = "mcp")]
-    return_name_if!(error: crate::vended_tools::mcp_router::McpRouterToolError);
+    {
+        return_name_if!(error: crate::vended_tools::mcp_router::McpRouterToolError);
+        if let Some(error) = error.downcast_ref::<crate::mcp::McpError>() {
+            return error.name();
+        }
+    }
     "Error"
 }
 
