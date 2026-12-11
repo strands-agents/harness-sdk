@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest'
 import { Agent } from '../agent.js'
 import { unwrapInvocationContext, type InvocationContextImpl } from '../invocation-context.js'
-import { AfterInvocationEvent, BeforeInvocationEvent } from '../../hooks/events.js'
+import { AfterInvocationEvent, BeforeInvocationEvent, BeforeModelCallEvent } from '../../hooks/events.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { createMockTool } from '../../__fixtures__/tool-helpers.js'
 import { InterruptResponseContent } from '../../types/interrupt.js'
@@ -70,6 +70,26 @@ describe('interrupt resume and the request invocation', () => {
     // The interrupt is resolved, so the agent takes new input again.
     expect((await agent.invoke('next')).stopReason).toBe('endTurn')
   })
+
+  it.each([1, 2])(
+    'a resume finishes a model call a BeforeModelCallEvent hook interrupted %i time(s) at the turn limit',
+    async (times) => {
+      const model = new MockMessageModel().addTurn({ type: 'textBlock', text: 'done' })
+      const agent = new Agent({ model, printer: false })
+      let asked = 0
+      agent.addHook(BeforeModelCallEvent, (event) => {
+        if (asked < times) event.interrupt({ name: `approve${asked++}` })
+      })
+      let result = await agent.invoke('go', { limits: { turns: 1 } })
+      const request = result.invocationContext!
+
+      while (result.stopReason === 'interrupt') result = await agent.invoke([responseFor(result)])
+
+      expect(result.stopReason).toBe('endTurn')
+      expect(agent.messages.map((message) => message.role)).toEqual(['user', 'assistant'])
+      expect(unwrapInvocationContext(request)!.usage.turnsTaken).toBe(1)
+    }
+  )
 
   it('a resume through another nested call of the same request finishes the interrupted turn', async () => {
     const model = new MockMessageModel()

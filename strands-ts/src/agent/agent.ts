@@ -2231,10 +2231,11 @@ export class Agent implements LocalAgent, InvokableAgent {
         structuredOutputRegistered = true
       }
 
-      // A resume in the request that counted the interrupted turn runs that turn's pending tools
-      // without counting it or checking limits again.
+      // A resume in the request that counted the interrupted turn finishes that turn (its pending tools
+      // or the model call a hook interrupted) without counting it or checking limits again.
       let finishesInterruptedTurn =
-        this._interruptState.pendingToolExecution !== undefined && invocationContext.resumeInterruptedTurn()
+        (this._interruptState.pendingToolExecution !== undefined || this._interruptState.activated) &&
+        invocationContext.resumeInterruptedTurn()
       turnStarted = finishesInterruptedTurn
 
       // Main agent loop - continues until model stops without requesting tools
@@ -2638,8 +2639,10 @@ export class Agent implements LocalAgent, InvokableAgent {
         this._toolRegistry.remove(STRUCTURED_OUTPUT_TOOL_NAME)
       }
 
-      // Tools still pending belong to a turn this request counted; a resume finishes that turn.
-      if (turnStarted && this._interruptState.pendingToolExecution) invocationContext.recordInterruptedTurn()
+      // Pending tools or an interrupted model call belong to a turn this request counted; a resume finishes it.
+      if (turnStarted && (interrupted || this._interruptState.pendingToolExecution)) {
+        invocationContext.recordInterruptedTurn()
+      }
     }
   }
 
