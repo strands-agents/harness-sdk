@@ -128,7 +128,7 @@ Tools can also be listed explicitly if needed:
 
 **Connection lifecycle**
 
-An agent's `shutdown()` (or `await using`) closes the clients it connected, once no other agent uses them. This applies to clients configured with a `url` or a transport factory. A client built on a transport instance, or one you `connect()` yourself, stays open until you call `disconnect()`. Pass a factory, a function that returns a new transport, to let agents manage the connection:
+An agent's `shutdown()` (or `await using`) closes the clients it connected, once no other agent uses them. This applies to clients configured with a `url` or a transport factory. A client built on a transport instance, or one you `connect()` yourself, stays open until you call `disconnect()`. Shut down every agent that shares a managed client, because an agent that is never shut down keeps the client open. Pass a factory, a function that returns a new transport, to let agents manage the connection:
 
 ```typescript
 --8<-- "user-guide/sdk/tools/mcp-tools.ts:transport_factory"

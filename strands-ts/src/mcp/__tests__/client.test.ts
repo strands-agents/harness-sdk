@@ -1969,6 +1969,296 @@ describe('tool provider consumers', () => {
     expect(sdkClient(0).connect).toHaveBeenCalledTimes(2)
     expect(client.connectionState).toBe('connected')
   })
+
+  it('starts a new connect instead of joining one that a disconnect cancelled', async () => {
+    const client = createFactoryClient()
+    const connectGate = createGate()
+    sdkClient(0).connect!.mockReturnValueOnce(connectGate.promise)
+    const cancelled = client.connect()
+    const cancelledResult = expect(cancelled).rejects.toThrow('MCP client disconnected')
+    await flushMicrotasks()
+
+    const disconnecting = client.disconnect()
+    const loading = client.loadTools()
+    connectGate.resolve()
+
+    await cancelledResult
+    await disconnecting
+    expect((await loading).map((tool) => tool.name)).toEqual(['echo'])
+    expect(client.connectionState).toBe('connected')
+    expect(transports).toHaveLength(2)
+    expect(sdkClient(1).connect).toHaveBeenCalledWith(transports[1])
+    expect(sdkClient(1).close).not.toHaveBeenCalled()
+  })
+
+  it('lets a caller that awaited the cancelled connect see it closed', async () => {
+    const client = createFactoryClient()
+    const connectGate = createGate()
+    sdkClient(0).connect!.mockReturnValueOnce(connectGate.promise)
+    const first = expect(client.connect()).rejects.toThrow('MCP client disconnected')
+    const second = expect(client.connect()).rejects.toThrow('MCP client disconnected')
+    await flushMicrotasks()
+
+    const disconnecting = client.disconnect()
+    connectGate.resolve()
+
+    await Promise.all([first, second, disconnecting])
+    expect(client.connectionState).toBe('disconnected')
+  })
+
+  it('closes a connection opened for an agent that left while a cancelled attempt was pending', async () => {
+    const client = createFactoryClient()
+    const connectGate = createGate()
+    sdkClient(0).connect!.mockReturnValueOnce(connectGate.promise)
+    client.addConsumer('a')
+    const loadingA = expect(client.loadTools()).rejects.toThrow('MCP client disconnected')
+    await flushMicrotasks()
+    await client.removeConsumer('a')
+
+    client.addConsumer('b')
+    const loadingB = client.loadTools()
+    connectGate.resolve()
+    await loadingA
+    await loadingB
+
+    expect(client.connectionState).toBe('connected')
+    await client.removeConsumer('b')
+
+    expect(client.connectionState).toBe('disconnected')
+    expect(transports[1]!.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('closes through the public disconnect so an instance patch of it runs', async () => {
+    const client = createFactoryClient()
+    const original = client.disconnect.bind(client)
+    const patched = vi.fn(original)
+    client.disconnect = patched
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.removeConsumer('a')
+
+    expect(patched).toHaveBeenCalledTimes(1)
+    expect(client.connectionState).toBe('disconnected')
+    expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+  })
+
+  it('builds a fresh transport and vendor client after a first attempt was cancelled', async () => {
+    const client = createFactoryClient()
+    const cancelled = expect(client.connect()).rejects.toThrow('MCP client disconnected')
+    await client.disconnect()
+    await cancelled
+
+    await client.connect()
+
+    expect(transports).toHaveLength(2)
+    expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+    expect(vi.mocked(Client)).toHaveBeenCalledTimes(2)
+    expect(sdkClient(1).connect).toHaveBeenCalledWith(transports[1])
+    expect(transports[1]!.close).not.toHaveBeenCalled()
+    expect(client.connectionState).toBe('connected')
+  })
+
+  describe('lazy transport factory', () => {
+    it('calls the factory once per connection attempt and never in the constructor', async () => {
+      const factory = vi.fn(() => ({ start: vi.fn(), send: vi.fn(), close: vi.fn() }) as unknown as Transport)
+      const client = new McpClient({ applicationName: 'TestApp', transport: factory })
+      expect(factory).toHaveBeenCalledTimes(0)
+      expect(client.client).toBe(sdkClient(0))
+
+      await client.connect()
+      expect(factory).toHaveBeenCalledTimes(1)
+      expect(sdkClient(0).connect).toHaveBeenCalledWith(factory.mock.results[0]!.value)
+
+      await client.disconnect()
+      await client.connect()
+      expect(factory).toHaveBeenCalledTimes(2)
+      await client.disconnect()
+      await client.connect()
+      expect(factory).toHaveBeenCalledTimes(3)
+    })
+
+    it('disconnects a factory client that never connected', async () => {
+      const factory = vi.fn()
+      const client = new McpClient({ applicationName: 'TestApp', transport: factory })
+
+      await client.disconnect()
+
+      expect(factory).not.toHaveBeenCalled()
+      expect(client.connectionState).toBe('disconnected')
+    })
+
+    it('fails the state when the first factory call throws under continueOnError', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const client = new McpClient({
+        applicationName: 'TestApp',
+        continueOnError: true,
+        transport: () => {
+          throw new Error('spawn failed')
+        },
+      })
+
+      await client.connect()
+
+      expect(client.connectionState).toBe('failed')
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('spawn failed'))
+    })
+
+    it('rejects connect with the error of a throwing first factory call', async () => {
+      const client = new McpClient({
+        applicationName: 'TestApp',
+        transport: () => {
+          throw new Error('spawn failed')
+        },
+      })
+
+      await expect(client.connect()).rejects.toThrow('spawn failed')
+    })
+
+    it('still rejects an invalid factory configuration in the constructor', () => {
+      expect(() => new McpClient({ transport: () => ({}) as unknown as Transport, headers: { a: 'b' } })).toThrow(
+        'require "url"'
+      )
+    })
+  })
+
+  describe('a rebuild that throws', () => {
+    function createRebuildFailingClient(continueOnError: boolean): McpClient {
+      let attempts = 0
+      return new McpClient({
+        applicationName: 'TestApp',
+        continueOnError,
+        transport: () => {
+          if (++attempts > 1) throw new Error('rebuild failed')
+          return { start: vi.fn(), send: vi.fn(), close: vi.fn() } as unknown as Transport
+        },
+      })
+    }
+
+    it('fails the state under continueOnError', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const client = createRebuildFailingClient(true)
+      await client.connect()
+
+      await client.connect(true)
+
+      expect(client.connectionState).toBe('failed')
+      expect(warnSpy).toHaveBeenCalledWith(expect.stringContaining('rebuild failed'))
+    })
+
+    it('rejects connect without continueOnError', async () => {
+      const client = createRebuildFailingClient(false)
+      await client.connect()
+
+      await expect(client.connect(true)).rejects.toThrow('rebuild failed')
+    })
+
+    it('fails the state of a url client under continueOnError', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const client = new McpClient({ applicationName: 'TestApp', url: 'http://localhost:9', continueOnError: true })
+      await client.connect()
+      vi.mocked(StreamableHTTPClientTransport).mockImplementationOnce(function () {
+        throw new Error('rebuild failed')
+      })
+
+      await client.connect(true)
+
+      expect(client.connectionState).toBe('failed')
+    })
+  })
+
+  it('keeps the connection of a user who reconnects after an agent opened it', async () => {
+    const client = createFactoryClient()
+    client.addConsumer('a')
+    await client.loadTools()
+
+    await client.disconnect()
+    await client.connect()
+    await client.removeConsumer('a')
+
+    expect(client.connectionState).toBe('connected')
+    expect(transports[1]!.close).not.toHaveBeenCalled()
+  })
+
+  it('does not reconnect for a tools refresh that fires after a disconnect', async () => {
+    const client = createFactoryClient()
+    await client.connect()
+    const onChanged = vi.mocked(Client).mock.calls[0]![1]!.listChanged!.tools!.onChanged
+    const listed = sdkClient(0).listTools!.mock.calls.length
+
+    const disconnecting = client.disconnect()
+    onChanged(null, null)
+    await disconnecting
+    onChanged(null, null)
+    await flushMicrotasks()
+
+    expect(client.connectionState).toBe('disconnected')
+    expect(sdkClient(0).connect).toHaveBeenCalledTimes(1)
+    expect(sdkClient(0).listTools).toHaveBeenCalledTimes(listed)
+    expect(transports).toHaveLength(1)
+  })
+
+  describe('streamable http session', () => {
+    function createSessionClient(tasks: boolean): {
+      client: McpClient
+      transport: Record<string, ReturnType<typeof vi.fn>>
+    } {
+      const transport = Object.assign(Object.create(StreamableHTTPClientTransport.prototype), {
+        sessionId: 'session-1',
+        start: vi.fn(),
+        send: vi.fn(),
+        close: vi.fn(),
+        terminateSession: vi.fn().mockResolvedValue(undefined),
+      })
+      const client = new McpClient({
+        applicationName: 'TestApp',
+        transport: () => transport,
+        ...(tasks && { tasksConfig: {} }),
+      })
+      return { client, transport }
+    }
+
+    it.each([false, true])(
+      'terminates the session before closing when an agent disconnects (tasks=%s)',
+      async (tasks) => {
+        const { client, transport } = createSessionClient(tasks)
+        client.addConsumer('a')
+        await client.loadTools()
+
+        await client.removeConsumer('a')
+
+        expect(transport.terminateSession).toHaveBeenCalledTimes(1)
+        expect(transport.terminateSession!.mock.invocationCallOrder[0]).toBeLessThan(
+          transport.close!.mock.invocationCallOrder[0]!
+        )
+        expect(client.connectionState).toBe('disconnected')
+      }
+    )
+
+    it('closes the transport when terminating the session rejects', async () => {
+      const debugSpy = vi.spyOn(logger, 'debug').mockImplementation(() => {})
+      const { client, transport } = createSessionClient(false)
+      transport.terminateSession!.mockRejectedValue(new Error('405 method not allowed'))
+      client.addConsumer('a')
+      await client.loadTools()
+
+      await client.removeConsumer('a')
+
+      expect(transport.close).toHaveBeenCalledTimes(1)
+      expect(debugSpy).toHaveBeenCalledWith(expect.stringContaining('405 method not allowed'))
+      expect(client.connectionState).toBe('disconnected')
+    })
+
+    it('does not terminate the session on a direct disconnect', async () => {
+      const { client, transport } = createSessionClient(false)
+      await client.connect()
+
+      await client.disconnect()
+
+      expect(transport.terminateSession).not.toHaveBeenCalled()
+      expect(transport.close).toHaveBeenCalledTimes(1)
+    })
+  })
 })
 
 describe('connect retry transport rebuild', () => {
