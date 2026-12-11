@@ -22,3 +22,10 @@
   line-height: 1.4;
   color: var(--post-accent);
 }
+
+.blog-section-heading {
+  font-family: var(--sl-font-mono);
+  font-size: 1.05rem;
+  font-weight: 700;
+  color: var(--sl-color-white);
+}

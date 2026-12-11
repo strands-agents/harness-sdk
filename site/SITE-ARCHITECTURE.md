@@ -1253,7 +1253,7 @@ blog post visible.
 | Component | Purpose |
 |-----------|---------|
 | `BlogCard.astro` | Card for listing pages (product slugs, title, description, date and first author). |
-| `BlogFeaturedPanel.astro` | Newest post with its cover in an outlined box, with an "Also new" row under it linking up to three other posts from the 30 days before it. |
+| `BlogFeaturedPanel.astro` | Newest post with its cover in an outlined box, followed by an "Also new" row of cards for up to three other posts from the 30 days before it. |
 | `BlogProductSlugs.astro` | Colored `/product` slugs for a post, resolved from its `product` frontmatter. |
 | `BlogAuthorByline.astro` | Author avatar + name + role, links to `/blog/authors/[id]/` |
 | `BlogTagList.astro` | Tag chips linking to `/blog/tags/[tagSlug]/` |

@@ -1,4 +1,5 @@
 ---
+import BlogCard from './BlogCard.astro'
 import BlogProductSlugs from './BlogProductSlugs.astro'
 import type { BlogPost, Author } from '../../util/blog'
 import { formatDate, postProducts } from '../../util/blog'
@@ -8,7 +9,7 @@ import { pathWithBase } from '../../util/links'
 interface Props {
   featured: BlogPost
   featuredAuthors: Author[]
-  alsoNew: BlogPost[]
+  alsoNew: { post: BlogPost; authors: Author[] }[]
 }
 
 const { featured, featuredAuthors, alsoNew } = Astro.props
@@ -40,15 +41,14 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
   </a>
 
   {alsoNew.length > 0 && (
-    <div class="blog-also-new" style={`--also-new-count: ${alsoNew.length}`}>
-      <p class="blog-also-new-label">Also new</p>
-      {alsoNew.map((post) => (
-        <a href={postHref(post)} class="blog-also-new-item" data-accent={postProducts(post)[0]?.accent}>
-          <span class="blog-also-new-dot" aria-hidden="true" />
-          <span class="blog-also-new-title">{post.data.title}</span>
-        </a>
-      ))}
-    </div>
+    <section class="blog-also-new" aria-labelledby="blog-also-new-title">
+      <h2 id="blog-also-new-title" class="blog-section-heading">Also new</h2>
+      <div class="blog-also-new-grid">
+        {alsoNew.map(({ post, authors }) => (
+          <BlogCard post={post} authors={authors} />
+        ))}
+      </div>
+    </section>
   )}
 </div>
 
@@ -120,8 +120,7 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
     color: var(--sl-color-white);
   }
 
-  .blog-featured:hover .blog-featured-title,
-  .blog-also-new-item:hover .blog-also-new-title {
+  .blog-featured:hover .blog-featured-title {
     text-decoration: underline;
     text-decoration-color: var(--post-accent, var(--accent-green));
     text-underline-offset: 4px;
@@ -142,42 +141,14 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
     margin: 0;
   }
 
-  .blog-also-new {
+  .blog-also-new h2 {
+    margin: 2.5rem 0 1.25rem;
+  }
+
+  .blog-also-new-grid {
     display: grid;
-    grid-template-columns: auto repeat(var(--also-new-count), minmax(0, 1fr));
-    align-items: baseline;
-    gap: 0.6rem 2rem;
-    margin-top: 1.1rem;
-    padding-inline: 0.25rem;
-  }
-
-  .blog-also-new-label {
-    margin: 0;
-    font-family: var(--sl-font-mono);
-    font-size: 0.72rem;
-    letter-spacing: 0.14em;
-    text-transform: uppercase;
-    color: var(--sl-color-gray-3);
-  }
-
-  .blog-also-new-item {
-    display: flex;
-    align-items: baseline;
-    gap: 0.55rem;
-    font-family: var(--sl-font);
-    font-size: 0.95rem;
-    line-height: 1.4;
-    text-decoration: none;
-    color: var(--sl-color-white);
-  }
-
-  .blog-also-new-dot {
-    width: 8px;
-    height: 8px;
-    flex: none;
-    border-radius: 50%;
-    background: var(--post-accent, var(--accent-green));
-    transform: translateY(-1px);
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 2.5rem;
   }
 
   @media (max-width: 49.9375rem) {
@@ -206,8 +177,13 @@ const postHref = (post: BlogPost) => pathWithBase(`/blog/${post.id}/`)
       font-size: 0.95rem;
     }
 
-    .blog-also-new {
-      grid-template-columns: 1fr;
+    .blog-also-new h2 {
+      margin: 2rem 0 1rem;
+    }
+
+    .blog-also-new-grid {
+      grid-template-columns: minmax(0, 1fr);
+      gap: 1.4rem;
     }
   }
 </style>

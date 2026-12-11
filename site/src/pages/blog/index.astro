@@ -29,6 +29,7 @@ import '../../styles/blog.css'
 const posts = await getPublishedPosts()
 const { featured, alsoNew } = splitFeatured(posts, (post) => post.data.date)
 const inFeatured = new Set([featured, ...alsoNew])
+const alsoNewSet = new Set(alsoNew)
 const featuredAuthors = featured ? await resolveAuthors(featured.data.authors) : []
 const recentFrom = featured ? recentMonthsFrom(monthKey(featured.data.date)) : ''
 
@@ -108,7 +109,13 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
     {/* Each post has its own indexed page; keep the listing out of the index so
         search results point at the post, not this aggregate page. */}
     <div data-pagefind-ignore>
-      {featured && <BlogFeaturedPanel featured={featured} featuredAuthors={featuredAuthors} alsoNew={alsoNew} />}
+      {featured && (
+        <BlogFeaturedPanel
+          featured={featured}
+          featuredAuthors={featuredAuthors}
+          alsoNew={entries.filter((entry) => alsoNewSet.has(entry.post))}
+        />
+      )}
 
       <h2 class="blog-results" data-blog-results aria-live="polite" hidden></h2>
 
@@ -117,7 +124,7 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
           <>
             {row.headings.map((heading) => (
               <h2
-                class="blog-group-heading"
+                class="blog-group-heading blog-section-heading"
                 data-blog-heading={heading.kind}
                 data-group={heading.group}
                 hidden={heading.kind !== 'year' && heading.count === 0}
@@ -148,7 +155,7 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
       {stories.length > 0 && (
         <section class="blog-shelf" data-blog-shelf aria-labelledby="blog-shelf-title">
           <div class="blog-shelf-header">
-            <h2 id="blog-shelf-title">Built with Strands</h2>
+            <h2 id="blog-shelf-title" class="blog-section-heading">Built with Strands</h2>
             <a href={pathWithBase(`/blog/tags/${tagToSlug(CUSTOMER_STORY_TAG)}/`)}>
               All customer stories <span aria-hidden="true">&rarr;</span>
             </a>
@@ -321,17 +328,9 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
 
   .blog-group-heading {
     grid-column: 1 / -1;
-    display: flex;
-    align-items: baseline;
-    gap: 1rem;
     margin: 0.5rem 0 -1.25rem;
-    font-family: var(--sl-font-mono);
-    font-size: 1.05rem;
-    font-weight: 700;
-    color: var(--sl-color-white);
   }
 
-  .blog-group-heading[hidden],
   .blog-more[hidden] {
     display: none;
   }
@@ -389,10 +388,6 @@ const noScriptStyle = { tag: 'noscript' as const, content: '<style>[data-blog-js
   }
 
   .blog-shelf-header h2 {
-    font-family: var(--sl-font-mono);
-    font-size: 1.05rem;
-    font-weight: 700;
-    color: var(--sl-color-white);
     margin: 0;
   }
 

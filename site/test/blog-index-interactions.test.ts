@@ -244,12 +244,14 @@ describe('blog index markup', () => {
     expect(cover?.hasAttribute('aria-hidden')).toBe(severalProducts)
   })
 
-  it('lists the also-new posts as plain links under the featured box', () => {
-    const items = Array.from(document.querySelectorAll('[data-blog-featured] .blog-also-new-item'))
+  it('shows the also-new posts as ordinary cards under the featured box', () => {
+    const cards = Array.from(document.querySelectorAll('[data-blog-featured] .blog-also-new a.blog-card'))
 
-    expect(items.length).toBeGreaterThan(0)
-    expect(document.querySelector('.blog-featured .blog-also-new-item')).toBeNull()
-    expect(items.every((item) => item.querySelector('.blog-product-slug, time') === null)).toBe(true)
+    expect(cards.length).toBeGreaterThan(0)
+    expect(cards.length).toBeLessThanOrEqual(3)
+    expect(cards.every((card) => card.querySelector('.blog-card-title, .blog-card-description') !== null)).toBe(true)
+    expect(document.querySelector('.blog-featured .blog-card')).toBeNull()
+    expect(document.querySelector('[data-blog-featured] [data-blog-card]')).toBeNull()
   })
 
   it('hides the search box and pills when scripts are disabled', () => {

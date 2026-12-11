@@ -166,7 +166,7 @@
       }
 
       // Blog post cards and navigation
-      var blogCard = e.target.closest('a.blog-card, a.blog-featured, a.blog-also-new-item, a.blog-shelf-item')
+      var blogCard = e.target.closest('a.blog-card, a.blog-featured, a.blog-shelf-item')
       if (blogCard) {
         dispatchCTAClick('blog-card:' + blogCard.getAttribute('href'), 'linkClick', true)
         return
