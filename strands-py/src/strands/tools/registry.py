@@ -238,6 +238,28 @@ class ToolRegistry:
         logger.debug("tool_count=<%s> | tools configured", len(tool_config))
         return tool_config
 
+    def get_all_tools(self) -> dict[str, AgentTool]:
+        """Get all registered tool objects, combining built-in and dynamic tools.
+
+        Unlike `get_all_tools_config`, this returns the tool objects themselves rather than their
+        specifications, so tool-level metadata that is not part of the model-facing spec (such as
+        tags) remains available to consumers.
+
+        Returns:
+            Dictionary mapping tool names to AgentTool instances.
+        """
+        all_tools: dict[str, AgentTool] = {}
+
+        for tool_name, tool in self.registry.items():
+            all_tools[tool_name] = tool
+
+        for tool_name, tool in self.dynamic_tools.items():
+            if tool_name not in all_tools:
+                all_tools[tool_name] = tool
+
+        logger.debug("tool_count=<%s> | tools retrieved", len(all_tools))
+        return all_tools
+
     # mypy has problems converting between DecoratedFunctionTool <-> AgentTool
     def register_tool(self, tool: AgentTool) -> None:
         """Register a tool function with the given name.
