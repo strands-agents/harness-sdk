@@ -67,14 +67,6 @@ export function changelogStreams(): ChangelogStream[] {
   )
 }
 
-/** The language stream a path such as `/changelog/sdk/python/` shows, without the site base. */
-export function changelogLanguageRoute(path: string): ChangelogStream | undefined {
-  const [, sdk, language] = /^\/changelog\/([a-z]+)\/([a-z]+)\/$/.exec(path) ?? []
-  if (!sdk || !isSdk(sdk) || !hasLanguageStreams(sdk)) return undefined
-  const own = SDK_META[sdk].languages.find((candidate) => candidate === language)
-  return own ? { sdk, language: own } : undefined
-}
-
 /** Product and language of a release anchor such as `harness-python-v0.4.0` or `evals-v1.13.2`. */
 function streamFromAnchor(hash: string): ChangelogStream | undefined {
   let id: string
