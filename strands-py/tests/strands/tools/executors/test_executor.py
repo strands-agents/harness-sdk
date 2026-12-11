@@ -4,6 +4,7 @@ from unittest.mock import ANY, MagicMock
 import pytest
 
 import strands
+from strands import Agent
 from strands.bidi.agent import BidiAgent
 from strands.bidi.models import BidiModel
 from strands.hooks import AfterToolCallEvent, BeforeToolCallEvent
@@ -12,7 +13,8 @@ from strands.middleware.stages import ExecuteToolStage
 from strands.telemetry.metrics import Trace
 from strands.tools.executors._executor import ToolExecutor
 from strands.types._events import ToolCancelEvent, ToolInterruptEvent, ToolResultEvent, ToolStreamEvent
-from strands.types.tools import ToolUse
+from strands.types.tools import ToolContext, ToolUse
+from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 
 @pytest.fixture
@@ -1203,3 +1205,113 @@ def test_before_tool_cancel_message_ignores_bidi_agent_cancellation(weather_tool
     tru_message = ToolExecutor._before_tool_cancel_message(bidi_agent, before_event, observe_agent_cancel=True)
 
     assert tru_message is None
+
+
+@pytest.mark.asyncio
+async def test_executor_does_not_leak_tool_compat_keys_to_model_stream_or_events(alist):
+    """Tool compat keys stay scoped to tool execution and never reach later Model.stream or stream events (#6993)."""
+    leaked_keys = {"messages", "model", "system_prompt", "tool_config"}
+    observed_in_tool: dict[str, object] = {}
+
+    class _RecordingModel(MockedModelProvider):
+        def __init__(self, agent_responses):
+            super().__init__(agent_responses)
+            self.stream_invocation_states: list[dict[str, object]] = []
+
+        async def stream(
+            self,
+            messages,
+            tool_specs=None,
+            system_prompt=None,
+            tool_choice=None,
+            *,
+            system_prompt_content=None,
+            **kwargs,
+        ):
+            self.stream_invocation_states.append(dict(kwargs.get("invocation_state", {})))
+            async for event in super().stream(
+                messages,
+                tool_specs=tool_specs,
+                system_prompt=system_prompt,
+                tool_choice=tool_choice,
+                system_prompt_content=system_prompt_content,
+                **kwargs,
+            ):
+                yield event
+
+    @strands.tool(context=True)
+    def inspect_tool(tool_context: ToolContext) -> str:
+        observed_in_tool.update({k: tool_context.invocation_state.get(k) for k in leaked_keys | {"agent", "user_key"}})
+        tool_context.invocation_state["custom_from_tool"] = "kept"
+        return "ok"
+
+    model = _RecordingModel(
+        [
+            {
+                "role": "assistant",
+                "content": [{"toolUse": {"name": "inspect_tool", "toolUseId": "t1", "input": {}}}],
+            },
+            {
+                "role": "assistant",
+                "content": [{"text": "done"}],
+            },
+        ]
+    )
+    agent = Agent(model=model, tools=[inspect_tool], callback_handler=None)
+
+    events = await alist(agent.stream_async("hello", invocation_state={"user_key": "v1"}))
+
+    assert leaked_keys <= observed_in_tool.keys()
+    assert observed_in_tool["agent"] is agent
+    assert observed_in_tool["user_key"] == "v1"
+
+    assert len(model.stream_invocation_states) == 2
+    assert not (leaked_keys & model.stream_invocation_states[0].keys())
+    assert not (leaked_keys & model.stream_invocation_states[1].keys())
+    assert model.stream_invocation_states[1]["user_key"] == "v1"
+    assert model.stream_invocation_states[1]["custom_from_tool"] == "kept"
+    assert model.stream_invocation_states[1]["agent"] is agent
+    assert set(model.stream_invocation_states[1].keys()) - {"event_loop_parent_cycle_id", "custom_from_tool"} == set(
+        model.stream_invocation_states[0].keys()
+    )
+
+    for event in events:
+        if isinstance(event, dict):
+            assert not (leaked_keys & event.keys())
+
+
+@pytest.mark.asyncio
+async def test_executor_restores_caller_supplied_compat_keys(executor, agent, tool_results, alist):
+    """Caller-supplied keys with compat names are temporarily overridden for tools and restored afterward."""
+    observed_during_tool: dict[str, object] = {}
+
+    @strands.tool(name="check_tool", context=True)
+    def check_tool(tool_context: ToolContext) -> str:
+        observed_during_tool["model"] = tool_context.invocation_state["model"]
+        observed_during_tool["messages"] = tool_context.invocation_state["messages"]
+        return "ok"
+
+    agent.tool_registry.register_tool(check_tool)
+    caller_messages = [{"role": "user", "content": [{"text": "custom"}]}]
+    caller_tool_config = {"custom": True}
+    invocation_state: dict[str, object] = {
+        "model": "caller-model",
+        "messages": caller_messages,
+        "system_prompt": "caller-prompt",
+        "tool_config": caller_tool_config,
+        "user_key": 42,
+    }
+    tool_use: ToolUse = {"name": "check_tool", "toolUseId": "1", "input": {}}
+
+    await alist(executor._stream(agent, tool_use, tool_results, invocation_state))
+
+    assert observed_during_tool["model"] is agent.model
+    assert observed_during_tool["messages"] is agent.messages
+    assert invocation_state == {
+        "agent": agent,
+        "model": "caller-model",
+        "messages": caller_messages,
+        "system_prompt": "caller-prompt",
+        "tool_config": caller_tool_config,
+        "user_key": 42,
+    }

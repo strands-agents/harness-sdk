@@ -91,33 +91,6 @@ async def test_stream_e2e_success(alist):
 
     stream = agent.stream_async("Do the stuff", invocation_state={"arg1": 1013})
 
-    tool_config = {
-        "toolChoice": {"auto": {}},
-        "tools": [
-            {
-                "toolSpec": {
-                    "description": "async_tool",
-                    "inputSchema": {"json": {"properties": {}, "required": [], "type": "object"}},
-                    "name": "async_tool",
-                }
-            },
-            {
-                "toolSpec": {
-                    "description": "normal_tool",
-                    "inputSchema": {"json": {"properties": {}, "required": [], "type": "object"}},
-                    "name": "normal_tool",
-                }
-            },
-            {
-                "toolSpec": {
-                    "description": "streaming_tool",
-                    "inputSchema": {"json": {"properties": {}, "required": [], "type": "object"}},
-                    "name": "streaming_tool",
-                }
-            },
-        ],
-    }
-
     tru_events = await alist(stream)
     exp_events = [
         # Cycle 1: Initialize and invoke normal_tool
@@ -184,10 +157,6 @@ async def test_stream_e2e_success(alist):
             "data": "Invoking async tool",
             "delta": {"text": "Invoking async tool"},
             "event_loop_parent_cycle_id": ANY,
-            "messages": ANY,
-            "model": ANY,
-            "system_prompt": None,
-            "tool_config": tool_config,
         },
         {"event": {"contentBlockStop": {}}},
         {"event": {"contentBlockStart": {"start": {"toolUse": {"name": "async_tool", "toolUseId": "1234"}}}}},
@@ -198,10 +167,6 @@ async def test_stream_e2e_success(alist):
             "current_tool_use": {"input": {}, "name": "async_tool", "toolUseId": "1234"},
             "delta": {"toolUse": {"input": "{}"}},
             "event_loop_parent_cycle_id": ANY,
-            "messages": ANY,
-            "model": ANY,
-            "system_prompt": None,
-            "tool_config": tool_config,
             "type": "tool_use_stream",
         },
         {"event": {"contentBlockStop": {}}},
@@ -245,10 +210,6 @@ async def test_stream_e2e_success(alist):
             "data": "Invoking streaming tool",
             "delta": {"text": "Invoking streaming tool"},
             "event_loop_parent_cycle_id": ANY,
-            "messages": ANY,
-            "model": ANY,
-            "system_prompt": None,
-            "tool_config": tool_config,
         },
         {"event": {"contentBlockStop": {}}},
         {"event": {"contentBlockStart": {"start": {"toolUse": {"name": "streaming_tool", "toolUseId": "12345"}}}}},
@@ -259,10 +220,6 @@ async def test_stream_e2e_success(alist):
             "current_tool_use": {"input": {}, "name": "streaming_tool", "toolUseId": "12345"},
             "delta": {"toolUse": {"input": "{}"}},
             "event_loop_parent_cycle_id": ANY,
-            "messages": ANY,
-            "model": ANY,
-            "system_prompt": None,
-            "tool_config": tool_config,
             "type": "tool_use_stream",
         },
         {"event": {"contentBlockStop": {}}},
@@ -314,10 +271,6 @@ async def test_stream_e2e_success(alist):
             "data": "I invoked the tools!",
             "delta": {"text": "I invoked the tools!"},
             "event_loop_parent_cycle_id": ANY,
-            "messages": ANY,
-            "model": ANY,
-            "system_prompt": None,
-            "tool_config": tool_config,
         },
         {"event": {"contentBlockStop": {}}},
         {"event": {"messageStop": {"stopReason": "end_turn"}}},

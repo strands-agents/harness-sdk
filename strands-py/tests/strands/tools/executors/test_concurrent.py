@@ -9,6 +9,7 @@ from strands.interrupt import Interrupt
 from strands.tools.executors import ConcurrentToolExecutor
 from strands.tools.structured_output._structured_output_context import StructuredOutputContext
 from strands.types._events import ToolInterruptEvent, ToolResultEvent
+from strands.types.tools import ToolContext
 
 
 @pytest.fixture
@@ -327,3 +328,57 @@ async def test_concurrent_executor_cancel_keeps_finished_results_in_request_orde
         {"toolUseId": "3", "status": "success", "content": [{"text": "75F"}]},
     ]
     assert tru_results == exp_results
+
+
+@pytest.mark.parametrize("fail_fast_tool", [False, True])
+@pytest.mark.asyncio
+async def test_concurrent_executor_keeps_compat_keys_until_all_tools_finish(
+    executor, agent, tool_results, cycle_trace, cycle_span, structured_output_context, fail_fast_tool, alist
+):
+    """Concurrent tools keep compat keys until the last concurrent task exits, then clean up."""
+    compat_keys = ("model", "messages", "system_prompt", "tool_config")
+    fast_after_hook_done = asyncio.Event()
+    slow_keys_after_fast_exited: dict[str, bool] = {}
+
+    @strands.tool(name="fast_tool", context=True)
+    async def fast_tool(tool_context: ToolContext) -> str:
+        tool_context.invocation_state["from_fast"] = True
+        if fail_fast_tool:
+            raise RuntimeError("boom")
+        return "fast"
+
+    @strands.tool(name="slow_tool", context=True)
+    async def slow_tool(tool_context: ToolContext) -> str:
+        await fast_after_hook_done.wait()
+        await asyncio.sleep(0)
+        slow_keys_after_fast_exited.update({k: k in tool_context.invocation_state for k in compat_keys})
+        tool_context.invocation_state["from_slow"] = True
+        return "slow"
+
+    agent.tool_registry.register_tool(fast_tool)
+    agent.tool_registry.register_tool(slow_tool)
+
+    def _on_after_tool(event: AfterToolCallEvent) -> None:
+        if event.tool_use["name"] == "fast_tool":
+            fast_after_hook_done.set()
+
+    agent.hooks.add_callback(AfterToolCallEvent, _on_after_tool)
+
+    invocation_state: dict[str, object] = {"user_key": "abc"}
+    tool_uses = [
+        {"name": "fast_tool", "toolUseId": "1", "input": {}},
+        {"name": "slow_tool", "toolUseId": "2", "input": {}},
+    ]
+
+    await alist(
+        executor._execute(
+            agent, tool_uses, tool_results, cycle_trace, cycle_span, invocation_state, structured_output_context
+        )
+    )
+
+    assert slow_keys_after_fast_exited == {k: True for k in compat_keys}
+    assert all(k not in invocation_state for k in compat_keys)
+    assert invocation_state["agent"] is agent
+    assert invocation_state["user_key"] == "abc"
+    assert invocation_state["from_fast"] is True
+    assert invocation_state["from_slow"] is True
