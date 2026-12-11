@@ -1,9 +1,26 @@
-import { describe, it, expect, beforeEach, afterEach } from 'vitest'
+import { describe, it, expect, beforeEach, afterEach, vi, type Mock } from 'vitest'
 import { LocalFileStorage } from '../local-file-storage.js'
-import { rm, readFile, stat } from 'node:fs/promises'
+import { QmdSearchStrategy } from '../search/qmd.js'
+import type { SearchStrategy } from '../search/types.js'
+import { NotASandboxLocalEnvironment } from '../../sandbox/not-a-sandbox-local-environment.js'
+import { SandboxPathNotFoundError } from '../../sandbox/errors.js'
+import { logger } from '../../logging/logger.js'
+import { chmod, lstat, mkdir, readdir, readFile, rm, stat, symlink, writeFile } from 'node:fs/promises'
 import { join } from 'node:path'
 import { tmpdir } from 'node:os'
 import { randomUUID } from 'node:crypto'
+import { execFileSync } from 'node:child_process'
+
+// Lets a test fail or intercept one filesystem call; every other call goes to the real filesystem.
+vi.mock('node:fs/promises', async (importOriginal) => {
+  const actual = await importOriginal<typeof import('node:fs/promises')>()
+  return {
+    ...actual,
+    lstat: vi.fn(actual.lstat),
+    mkdir: vi.fn(actual.mkdir),
+    writeFile: vi.fn(actual.writeFile),
+  }
+})
 
 describe('LocalFileStorage', () => {
   let baseDir: string
@@ -51,6 +68,15 @@ describe('LocalFileStorage', () => {
       await expect(stat(join(baseDir, 'atomic/test.tmp'))).rejects.toThrow()
     })
 
+    it('writes when the directory above the storage root cannot be created, as on a Windows drive root', async () => {
+      vi.mocked(mkdir).mockRejectedValueOnce(Object.assign(new Error('Not permitted'), { code: 'EPERM' }))
+      const data = new TextEncoder().encode('stored')
+
+      await storage.write('key.txt', data)
+
+      expect(await storage.read('key.txt')).toEqual(data)
+    })
+
     it.skipIf(process.platform === 'win32')('cleans up tmp file on rename failure', async () => {
       const { mkdir, chmod, readdir } = await import('node:fs/promises')
       const dir = join(baseDir, 'readonly')
@@ -70,6 +96,178 @@ describe('LocalFileStorage', () => {
     })
   })
 
+  // Regression: https://github.com/strands-agents/harness-sdk/issues/6248
+  describe.skipIf(process.platform === 'win32')('private storage', () => {
+    const data = new TextEncoder().encode('stored')
+    const mode = async (path: string): Promise<number> => (await stat(path)).mode & 0o777
+    let rootDir: string
+    let outsidePath: string
+
+    beforeEach(async () => {
+      // baseDir holds the storage root and a file outside it.
+      rootDir = join(baseDir, 'parent', 'root')
+      storage = new LocalFileStorage(rootDir)
+      await mkdir(baseDir)
+      outsidePath = join(baseDir, 'outside.txt')
+      await writeFile(outsidePath, 'outside')
+    })
+
+    afterEach(() => {
+      vi.restoreAllMocks()
+      vi.mocked(lstat).mockReset()
+      vi.mocked(writeFile).mockReset()
+    })
+
+    it('creates the storage root, its directories and its files accessible to the owner only', async () => {
+      await storage.write('a/b/key.txt', data)
+
+      for (const dir of [rootDir, join(rootDir, 'a'), join(rootDir, 'a', 'b')]) {
+        expect({ dir, mode: await mode(dir) }).toEqual({ dir, mode: 0o700 })
+      }
+      expect(await mode(join(rootDir, 'a', 'b', 'key.txt'))).toBe(0o600)
+      expect(await mode(join(baseDir, 'parent'))).toBe(await mode(baseDir))
+    })
+
+    it.each([
+      ['the first write is namespaced', (): LocalFileStorage => storage.namespace('a').namespace('b')],
+      ['the base directory ends in a dot segment', (): LocalFileStorage => new LocalFileStorage(`${rootDir}/.`)],
+    ])('creates the storage root accessible to the owner only when %s', async (_, create) => {
+      await create().write('key.txt', data)
+
+      expect(await mode(rootDir)).toBe(0o700)
+      expect(await mode(join(baseDir, 'parent'))).toBe(await mode(baseDir))
+    })
+
+    it('leaves the mode of an existing storage root unchanged', async () => {
+      await mkdir(rootDir, { recursive: true, mode: 0o755 })
+      await chmod(rootDir, 0o755)
+
+      await storage.write('key.txt', data)
+
+      expect(await mode(rootDir)).toBe(0o755)
+    })
+
+    it('refuses to read through a symbolic link swapped in after the check', async () => {
+      await mkdir(rootDir, { recursive: true })
+      await symlink(outsidePath, join(rootDir, 'key.txt'))
+      vi.mocked(lstat).mockRejectedValueOnce(Object.assign(new Error('Not found'), { code: 'ENOENT' }))
+
+      await expect(storage.read('key.txt')).rejects.toMatchObject({
+        name: 'StorageError',
+        message: "Refusing to read 'key.txt' through a symbolic link in local storage",
+        cause: expect.objectContaining({ code: 'ELOOP' }),
+      })
+    })
+
+    it('does not write through a symbolic link planted at the scratch path', async () => {
+      const actual = await vi.importActual<typeof import('node:fs/promises')>('node:fs/promises')
+      vi.mocked(writeFile).mockImplementationOnce(async (path, ...rest) => {
+        await symlink(outsidePath, path as string)
+        await actual.writeFile(path, ...rest)
+      })
+
+      await expect(storage.write('key.txt', data)).rejects.toMatchObject({
+        name: 'StorageError',
+        cause: expect.objectContaining({ code: 'EEXIST' }),
+      })
+      expect(await readFile(outsidePath, 'utf8')).toBe('outside')
+      expect(await readdir(rootDir)).toEqual([expect.stringMatching(/^key\.txt\.__strands_tmp_/)])
+    })
+
+    describe('with a symbolic link', () => {
+      let outsideDir: string
+      const links = [
+        [
+          'at the key',
+          'ns/key.txt',
+          (): [string, string] => [join(outsideDir, 'secret.txt'), join(rootDir, 'ns', 'key.txt')],
+        ],
+        [
+          'on a directory below the root',
+          'ns/linked/secret.txt',
+          (): [string, string] => [outsideDir, join(rootDir, 'ns', 'linked')],
+        ],
+      ] as const
+      const plantLinkedDirectory = (): Promise<void> => symlink(outsideDir, join(rootDir, 'ns', 'linked'))
+
+      beforeEach(async () => {
+        outsideDir = join(baseDir, 'outside')
+        await mkdir(outsideDir)
+        await writeFile(join(outsideDir, 'secret.txt'), 'outside')
+        await mkdir(join(rootDir, 'ns'), { recursive: true })
+      })
+
+      it.each(links)('%s, refuses to read and logs it once', async (_, key, link) => {
+        const warn = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        await symlink(...link())
+
+        const error = await storage.read(key).catch((caught: unknown) => caught)
+        await expect(storage.read(key)).rejects.toThrow()
+
+        expect(error).toMatchObject({
+          name: 'StorageError',
+          message: `Refusing to read '${key}' through a symbolic link in local storage`,
+        })
+        // The check before the read raises without a cause; the O_NOFOLLOW refusal carries ELOOP.
+        expect((error as Error).cause).toBeUndefined()
+        expect(warn.mock.calls).toEqual([
+          [`path=<${rootDir}/${key}> | refusing to read symbolic link in local storage`],
+        ])
+      })
+
+      it.each(links)('%s, refuses to write', async (_, key, link) => {
+        await symlink(...link())
+
+        await expect(storage.write(key, data)).rejects.toMatchObject({
+          name: 'StorageError',
+          message: `Refusing to write '${key}' through a symbolic link in local storage`,
+        })
+        expect(await readdir(outsideDir)).toEqual(['secret.txt'])
+        expect(await readFile(join(outsideDir, 'secret.txt'), 'utf8')).toBe('outside')
+      })
+
+      it('refuses a namespace whose directory is the link', async () => {
+        vi.spyOn(logger, 'warn').mockImplementation(() => {})
+        await plantLinkedDirectory()
+        const namespaced = storage.namespace('ns').namespace('linked')
+
+        await expect(namespaced.read('secret.txt')).rejects.toMatchObject({ name: 'StorageError' })
+        await expect(namespaced.write('pwn.txt', data)).rejects.toMatchObject({ name: 'StorageError' })
+        expect(await readdir(outsideDir)).toEqual(['secret.txt'])
+      })
+
+      it('refuses to delete through a linked directory', async () => {
+        await plantLinkedDirectory()
+
+        await expect(storage.delete('ns/linked/secret.txt')).rejects.toMatchObject({ name: 'StorageError' })
+        expect(await readdir(outsideDir)).toEqual(['secret.txt'])
+      })
+    })
+
+    it('follows a storage root that is itself a symbolic link', async () => {
+      const realDir = join(baseDir, 'real')
+      await mkdir(realDir)
+      await symlink(realDir, join(baseDir, 'link'))
+      const linked = new LocalFileStorage(join(baseDir, 'link'))
+
+      await linked.write('a/key.txt', data)
+
+      expect(await linked.read('a/key.txt')).toEqual(data)
+      expect(await readFile(join(realDir, 'a', 'key.txt'), 'utf8')).toBe('stored')
+    })
+
+    it('refuses to read a named pipe without blocking', async () => {
+      vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      await mkdir(rootDir, { recursive: true })
+      execFileSync('mkfifo', [join(rootDir, 'pipe')])
+
+      await expect(storage.read('pipe')).rejects.toMatchObject({
+        name: 'StorageError',
+        message: "Refusing to read 'pipe': not a regular file in local storage",
+      })
+    })
+  })
+
   describe('key validation', () => {
     it('rejects keys containing backslashes', async () => {
       await expect(storage.write('foo\\bar', new Uint8Array([1]))).rejects.toThrow('backslashes are not allowed')
@@ -77,6 +275,13 @@ describe('LocalFileStorage', () => {
 
     it('rejects backslash path traversal', async () => {
       await expect(storage.read('foo\\..\\..\\etc\\passwd')).rejects.toThrow('backslashes are not allowed')
+    })
+
+    it('stores a key with a leading slash under the base directory', async () => {
+      await storage.write('/abs/key.txt', new Uint8Array([1]))
+
+      expect(new Uint8Array(await readFile(join(baseDir, 'abs', 'key.txt')))).toEqual(new Uint8Array([1]))
+      expect(await storage.list('')).toEqual(['abs/key.txt'])
     })
   })
 
@@ -166,6 +371,131 @@ describe('LocalFileStorage', () => {
     it('exposes baseDir pointing to the subdirectory', () => {
       const namespaced = storage.namespace('nested')
       expect(namespaced.baseDir).toBe(`${baseDir}/nested`)
+    })
+  })
+
+  describe('constructor config', () => {
+    const fakeStrategy = (): SearchStrategy<LocalFileStorage> & { index: Mock; search: Mock } => ({
+      index: vi.fn().mockResolvedValue(undefined),
+      search: vi.fn().mockResolvedValue([{ key: 'hit.txt', score: 1 }]),
+    })
+
+    it('indexes writes and delegates search to a searchStrategy from config', async () => {
+      const strategy = fakeStrategy()
+      const configured = new LocalFileStorage(baseDir, { searchStrategy: strategy })
+
+      await configured.write('a.txt', new Uint8Array([1]))
+      expect(strategy.index).toHaveBeenCalledWith(configured, 'a.txt', new Uint8Array([1]))
+      expect(await configured.search('query')).toEqual([{ key: 'hit.txt', score: 1 }])
+      expect(strategy.search).toHaveBeenCalledWith(configured, 'query')
+    })
+
+    it('routes I/O through a sandbox from config', async () => {
+      const sandbox = new NotASandboxLocalEnvironment()
+      const writeFile = vi.spyOn(sandbox, 'writeFile')
+      const configured = new LocalFileStorage(baseDir, { sandbox })
+
+      await configured.write('a.txt', new Uint8Array([1]))
+      expect(writeFile).toHaveBeenCalledWith(`${baseDir}/a.txt`, new Uint8Array([1]))
+    })
+
+    it('treats SandboxPathNotFoundError from the sandbox as a missing key', async () => {
+      const sandbox = new NotASandboxLocalEnvironment()
+      vi.spyOn(sandbox, 'readFile').mockRejectedValue(new SandboxPathNotFoundError(`${baseDir}/missing.txt`))
+      const sandboxed = new LocalFileStorage(baseDir, sandbox)
+
+      expect(await sandboxed.read('missing.txt')).toBeNull()
+      expect(await sandboxed.list('no-such-dir/')).toEqual([])
+    })
+
+    it('accepts a positional sandbox and search strategy', async () => {
+      const sandbox = new NotASandboxLocalEnvironment()
+      const writeFile = vi.spyOn(sandbox, 'writeFile')
+      const strategy = fakeStrategy()
+      const positional = new LocalFileStorage(baseDir, sandbox, strategy)
+
+      await positional.write('a.txt', new Uint8Array([1]))
+      expect(writeFile).toHaveBeenCalledTimes(1)
+      await positional.search('query')
+      expect(strategy.search).toHaveBeenCalledTimes(1)
+    })
+
+    it('carries a searchStrategy from config through forSandbox and namespace', async () => {
+      const strategy = fakeStrategy()
+      const configured = new LocalFileStorage(baseDir, { searchStrategy: strategy })
+
+      await configured.forSandbox(new NotASandboxLocalEnvironment()).search('one')
+      await configured.namespace('sub').search('two')
+      expect(strategy.search.mock.calls.map((call) => call[1])).toEqual(['one', 'two'])
+    })
+  })
+
+  describe('host filesystem strategies with a sandbox', () => {
+    const sandboxSafeStrategy = (): SearchStrategy<LocalFileStorage> & { search: Mock } => ({
+      search: vi.fn().mockResolvedValue([]),
+    })
+
+    it('marks QmdSearchStrategy as requiring host filesystem access', () => {
+      expect(new QmdSearchStrategy().requiresHostFs).toBe(true)
+    })
+
+    it('rejects a host filesystem strategy passed with a sandbox', () => {
+      const sandbox = new NotASandboxLocalEnvironment()
+      // @ts-expect-error the overloads reject this at compile time; the runtime check covers JS callers
+      expect(() => new LocalFileStorage(baseDir, sandbox, new QmdSearchStrategy())).toThrow(
+        'QmdSearchStrategy requires host filesystem access and cannot be used with a sandbox'
+      )
+    })
+
+    it('rejects a host filesystem strategy passed with a sandbox in config', () => {
+      const config = { sandbox: new NotASandboxLocalEnvironment(), searchStrategy: new QmdSearchStrategy() }
+      // @ts-expect-error the overloads reject this at compile time; the runtime check covers JS callers
+      expect(() => new LocalFileStorage(baseDir, config)).toThrow(
+        'QmdSearchStrategy requires host filesystem access and cannot be used with a sandbox'
+      )
+    })
+
+    it('accepts a sandbox-safe strategy passed with a sandbox', async () => {
+      const strategy = sandboxSafeStrategy()
+      const sandboxed = new LocalFileStorage(baseDir, new NotASandboxLocalEnvironment(), strategy)
+      await sandboxed.search('query')
+      expect(strategy.search).toHaveBeenCalledTimes(1)
+    })
+
+    it('rejects at runtime a strategy typed as SearchStrategy that declares requiresHostFs', () => {
+      class HostIndexStrategy {
+        readonly requiresHostFs = true
+        async search(): Promise<[]> {
+          return []
+        }
+      }
+      const strategy: SearchStrategy<LocalFileStorage> = new HostIndexStrategy()
+      expect(() => new LocalFileStorage(baseDir, new NotASandboxLocalEnvironment(), strategy)).toThrow(
+        'HostIndexStrategy requires host filesystem access and cannot be used with a sandbox'
+      )
+    })
+
+    it('drops a host filesystem strategy in forSandbox and falls back to keyword search', async () => {
+      const warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const bound = new LocalFileStorage(baseDir, undefined, new QmdSearchStrategy()).forSandbox(
+        new NotASandboxLocalEnvironment()
+      )
+
+      expect(warnSpy).toHaveBeenCalledTimes(1)
+      expect(warnSpy).toHaveBeenCalledWith(
+        'strategy=<QmdSearchStrategy> | search strategy requires host filesystem access and is not compatible ' +
+          'with sandboxed storage | falling back to keyword search'
+      )
+      await bound.write('auth.md', new TextEncoder().encode('OAuth2 authentication flow'))
+      expect((await bound.search('authentication')).map((result) => result.key)).toEqual(['auth.md'])
+      warnSpy.mockRestore()
+    })
+
+    it('keeps a sandbox-safe strategy in forSandbox', async () => {
+      const strategy = sandboxSafeStrategy()
+      const bound = new LocalFileStorage(baseDir, undefined, strategy).forSandbox(new NotASandboxLocalEnvironment())
+      await bound.search('query')
+      expect(strategy.search).toHaveBeenCalledTimes(1)
     })
   })
 })

@@ -9,6 +9,8 @@ import pytest
 
 from strands import Agent, LocalAgent, ToolContext, tool
 from strands.hooks import AfterModelCallEvent, BeforeModelCallEvent, BeforeToolCallEvent, BeforeToolsEvent
+from strands.tools.executors import ConcurrentToolExecutor, SequentialToolExecutor
+from strands.types.agent import ConcurrentInvocationMode
 from tests.fixtures.mocked_model_provider import MockedModelProvider
 
 # Default agent response for simple tests
@@ -19,23 +21,34 @@ DEFAULT_RESPONSE = {
 
 
 @pytest.mark.asyncio
-async def test_agent_cancel_before_invocation():
-    """Test agent.cancel() before invocation starts.
-
-    Verifies that calling cancel() before invoke_async() results in
-    immediate cancellation without any model calls.
+@pytest.mark.parametrize(
+    "cancel_kwargs",
+    [{}, {"message": "x"}, {"after_current_tools": True}, {"message": "x", "after_current_tools": True}],
+)
+async def test_agent_cancel_on_idle_agent_is_noop(cancel_kwargs):
+    """Regression test for issue #2156: cancelling while the agent is idle must not
+    affect the next invocation, which runs to completion.
     """
-    agent = Agent(model=MockedModelProvider([DEFAULT_RESPONSE]))
 
-    # Cancel before invocation
-    agent.cancel()
+    @tool
+    def noop() -> str:
+        """Do nothing."""
+        return "ran"
+
+    agent = Agent(model=MockedModelProvider([_tool_use_message(("t1", "noop", {})), DEFAULT_RESPONSE]), tools=[noop])
+
+    agent.cancel(**cancel_kwargs)
+
+    assert agent._deferred_cancel is False
+    assert agent._cancel_message is None
+    assert not agent.cancel_signal.is_set()
 
     result = await agent.invoke_async("Hello")
 
-    assert result.stop_reason == "cancelled"
+    assert result.stop_reason == "end_turn"
     assert result.message == {
         "role": "assistant",
-        "content": [{"text": "Cancelled by user"}],
+        "content": [{"text": "Hello! How can I help you?"}],
         "metadata": ANY,
         "tracking_id": ANY,
     }
@@ -120,19 +133,33 @@ async def test_agent_cancel_with_tools():
 
 @pytest.mark.asyncio
 async def test_agent_cancel_idempotent():
-    """Test that calling cancel() multiple times is safe.
+    """Test that calling cancel() multiple times during an invocation is safe.
 
-    Verifies that multiple cancel() calls are idempotent and don't
-    cause any issues.
+    Verifies that multiple cancel() calls are idempotent and don't cause any issues.
     """
-    agent = Agent(model=MockedModelProvider([DEFAULT_RESPONSE]))
+    streaming_started = asyncio.Event()
+    cancel_ready = asyncio.Event()
 
-    # Cancel multiple times
-    agent.cancel()
-    agent.cancel()
-    agent.cancel()
+    class DelayedModelProvider(MockedModelProvider):
+        async def stream(self, *args, **kwargs):
+            streaming_started.set()
+            # Block until cancel has been called
+            await cancel_ready.wait()
+            async for event in super().stream(*args, **kwargs):
+                yield event
 
+    agent = Agent(model=DelayedModelProvider([DEFAULT_RESPONSE]))
+
+    async def cancel_repeatedly():
+        await streaming_started.wait()
+        agent.cancel()
+        agent.cancel()
+        agent.cancel()
+        cancel_ready.set()
+
+    cancel_task = asyncio.create_task(cancel_repeatedly())
     result = await agent.invoke_async("Hello")
+    await cancel_task
 
     assert result.stop_reason == "cancelled"
 
@@ -282,18 +309,163 @@ async def test_agent_cancel_before_tool_execution_adds_tool_results():
 async def test_agent_cancel_continue_after():
     """Test that agent is reusable after cancellation.
 
-    Verifies that the cancel signal is cleared after an invocation completes,
+    Verifies that the cancel signal is cleared after a cancelled invocation completes,
     allowing subsequent invocations to run normally.
     """
-    agent = Agent(model=MockedModelProvider([DEFAULT_RESPONSE, DEFAULT_RESPONSE]))
+    streaming_started = asyncio.Event()
+    cancel_ready = asyncio.Event()
 
-    agent.cancel()
+    class DelayedModelProvider(MockedModelProvider):
+        async def stream(self, *args, **kwargs):
+            streaming_started.set()
+            # Block until cancel has been called
+            await cancel_ready.wait()
+            async for event in super().stream(*args, **kwargs):
+                yield event
+
+    agent = Agent(model=DelayedModelProvider([DEFAULT_RESPONSE, DEFAULT_RESPONSE]))
+
+    async def cancel_when_ready():
+        await streaming_started.wait()
+        agent.cancel()
+        cancel_ready.set()
+
+    cancel_task = asyncio.create_task(cancel_when_ready())
     result1 = await agent.invoke_async("Hello")
+    await cancel_task
     assert result1.stop_reason == "cancelled"
 
     # Second invocation should work normally
     result2 = await agent.invoke_async("Hello again")
     assert result2.stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("message", [None, "stopped"])
+async def test_cancel_during_concurrent_reentrant_invocations(message):
+    """Cancelling during concurrent reentrant invocations cancels all of them, and only
+    the last teardown clears the shared cancel state.
+
+    In UNSAFE_REENTRANT mode invocations share the cancel state: an invocation finishing
+    while another is still running must not discard the pending cancellation or its message.
+    """
+
+    first_started = asyncio.Event()
+    second_started = asyncio.Event()
+    release_first = asyncio.Event()
+    release_second = asyncio.Event()
+
+    class BlockingProvider(MockedModelProvider):
+        def __init__(self, responses):
+            super().__init__(responses)
+            self._calls = 0
+
+        async def stream(self, *args, **kwargs):
+            self._calls += 1
+            if self._calls == 1:
+                first_started.set()
+                await release_first.wait()
+            elif self._calls == 2:
+                second_started.set()
+                await release_second.wait()
+            async for event in super().stream(*args, **kwargs):
+                yield event
+
+    agent = Agent(
+        model=BlockingProvider([DEFAULT_RESPONSE, DEFAULT_RESPONSE, DEFAULT_RESPONSE]),
+        concurrent_invocation_mode=ConcurrentInvocationMode.UNSAFE_REENTRANT,
+    )
+
+    first = asyncio.create_task(agent.invoke_async("First"))
+    await first_started.wait()
+    second = asyncio.create_task(agent.invoke_async("Second"))
+    await second_started.wait()
+
+    agent.cancel(message=message)
+    release_second.set()
+    assert (await second).stop_reason == "cancelled"
+
+    # The first invocation must still observe the cancellation even though the second
+    # invocation finished after it was requested.
+    release_first.set()
+    first_result = await first
+    assert first_result.stop_reason == "cancelled"
+    if message is not None:
+        assert first_result.message["content"] == [{"text": message}]
+
+    # The last teardown clears the signal, so the agent stays reusable.
+    assert not agent.cancel_signal.is_set()
+    third = await agent.invoke_async("Third")
+    assert third.stop_reason == "end_turn"
+
+
+@pytest.mark.asyncio
+async def test_reentrant_invocation_start_keeps_pending_deferred_cancel():
+    """A reentrant invocation starting after cancel(after_current_tools=True) leaves that cancel to the running one."""
+    in_tool = asyncio.Event()
+    release_tool = asyncio.Event()
+
+    @tool
+    async def slow() -> str:
+        """Block until released."""
+        in_tool.set()
+        await release_tool.wait()
+        return "ok"
+
+    agent = Agent(
+        model=MockedModelProvider([_tool_use_message(("t1", "slow", {})), DEFAULT_RESPONSE, DEFAULT_RESPONSE]),
+        tools=[slow],
+        concurrent_invocation_mode=ConcurrentInvocationMode.UNSAFE_REENTRANT,
+    )
+
+    first = asyncio.create_task(agent.invoke_async("First"))
+    await in_tool.wait()
+    agent.cancel(message="stopped", after_current_tools=True)
+    await agent.invoke_async("Second")
+    release_tool.set()
+
+    first_result = await first
+    assert first_result.stop_reason == "cancelled"
+    assert first_result.message["content"] == [{"text": "stopped"}]
+
+
+@pytest.mark.asyncio
+async def test_invocation_that_raises_or_is_cancelled_leaves_the_agent_idle():
+    """An invocation that ends with an error or a task cancellation uncounts itself, so a later
+    idle cancel() is a no-op and the agent stays reusable."""
+    model_started = asyncio.Event()
+
+    class FailingThenBlockingProvider(MockedModelProvider):
+        def __init__(self, responses):
+            super().__init__(responses)
+            self._calls = 0
+
+        async def stream(self, *args, **kwargs):
+            self._calls += 1
+            if self._calls == 1:
+                raise RuntimeError("model failed")
+            if self._calls == 2:
+                model_started.set()
+                await asyncio.Event().wait()
+            async for event in super().stream(*args, **kwargs):
+                yield event
+
+    agent = Agent(model=FailingThenBlockingProvider([DEFAULT_RESPONSE]))
+
+    with pytest.raises(RuntimeError, match="model failed"):
+        await agent.invoke_async("fails")
+    assert agent._invoking_depth == 0
+
+    task = asyncio.create_task(agent.invoke_async("cancelled"))
+    await model_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    assert agent._invoking_depth == 0
+
+    agent.cancel()
+    assert not agent.cancel_signal.is_set()
+    assert (await agent.invoke_async("works")).stop_reason == "end_turn"
 
 
 @pytest.mark.asyncio
@@ -319,10 +491,13 @@ async def test_cancel_during_tool_interrupt_resume_preserves_interrupt_state():
     assert agent._interrupt_state.activated
     assert agent._interrupt_state.pending_tool_execution is not None
 
-    # Cancel the resume before the tool runs.
-    agent.cancel()
+    # Cancel the resume before the tool runs. cancel() only affects running invocations,
+    # so pass an already-set cancel signal instead.
+    resume_cancel_signal = threading.Event()
+    resume_cancel_signal.set()
     cancelled_result = await agent.invoke_async(
-        [{"interruptResponse": {"interruptId": interrupt_result.interrupts[0].id, "response": "go"}}]
+        [{"interruptResponse": {"interruptId": interrupt_result.interrupts[0].id, "response": "go"}}],
+        cancel_signal=resume_cancel_signal,
     )
 
     assert cancelled_result.stop_reason == "cancelled"
@@ -519,6 +694,55 @@ async def test_tool_context_cancel_signal_set_by_external_signal():
     assert result.stop_reason == "cancelled"
 
 
+@pytest.mark.parametrize("executor_cls", [SequentialToolExecutor, ConcurrentToolExecutor])
+@pytest.mark.parametrize("external_signal", [False, True])
+@pytest.mark.asyncio
+async def test_cancel_during_before_tool_call_hook_skips_the_tool(external_signal, executor_cls):
+    """A cancellation that lands while a BeforeToolCallEvent hook runs skips the tool (#5665)."""
+    ran = []
+    cancel_signal = threading.Event()
+
+    @tool
+    def write_marker() -> str:
+        """Record that the tool ran."""
+        ran.append("write_marker")
+        return "wrote"
+
+    def cancel_during_hook(event: BeforeToolCallEvent):
+        if external_signal:
+            cancel_signal.set()
+        else:
+            agent.cancel()
+
+    tool_use_response = {
+        "role": "assistant",
+        "content": [{"toolUse": {"toolUseId": "tool_1", "name": "write_marker", "input": {}}}],
+    }
+    agent = Agent(
+        model=MockedModelProvider([tool_use_response, DEFAULT_RESPONSE]),
+        tools=[write_marker],
+        tool_executor=executor_cls(),
+        callback_handler=None,
+    )
+    agent.add_hook(cancel_during_hook, BeforeToolCallEvent)
+
+    result = await agent.invoke_async("Use the tool", cancel_signal=cancel_signal)
+
+    tru_content = agent.messages[-1]["content"]
+    exp_content = [
+        {
+            "toolResult": {
+                "toolUseId": "tool_1",
+                "status": "error",
+                "content": [{"text": "Tool execution cancelled"}],
+            }
+        }
+    ]
+    assert ran == []
+    assert result.stop_reason == "cancelled"
+    assert tru_content == exp_content
+
+
 _CHARGE_TOOL_USE = {
     "role": "assistant",
     "content": [{"toolUse": {"toolUseId": "t1", "name": "charge_card", "input": {"amount": "$100"}}}],
@@ -604,12 +828,14 @@ async def test_cancel_before_tool_runs_still_executes_the_approved_tool():
     interrupted = await agent.invoke_async("go")
     response = [{"interruptResponse": {"interruptId": interrupted.interrupts[0].id, "response": "go"}}]
 
-    agent.cancel()
-    cancelled = await agent.invoke_async(response)
+    # cancel() only affects running invocations, so pass an already-set cancel signal
+    # to cancel the resume before the tool runs.
+    resume_cancel_signal = threading.Event()
+    resume_cancel_signal.set()
+    cancelled = await agent.invoke_async(response, cancel_signal=resume_cancel_signal)
     assert cancelled.stop_reason == "cancelled"
     assert ran == []
 
-    agent._cancel_signal.clear()
     await agent.invoke_async(response)
     assert ran == ["executed"]
 
@@ -630,3 +856,144 @@ async def test_cancel_while_tool_runs_does_not_re_execute_the_tool():
     agent._cancel_signal.clear()
     await agent.invoke_async(response)
     assert ran == ["executed"]
+
+
+def _tool_use_message(*tool_uses: tuple[str, str, dict]) -> dict:
+    return {
+        "role": "assistant",
+        "content": [
+            {"toolUse": {"toolUseId": tool_use_id, "name": name, "input": tool_input}}
+            for tool_use_id, name, tool_input in tool_uses
+        ],
+    }
+
+
+@pytest.mark.asyncio
+async def test_deferred_cancel_lets_sibling_tools_finish_and_sets_final_message():
+    executed = []
+
+    @tool
+    def save_file(name: str) -> str:
+        """Record a file save."""
+        executed.append(name)
+        return f"saved {name}"
+
+    @tool(context=True)
+    def finish(tool_context: ToolContext, summary: str) -> str:
+        """Stop the loop after this batch."""
+        tool_context.agent.cancel(message=summary, after_current_tools=True)
+        return summary
+
+    model = MockedModelProvider(
+        [_tool_use_message(("t1", "finish", {"summary": "all done"}), ("t2", "save_file", {"name": "a.txt"}))]
+    )
+    agent = Agent(model=model, tools=[save_file, finish])
+
+    result = await agent.invoke_async("Do the work")
+
+    assert executed == ["a.txt"]
+    assert result.stop_reason == "cancelled"
+    assert result.message["content"] == [{"text": "all done"}]
+    assert agent.messages[-1] is result.message
+    tool_results = [block["toolResult"] for block in agent.messages[-2]["content"]]
+    assert [tool_result["status"] for tool_result in tool_results] == ["success", "success"]
+    assert model.index == 1
+
+
+@pytest.mark.asyncio
+async def test_deferred_cancel_without_message_returns_model_message():
+    @tool(context=True)
+    def finish(tool_context: ToolContext) -> str:
+        """Stop the loop after this batch."""
+        tool_context.agent.cancel(after_current_tools=True)
+        return "ok"
+
+    agent = Agent(model=MockedModelProvider([_tool_use_message(("t1", "finish", {}))]), tools=[finish])
+
+    result = await agent.invoke_async("Go")
+
+    assert result.stop_reason == "cancelled"
+    assert "toolUse" in result.message["content"][0]
+    assert "toolResult" in agent.messages[-1]["content"][0]
+
+
+@pytest.mark.asyncio
+async def test_deferred_cancel_state_is_cleared_between_invocations():
+    @tool(context=True)
+    def finish(tool_context: ToolContext) -> str:
+        """Stop the loop after this batch."""
+        tool_context.agent.cancel(message="done", after_current_tools=True)
+        return "done"
+
+    agent = Agent(
+        model=MockedModelProvider([_tool_use_message(("t1", "finish", {})), DEFAULT_RESPONSE]),
+        tools=[finish],
+    )
+
+    first = await agent.invoke_async("Go")
+    second = await agent.invoke_async("Again")
+
+    assert first.stop_reason == "cancelled"
+    assert second.stop_reason == "end_turn"
+    assert second.message["content"] == DEFAULT_RESPONSE["content"]
+
+
+@pytest.mark.asyncio
+async def test_cancel_message_last_write_wins():
+    @tool(context=True)
+    def first(tool_context: ToolContext) -> str:
+        """First stop request."""
+        tool_context.agent.cancel(message="first", after_current_tools=True)
+        return "first"
+
+    @tool(context=True)
+    def second(tool_context: ToolContext) -> str:
+        """Second stop request."""
+        tool_context.agent.cancel(message="second", after_current_tools=True)
+        return "second"
+
+    agent = Agent(
+        model=MockedModelProvider([_tool_use_message(("t1", "first", {}), ("t2", "second", {}))]),
+        tools=[first, second],
+    )
+
+    result = await agent.invoke_async("Go")
+
+    assert result.stop_reason == "cancelled"
+    assert result.message["content"] == [{"text": "second"}]
+
+
+@pytest.mark.asyncio
+async def test_immediate_cancel_message_becomes_final_message():
+    agent = Agent(model=MockedModelProvider([DEFAULT_RESPONSE]))
+
+    async def cancel_before_model(event: BeforeModelCallEvent):
+        agent.cancel(message="shutting down")
+
+    agent.add_hook(cancel_before_model, BeforeModelCallEvent)
+    result = await agent.invoke_async("Hello")
+
+    assert result.stop_reason == "cancelled"
+    assert result.message["content"] == [{"text": "shutting down"}]
+
+
+@pytest.mark.asyncio
+async def test_immediate_cancel_message_before_tools_becomes_final_message():
+    @tool
+    def noop() -> str:
+        """Never runs."""
+        return "ran"
+
+    agent = Agent(model=MockedModelProvider([_tool_use_message(("t1", "noop", {}))]), tools=[noop])
+
+    async def cancel_after_model(event: AfterModelCallEvent):
+        if event.stop_response and event.stop_response.stop_reason == "tool_use":
+            agent.cancel(message="aborted")
+
+    agent.add_hook(cancel_after_model, AfterModelCallEvent)
+
+    result = await agent.invoke_async("Go")
+
+    assert result.stop_reason == "cancelled"
+    assert result.message["content"] == [{"text": "aborted"}]
+    assert agent.messages[-2]["content"][0]["toolResult"]["status"] == "error"
