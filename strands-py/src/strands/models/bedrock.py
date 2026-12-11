@@ -26,6 +26,7 @@ from ..event_loop import streaming
 from ..tools import convert_pydantic_to_tool_spec
 from ..tools._tool_helpers import noop_tool
 from ..tools.structured_output._structured_output_context import json_object_from_message
+from ..tools.structured_output.structured_output_utils import _output_json_schema
 from ..types.content import (
     CachePoint,
     ContentBlock,
@@ -92,10 +93,16 @@ BEDROCK_CONTEXT_WINDOW_OVERFLOW_MESSAGES = [
     "prompt is too long",
     "This model's maximum context length is",
     "Input Tokens Exceeded",
+    "Too much media",
+    "too many images and documents",
+    "image inputs but this model supports at most",
 ]
 
 # Bedrock reports this exact substring for the Converse incompatibility tracked in #1223.
 _TOOL_RESULT_TURN_VALIDATION_MESSAGE = "Conversation blocks and tool result blocks cannot be provided in the same turn."
+
+# Bedrock reports an output content-filter block mid-stream as a validationException carrying this substring.
+_CONTENT_FILTER_STREAM_ERROR_MESSAGE = "Output blocked by content filtering policy"
 
 # Models Bedrock documents as supporting the toolResult status field. Deliberately an allow-list: undocumented
 # models may accept it (Llama 4) or reject it with a ValidationException (Writer).
@@ -267,7 +274,7 @@ def _clear_skip_count_tokens_cache() -> None:
 
 def _native_output_config(structured_output_model: type[BaseModel]) -> dict[str, Any]:
     """Build the Converse outputConfig that constrains the response to the output model's schema."""
-    schema = to_native_output_schema(structured_output_model.model_json_schema())
+    schema = to_native_output_schema(_output_json_schema(structured_output_model))
     return {
         "textFormat": {
             "type": "json_schema",
@@ -368,6 +375,27 @@ async def _next_stream_event(
     return None
 
 
+def _is_content_filter_stream_error(error: ClientError) -> bool:
+    """Whether a Converse stream error is Bedrock's content filter blocking the model's output."""
+    error_details = error.response.get("Error", {})
+    return error_details.get("Code", "").lower() == "validationexception" and (
+        _CONTENT_FILTER_STREAM_ERROR_MESSAGE in error_details.get("Message", "")
+    )
+
+
+def _is_text_block_open(chunk: dict[str, Any], was_open: bool) -> bool:
+    """Whether a text block is still open after this Converse stream chunk.
+
+    Citations arrive as deltas inside a text block. Tool use and reasoning blocks never count as open text.
+    """
+    if "contentBlockDelta" in chunk:
+        delta = chunk["contentBlockDelta"]["delta"]
+        return "text" in delta or "citation" in delta
+    if "contentBlockStart" in chunk or "contentBlockStop" in chunk:
+        return False
+    return was_open
+
+
 T = TypeVar("T", bound=BaseModel)
 
 DEFAULT_READ_TIMEOUT = 120
@@ -460,7 +488,7 @@ class BedrockModel(Model):
             guardrail_redact_input_message: If a Bedrock Input guardrail triggers, replace the input with this message.
             guardrail_redact_output: Flag to redact output if guardrail is triggered. Defaults to False.
             guardrail_redact_output_message: If a Bedrock Output guardrail triggers, replace output with this message.
-            guardrail_latest_message: Flag to send only the lastest user message to guardrails.
+            guardrail_latest_message: Flag to send only the latest user message to guardrails.
                 Defaults to False.
             max_tokens: Maximum number of tokens to generate in the response. Defaults to the model's
                 output limit from the model info (``model_info.limits.max_output_tokens``) when known;
@@ -2114,28 +2142,44 @@ class BedrockModel(Model):
                 redaction_emitted = False
                 saw_guardrail_trace = False
                 last_stop_reason: str | None = None
-                for chunk in response["stream"]:
-                    if cancel_signal is not None and cancel_signal.is_set():
-                        # Closing from this thread only: botocore's teardown is not safe against a
-                        # read in flight, and this thread is the one reading.
-                        response["stream"].close()
-                        break
+                text_block_open = False
+                try:
+                    for chunk in response["stream"]:
+                        if cancel_signal is not None and cancel_signal.is_set():
+                            # Closing from this thread only: botocore's teardown is not safe against a
+                            # read in flight, and this thread is the one reading.
+                            response["stream"].close()
+                            break
 
-                    if "messageStop" in chunk:
-                        last_stop_reason = chunk["messageStop"].get("stopReason")
+                        if "messageStop" in chunk:
+                            last_stop_reason = chunk["messageStop"].get("stopReason")
 
-                    # Wait for a metadata chunk before deciding: the guardrail trace arrives there
-                    # and is authoritative for BLOCKED vs ANONYMIZED (masking).
-                    if not redaction_emitted and "metadata" in chunk:
-                        guardrail_data = chunk["metadata"].get("trace", {}).get("guardrail")
-                        if guardrail_data is not None:
-                            saw_guardrail_trace = True
-                        if self._should_redact_guardrail_content(guardrail_data, last_stop_reason):
-                            for event in self._generate_redaction_events():
-                                callback(event)
-                            redaction_emitted = True
+                        # Wait for a metadata chunk before deciding: the guardrail trace arrives there
+                        # and is authoritative for BLOCKED vs ANONYMIZED (masking).
+                        if not redaction_emitted and "metadata" in chunk:
+                            guardrail_data = chunk["metadata"].get("trace", {}).get("guardrail")
+                            if guardrail_data is not None:
+                                saw_guardrail_trace = True
+                            if self._should_redact_guardrail_content(guardrail_data, last_stop_reason):
+                                for event in self._generate_redaction_events():
+                                    callback(event)
+                                redaction_emitted = True
 
-                    callback(self._tag_reasoning(chunk))
+                        text_block_open = _is_text_block_open(chunk, text_block_open)
+                        callback(self._tag_reasoning(chunk))
+                except ClientError as error:
+                    if not _is_content_filter_stream_error(error):
+                        raise
+
+                    # Bedrock reports an output content-filter block as a stream error, not a messageStop.
+                    # Keep streamed text; drop an unfinished tool use or reasoning block.
+                    logger.info(
+                        "text_block_open=<%s> | output blocked by content filter, ending stream", text_block_open
+                    )
+                    if text_block_open:
+                        callback({"contentBlockStop": {}})
+                    last_stop_reason = "content_filtered"
+                    callback({"messageStop": {"stopReason": "content_filtered"}})
 
                 # Safety net: guardrail_intervened but no metadata chunk arrived.
                 if not redaction_emitted and not saw_guardrail_trace and last_stop_reason == "guardrail_intervened":

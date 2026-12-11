@@ -80,7 +80,7 @@ MAX_DELAY = 240  # 4 minutes
 _MAX_EMPTY_TOOL_USE_RETRIES = 2
 
 # Bedrock reports a classifier stop as content_filtered; the Anthropic provider passes "refusal" through.
-_REFUSAL_STOP_REASONS: frozenset[str] = frozenset({"content_filtered", "refusal"})
+_REFUSAL_STOP_REASONS: frozenset[StopReason] = frozenset({"content_filtered", "refusal"})
 
 _REFUSED_OUTPUT_PLACEHOLDER = (
     "[This response was stopped by a safety filter (stop reason: {stop_reason}). "
@@ -679,6 +679,7 @@ async def _handle_model_execution(
 
     # Retry loop - actual retry logic is handled by retry_strategy hook
     # Hooks control when to stop retrying via the event.retry flag
+    attempt_count = 1
     while True:
         if is_retry_attempt and agent._observe_cancellation():
             stop_reason = "cancelled"
@@ -739,6 +740,7 @@ async def _handle_model_execution(
                 after_model_call_event = AfterModelCallEvent(
                     agent=agent,
                     invocation_state=invocation_state,
+                    attempt_count=attempt_count,
                     invocation_context=invocation_context,
                     stop_response=AfterModelCallEvent.ModelStopResponse(
                         stop_reason=stop_reason,
@@ -748,6 +750,7 @@ async def _handle_model_execution(
                 await agent.hooks.invoke_callbacks_async(after_model_call_event)
 
                 if after_model_call_event.retry:
+                    attempt_count = after_model_call_event._next_attempt_count()
                     is_retry_attempt = True
                     continue
                 yield ModelStopReason(stop_reason=stop_reason, message=message, usage=usage, metrics=metrics)
@@ -840,6 +843,7 @@ async def _handle_model_execution(
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
+                attempt_count=attempt_count,
                 invocation_context=invocation_context,
                 stop_response=AfterModelCallEvent.ModelStopResponse(
                     stop_reason=stop_reason,
@@ -866,6 +870,7 @@ async def _handle_model_execution(
                     "stop_reason=<%s>, retry_requested=<True> | hook requested model retry",
                     stop_reason,
                 )
+                attempt_count = after_model_call_event._next_attempt_count()
                 is_retry_attempt = True
                 continue  # Retry the model call
 
@@ -879,6 +884,7 @@ async def _handle_model_execution(
                         empty_tool_use_attempts,
                     )
                     is_retry_attempt = True
+                    attempt_count += 1
                     continue
 
             if stop_reason == "max_tokens":
@@ -896,6 +902,7 @@ async def _handle_model_execution(
             after_model_call_event = AfterModelCallEvent(
                 agent=agent,
                 invocation_state=invocation_state,
+                attempt_count=attempt_count,
                 invocation_context=invocation_context,
                 exception=e,
             )
@@ -915,6 +922,7 @@ async def _handle_model_execution(
                     type(e).__name__,
                 )
 
+                attempt_count = after_model_call_event._next_attempt_count()
                 is_retry_attempt = True
                 continue  # Retry the model call
 

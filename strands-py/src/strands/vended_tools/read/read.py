@@ -177,7 +177,9 @@ def make_read(
                 f"available, inspect it there."
             ) from error
 
-        lines = content.split("\n")
+        lines = [] if content == "" else content.removesuffix("\n").split("\n")
+        if not lines:
+            return f"[File {path} is empty.]"
         start = max(0, (offset - 1) if offset else 0)
         count = limit if limit is not None else _READ_DEFAULT_LIMIT
         window = lines[start : start + count]

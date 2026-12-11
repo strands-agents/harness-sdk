@@ -6,11 +6,12 @@ import logging
 import tempfile
 import uuid
 from functools import partial
-from unittest.mock import ANY, AsyncMock, Mock
+from unittest.mock import ANY, AsyncMock, Mock, patch
 
 import pytest
 
 from strands import tool
+from strands._context_manager.archive import Archive
 from strands._context_manager.context_manager import ContextManager
 from strands.agent import AgentResult
 from strands.agent.agent import Agent
@@ -1604,15 +1605,14 @@ class TestSnapshotArchiveIntegration:
         asyncio.run(context_manager.archive.load_snapshot({"ref-1": {"text": "data"}}))
         manager.sync_agent(agent)
 
-        restored_context_manager = ContextManager(archive={"storage": InMemoryStorage()})
-        restored_context_manager._archive = Mock()
-        restored_context_manager._archive.load_snapshot = AsyncMock(side_effect=RuntimeError("corrupted"))
-        restored_context_manager._archive.storage_type_name = "InMemoryStorage"
-
         manager2 = SnapshotSessionManager("s1", storage=storage)
-        agent2 = Agent(
-            model=_model("x"), session_manager=manager2, context_manager=restored_context_manager, agent_id="a1"
-        )
+        with patch.object(Archive, "load_snapshot", AsyncMock(side_effect=RuntimeError("corrupted"))):
+            agent2 = Agent(
+                model=_model("x"),
+                session_manager=manager2,
+                context_manager=ContextManager(archive={"storage": InMemoryStorage()}),
+                agent_id="a1",
+            )
         assert _texts(agent2) == _texts(agent)
 
     @pytest.mark.asyncio

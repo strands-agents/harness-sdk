@@ -139,6 +139,18 @@ describe('Sidebar filtering with live navigation.yml data', () => {
     expect(getAllLinks(result)).toHaveLength(0)
   })
 
+  it.each(['/changelog/', '/changelog/box/'])('keeps the Products group header on %s', async (path) => {
+    const products = {
+      type: 'group',
+      label: 'Products',
+      entries: [{ type: 'link', label: 'SDK', href: '/changelog/' }],
+    }
+    const starlightRoute = { id: '', sidebar: [products], pagination: {} }
+    const context = { locals: { starlightRoute }, url: new URL(`https://strandsagents.com${path}`) }
+    await onRequest(context as any, async () => {})
+    expect(starlightRoute.sidebar).toEqual([expect.objectContaining({ type: 'group', label: 'Products' })])
+  })
+
   it('includes product links in the fallback Docs sidebar and pagination', async () => {
     const sdkOverview = { href: '/docs/user-guide/sdk/', label: 'Overview' }
     const docs = await loadRoute('docs/user-guide/unscoped', sdkOverview)

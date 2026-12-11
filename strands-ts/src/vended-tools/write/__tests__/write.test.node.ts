@@ -71,12 +71,11 @@ describe.skipIf(process.platform === 'win32')('write tool', () => {
     expect(result).toBe(`Wrote 1 line to ${filePath}.`)
   })
 
-  it('trailing newline counts the empty tail', async () => {
-    // `'a\nb\n'.split('\n')` is `['a', 'b', '']` — three entries for two
-    // text lines plus the final newline. Matches the harness tool's count.
+  it('trailing newline ends the last line', async () => {
+    // guards against a trailing newline counting as an extra line (#6097)
     const filePath = join(tmpPath, 'tail.txt')
     const result = await writeTool.invoke({ path: filePath, content: 'a\nb\n' }, ctx)
-    expect(result).toBe(`Wrote 3 lines to ${filePath}.`)
+    expect(result).toBe(`Wrote 2 lines to ${filePath}.`)
   })
 
   it('creates parent directories', async () => {

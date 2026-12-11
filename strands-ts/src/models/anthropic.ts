@@ -54,6 +54,8 @@ const CONTEXT_WINDOW_OVERFLOW_ERRORS = [
   'input is too long',
   'input length exceeds context window',
   'input and output tokens exceed your context limit',
+  'too much media',
+  'too many images and documents',
 ]
 // Content blocks for tools Anthropic executes server side. They have no toolUse/toolResult equivalent
 // (the agent never runs them), so they are not streamed.
@@ -117,6 +119,8 @@ const REMOVED_SAMPLING_PARAMS = ['temperature', 'top_p', 'top_k']
 // An `anthropic_version` set in `params` wins.
 const BEDROCK_INVOKE_MODEL_API_VERSION = 'bedrock-2023-05-31'
 const BEDROCK_THROTTLING_EVENTS = ['throttlingException', 'serviceUnavailableException']
+const THROTTLING_STATUSES = [429, 529]
+const THROTTLING_ERROR_TYPES = [...BEDROCK_THROTTLING_EVENTS, 'overloaded_error']
 
 // An `AnthropicBedrock` client (bedrock-runtime InvokeModel), found without importing the optional
 // `@anthropic-ai/bedrock-sdk`: by class name, or by its bedrock-runtime base URL when a bundler renamed the class.
@@ -436,15 +440,6 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
     if (client) {
       this._client = client
     } else {
-      const hasEnvKey =
-        typeof process !== 'undefined' && typeof process.env !== 'undefined' && process.env.ANTHROPIC_API_KEY
-
-      if (!apiKey && !hasEnvKey) {
-        throw new Error(
-          "Anthropic API key is required. Provide it via the 'apiKey' option or set the ANTHROPIC_API_KEY environment variable."
-        )
-      }
-
       this._client = new Anthropic({
         ...(apiKey ? { apiKey } : {}),
         ...clientConfig,
@@ -794,12 +789,12 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
 
     const lowered = error.message.toLowerCase()
     if (CONTEXT_WINDOW_OVERFLOW_ERRORS.some((msg) => lowered.includes(msg))) {
-      return new ContextWindowOverflowError(error.message)
+      return new ContextWindowOverflowError(error.message, { cause: error })
     }
 
     const err = unknownError as Error & { status?: number; type?: string }
-    // Bedrock sends a throttle that arrives mid-stream as an exception frame, which has no status.
-    if (err.status === 429 || BEDROCK_THROTTLING_EVENTS.includes(err.type ?? '')) {
+    // A throttle that arrives mid-stream has no status: Bedrock sends an exception frame, Anthropic an error event.
+    if (THROTTLING_STATUSES.includes(err.status ?? 0) || THROTTLING_ERROR_TYPES.includes(err.type ?? '')) {
       const message = error.message ?? 'Request was throttled by the model provider'
       logger.debug(`throttled | error_message=<${message}>`)
       return new ModelThrottledError(message, { cause: err })
@@ -1563,6 +1558,8 @@ export class AnthropicModel extends Model<AnthropicModelConfig> {
         return 'pauseTurn'
       case 'refusal':
         return 'refusal'
+      case 'model_context_window_exceeded':
+        return 'modelContextWindowExceeded'
       default:
         logger.warn(`stop_reason=<${anthropicReason}> | unknown anthropic stop reason`)
         return anthropicReason

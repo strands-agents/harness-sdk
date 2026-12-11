@@ -89,11 +89,7 @@ async fn run(sandbox: &dyn Sandbox, input: &JsonValue) -> Result<JsonValue, Tool
     let (path, content) = (path.unwrap_or_default(), content.unwrap_or_default());
     validate_absolute_path(path)?;
     sandbox.write_text(path, content).await?;
-    let line_count = if content.is_empty() {
-        0
-    } else {
-        content.matches('\n').count() + 1
-    };
+    let line_count = content.split_terminator('\n').count();
     let noun = if line_count == 1 { "line" } else { "lines" };
     Ok(format!("Wrote {line_count} {noun} to {path}.").into())
 }
@@ -199,11 +195,12 @@ mod tests {
         }
 
         #[tokio::test]
-        async fn trailing_newline_counts_the_empty_tail() {
+        async fn trailing_newline_ends_the_last_line() {
+            // guards against a trailing newline counting as an extra line (#6097)
             let dir = tempfile::tempdir().unwrap();
             let path = dir.path().join("tail.txt");
             let message = write_file(&path, "a\nb\n").await;
-            assert_eq!(message, format!("Wrote 3 lines to {}.", path.display()));
+            assert_eq!(message, format!("Wrote 2 lines to {}.", path.display()));
         }
 
         #[tokio::test]

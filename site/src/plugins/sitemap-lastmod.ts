@@ -29,6 +29,14 @@ import { INDEXABLE_STANDALONE_PAGES } from '../config/standalone-pages'
 import { loadGeneratedExternalDocsNavigation } from '../external-docs-navigation'
 import type { SitemapItem } from '@astrojs/sitemap'
 import { buildLastModMap, getGitPrefix } from '../util/git-dates'
+import {
+  changelogProductPath,
+  changelogStreamPath,
+  changelogStreams,
+  hasLanguageStreams,
+  SDK_META,
+  type Sdk,
+} from '../config/changelog'
 
 /**
  * Convert a URL path to likely content file paths.
@@ -103,6 +111,21 @@ export function newestDateForSources(lastModMap: Map<string, string>, sources: s
 // sitemap so it only lists indexable URLs. Anchored to the deploy base path
 // (subpath previews) so a content page like /docs/blog/tags/ can't be caught.
 const EXCLUDED_ROUTES = ['blog/tags/', 'blog/authors/', 'frogs/']
+// Pages left out by exact path because their path prefixes indexed pages: the
+// SDK and Harness changelog pages only forward to a language page.
+const EXCLUDED_EXACT_ROUTES = (Object.keys(SDK_META) as Sdk[])
+  .filter(hasLanguageStreams)
+  .map((sdk) => changelogProductPath(sdk).slice(1))
+
+/** Whether a page belongs in the sitemap, given its pathname and the deploy base path. */
+export function inSitemap(
+  pathname: string,
+  base: string,
+  excludedRoutes: readonly string[] = EXCLUDED_ROUTES
+): boolean {
+  if (EXCLUDED_EXACT_ROUTES.some((route) => pathname === `${base}/${route}`)) return false
+  return !excludedRoutes.some((route) => pathname.startsWith(`${base}/${route}`))
+}
 const basePath = (process.env.ASTRO_BASE_PATH || '/').replace(/\/+$/, '')
 
 interface SitemapLastmodOptions {
@@ -129,6 +152,11 @@ export function sitemapWithLastmod({ contentDir = 'src/content', sourceRoot = 's
     [`${basePath}/blog/`]: newestDateUnder(lastModMap, contentPrefix('blog/')),
     [`${basePath}/changelog/`]: newestDateUnder(lastModMap, contentPrefix('changelog/')),
   }
+  // Each changelog stream page lists the releases of one stream.
+  for (const { sdk, language } of changelogStreams()) {
+    const files = language ? `changelog/${sdk}/${language}-` : `changelog/${sdk}/`
+    indexDates[`${basePath}${changelogStreamPath(sdk, language)}`] = newestDateUnder(lastModMap, contentPrefix(files))
+  }
   for (const page of INDEXABLE_STANDALONE_PAGES) {
     if (!page.lastmodSources) continue
     indexDates[`${basePath}/${page.slug}/`] = newestDateForSources(
@@ -145,10 +173,7 @@ export function sitemapWithLastmod({ contentDir = 'src/content', sourceRoot = 's
   ]
 
   return sitemap({
-    filter: (page: string) => {
-      const pathname = new URL(page).pathname
-      return !excludedRoutes.some((route) => pathname.startsWith(`${basePath}/${route}`))
-    },
+    filter: (page: string) => inSitemap(new URL(page).pathname, basePath, excludedRoutes),
     serialize(item: SitemapItem) {
       const url = new URL(item.url)
       const pathname = url.pathname

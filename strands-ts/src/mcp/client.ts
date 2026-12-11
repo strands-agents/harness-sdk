@@ -343,6 +343,25 @@ export class McpClient {
    * @param defaults - Options applied to all clients unless overridden per-server.
    * @param options - Loader behavior, such as prefixing tools with the server name.
    * @returns An array of McpClient instances ready to be passed to an Agent.
+   *
+   * @example
+   * ```typescript
+   * const clients = await McpClient.loadServers(
+   *   {
+   *     documentation: {
+   *       command: 'uvx',
+   *       args: ['awslabs.aws-documentation-mcp-server@latest'],
+   *     },
+   *     'remote-api': { url: 'https://api.example.com/mcp/' },
+   *   },
+   *   undefined,
+   *   { prefixWithServerName: true }
+   * )
+   *
+   * const agent = new Agent({ tools: clients })
+   * ```
+   *
+   * The same config can be read from a JSON file: `McpClient.loadServers('mcp.json')`.
    */
   public static async loadServers(
     config: string | Record<string, McpServerConfig>,

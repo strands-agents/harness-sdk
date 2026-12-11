@@ -166,12 +166,14 @@ describe('SageMakerDecisionModel', () => {
       },
       { OriginalStatusCode: '413' },
       { $metadata: { httpStatusCode: 413 } },
-    ])('maps a container error %o to ContextWindowOverflowError', async (fields) => {
-      mockSend.mockRejectedValue(sageMakerError('ModelError', fields))
+    ])('maps a container error %o to ContextWindowOverflowError with the original cause', async (fields) => {
+      const cause = sageMakerError('ModelError', fields)
+      mockSend.mockRejectedValue(cause)
 
-      await expect(askError(new SageMakerDecisionModel({ endpointName: ENDPOINT_NAME }))).resolves.toBeInstanceOf(
-        ContextWindowOverflowError
-      )
+      const error = await askError(new SageMakerDecisionModel({ endpointName: ENDPOINT_NAME }))
+
+      expect(error).toBeInstanceOf(ContextWindowOverflowError)
+      expect((error as Error).cause).toBe(cause)
     })
 
     it.each([

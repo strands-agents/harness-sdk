@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { newestDateForSources, newestDateUnder, urlToContentPaths } from '../src/plugins/sitemap-lastmod'
+import { inSitemap, newestDateForSources, newestDateUnder, urlToContentPaths } from '../src/plugins/sitemap-lastmod'
 
 // The sitemap lastmod lookup matches URLs against keys produced by
 // `git log --name-only`, which are repo-root-relative with forward slashes
@@ -89,5 +89,21 @@ describe('newestDateForSources', () => {
     const map = new Map([['site/src/pages/box.astro', 'not-a-date']])
 
     expect(newestDateForSources(map, ['site/src/pages/box.astro', 'site/src/components/box/'])).toBeUndefined()
+  })
+})
+
+describe('inSitemap', () => {
+  it('leaves out the changelog pages that only forward, and keeps the pages under them', () => {
+    expect(inSitemap('/changelog/sdk/', '')).toBe(false)
+    expect(inSitemap('/changelog/harness/', '')).toBe(false)
+    expect(inSitemap('/changelog/sdk/python/', '')).toBe(true)
+    expect(inSitemap('/changelog/sdk/python-v1.69.0/', '')).toBe(true)
+    expect(inSitemap('/changelog/box/', '')).toBe(true)
+    expect(inSitemap('/preview/changelog/sdk/', '/preview')).toBe(false)
+  })
+
+  it('leaves out excluded route prefixes', () => {
+    expect(inSitemap('/blog/tags/agents/', '')).toBe(false)
+    expect(inSitemap('/blog/', '')).toBe(true)
   })
 })

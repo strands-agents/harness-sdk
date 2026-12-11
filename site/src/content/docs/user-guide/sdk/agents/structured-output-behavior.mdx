@@ -71,6 +71,12 @@ tool is named after the class, so a `TicketTriage` schema produces a `TicketTria
 tool. The class docstring becomes the tool description, and each
 `Field(description=...)` describes that field to the model.
 
+To return a list or a single value instead of an object, subclass
+[`RootModel`](https://docs.pydantic.dev/latest/concepts/models/#rootmodel-and-custom-root-types),
+as in `class Links(RootModel[list[Link]])`. The model fills a required `root` property,
+and the value is on `result.structured_output.root`. Name the subclass, because
+`RootModel[list[Link]]` itself is not a valid tool name.
+
 </Tab>
 <Tab label="TypeScript">
 

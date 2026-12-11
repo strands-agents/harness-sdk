@@ -26,6 +26,7 @@ import {
   applyChatCompletionsTools,
   formatChatRequest,
   mapChatChunkToEvents,
+  closeChatContentBlocks,
   warnManagedParams as warnChatManagedParams,
   withResponsesHint,
 } from './chat-adapter.js'
@@ -263,6 +264,9 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
         messageStarted: false,
         textContentBlockStarted: false,
         toolCalls: new Map(),
+        inlineToolIndex: undefined,
+        inlineToolBlocked: false,
+        deferredText: [],
       }
 
       let bufferedUsage: {
@@ -313,6 +317,8 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
       if (options?.cancelSignal?.aborted) {
         throw new APIUserAbortError()
       }
+
+      yield* closeChatContentBlocks(streamState)
 
       if (bufferedUsage) {
         yield bufferedUsage
@@ -379,7 +385,7 @@ export class OpenAIModel extends Model<OpenAIModelConfig> {
     }
 
     if (kind === 'contextOverflow') {
-      return new ContextWindowOverflowError(err.message)
+      return new ContextWindowOverflowError(err.message, { cause: err })
     }
 
     return error

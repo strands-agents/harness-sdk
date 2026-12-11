@@ -19,13 +19,6 @@ const documented = normalizeSdkLanguages(
   languages ?? DEFAULT_DOC_LANGUAGES.filter((language) => !unsupported.includes(language))
 )
 
-const formatLanguageList = (labels: string[]) => {
-  if (labels.length < 2) return labels[0] ?? ''
-  if (labels.length === 2) return labels.join(' or ')
-  return `${labels.slice(0, -1).join(', ')}, or ${labels.at(-1)}`
-}
-
-const alternatives = formatLanguageList(documented.map((language) => SDK_LANGUAGE_LABELS[language]))
 const availability = SDK_LANGUAGES.flatMap((language) => {
   if (documented.includes(language)) return []
 
@@ -34,12 +27,9 @@ const availability = SDK_LANGUAGES.flatMap((language) => {
   const message = unsupportedFeature
     ? `${unavailableLanguageText(Astro.url.pathname, label, 'unsupported')}.`
     : `This page does not have ${label} documentation yet.`
-  const nextStep = alternatives
-    ? ` Choose ${alternatives} in the language selector to view the available documentation.`
-    : ''
-
-  return [{ language, label, message: `${message}${nextStep}` }]
+  return [{ language, label, message }]
 })
+const switchLabels = documented.map((language) => SDK_LANGUAGE_LABELS[language])
 ---
 
 {
@@ -47,6 +37,15 @@ const availability = SDK_LANGUAGES.flatMap((language) => {
     <div class="language-support" data-language-support-for={language}>
       <Aside type="note" title={`${label} availability`}>
         {message}
+        {switchLabels.length > 0 && (
+          <span class="language-support__switch">
+            {switchLabels.map((switchLabel) => (
+              <button type="button" class="language-support__button" data-set-language={switchLabel}>
+                Switch to {switchLabel}
+              </button>
+            ))}
+          </span>
+        )}
       </Aside>
     </div>
   ))
@@ -55,6 +54,37 @@ const availability = SDK_LANGUAGES.flatMap((language) => {
 <style>
   .language-support {
     display: none;
+  }
+
+  .language-support__switch {
+    display: flex;
+    flex-wrap: wrap;
+    align-items: center;
+    gap: 0.5rem;
+    margin-top: 0.75rem;
+  }
+
+  /* Starlight's markdown rules add a top margin to every sibling after the first. */
+  .language-support__switch > .language-support__button {
+    margin: 0;
+  }
+
+  .language-support__button {
+    padding: 0.25rem 0.75rem;
+    /* gray-3 keeps the outline at 3:1 or more against the note background in both themes. */
+    border: 1px solid var(--sl-color-gray-3);
+    border-radius: 999px;
+    background: transparent;
+    color: var(--sl-color-white);
+    font: inherit;
+    font-size: var(--sl-text-sm);
+    cursor: pointer;
+  }
+
+  .language-support__button:hover,
+  .language-support__button:focus-visible {
+    border-color: var(--sl-color-text-accent);
+    color: var(--sl-color-text-accent);
   }
 
   :global(html[data-sdk-language='python'])

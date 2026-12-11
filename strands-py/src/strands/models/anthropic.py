@@ -21,7 +21,7 @@ from typing_extensions import Required, Unpack, override
 
 from ..event_loop.streaming import process_stream
 from ..tools.structured_output._structured_output_context import json_object_from_message
-from ..tools.structured_output.structured_output_utils import convert_pydantic_to_tool_spec
+from ..tools.structured_output.structured_output_utils import _output_json_schema, convert_pydantic_to_tool_spec
 from ..types.citations import (
     DocumentCharLocationDict,
     DocumentChunkLocationDict,
@@ -44,7 +44,7 @@ from ._native_output import (
     structured_output_mechanisms,
     unsupported_mechanisms,
 )
-from ._summarize import SummarizeResult
+from ._summarize import SummarizeResult, _sum_usage
 from ._thinking_binding import (
     THINKING_BINDING_BETA,
     StaleThinking,
@@ -109,15 +109,6 @@ def _format_compaction_usage(usage: Mapping[str, Any]) -> Usage:
     if not iterations:
         return _format_usage(usage)
     return _format_usage({key: sum(iteration.get(key) or 0 for iteration in iterations) for key in _USAGE_COUNTERS})
-
-
-def _sum_usage(first: Usage | None, second: Usage | None) -> Usage | None:
-    """Return the combined usage of two calls, or whichever one reported usage."""
-    if first is None or second is None:
-        return first or second
-    totals = cast(Mapping[str, int], first)
-    added = cast(Mapping[str, int], second)
-    return cast(Usage, {key: totals.get(key, 0) + added.get(key, 0) for key in totals.keys() | added.keys()})
 
 
 def _is_compaction(block: ContentBlock) -> bool:
@@ -204,6 +195,8 @@ _SAMPLING_PARAMS = frozenset({"temperature", "top_k", "top_p"})
 # An anthropic_version set in params["extra_body"] wins.
 _BEDROCK_INVOKE_MODEL_API_VERSION = "bedrock-2023-05-31"
 _BEDROCK_THROTTLING_EVENTS = ("throttlingException", "serviceUnavailableException")
+_OVERLOADED_STATUS = 529
+_THROTTLING_ERROR_TYPES = (*_BEDROCK_THROTTLING_EVENTS, "overloaded_error")
 _LEGACY_API_VERSION = "2023-06-01"
 _SAMPLING_PARAMS_REMOVED_VERSION = "2026-10-21"
 _API_VERSION_HEADER = "anthropic-version"
@@ -234,7 +227,7 @@ def _with_native_output(
     """
     if mechanism != "native" or structured_output_model is None:
         return request
-    schema = anthropic.transform_schema(structured_output_model)
+    schema = anthropic.transform_schema(_output_json_schema(structured_output_model))
     output_config = {**request.get("output_config", {}), "format": {"type": "json_schema", "schema": schema}}
     return {**request, "tool_choice": {"type": "none"}, "output_config": output_config}
 
@@ -257,6 +250,8 @@ class AnthropicModel(Model):
         "input is too long",
         "input length exceeds context window",
         "input and output tokens exceed your context limit",
+        "too much media",
+        "too many images and documents",
     }
 
     class AnthropicConfig(BaseModelConfig, total=False):
@@ -1437,13 +1432,13 @@ class AnthropicModel(Model):
                 raise error
 
         except (anthropic.APIStatusError, ValueError) as error:
-            # Bedrock InvokeModel reports an error that arrives mid-stream as an event on the 200 response, not as
-            # an HTTP status: anthropic raises it as APIStatusError, or as a bare ValueError before 1.0.
+            # An error that arrives mid-stream is an event on the 200 response, not an HTTP status: anthropic raises
+            # it as APIStatusError, or as a bare ValueError before 1.0.
             message = str(error)
             body = getattr(error, "body", None)
             error_type = ((body.get("error") or {}) if isinstance(body, dict) else {}).get("type")
             throttled = (
-                error_type in _BEDROCK_THROTTLING_EVENTS
+                error.status_code == _OVERLOADED_STATUS or error_type in _THROTTLING_ERROR_TYPES
                 if isinstance(error, anthropic.APIStatusError)
                 else any(name in message for name in _BEDROCK_THROTTLING_EVENTS)
             )
