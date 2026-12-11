@@ -1368,21 +1368,16 @@ def test_call_tool_sync_embedded_blob_mime_with_parameters(
         assert tru_content == exp_content
 
 
-@pytest.mark.parametrize(
-    "blob, blob_mime_type",
-    [
-        (base64.b64encode(b"\x00\x01\x02\x03").decode(), "application/octet-stream"),
-        ("abc", "image/png"),  # not valid base64
-    ],
-)
-def test_call_tool_sync_embedded_unmapped_blob_falls_back_to_json(mock_transport, mock_session, blob, blob_mime_type):
-    """EmbeddedResource.resource (blob that maps to neither text nor image) should map to json content."""
+def test_call_tool_sync_embedded_non_textual_blob_falls_back_to_json_metadata(mock_transport, mock_session):
+    """EmbeddedResource.resource (blob with non-textual/unknown MIME) should map to json without the blob."""
+    payload = base64.b64encode(b"\x00\x01\x02\x03").decode()
+
     embedded_resource = {
         "type": "resource",
         "resource": {
             "uri": "mcp://resource/embedded-binary",
-            "blob": blob,
-            "mimeType": blob_mime_type,
+            "blob": payload,
+            "mimeType": "application/octet-stream",
         },
     }
     mock_session.call_tool.return_value = MCPCallToolResult(isError=False, content=[embedded_resource])
@@ -1392,7 +1387,115 @@ def test_call_tool_sync_embedded_unmapped_blob_falls_back_to_json(mock_transport
 
         assert_session_call_tool_once_with(mock_session, "get_file_contents", {})
         assert result["status"] == "success"
-        assert result["content"] == [{"json": embedded_resource}]
+        assert result["content"] == [
+            {
+                "json": {
+                    "type": "resource",
+                    "resource": {"uri": "mcp://resource/embedded-binary", "mimeType": "application/octet-stream"},
+                }
+            }
+        ]
+
+
+_PNG_B64 = "iVBORw0KGgoAAAANSUhEUg=="
+_PNG_IMAGE = {"image": {"format": "png", "source": {"bytes": base64.b64decode(_PNG_B64)}}}
+
+
+# strands-ts runs the same cases ("maps MCP image and blob content: ..." in src/mcp/__tests__/client.test.ts).
+# Keep the two tables in sync so the SDKs can't drift apart.
+@pytest.mark.parametrize(
+    "mcp_content, exp_block",
+    [
+        pytest.param({"type": "image", "data": _PNG_B64, "mimeType": "image/png"}, _PNG_IMAGE, id="image"),
+        pytest.param(
+            {"type": "image", "data": _PNG_B64, "mimeType": "image/png; charset=binary"},
+            _PNG_IMAGE,
+            id="image with mime parameters",
+        ),
+        pytest.param(
+            {"type": "image", "data": _PNG_B64, "mimeType": "IMAGE/PNG"}, _PNG_IMAGE, id="image with upper-case mime"
+        ),
+        pytest.param(
+            {"type": "image", "data": _PNG_B64, "mimeType": "image/jpg"},
+            {"image": {"format": "jpeg", "source": {"bytes": base64.b64decode(_PNG_B64)}}},
+            id="image/jpg",
+        ),
+        pytest.param(
+            {"type": "image", "data": "PHN2Zy8+", "mimeType": "image/svg+xml"},
+            {"json": {"type": "image", "data": "PHN2Zy8+", "mimeType": "image/svg+xml"}},
+            id="image with unsupported mime",
+        ),
+        pytest.param(
+            {"type": "image", "data": "a", "mimeType": "image/png"},
+            {"json": {"type": "image", "data": "a", "mimeType": "image/png"}},
+            id="image with invalid base64",
+        ),
+        pytest.param(
+            {
+                "type": "resource",
+                "resource": {
+                    "uri": "file:///a.json",
+                    "blob": "eyJrIjoidiJ9",
+                    "mimeType": "application/json; charset=utf-8",
+                },
+            },
+            {"text": '{"k":"v"}'},
+            id="json blob with mime parameters",
+        ),
+        pytest.param(
+            {
+                "type": "resource",
+                "resource": {"uri": "file:///a.json", "blob": "eyJrIjoidiJ9", "mimeType": "application/vnd.api+json"},
+            },
+            {"text": '{"k":"v"}'},
+            id="+json blob",
+        ),
+        pytest.param(
+            {"type": "resource", "resource": {"uri": "file:///a.svg", "blob": "PHN2Zy8+", "mimeType": "image/svg+xml"}},
+            {"text": "<svg/>"},
+            id="svg blob",
+        ),
+        pytest.param(
+            {
+                "type": "resource",
+                "resource": {"uri": "file:///a.png", "blob": _PNG_B64, "mimeType": "image/png; charset=binary"},
+            },
+            _PNG_IMAGE,
+            id="image blob with mime parameters",
+        ),
+        pytest.param(
+            {
+                "type": "resource",
+                "resource": {"uri": "file:///a.bin", "blob": "AAECAw==", "mimeType": "application/octet-stream"},
+            },
+            {
+                "json": {
+                    "type": "resource",
+                    "resource": {"uri": "file:///a.bin", "mimeType": "application/octet-stream"},
+                }
+            },
+            id="binary blob",
+        ),
+        pytest.param(
+            {"type": "resource", "resource": {"uri": "file:///a.png", "blob": "a", "mimeType": "image/png"}},
+            {"json": {"type": "resource", "resource": {"uri": "file:///a.png", "mimeType": "image/png"}}},
+            id="blob with invalid base64",
+        ),
+        pytest.param(
+            {"type": "resource", "resource": {"uri": "file:///a", "blob": "AAECAw=="}},
+            {"json": {"type": "resource", "resource": {"uri": "file:///a"}}},
+            id="blob without mime",
+        ),
+    ],
+)
+def test_call_tool_sync_maps_image_and_blob_content(mock_transport, mock_session, mcp_content, exp_block):
+    """MCP image and blob content should map to image, text, or json blocks the same way as in strands-ts."""
+    mock_session.call_tool.return_value = MCPCallToolResult(isError=False, content=[mcp_content])
+
+    with MCPClient(mock_transport["transport_callable"]) as client:
+        result = client.call_tool_sync(tool_use_id="map-content", name="get_content", arguments={})
+
+    assert result["content"] == [exp_block]
 
 
 def test_call_tool_sync_embedded_multiple_textual_mimes(mock_transport, mock_session):

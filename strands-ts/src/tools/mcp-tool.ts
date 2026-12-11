@@ -5,7 +5,7 @@ import type { ToolSpec } from './types.js'
 import type { JSONSchema, JSONValue } from '../types/json.js'
 import { JsonBlock, TextBlock, ToolResultBlock, type ToolResultContent } from '../types/messages.js'
 import { ImageBlock, decodeBase64 } from '../types/media.js'
-import { toMediaFormat, IMAGE_FORMATS, type ImageFormat } from '../mime.js'
+import { toMediaFormat, isTextualMimeType, IMAGE_FORMATS, type ImageFormat } from '../mime.js'
 import type { McpClient } from '../mcp/index.js'
 import { logger } from '../logging/logger.js'
 
@@ -151,16 +151,21 @@ export class McpTool extends Tool {
       return new JsonBlock({ json: record as JSONValue })
     }
 
-    const format = toMediaFormat(this._mediaType(mimeType))
+    const format = toMediaFormat(mimeType)
     if (!format || !this._isImageFormat(format)) {
       logger.warn(`mime_type=<${mimeType}> | unsupported mcp image mime type, falling back to json`)
       return new JsonBlock({ json: record as JSONValue })
     }
 
-    return new ImageBlock({
-      format,
-      source: { bytes: decodeBase64(data) },
-    })
+    let bytes: Uint8Array
+    try {
+      bytes = decodeBase64(data)
+    } catch {
+      logger.warn(`mime_type=<${mimeType}> | mcp image data could not be decoded, falling back to json`)
+      return new JsonBlock({ json: record as JSONValue })
+    }
+
+    return new ImageBlock({ format, source: { bytes } })
   }
 
   /**
@@ -185,20 +190,25 @@ export class McpTool extends Tool {
     }
 
     // Blob resource
-    if (typeof res.blob === 'string' && typeof res.mimeType === 'string') {
-      const mediaType = this._mediaType(res.mimeType)
-      if (this._isTextMediaType(mediaType)) {
-        return new TextBlock(new TextDecoder().decode(decodeBase64(res.blob)))
+    if (typeof res.blob === 'string') {
+      const mimeType = typeof res.mimeType === 'string' ? res.mimeType : ''
+      const format = toMediaFormat(mimeType)
+      const imageFormat = format && this._isImageFormat(format) ? format : undefined
+      if (imageFormat || isTextualMimeType(mimeType)) {
+        try {
+          const bytes = decodeBase64(res.blob)
+          return imageFormat
+            ? new ImageBlock({ format: imageFormat, source: { bytes } })
+            : new TextBlock(new TextDecoder().decode(bytes))
+        } catch {
+          logger.warn(`uri=<${String(res.uri)}> | mcp resource blob could not be decoded, falling back to json`)
+        }
+      } else {
+        logger.warn(`mime_type=<${mimeType}> | unsupported mcp resource blob mime type, falling back to json`)
       }
-      const format = toMediaFormat(mediaType)
-      if (format && this._isImageFormat(format)) {
-        return new ImageBlock({
-          format,
-          source: { bytes: decodeBase64(res.blob) },
-        })
-      }
-      // Non-image blob: fall back to json
-      logger.warn(`mime_type=<${res.mimeType}> | unsupported mcp resource blob mime type, falling back to json`)
+      // Keep the metadata but leave out the base64 content, which the model can't use and would cost tokens.
+      const { blob: _blob, ...metadata } = res
+      return new JsonBlock({ json: { ...record, resource: metadata } as JSONValue })
     }
 
     return new JsonBlock({ json: record as JSONValue })
@@ -224,30 +234,5 @@ export class McpTool extends Tool {
    */
   private _isImageFormat(format: string): format is ImageFormat {
     return (IMAGE_FORMATS as readonly string[]).includes(format)
-  }
-
-  /**
-   * Returns the bare, lowercased media type, dropping parameters such as `; charset=utf-8`.
-   */
-  private _mediaType(mimeType: string): string {
-    return mimeType.split(';', 1)[0]?.trim().toLowerCase() ?? ''
-  }
-
-  /**
-   * Checks if a bare media type holds text that a blob resource should be decoded to.
-   */
-  private _isTextMediaType(mediaType: string): boolean {
-    return (
-      mediaType.startsWith('text/') ||
-      [
-        'application/json',
-        'application/xml',
-        'application/javascript',
-        'application/yaml',
-        'application/x-yaml',
-      ].includes(mediaType) ||
-      mediaType.endsWith('+json') ||
-      mediaType.endsWith('+xml')
-    )
   }
 }

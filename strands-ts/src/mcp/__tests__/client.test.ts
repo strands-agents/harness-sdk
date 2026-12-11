@@ -13,6 +13,7 @@ import { McpClient } from '../client.js'
 import { McpTool } from '../../tools/mcp-tool.js'
 import { ToolValidationError } from '../../errors.js'
 import { JsonBlock, type TextBlock, type ToolResultBlock } from '../../types/messages.js'
+import type { JSONValue } from '../../types/json.js'
 import { ImageBlock } from '../../types/media.js'
 import type { LocalAgent } from '../../types/agent.js'
 import type { ToolContext } from '../../tools/tool.js'
@@ -1217,20 +1218,6 @@ describe('MCP Integration', () => {
       expect(result.content[0]).toBeInstanceOf(JsonBlock)
     })
 
-    it.each(['image/png; charset=binary', 'IMAGE/PNG'])(
-      'maps image content with mime type %s by its media type',
-      async (mimeType) => {
-        vi.mocked(mockClientWrapper.callTool).mockResolvedValue({
-          content: [{ type: 'image', data: 'iVBORw0KGgoAAAANSUhEUg==', mimeType }],
-        })
-
-        const result = await runTool<ToolResultBlock>(tool.stream(toolContext))
-
-        expect(result.content[0]).toBeInstanceOf(ImageBlock)
-        expect((result.content[0] as ImageBlock).format).toBe('png')
-      }
-    )
-
     it('falls back to JsonBlock for image content missing data', async () => {
       vi.mocked(mockClientWrapper.callTool).mockResolvedValue({
         content: [{ type: 'image', mimeType: 'image/png' }],
@@ -1278,41 +1265,92 @@ describe('MCP Integration', () => {
       expect(result.content[0]).toBeInstanceOf(JsonBlock)
     })
 
-    it.each([
-      ['application/json', '{"k":"v"}'],
-      ['application/json; charset=utf-8', '{"k":"v"}'],
-      ['Text/Plain', 'inner text'],
-      ['application/yaml', 'key: value'],
-      ['application/vnd.api+json', '{"data":[]}'],
-    ])('decodes blob resource with textual mime type %s to TextBlock', async (mimeType, text) => {
-      vi.mocked(mockClientWrapper.callTool).mockResolvedValue({
-        content: [{ type: 'resource', resource: { uri: 'file:///doc', blob: btoa(text), mimeType } }],
-      })
+    // strands-py runs the same cases (test_call_tool_sync_maps_image_and_blob_content in
+    // tests/strands/tools/mcp/test_mcp_client.py). Keep the two tables in sync so the SDKs can't drift apart.
+    const PNG = 'iVBORw0KGgoAAAANSUhEUg=='
+    it.each<[string, Record<string, JSONValue>, { image: string } | { text: string } | { json: JSONValue }]>([
+      ['image', { type: 'image', data: PNG, mimeType: 'image/png' }, { image: 'png' }],
+      [
+        'image with mime parameters',
+        { type: 'image', data: PNG, mimeType: 'image/png; charset=binary' },
+        { image: 'png' },
+      ],
+      ['image with upper-case mime', { type: 'image', data: PNG, mimeType: 'IMAGE/PNG' }, { image: 'png' }],
+      ['image/jpg', { type: 'image', data: PNG, mimeType: 'image/jpg' }, { image: 'jpeg' }],
+      [
+        'image with unsupported mime',
+        { type: 'image', data: 'PHN2Zy8+', mimeType: 'image/svg+xml' },
+        { json: { type: 'image', data: 'PHN2Zy8+', mimeType: 'image/svg+xml' } },
+      ],
+      [
+        'image with invalid base64',
+        { type: 'image', data: 'a', mimeType: 'image/png' },
+        { json: { type: 'image', data: 'a', mimeType: 'image/png' } },
+      ],
+      [
+        'json blob with mime parameters',
+        {
+          type: 'resource',
+          resource: { uri: 'file:///a.json', blob: 'eyJrIjoidiJ9', mimeType: 'application/json; charset=utf-8' },
+        },
+        { text: '{"k":"v"}' },
+      ],
+      [
+        '+json blob',
+        {
+          type: 'resource',
+          resource: { uri: 'file:///a.json', blob: 'eyJrIjoidiJ9', mimeType: 'application/vnd.api+json' },
+        },
+        { text: '{"k":"v"}' },
+      ],
+      [
+        'svg blob',
+        { type: 'resource', resource: { uri: 'file:///a.svg', blob: 'PHN2Zy8+', mimeType: 'image/svg+xml' } },
+        { text: '<svg/>' },
+      ],
+      [
+        'image blob with mime parameters',
+        { type: 'resource', resource: { uri: 'file:///a.png', blob: PNG, mimeType: 'image/png; charset=binary' } },
+        { image: 'png' },
+      ],
+      [
+        'binary blob',
+        {
+          type: 'resource',
+          resource: { uri: 'file:///a.bin', blob: 'AAECAw==', mimeType: 'application/octet-stream' },
+        },
+        { json: { type: 'resource', resource: { uri: 'file:///a.bin', mimeType: 'application/octet-stream' } } },
+      ],
+      [
+        'blob with invalid base64',
+        { type: 'resource', resource: { uri: 'file:///a.png', blob: 'a', mimeType: 'image/png' } },
+        { json: { type: 'resource', resource: { uri: 'file:///a.png', mimeType: 'image/png' } } },
+      ],
+      [
+        'blob without mime',
+        { type: 'resource', resource: { uri: 'file:///a', blob: 'AAECAw==' } },
+        { json: { type: 'resource', resource: { uri: 'file:///a' } } },
+      ],
+    ])('maps MCP image and blob content: %s', async (_name, item, expected) => {
+      // Decode with atob as browsers do; Node's Buffer accepts invalid base64 instead of throwing.
+      vi.stubGlobal('Buffer', undefined)
+      vi.mocked(mockClientWrapper.callTool).mockResolvedValue({ content: [item] })
 
-      const result = await runTool<ToolResultBlock>(tool.stream(toolContext))
+      try {
+        const result = await runTool<ToolResultBlock>(tool.stream(toolContext))
 
-      expect(result.content).toHaveLength(1)
-      expect((result.content[0] as TextBlock).text).toBe(text)
-    })
-
-    it('maps blob resource by its media type, ignoring mime parameters', async () => {
-      vi.mocked(mockClientWrapper.callTool).mockResolvedValue({
-        content: [
-          {
-            type: 'resource',
-            resource: {
-              uri: 'file:///img.png',
-              blob: 'iVBORw0KGgoAAAANSUhEUg==',
-              mimeType: 'image/png; charset=binary',
-            },
-          },
-        ],
-      })
-
-      const result = await runTool<ToolResultBlock>(tool.stream(toolContext))
-
-      expect(result.content[0]).toBeInstanceOf(ImageBlock)
-      expect((result.content[0] as ImageBlock).format).toBe('png')
+        expect(result.content).toHaveLength(1)
+        const block = result.content[0]!
+        const actual =
+          block instanceof ImageBlock
+            ? { image: block.format }
+            : block instanceof JsonBlock
+              ? { json: block.json }
+              : { text: (block as TextBlock).text }
+        expect(actual).toStrictEqual(expected)
+      } finally {
+        vi.unstubAllGlobals()
+      }
     })
 
     it('falls back to JsonBlock for resource with neither text nor blob', async () => {

@@ -1,5 +1,5 @@
 import { describe, it, expect } from 'vitest'
-import { toMimeType, toMediaFormat, toAudioMimeType, toAudioMediaFormat } from '../mime.js'
+import { toMimeType, toMediaFormat, toAudioMimeType, toAudioMediaFormat, isTextualMimeType } from '../mime.js'
 
 describe('toMimeType', () => {
   it.each([
@@ -79,6 +79,32 @@ describe('toMediaFormat', () => {
     expect(toMediaFormat('IMAGE/PNG')).toBe('png')
     expect(toMediaFormat('Video/Mp4')).toBe('mp4')
     expect(toMediaFormat('Application/PDF')).toBe('pdf')
+  })
+
+  it('ignores MIME parameters', () => {
+    expect(toMediaFormat('image/png; charset=binary')).toBe('png')
+    expect(toMediaFormat('Text/Plain ; charset=utf-8')).toBe('txt')
+  })
+})
+
+describe('isTextualMimeType', () => {
+  it.each([
+    'text/plain',
+    'text/html',
+    'application/json',
+    'application/xml',
+    'application/javascript',
+    'application/yaml',
+    'application/x-yaml',
+    'application/vnd.api+json',
+    'image/svg+xml',
+    'Application/JSON; charset=utf-8',
+  ])('returns true for %s', (mimeType) => {
+    expect(isTextualMimeType(mimeType)).toBe(true)
+  })
+
+  it.each(['image/png', 'application/pdf', 'application/octet-stream', ''])('returns false for %s', (mimeType) => {
+    expect(isTextualMimeType(mimeType)).toBe(false)
   })
 
   it('returns undefined for unknown MIME types', () => {
