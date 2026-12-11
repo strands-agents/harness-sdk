@@ -27,7 +27,7 @@ const anthropicClaude = (): Model =>
 const googleGemini = (): Model =>
   gemini.createModel({ modelId: 'gemini-3.8-flash', params: { thinkingConfig: { includeThoughts: true } } })
 const responses = (): Model =>
-  openaiResponses.createModel({ modelId: 'gpt-6.1-terra', params: { reasoning: { effort: 'low' } } })
+  openaiResponses.createModel({ modelId: 'gpt-6.1-terra', params: { reasoning: { effort: 'medium' } } })
 
 const secondTurn = 'Now use the add tool to add 100 to that result, then reply with the number.'
 

@@ -56,7 +56,7 @@ def openai_responses() -> Model:
     return OpenAIResponsesModel(
         model_id="gpt-6.1-terra",
         client_args={"api_key": os.getenv("OPENAI_API_KEY")},
-        params={"reasoning": {"effort": "low"}},
+        params={"reasoning": {"effort": "medium"}},
     )
 
 
