@@ -24,6 +24,7 @@ import type {
 } from './task-types.js'
 import { McpTool } from '../tools/mcp-tool.js'
 import { MAX_TOOL_NAME_LENGTH } from '../registry/tool-registry.js'
+import { ToolProvider } from '../tools/tool-provider.js'
 import { ToolValidationError } from '../errors.js'
 import { logger } from '../logging/index.js'
 import { warnOnce } from '../logging/warn-once.js'
@@ -294,8 +295,8 @@ export interface McpClientOptions extends RuntimeConfig {
 
 /** Arguments for configuring an MCP Client. */
 export type McpClientConfig = McpClientOptions & {
-  /** Pre-constructed transport. Mutually exclusive with `url`. Reconnecting requires a transport that can start again. */
-  transport?: McpTransport
+  /** A transport instance that agents never disconnect, or a factory called on each connection attempt, including the first, that returns a fresh transport. Mutually exclusive with `url`. */
+  transport?: McpTransport | (() => McpTransport)
 
   /** Server URL. When provided, a StreamableHTTP transport is constructed automatically. */
   url?: string | URL
@@ -319,7 +320,7 @@ export type McpClientConfig = McpClientOptions & {
  * const agent = new Agent({ tools: [client] })
  * ```
  */
-export class McpClient {
+export class McpClient extends ToolProvider {
   /**
    * Default task lifecycle request timeout in milliseconds.
    *
@@ -385,15 +386,18 @@ export class McpClient {
 
   private _clientName: string
   private _clientVersion: string
-  // Assigned through _installTransport in the constructor and on every rebuild.
-  private _transport!: McpTransport
+  /** Assigned through _installTransport; a factory client has none until its first connection attempt. */
+  private _transport: McpTransport | undefined
+  /** The unwrapped transport when it is Streamable HTTP, which `_transport` hides behind the task wrapper. */
+  private _streamableTransport: StreamableHTTPClientTransport | undefined
   private _taskTransport: TaskTransport | undefined
   private _taskSession: TaskEnabledSession | undefined
   /** Caller-supplied Streamable HTTP transports cannot carry the Mcp-Name task routing headers. */
   private _taskRoutingUnavailable = false
+  private readonly _callerSuppliedTransport: boolean
   private _taskRoutingWarned = false
-  /** Set only when the transport was built from `url`, so a retry can build a fresh one. */
-  private _urlConfig: McpClientConfig | undefined
+  /** Set for `url` and factory clients, so every connection attempt after the first builds a fresh transport. */
+  private _buildTransport: (() => McpTransport) | undefined
   private _connectAttempted = false
   private _taskProgressWarned = false
   private _state: McpConnectionState
@@ -417,13 +421,22 @@ export class McpClient {
   private _refreshingTools = false
   private _pendingRefresh = false
   private _connectionPromise: Promise<void> | undefined
+  /** The generation `_connectionPromise` started under, so a caller never joins an attempt a disconnect cancelled. */
+  private _connectionPromiseGeneration = 0
+  /** Tail of the queued disconnects, so a connect never starts while a close is still running. */
+  private _closing: Promise<void> | undefined
   private _connectionGeneration = 0
   private readonly _taskControllers = new Set<AbortController>()
+  private readonly _consumers = new Set<string>()
+  private _providerConnected = false
+  /** Set while an agent's close runs, so the disconnect it triggers also ends the Streamable HTTP session. */
+  private _endHttpSession = false
 
   constructor(args: McpClientConfig) {
+    super()
     this._clientName = args.applicationName || 'strands-agents-ts-sdk'
     this._clientVersion = args.applicationVersion || '0.0.1'
-    this._urlConfig = McpClient._resolveUrlConfig(args)
+    this._buildTransport = McpClient._resolveTransportBuilder(args)
     this._state = 'disconnected'
     this._continueOnError = args.continueOnError ?? false
     this._logHandler = args.logHandler ?? defaultLogHandler
@@ -433,15 +446,21 @@ export class McpClient {
     this._prefix = args.prefix
     this._listMaxPages = args.listMaxPages
     this._toolFilters = args.toolFilters
-    this._taskRoutingUnavailable = args.transport instanceof StreamableHTTPClientTransport
-    this._installTransport(McpClient._resolveTransport(args))
+    this._callerSuppliedTransport = !!args.transport
     this._client = this._createClient()
+    if (typeof args.transport === 'function') {
+      McpClient._assertTransportConfig(args)
+    } else {
+      this._installTransport(McpClient._resolveTransport(args))
+    }
 
     this._disableMcpInstrumentation = args.disableMcpInstrumentation ?? false
   }
 
   /** Wraps the transport for task traffic when tasks are configured; reused on rebuilds. */
   private _installTransport(transport: McpTransport): void {
+    this._streamableTransport = transport instanceof StreamableHTTPClientTransport ? transport : undefined
+    this._taskRoutingUnavailable = this._callerSuppliedTransport && !!this._streamableTransport
     if (this._tasksConfig) {
       this._taskTransport = new TaskTransport(transport, () => this._client.outboundMetadata())
       this._transport = this._taskTransport
@@ -483,33 +502,37 @@ export class McpClient {
     return client
   }
 
-  /** Extracts the transport-relevant config of a url-configured client, or undefined for a caller-supplied transport. */
-  private static _resolveUrlConfig(args: McpClientConfig): McpClientConfig | undefined {
+  /** Returns how a url or factory client builds a fresh transport, or undefined for a caller-supplied instance. */
+  private static _resolveTransportBuilder(args: McpClientConfig): (() => McpTransport) | undefined {
+    if (typeof args.transport === 'function') return args.transport
     if (args.transport) return undefined
-    return {
+    const urlConfig: McpClientConfig = {
       ...(args.url && { url: args.url }),
       ...(args.auth && { auth: args.auth }),
       ...(args.authProvider && { authProvider: args.authProvider }),
       ...(args.headers && { headers: args.headers }),
       ...(args.tasksConfig !== undefined && { tasksConfig: args.tasksConfig }),
     }
+    return () => McpClient._resolveTransport(urlConfig)
   }
 
-  private static _resolveTransport(args: McpClientConfig): McpTransport {
+  private static _assertTransportConfig(args: McpClientConfig): void {
     if (args.transport && args.url) {
       throw new Error('McpClientConfig: provide either "transport" or "url", not both')
     }
     if (!args.transport && !args.url) {
       throw new Error('McpClientConfig: either "transport" or "url" must be provided')
     }
-    if (args.transport) {
-      if (args.auth || args.authProvider || args.headers) {
-        throw new Error(
-          'McpClientConfig: "auth", "authProvider", and "headers" require "url" (not compatible with "transport")'
-        )
-      }
-      return args.transport
+    if (args.transport && (args.auth || args.authProvider || args.headers)) {
+      throw new Error(
+        'McpClientConfig: "auth", "authProvider", and "headers" require "url" (not compatible with "transport")'
+      )
     }
+  }
+
+  private static _resolveTransport(args: McpClientConfig): McpTransport {
+    McpClient._assertTransportConfig(args)
+    if (args.transport) return typeof args.transport === 'function' ? args.transport() : args.transport
     if (args.auth && args.authProvider) {
       throw new Error('McpClientConfig: provide either "auth" or "authProvider", not both')
     }
@@ -570,15 +593,22 @@ export class McpClient {
   }
 
   /**
-   * Replaces the transport and vendor client of a url-configured client before a repeat connect
-   * attempt. A streamable HTTP transport cannot start twice, and a reused transport carrying a
-   * sessionId makes the vendor client skip protocol negotiation, so every attempt after the first
-   * needs fresh instances. A caller-supplied transport cannot be rebuilt and is kept as is.
+   * Replaces the transport and vendor client of a url or factory client before a repeat connect
+   * attempt, and builds the first transport of a factory client. A streamable HTTP transport cannot
+   * start twice, and a reused transport carrying a sessionId makes the vendor client skip protocol
+   * negotiation, so every attempt after the first needs fresh instances. A caller-supplied transport
+   * instance cannot be rebuilt and is kept as is.
    */
   private async _rebuildForRetry(): Promise<void> {
-    if (!this._urlConfig || !this._connectAttempted) return
+    if (!this._buildTransport) return
+    if (!this._connectAttempted) {
+      // A disconnect that cancels this attempt closes these instances, so the next attempt rebuilds.
+      this._connectAttempted = true
+      if (!this._transport) this._installTransport(this._buildTransport())
+      return
+    }
     await this._closeTaskSession()
-    this._installTransport(McpClient._resolveTransport(this._urlConfig))
+    this._installTransport(this._buildTransport())
     this._client = this._createClient()
   }
 
@@ -589,10 +619,12 @@ export class McpClient {
    * connection failures are swallowed and the client enters a `'failed'` state. Subsequent
    * calls are then no-ops until `connect(true)` is called explicitly to retry.
    *
-   * A client configured with `url` retries on a fresh transport and connection. A client
-   * configured with a `transport` instance reuses it, so the retry only works when that
-   * transport can be started again (a `StreamableHTTPClientTransport` cannot, so construct a
-   * new `McpClient` instead).
+   * A client configured with `url` or a `transport` factory retries on a fresh transport and
+   * connection. A client configured with a `transport` instance reuses it, so the retry only works
+   * when that transport can be started again (a `StreamableHTTPClientTransport` cannot, so pass a
+   * factory or construct a new `McpClient` instead).
+   *
+   * A connect that starts while a {@link McpClient.disconnect} is still closing waits for it.
    *
    * @param reconnect - When true, forces a reconnect even if already connected or failed.
    * @param options - Optional abort signal that stops this caller's wait. The connection attempt
@@ -603,9 +635,10 @@ export class McpClient {
     const signal = options?.signal
     if (signal?.aborted) throw abortReason(signal)
     const generation = this._connectionGeneration
-    if (this._connectionPromise) {
+    const pending = this._currentAttempt()
+    if (pending) {
       try {
-        await (signal ? raceWithAbort(this._connectionPromise, signal) : this._connectionPromise)
+        await (signal ? raceWithAbort(pending, signal) : pending)
       } catch (error) {
         if (!reconnect || signal?.aborted) throw error
       }
@@ -621,12 +654,20 @@ export class McpClient {
       }
     })
     this._connectionPromise = connectionPromise
+    this._connectionPromiseGeneration = generation
     await (signal ? raceWithAbort(connectionPromise, signal) : connectionPromise)
     this._assertConnectionCurrent(generation)
   }
 
+  /** The pending connection attempt, unless a disconnect has cancelled it. */
+  private _currentAttempt(): Promise<void> | undefined {
+    return this._connectionPromiseGeneration === this._connectionGeneration ? this._connectionPromise : undefined
+  }
+
   private async _connect(reconnect: boolean): Promise<void> {
     const generation = this._connectionGeneration
+    if (this._closing) await this._closing
+    this._assertConnectionCurrent(generation)
     if (this._state === 'connected' && reconnect) {
       await this._closeTaskSession()
       await this._client.close()
@@ -634,25 +675,29 @@ export class McpClient {
       this._state = 'disconnected'
     }
 
-    await this._rebuildForRetry()
-
-    if (this._elicitationCallback) {
-      const callback = this._elicitationCallback
-      this._client.setRequestHandler('elicitation/create', async (request, requestContext) => {
-        // The top-level `signal` mirrors `mcpReq.signal` for callbacks written against the
-        // deprecated ElicitationContext.signal field.
-        return await callback({ ...requestContext, signal: requestContext.mcpReq.signal }, request.params)
-      })
-    }
-
-    this._connectAttempted = true
+    // A disconnect can start a newer attempt that replaces `_client`, so a cancelled attempt closes only its own.
+    let client = this._client
     try {
-      await this._client.connect(this._transport as Transport)
+      await this._rebuildForRetry()
+      this._assertConnectionCurrent(generation)
+      client = this._client
+
+      if (this._elicitationCallback) {
+        const callback = this._elicitationCallback
+        client.setRequestHandler('elicitation/create', async (request, requestContext) => {
+          // The top-level `signal` mirrors `mcpReq.signal` for callbacks written against the
+          // deprecated ElicitationContext.signal field.
+          return await callback({ ...requestContext, signal: requestContext.mcpReq.signal }, request.params)
+        })
+      }
+
+      this._connectAttempted = true
+      await client.connect(this._transport as Transport)
       this._assertConnectionCurrent(generation)
       this._state = 'connected'
     } catch (error) {
       if (generation !== this._connectionGeneration) {
-        await this._client.close()
+        await client.close()
         this._assertConnectionCurrent(generation)
       }
       if (!this._continueOnError) throw error
@@ -683,14 +728,87 @@ export class McpClient {
   public async disconnect(): Promise<void> {
     this._connectionGeneration++
     this._state = 'disconnected'
+    this._providerConnected = false
     for (const controller of this._taskControllers) {
       controller.abort(new SdkError(SdkErrorCode.ConnectionClosed, 'MCP client disconnected'))
     }
+    const closing = this._closing ? this._closing.then(() => this._closeConnection()) : this._closeConnection()
+    const tail = closing
+      .catch(() => undefined)
+      .then(() => {
+        if (this._closing === tail) this._closing = undefined
+      })
+    this._closing = tail
+    await closing
+  }
+
+  private async _closeConnection(): Promise<void> {
+    if (this._endHttpSession) await this._terminateHttpSession()
     await this._closeTaskSession()
     // Must be done sequentially
     await this._client.close()
-    await this._transport.close()
+    await this._transport?.close()
     this._state = 'disconnected'
+  }
+
+  /**
+   * Loads the server's tools with the client's configured prefix and filters, the same as {@link McpClient.listTools}.
+   *
+   * A `url` or `transport` factory client that is not connected is connected here, and the last consumer to
+   * leave afterwards (see {@link McpClient.removeConsumer}) disconnects it. A client already connected, or
+   * being connected, through {@link McpClient.connect} stays the caller's. So does a client given a
+   * `transport` instance, which cannot start again, so this method never marks it for disconnection.
+   *
+   * @returns A promise that resolves with an array of McpTool instances.
+   */
+  public async loadTools(): Promise<McpTool[]> {
+    if (this._buildTransport && this._state === 'disconnected' && !this._currentAttempt()) {
+      this._providerConnected = true
+    }
+    return await this.listTools()
+  }
+
+  /**
+   * Adds a consumer of this client. Repeated calls with the same identifier have no further effect.
+   *
+   * @param consumerId - Unique identifier for the consumer
+   */
+  public addConsumer(consumerId: string): void {
+    this._consumers.add(consumerId)
+  }
+
+  /**
+   * Removes a consumer of this client. When the last consumer leaves, a `url` or `transport` factory client
+   * disconnects if {@link McpClient.loadTools} opened the connection or the connection failed under
+   * `continueOnError`, so a later consumer connects on a fresh transport. A connection opened through
+   * {@link McpClient.connect} stays open. A Streamable HTTP session is ended on the server before the disconnect.
+   *
+   * A client given a `transport` instance is never disconnected here, whatever its state: the instance
+   * cannot start again, such as `StreamableHTTPClientTransport`, so closing it would break the next consumer.
+   *
+   * @param consumerId - Unique identifier for the consumer
+   * @returns A promise that resolves when any resulting disconnect is complete.
+   */
+  public async removeConsumer(consumerId: string): Promise<void> {
+    this._consumers.delete(consumerId)
+    if (this._consumers.size > 0 || !this._buildTransport) return
+    if (!(this._providerConnected || this._state === 'failed')) return
+    this._endHttpSession = true
+    try {
+      await this.disconnect()
+    } finally {
+      this._endHttpSession = false
+    }
+  }
+
+  /** Ends the server-side session of a Streamable HTTP transport so an agent's close leaves none open. */
+  private async _terminateHttpSession(): Promise<void> {
+    if (!this._streamableTransport?.sessionId) return
+    try {
+      await this._streamableTransport.terminateSession()
+    } catch (error) {
+      logger.debug(`client=<${this._clientName}>, error=<${error}> | MCP session termination failed, closing anyway`)
+    }
   }
 
   /**
@@ -786,6 +904,7 @@ export class McpClient {
   }
 
   private async _handleToolsChanged(): Promise<void> {
+    if (this._state !== 'connected') return
     if (this._refreshingTools) {
       this._pendingRefresh = true
       return
@@ -797,7 +916,7 @@ export class McpClient {
         const oldTools = [...this._registeredToolNames]
         const newTools = await this.listTools()
         this._onToolsChanged?.(oldTools, newTools)
-      } while (this._pendingRefresh)
+      } while (this._pendingRefresh && this._state === 'connected')
     } catch (err) {
       logger.warn(
         `client=<${this._clientName}>, error=<${err}> | failed to refresh tools after toolsChanged notification`
@@ -1287,7 +1406,7 @@ export class McpClient {
       throw new SdkError(SdkErrorCode.SendFailed, 'Related messaging is unavailable for an embedded MCP input request')
     }
     return {
-      ...(this._transport.sessionId && { sessionId: this._transport.sessionId }),
+      ...(this._transport?.sessionId && { sessionId: this._transport.sessionId }),
       // The top-level `signal` mirrors `mcpReq.signal` for callbacks written against the
       // deprecated ElicitationContext.signal field.
       signal: inputSignal,
@@ -1326,7 +1445,7 @@ export class McpClient {
   }
 
   private _assertTaskLifecycleAvailable(): void {
-    if (!this._tasksConfig || !this._taskTransport) {
+    if (!this._tasksConfig) {
       throw new Error('SEP-2663 task operations require McpClient tasksConfig')
     }
     if (this._taskRoutingUnavailable) {

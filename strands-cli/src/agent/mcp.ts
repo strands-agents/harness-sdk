@@ -411,9 +411,11 @@ async function refreshRemoteTransport(client: McpClient, name: string, definitio
   if (!replacement) {
     throw new Error(`Could not recreate the connection for ${name}.`)
   }
-  // The SDK loader owns auth parsing. Its URL retry rebuilds must use the refreshed credentials.
-  Reflect.set(client, '_transport', Reflect.get(replacement, '_transport'))
-  Reflect.set(client, '_urlConfig', Reflect.get(replacement, '_urlConfig'))
+  // The SDK loader owns auth parsing. Its URL retry rebuilds must use the refreshed credentials. An SDK
+  // release keeps them in `_urlConfig` or in `_buildTransport`, so copy whichever the replacement has.
+  for (const field of ['_transport', '_urlConfig', '_buildTransport']) {
+    if (field in replacement) Reflect.set(client, field, Reflect.get(replacement, field))
+  }
 }
 
 /**
@@ -458,17 +460,23 @@ async function createClient(name: string, definition: McpServerConfig): Promise<
 
 function assertMcpCompatibility(client: McpClient): void {
   const transport: unknown = Reflect.get(client, '_transport')
+  const rebuildsTransport = '_urlConfig' in client || '_buildTransport' in client
+  // A factory client builds its transport on connect, so it has none yet.
+  const transportPending = transport === undefined && typeof Reflect.get(client, '_buildTransport') === 'function'
+  const transportReady =
+    transportPending ||
+    (typeof transport === 'object' &&
+      transport !== null &&
+      typeof Reflect.get(transport, 'start') === 'function' &&
+      typeof Reflect.get(transport, 'close') === 'function')
   let prototype: object | null = client
   while (prototype && !Object.hasOwn(prototype, 'onToolsChanged')) {
     prototype = Object.getPrototypeOf(prototype) as object | null
   }
   if (
     typeof Reflect.get(client, '_createClient') !== 'function' ||
-    !('_urlConfig' in client) ||
-    typeof transport !== 'object' ||
-    transport === null ||
-    typeof Reflect.get(transport, 'start') !== 'function' ||
-    typeof Reflect.get(transport, 'close') !== 'function' ||
+    !rebuildsTransport ||
+    !transportReady ||
     !prototype ||
     typeof Object.getOwnPropertyDescriptor(prototype, 'onToolsChanged')?.set !== 'function'
   ) {
@@ -479,7 +487,15 @@ function assertMcpCompatibility(client: McpClient): void {
 }
 
 function settleSseStartOnClose(client: McpClient): void {
-  const transport = Reflect.get(client, '_transport') as Transport
+  const build: unknown = Reflect.get(client, '_buildTransport')
+  if (Reflect.get(client, '_transport') === undefined && typeof build === 'function') {
+    Reflect.set(client, '_buildTransport', () => settleStartOnClose((build as () => Transport)()))
+    return
+  }
+  settleStartOnClose(Reflect.get(client, '_transport') as Transport)
+}
+
+function settleStartOnClose(transport: Transport): Transport {
   const start = transport.start.bind(transport)
   const close = transport.close.bind(transport)
   let rejectStart: ((error: Error) => void) | undefined
@@ -498,6 +514,7 @@ function settleSseStartOnClose(client: McpClient): void {
     rejectStart = undefined
     await close()
   }
+  return transport
 }
 
 function compileToolFilters(filters: NonNullable<McpServerConfig['toolFilters']>): McpToolFilters {

@@ -1,9 +1,12 @@
-import { describe, expect, it, vi } from 'vitest'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { z } from 'zod'
+import { Client } from '@modelcontextprotocol/client'
 import { Agent, type ToolList } from '../agent.js'
 import { SessionManager } from '../../session/session-manager.js'
 import { McpClient } from '../../mcp/index.js'
 import { McpTool } from '../../tools/mcp-tool.js'
+import { ToolProvider } from '../../tools/tool-provider.js'
+import type { Tool } from '../../tools/tool.js'
 import { logger } from '../../logging/logger.js'
 import { MockMessageModel } from '../../__fixtures__/mock-message-model.js'
 import { collectGenerator, TestModelProvider } from '../../__fixtures__/model-test-helpers.js'
@@ -3238,6 +3241,203 @@ describe('normalizeToolUseNames', () => {
         expect(agent.toolRegistry.get('tool_d')?.description).toBe('MCP tool_d')
       })
     })
+
+    describe('client ownership', () => {
+      beforeEach(() => {
+        vi.spyOn(Client.prototype, 'connect').mockResolvedValue(undefined)
+        vi.spyOn(Client.prototype, 'close').mockResolvedValue(undefined)
+        vi.spyOn(Client.prototype, 'listTools').mockResolvedValue({ tools: [] })
+      })
+
+      afterEach(() => {
+        vi.restoreAllMocks()
+      })
+
+      type TestTransport = {
+        start: ReturnType<typeof vi.fn>
+        send: ReturnType<typeof vi.fn>
+        close: ReturnType<typeof vi.fn>
+      }
+      const createTransport = (): TestTransport => {
+        let started = false
+        return {
+          start: vi.fn(async () => {
+            if (started) throw new Error('transport already started!')
+            started = true
+          }),
+          send: vi.fn(),
+          close: vi.fn(),
+        }
+      }
+      const createAgent = (client: McpClient): Agent => new Agent({ model: new MockMessageModel(), tools: [client] })
+      const createFactoryClient = (continueOnError = false): { client: McpClient; transports: TestTransport[] } => {
+        const transports: TestTransport[] = []
+        const client = new McpClient({
+          transport: () => {
+            const transport = createTransport()
+            transports.push(transport)
+            return transport as never
+          },
+          continueOnError,
+        })
+        return { client, transports }
+      }
+
+      beforeEach(() => {
+        vi.mocked(Client.prototype.connect).mockImplementation(async (transport) => {
+          await transport.start()
+        })
+        vi.mocked(Client.prototype.listTools).mockResolvedValue({
+          tools: [{ name: 'echo', description: 'Echo', inputSchema: { type: 'object' } }],
+        })
+      })
+
+      describe('with a transport instance', () => {
+        it('is not disconnected by an agent, so a second agent initializes with the same tools', async () => {
+          const transport = createTransport()
+          const client = new McpClient({ transport: transport as never })
+
+          const first = createAgent(client)
+          await first.initialize()
+          await first.shutdown()
+          expect(client.connectionState).toBe('connected')
+          expect(transport.close).not.toHaveBeenCalled()
+
+          const second = createAgent(client)
+          await second.initialize()
+          await second.shutdown()
+
+          expect(second.toolRegistry.get('echo')).toBeDefined()
+          expect(transport.close).not.toHaveBeenCalled()
+          expect(Client.prototype.close).not.toHaveBeenCalled()
+        })
+
+        it('is not disconnected after a failed continueOnError connection', async () => {
+          vi.mocked(Client.prototype.connect).mockRejectedValueOnce(new Error('connection refused'))
+          using _warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+          const transport = createTransport()
+          const client = new McpClient({ transport: transport as never, continueOnError: true })
+          const agent = createAgent(client)
+          await agent.initialize()
+          expect(client.connectionState).toBe('failed')
+
+          await agent.shutdown()
+
+          expect(client.connectionState).toBe('failed')
+          expect(transport.close).not.toHaveBeenCalled()
+        })
+      })
+
+      describe('with a transport factory', () => {
+        it('connects a client on initialize and closes its transport on shutdown', async () => {
+          const { client, transports } = createFactoryClient()
+          const agent = createAgent(client)
+
+          await agent.initialize()
+          expect(client.connectionState).toBe('connected')
+          await agent.shutdown()
+
+          expect(client.connectionState).toBe('disconnected')
+          expect(transports).toHaveLength(1)
+          expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+        })
+
+        it('keeps a shared client connected until the last agent shuts down', async () => {
+          const { client, transports } = createFactoryClient()
+          const first = createAgent(client)
+          const second = createAgent(client)
+          await first.initialize()
+          await second.initialize()
+
+          await first.shutdown()
+          expect(client.connectionState).toBe('connected')
+          expect(transports[0]!.close).not.toHaveBeenCalled()
+
+          await second.shutdown()
+          expect(client.connectionState).toBe('disconnected')
+          expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+        })
+
+        it('builds one transport per connection and connects a later agent on a fresh one', async () => {
+          const { client, transports } = createFactoryClient()
+          const first = createAgent(client)
+          await first.initialize()
+          await first.shutdown()
+
+          const second = createAgent(client)
+          await second.initialize()
+
+          expect(transports).toHaveLength(2)
+          expect(transports[0]!.close).toHaveBeenCalledTimes(1)
+          expect(transports[1]!.close).not.toHaveBeenCalled()
+          expect(second.toolRegistry.get('echo')).toBeDefined()
+          expect(client.connectionState).toBe('connected')
+        })
+
+        it('connects again for a later agent after a failed continueOnError connection', async () => {
+          vi.mocked(Client.prototype.connect).mockRejectedValueOnce(new Error('connection refused'))
+          using _warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+          const { client } = createFactoryClient(true)
+          const first = createAgent(client)
+          await first.initialize()
+          expect(client.connectionState).toBe('failed')
+
+          await first.shutdown()
+          const second = createAgent(client)
+          await second.initialize()
+
+          expect(client.connectionState).toBe('connected')
+          expect(Client.prototype.connect).toHaveBeenCalledTimes(2)
+        })
+
+        it('keeps the next agent connected while the previous agent shutdown is still closing', async () => {
+          const { client, transports } = createFactoryClient()
+          const first = createAgent(client)
+          await first.initialize()
+          let releaseClose!: () => void
+          transports[0]!.close.mockReturnValue(
+            new Promise<void>((resolve) => {
+              releaseClose = resolve
+            })
+          )
+
+          const second = createAgent(client)
+          const settled = Promise.allSettled([first.shutdown(), second.initialize()])
+          releaseClose()
+          await settled
+
+          expect(client.connectionState).toBe('connected')
+          expect(second.toolRegistry.get('echo')).toBeDefined()
+          expect(transports).toHaveLength(2)
+          expect(transports[1]!.close).not.toHaveBeenCalled()
+        })
+      })
+
+      it('does not disconnect a client the user connected', async () => {
+        const { client, transports } = createFactoryClient()
+        await client.connect()
+        const agent = createAgent(client)
+
+        await agent.initialize()
+        await agent.shutdown()
+
+        expect(client.connectionState).toBe('connected')
+        expect(transports[0]!.close).not.toHaveBeenCalled()
+      })
+
+      it('does not disconnect a client whose user connect() is still in flight', async () => {
+        const { client, transports } = createFactoryClient()
+        const connecting = client.connect()
+        const agent = createAgent(client)
+
+        await agent.initialize()
+        await agent.shutdown()
+        await connecting
+
+        expect(client.connectionState).toBe('connected')
+        expect(transports[0]!.close).not.toHaveBeenCalled()
+      })
+    })
   })
 
   describe('limits', () => {
@@ -3661,6 +3861,218 @@ describe('normalizeToolUseNames', () => {
           await agent.invoke('Test prompt')
         })()
       ).resolves.toBeUndefined()
+    })
+  })
+
+  describe('tool providers', () => {
+    class TestProvider extends ToolProvider {
+      readonly consumers = new Set<string>()
+      readonly addConsumer = vi.fn((id: string): void | Promise<void> => void this.consumers.add(id))
+      readonly removeConsumer = vi.fn(async (id: string): Promise<void> => void this.consumers.delete(id))
+      readonly loadTools = vi.fn(async (): Promise<Tool[]> => this.tools)
+
+      constructor(private readonly tools: Tool[]) {
+        super()
+      }
+    }
+
+    it('adds the agent as a consumer and registers provider tools on initialize', async () => {
+      const provider = new TestProvider([createRandomTool('provided')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+
+      await agent.initialize()
+
+      expect(agent.tools.map((t) => t.name)).toEqual(['provided'])
+      expect(provider.addConsumer).toHaveBeenCalledTimes(1)
+      expect(provider.addConsumer.mock.invocationCallOrder[0]).toBeLessThan(
+        provider.loadTools.mock.invocationCallOrder[0]!
+      )
+    })
+
+    it('collects providers nested in sub-arrays', async () => {
+      const provider = new TestProvider([createRandomTool('nested')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [[createRandomTool('plain'), [provider]]] })
+
+      await agent.initialize()
+
+      expect(agent.tools.map((t) => t.name)).toEqual(['plain', 'nested'])
+    })
+
+    it('registers tools in provider config order', async () => {
+      const providerA = new TestProvider([createRandomTool('a1'), createRandomTool('a2')])
+      const providerB = new TestProvider([createRandomTool('b1')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [providerA, providerB] })
+
+      await agent.initialize()
+
+      expect(agent.tools.map((t) => t.name)).toEqual(['a1', 'a2', 'b1'])
+    })
+
+    it('awaits an async addConsumer before loading tools', async () => {
+      const provider = new TestProvider([createRandomTool('provided')])
+      let addFinished = false
+      provider.addConsumer.mockImplementation(async () => {
+        await new Promise((resolve) => setTimeout(resolve, 10))
+        addFinished = true
+      })
+      provider.loadTools.mockImplementation(async () => {
+        expect(addFinished).toBe(true)
+        return [createRandomTool('provided')]
+      })
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+
+      await agent.initialize()
+
+      expect(addFinished).toBe(true)
+      expect(agent.tools.map((t) => t.name)).toEqual(['provided'])
+    })
+
+    it('rejects initialize when addConsumer rejects', async () => {
+      const provider = new TestProvider([])
+      provider.addConsumer.mockRejectedValue(new Error('add failed'))
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+
+      await expect(agent.initialize()).rejects.toThrow('add failed')
+
+      expect(provider.loadTools).not.toHaveBeenCalled()
+    })
+
+    it('does not load providers twice when initialize is called twice', async () => {
+      const provider = new TestProvider([createRandomTool('provided')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+
+      await agent.initialize()
+      await agent.initialize()
+
+      expect(provider.loadTools).toHaveBeenCalledTimes(1)
+    })
+
+    it('removes the same consumer id on shutdown and removes nothing on a second shutdown', async () => {
+      const provider = new TestProvider([createRandomTool('provided')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+      await agent.initialize()
+      const consumerId = provider.addConsumer.mock.calls[0]![0]
+
+      await agent.shutdown()
+
+      expect(provider.removeConsumer).toHaveBeenCalledWith(consumerId)
+      expect(provider.consumers.size).toBe(0)
+      await expect(agent.shutdown()).resolves.toBeUndefined()
+      expect(provider.removeConsumer).toHaveBeenCalledTimes(1)
+    })
+
+    it('releases only the consumers it added when loadTools rejects, and reuses the id on retry', async () => {
+      const first = new TestProvider([])
+      const second = new TestProvider([])
+      second.loadTools.mockRejectedValueOnce(new Error('load failed'))
+      const agent = new Agent({ model: new MockMessageModel(), tools: [first, second] })
+
+      await expect(agent.initialize()).rejects.toThrow('load failed')
+      await agent.shutdown()
+
+      const consumerId = first.addConsumer.mock.calls[0]![0]
+      expect(first.removeConsumer).toHaveBeenCalledExactlyOnceWith(consumerId)
+      expect(second.removeConsumer).toHaveBeenCalledExactlyOnceWith(consumerId)
+
+      await agent.initialize()
+
+      expect(first.addConsumer).toHaveBeenLastCalledWith(consumerId)
+      expect(second.addConsumer).toHaveBeenLastCalledWith(consumerId)
+    })
+
+    it('gives each agent a distinct consumer id', async () => {
+      const provider = new TestProvider([])
+      await new Agent({ model: new MockMessageModel(), tools: [provider] }).initialize()
+      await new Agent({ model: new MockMessageModel(), tools: [provider] }).initialize()
+
+      expect(provider.consumers.size).toBe(2)
+    })
+
+    it('takes a consumer id UUID only when the agent has a provider', async () => {
+      using randomUUID = vi.spyOn(globalThis.crypto, 'randomUUID')
+      const uuidsFor = async (tools: ToolList): Promise<number> => {
+        randomUUID.mockClear()
+        const agent = new Agent({ model: new MockMessageModel(), tools })
+        await agent.initialize()
+        await agent.shutdown()
+        return randomUUID.mock.calls.length
+      }
+
+      const withoutProvider = await uuidsFor([])
+      const withProvider = await uuidsFor([new TestProvider([])])
+
+      expect(withProvider - withoutProvider).toBe(1)
+    })
+
+    it('flushes the memory manager and rethrows when removeConsumer rejects', async () => {
+      const memoryManager = new MemoryManager({
+        stores: [{ name: 'notes', writable: false, search: vi.fn().mockResolvedValue([]) }],
+      })
+      const flush = vi.spyOn(memoryManager, 'flush')
+      const failing = new TestProvider([])
+      failing.removeConsumer.mockRejectedValue(new Error('remove failed'))
+      const healthy = new TestProvider([])
+      const agent = new Agent({ model: new MockMessageModel(), memoryManager, tools: [failing, healthy] })
+      await agent.initialize()
+
+      await expect(agent.shutdown()).rejects.toThrow('remove failed')
+
+      expect(flush).toHaveBeenCalledTimes(1)
+      expect(healthy.removeConsumer).toHaveBeenCalledTimes(1)
+    })
+
+    it('logs each rejected removal and still rethrows the first', async () => {
+      using warnSpy = vi.spyOn(logger, 'warn').mockImplementation(() => {})
+      const first = new TestProvider([])
+      first.removeConsumer.mockRejectedValue(new Error('first failed'))
+      const second = new TestProvider([])
+      second.removeConsumer.mockRejectedValue(new Error('second failed'))
+      const agent = new Agent({ model: new MockMessageModel(), tools: [first, second] })
+      await agent.initialize()
+
+      await expect(agent.shutdown()).rejects.toThrow('first failed')
+
+      expect(warnSpy).toHaveBeenCalledTimes(2)
+      expect(warnSpy).toHaveBeenCalledWith(
+        'provider=<TestProvider>, error=<Error: first failed> | failed to remove tool provider consumer'
+      )
+      expect(warnSpy).toHaveBeenCalledWith(
+        'provider=<TestProvider>, error=<Error: second failed> | failed to remove tool provider consumer'
+      )
+    })
+
+    it('flushes the memory manager while a removeConsumer never settles', async () => {
+      const memoryManager = new MemoryManager({
+        stores: [{ name: 'notes', writable: false, search: vi.fn().mockResolvedValue([]) }],
+      })
+      const flush = vi.spyOn(memoryManager, 'flush')
+      const hung = new TestProvider([])
+      hung.removeConsumer.mockReturnValue(new Promise<void>(() => {}))
+      const agent = new Agent({ model: new MockMessageModel(), memoryManager, tools: [hung] })
+      await agent.initialize()
+
+      void agent.shutdown()
+
+      expect(flush).toHaveBeenCalledTimes(1)
+    })
+
+    it('does not add consumers or load tools when shutdown runs before initialize', async () => {
+      const provider = new TestProvider([createRandomTool('provided')])
+      const agent = new Agent({ model: new MockMessageModel(), tools: [provider] })
+
+      await expect(agent.shutdown()).resolves.toBeUndefined()
+
+      expect(provider.addConsumer).not.toHaveBeenCalled()
+      expect(provider.loadTools).not.toHaveBeenCalled()
+      expect(provider.removeConsumer).not.toHaveBeenCalled()
+    })
+
+    it('treats a structurally similar object as an ordinary tool, not a provider', () => {
+      const lookalike = { loadTools: vi.fn(), addConsumer: vi.fn(), removeConsumer: vi.fn() }
+
+      expect(() => new Agent({ model: new MockMessageModel(), tools: [lookalike as unknown as Tool] })).toThrow(
+        'Tool name must be a string'
+      )
     })
   })
 })

@@ -2,7 +2,7 @@ import { mkdir, mkdtemp, rm, writeFile } from 'node:fs/promises'
 import { homedir, tmpdir } from 'node:os'
 import { join, sep } from 'node:path'
 import { fileURLToPath, URL } from 'node:url'
-import { SdkErrorCode } from '@modelcontextprotocol/client'
+import { SdkErrorCode, type Transport } from '@modelcontextprotocol/client'
 import { defineHarnessAgentConfig, harnessAgentOptionsFromConfig } from '@strands-agents/harness'
 import { Agent, McpClient } from '@strands-agents/sdk'
 import { afterEach, describe, expect, it, vi } from 'vitest'
@@ -65,6 +65,112 @@ describe('loadMcp', () => {
       { name: 'incompatible', state: 'failed', error: expect.stringContaining(`incompatible with SDK ${SDK_VERSION}`) },
     ])
     await loaded.dispose()
+  })
+
+  describe('SDK that keeps its rebuild state in _buildTransport', () => {
+    // The published SDK keeps it in `_urlConfig`; this reshapes the loaded clients like the newer SDK, with no real connection.
+    function reshapeClients(transport?: () => unknown): ReturnType<typeof vi.fn>[] {
+      const loadServers = McpClient.loadServers.bind(McpClient)
+      const builders: ReturnType<typeof vi.fn>[] = []
+      vi.spyOn(McpClient, 'loadServers').mockImplementation(async (...args) => {
+        const clients = await loadServers(...args)
+        for (const client of clients) {
+          const buildTransport = vi.fn(transport)
+          builders.push(buildTransport)
+          Reflect.deleteProperty(client, '_urlConfig')
+          Reflect.set(client, '_buildTransport', buildTransport)
+          if (transport) Reflect.set(client, '_transport', undefined)
+          client.connect = async (): Promise<void> => {
+            Reflect.set(client, '_state', 'connected')
+          }
+          client.disconnect = async (): Promise<void> => {
+            Reflect.set(client, '_state', 'disconnected')
+          }
+        }
+        return clients
+      })
+      return builders
+    }
+
+    it('accepts a client that has _buildTransport instead of _urlConfig', async () => {
+      reshapeClients()
+      const loaded = await loadMcp({
+        paths: [],
+        servers: { remote: { url: 'http://127.0.0.1:1/mcp' } },
+        backgroundConnect: true,
+      })
+      expect(loaded.clients).toHaveLength(1)
+      expect(loaded.startup?.progress()).toEqual({ total: 1, connected: 0, failed: 0 })
+      await loaded.dispose()
+    })
+
+    it('rejects a client that has neither _urlConfig nor _buildTransport', async () => {
+      const loadServers = McpClient.loadServers.bind(McpClient)
+      vi.spyOn(McpClient, 'loadServers').mockImplementation(async (...args) => {
+        const clients = await loadServers(...args)
+        for (const client of clients) Reflect.deleteProperty(client, '_urlConfig')
+        return clients
+      })
+      const loaded = await loadMcp({
+        paths: [],
+        servers: { incompatible: { url: 'http://127.0.0.1:1/mcp', continueOnError: true } },
+        backgroundConnect: true,
+      })
+      expect(loaded.clients).toEqual([])
+      expect(await loaded.list()).toMatchObject([
+        {
+          name: 'incompatible',
+          state: 'failed',
+          error: expect.stringContaining(`incompatible with SDK ${SDK_VERSION}`),
+        },
+      ])
+      await loaded.dispose()
+    })
+
+    it('copies _buildTransport from the replacement client when a reconnect refreshes the transport', async () => {
+      const builders = reshapeClients()
+      const loaded = await loadMcp({
+        paths: [],
+        servers: { remote: { url: 'http://127.0.0.1:1/mcp' } },
+        backgroundConnect: true,
+      })
+      const client = loaded.clients[0]!
+      try {
+        await vi.waitFor(() => expect(loaded.startup?.progress()).toEqual({ total: 1, connected: 1, failed: 0 }))
+        expect(Reflect.get(client, '_buildTransport')).toBe(builders[0])
+
+        await client.disconnect()
+        await client.connect()
+
+        expect(builders).toHaveLength(2)
+        expect(Reflect.get(client, '_buildTransport')).toBe(builders[1])
+        expect('_urlConfig' in client).toBe(false)
+      } finally {
+        await loaded.dispose()
+      }
+    })
+
+    it('settles the start of an SSE transport that the SDK builds on connect', async () => {
+      const close = vi.fn(async () => undefined)
+      reshapeClients(() => ({ start: () => new Promise<void>(() => undefined), close }))
+      const loaded = await loadMcp({
+        paths: [],
+        servers: { events: { url: 'http://127.0.0.1:1/sse', transport: 'sse' } },
+        backgroundConnect: true,
+      })
+      try {
+        expect(loaded.clients).toHaveLength(1)
+        const transport = (Reflect.get(loaded.clients[0]!, '_buildTransport') as () => Transport)()
+        const started = transport.start()
+
+        await transport.close()
+
+        await expect(started).rejects.toThrow('closed before the server became ready')
+        expect(close).toHaveBeenCalledOnce()
+      } finally {
+        await loaded.dispose()
+      }
+    })
   })
 
   it('connects to a legacy stdio server that closes on protocol discovery', async () => {
