@@ -51,18 +51,24 @@ jobs:
         run: rustup toolchain install
         working-directory: .
 
-      # Verify the data/changelog branch (which the site reads from) is caught
-      # up with every published release. The branch is pushed to by
-      # changelog-sync.yml and ordinarily lags by at most one sync run (~2h).
-      # If this fails, dispatch "Changelog: Sync" and retry the deploy.
-      - name: Check every release has a changelog entry
+      # Pin and validate the data/changelog revision this deploy will ship.
+      # The same clone feeds the Build CMS step (via STRANDS_CHANGELOG_SOURCE
+      # below), so what we check is what we deploy -- no window for an
+      # intervening sync push to slip a different revision into the build.
+      # If missing-release fails, dispatch "Changelog: Sync" and retry.
+      - name: Check and pin data/changelog
+        id: changelog_snapshot
         env:
           GITHUB_TOKEN: ${{ github.token }}
           CHANGELOG_DATA_DIR: ${{ github.workspace }}/.changelog-check
         run: |
-          mkdir -p "$CHANGELOG_DATA_DIR"
+          rm -rf "$CHANGELOG_DATA_DIR"
           git clone --depth=1 --branch data/changelog \
             https://github.com/strands-agents/harness-sdk.git "$CHANGELOG_DATA_DIR"
+          changelog_revision="$(git -C "$CHANGELOG_DATA_DIR" rev-parse HEAD)"
+          echo "revision=$changelog_revision" >> "$GITHUB_OUTPUT"
+          echo "dir=$CHANGELOG_DATA_DIR" >> "$GITHUB_OUTPUT"
+          printf 'Changelog pinned to `data/changelog@%s`\n' "$changelog_revision" >> "$GITHUB_STEP_SUMMARY"
           missing=0 unverified=0
           for repo in strands-agents/harness-sdk strands-agents/evals strands-agents/box strands-agents/shell; do
             code=0
@@ -96,11 +102,16 @@ jobs:
           SAMPLES_SOURCE_DIR: ${{ github.workspace }}/samples-source
           SAMPLES_REQUIRE_SOURCE: '1'
           SITE_DOMAIN: https://strandsagents.com
+          # Reuse the same clone the check step validated; fetch-data.ts copies
+          # from this directory instead of pulling a fresh tarball, so the
+          # deploy builds and ships the exact revision we checked.
+          STRANDS_CHANGELOG_SOURCE: ${{ steps.changelog_snapshot.outputs.dir }}
 
       - name: Record documentation inputs snapshot
         id: content_snapshot
         env:
           SAMPLES_REVISION: ${{ steps.samples_snapshot.outputs.revision }}
+          CHANGELOG_REVISION: ${{ steps.changelog_snapshot.outputs.revision }}
         run: |
           content_snapshot="$(node -e '
             const fs = require("node:fs")
@@ -112,6 +123,7 @@ jobs:
               return `${id}@${navigation.revision}`
             })
             revisions.push(`samples@${process.env.SAMPLES_REVISION}`)
+            revisions.push(`changelog@${process.env.CHANGELOG_REVISION}`)
             process.stdout.write(revisions.join(", "))
           ')"
           echo "snapshot=$content_snapshot" >> "$GITHUB_OUTPUT"

@@ -24,6 +24,7 @@
  */
 import fs from 'node:fs'
 import path from 'node:path'
+import yaml from 'js-yaml'
 import sitemap from '@astrojs/sitemap'
 import { INDEXABLE_STANDALONE_PAGES } from '../config/standalone-pages'
 import { loadGeneratedExternalDocsNavigation } from '../external-docs-navigation'
@@ -141,6 +142,15 @@ export function sitemapWithLastmod({ contentDir = 'src/content', sourceRoot = 's
   console.log(`[sitemap-lastmod] Loaded ${lastModMap.size} git dates`)
 
   const contentPrefix = (rel: string) => gitPrefix + path.posix.join(contentDir, rel)
+
+  // Changelog release files live on the data/changelog branch, not on main,
+  // so `git log` under src/ never sees them. Fold each release's frontmatter
+  // `date:` into lastModMap under its would-be content path so the existing
+  // prefix lookups (/changelog/, stream pages, /api/{python,typescript}/)
+  // return a current date. See .github/workflows/CHANGELOG-SYNC.md.
+  for (const [rel, date] of readChangelogFrontmatterDates('.build/changelog-data/changelog')) {
+    lastModMap.set(contentPrefix(`changelog/${rel}`), date)
+  }
   const excludedRoutes = [...EXCLUDED_ROUTES, ...loadPreviewExternalDocsRoutes(path.resolve('.build/external-docs'))]
 
   // Precompute lastmod dates for route classes with no backing content file.
@@ -209,6 +219,50 @@ export function sitemapWithLastmod({ contentDir = 'src/content', sourceRoot = 's
       return item
     },
   })
+}
+
+/**
+ * Walk a `data/changelog`-shaped directory and yield `<sdk>/<file>.md` → ISO
+ * date pairs read from each file's frontmatter `date:`. Dates emit in
+ * YYYY-MM-DD form (per the release-file schema); normalize to midnight UTC
+ * ISO so they compare numerically against the git-derived dates in the same
+ * map. Returns [] when the dir is absent (e.g. clean build with no fetch).
+ */
+export function readChangelogFrontmatterDates(dataRoot: string): Array<[string, string]> {
+  if (!fs.existsSync(dataRoot)) return []
+  const out: Array<[string, string]> = []
+  const walk = (dir: string, prefix: string) => {
+    for (const entry of fs.readdirSync(dir, { withFileTypes: true })) {
+      if (entry.isDirectory()) {
+        walk(path.join(dir, entry.name), prefix + entry.name + '/')
+      } else if (entry.isFile() && entry.name.endsWith('.md')) {
+        const date = readFrontmatterDate(path.join(dir, entry.name))
+        if (date) out.push([prefix + entry.name, date])
+      }
+    }
+  }
+  walk(dataRoot, '')
+  return out
+}
+
+function readFrontmatterDate(file: string): string | undefined {
+  const content = fs.readFileSync(file, 'utf8')
+  if (!content.startsWith('---\n')) return undefined
+  const end = content.indexOf('\n---', 4)
+  if (end < 0) return undefined
+  try {
+    const data = yaml.load(content.slice(4, end)) as { date?: unknown }
+    if (data?.date instanceof Date) return data.date.toISOString()
+    if (typeof data?.date === 'string') {
+      const parsed = new Date(data.date)
+      return Number.isNaN(parsed.getTime()) ? undefined : parsed.toISOString()
+    }
+  } catch {
+    // A malformed file already fails the content loader's schema check later
+    // in the build. Skip it here so a stray bad file doesn't crash the
+    // sitemap step; the real error surfaces where it's actionable.
+  }
+  return undefined
 }
 
 export function loadPreviewExternalDocsRoutes(externalDocsDir: string): string[] {

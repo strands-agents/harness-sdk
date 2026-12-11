@@ -116,6 +116,16 @@ jobs:
           SKIP_EXISTING: 'true'
         run: npm run changelog:sync
 
+      # Schema-validate every file in the data dir before upload. The site's
+      # content loader runs the same schema at build time, so an invalid file
+      # here would break every open PR's docs build after push -- catch it on
+      # the sync job instead and leave the branch unchanged. Admin highlights
+      # edits made directly on the branch also pass through here.
+      - name: Validate release files
+        if: success() || failure()
+        working-directory: site
+        run: npm run changelog:validate
+
       # Hand over what was generated even if one source failed, so the others
       # aren't held back; the failed step still fails the run.
       - name: Stage the files this run wrote

@@ -68,3 +68,16 @@ branch.
   Curated `highlights:` are preserved.
 - **Deploy failing on the changelog check**: dispatch `Changelog: Sync` (to
   catch the missing release) and retry the deploy.
+- **Bad commit on `data/changelog`**: the sync job runs `changelog:validate`
+  before every push, so a malformed generator output never lands. If something
+  slips through anyway (admin bypass edit, schema change) and `docs-ci.yml`
+  starts failing on every open PR, an admin reverts the branch tip:
+
+  ```
+  git clone --branch data/changelog https://github.com/strands-agents/harness-sdk /tmp/cl
+  git -C /tmp/cl revert --no-edit HEAD
+  git -C /tmp/cl push origin data/changelog
+  ```
+
+  The "data/** — bot commits only" ruleset allows admin bypass. The next sync
+  run will regenerate anything that revert removed.

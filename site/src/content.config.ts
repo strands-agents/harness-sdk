@@ -7,9 +7,18 @@ import { glob, file } from 'astro/loaders'
 import fastGlob from 'fast-glob'
 import { pathToDocsSlug } from './util/links'
 import { TagSchema } from './config/tags'
-import { SDK_META, hasLanguageStreams, type Sdk } from './config/changelog'
 import { DEFAULT_DOC_LANGUAGES, SDK_LANGUAGES, normalizeSdkLanguage, normalizeSdkLanguages } from './config/languages'
 import { sampleWorkshopFamilyMetadataSchema, sampleWorkshopLessonReferenceSchema } from './config/samples'
+import {
+  changelogEntrySchema,
+  changelogFrontmatterSchema,
+  type ChangelogEntry,
+  type ChangelogFrontmatter,
+} from './schemas/changelog'
+
+// Re-exported so existing importers don't need to update their paths.
+export { changelogEntrySchema, changelogFrontmatterSchema }
+export type { ChangelogEntry, ChangelogFrontmatter }
 
 export const ALL_SDK_LANGUAGES = SDK_LANGUAGES
 
@@ -144,54 +153,6 @@ export const externalDocsSchema = z.object({
   source: z.string(),
 })
 export type ExternalDocsProvenance = z.infer<typeof externalDocsSchema>
-
-export const changelogEntrySchema = z.object({
-  type: z.enum(['feat', 'fix', 'breaking', 'chore', 'docs', 'perf', 'refactor', 'test', 'other']),
-  breaking: z.boolean().default(false),
-  scope: z.string().nullable().default(null),
-  areas: z.array(z.string()).default([]),
-  title: z.string(),
-  pr: z.number().nullable().default(null),
-  prUrl: z.string().url().nullable().default(null),
-  commit: z.string().nullable().default(null),
-  commitUrl: z.string().url().nullable().default(null),
-  author: z.string().nullable().default(null),
-})
-export type ChangelogEntry = z.infer<typeof changelogEntrySchema>
-
-export const changelogFrontmatterSchema = z
-  .object({
-    sdk: z.enum(Object.keys(SDK_META) as [Sdk, ...Sdk[]]),
-    language: z.enum(SDK_LANGUAGES).optional(),
-    version: z.string(),
-    tag: z.string(),
-    date: z.coerce.date(),
-    releaseUrl: z.string().url(),
-    packageUrl: z.string().url(),
-    highlights: z.string().optional(),
-    entries: z.array(changelogEntrySchema).default([]),
-    newContributors: z.array(z.object({ login: z.string(), pr: z.number() })).default([]),
-  })
-  // Tie `language` to `sdk` so bad data can't create bogus streams/routes:
-  // per-language products (sdk, harness) require it; single-stream products
-  // (evals, cli, box, shell) omit the field entirely.
-  .superRefine((d, ctx) => {
-    if (hasLanguageStreams(d.sdk) && d.language === undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['language'],
-        message: `${d.sdk} releases require a language (${SDK_LANGUAGES.join(', ')})`,
-      })
-    }
-    if (!hasLanguageStreams(d.sdk) && d.language !== undefined) {
-      ctx.addIssue({
-        code: z.ZodIssueCode.custom,
-        path: ['language'],
-        message: `${d.sdk} releases must not set a language (${d.sdk} has a single release stream)`,
-      })
-    }
-  })
-export type ChangelogFrontmatter = z.infer<typeof changelogFrontmatterSchema>
 
 // `package` is optional: an empty block (`python: {}`) marks a guide-only
 // integration (documented by a vendor dev-guide, no Strands-specific
@@ -479,9 +440,12 @@ export const collections = {
     // into prebuild/predev) materializes the `data/changelog` branch into
     // .build/changelog-data/changelog/ before the loader runs. See
     // .github/workflows/CHANGELOG-SYNC.md.
+    //
+    // `.md` only -- the generator only writes `.md`, and MDX from a bot-only
+    // branch with no human review step is a build-time code-execution surface.
     loader: glob({
       base: '.build/changelog-data/changelog',
-      pattern: '**/*.{md,mdx}',
+      pattern: '**/*.md',
     }),
     schema: changelogFrontmatterSchema,
   }),
